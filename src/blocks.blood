@@ -68,7 +68,8 @@ pub struct Profile {
     bold_body: bool = false
     mono_body: bool = false
     sizes: Vec<(f64, u64)> = []
-    bold_letters: u64 = 0
+    /// Of them, the bold ones.
+    bold_sizes: Vec<(f64, u64)> = []
     mono_letters: u64 = 0
     letters: u64 = 0
     marks: Vec<Mark> = []
@@ -653,7 +654,7 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     }
     let last = text[text.len() - 1]
     // a line that goes on from one before it or into one after it
-    if last == ',' || last == ';' || last == '-' || text[0] >= 'a' && text[0] <= 'z' && b.kind != BLOCK_ITEM {
+    if last == ',' || last == ';' || last == '-' || text[0] >= 'a' && text[0] <= 'z' && b.kind != BLOCK_ITEM && !(b.bold && b.len > 2) {
         return false
     }
     let ratio = b.size / body
@@ -663,8 +664,16 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
         return false
     }
     if ratio >= 1.12 {
-        // a size that sets much of the page is text, however small the rest may be
-        return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2
+        // a size that sets much of the page is text, however small the rest may be, unless it sets the
+        // first lines only
+        let alone = for k in 0..blocks.list.len() {
+            if k != i && blocks.list[k].kind != BLOCK_TABLE && blocks.list[k].size >= b.size - 0.3 {
+                break false
+            }
+        } else {
+            true
+        }
+        return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2 || alone && b.first < 3
     }
     // papers set the titles of sections in bold a size below the text
     if ratio < (if b.bold { 0.84 } else { 0.95 }) || next >= blocks.list.len() {
@@ -882,6 +891,18 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
     rest
 }
 
+pub fn count_size(mut sizes: Vec<(f64, u64)>, size: f64, letters: u64) {
+    for i in 0..sizes.len() {
+        if sizes[i].0 == size {
+            sizes[i] = (size, sizes[i].1 + letters)
+            return
+        }
+    }
+    if sizes.len() < 256 {
+        sizes.push((size, letters))
+    }
+}
+
 /// First pass over a sampled page: sizes, weights and margin rows.
 pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, height: f64, page: u64) {
     profile.pages += 1
@@ -890,23 +911,13 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
             continue
         }
         profile.letters += p.len
-        if p.bold {
-            profile.bold_letters += p.len
-        }
         if p.mono {
             profile.mono_letters += p.len
         }
         let size = std.f64.round(p.size * 2.0) * 0.5
-        let known = for i in 0..profile.sizes.len() {
-            if profile.sizes[i].0 == size {
-                profile.sizes[i] = (size, profile.sizes[i].1 + p.len)
-                break true
-            }
-        } else {
-            false
-        }
-        if !known && profile.sizes.len() < 256 {
-            profile.sizes.push((size, p.len))
+        count_size(mut profile.sizes, size, p.len)
+        if p.bold {
+            count_size(mut profile.bold_sizes, size, p.len)
         }
     }
     let order: Vec<u32> = []
@@ -938,7 +949,20 @@ pub fn main_size(sizes: Vec<(f64, u64)>) -> f64 {
 /// After the first pass.
 pub fn Profile.settle(mut profile: Profile) {
     profile.body = main_size(profile.sizes)
-    profile.bold_body = profile.bold_letters * 2 > profile.letters
+    // of the letters in the size of the text, not of the titles
+    let all: u64 = 0
+    let bold: u64 = 0
+    for s in profile.sizes {
+        if std.f64.abs(s.0 - profile.body) <= 0.5 {
+            all += s.1
+        }
+    }
+    for s in profile.bold_sizes {
+        if std.f64.abs(s.0 - profile.body) <= 0.5 {
+            bold += s.1
+        }
+    }
+    profile.bold_body = bold * 2 > all
     profile.mono_body = profile.mono_letters * 2 > profile.letters
 }
 
