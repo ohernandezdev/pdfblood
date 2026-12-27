@@ -749,6 +749,15 @@ priv fn Flank.pitch(s: Flank) -> f64 {
     steps[steps.len() / 2]
 }
 
+/// The usual height of a line.
+priv fn Flank.height(s: Flank) -> f64 {
+    let sum: f64 = 0.0
+    for l in s.lines {
+        sum += l.bottom - l.top
+    }
+    sum / s.lines.len().to_f64()
+}
+
 /// Whether the lines are set as closely as those of a paragraph.
 priv fn Flank.is_close(s: Flank) -> bool {
     let height: f64 = 0.0
@@ -898,6 +907,10 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         } else {
             true
         }
+    }
+    // a caption of a few lines in smaller type beside running text
+    if l >= 5 && r <= 4 && ll >= PROSE * l && rl >= 10 * r && right.height() < 0.93 * left.height() || r >= 5 && l <= 4 && rl >= PROSE * r && ll >= 10 * l && left.height() < 0.93 * right.height() {
+        return left.stretches() == l && right.stretches() == r && left.digits * 3 < left.letters && right.digits * 3 < right.letters
     }
     if l < 2 || r < 2 {
         return false
@@ -1120,7 +1133,47 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
             i += 1
         }
     }
+    if best is .Some(cut) {
+        return .Some(with_lines_above(sorted.view_of(), cut, em))
+    }
     best
+}
+
+/// The boundary with the lines right above it that leave it free and have text on both sides: they are too few to
+/// show columns by themselves, but where columns start below them they are their first lines.
+priv fn with_lines_above(spans: [RowSpan], cut: Cut, em: f64) -> Cut {
+    let c = cut
+    let i = spans.len()
+    while i > 0 {
+        i -= 1
+        let s = spans[i]
+        if s.top >= c.top {
+            continue
+        }
+        // the whole row it is in; rows are few spans long
+        let left = false
+        let right = false
+        let top = s.top
+        let bottom = s.bottom
+        for k in (if i > 12 { i - 12 } else { 0 })..std.num.min(spans.len(), i + 13) {
+            let t = spans[k]
+            if t.row != s.row {
+                continue
+            }
+            if t.solid || t.x0 < c.x && t.x1 > c.x || t.digits * 2 > t.letters {
+                return c
+            }
+            left = left || t.x1 <= c.x
+            right = right || t.x0 >= c.x
+            top = std.f64.min(top, t.top)
+            bottom = std.f64.max(bottom, t.bottom)
+        }
+        if !left || !right || c.top - bottom > em {
+            return c
+        }
+        c.top = top
+    }
+    c
 }
 
 /// The labels that end just before `x` with the rest of their row just after it, much closer than the
