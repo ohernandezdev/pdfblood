@@ -1,0 +1,874 @@
+// From rows to blocks: paragraphs, list items, code, headings and their levels, and what the
+// document as a whole says about them.
+//
+// A heading is told by contrast with the text around it, and its level by the other headings of
+// the document, so the document is sampled before its pages are written. The sample does not
+// depend on which pages were asked for: a page reads the same alone and in the whole.
+namespace pdfblood
+
+pub const BLOCK_PARAGRAPH: u8 = 1
+pub const BLOCK_ITEM: u8 = 2
+pub const BLOCK_HEADING: u8 = 3
+pub const BLOCK_TABLE: u8 = 4
+pub const BLOCK_CODE: u8 = 5
+/// A row with wide gaps, or an entry of a table of contents: a line of its own.
+pub const BLOCK_LINE: u8 = 6
+
+@derive(Copy)
+pub struct Block {
+    kind: u8
+    /// The rows it is made of.
+    first: u64
+    count: u64
+    /// Its text in the pool.
+    at: u64
+    len: u64
+    size: f64
+    bold: bool
+    level: u64 = 0
+    /// The length of an item's mark, and whether it is a number.
+    mark: u64 = 0
+    numbered: bool = false
+    /// Where the item starts.
+    indent: f64 = 0.0
+    /// How many items it is nested in.
+    depth: u64 = 0
+    /// Starts with a section number set off from its title.
+    set_off: bool = false
+}
+
+pub struct Blocks {
+    list: Vec<Block> = []
+    text: Vec<u8> = []
+}
+
+/// A running header or footer as seen on one page.
+@derive(Copy)
+priv struct Mark {
+    page: u64
+    text: u64
+    y: f64
+    size: f64
+    clear: bool
+}
+
+@derive(Copy)
+priv struct HeadStyle {
+    size: f64
+    bold: bool
+    uses: u64
+    page: u64
+}
+
+/// What the sampled pages have in common.
+pub struct Profile {
+    pages: u64 = 0
+    /// The size most of the document is set in, 0 when there is no text.
+    body: f64 = 0.0
+    bold_body: bool = false
+    mono_body: bool = false
+    sizes: Vec<(f64, u64)> = []
+    bold_letters: u64 = 0
+    mono_letters: u64 = 0
+    letters: u64 = 0
+    marks: Vec<Mark> = []
+    heads: Vec<HeadStyle> = []
+}
+
+// ---- Text of rows ----
+
+pub fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>) {
+    if out.len() > 0 {
+        out.push(' ')
+    }
+    for i in p.at..p.at + p.len {
+        out.push(sheet.text[i])
+    }
+}
+
+/// The row's words; a row mostly in a right to left script reads from the right, its other words
+/// keeping their order among themselves.
+pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
+    if row.stands != STANDS_WORD {
+        return
+    }
+    let rtl: u64 = 0
+    for k in row.first..row.first + row.count {
+        if sheet.pieces[order[k].to_u64()].rtl {
+            rtl += 1
+        }
+    }
+    if rtl * 2 <= row.count {
+        for k in row.first..row.first + row.count {
+            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
+        }
+        return
+    }
+    let k = row.first + row.count
+    while k > row.first {
+        k -= 1
+        if sheet.pieces[order[k].to_u64()].rtl {
+            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
+            continue
+        }
+        let from = k
+        while from > row.first && !sheet.pieces[order[from - 1].to_u64()].rtl {
+            from -= 1
+        }
+        for i in from..k + 1 {
+            push_fragment(sheet, sheet.pieces[order[i].to_u64()], mut out)
+        }
+        k = from
+    }
+}
+
+/// A line of code: its blanks are part of it.
+pub fn code_text(sheet: Sheet, order: [u32], row: Row, left: f64, mut out: Vec<u8>) {
+    let reach = left
+    for k in row.first..row.first + row.count {
+        let p = sheet.pieces[order[k].to_u64()]
+        // all characters of the font are as wide as this one
+        let points: u64 = 0
+        for i in p.at..p.at + p.len {
+            if sheet.text[i] & 0xc0 != 0x80 {
+                points += 1
+            }
+        }
+        let wide = std.f64.max((p.x1 - p.x0) / points.to_f64(), 0.2 * row.size)
+        let blanks = std.f64.round((p.x0 - reach) / wide)
+        if k > row.first && blanks < 1.0 {
+            blanks = 1.0
+        }
+        let n: f64 = 0.0
+        while n < blanks && n < 200.0 {
+            out.push(' ')
+            n += 1.0
+        }
+        for i in p.at..p.at + p.len {
+            out.push(sheet.text[i])
+        }
+        reach = p.x1
+    }
+}
+
+/// Whether the text ends, or starts, with an ideograph or kana: those join without a space.
+priv fn cjk_start(t: [u8]) -> bool {
+    t.len() >= 3 && t[0] >= 0xe3 && t[0] <= 0xe9
+}
+
+priv fn cjk_end(t: [u8]) -> bool {
+    let n = t.len()
+    n >= 3 && t[n - 3] >= 0xe3 && t[n - 3] <= 0xe9
+}
+
+/// Appends a line to the block that starts at `from`, undoing a hyphenated word break.
+priv fn add_line(mut out: Vec<u8>, from: u64, line: [u8]) {
+    let n = out.len()
+    if n > from && line.len() > 0 {
+        // `to-German` after `English-` shows that the hyphen belongs to a compound
+        let word = std.bytes.find_byte(line, 0, line.len(), ' ')
+        let compound = std.bytes.find_byte(line, 0, word, '-') < word
+        let small = line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0
+        if n >= from + 3 && out[n - 2] == 0xc2 && out[n - 1] == 0xad {
+            // a soft hyphen shows only where a word is broken
+            out.truncate(n - 2)
+        } else if n >= from + 2 && out[n - 1] == '-' && (is_letter(out[n - 2]) || out[n - 2] >= 0x80) {
+            if small && !compound {
+                out.truncate(n - 1)
+            }
+        } else if !(cjk_end(out.view_of()[from..n]) && cjk_start(line)) {
+            out.push(' ')
+        }
+    }
+    for c in line {
+        out.push(c)
+    }
+}
+
+// ---- What a line says ----
+
+/// The length of the list marker a line starts with, and whether it is numbered.
+pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
+    let n = t.len()
+    if n == 0 {
+        return .None
+    }
+    // bullet characters: • ◦ ▪ ‣ ● ○ ■ □ ➢ ►, the private-use bullets of symbol fonts, and - * · –
+    if t[0] == 0xe2 && n >= 3 {
+        if (t[1] == 0x80 && (t[2] == 0xa2 || t[2] == 0xa3)) || (t[1] == 0x97 && (t[2] == 0xa6 || t[2] == 0x8f || t[2] == 0x8b)) || (t[1] == 0x96 && (t[2] == 0xaa || t[2] == 0xa0 || t[2] == 0xa1 || t[2] == 0xba || t[2] == 0xb6)) || (t[1] == 0x9e && t[2] == 0xa2) {
+            return .Some((3, false))
+        }
+        // a dash and a blank
+        if t[1] == 0x80 && (t[2] == 0x93 || t[2] == 0x94) && n > 4 && t[3] == ' ' {
+            return .Some((3, false))
+        }
+    }
+    if t[0] == 0xef && n >= 3 && (t[1] == 0x82 || t[1] == 0x83) {
+        return .Some((3, false))
+    }
+    if n >= 2 && t[0] == 0xc2 && t[1] == 0xb7 {
+        return .Some((2, false))
+    }
+    if (t[0] == '-' || t[0] == '*') && (n == 1 || t[1] == ' ') {
+        // `* * *` divides sections
+        for c in t {
+            if c != '*' && c != '-' && c != ' ' {
+                return .Some((1, false))
+            }
+        }
+        return .None
+    }
+    // `[12]`, as reference lists number their entries
+    if t[0] == '[' {
+        let k: u64 = 1
+        while k < n && k < 5 && is_digit(t[k]) {
+            k += 1
+        }
+        if k > 1 && k < n && t[k] == ']' && (k + 1 == n || t[k + 1] == ' ') {
+            return .Some((k + 1, true))
+        }
+    }
+    // `(a)`, `(12)`, `(iv)`
+    if t[0] == '(' {
+        let k: u64 = 1
+        while k < n && k < 5 && (is_digit(t[k]) || t[k] >= 'a' && t[k] <= 'z') {
+            k += 1
+        }
+        let word = k > 2 && !is_digit(t[1]) && !is_roman(t[1..k])
+        if k > 1 && k + 1 < n && t[k] == ')' && t[k + 1] == ' ' && !word {
+            return .Some((k + 1, true))
+        }
+    }
+    let i: u64 = 0
+    while i < n && i < 3 && is_digit(t[i]) {
+        i += 1
+    }
+    if i > 0 && i < n && (t[i] == '.' || t[i] == ')') && (i + 1 == n || t[i + 1] == ' ') {
+        return .Some((i + 1, true))
+    }
+    // `a)` and `a.`; a capital with a period is mostly an initial
+    if n > 3 && t[0] >= 'a' && t[0] <= 'z' && (t[1] == ')' || t[1] == '.') && t[2] == ' ' {
+        return .Some((2, true))
+    }
+    .None
+}
+
+priv fn is_roman(t: [u8]) -> bool {
+    for c in t {
+        if c != 'i' && c != 'v' && c != 'x' && c != 'l' {
+            return false
+        }
+    }
+    t.len() > 0
+}
+
+/// Letters of any script and figures in the text.
+priv fn letters_and_figures(line: [u8]) -> (u64, u64) {
+    let letters: u64 = 0
+    let figures: u64 = 0
+    for i in 0..line.len() {
+        let c = line[i]
+        // the lead byte of a letter of any script; 0xe2 starts punctuation and symbols, and from
+        // U+2E80 the radicals of Chinese
+        if is_letter(c) || (c >= 0xc3 && c < 0xf5 && (c != 0xe2 || (i + 1 < line.len() && line[i + 1] >= 0xba))) {
+            letters += 1
+        } else if is_digit(c) {
+            figures += 1
+        }
+    }
+    (letters, figures)
+}
+
+/// Whether the line could be a title: words, not a page or telephone number, and not the caption
+/// of a figure or table.
+priv fn title_like(line: [u8]) -> bool {
+    let (letters, figures) = letters_and_figures(line)
+    letters >= 2 && letters >= figures && !is_caption(line)
+}
+
+/// `Figure 3`, `Table 2.1` and their like in a few languages.
+pub fn is_caption(line: [u8]) -> bool {
+    let words: [str; 17] = ["Figure", "FIGURE", "Fig.", "FIG.", "Table", "TABLE", "Tabelle", "Abbildung", "Tableau", "Figura", "FIGURA", "Tabla", "TABLA", "Cuadro", "\u{420}\u{438}\u{441}.", "\u{56fe}", "\u{56f3}"]
+    for word in words {
+        let n = word.len()
+        if line.len() > n && same_bytes(line[0..n], word) {
+            // a number follows within a few bytes
+            let end = std.num.min(line.len(), n + 5)
+            for i in n..end {
+                if is_digit(line[i]) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Four dots in a row, as they lead to the page number in a table of contents.
+priv fn has_leader(line: [u8]) -> bool {
+    let run: u64 = 0
+    for c in line {
+        if c == '.' {
+            run += 1
+            if run >= 4 {
+                return true
+            }
+        } else if c != ' ' {
+            run = 0
+        }
+    }
+    false
+}
+
+/// How deep a section number goes: 1 for `3 Title` and `3. Title`, 2 for `3.1`, `A.1`; 0 without.
+priv fn section_depth(t: [u8]) -> u64 {
+    let n = t.len()
+    let i: u64 = 0
+    let depth: u64 = 0
+    while i < n {
+        let from = i
+        if depth == 0 && t[i] >= 'A' && t[i] <= 'Z' && i + 1 < n && t[i + 1] == '.' {
+            i += 1
+        } else {
+            while i < n && i - from < 3 && is_digit(t[i]) {
+                i += 1
+            }
+        }
+        if i == from {
+            break
+        }
+        depth += 1
+        if i < n && t[i] == '.' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    // a blank and a word follow
+    if depth > 0 && i + 1 < n && t[i] == ' ' && !is_digit(t[i + 1]) { depth } else { 0 }
+}
+
+/// The last character closes a sentence.
+priv fn ends_sentence(t: [u8]) -> bool {
+    let n = t.len()
+    while n > 0 && (t[n - 1] == ')' || t[n - 1] == '"' || t[n - 1] == '\'') {
+        n -= 1
+    }
+    if n == 0 {
+        return false
+    }
+    let c = t[n - 1]
+    c == '.' || c == '!' || c == '?' || c == ':' || c == ';' || n >= 3 && t[n - 3] == 0xe3 && t[n - 2] == 0x80 && t[n - 1] == 0x82
+}
+
+// ---- Rows into blocks ----
+
+/// The usual gap between the lines of this page's text.
+priv fn line_spacing(rows: Vec<Row>, breaks: Vec<u64>, body: f64) -> f64 {
+    let gaps: Vec<f64> = []
+    for i in 1..rows.len() {
+        let gap = rows[i].top - rows[i - 1].bottom
+        if gap > -0.5 * body && gap < 2.0 * body && std.f64.abs(rows[i].size - body) < 0.15 * body && std.f64.abs(rows[i - 1].size - body) < 0.15 * body && !breaks.contains(i) {
+            gaps.push(gap)
+        }
+        if gaps.len() >= 400 {
+            break
+        }
+    }
+    if gaps.len() < 3 {
+        return 0.4 * body
+    }
+    gaps.sort_by { a, b => order_of_values(a, b) }
+    // the lower third: gaps between lines, not between paragraphs
+    std.f64.max(gaps[gaps.len() / 3], 0.0)
+}
+
+/// Whether the stretch of rows from `from` is set with hanging indents: its indented rows follow
+/// full rows, where the first-line indent of prose follows the short end of a paragraph.
+priv fn hangs(rows: [Row], margin: f64, end: f64, body: f64) -> bool {
+    let after_full: u64 = 0
+    let after_short: u64 = 0
+    let at_margin: u64 = 0
+    for i in 1..rows.len() {
+        let p = rows[i - 1]
+        let row = rows[i]
+        if row.x0 > margin + 0.8 * body && row.x0 < margin + 6.0 * body && p.x0 < row.x0 + 0.5 * body {
+            if p.x0 < margin + 0.6 * body {
+                if p.x1 < end - 0.25 * (end - margin) {
+                    after_short += 1
+                } else {
+                    after_full += 1
+                }
+            }
+        } else if row.x0 < margin + 0.6 * body {
+            at_margin += 1
+        }
+    }
+    after_full >= 3 && after_full > 2 * after_short && at_margin >= 3
+}
+
+/// Groups the rows of a page into blocks.
+pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
+    let out = Blocks {}
+    let rows = reading.rows.view_of()
+    let order = reading.order.view_of()
+    let body = sheet.body_size
+    let spacing = line_spacing(reading.rows, reading.breaks, body)
+    let line: Vec<u8> = []
+    let before: Vec<u8> = []
+    let margin: f64 = 0.0
+    let end: f64 = 0.0
+    let hanging = false
+    let next_break: u64 = 0
+    let apart_before = false
+    for i in 0..rows.len() {
+        let row = rows[i]
+        while next_break < reading.breaks.len() && reading.breaks[next_break] < i {
+            next_break += 1
+        }
+        let broke = i == 0 || next_break < reading.breaks.len() && reading.breaks[next_break] == i
+        if broke {
+            // the edges of the stretch that starts here
+            let to = i + 1
+            let b = next_break
+            while b < reading.breaks.len() && reading.breaks[b] <= i {
+                b += 1
+            }
+            to = if b < reading.breaks.len() { reading.breaks[b] } else { rows.len() }
+            margin = 1000000000.0
+            end = -1000000000.0
+            for k in i..to {
+                if rows[k].stands == STANDS_WORD {
+                    margin = std.f64.min(margin, rows[k].x0)
+                    end = std.f64.max(end, rows[k].x1)
+                }
+            }
+            hanging = hangs(rows[i..to], margin, end, body)
+        }
+        if row.stands == STANDS_TABLE {
+            out.list.push(Block { kind: BLOCK_TABLE, first: i, count: 1, at: row.index, len: 0, size: row.size, bold: false })
+            before.clear()
+            continue
+        }
+        line.clear()
+        row_text(sheet, order, row, mut line)
+        if line.len() == 0 {
+            continue
+        }
+        let head = sheet.pieces[order[row.first].to_u64()]
+        let gap_from = row
+        // the gap after the mark of an item or the number of a section does not count
+        if row.count > 1 && (list_marker(line.view_of()) is .Some(_) || section_depth(line.view_of()) > 0) {
+            gap_from.first += 1
+            gap_from.count -= 1
+        }
+        let set_off = section_depth(line.view_of()) > 0 && row.count > 1 && sheet.pieces[order[row.first + 1].to_u64()].x0 - head.x1 > body
+        let apart = widest_row_gap(sheet, order, gap_from) >= 2.5 * body || has_leader(line.view_of())
+        let marker = list_marker(line.view_of())
+        let n = out.list.len()
+        let joins = false
+        let same = false
+        if n > 0 && !broke && out.list[n - 1].kind != BLOCK_TABLE {
+            let block = out.list[n - 1]
+            let p = rows[i - 1]
+            let large = std.f64.max(row.size / body, 1.0)
+            let gap = row.top - p.bottom
+            let allowed = (spacing + std.f64.max(0.35 * body, 0.3 * spacing)) * large
+            let near = gap <= allowed && gap > -0.8 * row.size
+            same = near && std.f64.abs(row.size - p.size) <= 0.1 * row.size + 0.2
+            // the first word would have had room on the line before: the line was ended on purpose
+            let room = p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
+            let small = line[0] >= 'a' && line[0] <= 'z'
+            let open = !ends_sentence(before.view_of())
+            let ended = room && !(small && open)
+            let short = p.x1 < end - 0.1 * (end - margin)
+            // bold lines next to plain ones are titles or labels
+            if p.bold != row.bold && (p.bold && short || row.bold && ended) {
+                same = false
+            }
+            let titles = row.size > 1.12 * body || row.bold && p.bold && !profile.bold_body
+            if row.mono && p.mono && !profile.mono_body && block.kind != BLOCK_ITEM {
+                joins = same || near
+            } else if row.mono != p.mono && !profile.mono_body && (p.mono && short || row.mono && ended) {
+                joins = false
+            } else if !same || apart || apart_before {
+                joins = false
+            } else if marker is .Some(m) {
+                // a number at the start of a line can be the end of a sentence; a bullet cannot
+                joins = m.1 && open && !room && std.f64.abs(row.x0 - p.x0) < 0.3 * body && block.kind != BLOCK_ITEM
+            } else if titles {
+                joins = !set_off
+            } else if block.kind == BLOCK_ITEM {
+                let further = row.x0 > block.indent + 0.4 * body
+                joins = further && !(ended && row.x0 < p.x0 - 0.5 * body) || !ended && std.f64.abs(row.x0 - block.indent) <= 0.4 * body && open
+            } else if hanging {
+                joins = row.x0 > margin + 0.8 * body
+            } else {
+                let indented = row.x0 > p.x0 + 0.8 * body
+                let outdented = row.x0 < p.x0 - 0.8 * body && block.count > 1
+                joins = !ended && !indented && !outdented
+            }
+        }
+        if joins {
+            let last = out.list[n - 1]
+            if last.kind != BLOCK_CODE && !(row.mono && !profile.mono_body && last.kind != BLOCK_ITEM && rows[last.first].mono) {
+                add_line(mut out.text, last.at, line.view_of())
+            } else {
+                last.kind = BLOCK_CODE
+            }
+            last.count += 1
+            last.len = out.text.len() - last.at
+            last.bold = last.bold && row.bold
+            out.list[n - 1] = last
+        } else {
+            let block = Block { kind: BLOCK_PARAGRAPH, first: i, count: 1, at: out.text.len(), len: line.len(), size: row.size, bold: row.bold, indent: row.x0, set_off }
+            if marker is .Some(m) {
+                block.kind = BLOCK_ITEM
+                block.mark = m.0
+                block.numbered = m.1
+            } else if apart {
+                block.kind = BLOCK_LINE
+            }
+            for c in line {
+                out.text.push(c)
+            }
+            out.list.push(block)
+        }
+        apart_before = apart
+        std.mem.swap(mut before, mut line)
+    }
+    nest_items(mut out, body)
+    out
+}
+
+/// Gives each item the number of items it is nested in, from where it starts.
+priv fn nest_items(mut blocks: Blocks, body: f64) {
+    let open: Vec<f64> = []
+    for i in 0..blocks.list.len() {
+        let b = blocks.list[i]
+        if b.kind != BLOCK_ITEM {
+            open.clear()
+            continue
+        }
+        while open.len() > 0 && open[open.len() - 1] > b.indent - 0.7 * body {
+            open.truncate(open.len() - 1)
+        }
+        // an item far to the right of the one before is in another column, not nested in it
+        if open.len() > 0 && b.indent - open[open.len() - 1] > 8.0 * body {
+            open.clear()
+        }
+        b.depth = open.len()
+        blocks.list[i] = b
+        open.push(b.indent)
+    }
+}
+
+// ---- Headings ----
+
+/// How much of the page is set in (about) this size or a larger one.
+priv fn share_above(sheet: Sheet, reading: Reading, size: f64) -> f64 {
+    let all: u64 = 0
+    let large: u64 = 0
+    for r in reading.rows {
+        all += r.letters
+        if r.size >= size - 0.3 {
+            large += r.letters
+        }
+    }
+    if all == 0 { 0.0 } else { large.to_f64() / all.to_f64() }
+}
+
+/// Whether a block stands out from the text as a title does.
+priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile: Profile) -> bool {
+    let b = blocks.list[i]
+    let body = sheet.body_size
+    if b.kind == BLOCK_TABLE || b.kind == BLOCK_CODE || b.kind == BLOCK_LINE || b.count > 4 || b.len > 200 || b.len == 0 {
+        return false
+    }
+    let text = blocks.text.view_of()[b.at..b.at + b.len]
+    // bullets are not titles, numbers can be
+    if b.kind == BLOCK_ITEM && (!b.numbered || text[0] == '(' || text[0] == '[') || !title_like(text) {
+        return false
+    }
+    let last = text[text.len() - 1]
+    if last == ',' || last == ';' || last == '-' {
+        return false
+    }
+    let ratio = b.size / body
+    let depth = section_depth(text)
+    if ratio >= 1.12 {
+        // a size that sets much of the page is text, however small the rest may be
+        return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2
+    }
+    if ratio < 0.95 {
+        return false
+    }
+    let sentence = last == '.' && b.len > 60
+    // something is set under it: a block that is not a title of the same kind
+    let next = i + 1
+    let after = b.first + b.count
+    let below = if after < reading.rows.len() { reading.rows[after].top - reading.rows[after - 1].bottom } else { 0.0 }
+    let followed = next < blocks.list.len() && (blocks.list[next].kind != BLOCK_LINE || below > 0.6 * body) && !(blocks.list[next].bold && blocks.list[next].size <= b.size + 0.3 && blocks.list[next].kind == BLOCK_PARAGRAPH && next + 1 < blocks.list.len() && blocks.list[next + 1].bold)
+    if b.bold && !profile.bold_body {
+        return b.len <= 120 && !sentence && followed
+    }
+    let first = reading.rows[b.first]
+    let clear = b.first == 0 || first.stands != STANDS_WORD || reading.breaks.contains(b.first) || first.top - reading.rows[b.first - 1].bottom > 0.6 * body
+    let (capitals, small) = cases(text)
+    if capitals >= 4 && small == 0 && b.count <= 2 && b.len <= 100 {
+        return clear && followed && !sentence
+    }
+    // `3.2 Title` in the size of the text, with room above and below
+    if (depth >= 2 || b.set_off) && b.count == 1 && b.len <= 90 && last != '.' && followed {
+        return clear && below > 0.45 * body
+    }
+    false
+}
+
+priv fn cases(t: [u8]) -> (u64, u64) {
+    let capitals: u64 = 0
+    let small: u64 = 0
+    for c in t {
+        if c >= 'A' && c <= 'Z' {
+            capitals += 1
+        } else if c >= 'a' && c <= 'z' || c >= 0xc3 {
+            small += 1
+        }
+    }
+    (capitals, small)
+}
+
+/// The level of a title from the styles of the document: one more than the number of styles that
+/// stand out more. A style seen once, other than the title of the document, does not count.
+priv fn level_of(profile: Profile, size: f64, bold: bool) -> u64 {
+    let title: Option<HeadStyle> = .None
+    for h in profile.heads {
+        if title is .Some(t) {
+            if h.size > t.size + 0.3 {
+                title = .Some(h)
+            }
+        } else {
+            title = .Some(h)
+        }
+    }
+    let level: u64 = 1
+    for h in profile.heads {
+        let is_first = title is .Some(t) && t.size == h.size && t.bold == h.bold
+        if h.uses < 2 && !is_first && profile.pages > 1 {
+            continue
+        }
+        if h.size > size + 0.4 || std.f64.abs(h.size - size) <= 0.4 && h.bold && !bold {
+            level += 1
+        }
+    }
+    std.num.min(level, 6)
+}
+
+/// Marks the headings among the blocks and gives them their levels.
+pub fn mark_headings(sheet: Sheet, reading: Reading, mut blocks: Blocks, profile: Profile) {
+    let titles: Vec<u64> = []
+    for i in 0..blocks.list.len() {
+        if is_title(sheet, reading, blocks, i, profile) {
+            titles.push(i)
+        }
+    }
+    for i in titles {
+        let b = blocks.list[i]
+        b.kind = BLOCK_HEADING
+        b.level = level_of(profile, b.size, b.bold)
+        blocks.list[i] = b
+    }
+}
+
+// ---- The document ----
+
+/// The text without figures, so that running headers that differ in the page number are alike.
+priv fn text_key(t: [u8]) -> u64 {
+    let h: u64 = 1469598103934665603
+    for c in t {
+        if !is_digit(c) && c != ' ' {
+            h = (h ^ c.to_u64()).wrapping_mul(1099511628211)
+        }
+    }
+    h
+}
+
+/// `12`, `- 12 -`, `xii`, `Page 3 of 10`.
+priv fn is_page_number(t: [u8]) -> bool {
+    let (letters, figures) = letters_and_figures(t)
+    if figures > 0 && figures <= 8 {
+        return letters == 0 && t.len() <= 12 || letters <= 8 && t.len() <= 20 && (t[0] == 'P' || t[0] == 'p')
+    }
+    t.len() <= 6 && is_roman(t)
+}
+
+/// The first and last rows of a page that could be running headers and footers: in the outer
+/// eighth of the page.
+priv fn margin_rows(rows: Vec<Row>, height: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = rows.len()
+    for i in 0..std.num.min(n, 3) {
+        if rows[i].bottom < 0.125 * height && rows[i].stands == STANDS_WORD {
+            out.push(i)
+        }
+    }
+    for k in 0..std.num.min(n, 3) {
+        let i = n - 1 - k
+        if rows[i].top > 0.875 * height && rows[i].stands == STANDS_WORD && !out.contains(i) {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// The clear space between a margin row and the page's text.
+priv fn is_clear(rows: Vec<Row>, i: u64, height: f64, body: f64) -> bool {
+    if rows[i].top < 0.5 * height {
+        i + 1 >= rows.len() || rows[i + 1].top - rows[i].bottom > 0.9 * body
+    } else {
+        i == 0 || rows[i].top - rows[i - 1].bottom > 0.9 * body
+    }
+}
+
+/// Splits off the running header and footer. Returns the other pieces.
+pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profile, page: u64, mut header: Reading, mut footer: Reading) -> Vec<u32> {
+    let order: Vec<u32> = []
+    let rows = rows_of(sheet, members.view_of(), mut order)
+    let taken: Vec<u64> = []
+    let line: Vec<u8> = []
+    for i in margin_rows(rows, height) {
+        line.clear()
+        row_text(sheet, order.view_of(), rows[i], mut line)
+        let key = text_key(line.view_of())
+        let clear = is_clear(rows, i, height, sheet.body_size)
+        let twins: u64 = 0
+        let alike: u64 = 0
+        for m in profile.marks {
+            if m.page != page && std.f64.abs(m.y - rows[i].top) < 3.0 {
+                if m.text == key {
+                    twins += 1
+                }
+                if m.clear && std.f64.abs(m.size - rows[i].size) < 0.3 {
+                    alike += 1
+                }
+            }
+        }
+        let outer = i == 0 || i + 1 == rows.len() || taken.contains(i - 1) || taken.contains(i + 1)
+        // the same words at the same height on another page, or a line apart that most pages have there
+        let runs = twins >= 1 || clear && outer && (alike >= 2 && alike * 5 >= profile.pages * 2 || is_page_number(line.view_of()))
+        if runs {
+            taken.push(i)
+        }
+    }
+    let rest: Vec<u32> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if !taken.contains(i) {
+            for k in r.first..r.first + r.count {
+                rest.push(order[k])
+            }
+            continue
+        }
+        let top = r.top < 0.5 * height
+        let moved = r
+        moved.first = if top { header.order.len() } else { footer.order.len() }
+        for k in r.first..r.first + r.count {
+            if top {
+                header.order.push(order[k])
+            } else {
+                footer.order.push(order[k])
+            }
+        }
+        if top {
+            header.breaks.push(header.rows.len())
+            header.rows.push(moved)
+        } else {
+            footer.breaks.push(footer.rows.len())
+            footer.rows.push(moved)
+        }
+    }
+    rest
+}
+
+/// First pass over a sampled page: sizes, weights and margin rows.
+pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, height: f64, page: u64) {
+    profile.pages += 1
+    for p in sheet.pieces {
+        if p.stands != STANDS_WORD {
+            continue
+        }
+        profile.letters += p.len
+        if p.bold {
+            profile.bold_letters += p.len
+        }
+        if p.mono {
+            profile.mono_letters += p.len
+        }
+        let size = std.f64.round(p.size * 2.0) * 0.5
+        let known = for i in 0..profile.sizes.len() {
+            if profile.sizes[i].0 == size {
+                profile.sizes[i] = (size, profile.sizes[i].1 + p.len)
+                break true
+            }
+        } else {
+            false
+        }
+        if !known && profile.sizes.len() < 256 {
+            profile.sizes.push((size, p.len))
+        }
+    }
+    let order: Vec<u32> = []
+    let rows = rows_of(sheet, members.view_of(), mut order)
+    let line: Vec<u8> = []
+    for i in margin_rows(rows, height) {
+        line.clear()
+        row_text(sheet, order.view_of(), rows[i], mut line)
+        profile.marks.push(Mark { page, text: text_key(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
+    }
+}
+
+/// The size of the running text: the largest of the sizes that set at least half as much as the
+/// commonest. Notes and references can hold more letters than the text they belong to.
+pub fn main_size(sizes: Vec<(f64, u64)>) -> f64 {
+    let most: u64 = 0
+    for s in sizes {
+        most = std.num.max(most, s.1)
+    }
+    let size: f64 = 0.0
+    for s in sizes {
+        if s.1 * 2 >= most {
+            size = std.f64.max(size, s.0)
+        }
+    }
+    if size > 1.0 { size } else { 10.0 }
+}
+
+/// After the first pass.
+pub fn Profile.settle(mut profile: Profile) {
+    profile.body = main_size(profile.sizes)
+    profile.bold_body = profile.bold_letters * 2 > profile.letters
+    profile.mono_body = profile.mono_letters * 2 > profile.letters
+}
+
+/// Second pass over a sampled page: the styles of its titles.
+pub fn Profile.note_titles(mut profile: Profile, sheet: Sheet, reading: Reading, blocks: Blocks, page: u64) {
+    for i in 0..blocks.list.len() {
+        if !is_title(sheet, reading, blocks, i, profile) {
+            continue
+        }
+        let b = blocks.list[i]
+        let known = for k in 0..profile.heads.len() {
+            let h = profile.heads[k]
+            if std.f64.abs(h.size - b.size) <= 0.4 && h.bold == b.bold {
+                h.uses += 1
+                profile.heads[k] = h
+                break true
+            }
+        } else {
+            false
+        }
+        if !known && profile.heads.len() < 256 {
+            profile.heads.push(HeadStyle { size: b.size, bold: b.bold, uses: 1, page })
+        }
+    }
+}
