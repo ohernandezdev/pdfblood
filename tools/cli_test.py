@@ -159,6 +159,8 @@ def ceiling() -> None:
     # a reader that takes its time, and one that leaves
     p = subprocess.run(["sh", "-c", '"$0" text --jobs 4 --max-memory 64M "$@" | (sleep 1; cat)', BIN, first, heavy, last], capture_output=True, timeout=30, env=env)
     check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
+    p = subprocess.run([BIN, "text", first, last], capture_output=True, timeout=30, env={**env, "PDFBLOOD_RESUME": "1 1 0 0 1 0 0 1 0"})
+    check("the place of another program", b"first" in p.stdout and b"last" in p.stdout, p.stdout)
     code, _, err = run("text", first, "--max-memory", "10M")
     check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
     for size in ("0", "1G", "300000K", "100000000"):

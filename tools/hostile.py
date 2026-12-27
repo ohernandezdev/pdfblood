@@ -242,8 +242,8 @@ def repeated_work() -> dict[str, bytes]:
     out["crowded-figures"] = pages_with(40, plain, [stream(words([(6 * (i % 100) + 1, 3 * (i // 100) + 1) for i in range(26_000)], 2)), helvetica])
     out["crowded-grid"] = pages_with(60, plain, [stream(grid + words([(9 * (i % 66) + 1, 6 * (i // 66) + 1) for i in range(8500)], 3)), helvetica])
     out["crowded-shades"] = pages_with(60, plain, [stream(shades + words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(8000)], 5)), helvetica])
-    # and the same crowd two thousand times
-    out["crowded-pages"] = pages_with(2000, plain, [stream(words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(60_000)], 9)), helvetica])
+    # and the same crowd again and again, four times what may be arranged
+    out["crowded-pages"] = pages_with(200, plain, [stream(words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(60_000)], 9)), helvetica])
     # the pages sampled for Markdown are held until they are written
     out["crowded-curves"] = pages_with(30, plain, [stream(b"".join(b"%d %d m %d %d %d %d %d %d c f " % (i % 600, i * 7 % 790, i % 50, i % 60, i % 70, i % 80, i % 90, i % 99) for i in range(300_000))), helvetica])
     cut = zlib.compress(b" " * 50_000_000, 9)[:-20]

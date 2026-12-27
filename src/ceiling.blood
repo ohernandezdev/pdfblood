@@ -22,6 +22,7 @@ shareable extern service AddressSpace {
 /// The lists are addresses of strings and end with a 0. Called by the watch, on a thread of its own: the C function is safe there.
 shareable extern service OwnPlace {
     fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr envp: [u64]) -> i32 fails { std.os.Errno } = "execve"
+    fn getpid() -> i32 = "getpid"
     fn leave(status: i32) = "_exit"
 }
 
@@ -238,7 +239,7 @@ priv fn size_text(n: u64) -> str {
 /// Starts the program anew in its own place, with the same arguments. Comes back only when that cannot be done.
 priv fn replace_program(start: Start, to: Resume) needs { OwnPlace } {
     let s = to.summary
-    let place: str = "$RESUME=${to.file} ${to.chunks} ${if to.alone { 1u64 } else { 0u64 }} ${s.files} ${s.failed} ${s.partial} ${s.produced} ${s.first_failure}"
+    let place: str = "$RESUME=${OwnPlace.getpid()} ${to.file} ${to.chunks} ${if to.alone { 1u64 } else { 0u64 }} ${s.files} ${s.failed} ${s.partial} ${s.produced} ${s.first_failure}"
     let mark: str = "$RESUME="
     provide { std.mem.Arena } {
         let argv: Vec<u64> = []
@@ -266,8 +267,9 @@ priv fn replace_program(start: Start, to: Resume) needs { OwnPlace } {
     }
 }
 
-/// The place to go on from, when the program has replaced itself.
-pub fn resumed() -> Resume needs { std.sys.Env } {
+/// The place to go on from, when the program has replaced itself: it keeps its number then, so that what another program
+/// left in the environment is not taken for it.
+pub fn resumed() -> Resume needs { std.sys.Env, OwnPlace } {
     let place = Resume {}
     let Some(text) = std.sys.Env.var(RESUME) else { return place }
     let numbers: Vec<u64> = []
@@ -279,10 +281,10 @@ pub fn resumed() -> Resume needs { std.sys.Env } {
             numbers[numbers.len() - 1] = numbers[numbers.len() - 1] * 10 + (b - '0').to_u64()
         }
     }
-    if numbers.len() != 8 {
+    if numbers.len() != 9 || numbers[0] != OwnPlace.getpid().to_u64() {
         return place
     }
-    Resume { file: numbers[0], chunks: numbers[1], alone: numbers[2] == 1, again: true, summary: Summary { files: numbers[3], failed: numbers[4], partial: numbers[5], produced: numbers[6], first_failure: std.num.min(numbers[7], 255).to_u8() } }
+    Resume { file: numbers[1], chunks: numbers[2], alone: numbers[3] == 1, again: true, summary: Summary { files: numbers[4], failed: numbers[5], partial: numbers[6], produced: numbers[7], first_failure: std.num.min(numbers[8], 255).to_u8() } }
 }
 
 /// The machine's memory in bytes, where it says so.
