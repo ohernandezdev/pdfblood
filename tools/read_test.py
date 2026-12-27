@@ -85,8 +85,13 @@ def main() -> None:
 
     # searching
     code, out, _ = run("read", long, "--find", "ALPHA37 line 4 ")
-    check("find", code == 0 and re.search(r"^page 37: .*alpha37 line 4 ", out, re.M) and "page 36:" not in out, out)
-    check("find offers the page", "alpha37 line 29" in follow(next_commands(out)[0])[1], out)
+    marks = lambda text: re.findall(r"^<!-- page (\d+) -->", text, re.M)
+    check("find shows a short page whole", code == 0 and marks(out) == ["37"] and "alpha37 line 29" in out and next_commands(out) == [], out)
+    code, out, _ = run("read", long, "--find", "line 4 of", "--pages", "20-40")
+    check("find shows lines when many pages match", code == 0 and marks(out) == [] and re.search(r"^page 37: .*alpha37 line 4 ", out, re.M) and "page 19:" not in out, out)
+    check("find offers the pages", "alpha37 line 29" in follow(next_commands(out)[0])[1], out)
+    out = run("read", long, "--find", "line 4 of|alpha37 line 3 ", "--pages", "20-40")[1]
+    check("the best page whole, lines of the others", marks(out) == ["37"] and "page 36: " in out and "page 37: " not in out, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")
@@ -94,10 +99,17 @@ def main() -> None:
     check("find says where the rest is", next_commands(out) != [], out)
 
     out = run("read", long, "--find", "alpha7 line 3 |ALPHA50 line 3 | ")[1]
-    check("find either", [m for m in re.findall(r"^page (\d+):", out, re.M)] == ["7", "50"], out)
+    check("find either", marks(out) == ["7", "50"], out)
+    accents = write("read-accents.pdf", pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+        text_page(b"la comisi\xf3n de Or\xe1n; caf\xe9")]))
+    check("find without accents", "comisi\u00f3n de Or\u00e1n" in run("read", accents, "--find", "COMISION DE ORAN")[1], run("read", accents, "--find", "COMISION DE ORAN"))
+    check("find with accents", "caf\u00e9" in run("read", accents, "--find", "CAF\u00c9")[1], "accents")
     check("find says which is missing", "no match for" not in out and "no match for 'nowhere at all'" in run("read", long, "--find", "Chapter 7|nowhere at all")[1], out)
     out = run("read", long, "--find", "chapter; alpha21 line, nowhere")[1]
-    check("find the closest", "closest have 2 of 4" in out and set(re.findall(r"^page (\d+):", out, re.M)) == {"21"}, out)
+    check("find the closest", "closest have 2 of 4" in out and marks(out) == ["21"], out)
     check("find only separators", run("read", long, "--find", " | ")[0] == 2, "separators")
 
     # scans are named at the top and in place, with what to do

@@ -276,6 +276,16 @@ priv fn page_mark(number: u64, page: ReadPage) -> str {
     mark
 }
 
+/// A page with its mark, as it is printed.
+priv fn push_page(mut out: Vec<u8>, number: u64, page: ReadPage) {
+    push_text(mut out, page_mark(number, page))
+    if page.text.len() > 0 {
+        out.push('\n')
+        push_all(mut out, page.text.view_of())
+        out.push('\n')
+    }
+}
+
 /// The level of a heading line, 0 when it is not one.
 priv fn hashes(line: [u8]) -> u64 {
     let n: u64 = 0
@@ -587,39 +597,104 @@ priv fn Reading.assemble(r: Reading, blocks: Vec<PageBlock>, entries: Vec<Outlin
     push_text(mut out, footer)
 }
 
-/// Matches to print, and the pages they are on.
-priv struct Matches {
-    out: Vec<u8> = []
-    count: u64 = 0
-    pages: Vec<u64> = []
-    /// Those that did not fit.
-    left: u64 = 0
-    left_pages: Vec<u64> = []
+/// Text for searching: lower case, without accents and compatibility forms, so that `Oran` finds
+/// `Orán`, `fi` finds the ligature and a radical finds its character.
+priv struct Folded {
+    text: Vec<u8> = []
+    /// For each byte, where its character starts in the source; one more for the end.
+    from: Vec<u32> = []
 }
 
-priv fn Matches.add(mut m: Matches, page: u64, source: [u8], first: u64, end: u64, limit: u64) -> u64 {
-    let from = if first > AROUND_MATCH { whole_before(source, first - AROUND_MATCH) } else { 0 }
-    let to = whole_before(source, end + AROUND_MATCH)
-    let entry: Vec<u8> = []
-    push_text(mut entry, if from > 0 { "page $page: …" } else { "page $page: " })
-    push_all(mut entry, source[from..to])
-    push_text(mut entry, if to < source.len() { "…\n" } else { "\n" })
-    if m.left == 0 && m.out.len() + entry.len() <= limit {
-        push_all(mut m.out, entry.view_of())
-        m.count += 1
-        if m.pages.len() == 0 || m.pages[m.pages.len() - 1] != page {
-            m.pages.push(page)
+priv fn fold(source: [u8]) -> Folded {
+    let out = Folded {}
+    let l = layout()
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source[i]
+        if b < 0x80 {
+            out.text.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+            out.from.push(i.to_u32())
+            i += 1
+            continue
         }
-    } else {
-        m.left += 1
-        if m.left_pages.len() == 0 || m.left_pages[m.left_pages.len() - 1] != page {
-            m.left_pages.push(page)
+        let end = i + 1
+        while end < source.len() && source[end] >= 0x80 && source[end] < 0xc0 {
+            end += 1
+        }
+        let decomposed: Vec<u32> = []
+        for c in std.text.from_utf8_lossy(source[i..end]).chars() {
+            decompose(l, c, 0, mut decomposed)
+        }
+        let folded: Vec<u8> = []
+        for c in decomposed {
+            // combining accents
+            if c >= 0x300 && c < 0x370 {
+                continue
+            }
+            // typographic quotes and dashes are what people type as ' " -
+            let plain: u32 = if c == 0x2018 || c == 0x2019 { 0x27 } else if c == 0x201c || c == 0x201d { 0x22 } else if c >= 0x2010 && c <= 0x2015 { 0x2d } else { c }
+            push_utf8(mut folded, plain)
+        }
+        // scripts with capitals lie below U+2000, and full-width letters are plain ones by now
+        if b < 0xe2 || folded.len() < end - i {
+            folded = std.bytes.of_str(std.text.lower(std.text.from_utf8_lossy(folded.view_of())))
+        }
+        for c in folded {
+            out.text.push(c)
+            out.from.push(i.to_u32())
+        }
+        i = end
+    }
+    out.from.push(source.len().to_u32())
+    out
+}
+
+/// The matches of one page.
+priv struct PageMatches {
+    page: u64
+    count: u64
+    /// The lines to print; empty when there was no room to keep them.
+    lines: Vec<u8>
+}
+
+/// Matches of one kind: of a phrase, or of the most words.
+priv struct Matches {
+    pages: Vec<PageMatches> = []
+    kept: u64 = 0
+    /// The most phrases that one page has, and the pages with that many, as long as they all fit.
+    top: u64 = 0
+    full: Vec<PageBlock> = []
+    full_bytes: u64 = 0
+    too_many: bool = false
+}
+
+/// The pages that say most about the words are shown whole, up to this size: a reader asks for them
+/// next, and one more exchange costs an agent about as much as 2,000 tokens.
+const WHOLE_PAGES_BYTES: u64 = 8000
+
+/// Adds a page: its lines with matches, and the page itself if it is among the best.
+priv fn Matches.add(mut m: Matches, found: PageMatches, score: u64, whole: PageBlock, limit: u64) {
+    m.kept += found.lines.len()
+    m.pages.push(PageMatches { page: found.page, count: found.count, lines: if m.kept > 2 * limit + WHOLE_PAGES_BYTES { [] } else { found.lines.clone() } })
+    if score > m.top {
+        m.top = score
+        m.full.clear()
+        m.full_bytes = 0
+        m.too_many = false
+    }
+    if score == m.top && !m.too_many {
+        m.full_bytes += whole.text.len()
+        if m.full_bytes > std.num.min(WHOLE_PAGES_BYTES, limit / 2) {
+            // nothing says which of them are better
+            m.too_many = true
+            m.full.clear()
+        } else {
+            m.full.push(whole.clone())
         }
     }
-    to
 }
 
-/// What `--find` looks for, in lower case, and what it has found.
+/// What `--find` looks for, folded, and what it has found.
 priv struct Search {
     /// The parts between `|`: a line with any of them is a match.
     phrases: Vec<Vec<u8>> = []
@@ -631,22 +706,23 @@ priv struct Search {
     /// The lines with the most of the words, and how many that is.
     loose: Matches = Matches {}
     most: u64 = 0
-    /// Room for the matches.
     limit: u64
 }
 
 priv fn Search.new(find: str, limit: u64) -> Search {
     let s = Search { limit }
-    let lowered = std.text.lower(find)
-    for part in lowered.split("|") {
+    let parts = find.split("|")
+    for part in parts {
         if part.trim().len() == 0 {
             continue
         }
         // spaces around a single phrase are part of it
-        s.phrases.push(std.bytes.of_str(if part.len() == lowered.len() { part.clone() } else { part.trim() }))
+        let phrase = fold(std.bytes.of_str(if parts.len() == 1 { part.clone() } else { part.trim() }).view_of())
+        s.phrases.push(phrase.text.clone())
         s.met.push(false)
         for word in part.split(" ") {
-            let bytes = std.bytes.of_str(word)
+            let folded = fold(std.bytes.of_str(word).view_of())
+            let bytes: [u8] = folded.text.view_of()
             let from: u64 = 0
             let end = bytes.len()
             while from < end && is_separator(bytes[from]) {
@@ -656,8 +732,8 @@ priv fn Search.new(find: str, limit: u64) -> Search {
                 end -= 1
             }
             // `of`, `in` and the like are on every line
-            if end - from >= 3 && s.words.len() < MAX_SEARCH_WORDS && !s.words.contains(bytes.view_of()[from..end].to_vec()) {
-                s.words.push(bytes.view_of()[from..end].to_vec())
+            if end - from >= 3 && s.words.len() < MAX_SEARCH_WORDS && !s.words.contains(bytes[from..end].to_vec()) {
+                s.words.push(bytes[from..end].to_vec())
             }
         }
     }
@@ -671,7 +747,7 @@ priv fn is_separator(b: u8) -> bool {
 /// The first place of `what` in `text` from `from` on.
 priv fn place_of(text: [u8], what: [u8], from: u64) -> Option<u64> {
     let at = from
-    while at + what.len() <= text.len() {
+    while what.len() > 0 && at + what.len() <= text.len() {
         if text[at] == what[0] && same(text[at..at + what.len()], what) {
             return .Some(at)
         }
@@ -680,8 +756,22 @@ priv fn place_of(text: [u8], what: [u8], from: u64) -> Option<u64> {
     .None
 }
 
+/// Appends a match with some of its line on each side; returns where the part shown ends.
+priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64) -> u64 {
+    let from = if first > AROUND_MATCH { whole_before(line, first - AROUND_MATCH) } else { 0 }
+    let to = whole_before(line, end + AROUND_MATCH)
+    push_text(mut out, if from > 0 { "page $page: …" } else { "page $page: " })
+    push_all(mut out, line[from..to])
+    push_text(mut out, if to < line.len() { "…\n" } else { "\n" })
+    to
+}
+
 /// Looks for the matches in one page.
-priv fn Search.page(mut s: Search, text: [u8], page: u64) {
+priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
+    let text: [u8] = page.text.view_of()
+    let exact = PageMatches { page: number, count: 0, lines: [] }
+    let loose = PageMatches { page: number, count: 0, lines: [] }
+    let here: Vec<bool> = Vec.filled(s.phrases.len(), false)
     let i: u64 = 0
     while i < text.len() {
         let end = i
@@ -690,17 +780,15 @@ priv fn Search.page(mut s: Search, text: [u8], page: u64) {
         }
         let line = text[i..end]
         i = end + 1
-        let lowered = std.bytes.of_str(std.text.lower(std.text.from_utf8_lossy(line)))
-        // a few letters change length with their case; such a line is shown in lower case
-        let source: [u8] = if lowered.len() == line.len() { line } else { lowered.view_of() }
+        let folded = fold(line)
         let at: u64 = 0
-        while at < lowered.len() {
+        while at < folded.text.len() {
             // the nearest of the phrases
             let first: Option<(u64, u64)> = .None
             for n in 0..s.phrases.len() {
                 let phrase: [u8] = s.phrases[n].view_of()
-                if place_of(lowered.view_of(), phrase, at) is .Some(k) {
-                    s.met[n] = true
+                if place_of(folded.text.view_of(), phrase, at) is .Some(k) {
+                    here[n] = true
                     if first is .Some(f) && f.0 <= k {
                         continue
                     }
@@ -708,18 +796,23 @@ priv fn Search.page(mut s: Search, text: [u8], page: u64) {
                 }
             }
             let .Some(found) = first else { break }
+            let shown = push_match(mut exact.lines, number, line, folded.from[found.0].to_u64(), folded.from[found.1].to_u64())
+            exact.count += 1
             // other matches in what is shown for this one are not repeated
-            at = std.num.max(s.exact.add(page, source, found.0, found.1, s.limit), found.1)
+            at = found.1
+            while at < folded.text.len() && folded.from[at].to_u64() < shown {
+                at += 1
+            }
         }
         // once there is a match, near misses are of no use
-        if s.exact.count + s.exact.left > 0 {
+        if s.exact.pages.len() > 0 || exact.count > 0 {
             continue
         }
         let count: u64 = 0
-        let from = lowered.len()
+        let from = folded.text.len()
         let to: u64 = 0
         for word in s.words {
-            if place_of(lowered.view_of(), word.view_of(), 0) is .Some(k) {
+            if place_of(folded.text.view_of(), word.view_of(), 0) is .Some(k) {
                 count += 1
                 from = std.num.min(from, k)
                 to = std.num.max(to, k + word.len())
@@ -731,18 +824,38 @@ priv fn Search.page(mut s: Search, text: [u8], page: u64) {
         if count > s.most {
             s.most = count
             s.loose = Matches {}
+            loose = PageMatches { page: number, count: 0, lines: [] }
         }
         // words far apart in a long paragraph: its first part is shown
-        let _ = s.loose.add(page, source, from, std.num.min(to, from + 3 * AROUND_MATCH), s.limit)
+        let last = std.num.min(to, from + 3 * AROUND_MATCH)
+        let _ = push_match(mut loose.lines, number, line, folded.from[from].to_u64(), folded.from[last].to_u64())
+        loose.count += 1
+    }
+    if exact.count == 0 && loose.count == 0 {
+        return
+    }
+    let whole = PageBlock { page: number, text: [] }
+    push_page(mut whole.text, number, page)
+    if exact.count > 0 {
+        let score: u64 = 0
+        for n in 0..here.len() {
+            if here[n] {
+                score += 1
+                s.met[n] = true
+            }
+        }
+        s.exact.add(exact, score, whole, s.limit)
+    } else {
+        s.loose.add(loose, 1, whole, s.limit)
     }
 }
 
-/// The answer to `--find`.
+/// The answer to `--find`: the lines with matches, and the best pages whole if they are short.
 priv fn Reading.found(r: Reading, find: str, s: Search, mut out: Vec<u8>) {
     push_text(mut out, r.header(true))
-    let exact = s.exact.count + s.exact.left > 0
-    let m = if exact { s.exact.clone() } else { s.loose.clone() }
-    if m.count + m.left == 0 {
+    let exact = s.exact.pages.len() > 0
+    let m: view Matches = if exact { s.exact } else { s.loose }
+    if m.pages.len() == 0 {
         push_text(mut out, "<!-- no match; try other words -->\n")
         return
     }
@@ -750,9 +863,7 @@ priv fn Reading.found(r: Reading, find: str, s: Search, mut out: Vec<u8>) {
         let most = s.most
         let all = s.words.len()
         push_text(mut out, "<!-- no line has these words together; the closest have $most of $all: -->\n")
-    }
-    push_all(mut out, m.out.view_of())
-    if exact {
+    } else {
         for n in 0..s.phrases.len() {
             if !s.met[n] {
                 let phrase = shell_word(s.phrases[n].view_of())
@@ -760,17 +871,49 @@ priv fn Reading.found(r: Reading, find: str, s: Search, mut out: Vec<u8>) {
             }
         }
     }
-    if m.left == 0 {
-        let list = page_list(m.pages.view_of(), true)
-        push_text(mut out, r.command("--pages $list"))
+    let whole: Vec<u64> = []
+    let whole_bytes: u64 = 0
+    for b in m.full {
+        whole.push(b.page)
+        whole_bytes += b.text.len()
+    }
+    // room for the notes that follow
+    let used = out.len() + whole_bytes + std.num.min(r.limit / 4, 1500)
+    let room = if used < r.limit { r.limit - used } else { 0 }
+    let lines: u64 = 0
+    let partly: Vec<u64> = []
+    let left: u64 = 0
+    let left_pages: Vec<u64> = []
+    for p in m.pages {
+        if whole.contains(p.page) {
+            continue
+        }
+        if left == 0 && p.lines.len() > 0 && lines + p.lines.len() <= room {
+            push_all(mut out, p.lines.view_of())
+            lines += p.lines.len()
+            partly.push(p.page)
+        } else {
+            left += p.count
+            left_pages.push(p.page)
+        }
+    }
+    for b in m.full {
+        out.push('\n')
+        push_all(mut out, b.text.view_of())
+    }
+    if left_pages.len() == 0 {
+        if partly.len() > 0 {
+            let list = page_list(partly.view_of(), true)
+            push_text(mut out, "\n")
+            push_text(mut out, r.command("--pages $list"))
+        }
         return
     }
-    let left = m.left
-    let where = page_words(m.left_pages.view_of())
-    push_text(mut out, "<!-- $left more matches are not shown, on $where -->\n")
-    let list = page_list(m.left_pages.view_of(), true)
-    if m.left_pages.len() == 1 && (m.pages.len() == 0 || m.pages[0] == m.left_pages[0]) {
-        // the same search on that page would stop at the same place
+    let where = page_words(left_pages.view_of())
+    push_text(mut out, "\n<!-- $left more matches are not shown, on $where -->\n")
+    let list = page_list(left_pages.view_of(), true)
+    if partly.len() == 0 {
+        // the first of these pages has more matches than fit: the same search would stop there again
         push_text(mut out, r.command("--pages $list"))
     } else {
         let word = shell_word(std.bytes.of_str(find).view_of())
@@ -866,8 +1009,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     }
     let store = FontStore.new()
     let searching = o.find.len() > 0
-    // room for the header and the notes after the matches
-    let search = Search.new(o.find, limit - std.num.min(limit / 2, 1500))
+    let search = Search.new(o.find, limit)
     let whole_file = o.pages.len() == 0
     let blocks: Vec<PageBlock> = []
     let entries: Vec<OutlineEntry> = []
@@ -887,7 +1029,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
             page_error_line(mut chunk.err, job, number, e)
         }
         if searching {
-            search.page(page.text.view_of(), number)
+            search.page(page, number)
             continue
         }
         if whole_file && entries.len() < MAX_OUTLINE_ENTRIES {
@@ -900,12 +1042,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         if k > 0 {
             block.text.push('\n')
         }
-        push_text(mut block.text, page_mark(number, page))
-        if page.text.len() > 0 {
-            block.text.push('\n')
-            push_all(mut block.text, page.text.view_of())
-            block.text.push('\n')
-        }
+        push_page(mut block.text, number, page)
         held += block.text.len()
         if held > limit {
             complete = false
