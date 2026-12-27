@@ -1,0 +1,289 @@
+// Looks at a page for writing that its text does not have: in pictures, and drawn as shapes.
+namespace pdfblood
+
+/// A part of the page with writing on it that was not read.
+@derive(Copy)
+pub struct UnreadArea {
+    box: Box4
+    letters: u64
+    /// In a picture, and not drawn as shapes.
+    picture: bool
+}
+
+pub struct Sight {
+    areas: Vec<UnreadArea> = []
+    /// About how many letters there are in the pictures, and how many of them were not read.
+    letters: u64 = 0
+    unread: u64 = 0
+    /// Letters drawn as shapes and not read.
+    drawn: u64 = 0
+    /// Pictures that could not be decoded.
+    closed: Vec<u64> = []
+    log: str = ""
+}
+
+/// The side of a cell of the map of what was read, in canvas samples.
+const CELL: u64 = 4
+
+/// The parts of the canvas under characters that were read.
+priv struct ReadMap {
+    across: u64
+    down: u64
+    cells: Vec<bool>
+}
+
+priv fn read_map(page: PageContent, width: u64, height: u64, scale: f64) -> ReadMap {
+    let map = ReadMap { across: width / CELL + 1, down: height / CELL + 1, cells: [] }
+    map.cells = Vec.filled(map.across * map.down, false)
+    let box = page.geometry.box
+    let work: u64 = 0
+    for c in page.chars {
+        let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if t.len() == 0 || is_blank(t) || !readable_text(t) {
+            continue
+        }
+        // fonts often place their box a little above or below the letter
+        let slack = (c.bottom - c.top) * 0.25
+        let x0 = map.cell(c.x0 - box.x0, scale, map.across)
+        let x1 = map.cell(c.x1 - box.x0, scale, map.across)
+        let y0 = map.cell(c.top - slack - box.y0, scale, map.down)
+        let y1 = map.cell(c.bottom + slack - box.y0, scale, map.down)
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 {
+                map.cells[y * map.across + x] = true
+            }
+        }
+        work += (y1 - y0 + 1) * (x1 - x0 + 1)
+        if work > 50_000_000 {
+            break
+        }
+    }
+    map
+}
+
+priv fn ReadMap.cell(map: ReadMap, v: f64, scale: f64, count: u64) -> u64 {
+    std.f64.clamp(v * scale / CELL.to_f64(), 0.0, (count - 1).to_f64()).to_u64()
+}
+
+/// Whether most of a line lies under characters that were read.
+priv fn ReadMap.covers(map: ReadMap, l: WritingLine) -> bool {
+    let x0 = l.x0.to_u64() / CELL
+    let x1 = l.x1.to_u64() / CELL
+    let y0 = l.y0.to_u64() / CELL
+    let y1 = l.y1.to_u64() / CELL
+    let met: u64 = 0
+    let all: u64 = 0
+    // along the longer side, a step counts when any cell across it was read
+    if x1 - x0 >= y1 - y0 {
+        for x in x0..x1 + 1 {
+            all += 1
+            for y in y0..y1 + 1 {
+                if x < map.across && y < map.down && map.cells[y * map.across + x] {
+                    met += 1
+                    break
+                }
+            }
+        }
+    } else {
+        for y in y0..y1 + 1 {
+            all += 1
+            for x in x0..x1 + 1 {
+                if x < map.across && y < map.down && map.cells[y * map.across + x] {
+                    met += 1
+                    break
+                }
+            }
+        }
+    }
+    met * 5 >= all * 2
+}
+
+priv fn turned(l: WritingLine) -> WritingLine {
+    WritingLine { x0: l.y0, y0: l.x0, x1: l.y1, y1: l.x1, height: l.height, marks: l.marks, letters: l.letters, light: l.light }
+}
+
+priv fn letters_in(lines: Vec<WritingLine>) -> u64 {
+    let n: u64 = 0
+    for l in lines {
+        n += l.letters.to_u64()
+    }
+    n
+}
+
+/// Keeps the reading direction that finds more letters; `down` holds lines of the turned picture.
+priv fn better(move across: Vec<WritingLine>, move down: Vec<WritingLine>) -> Vec<WritingLine> {
+    if letters_in(across) >= letters_in(down) {
+        return across
+    }
+    let out: Vec<WritingLine> = []
+    for l in down {
+        out.push(turned(l))
+    }
+    out
+}
+
+/// Shapes the size of letters, as marks on the canvas.
+priv fn shape_marks(page: PageContent, scale: f64, width: u64, height: u64, turn: bool) -> Vec<Mark> {
+    let box = page.geometry.box
+    let marks: Vec<Mark> = []
+    for s in page.shapes {
+        if s.kind != SHAPE_CURVE || s.count < 4 {
+            continue
+        }
+        let filled = s.paint & PAINT_FILL != 0 && s.paint & PAINT_FILL_CLEAR == 0
+        let stroked = s.paint & PAINT_STROKE != 0 && s.paint & PAINT_STROKE_CLEAR == 0
+        if !filled && !stroked {
+            continue
+        }
+        let x0 = (s.x0 - box.x0) * scale
+        let y0 = (s.top - box.y0) * scale
+        let x1 = (s.x1 - box.x0) * scale
+        let y1 = (s.bottom - box.y0) * scale
+        if !(x0 >= 0.0 && y0 >= 0.0 && x1 < width.to_f64() && y1 < height.to_f64()) {
+            continue
+        }
+        let w = x1 - x0
+        let h = y1 - y0
+        let tall = if turn { w } else { h }
+        let wide = if turn { h } else { w }
+        // the letters of a title can be large; joined writing is long
+        if tall < 4.0 || tall > 120.0 || wide > 8.0 * tall {
+            continue
+        }
+        if marks.len() >= 200_000 {
+            break
+        }
+        let m = Mark { x0: x0.to_u32(), y0: y0.to_u32(), x1: std.f64.ceil(x1).to_u32() + 1, y1: std.f64.ceil(y1).to_u32() + 1, area: 1, ink: 0 }
+        marks.push(if turn { Mark { x0: m.y0, y0: m.x0, x1: m.y1, y1: m.x1, area: 1, ink: 0 } } else { m })
+    }
+    marks
+}
+
+/// Adds a line to the area of its picture, or to that of the drawing.
+priv fn add_area(mut areas: Vec<UnreadArea>, box: Box4, letters: u64, picture: bool, home: u64, mut homes: Vec<u64>) {
+    for k in 0..areas.len() {
+        if homes[k] == home {
+            let a = areas[k]
+            areas[k] = UnreadArea {
+                box: Box4 { x0: std.f64.min(a.box.x0, box.x0), y0: std.f64.min(a.box.y0, box.y0), x1: std.f64.max(a.box.x1, box.x1), y1: std.f64.max(a.box.y1, box.y1) },
+                letters: a.letters + letters,
+                picture,
+            }
+            return
+        }
+    }
+    if areas.len() < 64 {
+        areas.push(UnreadArea { box, letters, picture })
+        homes.push(home)
+    }
+}
+
+priv fn Sight.note(mut s: Sight, l: WritingLine, scale: f64, page: PageContent, covered: bool, picture: bool) {
+    let home: i64 = -1
+    let x = (l.x0 + l.x1).to_f64() * 0.5 / scale + page.geometry.box.x0
+    let y = (l.y0 + l.y1).to_f64() * 0.5 / scale + page.geometry.box.y0
+    let k = page.images.len()
+    while k > 0 {
+        k -= 1
+        let b = page.images[k].seen
+        if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 { home = k.to_i64(); break }
+    }
+    let comma = if s.log.len() > 0 { "," } else { "" }
+    let a = l.x0; let b = l.y0; let c = l.x1; let d = l.y1; let e = l.height; let f = l.marks; let g = l.letters; let h = 0u32; let i = 0u32; let j = 9u32; let m = l.light
+    let p = if home >= 0 { page.images[home.to_u64()].seen } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+    let q = (p.x1 - p.x0).to_i64(); let r = (p.y1 - p.y0).to_i64()
+    s.log.push("$comma[$a,$b,$c,$d,$e,$f,$g,$h,$i,$j,$m,$covered,$picture,$home,$scale,$q,$r]")
+}
+
+pub fn look_at(mut doc: Document, page: PageContent) -> Sight {
+    let sight = Sight {}
+    let box = page.geometry.box
+    let across = box.x1 - box.x0
+    let down = box.y1 - box.y0
+    if across <= 0.0 || down <= 0.0 {
+        return sight
+    }
+    let homes: Vec<u64> = []
+    let left = doc.looks_left
+    let painted = paint_pictures(mut doc, page, mut left)
+    doc.looks_left = left
+    if painted is .Some(canvas) {
+        for k in canvas.unread {
+            sight.closed.push(k)
+        }
+        if canvas.painted > 0 {
+            let map = read_map(page, canvas.width, canvas.height, canvas.scale)
+            let level: Vec<WritingLine> = []
+            writing_lines(canvas.data.view_of(), canvas.width, canvas.height, mut level)
+            let upright: Vec<WritingLine> = []
+            let turn: Vec<u8> = Vec.filled(canvas.data.len(), 0u8)
+            for y in 0..canvas.height {
+                for x in 0..canvas.width {
+                    turn[x * canvas.height + y] = canvas.data[y * canvas.width + x]
+                }
+            }
+            writing_lines(turn.view_of(), canvas.height, canvas.width, mut upright)
+            for l in better(move level, move upright) {
+                sight.letters += l.letters.to_u64()
+                sight.note(l, canvas.scale, page, map.covers(l), true)
+                if map.covers(l) {
+                    continue
+                }
+                sight.unread += l.letters.to_u64()
+                let area = Box4 {
+                    x0: box.x0 + l.x0.to_f64() / canvas.scale,
+                    y0: box.y0 + l.y0.to_f64() / canvas.scale,
+                    x1: box.x0 + l.x1.to_f64() / canvas.scale,
+                    y1: box.y0 + l.y1.to_f64() / canvas.scale,
+                }
+                // the last picture painted there
+                let home: u64 = 0
+                let x = (area.x0 + area.x1) * 0.5
+                let y = (area.y0 + area.y1) * 0.5
+                let k = if page.images.len() > 5000 { 0 } else { page.images.len() }
+                while k > 0 {
+                    k -= 1
+                    let b = page.images[k].seen
+                    if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                        home = k + 1
+                        break
+                    }
+                }
+                add_area(mut sight.areas, area, l.letters.to_u64(), true, home, mut homes)
+            }
+        }
+    }
+    if page.shapes.len() >= 8 {
+        let scale = std.f64.max(std.f64.min(1.5, 1700.0 / std.f64.max(across, down)), 900.0 / std.f64.max(across, down))
+        let width = std.f64.ceil(across * scale).to_u64() + 1
+        let height = std.f64.ceil(down * scale).to_u64() + 1
+        let level: Vec<WritingLine> = []
+        let marks = shape_marks(page, scale, width, height, false)
+        writing_rows(mut marks, height, 1, false, mut level)
+        let upright: Vec<WritingLine> = []
+        let turn = shape_marks(page, scale, width, height, true)
+        writing_rows(mut turn, width, 1, false, mut upright)
+        let lines = better(move level, move upright)
+        if lines.len() > 0 {
+            let map = read_map(page, width, height, scale)
+            for found in lines {
+                // a shape is one letter at most, however wide
+                let l = found
+                l.letters = found.marks
+                sight.note(l, scale, page, map.covers(l), false)
+                if map.covers(l) {
+                    continue
+                }
+                sight.drawn += l.letters.to_u64()
+                let area = Box4 {
+                    x0: box.x0 + l.x0.to_f64() / scale,
+                    y0: box.y0 + l.y0.to_f64() / scale,
+                    x1: box.x0 + l.x1.to_f64() / scale,
+                    y1: box.y0 + l.y1.to_f64() / scale,
+                }
+                add_area(mut sight.areas, area, l.letters.to_u64(), false, std.u64.MAX, mut homes)
+            }
+        }
+    }
+    sight
+}
