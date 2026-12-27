@@ -123,6 +123,7 @@ pub struct Document {
     index_bytes: u64 = 0
     /// Objects that could not be read, counted every time one is asked for.
     broken_hits: u64 = 0
+    layers: Layers = Layers {}
     /// Set when a limit left something out.
     limit_hits: u64 = 0
     too_many_objects: bool = false
@@ -133,6 +134,10 @@ pub struct Document {
     /// Decoded content streams asked for more than once, so they are inflated no more than twice.
     kept: Map<u64, Vec<u8>> = []
     kept_bytes: u64 = 0
+    /// Whether the checksum of the stream decoded last was there and right.
+    checked: bool = false
+    /// The kept streams of which that is true.
+    kept_checked: Map<u64, bool> = []
     asked: Map<u64, u64> = []
     limits: Limits
     /// Bytes of the fonts loaded so far.
@@ -339,6 +344,16 @@ pub fn Document.get_int(mut doc: Document, dict: u32, key: str) -> Option<i64> {
     doc.objs.int(h)
 }
 
+/// Whether a reference leads to an object that the file does not have. By the standard it is null then.
+pub fn Document.leads_nowhere(doc: Document, h: u32) -> bool {
+    let node = doc.objs.node(h)
+    if node.kind != .Ref {
+        return false
+    }
+    let num = node.a.to_u64()
+    num >= doc.xref.len() || (doc.xref[num].kind != ENTRY_AT && doc.xref[num].kind != ENTRY_PACKED)
+}
+
 /// The object numbered `num`, parsed on first use.
 pub fn Document.load(mut doc: Document, num: u64) -> u32 {
     // whoever asks for an object the file does not hold loses something: it counts as broken
@@ -418,6 +433,13 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
     let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else { return .None }
     let _ = doc.spend(found.end - offset)
     if found.num != num {
+        let other = found.num
+        if !doc.scanned && doc.rules.has(RULE_OFFSET_RECOVERY) && other < doc.xref.len() && doc.xref[other].kind == ENTRY_AT && doc.xref[other].offset == offset {
+            // the table has the object that stands here under its own number too: this one was never written
+            doc.xref[num].kind = ENTRY_UNSET
+            doc.state[num] = LOAD_BROKEN
+            return .Some(0)
+        }
         return .None
     }
     if found.cut && !found.too_deep {
@@ -428,7 +450,8 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
     if found.too_deep || doc.objs.full {
         doc.limit_hits += 1
     }
-    if found.junk {
+    // what is odd in the dictionary of a picture costs no text
+    if found.junk && !doc.objs.is_name(doc.objs.lookup(found.value, "Subtype"), "Image") {
         doc.state[num] = LOAD_SUSPECT
     }
     let gen = if found.gen > 65535 { 65535 } else { found.gen }
@@ -681,6 +704,7 @@ priv fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec
 
 /// Decodes a stream to at most `max_out` bytes.
 pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decoded {
+    doc.checked = false
     let .Some(info) = doc.objs.stream_data(h) else { return Decoded { data: [], status: DECODE_DAMAGED } }
     let status: u32 = if info.cut { DECODE_DAMAGED } else { 0 }
     let steps = doc.filter_steps(h, mut status)
@@ -699,8 +723,48 @@ pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decode
         return Decoded { data: raw, status }
     }
     let data = decode_chain(raw.view_of(), steps.view_of(), max_out, mut status)
+    doc.checked = status == DECODE_CHECKED
+    status &= ~DECODE_CHECKED
     let _ = doc.spend(data.len())
     Decoded { data, status }
+}
+
+/// What a broken Flate stream holds before the place where it breaks. The library gives nothing of data that is wrong, but
+/// it does of data that ends early: the longest beginning of the input that holds no fault is looked for by halves. Every
+/// try stops at the break if not before, so none takes more than the last good one, which is what they are charged.
+pub fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8> {
+    let .Some(info) = doc.objs.stream_data(h) else { return [] }
+    let status: u32 = 0
+    let steps = doc.filter_steps(h, mut status)
+    if status != 0 || steps.len() != 1 || steps[0].filter != FILTER_FLATE || steps[0].predictor > 1 {
+        return []
+    }
+    let raw = doc.raw_stream(h, info)
+    if raw.len() < 2 {
+        return []
+    }
+    let input = raw.view_of()[2..]
+    // the content of a page is not larger; a break in more than that is left alone
+    let most = std.num.min(max_out, 16_000_000)
+    let options = std.compress.deflate.Options { max_out: most, max_blocks: 1_000_000_000, size_hint: 0 }
+    let best: Vec<u8> = []
+    let good: u64 = 0
+    let bad = input.len()
+    let tries: u64 = 0
+    while bad - good > 1 {
+        tries += 1
+        let middle = good + (bad - good) / 2
+        let out: Vec<u8> = []
+        let tried = try std.compress.deflate.inflate_prefix_into(input[..middle], options, 32768, mut out)
+        if tried is .Ok(_) {
+            good = middle
+            best = out
+        } else {
+            bad = middle
+        }
+    }
+    let _ = doc.spend(tries * (good + best.len()))
+    best
 }
 
 /// Decodes a stream that is only looked at. The work is taken off what is left for looking, so that pictures never cost
@@ -1175,11 +1239,12 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
         doc.encrypt = t.encrypt
         doc.set_id(t.id)
     }
-    doc.index_packed_objects()
+    doc.index_packed_objects(better && !keep)
 }
 
-/// After a scan: objects held in object streams, for numbers not defined otherwise.
-priv fn Document.index_packed_objects(mut doc: Document) {
+/// After a scan: objects held in object streams. With `newest` the version that stands last in the file counts, for an
+/// update is written after what it changes; else they serve for numbers not defined otherwise.
+priv fn Document.index_packed_objects(mut doc: Document, newest: bool) {
     if doc.encrypt != 0 && doc.security is .None {
         return
     }
@@ -1197,6 +1262,26 @@ priv fn Document.index_packed_objects(mut doc: Document) {
                 containers.push(num)
             }
         }
+    }
+    if newest {
+        // the place of a stream is that of the objects in it
+        let places: Vec<(u64, u64)> = []
+        for num in containers {
+            places.push((doc.xref[num].offset, num))
+        }
+        places.sort_by { a, b => a.0.cmp(b.0) }
+        for place in places {
+            let .Some(slot) = doc.object_stream(place.1) else { continue }
+            for k in 0..doc.packed[slot].numbers.len() {
+                let held = doc.packed[slot].numbers[k]
+                let known = held < doc.xref.len() && doc.xref[held].kind != ENTRY_UNSET
+                // streams come in the order of the file, so an entry in one of them is older
+                if held != place.1 && (!known || doc.xref[held].kind == ENTRY_PACKED || doc.xref[held].offset < place.0) {
+                    doc.set_entry(held, XEntry { kind: ENTRY_PACKED, index: k.to_u32(), offset: place.1 })
+                }
+            }
+        }
+        return
     }
     for num in containers {
         if doc.object_stream(num) is .Some(slot) {
@@ -1374,7 +1459,7 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
     }
     doc.open_encryption(password)?
     if doc.encrypt != 0 && doc.scanned {
-        doc.index_packed_objects()
+        doc.index_packed_objects(false)
     }
     if doc.xref.len() == 0 {
         fail PdfError.new(.InvalidPdf, "not a PDF: it has no objects")

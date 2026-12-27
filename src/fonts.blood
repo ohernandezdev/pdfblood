@@ -72,6 +72,8 @@ pub struct Font {
     identity: u8 = 0
     cid_text: u8 = 4
     unicode: UnicodeMap = UnicodeMap.new()
+    /// Of a map of characters that has lost something: the codes that are not in it.
+    unmapped: Vec<bool> = []
     glyphs: Vec<GlyphChar> = []
     /// The CID to Unicode table of the collection: its constant, offset and length.
     collection: [u64; 3] = [0u64, 0, 0]
@@ -479,13 +481,15 @@ priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: 
 
 priv fn Font.to_unicode(mut f: Font, mut doc: Document, stream: u32) {
     let data = stream_bytes(mut doc, stream)
+    let checked = doc.checked
     f.unicode.room = doc.room()
+    f.unicode.one_byte = doc.rules.has(RULE_ONE_BYTE_MAPS)
     f.unicode.parse(data.view_of())
     let _ = doc.spend(ENTRY_WORK * f.unicode.entries.len())
     f.unicode.finish()
-    if f.unicode.odd {
-        doc.broken_hits += 1
-    }
+    // an odd map is only a loss where a code that is shown is not in it: `check_codes` tells. One that passed its
+    // checksum has lost nothing
+    f.unicode.odd = f.unicode.odd && !checked
     if f.unicode.cut {
         doc.limit_hits += 1
     }
@@ -586,6 +590,11 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
                     f.pool.push(f.unicode.pool[i])
                 }
                 f.codes[code] = f.piece_of(from)
+            }
+        }
+        if f.unicode.odd {
+            for code in 0u32..256 {
+                f.unmapped.push(f.unicode.find(code) is .None)
             }
         }
         // the table of codes has what is needed of it

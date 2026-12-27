@@ -161,6 +161,8 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
     let s = Shrink.new(width, factor)
     let row: Vec<u8> = Vec.filled(width, 0u8)
     let table = b.kind == BRIGHT_TABLE
+    // of a palette the numbers are turned round, not the colours
+    let turned = if inverted && table { (1u64 << bits) - 1 } else { 0 }
     let flip = inverted && !table
     // a sample of fewer than 8 bits, spread over 0 to 255
     let full = if table || bits >= 8 { 1u64 } else { 255 / ((1u64 << bits) - 1) }
@@ -172,7 +174,7 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
         let line: [u8] = data[y * stride..(y + 1) * stride]
         if bits == 8 && b.parts == 1 && !flip {
             for x in 0..width {
-                row[x] = if table { b.table[line[x].to_u64()] } else if b.kind == BRIGHT_INK { 255 - line[x] } else { line[x] }
+                row[x] = if table { b.table[line[x].to_u64() ^ turned] } else if b.kind == BRIGHT_INK { 255 - line[x] } else { line[x] }
             }
         } else if bits == 8 && b.kind == BRIGHT_RGB && !flip {
             for x in 0..width {
@@ -185,12 +187,40 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
                     let v = if bits >= 8 { line[at / 8] } else { (((line[at / 8].to_u64() >> (8 - bits - at % 8)) & ((1u64 << bits) - 1)) * full).to_u8() }
                     parts[k] = if flip { 255 - v } else { v }
                 }
-                row[x] = if table { b.table[parts[0].to_u64()] } else { b.of(parts[0..b.parts]) }
+                row[x] = if table { b.table[(parts[0].to_u64() ^ turned) & 255] } else { b.of(parts[0..b.parts]) }
             }
         }
         s.add_row(row.view_of())
     }
     Shrink.finish(move s)
+}
+
+/// Gives a picture of two kinds of samples the brightness of its two colours: a palette or an ink may make 0 the light one.
+priv fn Document.tone(mut doc: Document, mut grey: Grey, object: u32, stencil: bool, inverted: bool) {
+    let zero: u8 = 0
+    let one: u8 = 255
+    if !stencil {
+        let space = doc.get(object, "ColorSpace")
+        if brightness_of(mut doc, space, 0) is .Some(b) {
+            if b.kind == BRIGHT_TABLE {
+                zero = b.table[0]
+                one = b.table[1]
+            } else if b.kind == BRIGHT_INK {
+                std.mem.swap(mut zero, mut one)
+            }
+        }
+    }
+    if inverted {
+        std.mem.swap(mut zero, mut one)
+    }
+    if zero == 0 && one == 255 {
+        return
+    }
+    for i in 0..grey.data.len() {
+        // averages of the two lie between their colours
+        let share = grey.data[i].to_u32()
+        grey.data[i] = ((one.to_u32() * share + zero.to_u32() * (255 - share) + 127) / 255).to_u8()
+    }
 }
 
 /// The brightness of a picture object, at least `least` samples wide when it has them. Nothing when
@@ -253,11 +283,22 @@ priv fn grey_of(mut doc: Document, object: u32, least: u64, mut cramped: bool) -
     let stencil = doc.objs.boolean(mask) ?? false
     if same_bytes(c, "DCTDecode") || same_bytes(c, "DCT") {
         let space = doc.get(object, "ColorSpace")
+        let colours = brightness_of(mut doc, space, 0)
+        if colours is .Some(b) {
+            if b.kind == BRIGHT_TABLE {
+                // numbers of colours cannot be averaged: the picture is taken in full
+                let .Some(grey) = jpeg_grey(stream.data.view_of(), w, !inverted, most, mut cramped, mut doc.looks_left) else { return .None }
+                for i in 0..grey.data.len() {
+                    grey.data[i] = b.table[(if inverted { 255 - grey.data[i] } else { grey.data[i] }).to_u64()]
+                }
+                return .Some(grey)
+            }
+        }
         let grey = jpeg_grey(stream.data.view_of(), least, !inverted, most, mut cramped, mut doc.looks_left)
         // a single part can still be an amount of ink
         let ink = doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Separation")
         let four = false
-        if brightness_of(mut doc, space, 0) is .Some(b) {
+        if colours is .Some(b) {
             four = b.parts == 4
         }
         if grey is .Some(g) && !four && ink != inverted {
@@ -277,11 +318,7 @@ priv fn grey_of(mut doc: Document, object: u32, least: u64, mut cramped: bool) -
             return .None
         }
         let .Some(grey) = Shrink.finish(move s) else { return .None }
-        if inverted {
-            for i in 0..grey.data.len() {
-                grey.data[i] = 255 - grey.data[i]
-            }
-        }
+        doc.tone(mut grey, object, stencil, inverted)
         return .Some(grey)
     }
     if same_bytes(c, "CCITTFaxDecode") || same_bytes(c, "CCF") {
@@ -300,11 +337,14 @@ priv fn grey_of(mut doc: Document, object: u32, least: u64, mut cramped: bool) -
             k: doc.get_int(parameters, "K") ?? 0,
             columns: across,
             rows: h,
-            black_is_one: (doc.objs.boolean(doc.get(parameters, "BlackIs1")) ?? false) != inverted,
+            black_is_one: doc.objs.boolean(doc.get(parameters, "BlackIs1")) ?? false,
             byte_align: doc.objs.boolean(doc.get(parameters, "EncodedByteAlign")) ?? false,
+            marked: doc.objs.boolean(doc.get(parameters, "EndOfLine")) ?? false,
         }
         fax_rows(stream.data.view_of(), options, mut doc.looks_left, mut s)
-        return Shrink.finish(move s)
+        let .Some(grey) = Shrink.finish(move s) else { return .None }
+        doc.tone(mut grey, object, stencil, inverted)
+        return .Some(grey)
     }
     let bits: i64 = if stencil { 1 } else { doc.get_int(object, "BitsPerComponent") ?? 8 }
     if bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16 {

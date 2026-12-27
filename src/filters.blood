@@ -9,6 +9,8 @@ pub const MAX_FILTERS: u64 = 8
 pub const DECODE_DAMAGED: u32 = 1
 pub const DECODE_UNSUPPORTED: u32 = 2
 pub const DECODE_LIMIT: u32 = 4
+/// Not a fault: the data carried a checksum and it is right, so these are the bytes that were written.
+pub const DECODE_CHECKED: u32 = 8
 
 /// One step of a filter chain with its parameters.
 @derive(Copy)
@@ -97,7 +99,7 @@ pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
     let checked = try std.compress.deflate.inflate_zlib_prefix_into(input, options, mut out)
     if checked is .Ok(prefix) {
         match prefix {
-            .Complete { .. } => return 0
+            .Complete { .. } => return DECODE_CHECKED
             .PrefixReached { .. } => return DECODE_LIMIT
             .NeedInput { .. } => {}
         }
@@ -115,6 +117,8 @@ pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
                 let said = (input[at].to_u32() << 24) | (input[at + 1].to_u32() << 16) | (input[at + 2].to_u32() << 8) | input[at + 3].to_u32()
                 if adler32(out.view_of()[base..out.len()]) != said {
                     status = DECODE_DAMAGED
+                } else {
+                    status = DECODE_CHECKED
                 }
             }
             .PrefixReached { .. } => status = DECODE_LIMIT

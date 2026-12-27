@@ -270,6 +270,15 @@ def look_cases() -> None:
         check(f"{name} box", 70 < x0 < 95 and 185 < top < 225 and 380 < x1 < 520 and 420 < bottom < 490, got)
     got = page("S6-look-photograph", "inspect", "--look")
     check("S6 no writing", got.get("needs_ocr") is False, got)
+    got = page("S10-look-logo", "inspect", "--look")
+    check("S10 a logo with its slogan", got.get("needs_ocr") is False, got)
+    got = page("S11-look-clippings", "inspect", "--look")
+    x0, top, x1, bottom = got["ocr_areas"][0]["box"] if got.get("ocr_areas") else (0, 0, 0, 0)
+    check("S11 clippings count together", reasons(got) == ["picture_text"] and len(got["ocr_areas"]) == 1 and 185 < top < 215 and 380 < bottom < 415, got)
+    got = page("S12-look-hidden", "inspect", "--look")
+    check("S12 a stencil hides it", got.get("needs_ocr") is False, got)
+    got = page("S12-look-shown", "inspect", "--look")
+    check("S12 a stencil shows it", reasons(got) == ["picture_text"], got)
     got = page("S7-layer-usable", "inspect", "--look")
     check("S7 a sound layer is enough", got.get("text_layer") == "usable" and got.get("needs_ocr") is False, got)
     for option in ([], ["--look"]):
@@ -506,8 +515,141 @@ def found_table_cases() -> None:
     check("A6 rule off", [len(t) for t in json.loads(out)["pages"][0]["tables"]] == [2], out)
 
 
+def engine_cases() -> None:
+    """Text that was lost or mixed, and what is odd but complete (tools/gen_engine_cases.py)."""
+
+    def said(name: str, words: str) -> None:
+        code, _, err = run(name, "text")
+        check(f"{name} is said", code == 0 and words in err, (code, err))
+
+    def quiet(name: str) -> None:
+        code, _, err = run(name, "text")
+        check(f"{name} has nothing to say", code == 0 and err == "", (code, err))
+
+    # inline images hold any bytes, `EI` too: what follows one is not lost
+    for name in ("E1-inline-grey", "E2-inline-kinds", "E3-inline-filters", "E4-inline-wrong"):
+        text(name, "before\nafter")
+        quiet(name)
+    got = page("E1-inline-grey", "text", *COMPAT, status=6)
+    check("E1 compat", got.get("text") == "before", got)
+
+    # an updated file read by scanning: the newest version of each object
+    for name, args, pages in (
+        ("E5-update-scan", [], ["page one", "page two, added later"]),
+        ("E6-update-scan-plain", [], ["page two, as it is now"]),
+        ("E7-update-scan-packed", [], ["page one", "page two, added later"]),
+        ("E5-update-scan", COMPAT, ["page one"]),
+    ):
+        code, out, err = run(name, "text", "--json", *args)
+        got = [p["text"] for p in json.loads(out)["pages"]]
+        check(f"{name} {args} pages", code == 0 and got == pages, (code, got, err))
+
+    # maps of characters whose codes are shorter than they announce
+    text("E8-one-byte-map", "Total 100 EUR", "")
+    text("E9-one-byte-chars", "XYZ", "Z")
+    text("E10-map-short", "XYZ", "XYZ")
+    quiet("E10-map-short")
+    text("E11-map-lost", "XYZd", status=6, error="damaged_stream")
+
+    # odd and complete says nothing; bytes that went missing do
+    zeros = "(cid:0)"
+    text("E12-odd-complete", "tokens:\nx = 1\ny = 2\npadded\ntwice\n" + 8 * zeros + "end")
+    quiet("E12-odd-complete")
+    text("E13-zeroed-operand", "kept\nend\nmoved", status=6, error="damaged_stream")
+    text("E14-zeroed-string", "kept\nhalf of i" + 64 * zeros + "it\nend", status=6, error="damaged_stream")
+    odd = "operands to spare\nzeros\na" + 4 * zeros + "b"
+    text("E26-odd-as-written", odd, odd)
+    quiet("E26-odd-as-written")
+    text("E27-odd-unchecked", odd, odd, status=6, error="damaged_stream")
+    text("E28-breaks-off", "\n".join(f"Line {i} says {i * 7919 % 1000} and {i * 104729 % 1000}" for i in range(28)), "", status=6, error="damaged_stream")
+    text("E29-odd-picture", "text\nmore text")
+    quiet("E29-odd-picture")
+    text("E30-never-written", "text")
+    quiet("E30-never-written")
+
+    # a font set by a graphics state
+    text("E15-state-font", "first\nsecond", status=6, error="damaged_stream")
+    text("E16-state-font-there", "chosen by the state", "")
+
+    # layers that are off are not read by any command, and that is said
+    shown = "always\ntag On\ntag AnyOn\ntag NotOff\ntag Nameless\nafter\nform on\nstamp on"
+    for name in ("E17-layers", "E18-layers-base-off"):
+        text(name, shown, "always\ntag Off\ntag On\ntag AnyOn\ntag AllOn\ntag NotOff\ntag Nameless\ninside\ninside too\nafter\nform off\nform on")
+        said(name, "44 characters are on layers that are switched off and were left out")
+        letters = "".join(c["text"] for c in page(name, "chars").get("chars", []) if c["text"].strip())
+        check(f"{name} chars", letters == "".join(shown.split()), letters)
+        for command in ("words", "markdown"):
+            code, out, err = run(name, command)
+            check(f"{name} {command}", code == 0 and "always" in out and out.count("Off") == 1 and "inside" not in out and "AllOn" not in out and "off" not in out, (code, out, err))
+    got = page("E17-layers", "text", "--compat", "layers")
+    check("E17 one rule turns it off", "inside too" in got.get("text", "") and "stamp off" in got.get("text", ""), got)
+
+    # what lies over the page's lines is read apart from them
+    rows = [f"Invoice number 2024-001{i} due 14 June 2026" for i in range(8)]
+    stamps = [f"PAID {20 + i} May" for i in range(8)]
+    text("E19-stamps", "\n".join(rows + stamps), "\n".join(rows))
+    code, out, err = run("E19-stamps", "markdown")
+    check("E19 markdown", code == 0 and all(row in out.split("\n") for row in rows) and all(out.count(s) == 1 and out.index(s) > out.index(rows[-1]) for s in stamps), (code, out, err))
+    words = [w["text"] for w in page("E19-stamps", "words").get("words", [])]
+    check("E19 words", words == " ".join(rows + stamps).split(), words)
+    text("E20-signature", "Yours truly,\nFor Example Networks Limited\nGrace Hopper\nSecretary\nGRACE\nHOPPER\nDigitally signed by\nGRACE HOPPER\nDate: 2021.11.20")
+    text("E21-in-line", "Name: Ada Lovelace Date: 1843\nTotal 12 EUR", "Name: Date:\nTotal EUR")
+    text("E25-marks-again", "The page itself\nExample Reporting, Inc. 7\nSpringfield", "The page itself")
+
+    # values that are not the ones shown
+    text("E22-asked-anew", "Amount: 250.00", "Amount:")
+    said("E22-asked-anew", "1 form values were laid out anew by pdfblood")
+    text("E23-stale", "Amount: 100.00", "Amount:")
+    said("E23-stale", "1 form fields show something else than the value stored for them")
+    text("E24-formatted", "Amount: 100.00", "Amount:")
+    quiet("E24-formatted")
+
+    # values laid out here: by the left, in the middle, by the right, and turned with their field
+    marks = {}
+    letters = page("E31-laid-out", "chars").get("chars", [])
+    said_text = "".join(c["text"] for c in letters)
+    for q, r in ((0, 0), (1, 0), (2, 0), (0, 90), (0, 180), (2, 270)):
+        at = said_text.find(f"Q{q}R{r}")
+        marks[q, r] = [letters[at], letters[at + len(f"Q{q}R{r}") - 1]] if at >= 0 else [dict.fromkeys(("x0", "x1", "top", "bottom"), 0)] * 2
+    near = lambda a, b: abs(a - b) < 0.02
+    a, b = marks[0, 0]
+    check("E31 by the left", near(a["x0"], 74) and 132 < a["top"] < a["bottom"] < 152, (a, b))
+    a, b = marks[1, 0]
+    check("E31 in the middle", near(a["x0"] - 72, 272 - b["x1"]) and a["x0"] > 150, (a, b))
+    a, b = marks[2, 0]
+    check("E31 by the right", near(b["x1"], 270) and a["x0"] > 230, (a, b))
+    a, b = marks[0, 90]
+    check("E31 upwards", near(a["bottom"], 792 - 402) and b["top"] < a["top"] - 15 and 72 <= a["x0"] < a["x1"] <= 92, (a, b))
+    a, b = marks[0, 180]
+    check("E31 upside down", near(a["x1"], 318) and b["x0"] < a["x0"] - 15 and 272 <= a["top"] < a["bottom"] <= 292, (a, b))
+    a, b = marks[2, 270]
+    check("E31 downwards", near(b["bottom"], 792 - 402) and a["top"] < b["top"] - 15 and 340 <= a["x0"] < a["x1"] <= 360, (a, b))
+    text("E38-inline-jpeg", "before\nafter")
+    quiet("E38-inline-jpeg")
+    text("E39-odd-in-hex", odd, odd, status=6, error="damaged_stream")
+    text("E40-layer-rules", "AnyOff\nBothOff\nAnd\nOr\nPaper\none inside\nafter it\nend")
+    said("E40-layer-rules", "30 characters are on layers that are switched off")
+    text("E41-stamp-aside", "Total due\nPAID", "Total due")
+    text("E42-two-stamps", "Invoice number 2024-0017 due 14 June 2026\nPAID IN FULL\nAPPROVED", "Invoice number 2024-0017 due 14 June 2026")
+    text("E43-capitals", "Name: ADA LOVELACE", "Name:")
+    quiet("E43-capitals")
+    text("E44-scrolled", "Remarks\nshown", "Remarks")
+    said("E44-scrolled", "10 characters of form fields or notes lie outside their box")
+    text("E45-odd-range", "XYZ", "aYc")
+    sizes = {c["size"] for c in page("E16-state-font-there", "chars").get("chars", [])}
+    check("E16 size", {round(s, 3) for s in sizes} == {12}, sizes)
+    text("E32-same-below", "42\n42", "42")
+
+    text("E33-left-over", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E34-name-left", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E35-no-content", "", "")
+    quiet("E35-no-content")
+    text("E36-content-gone", "", "", status=6, error="damaged_stream")
+    text("E37-part-gone", "first part\nlast part", "first part\nlast part", status=6, error="damaged_stream")
+
+
 def main() -> None:
-    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases, found_table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, table_cases, found_table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

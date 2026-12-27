@@ -73,14 +73,14 @@ def stream(data: bytes, extra: bytes = b"", flate: bool = True) -> bytes:
     return b"<< /Length %d%s >>\nstream\n%s\nendstream" % (len(data), extra, data)
 
 
-def one_page(content: bytes, resources: bytes = b"<< /Font << /F1 4 0 R >> >>", more: list[bytes] = [], **kw) -> bytes:
+def one_page(content: bytes, resources: bytes = b"<< /Font << /F1 4 0 R >> >>", more: list[bytes] = [], flate: bool = True, **kw) -> bytes:
     return pdf(
         [
             b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources %s >>" % resources,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            stream(content),
+            stream(content, flate=flate),
             *more,
         ],
         **kw,
@@ -165,6 +165,22 @@ def bombs() -> dict[str, bytes]:
     pages = [b"<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"] * 2000
     kids = b" ".join(b"%d 0 R" % (4 + i) for i in range(len(pages)))
     out["shared-content-pages"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] >>" % kids, shared, *pages])
+    # inline images that each send the search for their end to the end of the content, or unpack to much
+    picture = b"BI /W 9 /H 9 /BPC 8 /CS /G /F /%s ID %s EI Q\n"
+    packed = zlib.compress(bytes(4_000_000), 9)
+    for name, code, data in (("hex", b"AHx", b"00"), ("runs", b"RL", b"\x7e"), ("jpeg", b"DCT", b"x"), ("flate", b"Fl", packed), ("broken-flate", b"Fl", packed[:-40] + b"\xff" * 40)):
+        one = picture % (code, data)
+        out[f"inline-ends-{name}"] = one_page(one * (40_000_000 // len(one)))
+    # a page of many parts, all one stream that breaks off near its end
+    broken = bytearray(zlib.compress(b" " * 200_000_000, 9))
+    broken[-3000:-2900] = b"\xff" * 100
+    parts = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [%s] >>" % (b"4 0 R " * 400)
+    out["contents-that-break"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", parts, b"<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream" % (len(broken), broken)])
+    # memberships that share one long list of layers, each asked for over and over
+    count = 20_000
+    names = b" ".join(b"/L%d << /Type /OCMD /OCGs 6 0 R /P /AllOn >>" % i for i in range(count))
+    marked = b"".join(b"/OC /L%d BDC EMC " % i for i in range(count))
+    out["layers-that-share-a-list"] = one_page(marked * 20, b"<< /Properties << %s >> >>" % names, [b"[" + b"7 0 R " * 100_000 + b"]", b"<< /Type /OCG >>"])
     out["empty"] = b""
     out["header-only"] = b"%PDF-1.7\n"
     out["garbage"] = bytes(random.Random(7).randbytes(1 << 20))
@@ -198,6 +214,9 @@ def annotation_bombs(rng: random.Random, each: int) -> dict[str, bytes]:
     out["a thousand boxes with one long appearance"] = noted(b"[" + b" ".join(note % (i % 700, i % 700 + 20, i, b"/AP << /N 6 0 R >>") for i in range(1000)) + b"]", [heavy])
     out["fifty thousand values in one place"] = noted(b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]", [])
     out["a value of a million letters"] = noted(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 6 0 R >>]", [stream(b"word " * 200000)])
+    out["ten thousand appearances of another long value"] = noted(b"[" + b"<< /Subtype /Widget /FT /Tx /Rect [72 72 172 92] /AP << /N 6 0 R >> /V 7 0 R >> " * 10_000 + b"]", [stream(b"BT /F1 9 Tf (shown) Tj ET", form), stream(b"word " * 200000)])
+    sizes = b" ".join(b"<< /Subtype /Stamp /Rect [72 700 172 720] /AP << /N %d 0 R >> >>" % (6 + i) for i in range(300))
+    out["stamps of every size"] = noted(b"[" + sizes + b"]", [stream(b"BT /F1 %.9f Tf %s ET" % (1.06 ** (i - 150), b"(xxxxxxxxxxxxxxxxxxxx) Tj " * 200), form) for i in range(300)])
     out["300 pages with a hundred thousand links"] = shared(b"4 0 R", [b"[" + b"<< /Subtype /Link /AP 0 >> " * 100_000 + b"]"])
     out["300 pages with fifty thousand values"] = shared(b"4 0 R", [b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]"])
     out["300 pages with a value of a million letters"] = shared(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 4 0 R >>]", [stream(b"word " * 200000)])
@@ -299,7 +318,8 @@ def said_losses() -> dict[str, bytes]:
     two = text + b"BT /F2 12 Tf 72 600 Td <000100020003> Tj ET"
 
     def document(content: bytes = two, font: bytes = wide, unicode: bytes = cmap, flate: bool = False) -> bytes:
-        return one_page(content, fonts, [font, stream(unicode, flate=flate)])
+        # what changes after it was written does so in bytes that no checksum covers
+        return one_page(content, fonts, [font, stream(unicode, flate=flate)], flate=False)
 
     good = document()
     helvetica = b"/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
@@ -314,7 +334,7 @@ def said_losses() -> dict[str, bytes]:
         "annotations-key": noted.replace(b"/Annots", b"/Annott"),
         "appearance-cut": noted.replace(b"(value) Tj ET", b"(value  Tj ET"),
         "appearance-lost": noted.replace(b"/N 5 0 R", b"/N 9 0 R"),
-        "annotation-lost": noted.replace(b"[6 0 R]", b"[8 0 R]"),
+        "good, an annotation that is not in the file": noted.replace(b"[6 0 R]", b"[8 0 R]"),
         "contents-key-non-ascii": plain.replace(b"/Contents", b"/Conten\xe9s"),
         "count-above-pages": plain.replace(b"/Count 1", b"/Count 2"),
         "font-key": document(font=wide.replace(b"/ToUnicode", b"/ToUnicodf")),
@@ -551,9 +571,9 @@ def mutate(data: bytes, rng: random.Random) -> bytes:
 
 
 def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes]:
-    """Exit status (negative for a signal), seconds, peak RSS in KiB and stderr."""
+    """Exit status (negative for a signal), seconds of work, peak RSS in KiB and stderr. On a busy machine a run waits
+    long for its turn, so what counts is the time it was given; one that only sleeps is stopped all the same."""
     r, w = os.pipe()
-    start = time.monotonic()
     pid = os.fork()
     if pid == 0:
         os.close(r)
@@ -561,7 +581,8 @@ def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes
         os.dup2(null, 1)
         os.dup2(w, 2)
         resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
-        signal.alarm(int(SECONDS) + 5)
+        signal.alarm(6 * int(SECONDS))
+        resource.setrlimit(resource.RLIMIT_CPU, (int(SECONDS) + 5, int(SECONDS) + 5))
         os.execv(binary, [binary, *args, path])
     os.close(w)
     err = b""
@@ -570,7 +591,7 @@ def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes
     os.close(r)
     _, status, usage = os.wait4(pid, 0)
     code = os.waitstatus_to_exitcode(status)
-    return code, time.monotonic() - start, usage.ru_maxrss, err
+    return code, usage.ru_utime + usage.ru_stime, usage.ru_maxrss, err
 
 
 def main() -> None:

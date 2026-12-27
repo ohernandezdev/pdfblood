@@ -40,6 +40,8 @@ pub const CHAR_TINY: u8 = 4
 pub const CHAR_STROKED: u8 = 8
 /// Shown by an annotation or a form field.
 pub const CHAR_NOTE: u8 = 32
+/// Of a stamp, a note or a signature that lies over text of the page: read apart from it.
+pub const CHAR_OVER: u8 = 128
 /// Filled in a colour, not in black, white or grey.
 pub const CHAR_TINTED: u8 = 64
 
@@ -129,6 +131,11 @@ pub struct PageContent {
     unshown_values: u64 = 0
     /// Characters of annotations that lie outside the box that shows them, and were left out.
     outside_box: u64 = 0
+    /// Characters on layers that are switched off, which were left out.
+    on_off_layers: u64 = 0
+    /// Field values drawn anew because the file asks for it, and values that are not the ones shown.
+    drawn_anew: u64 = 0
+    stale_values: u64 = 0
     /// What the CropBox shows, in output coordinates.
     visible: Option<Box4> = Option.None
     /// What Markdown leaves out of the page's text or writes in another way.
@@ -230,6 +237,10 @@ pub struct Frame {
     states: u64
     operands: u64
     form: u32
+    /// The marks open where it began.
+    marks: u64
+    off_marks: u64
+    off_forms: u64
 }
 
 pub struct Interpreter {
@@ -255,6 +266,10 @@ pub struct Interpreter {
     clips: Vec<Box4> = [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }]
     /// Decoded streams: the page's content first, then forms.
     streams: Vec<Vec<u8>> = []
+    /// Which of them passed their checksum, and whether the one that runs did. What is odd in such a stream was
+    /// written so: zeros in a string and operands to spare are no sign that something was lost.
+    checked: Vec<bool> = []
+    as_written: bool = false
     stream_of: Map<u64, u64> = []
     decoded: u64 = 0
     forms: u64 = 0
@@ -265,6 +280,11 @@ pub struct Interpreter {
     in_text: bool = false
     /// The content holds bytes that no writer puts there.
     garbled: bool = false
+    /// Marked content that is open, and at which depths it is on a layer that is off.
+    marks: u64 = 0
+    off_marks: Vec<u64> = []
+    /// How many forms and annotations around are on such a layer.
+    off_forms: u64 = 0
     /// Fonts and forms already looked up by (resources, name).
     fonts_seen: std.SecureMap<Vec<u8>, u64>
     fonts_loaded: u64 = 0
@@ -302,6 +322,11 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
     for b in it.name {
         key.push(b)
     }
+    it.take_font(mut doc, mut store, resources, 0, key, mut page)
+}
+
+/// Makes a font the current one: that named `it.name`, or with `given` the one an entry of a graphics state refers to.
+priv fn Interpreter.take_font(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, given: u32, key: Vec<u8>, mut page: PageContent) {
     if it.fonts_seen.index_of_slice_opt(key.view_of()) is .Some(i) {
         let index = it.fonts_seen.values_view()[i]
         if store.fonts[index].damaged {
@@ -317,7 +342,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         return
     }
     it.fonts_loaded += 1
-    let entry = resource(mut doc, resources, "Font", it.name.view_of())
+    let entry = if given != 0 { given } else { resource(mut doc, resources, "Font", it.name.view_of()) }
     let node = doc.objs.node(entry)
     let cache_key: u64 = if node.kind == .Ref { node.a.to_u64() * 2 } else { entry.to_u64() * 2 + 1 }
     let dict = doc.resolve(entry)
@@ -343,7 +368,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
     if store.fonts[index].damaged {
         page.damaged = true
     }
-    it.fonts_seen.insert(move key, index)
+    it.fonts_seen.insert(key.clone(), index)
     it.state.font = index.to_u32()
     it.state.has_font = true
 }
@@ -441,20 +466,25 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let filled = s.render == 0 || s.render == 2 || s.render == 4 || s.render == 6
         let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0)
         let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 }) | (if s.render != 1 && s.tinted { CHAR_TINTED } else { 0 })
-        page.chars.push(Char {
-            shade,
-            at: text_at.to_u32(),
-            len: (page.text.len() - text_at).to_u32(),
-            x0: box.x0,
-            x1: box.x1,
-            top: box.y0,
-            bottom: box.y1,
-            size,
-            base,
-            upright,
-            direction: if font.vertical { 5 } else { direction },
-            font: s.font,
-        })
+        if it.is_off() {
+            page.on_off_layers += if is_blank(page.text.view_of()[text_at..page.text.len()]) { 0 } else { 1 }
+            page.text.truncate(text_at)
+        } else {
+            page.chars.push(Char {
+                shade,
+                at: text_at.to_u32(),
+                len: (page.text.len() - text_at).to_u32(),
+                x0: box.x0,
+                x1: box.x1,
+                top: box.y0,
+                bottom: box.y1,
+                size,
+                base,
+                upright,
+                direction: if font.vertical { 5 } else { direction },
+                font: s.font,
+            })
+        }
         if font.vertical {
             it.state.ly += adv
             if glyph.word_space {
@@ -490,6 +520,29 @@ priv fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 {
 
 /// Notes codes that cannot be what was written. Four zero codes in a row, in a font of one byte per code, are an overwritten block and not text.
 priv fn Interpreter.check_codes(mut it: Interpreter, font: Font, data: [u8]) {
+    if font.unmapped.len() == 256 {
+        for b in data {
+            if b != 32 && font.unmapped[b.to_u64()] {
+                it.garbled = true
+            }
+        }
+    }
+    if font.unicode.odd {
+        // its map of characters has lost something: was it one of these?
+        loop (at: u64 = 0) {
+            if at >= data.len() {
+                break
+            }
+            let step = font.next(data, at)
+            if step.0 is .Some(glyph) {
+                if !glyph.word_space && font.unicode.find(glyph.cid) is .None {
+                    it.garbled = true
+                    break
+                }
+            }
+            continue(step.1)
+        }
+    }
     if font.composite {
         // codes of two bytes, and half of one is missing
         if font.identity == 2 && data.len() % 2 == 1 {
@@ -505,12 +558,17 @@ priv fn Interpreter.check_codes(mut it: Interpreter, font: Font, data: [u8]) {
             }
         }
     }
+    // zeros over a part of a string; a string of nothing else is what the writer meant
     let run: u64 = 0
+    let most: u64 = 0
+    let others = false
     for b in data {
         run = if b == 0 { run + 1 } else { 0 }
-        if run == 4 {
-            it.garbled = true
-        }
+        most = if run > most { run } else { most }
+        others = others || b != 0
+    }
+    if most >= 4 && others && !it.as_written {
+        it.garbled = true
     }
 }
 
@@ -598,7 +656,7 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
     if it.path_broken {
         page.limit = true
     }
-    if it.path.len() > 0 && it.path[0].op == 'm' {
+    if it.path.len() > 0 && it.path[0].op == 'm' && !it.is_off() {
         let m = it.state.ctm
         let paint = mode | (it.state.paint & (PAINT_FILL_WHITE | PAINT_STROKE_WHITE | PAINT_FILL_CLEAR | PAINT_STROKE_CLEAR))
         let n = it.path.len()
@@ -771,6 +829,9 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 
 /// The box an image placed by the CTM covers: the unit square.
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
+    if it.is_off() {
+        return
+    }
     if page.images.len() >= most {
         page.limit = true
         return
@@ -886,14 +947,6 @@ priv fn Interpreter.push(mut it: Interpreter, operand: Operand) {
     }
     it.fresh += 1
     it.operands.push(operand)
-}
-
-/// Operands nobody took are left where a new part begins: their operator was lost.
-priv fn Interpreter.check_left(mut it: Interpreter, floor: u64) {
-    let n = it.operands.len()
-    if n > floor && it.operands[n - 1].kind == OPERAND_NAME && it.compatibility == 0 {
-        it.garbled = true
-    }
 }
 
 /// Drops the operand buffers once nothing on the stack points into them.
@@ -1164,6 +1217,7 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
     if doc.kept.get_view(key) is .Some(data) {
         it.decoded += data.len()
         into.append_copy(data)
+        doc.checked = doc.kept_checked.contains(key)
         return true
     }
     let most = doc.limits.content
@@ -1178,6 +1232,9 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
     }
     if decoded.status & DECODE_DAMAGED != 0 {
         page.damaged = true
+        if decoded.data.len() == 0 && doc.rules.has(RULE_BROKEN_FLATE) {
+            decoded.data = doc.before_break(h, if room > doc.limits.stream { doc.limits.stream } else { room })
+        }
     }
     it.decoded += decoded.data.len()
     if decoded.status != 0 && into.len() == 0 {
@@ -1193,6 +1250,9 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
         if times > 1 && decoded.data.len() <= doc.room() / 2 {
             doc.kept_bytes += decoded.data.len()
             let _ = doc.room()
+            if doc.checked {
+                doc.kept_checked.insert(key, true)
+            }
             doc.kept.insert(key, std.mem.replace(mut decoded.data, []))
         }
     }
@@ -1214,6 +1274,7 @@ priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dic
     if doc.objs.kind(contents) == .Stream {
         active.push(contents)
         let _ = it.decode(mut doc, contents, mut out, mut page)
+        it.as_written = doc.checked
         return out
     }
     if doc.objs.kind(contents) != .Array {
@@ -1221,6 +1282,7 @@ priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dic
         return out
     }
     let n = doc.objs.array_len(contents)
+    let whole = n > 0
     for i in 0..(if n > 100_000 { 100_000 } else { n }) {
         let part = doc.item(contents, i)
         if doc.objs.kind(part) != .Stream {
@@ -1234,8 +1296,10 @@ priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dic
         if !it.decode(mut doc, part, mut out, mut page) {
             break
         }
+        whole = whole && doc.checked
         out.push('\n')
     }
+    it.as_written = whole
     out
 }
 
@@ -1298,6 +1362,10 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     }
     let subtype = doc.get(object, "Subtype")
     if doc.objs.is_name(subtype, "Image") {
+        let layer = doc.objs.lookup(object, "OC")
+        if layer != 0 && !doc.shows(layer) {
+            return
+        }
         let broken = doc.broken_hits
         let kind = image_kind(mut doc, object)
         let sheer = doc.objs.lookup(object, "SMask") != 0 || doc.objs.lookup(object, "Mask") != 0 || (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false)
@@ -1342,6 +1410,7 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         }
         data = it.streams.len()
         it.streams.push(move bytes)
+        it.checked.push(doc.checked)
         it.stream_of.insert(object.to_u64(), data)
     }
     // drawing a form again costs its length again
@@ -1360,7 +1429,11 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         it.state = initial_state(saved.ctm)
     }
     it.state.ctm = matrix.then(saved.ctm)
-    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object })
+    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms })
+    let layer = doc.objs.lookup(object, "OC")
+    if layer != 0 && !doc.shows(layer) {
+        it.off_forms += 1
+    }
     active.push(object)
 }
 
@@ -1400,8 +1473,9 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     }
     if page.failed is .None {
         it.streams.push(move main)
+        it.checked.push(it.as_written)
         let frames: Vec<Frame> = []
-        frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, states: 0, operands: 0, form: 0 })
+        frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, states: 0, operands: 0, form: 0, marks: 0, off_marks: 0, off_forms: 0 })
         it.run(mut doc, mut store, mut frames, mut active, mut page)
         // every text object is closed, unless the content was cut short
         if it.garbled || (it.in_text && !it.stop) {
@@ -1485,6 +1559,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         let index = frames[top].data
         // The stream is moved out while it runs, so the interpreter stays free to change.
         let data = std.mem.replace(mut it.streams[index], [])
+        it.as_written = it.checked[index]
         let pos = it.execute(data.view_of(), frames[top].pos, frames[top].operands, frames[top].states, mut doc, mut store, frames[top].resources, mut page)
         let finished = pos.1 || pos.0 >= data.len()
         std.mem.replace(mut it.streams[index], move data)
@@ -1501,6 +1576,9 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
                 it.state = frame.saved
                 it.states.truncate(frame.states)
                 it.operands.truncate(frame.operands)
+                it.marks = frame.marks
+                it.off_marks.truncate(frame.off_marks)
+                it.off_forms = frame.off_forms
                 it.release()
                 it.clear_path()
                 let k = active.len()
@@ -1594,7 +1672,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
     while pos < d.len() {
         let c = d[pos]
         if c == 32 || c == 10 || c == 13 || c == 9 || c == 0 || c == 12 || c == 11 {
-            if c == 0 && (zero_run(d, pos) || splits(d, pos)) {
+            // scanners pad with zeros between the parts of a page; inside a text object, or between an operand and its
+            // operator, they stand over something
+            if c == 0 && (splits(d, pos) || (it.in_text || it.operands.len() > floor) && zero_run(d, pos)) {
                 it.garbled = true
             }
             pos += 1
@@ -1652,7 +1732,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         } else if n == 2 && c == 'E' && at(d, pos + 1) == 'X' && it.compatibility > 0 {
             it.compatibility -= 1
         }
-        if it.compatibility == 0 && it.fresh > most_operands(d[pos..end]) {
+        if it.compatibility == 0 && !it.as_written && it.fresh > most_operands(d[pos..end]) {
             // the operator of the first ones was lost
             it.garbled = true
         }
@@ -1718,14 +1798,12 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             } else if c == 'W' {
                 it.clip_next = true
             } else if c == 'q' {
-                it.check_left(floor)
                 if it.states.len() >= MAX_SAVED_STATES {
                     page.limit = true
                 } else {
                     it.states.push(it.state)
                 }
             } else if c == 'Q' {
-                it.check_left(floor)
                 if it.states.len() > states {
                     if (try it.states.pop()).ok() is .Some(saved) {
                         it.state = saved
@@ -1912,13 +1990,11 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.clip_next = true
             } else if c == 'E' && second == 'T' {
                 it.in_text = false
-                it.check_left(floor)
                 if it.text_clips {
                     it.narrow_to_text(page)
                 }
             } else if c == 'B' && second == 'T' {
                 it.in_text = true
-                it.check_left(floor)
                 it.text_clips = false
                 it.text_from = page.chars.len()
                 it.state.line = Matrix.identity()
@@ -1928,13 +2004,23 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 inline_mark = it.operands.len()
             } else if c == 'I' && second == 'D' {
                 let mark = if inline_mark > it.operands.len() { it.operands.len() } else { inline_mark }
-                let ascii85 = it.inline_is_ascii85(mark)
+                let known = rules.has(RULE_INLINE_IMAGES)
+                let ascii85 = !known && it.inline_is_ascii85(mark)
+                let image = if known { it.inline_entries(mark, mut doc, resources) } else { InlineImage {} }
                 it.clear_stack(mark)
                 inline_mark = floor
                 it.image(IMAGE_UNKNOWN, 0, false, mut page, doc.limits.shapes)
-                pos = skip_inline_data(d, end, ascii85)
-                // where binary data ends is a guess: what looks odd after it proves nothing
-                it.compatibility += 1
+                if known {
+                    let found = inline_end(mut doc, d, end, image)
+                    pos = found.0
+                    if !found.1 {
+                        // the end is a guess: what looks odd after it proves nothing
+                        it.compatibility += 1
+                    }
+                } else {
+                    pos = skip_inline_data(d, end, ascii85)
+                    it.compatibility += 1
+                }
             } else if c == 'D' && second == 'o' {
                 if have < 1 {
                     continue
@@ -1994,6 +2080,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                         let broken = doc.broken_hits
                         it.graphics_state(mut doc, resources, bytes.view_of())
                         doc.broken_hits = broken
+                        if rules.has(RULE_STATE_FONT) {
+                            it.state_font(mut doc, mut store, resources, bytes.view_of(), mut page)
+                        }
                     }
                     it.drop_operands(1, floor)
                 }
@@ -2015,10 +2104,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
                 it.set_colour(stroke, kind)
                 it.clear_stack(floor)
-            } else if c == 'B' && second == 'M' && third == 'C' {
-                it.drop_operands(1, floor)
-            } else if c == 'B' && second == 'D' && third == 'C' {
-                it.drop_operands(2, floor)
+            } else if c == 'B' && (second == 'M' || second == 'D') && third == 'C' {
+                it.open_mark(second == 'D', floor, mut doc, resources)
+            } else if c == 'E' && second == 'M' && third == 'C' {
+                it.close_mark()
             }
             continue
         }
@@ -2029,6 +2118,69 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         }
     }
     (d.len(), false)
+}
+
+/// The `/Font` entry of an `/ExtGState`: a font and its size.
+priv fn Interpreter.state_font(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, name: [u8], mut page: PageContent) {
+    let broken = doc.broken_hits
+    let entry = resource(mut doc, resources, "ExtGState", name)
+    let dict = doc.resolve(entry)
+    let pair = doc.get(dict, "Font")
+    let size = doc.item(pair, 1)
+    doc.broken_hits = broken
+    if doc.objs.array_len(pair) != 2 {
+        return
+    }
+    let font = doc.objs.item(pair, 0)
+    let key: Vec<u8> = [0xffu8]
+    for k in 0u64..4 {
+        key.push(((font >> (8 * k).to_u32()) & 255).to_u8())
+    }
+    it.name = name.to_vec()
+    it.take_font(mut doc, mut store, resources, font, key, mut page)
+    it.state.size = doc.objs.number(size) ?? it.state.size
+}
+
+/// `BMC` and `BDC`. What else lies on the stack is no operand of a lost operator: some writers name the tag twice.
+priv fn Interpreter.open_mark(mut it: Interpreter, listed: bool, floor: u64, mut doc: Document, resources: u32) {
+    let n = it.operands.len()
+    it.marks += 1
+    if listed && n >= floor + 2 && doc.rules.has(RULE_LAYERS) {
+        let tag = it.operands[n - 2]
+        let value = it.operands[n - 1]
+        if tag.kind == OPERAND_NAME && value.kind == OPERAND_NAME && same_bytes(it.name_at(tag), "OC") {
+            let name = it.name_at(value).to_vec()
+            let broken = doc.broken_hits
+            // the name is looked for among all of them
+            let list = doc.get(resources, "Properties")
+            if !doc.spend(doc.objs.dict_len(list)) {
+                doc.limit_hits += 1
+            }
+            let group = if doc.work_left == 0 { 0 } else { resource(mut doc, resources, "Properties", name.view_of()) }
+            doc.broken_hits = broken
+            if group != 0 && !doc.shows(group) && it.off_marks.len() < MAX_SAVED_STATES {
+                it.off_marks.push(it.marks)
+            }
+        }
+    }
+    it.clear_stack(floor)
+}
+
+/// `EMC`.
+priv fn Interpreter.close_mark(mut it: Interpreter) {
+    let n = it.off_marks.len()
+    if n > 0 && it.off_marks[n - 1] == it.marks {
+        it.off_marks.truncate(n - 1)
+    }
+    if it.marks > 0 {
+        it.marks -= 1
+    }
+}
+
+/// Whether what is drawn now is on a layer that is off.
+@inline
+pub fn Interpreter.is_off(it: Interpreter) -> bool {
+    it.off_marks.len() > 0 || it.off_forms > 0
 }
 
 /// The opacity entries of an `/ExtGState`.

@@ -1164,8 +1164,8 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
 # ---- Running ----
 
 
-def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: pathlib.Path) -> tuple[int, float, int, bytes, bytes]:
-    """Exit status (negative for a signal), seconds, peak RSS in KiB, stdout and the start of stderr."""
+def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: pathlib.Path) -> tuple[int, float, int, pathlib.Path, bytes]:
+    """Exit status (negative for a signal), seconds, peak RSS in KiB, the file with stdout, and stderr."""
     if asan:
         # an instrumented program needs far more, and addresses without end
         args = [args[0], "--max-memory", "0", *args[1:]]
@@ -1189,7 +1189,7 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
     _, status, usage = os.wait4(pid, 0)
     took = time.monotonic() - start
     err = err_path.read_bytes()
-    return os.waitstatus_to_exitcode(status), took, usage.ru_maxrss, out_path.read_bytes(), err
+    return os.waitstatus_to_exitcode(status), took, usage.ru_maxrss, out_path, err
 
 
 def problem(result, files: list[str], asan: bool, records: bool = True) -> str | None:
@@ -1203,6 +1203,7 @@ def problem(result, files: list[str], asan: bool, records: bool = True) -> str |
     if rss > RSS_KB + max(os.path.getsize(f) for f in files) // 1024 and not asan:
         return f"{rss >> 10} MB"
     if records is False:
+        out = out.read_bytes()
         try:
             out.decode("utf-8")
         except UnicodeDecodeError as e:
@@ -1210,15 +1211,19 @@ def problem(result, files: list[str], asan: bool, records: bool = True) -> str |
         return f"{len(out)} bytes from read" if len(out) > READ_BYTES else "nothing said" if not out and not err else None
     seen = set()
     try:
-        for line in out.decode("utf-8").split("\n")[:-1]:
-            record = json.loads(line)
-            seen.add(record["file"])
-            if "page_count" in record and record.get("pages") is None:
-                continue  # `info` on a file that needs a password
-            if record["result"] is None and record["error"] is None:
-                return "a record with neither result nor error"
-            if record["error"] and code == 0:
-                return "an error with exit 0"
+        # a page that is listed thousands of times gives a gigabyte: never all of it at once
+        with open(out, encoding="utf-8", newline="\n") as lines:
+            for line in lines:
+                if not line.endswith("\n"):
+                    break
+                record = json.loads(line)
+                seen.add(record["file"])
+                if "page_count" in record and record.get("pages") is None:
+                    continue  # `info` on a file that needs a password
+                if record["result"] is None and record["error"] is None:
+                    return "a record with neither result nor error"
+                if record["error"] and code == 0:
+                    return "an error with exit 0"
     except (ValueError, KeyError) as e:
         return f"bad output: {e!r}"[:300]
     if any(f not in seen for f in files):
@@ -1305,6 +1310,11 @@ def main() -> None:
     global DRAWN
     DRAWN = args.drawn
     DOCS.extend(feature_docs(random.Random(0)))
+    # small files for inline images, maps, layers, annotations and fields
+    for p in sorted([*(ROOT / "tests" / "cases").glob("E*.pdf"), *(ROOT / "tests" / "cases").glob("N*.pdf")]):
+        doc = load_real(p.read_bytes())
+        if doc:
+            DOCS.append(doc)
     corpus = pathlib.Path(args.corpus)
     if corpus.is_dir():
         found = sorted(corpus.rglob("*.pdf"))
@@ -1316,7 +1326,7 @@ def main() -> None:
                     DOCS.append(doc)
     if args.pictures:
         found = sorted(corpus.rglob("*.pdf")) if corpus.is_dir() else []
-        gather_pictures([*sorted((ROOT / "tests" / "cases").glob("S*.pdf")), *found])
+        gather_pictures([*sorted((ROOT / "tests" / "cases").glob("S*.pdf")), *sorted((ROOT / "tests" / "pictures").glob("*.pdf")), *found])
         print("pictures:", {k.decode(): len(v) for k, v in PICTURES.items()})
     # derived once here, not in every worker
     for kind in CIPHERS:

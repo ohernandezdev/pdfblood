@@ -368,6 +368,8 @@ pub struct UnicodeMap {
     room: u64 = 0
     /// Set when a limit cut the map short.
     cut: bool = false
+    /// A destination of one byte is the character of that number, and the ends of a range may differ in length.
+    one_byte: bool = false
     /// Set when what the file has is damaged.
     odd: bool = false
 }
@@ -503,7 +505,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
             }
             if strings.len() == 2 {
                 text.clear()
-                utf16be_text(strings[1].view_of(), mut text)
+                m.destination(strings[1].view_of(), mut text)
                 m.set(code_of(strings[0].view_of()), text.view_of())
                 had += 1
                 strings.clear()
@@ -512,10 +514,12 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
             if token == TOKEN_HEX {
                 strings.push(s.text.view_of().to_vec())
                 if strings.len() == 3 {
-                    // a range whose ends differ in length says nothing
-                    if strings[0].len() == strings[1].len() {
-                        let low = code_of(strings[0].view_of())
-                        let high = code_of(strings[1].view_of())
+                    // for pdfplumber a range whose ends differ in length says nothing; as numbers they do, unless the last is
+                    // too large for the length of the first, which holds one to four bytes
+                    let low = code_of(strings[0].view_of())
+                    let high = code_of(strings[1].view_of())
+                    let size = strings[0].len()
+                    if size == strings[1].len() || (m.one_byte && size > 0 && size < 4 && high.to_u64() < 1u64 << (8 * size).to_u32()) {
                         m.set_range(low, high, strings[2].view_of())
                     }
                     had += 1
@@ -537,7 +541,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                     }
                     text.clear()
                     if t == TOKEN_HEX {
-                        utf16be_text(s.text.view_of(), mut text)
+                        m.destination(s.text.view_of(), mut text)
                     } else if t == TOKEN_NAME {
                         let _ = glyph_text(s.text.view_of(), false, mut text)
                     } else if t == TOKEN_NUMBER && s.number >= 0 && s.number <= 0x10ffff {
@@ -581,6 +585,17 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
     m.odd = s.odd || (d.len() > 0 && !any)
 }
 
+/// The text a destination stands for. Some scanners write characters below 256 in one byte.
+priv fn UnicodeMap.destination(m: UnicodeMap, bytes: [u8], mut text: Vec<u8>) {
+    if m.one_byte && bytes.len() == 1 {
+        if bytes[0] != 0 {
+            push_utf8(mut text, bytes[0].to_u32())
+        }
+        return
+    }
+    utf16be_text(bytes, mut text)
+}
+
 /// A `bfrange` with one destination string: its last four bytes count up.
 priv fn UnicodeMap.set_range(mut m: UnicodeMap, low: u32, high: u32, first: [u8]) {
     if high < low {
@@ -603,7 +618,10 @@ priv fn UnicodeMap.set_range(mut m: UnicodeMap, low: u32, high: u32, first: [u8]
             bytes[n - 1 - j] = ((value >> (8 * j)) & 255).to_u8()
         }
         text.clear()
-        utf16be_text(bytes.view_of(), mut text)
+        if n == 1 && m.one_byte && value > 255 {
+            break
+        }
+        m.destination(bytes.view_of(), mut text)
         m.set(code.to_u32(), text.view_of())
         continue(code + 1)
     }
