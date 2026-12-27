@@ -392,6 +392,59 @@ priv fn holds_bytes(hay: [u8], needle: [u8]) -> bool {
     false
 }
 
+/// Two columns, the first of nothing but numbers of sections or marks of items: titles or a list.
+priv fn is_numbered_list(found: Tables, k: u64) -> bool {
+    let cols = found.tables[k].cols
+    if cols != 2 {
+        return false
+    }
+    for r in 0..found.tables[k].rows {
+        let mark = found.tables[k].cells[r * cols]
+        let title = found.tables[k].cells[r * cols + 1]
+        if !mark.present || !title.present {
+            return false
+        }
+        let text: Vec<u8> = found.text.view_of()[mark.at..mark.at + mark.len].to_vec()
+        text.push(' ')
+        text.push('A')
+        if section_depth(text.view_of()) == 0 && !(list_marker(text.view_of()) is .Some(_)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a table is a numbered list, or columns of running text side by side: long cells in two of its columns, and no
+/// rules between its rows. Sixty letters are a line and a half of a column.
+priv fn is_layout_grid(found: Tables, k: u64, edges: Vec<Edge>) -> bool {
+    let long: u64 = 0
+    for c in 0..found.tables[k].cols {
+        let ink: u64 = 0
+        let filled: u64 = 0
+        for r in 0..found.tables[k].rows {
+            let cell = found.tables[k].cells[r * found.tables[k].cols + c]
+            if cell.present && cell.len > 0 {
+                ink += cell.len
+                filled += 1
+            }
+        }
+        if filled >= 2 && ink >= 60 * filled {
+            long += 1
+        }
+    }
+    if long < 2 && !is_numbered_list(found, k) {
+        return false
+    }
+    let box = found.tables[k].box
+    let ruled: u64 = 0
+    for e in edges {
+        if e.pos > box.y0 + 4.0 && e.pos < box.y1 - 4.0 && e.start < box.x0 + 0.3 * (box.x1 - box.x0) && e.end > box.x1 - 0.3 * (box.x1 - box.x0) {
+            ruled += 1
+        }
+    }
+    ruled * 3 < found.tables[k].rows
+}
+
 /// Looks for the words inside table `k` in its cells and marks those that no cell holds, such as
 /// the ones beyond the last vertical rule: they are written as text. A table without a third of its
 /// words is not one to show.
@@ -558,6 +611,8 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     sheet.height = reading_height(page, sheet)
     let turned: Vec<u8> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
+    let edges: Vec<Edge> = []
+    long_edges(page, sheet.body_size, 4.0, mut edges)
     let whole: Vec<u64> = []
     for k in kept {
         // a table inside a cell of another one is written with that cell
@@ -571,7 +626,7 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
         } else {
             false
         }
-        if nested {
+        if nested || is_layout_grid(found, k, edges) {
             continue
         }
         if holds_words(found, k, words, mut missing) {
