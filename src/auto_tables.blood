@@ -925,9 +925,11 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
         }
         // the length of the line above
         let before: f64 = 0.0
+        let rich: u64 = 0
         let crossed: Vec<bool> = Vec.filled(b.r1 - b.r0, false)
         for l in area.lines {
             let any = false
+            let figures: u64 = 0
             for k in l.0..l.1 {
                 let s = area.segs[k]
                 let x = (s.x0 + s.x1) * 0.5
@@ -943,6 +945,9 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
                     before = s.x1 - s.x0
                 }
                 any = true
+                if s.value {
+                    figures += 1
+                }
                 for r in b.r0 + 1..b.r1 {
                     if s.top + 0.25 * (s.bottom - s.top) < ys[r] && s.bottom - 0.25 * (s.bottom - s.top) > ys[r] {
                         crossed[r - b.r0] = true
@@ -952,9 +957,13 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
             if any {
                 lines += 1
             }
+            if figures >= 2 {
+                rich += 1
+            }
         }
-        // the lines of one text, each filled as far as its words let it, are no list
-        if lines < 5 || lines <= 2 * (b.r1 - b.r0) || fresh * 10 < lines * 6 {
+        // the lines of one text, each filled as far as its words let it, are no list; lines with
+        // several figures always are
+        if lines < 5 || (lines <= 2 * (b.r1 - b.r0) || fresh * 10 < lines * 6) && rich * 10 < lines * 7 {
             continue
         }
         let from = b.r0
@@ -1441,7 +1450,12 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         let mine: Vec<Seg> = []
         for i in 0..area.segs.len() {
             let o = owners[i]
-            if o != 0xffffffffu32 && blocks[o.to_u64()].c0 == c && blocks[o.to_u64()].c1 == c + 1 {
+            if o == 0xffffffffu32 {
+                continue
+            }
+            // a cell over several columns may be a list with its text in one of them
+            let b = blocks[o.to_u64()]
+            if b.c0 == c && b.c1 == c + 1 || b.c0 <= c && b.c1 > c && b.r1 == b.r0 + 1 && area.segs[i].value && area.segs[i].x0 >= xs[c] && area.segs[i].x1 <= xs[c + 1] {
                 mine.push(area.segs[i])
             }
         }
@@ -1877,6 +1891,40 @@ priv fn ends_open(ink: Ink, area: Region, p: Spot) -> bool {
     ink.text[a.at + a.len - 1] == ':'
 }
 
+/// Rows that begin (or end) with a key: a number or a code, one word with a figure in it, alone in the
+/// first column on three lines at least while other lines have none. The lines without a key belong
+/// to the one above, or to the one below where the first line has none.
+priv fn keyed_rows(ink: Ink, area: Region, spots: Vec<Spot>, lines: Vec<BandLine>, skip: u64, mut apart_at: Vec<bool>) -> bool {
+    let keyed: Vec<bool> = Vec.filled(lines.len(), false)
+    let keys: u64 = 0
+    for i in skip..lines.len() {
+        let p = spots[lines[i].from]
+        if p.from != 0 {
+            continue
+        }
+        let s = area.segs[p.seg]
+        let digits = false
+        let a = area.atoms[s.from]
+        for k in a.at..a.at + a.len {
+            digits = digits || is_digit(ink.text[k])
+        }
+        if s.to - s.from != 1 || !digits || p.to != 0 || a.len > 12 {
+            return false
+        }
+        keyed[i] = true
+        keys += 1
+    }
+    // titles between the rows would go with one of them
+    if keys < 3 || keys == lines.len() - skip || keys * 3 < lines.len() - skip {
+        return false
+    }
+    let below = !keyed[skip]
+    for i in skip + 1..lines.len() {
+        apart_at[i] = if below { keyed[i - 1] } else { keyed[i] }
+    }
+    true
+}
+
 /// Rows whose figures are set at mid-height of labels of several lines: the figures stand between
 /// the lines of the labels, so that the labels alone tell the rows. Lines of one label are nearer
 /// to each other than two labels are.
@@ -1912,19 +1960,44 @@ priv fn centred_rows(spots: Vec<Spot>, lines: Vec<BandLine>, skip: u64, mut apar
         }
         before = .Some(i)
     }
-    if between == 0 || between * 10 < figures || widest < 1.2 * leading {
+    if between == 0 || between * 10 < figures {
         return
+    }
+    // figures between two lines of a label have as many of them above as below
+    let around: Vec<u64> = Vec.filled(lines.len(), 0u64)
+    for v in skip..lines.len() {
+        if named[v] || !lines[v].values {
+            continue
+        }
+        let n: u64 = 0
+        while v >= skip + n + 1 && v + n + 1 < lines.len() {
+            let a = v - n - 1
+            let b = v + n + 1
+            let free = named[a] && named[b] && !lines[a].values && !lines[b].values && around[a] == 0
+            let middle = (lines[a].top + lines[b].bottom - lines[v].top - lines[v].bottom) * 0.5
+            let near = n == 0 && lines[b].top - lines[a].top < 1.2 * leading && std.f64.abs(middle) < 0.2 * (lines[v].bottom - lines[v].top) || n > 0 && lines[a + 1].top - lines[a].top < 1.2 * leading && lines[b].top - lines[b - 1].top < 1.2 * leading
+            if !free || !near {
+                break
+            }
+            around[a] = v + 1
+            around[b] = v + 1
+            n += 1
+        }
     }
     // the middle of each label, and the label of each line
     let middles: Vec<f64> = []
     let label: Vec<u64> = Vec.filled(lines.len(), 0u64)
     let top: f64 = 0.0
     let last: f64 = 0.0
+    let own = false
+    let group: u64 = 0
     for i in skip..lines.len() {
         if !named[i] {
             continue
         }
-        if middles.len() == 0 || lines[i].top - last >= 1.2 * leading {
+        // one label does not have figures beside two of its lines
+        if middles.len() == 0 || lines[i].top - last >= 1.2 * leading || lines[i].values && own || around[i] != group {
+            own = false
             top = lines[i].top
             middles.push((top + lines[i].bottom) * 0.5)
         } else {
@@ -1932,6 +2005,8 @@ priv fn centred_rows(spots: Vec<Spot>, lines: Vec<BandLine>, skip: u64, mut apar
         }
         label[i] = middles.len() - 1
         last = lines[i].top
+        own = own || lines[i].values
+        group = around[i]
     }
     for i in skip..lines.len() {
         if named[i] {
@@ -2286,6 +2361,9 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 // fills two is a row
                 far || shared >= 2 || if usual > 0.0 { b.top - a.top > 0.8 * usual } else { fresh > 0 }
             }
+        } else if shared >= 2 && b.top - a.bottom > 1.5 * height && holds == 0 {
+            // an empty line in several columns at once
+            apart_at[i] = true
         } else {
             // four columns and more of one word each do not all wrap at once
             apart_at[i] = breaks >= 2 && breaks >= holds || far && shared >= 2 || holds == 0 && shared >= 4 && short && !few
@@ -2305,11 +2383,11 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 titles += 1
             }
         }
-        if breaks >= 2 || far && shared >= 2 || holds == 0 && shared >= 4 && short {
+        if breaks >= 2 || far && shared >= 2 || !open && shared >= 2 && b.top - a.bottom > 1.5 * height && holds == 0 || holds == 0 && shared >= 4 && short {
             strong += 1
         }
     }
-    if open {
+    if open && !keyed_rows(ink, area, spots, lines, skip, mut apart_at) {
         centred_rows(spots, lines, skip, mut apart_at)
     }
     if !open {
@@ -2874,6 +2952,10 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         if l.cols - l.numbering < 2 || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 {
             return false
         }
+        // a frame around several things, to be looked at one by one
+        if l.bands < 2 && l.filled * 2 < l.cells {
+            return false
+        }
         // the key of a chart in its frame
         if l.values == 0 && l.bands < 2 && l.rows < 4 {
             return false
@@ -2884,16 +2966,16 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         }
         return l.filled >= 4 && l.full_rows * 2 >= l.rows && l.filled * 10 >= l.cells * 4 && l.aligned >= 0.6
     }
-    if shaded && (l.filled * 2 < l.cells || l.lumps > 0) {
-        return false
-    }
-    // the squares of a chart hold little, and nothing that heads them
-    if l.filled * 10 < l.cells * 4 && l.head < 0.6 {
+    if shaded && (l.filled * 2 < l.cells || l.lumps > 1 || l.lumps == 1 && (l.rows < 10 || l.covered > 1.05)) {
         return false
     }
     // a form with a label in each row and room beside it
     if l.values == 0 && l.rows >= 3 && l.filled >= l.rows && l.filled <= l.rows + 1 {
         return true
+    }
+    // the squares of a chart hold little, and nothing that heads them
+    if l.filled * 10 < l.cells * 4 && l.head < 0.6 {
+        return false
     }
     // a form may be blank under its headings; the boxes of a diagram hold next to nothing
     l.filled >= 3 && l.full_rows >= 1 && l.filled * 5 >= l.cells || l.filled >= 4 && l.full_rows >= 2 && l.filled * 10 >= l.cells
@@ -2993,6 +3075,93 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
         }
     }
     false
+}
+
+/// The top of the headings of a region that begins with a row: three texts or more without figures,
+/// over its columns, with nothing but titles of groups at the left between them, or a rule. The top of the
+/// region where there are none.
+priv fn top_with_headings(ink: Ink, area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4) -> f64 {
+    let inside: Vec<Seg> = []
+    let first: Option<f64> = .None
+    for s in area.segs {
+        let y = (s.top + s.bottom) * 0.5
+        if y >= box.y0 && y < box.y1 && s.x1 > box.x0 && s.x0 < box.x1 {
+            inside.push(s)
+            if first is .None && s.value {
+                first = .Some(y)
+            }
+        }
+    }
+    let columns = text_columns(inside.view_of())
+    // it has a heading already when its first figure is not on its first line
+    let .Some(y) = first else { return box.y0 }
+    if columns.len() < 4 || inside.len() == 0 || y > inside[0].bottom + 0.5 * (inside[0].bottom - inside[0].top) {
+        return box.y0
+    }
+    // headings are wider than figures: each column has the room up to the middle of its gaps
+    let sides = middles_between(columns)
+    for c in 0..columns.len() {
+        columns[c] = Strip { x0: if c == 0 { box.x0 } else { sides[c - 1] + 0.5 }, x1: if c + 1 == columns.len() { box.x1 } else { sides[c] - 0.5 } }
+    }
+    let titles: u64 = 0
+    let near = box.y0
+    for n in 0..area.lines.len() {
+        let l = area.lines[area.lines.len() - 1 - n]
+        let parts: Vec<Seg> = []
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            if s.x1 > box.x0 && s.x0 < box.x1 && (s.top + s.bottom) * 0.5 < box.y0 {
+                if prose[k] {
+                    return box.y0
+                }
+                parts.push(s)
+            }
+        }
+        if parts.len() == 0 {
+            continue
+        }
+        let height = parts[0].bottom - parts[0].top
+        // DBG "over ${box.y0} line ${parts[0].top} ${parts[0].bottom} n ${parts.len()} near $near titles $titles"
+        if near - parts[0].bottom > 4.0 * height {
+            return box.y0
+        }
+        near = parts[0].top
+        if parts.len() == 1 && parts[0].x0 < box.x0 + 3.0 * height && !parts[0].value && titles < 3 && !opens_title(ink, area, parts[0]) {
+            titles += 1
+            continue
+        }
+        let words = true
+        for s in parts {
+            words = words && !s.value
+        }
+        if parts.len() < 3 || parts.len() * 2 < columns.len() || !words || !keeps_columns(columns, parts) || titles == 0 && rule_between(horizontal, parts[0].bottom - 1.0, box.y0, columns[0].x0, columns[columns.len() - 1].x0) is .None {
+            return box.y0
+        }
+        // the other lines of the same headings
+        let top = near
+        for m in n + 1..area.lines.len() {
+            let u = area.lines[area.lines.len() - 1 - m]
+            let row: Vec<Seg> = []
+            for k in u.0..u.1 {
+                let s = area.segs[k]
+                if s.x1 > box.x0 && s.x0 < box.x1 {
+                    if prose[k] || s.value {
+                        return top - 0.5
+                    }
+                    row.push(s)
+                }
+            }
+            if row.len() == 0 {
+                continue
+            }
+            if row.len() < 2 || top - row[0].bottom > 0.6 * height {
+                break
+            }
+            top = row[0].top
+        }
+        return top - 0.5
+    }
+    box.y0
 }
 
 /// Whether half of the lines in a region hold an equals sign of their own.
@@ -3179,8 +3348,12 @@ priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     }
     // the numbers of a list are no figures
     let figures = l.values - std.num.min(l.values, l.numbering * l.rows)
+    // three rows with holes are labels of a drawing
+    if l.rows == 3 && l.filled * 10 < l.cells * 7 && !ruled {
+        return false
+    }
     // two rows are little to go by: nearly every cell filled, and headings or labels among them
-    if l.rows == 2 && (l.filled * 10 < l.cells * 8 || l.filled < l.values + 2) {
+    if l.rows == 2 && (l.filled * 10 < l.cells * 8 || l.filled < l.values + 2 || !ruled && l.filled < l.cells) {
         return false
     }
     // cells of a table without rules are short
@@ -4302,11 +4475,20 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     }
     let leaders = leader_dots(page, words)
     let centres: Vec<Centre> = Vec.with_capacity(page.chars.len())
+    let heights: Vec<f64> = []
+    for c in page.chars {
+        heights.push(c.bottom - c.top)
+    }
+    heights.sort_by { a, b => order_of(a, b) }
     for i in 0..page.chars.len() {
         if leaders[i] {
             continue
         }
         let c = page.chars[i]
+        // the letters of a mark across the page, slanted and large, are no part of a cell
+        if c.direction == 4 && c.bottom - c.top > 2.5 * heights[heights.len() / 2] {
+            continue
+        }
         centres.push(Centre { x: (c.x0 + c.x1) * 0.5, y: (c.top + c.bottom) * 0.5, index: i.to_u32() })
     }
     centres.sort_by { a, b => if a.y != b.y { order_of(a.y, b.y) } else { a.index.cmp(b.index) } }
@@ -4408,7 +4590,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         }
     }
     grids = found.tables.len()
-    accept(page, centres, outer, nothing, false, settings, rules, mut found, mut work)?
+    accept(page, centres, outer, shaded, false, settings, rules, mut found, mut work)?
     // what the text shows may reach further than the rules: only full grids are left out
     let taken: Vec<bool> = Vec.filled(ink.atoms.len(), false)
     for i in 0..found.tables.len() {
@@ -4425,7 +4607,9 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     let area = build_region(ink, lined.vertical, move rest)
     let prose = mark_prose(ink, area)
     let none: Vec<bool> = []
-    for box in open_regions(ink, area, prose) {
+    for found_box in open_regions(ink, area, prose) {
+        let box = found_box
+        box.y0 = top_with_headings(ink, area, prose, lined.horizontal, box)
         let mine = banded(box, lined.horizontal)
         let looks = no_looks()
         let chars_of: Vec<(u32, u32)> = []
@@ -4615,14 +4799,28 @@ priv fn join_parts(ink: Ink, mut found: Tables) {
     }
 }
 
+priv fn holds_figures(text: Vec<u8>, t: Table) -> bool {
+    for c in t.cells {
+        if c.len > 0 && is_value(text.view_of()[c.at..c.at + c.len]) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn goes_on_below(ink: Ink, area: Region, text: Vec<u8>, a: Table, b: Table, mut titles: Vec<Seg>) -> bool {
     if a.cols != b.cols || a.cols < 2 || a.lefts.len() != a.cols || b.lefts.len() != b.cols || std.f64.abs(a.box.x0 - b.box.x0) > 6.0 || std.f64.abs(a.box.x1 - b.box.x1) > 6.0 {
         return false
     }
+    // a heading drawn apart from its table: no figure in it, and some under it
+    let heading = a.rows <= 3 && !holds_figures(text, a) && holds_figures(text, b) && b.box.y0 - a.box.y1 < 2.0 * (a.box.y1 - a.box.y0) / a.rows.to_f64()
     // a row starts with its label and holds figures and nothing else
     let figures: u64 = 0
     for c in 0..b.cols {
         let t = b.cells[c]
+        if heading {
+            break
+        }
         if t.len == 0 {
             if c == 0 {
                 return false
@@ -4635,14 +4833,29 @@ priv fn goes_on_below(ink: Ink, area: Region, text: Vec<u8>, a: Table, b: Table,
             digits = digits || is_digit(text[k])
             letters = letters || is_letter(text[k])
         }
-        if c == 0 && !letters && !digits || c > 0 && (letters || !digits) {
+        if c == 0 && !letters && !digits {
             return false
+        }
+        if c > 0 && (letters || !digits) {
+            // or the words that the column has above
+            let known = false
+            for r in 1..a.rows {
+                let o = a.cells[r * a.cols + c]
+                let one = o.len == t.len
+                for k in 0..std.num.min(o.len, t.len) {
+                    one = one && text[o.at + k] == text[t.at + k]
+                }
+                known = known || one
+            }
+            if !known {
+                return false
+            }
         }
         if c > 0 {
             figures += 1
         }
     }
-    if figures == 0 {
+    if figures == 0 && !heading {
         return false
     }
     // DBG "join? ${a.box.y1} ${b.box.y0} ${a.lefts} ${b.lefts}"
@@ -4713,6 +4926,7 @@ priv struct Candidate {
     /// It has no columns of its own drawn.
     open: bool
     rows: u64
+    cols: u64
     /// Nine cells in ten have text.
     full: bool
 }
@@ -4725,6 +4939,8 @@ priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, wi
             let o = box_of(w.cells.view_of())
             let b = box_of(c.cells.view_of())
             heading = heading || c.rows * 3 <= w.rows && w.drawn && covers(o, b) && o.y1 - o.y0 > 1.5 * (b.y1 - b.y0)
+            // or whose rules are only some of the sides that a full shaded grid shows
+            heading = heading || w.full && w.drawn && (w.rows * 10 >= c.rows * 12 || c.open && w.rows > c.rows) && w.cols >= c.cols && covers(o, b) && o.y1 - o.y0 > 1.05 * (b.y1 - b.y0)
         }
         if c.drawn == drawn && !heading && !overlaps_table(found, box_of(c.cells.view_of())) {
             fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
@@ -4894,7 +5110,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
             continue
         }
         let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
-        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn, open, rows: looks.rows, full: looks.filled * 10 >= looks.cells * 9 && looks.cols >= 3 && looks.rows >= 3 })
+        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn, open, rows: looks.rows, cols: looks.cols, full: looks.filled * 10 >= looks.cells * 9 && looks.cols >= 3 && looks.rows >= 3 })
     }
     // what is found inside a drawn grid is part of it
     let whole_ones: Vec<Candidate> = []
