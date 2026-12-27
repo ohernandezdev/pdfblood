@@ -240,12 +240,15 @@ thresholds by half still misses 4 % and doubles the false alarms.
 ## markdown
 
 The page is taken apart into columns, framed boxes, tables, running headers and footers, and notes, and read in that
-order: a boundary between columns is a place that text on both sides leaves free, or a vertical rule. Headings are told by
-size, weight, colour, italics, capitals or a section number against the text around them. Their levels come from the whole
-document, of which up to 24 pages are read first, so a page reads the same alone and with the others. Footnotes go to
-the end of the page, a paragraph goes on across columns, and text in a typewriter face that is not prose is a code block.
-Right-to-left scripts, vertical writing and pages printed sideways are read as written. Running headers and footers are
-kept, at the start and the end of the page.
+order. Three questions are answered by a score each instead of by rules: whether the text on both sides of a gutter is read
+one side after the other or across, whether a line goes on in the paragraph above it, and whether a block is a title.
+A score weighs 16 to 26 measures, such as how many lines stand level, how far apart they are, their size and weight against
+what follows, and what the other blocks of the same style in the document look like. The weights were fitted to the tags of
+public documents of governments and to pages marked by hand (`tools/fit_weights.py`). The levels of headings follow size,
+weight, colour, capitals and section numbers over the whole document, of which up to 24 pages are read first, so a page
+reads the same alone and with the others. Footnotes go to the end of the page, a paragraph goes on across columns, and text
+in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
+are read as written. Running headers and footers are kept, at the start and the end of the page.
 
 No word of the page is left out, except text that cannot be seen (the text layer of a scan is kept), a word drawn again as
 its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
@@ -256,11 +259,13 @@ or not the font says it is for vertical writing, and the parts of one are put in
 Where it falls short: formulas are linearised, and the labels of charts and drawings are listed as they lie. The parts of a
 dense form, a poster or an advertisement can come in another order than a person would read them, and slanted text comes in
 the order it was drawn. Names and headings of letters in large or bold type can be taken for headings, and titles set like
-the text around them are missed.
+the text around them, or in capitals or bold in a document that is all bold, are missed.
 
-Read whole by one person against the page, 46 of 80 pages from newsletters, manuals, reports, guides and forms not used
-in development were right, 25 had a fault such as a wrong heading or a paragraph cut in two, and 9 were poor. That
-includes tables. Some of these faults were mended afterwards, and the count was not repeated.
+How often it is right depends on the page. With weights fitted to other documents, the headings of newsletters, manuals and
+reports from chosen publishers score 0.88 (F1), and those of pages drawn at random from the public web, with many forms,
+advertisements and slides, 0.74. Of 56 such random pages, read whole by one person against the page, 22 were right, 30 had a fault such as a
+missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
+count was not repeated.
 
 ## Robustness
 

@@ -35,6 +35,9 @@ pub struct Fragment {
     note: bool = false
     /// Set in a colour.
     tinted: bool = false
+    /// A key to the name of its font, and whether that is another one than most of the page's text is set in.
+    face: u64 = 0
+    foreign: bool = false
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
@@ -62,6 +65,7 @@ pub struct Row {
     /// Mostly from annotations or form fields.
     note: bool = false
     tinted: bool = false
+    foreign: bool = false
     letters: u64
     stands: u8
     /// The table or frame it stands for.
@@ -86,8 +90,6 @@ pub struct Sheet {
     edges: Vec<Edge> = []
     /// Vertical rules between blocks of text, likewise.
     walls: Vec<Edge> = []
-    /// Those of `walls` known to part lists that have nothing to do with each other.
-    parting: Vec<Edge> = []
     /// Framed or tinted boxes around text.
     frames: Vec<Box4> = []
     /// The pieces inside each frame.
@@ -421,6 +423,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let italic: u64 = 0
     let note: u64 = 0
     let tinted: u64 = 0
+    let foreign: u64 = 0
     // the size of most letters, found by majority vote
     let votes: i64 = 0
     for m in line {
@@ -449,6 +452,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             if p.tinted {
                 tinted += p.len
             }
+            if p.foreign {
+                foreign += p.len
+            }
         }
         let weight = p.len.to_i64()
         if std.f64.abs(p.size - row.size) < 0.3 {
@@ -466,6 +472,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
     row.note = note * 2 > row.letters
     row.tinted = row.letters > 0 && tinted * 10 >= row.letters * 8
+    row.foreign = row.letters > 0 && foreign * 10 >= row.letters * 8
     row
 }
 
@@ -625,12 +632,14 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
             usual = ordered[ordered.len() / 2]
         }
         let em = std.f64.max(row.size, 0.5 * sheet.body_size)
-        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence
-        let least = if row.mono { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
+        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence; the text layer of a scan can name such a
+        // face for words set in another
+        let typed = row.mono && (gaps.len() < 4 || usual >= 0.45 * em)
+        let least = if typed { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: typed }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -704,8 +713,7 @@ priv struct Cut {
 /// One side of a possible boundary, line by line.
 priv struct Flank {
     lines: Vec<RowSpan> = []
-    /// Stretches as long as a line of text, and their letters.
-    long: u64 = 0
+    /// The letters in stretches as long as a line of text.
     long_letters: u64 = 0
     /// The stretches its lines are made of: the cells, if it is part of a table.
     strips: u64 = 0
@@ -719,7 +727,6 @@ priv struct Flank {
 priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.strips += 1
     if span.letters >= 20 && span.digits * 2 < span.letters && !span.label {
-        s.long += 1
         s.long_letters += span.letters
     }
     s.letters += span.letters
@@ -753,21 +760,6 @@ priv fn Flank.add(mut s: Flank, span: RowSpan) {
 /// What to measure the length of its lines by: the lines, or where most are made of several, those.
 priv fn Flank.stretches(s: Flank) -> u64 {
     if s.strips * 2 > s.lines.len() * 3 { s.strips } else { s.lines.len() }
-}
-
-/// Whether its lines are long enough to be running text; figures do not count.
-priv fn Flank.is_prose(s: Flank) -> bool {
-    // the pieces of formulas between the lines of a paper do not make it a table
-    s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters && s.long * 4 >= s.strips
-}
-
-/// Whether its lines follow each other as in a block of text, not scattered down the page.
-priv fn Flank.is_block(s: Flank) -> bool {
-    let height: f64 = 0.0
-    for l in s.lines {
-        height += l.bottom - l.top
-    }
-    s.pitch() < 2.5 * height / s.lines.len().to_f64()
 }
 
 /// How much of its width its lines fill, on average.
@@ -816,59 +808,6 @@ priv fn Flank.height(s: Flank) -> f64 {
     sum / s.lines.len().to_f64()
 }
 
-/// Whether the lines are set as closely as those of a paragraph.
-priv fn Flank.is_close(s: Flank) -> bool {
-    let height: f64 = 0.0
-    for l in s.lines {
-        height += l.bottom - l.top
-    }
-    s.pitch() < 1.6 * height / s.lines.len().to_f64()
-}
-
-/// Whether both sides start a new entry at the same heights, as the rows of a table do. In columns
-/// of prose the wider gaps between paragraphs fall where they may.
-priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
-    let starts: [Vec<f64>; 2] = [[], []]
-    let text = a.long >= 6 && b.long >= 6
-    for side in 0u64..2 {
-        let lines = if side == 0 { a.lines.view_of() } else { b.lines.view_of() }
-        let pitch = if side == 0 { a.pitch() } else { b.pitch() }
-        for i in 1..lines.len() {
-            // between two columns of text only text counts: charts beside each other are in step
-            if text && lines[i].letters < 20 {
-                continue
-            }
-            if lines[i].top - lines[i - 1].top > 1.25 * pitch {
-                starts[side].push(lines[i].top)
-            }
-        }
-    }
-    let met: u64 = 0
-    for s in starts[0] {
-        for t in starts[1] {
-            if std.f64.abs(s - t) < 0.3 * em {
-                met += 1
-                break
-            }
-        }
-    }
-    let most = std.num.max(starts[0].len(), starts[1].len())
-    // three rows at least, and nearly all of them
-    // columns of text can start a few things side by side, such as the captions of two figures; the
-    // entries of a table are five lines long at most on average
-    if text && most * 5 < std.num.min(a.long, b.long) {
-        return false
-    }
-    if met >= 2 && met * 10 >= most * 7 {
-        return true
-    }
-    // titles in the margin, each beside the start of its paragraph, which can have others of its own
-    let titles = if a.lines.len() < b.lines.len() { 0u64 } else { 1u64 }
-    let side = if titles == 0 { a.is_prose() } else { b.is_prose() }
-    let level = std.f64.abs(a.lines[0].bottom - b.lines[0].bottom) < 0.3 * em
-    !side && level && met >= 2 && met * 10 >= starts[titles].len() * 8
-}
-
 /// How many lines have a rule under them: the boxes of a form, or the rows of a table.
 priv fn ruled_lines(sheet: Sheet, s: Flank) -> u64 {
     let n: u64 = 0
@@ -905,6 +844,128 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
     n
 }
 
+/// How the measures of `column_score` weigh, in their order. Fitted to the reading order that publishers gave in the
+/// tags of their own files (tools/fit_weights.py), so none of them is set by hand.
+const COLUMN_WEIGHTS: [f64; 17] = [-1.83, 0.07, 1.63, -1.77, -2.17, 0.59, -0.79, -2.85, 1.33, 1.55, -0.78, 2.24, 2.63, 1.27, 3.42, -1.89, -2.47]
+
+/// Whether the two sides of a boundary are read one after the other (above 0) or across, row by row, and how sure that is.
+priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f64, bridged: bool) -> f64 {
+    let em = sheet.body_size
+    let l = left.lines.len()
+    let r = right.lines.len()
+    let (lw, rw) = (left.width(), right.width())
+    let labels = std.f64.max(left.labels.to_f64() / l.to_f64(), right.labels.to_f64() / r.to_f64())
+    // code and the comments beside it
+    if (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
+        return -1.0
+    }
+    // one line beside another is a row; figures belong to the row they stand in
+    if l + r < 3 {
+        return -1.0
+    }
+    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
+        return -1.0
+    }
+    let level = level_lines(left, right, em).to_f64() / std.num.min(l, r).to_f64()
+    // the boxes of a form, a rule under each
+    if level >= 0.5 && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
+        return -1.0
+    }
+    // each block of a narrow side starts where one of the other does: it names what it stands beside
+    if level >= 0.9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && (if lw < rw { starts_level(left, right, em) } else { starts_level(right, left, em) }) {
+        return -1.0
+    }
+    let digits = std.f64.max(left.digits.to_f64() / std.num.max(left.letters, 1).to_f64(), right.digits.to_f64() / std.num.max(right.letters, 1).to_f64())
+    let (lp, rp) = (left.pitch(), right.pitch())
+    let (met, steps) = steps_met(left, right, lp, rp, em)
+    // the share of the letters in stretches as long as a line of text: a table or a chart between passages has many
+    // stretches and few letters
+    let long = std.f64.min(left.long_letters.to_f64() / std.num.max(left.letters, 1).to_f64(), right.long_letters.to_f64() / std.num.max(right.letters, 1).to_f64())
+    let lines = std.num.min(std.num.min(l, r), 6).to_f64() / 6.0
+    let loose = std.f64.max(lp / left.height(), rp / right.height())
+    let (end, start) = gutter_of(left, right)
+    let (top, bottom) = (std.f64.max(left.reach().0, right.reach().0), std.f64.min(left.reach().1, right.reach().1))
+    let walled = for w in sheet.walls {
+        if w.pos > end - 1.0 && w.pos < start + 1.0 && bottom > w.start && top < w.end {
+            break true
+        }
+    } else {
+        false
+    }
+    let measures: [f64; 17] = [
+        1.0,
+        // height the sides share, lines of the shorter one
+        std.f64.min(shared / em, 40.0) / 20.0,
+        lines,
+        // lines that stand level, and entries that start level, as in the rows of a table
+        level,
+        if met >= 2 { met.to_f64() / steps.to_f64() } else { 0.0 },
+        as_measure(steps < 2),
+        // fields and their labels; lines scattered down the page; a wide gutter, or a rule in it
+        labels,
+        std.f64.min(loose, 4.0) / 2.0,
+        as_measure(start - end > 2.5 * em),
+        as_measure(walled),
+        // a narrow side level with a wide one names what it stands beside
+        level * (1.0 - std.f64.min(lw, rw) / std.f64.max(std.f64.max(lw, rw), 0.1)),
+        std.f64.min(std.f64.abs(left.height() / right.height() - 1.0), 0.6) * 2.0,
+        // running text fills its lines, and has many
+        std.f64.min(left.fill(), right.fill()),
+        long,
+        long * lines,
+        // a line runs across the boundary
+        as_measure(bridged),
+        std.f64.min(digits, 1.0),
+    ]
+    let sum: f64 = 0.0
+    for i in 0..17 {
+        sum += COLUMN_WEIGHTS[i] * measures[i]
+    }
+    sum
+}
+
+pub fn as_measure(b: bool) -> f64 {
+    if b { 1.0 } else { 0.0 }
+}
+
+/// Where the left side ends and the right one starts.
+priv fn gutter_of(left: Flank, right: Flank) -> (f64, f64) {
+    let end = left.lines[0].x1
+    for l in left.lines {
+        end = std.f64.max(end, l.x1)
+    }
+    let start = right.lines[0].x0
+    for l in right.lines {
+        start = std.f64.min(start, l.x0)
+    }
+    (end, start)
+}
+
+/// How many of the wider gaps between the lines of one side have one of the other side level with them, as the rows of a
+/// table do, and how many there are. In columns of text the gaps between paragraphs fall where they may.
+priv fn steps_met(a: Flank, b: Flank, ap: f64, bp: f64, em: f64) -> (u64, u64) {
+    let starts: [Vec<f64>; 2] = [[], []]
+    for side in 0u64..2 {
+        let lines = if side == 0 { a.lines.view_of() } else { b.lines.view_of() }
+        let pitch = if side == 0 { ap } else { bp }
+        for i in 1..lines.len() {
+            if lines[i].top - lines[i - 1].top > 1.25 * pitch {
+                starts[side].push(lines[i].top)
+            }
+        }
+    }
+    let met: u64 = 0
+    for s in starts[0] {
+        for t in starts[1] {
+            if std.f64.abs(s - t) < 0.3 * em {
+                met += 1
+                break
+            }
+        }
+    }
+    (met, std.num.max(starts[0].len(), starts[1].len()))
+}
+
 /// Whether a line starts a block: the first, or one after a blank of half a line or more.
 priv fn starts_block(lines: [RowSpan], i: u64) -> bool {
     i == 0 || lines[i].top - lines[i - 1].bottom > 0.5 * (lines[i].bottom - lines[i].top)
@@ -935,99 +996,6 @@ priv fn starts_level(a: Flank, b: Flank, em: f64) -> bool {
         }
     }
     blocks >= 2
-}
-
-/// The letters of a line of prose on average, short last lines included: three words.
-const PROSE: u64 = 16
-
-/// Whether two sides are read one after the other, and not across.
-priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
-    let l = left.lines.len()
-    let r = right.lines.len()
-    if l == 0 || r == 0 {
-        return false
-    }
-    // a table or a box beside a block of text or beside another one
-    if left.solid > 0 || right.solid > 0 {
-        return (left.solid > 0 || l >= 2) && (right.solid > 0 || r >= 2)
-    }
-    // a title or a note in the margin, beside running text
-    // figures do not count: rows of numbers are no prose
-    let (ll, rl) = (left.letters - left.digits, right.letters - right.digits)
-    // it stands beside the first line of the text, not further down, where it is a field read across
-    if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll && left.lines[0].top < right.lines[0].bottom || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl && right.lines[0].top < left.lines[0].bottom {
-        // but the first cell of a row is no title: it stands beside others
-        let (one, many) = if l == 1 { (left.lines[0].row, right.lines.view_of()) } else { (right.lines[0].row, left.lines.view_of()) }
-        return for line in many {
-            if line.row == one && line.cells >= 2 {
-                break false
-            }
-        } else {
-            true
-        }
-    }
-    // a caption of a few lines in smaller type beside running text
-    if l >= 5 && r <= 4 && ll >= PROSE * l && rl >= 10 * r && right.height() < 0.93 * left.height() || r >= 5 && l <= 4 && rl >= PROSE * r && ll >= 10 * l && left.height() < 0.93 * right.height() {
-        return left.stretches() == l && right.stretches() == r && left.digits * 3 < left.letters && right.digits * 3 < right.letters
-    }
-    if l < 2 || r < 2 {
-        return false
-    }
-    // a column of single signs, such as the `Q` and `A` of questions and answers, belongs to the lines beside it
-    if left.letters <= 2 * l {
-        return false
-    }
-    // figures belong to the row they stand in
-    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
-        return false
-    }
-    let level = level_lines(left, right, em)
-    let few = std.num.min(l, r)
-    let apart = level * 2 < few
-    // code and the comments beside it
-    if !apart && (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
-        return false
-    }
-    // the cells of a row are short, however long the row
-    let prose = left.is_prose() && right.is_prose()
-    if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
-        return false
-    }
-    // labels beside what they name: nearly every line stands level with one on the other side, and one
-    // side is much narrower. Read across, as rows
-    let (lw, rw) = (left.width(), right.width())
-    // labels are short, or else each of them, set apart by a blank line, starts where what it names
-    // starts; the lines of a narrow column of prose fill it, and its paragraphs start anywhere
-    let short = if lw < rw { left.fill() < 0.75 || starts_level(left, right, em) } else { right.fill() < 0.75 || starts_level(right, left, em) }
-    // a wide side whose lines are made of several is columns itself
-    let whole = if lw < rw { right.stretches() == r } else { left.stretches() == l }
-    let labels_beside = level * 10 >= few * 9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && short && whole
-    if prose && l >= 3 && r >= 3 && !labels_beside {
-        return true
-    }
-    // lines out of step were not set as rows
-    // but the head of a table has cells of a word or two on several lines
-    // and the labels of a form stand by what is filled in, if a little higher or lower
-    // and the lines of a column are set close together, not scattered over the page
-    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r && left.labels * 2 < l && right.labels * 2 < r && left.is_block() && right.is_block() {
-        return true
-    }
-    // two blocks such as addresses: close-set lines, more on one side than on the other, far apart
-    let edge = left.lines[0].x1
-    for x in left.lines {
-        edge = std.f64.max(edge, x.x1)
-    }
-    let start = right.lines[0].x0
-    for x in right.lines {
-        start = std.f64.min(start, x.x0)
-    }
-    let close = left.is_close() && right.is_close()
-    // lines made of several cells are rows
-    let single = left.stretches() == l && right.stretches() == r
-    // and so are many lines that all stand level with the other side; when unsure, rows: read
-    // across, nothing is put out of its place
-    let rows = level * 10 >= few * 9
-    single && !rows && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
 /// Whether `s` is the short last line of the passage that `above` belongs to, set off from what
@@ -1074,6 +1042,9 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         common.push((places[i], j - i))
         i = j
     }
+    for w in sheet.walls {
+        common.push((w.pos, 1_000_000))
+    }
     common.sort_by { a, b => if a.1 > b.1 { std.Ordering.Less } else if a.1 < b.1 { std.Ordering.Greater } else { order_of_values(a.0, b.0) } }
     let keys: Vec<PlaceKey> = Vec.with_capacity(spans.len())
     for i in 0..spans.len() {
@@ -1096,46 +1067,6 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         ruled.push((first, passed))
     }
     let best: Option<Cut> = .None
-    for w in sheet.walls {
-        let beside: Vec<RowSpan> = []
-        for s in sorted {
-            let middle = (s.top + s.bottom) * 0.5
-            if middle > w.start && middle < w.end {
-                beside.push(s)
-            }
-        }
-        let run = beside.view_of()
-        let through = for s in run {
-            if s.x0 < w.pos - 1.0 && s.x1 > w.pos + 1.0 {
-                break true
-            }
-        } else {
-            false
-        }
-        if through || run.len() < 3 {
-            continue
-        }
-        let (left, right) = sides_of(run, w.pos)
-        let known = for v in sheet.parting {
-            if v.pos == w.pos && v.start == w.start {
-                break left.lines.len() > 0 && right.lines.len() > 0
-            }
-        } else {
-            false
-        }
-        if known || are_walled(sheet, left, right, em) {
-            let (lt, lb) = left.reach()
-            let (rt, rb) = right.reach()
-            let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
-            let better = match best {
-                .Some(b) => shared > b.score
-                .None => shared > 0.0
-            }
-            if better {
-                best = .Some(Cut { x: w.pos, top: std.f64.min(lt, rt), bottom: std.f64.max(lb, rb), score: shared })
-            }
-        }
-    }
     // a page of very many pieces is not worth as many tries
     let tries: u64 = if sorted.len() > 20_000 { 8 } else if sorted.len() > 2_000 { 48 } else { 120 }
     // only a label can be set close to what stands after it
@@ -1146,6 +1077,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     } else {
         false
     }
+    let tried: Map<u64, bool> = []
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
         if most_shared(sorted.view_of(), x) <= (if best is .Some(b) { b.score } else { 0.0 }) {
@@ -1176,12 +1108,12 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
                 let least = if best is .Some(b) { b.score } else { 0.0 }
                 let worth = most_shared(sorted.view_of()[std.num.min(from, if wider { mates } else { from })..std.num.max(to, i)], x) > least
                 if worth && to >= from + 2 {
-                    found = try_cut(sheet, sorted.view_of()[from..to], x, em, false)
+                    found = try_cut(sheet, sorted.view_of(), (from, to), x, false, least, mut tried)
                 }
                 if worth && found is .None && wider {
                     // in running text a line may bridge a narrow gutter, and the rest of its row
                     // is still part of the columns
-                    found = try_cut(sheet, sorted.view_of()[mates..i], x, em, true)
+                    found = try_cut(sheet, sorted.view_of(), (mates, i), x, true, least, mut tried)
                 }
                 if found is .Some(cut) {
                     let better = match best {
@@ -1325,120 +1257,26 @@ priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
     (left, right)
 }
 
-/// Whether the blocks on the two sides of a vertical rule are read one after the other: the rule says
-/// so, unless the lines stand level as the cells of a table do.
-priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
-    let l = left.lines.len()
-    let r = right.lines.len()
-    if l == 0 || r == 0 || l + r < 3 || left.solid + right.solid > 0 {
-        return false
-    }
-    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
-        return false
-    }
-    are_columns(sheet, left, right, em) || level_lines(left, right, em) * 2 <= std.num.min(l, r)
-}
-
-/// Finds the vertical rules between lists side by side. On one grid their lines stand level as those of a table do, but
-/// each list leaves lines of its own blank, where of two cells of a table one at most has more lines than the
-/// other. Rules as high as one of them part lists too.
-pub fn find_lists(mut sheet: Sheet, members: Vec<u32>) {
-    let em = sheet.body_size
-    if sheet.walls.len() == 0 || sheet.walls.len() > 40 {
-        return
-    }
-    let order: Vec<u32> = []
-    let rows = rows_of(sheet, members.view_of(), mut order)
-    let spans = spans_of(sheet, order.view_of(), rows.view_of())
-    let found: Vec<Edge> = []
-    for w in sheet.walls {
-        let beside: Vec<RowSpan> = []
-        let through = false
-        // as far as the next rule on either side
-        let from: f64 = -1000000000.0
-        let to: f64 = 1000000000.0
-        for v in sheet.walls {
-            if v.start < w.end && v.end > w.start && v.pos < w.pos - em {
-                from = std.f64.max(from, v.pos)
-            }
-            if v.start < w.end && v.end > w.start && v.pos > w.pos + em {
-                to = std.f64.min(to, v.pos)
-            }
-        }
-        for s in spans {
-            let middle = (s.top + s.bottom) * 0.5
-            let center = (s.x0 + s.x1) * 0.5
-            if middle > w.start && middle < w.end && center > from && center < to {
-                through = through || s.x0 < w.pos - 1.0 && s.x1 > w.pos + 1.0
-                beside.push(s)
-            }
-        }
-        let (left, right) = sides_of(beside.view_of(), w.pos)
-        let l = left.lines.len()
-        let r = right.lines.len()
-        if through || l < 8 || r < 8 || left.solid + right.solid > 0 || right.digits * 2 > right.letters || left.digits * 2 > left.letters {
-            continue
-        }
-        let level = level_lines(left, right, em)
-        if (l - std.num.min(l, level)) * 7 >= l && (r - std.num.min(r, level)) * 7 >= r {
-            found.push(w)
-        }
-    }
-    for w in sheet.walls {
-        for f in found {
-            if std.f64.abs(f.start - w.start) < em && std.f64.abs(f.end - w.end) < em {
-                sheet.parting.push(w)
-                break
-            }
-        }
-    }
-}
-
-/// Whether what follows the boundary in most rows that cross it is a figure: a column of a table, even
-/// when another block of text stands further right.
-priv fn is_figure_column(run: [RowSpan], x: f64, prose: bool) -> bool {
-    let rows: u64 = 0
-    let figures: u64 = 0
-    // strips come by height, those of one row close together
-    for i in 0..run.len() {
-        let s = run[i]
-        if s.x0 < x {
-            continue
-        }
-        let crosses = false
-        let nearest = true
-        let from = if i > 12 { i - 12 } else { 0 }
-        for k in from..std.num.min(run.len(), i + 13) {
-            if k != i && run[k].row == s.row {
-                if run[k].x0 < x {
-                    crosses = true
-                } else if run[k].x0 < s.x0 {
-                    nearest = false
-                }
-            }
-        }
-        if crosses && nearest {
-            rows += 1
-            if s.digits > 0 && s.digits * 10 >= s.letters * 6 {
-                figures += 1
-            }
-        }
-    }
-    // the head of a table has a single row of figures under it
-    if prose { figures >= 2 && figures * 2 >= rows } else { figures > 0 && figures * 8 >= rows }
-}
-
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> Option<Cut> {
-    // most places have text on one side only
-    let lefts: u64 = 0
-    for s in run {
-        if (s.x0 + s.x1) * 0.5 <= x {
-            lefts += 1
+priv fn try_cut(sheet: Sheet, all: [RowSpan], range: (u64, u64), x: f64, prose: bool, least: f64, mut tried: Map<u64, bool>) -> Option<Cut> {
+    let em = sheet.body_size
+    let run = all[range.0..range.1]
+    if most_shared(run, x) <= least {
+        return .None
+    }
+    // the two edges of a gutter, and the places in between, divide the same text in the same way
+    let key = (range.0 * 1_000_003 + range.1) * 2 + (if prose { 1 } else { 0 })
+    for i in 0..run.len() {
+        if (run[i].x0 + run[i].x1) * 0.5 <= x {
+            key = (key ^ i).wrapping_mul(1099511628211)
         }
     }
-    if lefts == 0 || lefts == run.len() {
+    if tried.contains(key) {
         return .None
+    }
+    // the limit bounds hostile pages
+    if tried.len() < 100_000 {
+        tried.insert(key, true)
     }
     let from: u64 = 0
     let to = run.len()
@@ -1459,16 +1297,19 @@ priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> O
         }
     }
     let (left, right) = sides_of(run[from..to], x)
-    if prose && !(left.is_prose() && right.is_prose()) {
-        return .None
-    }
-    if !are_columns(sheet, left, right, em) || is_figure_column(run[from..to], x, left.is_prose() && right.is_prose()) {
+    if left.lines.len() == 0 || right.lines.len() == 0 {
         return .None
     }
     let (lt, lb) = left.reach()
     let (rt, rb) = right.reach()
     let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
     if shared <= 0.0 {
+        return .None
+    }
+    // a table or a box beside a block of text or beside another one
+    let solid = left.solid + right.solid > 0
+    let sure = if solid { as_measure((left.solid > 0 || left.lines.len() >= 2) && (right.solid > 0 || right.lines.len() >= 2)) } else { column_score(sheet, left, right, x, shared, prose) }
+    if sure <= 0.0 {
         return .None
     }
     .Some(Cut { x, top: std.f64.min(lt, rt), bottom: std.f64.max(lb, rb), score: shared })

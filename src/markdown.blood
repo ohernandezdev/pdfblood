@@ -289,14 +289,54 @@ priv fn starts_letter(pool: [u8], c: Char) -> bool {
     is_letter(b) || b >= 0xc3 && b < 0xe0
 }
 
+/// A key to the name of a font, without the tag of six letters that marks a part of one.
+priv fn face_key(name: str) -> u64 {
+    let from: u64 = if name.len() > 7 && name.byte(6) == '+' { 7 } else { 0 }
+    let h: u64 = 1469598103934665603
+    for i in from..name.len() {
+        h = (h ^ name.byte(i).to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+/// Marks what is set in another font than most of the page's text: a title can be in a bold face whose name and flags do
+/// not say so.
+priv fn mark_foreign(mut sheet: Sheet) {
+    let faces: Vec<(u64, u64)> = []
+    for p in sheet.pieces {
+        let known = for i in 0..faces.len() {
+            if faces[i].0 == p.face {
+                faces[i] = (p.face, faces[i].1 + p.len)
+                break true
+            }
+        } else {
+            false
+        }
+        if !known && faces.len() < 64 {
+            faces.push((p.face, p.len))
+        }
+    }
+    let main: (u64, u64) = (0, 0)
+    for f in faces {
+        if f.1 > main.1 {
+            main = f
+        }
+    }
+    for i in 0..sheet.pieces.len() {
+        sheet.pieces[i].foreign = sheet.pieces[i].face != main.0
+    }
+}
+
 /// The words of the page as pieces, leaving out those inside the kept tables.
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
     let bold_fonts = bold_faces(fonts)
     let mono_fonts: Vec<bool> = []
     let italic_fonts: Vec<bool> = []
+    let faces: Vec<u64> = []
     for f in fonts.fonts {
         italic_fonts.push(f.italic || names_italic(f.name))
         mono_fonts.push(f.monospace || has_one_width(f))
+        faces.push(face_key(f.name))
     }
     // where glyphs are drawn a second time to look bold
     let aside: Vec<u64> = []
@@ -348,6 +388,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         let italic: u64 = 0
         let note: u64 = 0
         let tinted: u64 = 0
+        let face: u64 = 0
         let base: f64 = 0.0
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
@@ -356,6 +397,8 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             }
             size = std.f64.max(size, c.size)
             note += if c.shade & CHAR_NOTE != 0 { 1 } else { 0 }
+            // the last letter: the first can be an initial
+            face = c.font.to_u64()
             if c.shade & CHAR_TINTED != 0 {
                 tinted += 1
             }
@@ -407,7 +450,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             top = base - 0.78 * size
             bottom = base + 0.22 * size
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, italic: italic * 2 > w.count, tinted: tinted * 2 > w.count, note: note * 2 > w.count, face: if face < faces.len() { faces[face] } else { 0 }, at, len: sheet.text.len() - at, rtl })
     }
     // in the order it was drawn: a stamp across the page has a letter on each line
     aside.sort_by { a, b => order_of_values(words.members[words.words[a].first].to_f64(), words.members[words.words[b].first].to_f64()) }
@@ -991,6 +1034,7 @@ priv fn drop_shadows(mut sheet: Sheet) {
 priv fn finish_layer(mut layer: PageLayer, kept: Vec<u64>) {
     layer.sheet.body_size = body_size(layer.sheet.pieces)
     drop_shadows(mut layer.sheet)
+    mark_foreign(mut layer.sheet)
     take_backdrops(mut layer.sheet, mut layer.turned)
     join_initials(mut layer.sheet)
     mark_tall(mut layer.sheet)
@@ -1048,7 +1092,6 @@ priv fn settle_layer(mut layer: PageLayer, profile: Profile) {
     settle_body(mut layer.sheet, profile)
     collect_rules(layer.page, mut layer.sheet)
     collect_walls(layer.page, layer.sheet.body_size, mut layer.sheet.walls)
-    find_lists(mut layer.sheet, layer.members)
 }
 
 priv fn frame_layer(mut layer: PageLayer, members: Vec<u32>) -> Vec<u32> {
@@ -1164,15 +1207,31 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     let drafts = std.mem.take(mut profile.drafts)
     for k in 0..drafts.len() {
         finish_draft(mut drafts[k], profile)
-        profile.note_titles(drafts[k].layers[0].sheet, drafts[k].arranged.reading, drafts[k].blocks, drafts[k].index)
-        for i in 0..drafts[k].islands.len() {
-            profile.note_titles(drafts[k].layers[1].sheet, drafts[k].arranged.islands[i], drafts[k].islands[i], drafts[k].index)
+    }
+    // what a style is used for, how many of its blocks look like titles, and which are
+    for pass in 0u64..3 {
+        for d in drafts {
+            note_draft(mut profile, pass, d.layers[0].sheet, d.arranged.reading, d.blocks)
+            for i in 0..d.islands.len() {
+                note_draft(mut profile, pass, d.layers[1].sheet, d.arranged.islands[i], d.islands[i])
+            }
         }
     }
+    profile.settle_ranks()
     profile.drafts = move drafts
     doc.work_left = work
     doc.warnings = move warnings
     profile
+}
+
+priv fn note_draft(mut profile: Profile, pass: u64, sheet: Sheet, reading: Reading, blocks: Blocks) {
+    if pass == 0 {
+        profile.note_styles(sheet, reading, blocks)
+    } else if pass == 1 {
+        profile.weigh_styles(sheet, reading, blocks)
+    } else {
+        profile.note_titles(sheet, reading, blocks)
+    }
 }
 
 /// A page read and arranged, all but its headings, which take the whole sample to tell.
