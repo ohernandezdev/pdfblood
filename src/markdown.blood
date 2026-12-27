@@ -392,6 +392,91 @@ priv fn holds_bytes(hay: [u8], needle: [u8]) -> bool {
     false
 }
 
+/// The rows in which a column of a table is running text that goes on from cell to cell: three or
+/// more, each a line long, most of them starting in the middle of a sentence.
+priv fn flowing_rows(found: Tables, k: u64, c: u64) -> Option<(u64, u64)> {
+    let rows = found.tables[k].rows
+    let cols = found.tables[k].cols
+    let from: u64 = 0
+    let going: u64 = 0
+    let r: u64 = 0
+    while r <= rows {
+        let line = false
+        if r < rows {
+            let cell = found.tables[k].cells[r * cols + c]
+            if cell.present && cell.len >= 25 {
+                let text = found.text.view_of()[cell.at..cell.at + cell.len]
+                // one line, of words
+                line = std.bytes.find_byte(text, 0, text.len(), '\n') == text.len() && count_digits(text) * 4 < text.len()
+                if line && r > from && text[0] >= 'a' && text[0] <= 'z' {
+                    going += 1
+                }
+            }
+        }
+        if !line {
+            if r >= from + 3 && going * 2 >= r - from - 1 {
+                return .Some((from, r))
+            }
+            from = r + 1
+            going = 0
+        }
+        r += 1
+    }
+    .None
+}
+
+/// Looks again for the tables that took text of the columns beside or above them for cells, in the
+/// part of the page that is left without it.
+priv fn part_from_prose(page: PageContent, o: Options, mut found: Tables, mut dropped: Vec<bool>) {
+    let first = found.tables.len()
+    let areas: Vec<Box4> = []
+    for k in 0..first {
+        let cols = found.tables[k].cols
+        let box = found.tables[k].box
+        let flows: Vec<(u64, u64, u64)> = []
+        for c in 0..cols {
+            if flowing_rows(found, k, c) is .Some(run) {
+                flows.push((c, run.0, run.1))
+            }
+        }
+        if flows.len() == 0 || areas.len() >= 8 {
+            continue
+        }
+        dropped[k] = true
+        if flows.len() == 1 && flows[0].0 == 0 && cols > 2 {
+            areas.push(Box4 { x0: found.tables[k].lefts[1], y0: box.y0, x1: box.x1, y1: box.y1 })
+        } else if flows.len() == 1 && flows[0].0 + 1 == cols && cols > 2 {
+            areas.push(Box4 { x0: box.x0, y0: box.y0, x1: found.tables[k].lefts[cols - 1], y1: box.y1 })
+        } else if flows.len() >= 2 {
+            if flows[0].1 >= 2 {
+                areas.push(Box4 { x0: box.x0, y0: box.y0, x1: box.x1, y1: found.tables[k].tops[flows[0].1] })
+            }
+            if flows[0].2 + 2 <= found.tables[k].rows {
+                areas.push(Box4 { x0: box.x0, y0: found.tables[k].tops[flows[0].2], x1: box.x1, y1: box.y1 })
+            }
+        }
+    }
+    for area in areas {
+        let part = page.clone()
+        crop_page(mut part, area)
+        let again = try find_tables(part, o.tables, area, o.rules)
+        if again is .Ok(more) {
+            let base = found.text.len()
+            for b in more.text {
+                found.text.push(b)
+            }
+            for table in more.tables {
+                let moved = table.clone()
+                for i in 0..moved.cells.len() {
+                    moved.cells[i].at += base
+                }
+                found.tables.push(move moved)
+                dropped.push(false)
+            }
+        }
+    }
+}
+
 /// Two columns, the first of nothing but numbers of sections or marks of items: titles or a list.
 priv fn is_numbered_list(found: Tables, k: u64) -> bool {
     let cols = found.tables[k].cols
@@ -610,9 +695,11 @@ priv struct Parts {
 priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -> Parts fails { PdfError } {
     let found = find_tables(page, o.tables, box, o.rules)?
     let kept: Vec<u64> = []
+    let dropped: Vec<bool> = Vec.filled(found.tables.len(), false)
+    part_from_prose(page, o, mut found, mut dropped)
     let vertical = is_vertical(page, fonts)
     for i in 0..(if vertical { 0 } else { found.tables.len() }) {
-        if real_table(found.tables[i]) {
+        if !dropped[i] && real_table(found.tables[i]) {
             kept.push(i)
         }
     }

@@ -674,6 +674,14 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     whole && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
+/// Whether `s` is the short last line of the passage that `above` belongs to, set off from what
+/// comes `next`: it does not start a column.
+priv fn is_last_line(above: RowSpan, s: RowSpan, next: RowSpan, em: f64) -> bool {
+    let gap = s.top - above.bottom
+    let height = above.bottom - above.top
+    std.f64.abs(s.x0 - above.x0) < 0.5 * em && gap < 0.6 * height && std.f64.abs(s.bottom - s.top - height) < 0.15 * height && next.top - s.bottom > gap + 0.4 * em
+}
+
 /// The best boundary of a set of spans.
 priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let em = sheet.body_size
@@ -802,6 +810,10 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
                 from = i
                 while through && from < sorted.len() && sorted[from].row == sorted[i].row {
                     from += 1
+                }
+                if through && from + 1 < sorted.len() && is_last_line(sorted[i], sorted[from], sorted[from + 1], em) {
+                    from += 1
+                    mates = from
                 }
                 if from > i {
                     i = from - 1
@@ -1146,6 +1158,18 @@ pub fn join_initials(mut sheet: Sheet) {
             let p = sheet.pieces[k]
             let middle = (p.top + p.bottom) * 0.5
             if k == i || p.stands != STANDS_WORD || p.size > 0.7 * cap.size || p.x0 < cap.x1 - 0.5 * em || p.x0 > cap.x1 + 1.2 * em || middle < cap.top || middle > cap.bottom {
+                continue
+            }
+            // only what starts its line: further down the text runs under the initial
+            let inner = for j in 0..n {
+                let q = sheet.pieces[j]
+                if j != i && j != k && q.len > 0 && q.x1 <= p.x0 + 0.5 && q.x0 > cap.x0 - 0.5 * em && std.f64.abs(q.bottom - p.bottom) < 0.3 * em {
+                    break true
+                }
+            } else {
+                false
+            }
+            if inner {
                 continue
             }
             beside.push(k)
