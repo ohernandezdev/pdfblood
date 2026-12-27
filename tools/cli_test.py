@@ -116,6 +116,19 @@ def write(name: str, data: bytes) -> str:
     return str(path)
 
 
+def takes_name(name: bytes) -> bool:
+    """Whether the disk takes a file of this name: that of macOS wants names in UTF-8."""
+    folder = os.fsencode(tempfile.mkdtemp(prefix="pdfblood-name-"))
+    try:
+        os.close(os.open(folder + b"/" + name, os.O_CREAT | os.O_WRONLY))
+        os.unlink(folder + b"/" + name)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.rmdir(folder)
+
+
 def ceiling() -> None:
     """The program's own ceiling on memory: the file that reaches it ends with an error, and the others come out whole."""
     # 300,000 words take some 200 MB; the pages around them next to nothing
@@ -132,7 +145,7 @@ def ceiling() -> None:
     check("ceiling in read", code == 6 and "limit_exceeded" in err, (code, out[:200], err))
 
     secret = write("password.pdf", locked_document(b"open sesame"))
-    odd = os.fsencode(WORK / "name-") + b"\xff.pdf"
+    odd = os.fsencode(WORK / "name-") + (b"\xff.pdf" if takes_name(b"\xff.pdf") else b"\x01.pdf")
     shutil.copyfile(last, odd)
     files = [first, heavy, last, heavy, secret, odd]
     for form in ("--json", "--jsonl", "--csv", ""):
@@ -161,6 +174,15 @@ def ceiling() -> None:
     check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
     p = subprocess.run([BIN, "text", first, last], capture_output=True, timeout=30, env={**env, "PDFBLOOD_RESUME": "1 1 0 0 1 0 0 1 0"})
     check("the place of another program", b"first" in p.stdout and b"last" in p.stdout, p.stdout)
+    # it starts itself anew, whatever it was called and whatever lies in the folder one is in
+    place = WORK / "elsewhere"
+    place.mkdir(exist_ok=True)
+    other = place / "pdfblood"
+    other.write_text("#!/bin/sh\necho another program\n")
+    other.chmod(0o755)
+    for name in ("pdfblood", "./pdfblood", "nothing-of-that-name", ""):
+        p = subprocess.run([name, "text", "--jobs", "1", *small, heavy, last], executable=BIN, cwd=place, capture_output=True, timeout=30, env=env)
+        check(f"starts itself again, called {name!r}", b"last" in p.stdout and b"another program" not in p.stdout and p.returncode == 6 and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[-200:], p.stderr))
     code, _, err = run("text", first, "--max-memory", "10M")
     check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
     for size in ("0", "1G", "300000K", "100000000"):
@@ -314,7 +336,8 @@ def main() -> None:
     reader.stdout.read(10)
     reader.stdout.close()
     check("closed pipe", (reader.wait(timeout=30), reader.stderr.read()) == (0, b""), "pipe")
-    with open("/dev/full", "wb") as full:
+    # where there is no device that is always full, a file open for reading only
+    with open("/dev/full", "wb") if os.path.exists("/dev/full") else open(two, "rb") as full:
         p = subprocess.run([BIN, "text", two], stdout=full, stderr=subprocess.PIPE, timeout=30, env=env)
     check("full disk", p.returncode == 1 and b"error[io_error]" in p.stderr, p)
 
@@ -333,14 +356,16 @@ def main() -> None:
     page = document([text_page(b"odd")])
     (listed / "a.pdf").write_bytes(page)
     os.mkfifo(listed / "b.pdf")
-    for name in (b"c\xff.pdf", b"c\xfe.pdf", b"d\x1b[2J.pdf"):
+    named = {b"c\xfe.pdf": "c\\xfe.pdf", b"c\xff.pdf": "c\\xff.pdf", b"d\x1b[2J.pdf": "d\\x1b[2J.pdf"}
+    named = {name: shown for name, shown in named.items() if takes_name(name)}
+    for name in named:
         pathlib.Path(os.fsdecode(os.fsencode(listed) + b"/" + name)).write_bytes(page)
     (listed / "link").symlink_to(odd / "elsewhere")
     code, out, err = run("text", str(listed), "--recursive", "--jsonl")
     records = [json.loads(line) for line in out.splitlines()]
     names = [r["file"].rsplit("/", 1)[1] for r in records]
     check("pipe in a directory", code == 6 and names[:2] == ["a.pdf", "b.pdf"] and records[1]["error"]["code"] == "io_error", (code, records[:2]))
-    check("names stay apart", names[2:] == ["c\\xfe.pdf", "c\\xff.pdf", "d\\x1b[2J.pdf"], names)
+    check("names stay apart", names[2:] == list(named.values()), names)
     check("no control characters on stderr", "\x1b" not in err, err)
     check("linked directory said", "link to a directory" in err, err)
     shutil.rmtree(odd)

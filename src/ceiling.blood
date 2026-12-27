@@ -28,6 +28,22 @@ shareable extern service OwnPlace {
 
 const LINUX_ADDRESS_SPACE: i32 = 9
 
+/// What macOS alone has; every call stands behind `std.os.target() is .MacOs`, which is settled
+/// when compiling, so that other systems do not look for it.
+shareable extern service Darwin {
+    @target(os: "macos") fn path_of(pid: i32, @ptr mut buffer: [u8], size: u32) -> i32 = "proc_pidpath"
+    @target(os: "macos") fn usage_of(pid: i32, flavor: i32, @ptr mut words: [u64]) -> i32 = "proc_pid_rusage"
+    @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
+}
+
+/// PROC_PIDPATHINFO_MAXSIZE of libproc.h.
+const DARWIN_PATH_BYTES: u64 = 4096
+/// RUSAGE_INFO_V4 of sys/resource.h: 296 bytes, of which `ri_phys_footprint` are the 8 after an identifier of 16 and
+/// seven other counts.
+const DARWIN_USAGE: i32 = 4
+const DARWIN_USAGE_WORDS: u64 = 64
+const DARWIN_FOOTPRINT: u64 = 9
+
 /// The least that is allowed without `--max-memory`: several times what the worst known file takes, and what all
 /// workers together take.
 const USUAL_CEILING: u64 = 2_147_483_648
@@ -81,14 +97,39 @@ pub struct Resume {
 
 /// How the program was started: the environment is not to be read from other threads.
 pub struct Start {
-    path: str
+    /// The program's own file; empty where the system does not say. Never the name it was called by: that may be the
+    /// name of another program in the folder one is in.
+    path: std.bytes.Bytes
     args: Vec<std.bytes.Bytes>
     env: Vec<std.bytes.Bytes>
 }
 
-pub fn how_started() -> Start needs { std.sys.Env } {
-    let path: str = if std.os.linux() { "/proc/self/exe" } else { std.text.from_utf8_lossy((std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()).view_of()) }
+pub fn how_started() -> Start needs { std.sys.Env, OwnPlace, Darwin } {
+    let path = std.bytes.Bytes.new()
+    if std.os.linux() {
+        path.push_str("/proc/self/exe")
+    } else if std.os.target() is .MacOs {
+        let buffer: Vec<u8> = Vec.filled(DARWIN_PATH_BYTES, 0u8)
+        let n = Darwin.path_of(OwnPlace.getpid(), mut buffer, DARWIN_PATH_BYTES.to_u32())
+        if n > 0 {
+            path.push_bytes(buffer.view_of()[0..n.to_u64()])
+        }
+    }
     Start { path, args: std.os.args_bytes(), env: std.os.environ_bytes() }
+}
+
+/// The memory in use. macOS packs away what has not been touched for a while and no longer counts it as resident, so
+/// there it is what the system holds this program to account for.
+priv fn memory_used() -> Option<u64> needs { OwnPlace, Darwin } {
+    let resident = std.perf.rss_bytes()
+    if std.os.target() is .MacOs {
+        let words: Vec<u64> = Vec.filled(DARWIN_USAGE_WORDS, 0u64)
+        let got = Darwin.usage_of(OwnPlace.getpid(), DARWIN_USAGE, mut words)
+        if got == 0 {
+            return .Some(std.num.max(words[DARWIN_FOOTPRINT], resident ?? 0))
+        }
+    }
+    resident
 }
 
 pub fn Ceiling.new(asked: Option<u64>, machine: u64, from: Resume) -> Ceiling {
@@ -175,7 +216,7 @@ priv fn Ceiling.summary(c: Ceiling) -> Summary {
 }
 
 /// Looks at the memory until `done` is closed. Does not come back when the ceiling is reached.
-pub fn Ceiling.watch(c: Ceiling, start: Start, inputs: Inputs, o: Options, done: std.sync.Channel<u64>) needs { std.sys.Stdio, OwnPlace, std.tasks.Tasks } {
+pub fn Ceiling.watch(c: Ceiling, start: Start, inputs: Inputs, o: Options, done: std.sync.Channel<u64>) needs { std.sys.Stdio, OwnPlace, Darwin, std.tasks.Tasks } {
     if c.room() == 0 {
         return
     }
@@ -184,7 +225,7 @@ pub fn Ceiling.watch(c: Ceiling, start: Start, inputs: Inputs, o: Options, done:
         if !(got is .Err(e) && e is .Timeout) {
             break
         }
-        let Some(used) = std.perf.rss_bytes() else { break }
+        let Some(used) = memory_used() else { break }
         if used > c.room() {
             c.end_file(start, inputs, o)
         }
@@ -194,11 +235,11 @@ pub fn Ceiling.watch(c: Ceiling, start: Start, inputs: Inputs, o: Options, done:
 
 /// Closes the output of the file being written, or has it tried again alone, and goes on with the files left. Comes back
 /// only when that file was just done.
-priv fn Ceiling.end_file(c: Ceiling, start: Start, inputs: Inputs, o: Options) needs { std.sys.Stdio, OwnPlace, std.tasks.Tasks } {
+priv fn Ceiling.end_file(c: Ceiling, start: Start, inputs: Inputs, o: Options) needs { std.sys.Stdio, OwnPlace, Darwin, std.tasks.Tasks } {
     let room = c.room()
     while !c.pen.compare_exchange(PEN_FREE, PEN_TAKEN, .SeqCst, .SeqCst).1 {
         // the reader of the output may keep the writer waiting while another file goes on growing
-        if (std.perf.rss_bytes() ?? 0) > room / 2 * 3 {
+        if (memory_used() ?? 0) > room / 2 * 3 {
             std.sys.Stdio.eprintln("pdfblood: error[limit_exceeded]: more than ${size_text(room)} of memory in use while the output waited to be read; the rest was not read")
             OwnPlace.leave(6)
         }
@@ -258,7 +299,7 @@ priv fn replace_program(start: Start, to: Resume) needs { OwnPlace } {
                 }
             }
             env.push(0)
-            let _ = OwnPlace.execve(std.ffi.CStr.from_str(start.path)?, argv.view_of(), env.view_of())?
+            let _ = OwnPlace.execve(std.ffi.CStr.from_bytes(start.path.view_of())?, argv.view_of(), env.view_of())?
         } catch {
             // the caller says what is lost by it
             _ => ()
@@ -288,7 +329,13 @@ pub fn resumed() -> Resume needs { std.sys.Env, OwnPlace } {
 }
 
 /// The machine's memory in bytes, where it says so.
-pub fn machine_memory() -> u64 needs { std.sys.Fs } {
+pub fn machine_memory() -> u64 needs { std.sys.Fs, Darwin } {
+    if std.os.target() is .MacOs {
+        let value: Vec<u64> = [0]
+        let size: Vec<u64> = [8]
+        let got = Darwin.system_value(c"hw.memsize", mut value, mut size, .None, 0)
+        return if got == 0 { value[0] } else { 0 }
+    }
     let read = try std.sys.Fs.read("/proc/meminfo")
     let .Ok(text) = read else { return 0 }
     let n: u64 = 0
