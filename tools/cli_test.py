@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import zlib
@@ -269,6 +270,32 @@ def main() -> None:
     check("inspect", found["page_count"] == 2 and found["pages"][0]["kind"] == "text" and found["pages"][0]["needs_ocr"] is False, found)
     code, out, _ = run("markdown", two)
     check("markdown", code == 0 and "first page" in out and "<!-- page 2 -->" in out, out)
+
+    # a directory holding a pipe, names that are not UTF-8 or carry escapes, and a link to a directory
+    odd = WORK / "odd"
+    shutil.rmtree(odd, ignore_errors=True)
+    (odd / "elsewhere").mkdir(parents=True)
+    listed = odd / "listed"
+    listed.mkdir()
+    page = document([text_page(b"odd")])
+    (listed / "a.pdf").write_bytes(page)
+    os.mkfifo(listed / "b.pdf")
+    for name in (b"c\xff.pdf", b"c\xfe.pdf", b"d\x1b[2J.pdf"):
+        pathlib.Path(os.fsdecode(os.fsencode(listed) + b"/" + name)).write_bytes(page)
+    (listed / "link").symlink_to(odd / "elsewhere")
+    code, out, err = run("text", str(listed), "--recursive", "--jsonl")
+    records = [json.loads(line) for line in out.splitlines()]
+    names = [r["file"].rsplit("/", 1)[1] for r in records]
+    check("pipe in a directory", code == 6 and names[:2] == ["a.pdf", "b.pdf"] and records[1]["error"]["code"] == "io_error", (code, records[:2]))
+    check("names stay apart", names[2:] == ["c\\xfe.pdf", "c\\xff.pdf", "d\\x1b[2J.pdf"], names)
+    check("no control characters on stderr", "\x1b" not in err, err)
+    check("linked directory said", "link to a directory" in err, err)
+
+    code, _, err = run("text", "-", "-")
+    check("standard input once", code == 2 and "only once" in err, (code, err))
+    locked = write("locked.pdf", locked_document(b"secret"))
+    code, _, err = run("text", locked, password="")
+    check("empty password variable", code == 5 and "needs a password" in err, (code, err))
 
     print(f"cli tests: {passed} passed")
 

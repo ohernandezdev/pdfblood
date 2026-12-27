@@ -8,8 +8,10 @@ pub struct Input {
     path: std.path.OsPath
     stdin: bool
     name: str
-    /// Why it cannot be read at all, found while listing.
-    failed: bool = false
+    /// Found in a directory, not named on the command line: only a regular file is read.
+    listed: bool = false
+    /// Why it cannot be read at all, found while listing; empty when it can be tried.
+    problem: str = ""
 }
 
 pub struct Inputs {
@@ -38,12 +40,12 @@ priv fn joined(directory: [u8], name: [u8]) -> std.path.OsPath {
 }
 
 priv fn shown(path: std.path.OsPath) -> str {
-    std.text.from_utf8_lossy(std.path.OsPath.view_of(path))
+    printable(std.path.OsPath.view_of(path), true)
 }
 
-priv fn input_of(move path: std.path.OsPath, failed: bool) -> Input {
+priv fn input_of(move path: std.path.OsPath, listed: bool, problem: str) -> Input {
     let name = shown(path)
-    Input { path, stdin: false, name, failed }
+    Input { path, stdin: false, name, listed, problem: problem.clone() }
 }
 
 priv fn compare_bytes(a: [u8], b: [u8]) -> std.Ordering {
@@ -57,7 +59,8 @@ priv fn compare_bytes(a: [u8], b: [u8]) -> std.Ordering {
 }
 
 /// Appends the PDFs of a directory in name order; with `recursive`, those of its directories too.
-/// Links to directories are not followed.
+/// Links to directories are not followed, and that is said. Anything with a `.pdf` name that is not
+/// a regular file (a pipe, a socket, a device) is reported instead of being opened.
 priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut out: Inputs) needs { std.sys.Fs } {
     let directory: str = ""
     let text = try std.path.OsPath.to_str(path)
@@ -65,12 +68,12 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
         directory = t.clone()
     }
     if directory.len() == 0 {
-        out.list.push(input_of(path.clone(), true))
+        out.list.push(input_of(path.clone(), true, "cannot read the directory"))
         return
     }
     let listed = try std.sys.Fs.list_lossless(directory)
     if listed is .Err(_) {
-        out.list.push(input_of(path.clone(), true))
+        out.list.push(input_of(path.clone(), true, "cannot read the directory"))
         return
     }
     let names: Vec<Vec<u8>> = []
@@ -106,7 +109,10 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
             }
         }
         if kind is .Dir {
-            if recursive && !linked {
+            if recursive && linked {
+                let what = shown(child)
+                out.warnings.push("$what is a link to a directory and was not followed")
+            } else if recursive {
                 if depth < MAX_DIRECTORY_DEPTH {
                     list_directory(child, recursive, depth + 1, mut out)
                 } else {
@@ -115,7 +121,8 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
                 }
             }
         } else if is_pdf_name(name.view_of()) {
-            out.list.push(input_of(move child, false))
+            let problem = if kind is .Other && stat is .Ok(_) { "not a regular file" } else { "" }
+            out.list.push(input_of(move child, true, problem))
         }
     }
 }
@@ -138,7 +145,7 @@ pub fn gather_inputs(files: Vec<std.path.OsPath>, recursive: bool) -> Inputs nee
                 out.warnings.push("no PDF files in $what")
             }
         } else {
-            out.list.push(input_of(f.clone(), false))
+            out.list.push(input_of(f.clone(), false, ""))
         }
     }
     out

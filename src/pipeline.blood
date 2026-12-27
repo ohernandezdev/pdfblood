@@ -63,8 +63,8 @@ priv fn read_all(fd: std.os.Fd, mut data: std.bytes.Bytes) -> bool needs { std.s
 
 /// The bytes of one input, or why they cannot be had.
 pub fn read_input(input: Input, mut data: std.bytes.Bytes) -> Option<PdfError> needs { std.sys.Fs, std.sys.Stdio } {
-    if input.failed {
-        return .Some(PdfError.new(.IoError, "cannot read the directory"))
+    if input.problem.len() > 0 {
+        return .Some(PdfError.new(.IoError, input.problem))
     }
     let outcome: Option<PdfError> = .None
     try {
@@ -81,7 +81,15 @@ pub fn read_input(input: Input, mut data: std.bytes.Bytes) -> Option<PdfError> n
                 continue(i + 1)
             }
         } else {
-            let fd = std.sys.Fs.open_os(input.path, .Read)?
+            // a listed name may have become a pipe since: opening it must not wait for a writer
+            let fd = std.sys.Fs.open_os(input.path, if input.listed { std.sys.OpenHow.ReadNonBlock } else { std.sys.OpenHow.Read })?
+            if input.listed {
+                let found = try std.sys.Fs.stat_fd(fd)
+                if !(found is .Ok(s) && s.kind is .File) {
+                    std.sys.Fs.close(move fd)?
+                    return .Some(PdfError.new(.IoError, "not a regular file"))
+                }
+            }
             let read = try read_all(fd, mut data)
             std.sys.Fs.close(move fd)?
             match read {

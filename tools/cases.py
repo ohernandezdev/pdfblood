@@ -188,6 +188,12 @@ def layout_cases() -> None:
     check("X4", got.get("text", "").split("\n")[0] == "0.25 22.50 33.75 44.00 55.25 66.50 71.00 82.25 93.50 14.75 25.00 36.0", got)
 
 
+def review_fix_cases() -> None:
+    # a byte that cannot continue a code is read again, not dropped with the bytes before it
+    text("V1-resync-utf8", "ABC\nAB")
+    text("V2-resync-embedded", "AB\nCD")
+
+
 def table_cases() -> None:
     tables("T1-diagonals", [], [[["", ""], ["x", ""]]])
     tables("T2-thick-rules", [[["a", "b"], ["c", "d"]]], [[["", "", "", "", ""], ["", "a", "", "b", ""], ["", "", "", "", ""], ["", "c", "", "d", ""], ["", "", "", "", ""]]])
@@ -198,7 +204,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

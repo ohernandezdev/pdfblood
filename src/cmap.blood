@@ -170,7 +170,30 @@ priv fn in_code_space(spaces: [CodeRange], length: u8, code: u32) -> bool {
     false
 }
 
+/// Whether the `length` bytes read so far lie within the bounds a longer code space sets on them.
+priv fn starts_code_space(spaces: [CodeRange], length: u8, code: u32) -> bool {
+    for r in spaces {
+        if r.length > length {
+            let inside = true
+            for k in 0..length {
+                let low_shift = 8 * (length - 1 - k).to_u32()
+                let shift = 8 * (r.length - 1 - k).to_u32()
+                let c = (code >> low_shift) & 255
+                if c < ((r.low >> shift) & 255) || c > ((r.high >> shift) & 255) {
+                    inside = false
+                }
+            }
+            if inside {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// The next code from `at`: `(cid, end)`, with no CID for bytes that are dropped.
+///
+/// A byte that cannot continue the code begun is not dropped with it: reading starts again there.
 pub fn CMap.next(m: CMap, d: [u8], at: u64) -> (Option<u32>, u64) {
     let code: u32 = 0
     loop (i: u64 = at, length: u8 = 0) {
@@ -179,17 +202,20 @@ pub fn CMap.next(m: CMap, d: [u8], at: u64) -> (Option<u32>, u64) {
         }
         code = (code << 8) | d[i].to_u32()
         let n = length + 1
-        if m.spaces.len() > 0 {
+        let goes_on = if m.spaces.len() > 0 {
             if in_code_space(m.spaces.view_of(), n, code) {
                 return (.Some(m.lookup(n, code) ?? 0), i + 1)
             }
-            continue(i + 1, n)
+            starts_code_space(m.spaces.view_of(), n, code)
+        } else {
+            if m.lookup(n, code) is .Some(cid) {
+                return (.Some(cid), i + 1)
+            }
+            m.is_prefix(n, code)
         }
-        if m.lookup(n, code) is .Some(cid) {
-            return (.Some(cid), i + 1)
-        }
-        if !m.is_prefix(n, code) {
-            return (.None, i + 1)
+        if !goes_on {
+            // a first byte that starts nothing is dropped; a later one is read again
+            return (.None, if length == 0 { i + 1 } else { i })
         }
         continue(i + 1, n)
     }
