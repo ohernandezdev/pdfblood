@@ -43,11 +43,11 @@ pub fn message_line(mut err: std.bytes.Bytes, job: Job, kind: str, code: str, me
     }
     err.push_str(": ")
     if job.named {
-        err.push_str(job.name)
+        err.push_str(note_text(job.name))
         err.push_str(": ")
     }
     // a message may quote names from inside the file
-    err.push_str(printable_text(message))
+    err.push_str(note_text(message))
     err.push_byte('\n')
 }
 
@@ -137,7 +137,7 @@ priv fn words_value(page: PageContent, o: Options, format: u8, mut out: std.byte
             out.push_byte('\t')
             json_number(mut out, w.bottom)
             out.push_byte('\t')
-            out.push_bytes(text)
+            push_field(mut out, text)
             out.push_byte('\n')
         }
         first = false
@@ -182,7 +182,7 @@ priv fn chars_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, job
             out.push_byte('\t')
             json_number(mut out, c.bottom)
             out.push_byte('\t')
-            out.push_bytes(text)
+            push_field(mut out, text)
             out.push_byte('\n')
         }
         first = false
@@ -192,7 +192,7 @@ priv fn chars_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, job
     }
 }
 
-priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, mut out: std.bytes.Bytes) fails { PdfError } {
+priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, named: bool, mut out: std.bytes.Bytes) fails { PdfError } {
     let text: Vec<u8> = []
     if o.words.layout {
         let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
@@ -203,7 +203,7 @@ priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, mut out
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         json_string(mut out, text.view_of())
     } else {
-        out.push_bytes(text.view_of())
+        push_plain(mut out, text.view_of(), named, o.rules.bits == 0)
         out.push_byte('\n')
     }
 }
@@ -297,12 +297,19 @@ priv fn tables_value(found: Tables, format: u8, mut out: std.bytes.Bytes, job: J
                     }
                     let each = table.cells[r * table.cols + c]
                     if each.present {
-                        for b in cell_bytes(found, each) {
-                            if b == '\n' {
+                        let text = cell_bytes(found, each)
+                        // a row that looks like the header of a table
+                        if c == 0 && needs_guard(text, "#") {
+                            out.push_byte('\\')
+                        }
+                        let from: u64 = 0
+                        while from <= text.len() {
+                            let end = std.bytes.find_byte(text, from, text.len(), '\n')
+                            push_field(mut out, text[from..end])
+                            if end < text.len() {
                                 out.push_str("\\n")
-                            } else {
-                                out.push_byte(b)
                             }
+                            from = end + 1
                         }
                     }
                 }
@@ -353,6 +360,10 @@ pub fn page_notes(page: PageContent) -> Vec<str> {
         let message: str = "$n characters of form fields or notes lie outside their box and were left out"
         out.push(message)
     }
+    let changed = changes_said(page.changes)
+    if changed.len() > 0 {
+        out.push(changed)
+    }
     if page.outside_crop > 0 {
         let n = page.outside_crop
         let message: str = "$n characters lie outside the crop box; text and words leave them out"
@@ -391,7 +402,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
     let continues: Option<u64> = .None
     if produce {
         if o.command == COMMAND_TEXT {
-            let outcome = try text_value(page, o, o.format, box, mut content)
+            let outcome = try text_value(page, o, o.format, box, job.named, mut content)
             if outcome is .Err(e) {
                 failure = .Some(PdfError.new(e.code, e.message))
             }
@@ -584,11 +595,12 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         head.out.push_str(" pages, ")
         head.out.push_u64(doc.data.len())
         head.out.push_str(" bytes, producer: ")
-        head.out.push_str(producer_of(mut doc))
+        head.out.push_str(note_text(producer_of(mut doc)))
         head.out.push_byte('\n')
     } else if job.named && o.format == FORMAT_PLAIN && (o.command == COMMAND_TEXT || o.command == COMMAND_MARKDOWN) {
         head.out.push_str("==> ")
-        head.out.push_str(job.name)
+        // in Markdown, what has a `<` is a mark of ours
+        head.out.push_str(if o.command == COMMAND_MARKDOWN { note_text(job.name) } else { job.name })
         head.out.push_str(" <==\n")
     }
     if !emit(move head) {
@@ -666,9 +678,9 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
                 chunk.out.push_byte(12)
             }
             if o.command == COMMAND_MARKDOWN && k > 0 {
-                chunk.out.push_str("\n<!-- page ")
-                chunk.out.push_u64(number)
-                chunk.out.push_str(" -->\n\n")
+                chunk.out.push_byte('\n')
+                chunk.out.push_str(note("page $number"))
+                chunk.out.push_byte('\n')
             }
             chunk.out.push_bytes(output.content.view_of())
         }

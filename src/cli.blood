@@ -90,9 +90,14 @@ priv fn usage_error(message: str) -> PdfError {
     PdfError.new(.Usage, message)
 }
 
-/// A usage error with the command to try instead.
-pub fn usage_hint(message: str, next: str) -> PdfError {
-    PdfError { code: .Usage, message: message.clone(), next: next.clone() }
+/// A usage error with what to run instead.
+pub fn usage_hint(message: str, step: Step) -> PdfError {
+    PdfError { code: .Usage, message: message.clone(), step: .Some(step.clone()) }
+}
+
+/// The same with a part to fill in.
+priv fn usage_form(message: str, command: str) -> PdfError {
+    usage_hint(message, Step.Try { command: command.clone() })
 }
 
 priv fn parse_count(s: str) -> Option<u64> {
@@ -476,8 +481,7 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             // a file where the command should be
             let lowered = std.text.lower(name)
             if lowered.ends_with(".pdf") {
-                let file = shell_word(args[0].view_of())
-                fail usage_hint("unknown command $name", "pdfblood read $file")
+                fail usage_hint("unknown command $name", step_with("read", args[0].view_of()))
             }
             fail usage_error("unknown command $name")
         }
@@ -574,13 +578,13 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                 } else if k == 6 {
                     let n = parse_count(value) ?? 1
                     if n != 0 && n < LEAST_READ_BYTES {
-                        fail usage_hint("--max-bytes takes a number from $LEAST_READ_BYTES, or 0 for no limit", "pdfblood read FILE --max-bytes $DEFAULT_READ_BYTES")
+                        fail usage_form("--max-bytes takes a number from $LEAST_READ_BYTES, or 0 for no limit", "pdfblood read FILE --max-bytes $DEFAULT_READ_BYTES")
                     }
                     o.max_bytes = n
                     for_read = true
                 } else if k == 7 {
                     if value.replace("|", "").trim().len() == 0 {
-                        fail usage_hint("--find takes the words to look for", "pdfblood read FILE --find 'WORDS'")
+                        fail usage_form("--find takes the words to look for", "pdfblood read FILE --find 'WORDS'")
                     }
                     o.find = value
                     for_read = true
@@ -597,24 +601,24 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
     }
     let tables = o.command == COMMAND_TABLES
     if o.command == COMMAND_READ {
-        let file: str = if o.files.len() > 0 { shell_word(std.path.OsPath.view_of(o.files[0])) } else { "FILE" }
         if o.files.len() == 0 {
-            fail usage_hint("no file given", "pdfblood read FILE")
+            fail usage_form("no file given", "pdfblood read FILE")
         }
+        let file: [u8] = std.path.OsPath.view_of(o.files[0])
         if o.files.len() > 1 {
-            fail usage_hint("read takes one file at a time", "pdfblood read $file")
+            fail usage_hint("read takes one file at a time", step_with("read", file))
         }
         if json || jsonl {
-            fail usage_hint("read prints Markdown", "pdfblood markdown ${if json { "--json" } else { "--jsonl" }} $file")
+            fail usage_hint("read prints Markdown", step_with(if json { "markdown --json" } else { "markdown --jsonl" }, file))
         }
         if csv {
-            fail usage_hint("read prints Markdown", "pdfblood tables --csv $file")
+            fail usage_hint("read prints Markdown", step_with("tables --csv", file))
         }
         if layout {
-            fail usage_hint("read has no --layout", "pdfblood text --layout $file")
+            fail usage_hint("read has no --layout", step_with("text --layout", file))
         }
         if strategy.len() > 0 || set_names.len() > 0 || o.crop is .Some(_) || o.recursive || o.jobs > 0 {
-            fail usage_hint("read takes only --pages, --find, --max-bytes and --compat", "pdfblood read $file")
+            fail usage_hint("read takes only --pages, --find, --max-bytes and --compat", step_with("read", file))
         }
     } else if for_read {
         fail usage_error("--find and --max-bytes are for read")

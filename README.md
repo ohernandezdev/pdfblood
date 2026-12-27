@@ -76,15 +76,27 @@ given, the closest lines are shown and said to be that.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
-as by `inspect` alone. Every error ends with a
-line `next: COMMAND` to try. What pdfblood itself says is always in an HTML comment, and a comment inside the PDF's text
-is written `&lt;!--`, so the file cannot pass its text for a note. Control characters are written `\xHH`.
+as by `inspect` alone.
+
+What pdfblood says itself is always a whole line `<!-- ... -->`, on standard error too when it is a command. Those that
+start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the same in sh, dash, bash
+and zsh. After an error there is one, or a suggestion that starts with `try:`. For a file whose name cannot be quoted safely
+in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
+said.
+
+Nothing from the file can pass for such a line: in `read` and `markdown` every `<` of the text is written `&lt;`, which
+Markdown shows as `<`. Characters that show nothing or change the direction of others are left out, other control characters
+are written `\xHH`, and what was left out is said.
 
 ## Output
 
 `--json` prints one object per file (`{"pages":[{"page":1,"text":"..."}]}`); with several files, one line each with a
 `file` field. `--jsonl` prints one record per page, `{"file", "page", "result", "error"}`, as soon as it is ready. A file
 that cannot be read gives a record with `"page": null` and does not stop the others.
+
+In the plain forms, the lines that pdfblood adds (`==> FILE <==` between the texts of several files, `# page 1 table 1` over
+a table) cannot come from the file either: a line of the file that starts so gets a backslash in front, and control
+characters are written `\xHH`. The JSON forms and CSV give the text as it is.
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
 That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the

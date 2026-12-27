@@ -93,10 +93,10 @@ def main() -> None:
     marks = lambda text: re.findall(r"^<!-- page (\d+) -->", text, re.M)
     check("find shows a short page whole", code == 0 and marks(out) == ["37"] and "alpha37 line 29" in out and next_commands(out) == [], out)
     code, out, _ = run("read", long, "--find", "line 4 of", "--pages", "20-40")
-    check("find shows lines when many pages match", code == 0 and marks(out) == [] and re.search(r"^page 37: .*alpha37 line 4 ", out, re.M) and "page 19:" not in out, out)
+    check("find shows lines when many pages match", code == 0 and marks(out) == [] and re.search(r"^<!-- page 37, lines with matches -->\n.*alpha37 line 4 ", out, re.M) and "page 19," not in out, out)
     check("find offers the pages", "alpha37 line 29" in follow(next_commands(out)[0])[1], out)
     out = run("read", long, "--find", "line 4 of|alpha37 line 3 ", "--pages", "20-40")[1]
-    check("the best page whole, lines of the others", marks(out) == ["37"] and "page 36: " in out and "page 37: " not in out, out)
+    check("the best page whole, lines of the others", marks(out) == ["37"] and "page 36, lines" in out and "page 37, lines" not in out, out)
     code, out, _ = run("read", long, "--find", "filler")
     check("find nothing", code == 0 and "no match" in out, out)
     code, out, _ = run("read", long, "--find", "line", "--max-bytes", "2000")
@@ -154,7 +154,7 @@ def main() -> None:
     check("no fake command when searching", next_commands(run("read", fake, "--find", "zzz")[1]) == [], "find")
 
     # names are quoted so that the command offered is safe to paste
-    for name in ["read $(touch owned) `id`.pdf", "read --> x.pdf", "read\nnext: pdfblood x.pdf", "read-é.pdf"]:
+    for name in ["read $(touch owned) `id`.pdf", "read's x.pdf", "read-é.pdf"]:
         odd = write(name, pathlib.Path(long).read_bytes())
         code, out, _ = run("read", odd)
         command = re.findall(r"^<!-- next: (pdfblood read .*--pages .*) -->$", out, re.M)
@@ -185,7 +185,7 @@ def main() -> None:
     ]
     for status, args, hint in failures:
         code, out, err = run(*args)
-        steps = [line for line in err.splitlines() if line.startswith("next: ")]
+        steps = [line for line in err.splitlines() if re.match("<!-- (next|try): .* -->$", line)]
         check(f"error of {args}", code == status and out == "" and len(steps) == 1 and hint in steps[0], (code, out, err))
     code, out, err = run("read", secret, password="open sesame")
     check("password", code == 0 and "opened" in out, (code, out, err))
@@ -193,7 +193,7 @@ def main() -> None:
     # a damaged page is said in the output too, and the others are still there
     bad = write("read-bad.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode ")]))
     code, out, err = run("read", bad)
-    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and "next: " in err, (code, out, err))
+    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and "<!-- try: " in err, (code, out, err))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
 
     data = pathlib.Path(long).read_bytes()
