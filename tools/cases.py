@@ -181,8 +181,8 @@ def damaged_cases() -> None:
 
 def layout_cases() -> None:
     # spaced dashes, tracked letters beside plain cells, a mark over a letter, small figures under a word,
-    # justified Japanese
-    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab~cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06")
+    # justified Japanese, a tall bracket beside a line
+    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab~cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06\n{\n- small line")
     # rows of figures with a wide gap are rows, not two columns of prose
     got = page("X4-figure-columns", "text")
     check("X4", got.get("text", "").split("\n")[0] == "0.25 22.50 33.75 44.00 55.25 66.50 71.00 82.25 93.50 14.75 25.00 36.0", got)
