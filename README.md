@@ -52,8 +52,9 @@ that cannot be read gives a record with `"page": null` and does not stop the oth
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
 That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the
-file ends in or whose checksum does not match, and objects or content holding bytes no PDF writer puts there. A change
-that leaves the file well formed, such as a letter lost inside a string, cannot be told from the original.
+file ends in or whose checksum does not match, objects, character maps or content that no PDF writer would write that way,
+fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
+file well formed, such as a letter lost inside a string, cannot be told from the original.
 
 | Status | Meaning |
 |---|---|
@@ -89,7 +90,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
-| `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept |
+| `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 
 ### Known differences under `--compat pdfplumber`
@@ -137,14 +138,19 @@ run-in subheadings are not headings; side boxes may land apart from where they b
 ## Robustness
 
 Input is treated as hostile: time, memory and recursion are bounded, a limit that leaves content out is reported, and a
-file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. A file whose content unpacks
-to far more than its size (2 GiB, or 100 times the file, of content to interpret) is read up to that point and each
-further page says it was not read.
+file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. The work a file may take is
+counted (512 MiB of content, or 100 times the file if that is more; a character counts as 16 bytes): one that asks for more
+is read up to that point and each further page says it was not read. No hostile input in `tools/hostile.py` takes more than
+some seconds.
 
-Memory: beyond its own size, the heaviest of the hostile inputs in `tools/hostile.py` takes under 190 MB, and that check
-fails above 256 MB. With `--jobs N`, `N` files are worked on at once, so the bound is `N` times that; eight copies of the
-heaviest input took 1.4 GB with `--jobs 8`. `--jobs 1` keeps it to one. The cryptography used to open
-encrypted files is unaudited.
+Memory: what is kept of one file is bounded by its size, 128 MB for a small one; the check fails if a hostile input takes
+400 MB beyond the file itself. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
+more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
+under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. The cryptography used to open encrypted files is
+unaudited.
+
+`tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
+damages bytes of good files and lists every run that loses text without saying so.
 
 Not implemented: rendering, OCR, writing PDFs, the structure tree, annotations and form fields, certificate encryption.
 

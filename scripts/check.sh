@@ -13,6 +13,7 @@ $CAP blood build -o pdfblood
 $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
 $CAP python3 -I tools/hostile.py --mutants 2
+$CAP python3 -I tools/fuzz.py --cases 8000
 $CAP .venv/bin/python -I tools/oracle.py --jobs 4 | { grep -v ' ok$' || true; }
 $CAP .venv/bin/python -I tools/parity.py --expect tools/expected.json > build/parity.log
 sed -n '3,12p' build/parity.log
