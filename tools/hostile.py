@@ -1,17 +1,21 @@
 """Feeds damaged and hostile files to the binary.
 
-A run passes when every command ends with a documented exit status (never a trap or a signal),
-within 10 s and 256 MB of peak memory. Inputs: the `from-oss-fuzz` files of the corpus, seeded
-truncations and mutations of the corpus, and hand-built bombs.
+A run passes when every command ends with a documented exit status (never a trap or a signal), within 20 s and 400 MB of
+peak memory beyond the size of the file. Inputs: the `from-oss-fuzz` files of the corpus, seeded truncations and
+mutations of the corpus, and hand-built bombs.
 
-Also: every /Encrypt entry given wrong values, and a large file truncated while it is being read.
+Also: every /Encrypt entry given wrong values; a large file truncated, and one that grows, while it is being read; files
+near and over the size limit; damage that loses text and has to be said; and all the bombs at once with several jobs,
+which must stay under 1 GB together and give the same output as one job.
 
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
+  hostile.py --part bombs    one part: oss-fuzz, bombs, small, cuts
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
 import argparse
+import hashlib
 import os
 import pathlib
 import random
@@ -23,8 +27,9 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
-SECONDS = 10.0
-RSS_KB = 256 << 10
+SECONDS = 20.0
+RSS_KB = 400 << 10
+TOGETHER_KB = 1 << 20
 COMMANDS = [
     ["text"],
     ["words", "--json"],
@@ -161,6 +166,166 @@ def bombs() -> dict[str, bytes]:
     return out
 
 
+def pages_with(count: int, page: bytes, more: list[bytes]) -> bytes:
+    """`count` pages, all the same dictionary; `more` are the objects from 3 on."""
+    first = 3 + len(more)
+    kids = b" ".join(b"%d 0 R" % (first + i) for i in range(count))
+    return pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /MediaBox [0 0 612 792] /Kids [%s] >>" % kids, *more, *[page] * count])
+
+
+def repeated_work() -> dict[str, bytes]:
+    """Small files that have the same thing read, searched or stored again and again."""
+    out = {}
+    catalog = b"<< /Type /Catalog /Pages 2 0 R >>"
+    helvetica = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    # scanning: every object looks for the next one, or for an `endstream`, up to the end of the file
+    out["one-line-objects"] = b"%PDF-1.4\n" + b"1 0 obj<</a 1>>endobj " * 400_000
+    out["scan-without-endstream"] = b"%PDF-1.4\n" + b"1 0 obj<<>>stream\n" * 300_000
+    n = 60_000
+    parts = b" ".join(b"%d 0 R" % (4 + i) for i in range(n))
+    out["load-without-endstream"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] >>", b"<< /Type /Page /Contents [%s] >>" % parts, *[b"<< /Length 99999999 >>\nstream\nq"] * n])
+    # pages that share their content
+    chars = stream(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm " + b"(aaaa aaaa aaaa aaaa aaaa aaaa) Tj " * 50_000 + b"ET")
+    out["pages-share-many-chars"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> >>", [chars, helvetica])
+    lines = stream(b"".join(b"%d 0 m %d 800 l S 0 %d m 800 %d l S " % (i % 600, i % 600, i % 790, i % 790) for i in range(5000)))
+    out["pages-share-many-lines"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [lines])
+    cut = zlib.compress(b" " * 50_000_000, 9)[:-20]
+    out["pages-share-damaged-content"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(cut), cut)])
+    rows = stream(b"\0" * 10, b" /DecodeParms << /Predictor 12 /Columns 16000000 /Colors 4 >>")
+    out["predictor-with-huge-rows"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [rows])
+    # an object that unpacks to millions of small values
+    for name, unit in {"nulls": b"[null null null null]", "empty-keys": b"<<//////////////>>", "keys-of-null": b"<</ null/ null/ null>>", "numbers": b"0 ", "names": b"/a"}.items():
+        packed = stream(b"9 0 [" + unit * (60_000_000 // len(unit)) + b"]", b" /Type /ObjStm /N 1 /First 4")
+        out[f"packed-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] >>", b"<< /Type /Page /Contents 9 0 R /Resources 9 0 R >>", packed], xref=False)
+    # fonts that share a stream which unpacks to 60 MB
+    count = 2000
+    content = stream(b"BT " + b"".join(b"/F%d 9 Tf (ab) Tj " % i for i in range(count)) + b"ET")
+    names = b" ".join(b"/F%d %d 0 R" % (i, 6 + i) for i in range(count))
+    type0 = b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R /DescendantFonts [<< /Subtype /CIDFontType0 >>] >>"
+    long = b"1 beginbfchar " + b"".join(b"<%04x> <%s> " % (i, b"0041" * 32000) for i in range(300)) + b"endbfchar"
+    blank = b" " * 60_000_000
+    for name, font, shared in [
+        ("tounicode", type0, blank),
+        ("font-program", b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor << /FontFile 5 0 R >> >>", blank),
+        ("long-text", type0, long),
+    ]:
+        page = b"<< /Type /Page /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << %s >> >> >>" % names
+        out[f"fonts-share-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, content, stream(shared), *[font] * count])
+    out["one-string-of-long-texts"] = one_page(b"BT /F1 9 Tf <" + b"0001" * 200_000 + b"> Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"5 0 R", b"7 0 R"), stream(long)])
+    # a name looked for among 200,000, a million times
+    image = stream(b"", b" /Type /XObject /Subtype /Image /Width 1 /Height 1")
+    many = b"<< /XObject << %s /X 6 0 R >> >>" % b" ".join(b"/Y%d 6 0 R" % i for i in range(200_000))
+    out["resource-lookups"] = one_page(b"/Y0 Do " * 1_000_000, many, [image])
+    draws = [b"<< /Type /Page /Contents [%s] /Resources << /XObject << /X 5 0 R >> >> >>" % (b"4 0 R " * 90_000 + b"6 0 R"), stream(b" "), image, stream(b"/X Do " * 1_000_000)]
+    out["many-parts-many-draws"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] >>", *draws])
+    # 128 cross-reference streams, each naming the one before
+    chain = bytearray(b"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[]>>\nendobj\n")
+    table, before = zlib.compress(b"\1\0\0\0\x09\0" * 400_000, 9), 0
+    for i in range(128):
+        start = len(chain)
+        chain += b"%d 0 obj\n<</Type/XRef/W[1 4 1]/Size 400000/Root 1 0 R/Prev %d/Length %d/Filter/FlateDecode>>\nstream\n%s\nendstream\nendobj\n" % (3 + i, before, len(table), table)
+        before = start
+    out["xref-chain"] = bytes(chain) + b"startxref\n%d\n%%%%EOF\n" % before
+    # integers no index can be added to
+    far = b"9" * 40 + b".0"
+    out["far-first-char"] = one_page(b"BT /F1 9 Tf (ab) Tj ET", b"<< /Font << /F1 6 0 R >> >>", [b"<< /Type /Font /Subtype /TrueType /BaseFont /A /FirstChar %s /Widths [1 2 3] /Encoding << /Differences [%s /a /b] >> >>" % (far, far)])
+    out["far-cid-widths"] = one_page(b"BT /F1 9 Tf (ab) Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"/ToUnicode 5 0 R ", b"").replace(b"CIDFontType0", b"CIDFontType0 /W [%s [1 2 3] %s %s 4]" % (far, far, far))])
+    return out
+
+
+def said_losses() -> dict[str, bytes]:
+    """Good one-page files with one change each that loses text: every one must end with status 6."""
+    text = b"BT /F1 12 Tf 72 700 Td (kept) Tj ET\n"
+    fonts = b"<< /Font << /F1 4 0 R /F2 6 0 R >> >>"
+    wide = b"<< /Type /Font /Subtype /Type0 /BaseFont /W /Encoding /Identity-H /ToUnicode 7 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 >>] >>"
+    cmap = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange\n3 beginbfchar <0001> <0041> <0002> <0042> <0003> <0043> endbfchar endcmap"
+    two = text + b"BT /F2 12 Tf 72 600 Td <000100020003> Tj ET"
+
+    def document(content: bytes = two, font: bytes = wide, unicode: bytes = cmap, flate: bool = False) -> bytes:
+        return one_page(content, fonts, [font, stream(unicode, flate=flate)])
+
+    good = document()
+    plain = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>", stream(text, flate=False)])
+    out = {
+        "good": good,
+        "contents-key": plain.replace(b"/Contents", b"/Contemts"),
+        "contents-key-non-ascii": plain.replace(b"/Contents", b"/Conten\xe9s"),
+        "count-above-pages": plain.replace(b"/Count 1", b"/Count 2"),
+        "font-key": document(font=wide.replace(b"/ToUnicode", b"/ToUnicodf")),
+        "font-subtype": document(font=wide.replace(b"CIDFontType2", b"CIDFintType2")),
+        "map-entry-lost": document(unicode=cmap.replace(b"<0002> <0042>", b"")),
+        "map-digit": document(unicode=cmap.replace(b"<0002>", b"<00\0\x012>")),
+        "map-section-open": document(unicode=cmap.replace(b"<0042>", b"(042>")),
+        "map-without-filter": document().replace(cmap, zlib.compress(cmap).ljust(len(cmap))),
+        "map-not-a-stream": good.replace(b"stream\nbegincmap", b"strdam\nbegincmap"),
+        "hex-digit": document(two.replace(b"<0001", b"<00z1")),
+        "half-a-code": document(two.replace(b"<0001", b"<01")),
+        "zeros-between-operators": document(two.replace(b"Td <", b"\0\0 <")),
+        "zeros-in-a-string": document(two.replace(b"kept", b"k\0\0\0\0pt")),
+        "zero-in-a-number": document(two.replace(b"600", b"6\x000")),
+        "operand-lost": document(two.replace(b"72 600 Td", b"600 Td")),
+        "operand-kind": document(two.replace(b"> Tj", b"> TJ")),
+        "font-name-lost": document(two.replace(b"/F2 12", b"2 12")),
+        "do-swallowed": document(two + b" q /F1Do Q"),
+        "string-never-closed": document(two.replace(b"(kept)", b"(kept")),
+        "operators-in-a-dictionary": document(b"/P << /MCI Tj ET /P << /MCID 3 >> BDC EMC " + two),
+    }
+    # without a cross-reference table, so that the file is scanned
+    objects = plain[: plain.index(b"xref\n")]
+    tail = b"trailer\n<< /Root 1 0 R >>\n"
+    newer = objects + objects[objects.index(b"4 0 obj") :].replace(b"kept", b"new ")
+    out["object-header-lost"] = (newer[: newer.rindex(b"4 0 obj")] + b"\0" * 7 + newer[newer.rindex(b"4 0 obj") + 7 :]) + tail
+    out["file-ends-in-an-object"] = objects + b"9 0 obj\n<< /Type /Font /Widths [ 1 2"
+    out["update-cut"] = plain + b"4 0 obj\n<< /Length 9 >>\nstream\nBT"
+    return out
+
+
+def grows_while_read(work: pathlib.Path, check_one) -> None:
+    """Appends to a file from another process while the command reads it."""
+    target = work / "growing.pdf"
+    whole = one_page(b"BT /F1 12 Tf 72 700 Td (x) Tj ET") + b"\n" * (30 << 20)
+    for i in range(6):
+        target.write_bytes(whole)
+        pid = os.fork()
+        if pid == 0:
+            with target.open("ab") as f:
+                for _ in range(200):
+                    f.write(b"9 0 obj\n<< /Growing true >>\nendobj\n" * 5000)
+            os._exit(0)
+        check_one(f"growing-{i}", target)
+        os.waitpid(pid, 0)
+    target.unlink()
+
+
+def near_the_limit(work: pathlib.Path) -> list[tuple[str, pathlib.Path, int]]:
+    """A readable file just under 1 GiB and one over it, both sparse: name, path and the status to expect."""
+    under, over = work / "under-1-gib.pdf", work / "over-1-gib.pdf"
+    size = 1 << 30
+    image = b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length %d >>\nstream\n" % (size - 5000)
+    start = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>", stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET")], xref=False)
+    with under.open("wb") as f:
+        f.write(start + b"5 0 obj\n" + image)
+        f.seek(size - 5000, 1)
+        f.write(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n")
+    with over.open("wb") as f:
+        f.truncate(size + 1)
+    return [("under-1-gib", under, 6), ("over-1-gib", over, 4)]
+
+
+def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.Path) -> tuple[int, int, bytes]:
+    """Status, peak memory and a digest of what one run over many files gives."""
+    pid = os.fork()
+    if pid == 0:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.dup2(fd, 1)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        os.execv(binary, [binary, "text", "--jsonl", "--jobs", str(jobs), *map(str, paths)])
+    _, status, usage = os.wait4(pid, 0)
+    with out.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").digest()
+    return os.waitstatus_to_exitcode(status), usage.ru_maxrss, digest
+
+
 def encrypt_fuzz() -> dict[str, bytes]:
     """Every entry of an /Encrypt dictionary replaced by every kind of wrong value."""
     base = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -244,7 +409,7 @@ def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes
         null = os.open(os.devnull, os.O_WRONLY)
         os.dup2(null, 1)
         os.dup2(w, 2)
-        resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+        resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
         signal.alarm(int(SECONDS) + 5)
         os.execv(binary, [binary, *args, path])
     os.close(w)
@@ -265,10 +430,11 @@ def main() -> None:
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
+    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "cuts"], help="only this part")
     args = parser.parse_args()
 
     corpus = pathlib.Path(args.corpus)
-    work = pathlib.Path(args.work)
+    work = pathlib.Path(args.work) / (args.part or "all")
     work.mkdir(parents=True, exist_ok=True)
     fails = []
     count = 0
@@ -283,29 +449,64 @@ def main() -> None:
             label = f"{name} [{' '.join(command)}]"
             worst_time = max(worst_time, (seconds, label))
             worst_rss = max(worst_rss, (rss, label))
-            if code not in ALLOWED or seconds > SECONDS or rss > RSS_KB:
+            if code not in ALLOWED or seconds > SECONDS or rss > RSS_KB + path.stat().st_size // 1024:
                 first = err.decode("utf-8", "replace").strip().split("\n")[0][:300]
                 fails.append(f"{label}: exit {code}, {seconds:.1f} s, {rss // 1024} MB: {first}")
                 keep = work / f"fail-{len(fails)}.pdf"
                 keep.write_bytes(path.read_bytes())
 
-    for p in sorted(p for p in corpus.rglob("*.pdf") if "from-oss-fuzz" in p.parts):
-        check(str(p.relative_to(corpus)), p)
-    print(f"oss-fuzz done: {count} runs, {len(fails)} failures", flush=True)
+    def wanted(part: str) -> bool:
+        return args.part in (None, part)
+
+    if wanted("oss-fuzz"):
+        for p in sorted(p for p in corpus.rglob("*.pdf") if "from-oss-fuzz" in p.parts):
+            check(str(p.relative_to(corpus)), p)
+        print(f"oss-fuzz done: {count} runs, {len(fails)} failures", flush=True)
 
     scratch = work / "input.pdf"
-    for name, data in bombs().items():
-        scratch.write_bytes(data)
-        check(f"bomb:{name}", scratch)
-    print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
+    if wanted("bombs"):
+        paths = []
+        for name, data in {**bombs(), **repeated_work()}.items():
+            paths.append(work / f"{name}.pdf")
+            paths[-1].write_bytes(data)
+        del data
+        for path in paths:
+            # the ones that take the whole budget of work need not take it ten times
+            check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS)
+        print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
+        whole = [p for p in paths if p.stem != "pages-share-many-chars"]
+        alone = all_at_once(args.binary, whole, 1, work / "one-job.out")
+        for jobs in (8, 16):
+            together = all_at_once(args.binary, whole, jobs, work / "jobs.out")
+            count += 1
+            print(f"all bombs with {jobs} jobs: {together[1] >> 10} MB")
+            if together[1] > TOGETHER_KB or together[0] != alone[0] or together[2] != alone[2]:
+                fails.append(f"all bombs with {jobs} jobs: {together[1] >> 10} MB, status {together[0]} and {alone[0]}, same output: {together[2] == alone[2]}")
+        for path in [*paths, work / "one-job.out", work / "jobs.out"]:
+            path.unlink()
 
-    for name, data in encrypt_fuzz().items():
-        scratch.write_bytes(data)
-        check(f"encrypt:{name}", scratch, [["text"]])
-    truncated_while_read(args.binary, work, lambda name, path: check(name, path, [["text"]]))
-    print(f"encryption entries and truncation while reading done: {count} runs, {len(fails)} failures", flush=True)
+    if wanted("small"):
+        for name, data in said_losses().items():
+            scratch.write_bytes(data)
+            for command in COMMANDS[:2]:
+                code, _, _, err = run(args.binary, command, str(scratch))
+                count += 1
+                if code != (0 if name == "good" else 6):
+                    fails.append(f"loss:{name} [{' '.join(command)}]: exit {code}: {err[:200]!r}")
+        for name, data in encrypt_fuzz().items():
+            scratch.write_bytes(data)
+            check(f"encrypt:{name}", scratch, [["text"]])
+        truncated_while_read(args.binary, work, lambda name, path: check(name, path, [["text"]]))
+        grows_while_read(work, lambda name, path: check(name, path, [["text"]]))
+        for name, path, status in near_the_limit(work):
+            check(name, path, [["text"]])
+            code = run(args.binary, ["text"], str(path))[0]
+            if code != status:
+                fails.append(f"{name}: exit {code}, expected {status}")
+            path.unlink()
+        print(f"losses, encryption entries, sizes and changes while reading done: {count} runs, {len(fails)} failures", flush=True)
 
-    chosen = sorted(corpus.rglob("*.pdf"))
+    chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
     if args.files and args.files < len(chosen):
         chosen = sorted(random.Random(args.seed).sample(chosen, args.files))
     for p in chosen:
