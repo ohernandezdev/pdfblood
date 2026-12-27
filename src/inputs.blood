@@ -1,0 +1,145 @@
+// What the FILE arguments name: files, the PDFs of directories, standard input.
+namespace pdfblood
+
+pub const MAX_INPUTS: u64 = 100_000
+pub const MAX_DIRECTORY_DEPTH: u64 = 64
+
+pub struct Input {
+    path: std.path.OsPath
+    stdin: bool
+    name: str
+    /// Why it cannot be read at all, found while listing.
+    failed: bool = false
+}
+
+pub struct Inputs {
+    list: Vec<Input> = []
+    /// Output and messages name the file: several inputs, or a directory.
+    named: bool = false
+    warnings: Vec<str> = []
+}
+
+priv fn is_pdf_name(name: [u8]) -> bool {
+    let n = name.len()
+    if n < 4 || name[n - 4] != '.' {
+        return false
+    }
+    (name[n - 3] == 'p' || name[n - 3] == 'P') && (name[n - 2] == 'd' || name[n - 2] == 'D') && (name[n - 1] == 'f' || name[n - 1] == 'F')
+}
+
+priv fn joined(directory: [u8], name: [u8]) -> std.path.OsPath {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(directory)
+    if directory.len() > 0 && directory[directory.len() - 1] != '/' {
+        out.push_byte('/')
+    }
+    out.push_bytes(name)
+    std.path.OsPath.from_owned_bytes(move out)
+}
+
+priv fn shown(path: std.path.OsPath) -> str {
+    std.text.from_utf8_lossy(std.path.OsPath.view_of(path))
+}
+
+priv fn input_of(move path: std.path.OsPath, failed: bool) -> Input {
+    let name = shown(path)
+    Input { path, stdin: false, name, failed }
+}
+
+priv fn compare_bytes(a: [u8], b: [u8]) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return a[i].cmp(b[i])
+        }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Appends the PDFs of a directory in name order; with `recursive`, those of its directories too.
+/// Links to directories are not followed.
+priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut out: Inputs) needs { std.sys.Fs } {
+    let directory: str = ""
+    let text = try std.path.OsPath.to_str(path)
+    if text is .Ok(t) {
+        directory = t.clone()
+    }
+    if directory.len() == 0 {
+        out.list.push(input_of(path.clone(), true))
+        return
+    }
+    let listed = try std.sys.Fs.list_lossless(directory)
+    if listed is .Err(_) {
+        out.list.push(input_of(path.clone(), true))
+        return
+    }
+    let names: Vec<Vec<u8>> = []
+    if listed is .Ok(listing) {
+        for e in listing.entries {
+            let bytes: Vec<u8> = []
+            for i in 0..e.name.len() {
+                bytes.push(e.name.byte(i))
+            }
+            names.push(move bytes)
+        }
+        for raw in listing.invalid {
+            names.push(raw.clone())
+        }
+    }
+    names.sort_by { a, b => compare_bytes(a.view_of(), b.view_of()) }
+    for name in names {
+        if out.list.len() >= MAX_INPUTS {
+            out.warnings.push("more than 100000 files; the rest are not read")
+            return
+        }
+        let child = joined(std.path.OsPath.view_of(path), name.view_of())
+        let stat = try std.sys.Fs.stat_os(child)
+        let kind: std.sys.FileKind = .Other
+        if stat is .Ok(s) {
+            kind = s.kind
+        }
+        let linked = kind is .Symlink
+        if linked {
+            let target = try std.sys.Fs.stat_follow_os(child)
+            if target is .Ok(s) {
+                kind = s.kind
+            }
+        }
+        if kind is .Dir {
+            if recursive && !linked {
+                if depth < MAX_DIRECTORY_DEPTH {
+                    list_directory(child, recursive, depth + 1, mut out)
+                } else {
+                    let what = shown(child)
+                    out.warnings.push("$what is too deep and was not read")
+                }
+            }
+        } else if is_pdf_name(name.view_of()) {
+            out.list.push(input_of(move child, false))
+        }
+    }
+}
+
+pub fn gather_inputs(files: Vec<std.path.OsPath>, recursive: bool) -> Inputs needs { std.sys.Fs } {
+    let out = Inputs { named: files.len() > 1 }
+    for f in files {
+        if std.path.OsPath.is_dash(f) {
+            out.list.push(Input { path: f.clone(), stdin: true, name: "-" })
+            continue
+        }
+        let stat = try std.sys.Fs.stat_follow_os(f)
+        let directory = stat is .Ok(s) && s.kind is .Dir
+        if directory {
+            out.named = true
+            let before = out.list.len()
+            list_directory(f, recursive, 0, mut out)
+            if out.list.len() == before {
+                let what = shown(f)
+                out.warnings.push("no PDF files in $what")
+            }
+        } else {
+            out.list.push(input_of(f.clone(), false))
+        }
+    }
+    out
+}
