@@ -2,7 +2,7 @@
 
 The oracle answers are cached in build/settings-oracle/.
 
-  settings_parity.py [--corpus DIR] [--only NAME]
+  settings_parity.py [--corpus DIR] [--only NAME] [--cases PREFIX]
 """
 
 import argparse
@@ -129,7 +129,7 @@ def run(binary: str, pdf: pathlib.Path, command: str, settings: dict, box, pages
     sidecar = pathlib.Path(str(pdf) + ".password")
     if sidecar.exists():
         env["PDFBLOOD_PASSWORD"] = sidecar.read_text()
-    argv = [binary, command, "--json", "--pages", pages, *flags(settings)]
+    argv = [binary, command, "--json", "--compat", "pdfplumber", "--pages", pages, *flags(settings)]
     if box:
         argv += ["--crop", ",".join(repr(float(v)) for v in box)]
     try:
@@ -161,6 +161,7 @@ def main() -> None:
     parser.add_argument("--corpus", default=str(ROOT / "corpus"))
     parser.add_argument("--cache", default=str(ROOT / "build" / "settings-oracle"))
     parser.add_argument("--only")
+    parser.add_argument("--cases", default="", help="only the cases whose name contains this")
     parser.add_argument("--report", default=str(ROOT / "reports" / "settings.md"))
     parser.add_argument("--one", nargs=2, metavar=("FILE", "OUT"))
     args = parser.parse_args()
@@ -191,6 +192,8 @@ def main() -> None:
             continue
         pages = ",".join(str(i + 1) for i in range(len(want["pages"])))
         for case, command, settings, crop in CASES:
+            if args.cases not in case:
+                continue
             answers = [p[case] for p in want["pages"]]
             if crop:
                 got = []
@@ -220,7 +223,7 @@ def main() -> None:
     lines += [f"- {case}: {len(files)} — {', '.join(files[:6])}{' …' if len(files) > 6 else ''}" for case, files in differing.items()] or ["- none"]
     text = "\n".join(lines) + "\n"
     print(text)
-    if not args.only:
+    if not args.only and not args.cases:
         pathlib.Path(args.report).write_text(text)
     sys.exit(1 if differing else 0)
 
