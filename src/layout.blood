@@ -177,6 +177,19 @@ priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row
             if overlap < 0.5 * std.f64.min(bottom - top, height) {
                 break
             }
+            // a large word beside two lines of small ones would tie them together: what stands under a
+            // word already in the row, further down than a lowered mark, starts the next
+            let under = for k in (if j - i < 200 { i } else { j })..j {
+                let q = sheet.pieces[sorted[k].to_u64()]
+                if std.f64.min(p.x1, q.x1) - std.f64.max(p.x0, q.x0) > 0.3 * std.f64.min(p.x1 - p.x0, q.x1 - q.x0) && p.top - q.top > 0.6 * std.f64.min(height, q.bottom - q.top) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if under {
+                break
+            }
             let taller = std.f64.max(tallest, height)
             let grown = std.f64.max(bottom, p.bottom) - std.f64.min(top, p.top)
             // a raised or lowered mark adds a third of the height at most
@@ -259,6 +272,8 @@ priv struct Strip {
     x1: f64
     top: f64
     bottom: f64
+    /// The highest bottom of what was joined into it.
+    low: f64
     letters: u64
     digits: u64
     row: u64
@@ -362,7 +377,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -391,6 +406,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
                 span.x1 = std.f64.max(span.x1, q.x1)
                 span.top = std.f64.min(span.top, q.top)
                 span.bottom = std.f64.max(span.bottom, q.bottom)
+                span.low = std.f64.min(span.low, q.bottom)
                 span.letters += q.len
                 span.digits += count_digits(sheet.text.view_of()[q.at..q.at + q.len])
                 last = q
@@ -419,6 +435,8 @@ priv struct Cut {
 /// One side of a possible boundary, line by line.
 priv struct Flank {
     lines: Vec<Strip> = []
+    /// The stretches its lines are made of: the cells, if it is part of a table.
+    strips: u64 = 0
     letters: u64 = 0
     digits: u64 = 0
     labels: u64 = 0
@@ -427,6 +445,7 @@ priv struct Flank {
 }
 
 priv fn Flank.add(mut s: Flank, span: Strip) {
+    s.strips += 1
     s.letters += span.letters
     s.digits += span.digits
     if span.label {
@@ -445,12 +464,18 @@ priv fn Flank.add(mut s: Flank, span: Strip) {
         l.x1 = std.f64.max(l.x1, span.x1)
         l.top = std.f64.min(l.top, span.top)
         l.bottom = std.f64.max(l.bottom, span.bottom)
+        l.low = std.f64.min(l.low, span.low)
         l.letters += span.letters
         l.digits += span.digits
         s.lines[n - 1] = l
     } else {
         s.lines.push(span)
     }
+}
+
+/// What to measure the length of its lines by: the lines, or where most are made of several, those.
+priv fn Flank.stretches(s: Flank) -> u64 {
+    if s.strips * 2 > s.lines.len() * 3 { s.strips } else { s.lines.len() }
 }
 
 /// The usual distance between the tops of consecutive lines.
@@ -528,7 +553,8 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
         while k < many.len() && many[k].bottom < l.bottom - 0.15 * em {
             k += 1
         }
-        if k < many.len() && std.f64.abs(many[k].bottom - l.bottom) <= 0.15 * em {
+        // the words of a row may differ a little among themselves
+        if k < many.len() && many[k].low <= l.bottom + 0.15 * em {
             n += 1
         }
     }
@@ -569,7 +595,8 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     if !apart && left.mono == left.letters && right.mono == right.letters {
         return false
     }
-    let prose = ll >= PROSE * l && rl >= PROSE * r
+    // the cells of a row are short, however long the row
+    let prose = ll >= PROSE * left.stretches() && rl >= PROSE * right.stretches()
     if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return false
     }
@@ -590,7 +617,9 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         start = std.f64.min(start, x.x0)
     }
     let close = left.is_close() && right.is_close()
-    close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
+    // lines made of several cells are rows
+    let whole = left.stretches() == l && right.stretches() == r
+    whole && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
 /// The best boundary of a set of spans.
