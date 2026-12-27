@@ -613,32 +613,67 @@ priv fn append_table(words: WordList, lines: Lines, cells: Cells, line_of: Vec<u
     append_line(mut out, row.view_of())
 }
 
-/// Whether any text could stand beside other text: two lines with a gap wide enough for a gutter, many
-/// lines with a gap of the narrowest kind, or neighbouring lines that do not lie over each other.
+/// A free stretch across a line: from `x0` to `x1`, seen on `rows` lines one under another.
+@derive(Copy)
+priv struct Gutter {
+    x0: f64
+    x1: f64
+    rows: u64
+}
+
+/// Whether any text could stand beside other text: a gutter that several lines one under another leave
+/// free between words (columns, the cells of a table, labels and what is filled in), or a line that stands
+/// beside the one before it. The page model is only worth its cost then.
 priv fn could_divide(words: WordList, lines: Lines, from: u64, to: u64, em: f64) -> bool {
-    let wide: u64 = 0
-    let narrow: u64 = 0
+    let narrow = NARROW * em
+    let open: Vec<Gutter> = []
+    let next: Vec<Gutter> = []
     let above = upright_box(words.words[lines.order[lines.lines[from].from].to_u64()])
     for k in from..to {
         let line = lines.lines[k]
         let box = upright_box(words.words[lines.order[line.from].to_u64()])
-        let widest: f64 = 0.0
+        next.clear()
+        let reach = box.x1
+        let back = box.x0
         for i in line.from + 1..line.to {
             let w = upright_box(words.words[lines.order[i].to_u64()])
             // a right-to-left line runs the other way
-            widest = std.f64.max(widest, std.f64.max(w.x0 - box.x1, box.x0 - w.x1))
+            let gap = if w.x0 >= reach { (reach, w.x0) } else { (w.x1, back) }
+            if gap.1 - gap.0 >= narrow && next.len() < 16 {
+                let rows: u64 = 1
+                let x0 = gap.0
+                let x1 = gap.1
+                for g in open {
+                    let lo = std.f64.max(g.x0, gap.0)
+                    let hi = std.f64.min(g.x1, gap.1)
+                    if hi - lo >= narrow && g.rows + 1 > rows {
+                        rows = g.rows + 1
+                        x0 = lo
+                        x1 = hi
+                    }
+                }
+                // three lines, or two blocks well apart
+                if rows >= 3 || rows >= 2 && x1 - x0 >= 2.5 * em {
+                    return true
+                }
+                next.push(Gutter { x0, x1, rows })
+            }
+            reach = std.f64.max(reach, w.x1)
+            back = std.f64.min(back, w.x0)
             box = Box4 { x0: std.f64.min(box.x0, w.x0), y0: std.f64.min(box.y0, w.y0), x1: std.f64.max(box.x1, w.x1), y1: std.f64.max(box.y1, w.y1) }
         }
-        if widest >= 0.65 * std.f64.max(box.y1 - box.y0, 0.5 * em) {
-            wide += 1
-        } else if widest >= NARROW * em {
-            narrow += 1
-        }
-        let aside = k > from && (box.x0 > above.x1 || box.x1 < above.x0) && box.y0 < above.y1 + em
-        above = box
-        if wide >= 2 || narrow >= 6 || aside {
+        // a line set apart from the one above leaves no gutter to follow
+        let apart = k > from && box.y0 > above.y1 + 2.0 * em
+        if k > from && (box.x0 > above.x1 || box.x1 < above.x0) && box.y0 < above.y1 + em {
             return true
         }
+        open.clear()
+        if !apart {
+            for g in next {
+                open.push(g)
+            }
+        }
+        above = box
     }
     false
 }
