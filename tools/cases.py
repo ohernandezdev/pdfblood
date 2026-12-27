@@ -126,7 +126,10 @@ def working_cases() -> None:
 
 
 def better_cases() -> None:
-    text("R5-short-length", "first line\nsecond line", "")
+    text("R5-short-length", "first line\nsecond line")
+    # pdfplumber cuts the content at the wrong length and says nothing; here the cut is said
+    got = page("R5-short-length", "text", *COMPAT, status=6)
+    check("R5 compat is not silent", got.get("text") == "" and got["error"]["code"] == "damaged_stream", got)
     text("R6-offsets-off-by-one", "first line\nsecond line")
     _, _, err = run("R6-offsets-off-by-one", "text")
     check("R6 warning", "read by scanning" in err, err)
@@ -192,6 +195,19 @@ def review_fix_cases() -> None:
     # a byte that cannot continue a code is read again, not dropped with the bytes before it
     text("V1-resync-utf8", "ABC\nAB")
     text("V2-resync-embedded", "AB\nCD")
+    # whatever a page uses and cannot be read: what there is comes out, and the loss is said
+    for name, kept in (
+        ("V3-dangling-font", "(cid:0)+(cid:0)H(cid:0)D"),
+        ("V4-dangling-xobject", "before\nafter"),
+        ("V5-untyped-xobject", "before\nafter"),
+        ("V6-checksum", "checked"),
+        ("V8-garbled-page", ""),
+        ("V9-zeroed-content", "keptgone"),
+        ("V10-unclosed-text", "half"),
+        ("V11-cut-stream", "first"),
+    ):
+        text(name, kept, status=6, error="damaged_stream")
+    text("V7-checksum-good", "checked")
 
 
 def table_cases() -> None:

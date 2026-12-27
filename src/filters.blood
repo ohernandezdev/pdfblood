@@ -50,8 +50,27 @@ pub fn filter_code(name: [u8]) -> u8 {
     }
 }
 
+priv fn adler32(d: [u8]) -> u32 {
+    let a: u64 = 1
+    let b: u64 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        // the sums stay well inside 64 bits over this many bytes
+        let end = if d.len() - at > 65536 { at + 65536 } else { d.len() }
+        for i in at..end {
+            a += d[i].to_u64()
+            b += a
+        }
+        a %= 65521
+        b %= 65521
+        at = end
+    }
+    ((b << 16) | a).to_u32()
+}
+
 /// Appends the zlib stream's data to `out`. A truncated stream gives what decompressed, a broken
-/// one nothing; a wrong Adler-32 passes.
+/// one nothing. A wrong Adler-32 keeps the data and says it is damaged: bytes changed on the way
+/// often still decompress, and the checksum is then the only sign.
 pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
     if input.len() < 2 {
         return if input.len() == 0 { 0 } else { DECODE_DAMAGED }
@@ -67,11 +86,31 @@ pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
         max_blocks: 1_000_000_000,
         size_hint: if guess > max_out { max_out } else { guess },
     }
+    // the whole stream, checksum and all, is the usual case
+    let base = out.len()
+    let checked = try std.compress.deflate.inflate_zlib_prefix_into(input, options, mut out)
+    if checked is .Ok(prefix) {
+        match prefix {
+            .Complete { .. } => return 0
+            .PrefixReached { .. } => return DECODE_LIMIT
+            .NeedInput { .. } => {}
+        }
+    }
+    // something is wrong or missing: decode without the checksum to see what there is
+    out.truncate(base)
     let status: u32 = 0
     let outcome = try std.compress.deflate.inflate_prefix_into(input[2..], options, 32768, mut out)
     match outcome {
         .Ok(prefix) => match prefix {
-            .Complete { .. } => {}
+            // a checksum that is there and does not match; one that was left off passes
+            .Complete { consumed, .. } => if consumed + 6 <= input.len() {
+                // computed here: the library also refuses streams whose checksum is right
+                let at = consumed + 2
+                let said = (input[at].to_u32() << 24) | (input[at + 1].to_u32() << 16) | (input[at + 2].to_u32() << 8) | input[at + 3].to_u32()
+                if adler32(out.view_of()[base..out.len()]) != said {
+                    status = DECODE_DAMAGED
+                }
+            }
             .PrefixReached { .. } => status = DECODE_LIMIT
             .NeedInput { .. } => status = DECODE_DAMAGED
         }

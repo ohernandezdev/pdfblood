@@ -186,6 +186,12 @@ priv struct Interpreter {
     decoded: u64 = 0
     forms: u64 = 0
     tokens: u64 = 0
+    /// Depth of `BX` sections, where unknown operators are allowed.
+    compatibility: u64 = 0
+    /// Between `BT` and `ET`.
+    in_text: bool = false
+    /// The content holds bytes that no writer puts there.
+    garbled: bool = false
     /// Fonts and forms already looked up by (resources, name).
     fonts_seen: std.SecureMap<Vec<u8>, u64>
     fonts_loaded: u64 = 0
@@ -741,6 +747,14 @@ priv fn skip_balanced(d: [u8], from: u64) -> u64 {
             i += 2
             continue
         }
+        // a hex string: its `>` closes it, not the dictionary
+        if c == '<' {
+            while i < d.len() && d[i] != '>' {
+                i += 1
+            }
+            i += 1
+            continue
+        }
         if c == '{' {
             depth += 1
         } else if c == '}' {
@@ -850,6 +864,9 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
     while pos < d.len() {
         let c = d[pos]
         if is_content_space(c) {
+            if c == 0 && zero_run(d, pos) {
+                it.garbled = true
+            }
             pos += 1
             continue
         }
@@ -882,6 +899,10 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
             if is_letter(c) {
                 end = keyword_end(d, pos)
                 let word: [u8] = d[pos..end]
+                // an operator here means the array lost its closing bracket
+                if it.compatibility == 0 && !same_bytes(word, "true") && !same_bytes(word, "false") && !same_bytes(word, "null") {
+                    it.garbled = true
+                }
                 if depth == 0 && (same_bytes(word, "true") || same_bytes(word, "false")) && it.items.len() < MAX_OPERAND_ITEMS {
                     it.items.push(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: if c == 't' { 1.0 } else { 0.0 } })
                 }
@@ -968,6 +989,8 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     let entry = resource(mut doc, resources, "XObject", it.name.view_of())
     let object = doc.resolve(entry)
     if doc.objs.kind(object) != .Stream {
+        // whatever it would have drawn is missing from the page
+        page.damaged = true
         return
     }
     let subtype = doc.get(object, "Subtype")
@@ -976,10 +999,15 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
+        // an XObject says what it is; PostScript ones draw nothing here
+        if !doc.objs.is_name(subtype, "PS") {
+            page.damaged = true
+        }
         return
     }
     let box = doc.get(object, "BBox")
     if doc.objs.array_len(box) != 4 {
+        page.damaged = true
         return
     }
     if active.contains(object) {
@@ -1029,8 +1057,12 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     if page.failed is .None {
         it.streams.push(move main)
         it.run(mut doc, mut store, info.resources, mut active, mut page)
+        // every text object is closed, unless the content was cut short
+        if it.garbled || (it.in_text && !it.stop) {
+            page.damaged = true
+        }
     }
-    if doc.broken_hits != broken {
+    if doc.broken_hits != broken || info.damaged {
         page.damaged = true
     }
     if doc.limit_hits != limited {
@@ -1102,6 +1134,50 @@ priv fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontS
     }
 }
 
+/// Every operator of ISO 32000 (and the operand keywords), each between spaces.
+const OPERATORS: str = " b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1 Do DP EI EMC ET EX f F f* G g gs h i ID j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y null true false ' \" "
+
+/// Whether `word` is one of them.
+priv fn is_operator(word: [u8]) -> bool {
+    let n = word.len()
+    if n == 0 || n > 5 {
+        return false
+    }
+    let at: u64 = 0
+    while at + n + 1 < OPERATORS.len() {
+        if OPERATORS.byte(at) == 32 && OPERATORS.byte(at + n + 1) == 32 {
+            let same = for k in 0..n {
+                if OPERATORS.byte(at + 1 + k) != word[k] {
+                    break false
+                }
+            } else {
+                true
+            }
+            if same {
+                return true
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+/// Whether a run of NUL bytes starts at `pos` and more content follows it: a sign of a block that
+/// was overwritten. Padding at the end of a stream is not.
+priv fn zero_run(d: [u8], pos: u64) -> bool {
+    if (pos > 0 && d[pos - 1] == 0) || !zeroed(d, pos) {
+        return false
+    }
+    let i = pos + 8
+    while i < d.len() {
+        if !is_content_space(d[i]) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 /// Runs operators from `from`. Returns where it stopped and whether a `Do` is waiting.
 priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64, states: u64, mut doc: Document, mut store: FontStore, resources: u32, mut page: PageContent) -> (u64, bool) {
     let rules = doc.rules
@@ -1110,6 +1186,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
     while pos < d.len() {
         let c = d[pos]
         if c == 32 || c == 10 || c == 13 || c == 9 || c == 0 || c == 12 || c == 11 {
+            if c == 0 && zero_run(d, pos) {
+                it.garbled = true
+            }
             pos += 1
             continue
         }
@@ -1140,14 +1219,31 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 pos = found.1
                 continue
             }
+            // `>>` closes a dictionary written among the operands (`BDC`)
+            if c == '>' && at(d, pos + 1) == '>' {
+                pos += 2
+                continue
+            }
             if c != '\'' && c != '"' {
                 // any other byte is an unknown operator of its own
+                if it.compatibility == 0 {
+                    page.damaged = true
+                }
                 pos += 1
                 continue
             }
         }
         let end = if c == '\'' || c == '"' { pos + 1 } else { keyword_end(d, pos) }
         let n = end - pos
+        // outside `BX`..`EX` a word that is no operator means the bytes are not what was written
+        if it.compatibility == 0 && !is_operator(d[pos..end]) {
+            page.damaged = true
+        }
+        if n == 2 && c == 'B' && at(d, pos + 1) == 'X' {
+            it.compatibility += 1
+        } else if n == 2 && c == 'E' && at(d, pos + 1) == 'X' && it.compatibility > 0 {
+            it.compatibility -= 1
+        }
         let second = at(d, pos + 1)
         let third = at(d, pos + 2)
         let have = it.operands.len() - floor
@@ -1377,7 +1473,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.segment('h', 0.0, 0.0)
                 }
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page)
+            } else if c == 'E' && second == 'T' {
+                it.in_text = false
             } else if c == 'B' && second == 'T' {
+                it.in_text = true
                 it.state.line = Matrix.identity()
                 it.state.lx = 0.0
                 it.state.ly = 0.0
@@ -1390,6 +1489,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 inline_mark = floor
                 it.image(mut page)
                 pos = skip_inline_data(d, end, ascii85)
+                // where binary data ends is a guess: what looks odd after it proves nothing
+                it.compatibility += 1
             } else if c == 'D' && second == 'o' {
                 if have < 1 {
                     continue
@@ -1422,7 +1523,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     let kind: u8 = 0
                     if name.kind == OPERAND_NAME {
                         let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
+                        // only says what is painted white: nothing is lost without it
+                        let broken = doc.broken_hits
                         kind = space_kind(mut doc, resources, bytes.view_of())
+                        doc.broken_hits = broken
                     }
                     if stroke {
                         it.state.stroke_space = kind
@@ -1443,7 +1547,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     let name = it.operands[it.operands.len() - 1]
                     if name.kind == OPERAND_NAME {
                         let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
+                        let broken = doc.broken_hits
                         it.graphics_state(mut doc, resources, bytes.view_of())
+                        doc.broken_hits = broken
                     }
                     it.drop_operands(1, floor)
                 }

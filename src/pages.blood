@@ -21,6 +21,8 @@ pub struct PageRef {
     crop: Box4
     has_crop: bool
     rotate: i64
+    /// The page's own dictionary could only be read in part.
+    damaged: bool = false
 }
 
 pub struct PageTree {
@@ -122,7 +124,9 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
                 seen[num] = true
             }
         }
+        let broken = doc.broken_hits
         let dict = doc.resolve(h)
+        let damaged = doc.broken_hits != broken
         if doc.objs.dict_of(dict) == 0 {
             lost += 1
             continue
@@ -143,7 +147,9 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         }
         if is_page {
             let inherited = doc.inherit(dict, pending.inherited)
-            pages.push(doc.page_of(dict, inherited))
+            let page = doc.page_of(dict, inherited)
+            page.damaged = damaged
+            pages.push(page)
         } else if is_pages {
             if pending.depth >= MAX_TREE_DEPTH {
                 lost += 1
@@ -170,15 +176,23 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
     }
     if pages.len() == 0 {
         for num in 0..doc.xref.len() {
+            let broken = doc.broken_hits
             let h = doc.load(num)
+            let damaged = doc.broken_hits != broken
             if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Page") {
                 if pages.len() >= MAX_PAGES {
                     doc.limit_hits += 1
                     break
                 }
                 let inherited = doc.inherit(h, nothing)
-                pages.push(doc.page_of(h, inherited))
+                let page = doc.page_of(h, inherited)
+                page.damaged = damaged
+                pages.push(page)
             }
+        }
+        // pages found this way are the ones that survived: the tree that lists them all did not
+        if pages.len() > 0 {
+            lost += 1
         }
     }
     PageTree { pages, lost }

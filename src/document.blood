@@ -27,6 +27,8 @@ const LOAD_NONE: u8 = 0
 const LOAD_BUSY: u8 = 1
 const LOAD_DONE: u8 = 2
 const LOAD_BROKEN: u8 = 3
+/// Loaded, but something in it had to be passed over: whoever uses it may be missing something.
+const LOAD_SUSPECT: u8 = 4
 
 /// A decoded object stream and where each of its objects starts.
 pub struct ObjectStream {
@@ -121,6 +123,7 @@ pub fn Document.resolve(mut doc: Document, h: u32) -> u32 {
             break current
         }
         if steps >= MAX_REF_CHAIN {
+            doc.broken_hits += 1
             break 0u32
         }
         continue(doc.load(node.a.to_u64()), steps + 1)
@@ -150,11 +153,17 @@ pub fn Document.get_int(mut doc: Document, dict: u32, key: str) -> Option<i64> {
 
 /// The object numbered `num`, parsed on first use.
 pub fn Document.load(mut doc: Document, num: u64) -> u32 {
+    // whoever asks for an object the file does not hold loses something: it counts as broken
     if num >= doc.xref.len() {
+        doc.broken_hits += 1
         return 0
     }
     let state = doc.state[num]
     if state == LOAD_DONE {
+        return doc.cache[num]
+    }
+    if state == LOAD_SUSPECT {
+        doc.broken_hits += 1
         return doc.cache[num]
     }
     if state == LOAD_BROKEN {
@@ -166,6 +175,7 @@ pub fn Document.load(mut doc: Document, num: u64) -> u32 {
     }
     let entry = doc.xref[num]
     if entry.kind != ENTRY_AT && entry.kind != ENTRY_PACKED {
+        doc.broken_hits += 1
         return 0
     }
     doc.state[num] = LOAD_BUSY
@@ -181,7 +191,11 @@ pub fn Document.load(mut doc: Document, num: u64) -> u32 {
     match loaded {
         .Some(h) => {
             if num < doc.state.len() {
-                doc.state[num] = LOAD_DONE
+                if doc.state[num] == LOAD_SUSPECT {
+                    doc.broken_hits += 1
+                } else {
+                    doc.state[num] = LOAD_DONE
+                }
                 doc.cache[num] = h
             }
             h
@@ -220,6 +234,9 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
     if found.too_deep || doc.objs.full {
         doc.limit_hits += 1
     }
+    if found.junk {
+        doc.state[num] = LOAD_SUSPECT
+    }
     let gen = if found.gen > 65535 { 65535 } else { found.gen }
     // Strings and streams of the encryption dictionary and of cross-reference streams are plain.
     let plain = num == doc.encrypt_num || doc.objs.is_name(doc.objs.lookup(found.value, "Type"), "XRef")
@@ -231,8 +248,8 @@ priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32
         if dict == 0 {
             return .Some(found.value)
         }
-        let len = doc.stream_length(dict, start)
-        return .Some(doc.objs.add_stream(dict, StreamData { start, len, num: num.to_u32(), gen: gen.to_u32() }))
+        let length = doc.stream_length(dict, start)
+        return .Some(doc.objs.add_stream(dict, StreamData { start, len: length.0, num: num.to_u32(), gen: gen.to_u32(), cut: length.1 }))
     }
     .Some(found.value)
 }
@@ -255,23 +272,30 @@ priv fn Document.decrypt_strings(mut doc: Document, first: u64, num: u64, gen: u
     }
 }
 
-/// Whether only white space separates `from` from the `endstream` keyword.
-priv fn leads_to_endstream(d: [u8], from: u64) -> bool {
+/// Whether only white space separates `from` from the keyword `word`.
+priv fn leads_to(d: [u8], from: u64, word: str) -> bool {
     let i = from
     let skipped: u64 = 0
     while i < d.len() && is_space(d[i]) && skipped < 64 {
         i += 1
         skipped += 1
     }
-    i + 9 <= d.len() && same_bytes(d[i..i + 9], "endstream")
+    i + word.len() <= d.len() && same_bytes(d[i..i + word.len()], word)
 }
 
-/// The data length of a stream starting at `start`.
-priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> u64 {
+/// The data length of a stream starting at `start`, and whether the file ends inside it.
+priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> (u64, bool) {
+    // a length that cannot be read loses nothing: the data is found by its keyword
+    let broken = doc.broken_hits
     let declared_handle = doc.get(dict, "Length")
+    doc.broken_hits = broken
     let declared = doc.objs.int(declared_handle)
     let size = doc.data.len()
     let available = if start > size { 0 } else { size - start }
+    let too_long = match declared {
+        .Some(n) => n > 0 && n.to_u64() > available
+        .None => false
+    }
     let clamped: Option<u64> = match declared {
         .Some(n) => .Some(if n < 0 { 0 } else if n.to_u64() > available { available } else { n.to_u64() })
         .None => .None
@@ -279,16 +303,21 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> u64 
     let by_keyword = doc.scanned && doc.security is .None
     if !by_keyword {
         if clamped is .Some(n) {
-            if !doc.rules.has(RULE_STREAM_LENGTH) || leads_to_endstream(doc.data.view_of(), start + n) {
-                return n
+            if !doc.rules.has(RULE_STREAM_LENGTH) || leads_to(doc.data.view_of(), start + n, "endstream") {
+                return (n, too_long)
             }
         } else if !doc.rules.has(RULE_STREAM_LENGTH) {
-            return 0
+            return (0, false)
         }
+    }
+    // `endstream` is missing but the object ends where the length says: looking further would take
+    // the next object for data
+    if clamped is .Some(n) && !too_long && leads_to(doc.data.view_of(), start + n, "endobj") {
+        return (n, false)
     }
     let found = std.bytes.find(doc.data.view_of(), start, size, b"endstream")
     if found >= size {
-        return clamped ?? available
+        return (clamped ?? available, true)
     }
     let end = found
     if end > start && doc.data[end - 1] == 10 {
@@ -297,7 +326,7 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> u64 
     if end > start && doc.data[end - 1] == 13 {
         end -= 1
     }
-    end - start
+    (end - start, false)
 }
 
 /// Reads and indexes object stream `stream_num`.
@@ -370,10 +399,17 @@ priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index
         }
     }
     let .Some(start) = at else { return .None }
+    // the object stream ends before the object: it is not there to be read
+    if start >= doc.packed[slot].data.len() {
+        return .None
+    }
     let p = Parser.new(start)
     let value = p.value(doc.packed[slot].data.view_of(), mut doc.objs)
     if p.too_deep || doc.objs.full {
         doc.limit_hits += 1
+    }
+    if p.junk || p.cut {
+        doc.state[num] = LOAD_SUSPECT
     }
     .Some(value)
 }
@@ -453,7 +489,7 @@ priv fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec
 /// Decodes a stream to at most `max_out` bytes.
 pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decoded {
     let .Some(info) = doc.objs.stream_data(h) else { return Decoded { data: [], status: DECODE_DAMAGED } }
-    let status: u32 = 0
+    let status: u32 = if info.cut { DECODE_DAMAGED } else { 0 }
     let steps = doc.filter_steps(h, mut status)
     if status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
         return Decoded { data: [], status }
@@ -638,7 +674,7 @@ priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32>
     if row == 0 {
         return .None
     }
-    let length = doc.stream_length(dict, start)
+    let length = doc.stream_length(dict, start).0
     let stream = doc.objs.add_stream(dict, StreamData { start, len: length, num: found.num.to_u32(), gen: 0 })
     let decoded = doc.decode_stream(stream, MAX_STREAM)
     doc.index_bytes += decoded.data.len()
