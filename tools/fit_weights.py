@@ -5,8 +5,17 @@
 One example per line: {"publisher": "...", "document": "...", "label": 0 or 1, "weight": 1.0, "measures": [1.0, ...]},
 the measures in the order in which the score lists them, the constant 1 first. Prints the weights and, for each fold, how
 well those fitted to the other publishers do on it: documents of one publisher look alike, so they never stand on both
-sides. The labels came from the tags of public documents of governments (what is read first, which lines make a paragraph)
-and, for titles, mostly from pages marked by hand.
+sides.
+
+Where the examples behind the weights in src/ came from; neither the pages nor the examples are part of this repository:
+
+  - columns and paragraphs: the tags that public bodies of the United States, the United Kingdom, the European Union and
+    Australia put into 670 of their own documents, found through the open crawl CC-MAIN-2021-31;
+  - titles: the same tags in 200 of them; pages of DocLayNet 1.2 (CDLA-Permissive-1.0) and of opendataloader-bench and
+    DP-Bench (Apache-2.0, MIT); public documents, documents made for the purpose, and 216 pages drawn at random from the
+    public web, whose titles were marked by hand for this.
+
+What is taken from a page is a label and the measures, numbers such as the size of a line against the text around it.
 
 Needs numpy.
 """
