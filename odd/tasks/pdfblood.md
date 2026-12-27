@@ -22,7 +22,7 @@ Parity with `--compat pdfplumber` on the local corpus (pages with content, ident
 tables 2041/2042, tables by words 4067/4096. Public test files: all identical.
 
 Speed, one job, 40 largest local files: with `--compat pdfplumber` no slower and smaller than the previous binary;
-default `tables` the same, `text` about 18 % and `words` about 13 % slower (the extra rules).
+default `tables` the same, `text` and `words` 12 to 18 % slower (the extra rules).
 
 ## Next
 - Review the README.

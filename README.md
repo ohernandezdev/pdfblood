@@ -127,7 +127,7 @@ AMD Ryzen 7 9800X3D (`scripts/bench.sh` reproduces it):
 | pdfplumber, already imported (import time not counted) | 7.5 s | 7.2 s | 8.2 s | |
 | pdftotext 26.01 | 0.69 s | | | 20.7 MB |
 
-Several files are read in parallel: with 8 jobs, 32 copies of a 300-page document took 5.8 times less time than with one
+Several files are read in parallel: with 8 jobs, 32 copies of a 300-page document took about 5 times less time than with one
 job. A single file is read by one thread.
 
 ## Development
