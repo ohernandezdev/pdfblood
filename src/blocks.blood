@@ -47,6 +47,8 @@ pub struct Blocks {
 priv struct Mark {
     page: u64
     text: u64
+    /// The number it shows, if any.
+    number: u64
     y: f64
     size: f64
     clear: bool
@@ -553,7 +555,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             let near = gap <= (if titles { std.f64.max(allowed, 0.6 * row.size) } else { allowed }) && gap > -0.8 * row.size
             same = near && std.f64.abs(row.size - p.size) <= 0.1 * row.size + 0.2
             // the first word would have had room on the line before: the line was ended on purpose
-            let room = p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
+            // two lines that end at the same place reach the edge of their text, wherever the page's is:
+            // beside a picture lines are shorter
+            let edged = std.f64.abs(p.x1 - row.x1) < 0.1 * body || i > 1 && !reading.breaks.contains(i - 1) && std.f64.abs(p.x1 - rows[i - 2].x1) < 0.1 * body
+            let room = !edged && p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
             let small = line[0] >= 'a' && line[0] <= 'z'
             let open = !ends_sentence(before.view_of())
             // centred lines, as in an address or a list of authors, end where they were meant to
@@ -828,6 +833,21 @@ priv fn text_key(t: [u8]) -> u64 {
     h
 }
 
+/// The first number in the text, or 0.
+priv fn number_in(t: [u8]) -> u64 {
+    let n: u64 = 0
+    let seen: u64 = 0
+    for c in t {
+        if is_digit(c) && seen < 9 {
+            n = n * 10 + (c - '0').to_u64()
+            seen += 1
+        } else if seen > 0 {
+            break
+        }
+    }
+    n
+}
+
 /// `12`, `- 12 -`, `xii`, `Page 3 of 10`.
 priv fn is_page_number(t: [u8]) -> bool {
     let (letters, figures) = letters_and_figures(t)
@@ -889,12 +909,16 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         line.clear()
         row_text(sheet, order.view_of(), rows[i], mut line)
         let key = text_key(line.view_of())
+        let number = number_in(line.view_of())
         let clear = is_clear(rows, i, height, sheet.body_size)
         let twins: u64 = 0
         let alike: u64 = 0
         for m in profile.marks {
             if m.page != page && std.f64.abs(m.y - rows[i].top) < 3.0 {
-                if m.text == key {
+                // a number that differs has to follow the page: `Article 76.` and `Article 82.` at the
+                // top of two pages are no header
+                let steady = m.number == number || m.number + page == number + m.page
+                if m.text == key && steady {
                     twins += 1
                 }
                 if m.clear && std.f64.abs(m.size - rows[i].size) < 0.3 {
@@ -978,7 +1002,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
     for i in margin_rows(rows, height) {
         line.clear()
         row_text(sheet, order.view_of(), rows[i], mut line)
-        profile.marks.push(Mark { page, text: text_key(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
+        profile.marks.push(Mark { page, text: text_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
     }
 }
 
