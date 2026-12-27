@@ -275,6 +275,10 @@ def look_cases() -> None:
     got = page("S11-look-clippings", "inspect", "--look")
     x0, top, x1, bottom = got["ocr_areas"][0]["box"] if got.get("ocr_areas") else (0, 0, 0, 0)
     check("S11 clippings count together", reasons(got) == ["picture_text"] and len(got["ocr_areas"]) == 1 and 185 < top < 215 and 540 < bottom < 575, got)
+    got = page("S12-look-hidden", "inspect", "--look")
+    check("S12 a stencil hides it", got.get("needs_ocr") is False, got)
+    got = page("S12-look-shown", "inspect", "--look")
+    check("S12 a stencil shows it", reasons(got) == ["picture_text"], got)
     got = page("S7-layer-usable", "inspect", "--look")
     check("S7 a sound layer is enough", got.get("text_layer") == "usable" and got.get("needs_ocr") is False, got)
     for option in ([], ["--look"]):
@@ -614,6 +618,20 @@ def engine_cases() -> None:
     check("E31 upside down", near(a["x1"], 318) and b["x0"] < a["x0"] - 15 and 272 <= a["top"] < a["bottom"] <= 292, (a, b))
     a, b = marks[2, 270]
     check("E31 downwards", near(b["bottom"], 792 - 402) and a["top"] < b["top"] - 15 and 340 <= a["x0"] < a["x1"] <= 360, (a, b))
+    text("E38-inline-jpeg", "before\nafter")
+    quiet("E38-inline-jpeg")
+    text("E39-odd-in-hex", odd, odd, status=6, error="damaged_stream")
+    text("E40-layer-rules", "AnyOff\nBothOff\nAnd\nOr\nPaper\none inside\nafter it\nend")
+    said("E40-layer-rules", "30 characters are on layers that are switched off")
+    text("E41-stamp-aside", "Total due\nPAID", "Total due")
+    text("E42-two-stamps", "Invoice number 2024-0017 due 14 June 2026\nPAID IN FULL\nAPPROVED", "Invoice number 2024-0017 due 14 June 2026")
+    text("E43-capitals", "Name: ADA LOVELACE", "Name:")
+    quiet("E43-capitals")
+    text("E44-scrolled", "Remarks\nshown", "Remarks")
+    said("E44-scrolled", "10 characters of form fields or notes lie outside their box")
+    text("E45-odd-range", "XYZ", "aYc")
+    sizes = {c["size"] for c in page("E16-state-font-there", "chars").get("chars", [])}
+    check("E16 size", {round(s, 3) for s in sizes} == {12}, sizes)
     text("E32-same-below", "42\n42", "42")
 
     text("E33-left-over", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")

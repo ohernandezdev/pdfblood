@@ -1,4 +1,4 @@
-"""Writes the picture cases S1 to S11 in tests/cases/ (needs Pillow; the PDFs are committed).
+"""Writes the picture cases S1 to S12 in tests/cases/ (needs Pillow; the PDFs are committed).
 
 Each is one page. The same few lines of text come as a picture in every codec that `inspect --look`
 reads, next to a picture without text, a clean and a noisy text layer, text drawn as shapes, and
@@ -189,6 +189,11 @@ def main() -> None:
     for name, count in (("S10-look-logo", 1), ("S11-look-clippings", 5)):
         content = b"".join(b"q 240 0 0 60 56 %d cm /I Do Q\n" % (540 - 80 * i) for i in range(count))
         (OUT / f"{name}.pdf").write_bytes(pdf(title + content, [font, image], b"/Font << /F1 5 0 R >> /XObject << /I 6 0 R >>"))
+    # a stencil over the picture: ones hide it, zeros show it
+    content, image = picture(im, encoded(im, "JPEG", quality=70), b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Mask 7 0 R")
+    for name, bits in (("S12-look-hidden", b"\xff"), ("S12-look-shown", b"\0")):
+        mask = stream(bits * 8, b"/Type /XObject /Subtype /Image /ImageMask true /Width 8 /Height 8 /BitsPerComponent 1")
+        (OUT / f"{name}.pdf").write_bytes(pdf(title + content, [font, image, mask], b"/Font << /F1 5 0 R >> /XObject << /I 6 0 R >>"))
     (OUT / "S9-annotation-text.pdf").write_bytes(pdf(b"", [font, shown, note], b"", b"/Annots [7 0 R]"))
 
 

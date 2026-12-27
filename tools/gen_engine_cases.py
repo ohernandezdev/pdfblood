@@ -1,4 +1,4 @@
-"""Writes the engine cases E1 to E37 in tests/cases/ (the PDFs are committed): inline images and where
+"""Writes the engine cases E1 to E45 in tests/cases/ (the PDFs are committed): inline images and where
 they end, updated files read by scanning, odd character maps, content that is odd and complete, layers,
 stamps over lines, fields whose appearance is out of date, compressed content that is odd or broken.
 """
@@ -211,6 +211,34 @@ def main() -> None:
     write("E35-no-content", b"", {3: leaf % b""})
     write("E36-content-gone", b"", {3: leaf % b"/Contents 9 0 R"})
     write("E37-part-gone", line(700, b"first part"), {3: leaf % b"/Contents [4 0 R 9 0 R 6 0 R]", 6: stream(line(680, b"last part"))})
+
+    # an inline JPEG whose comment holds an end marker and an `EI`
+    comment = b"\xff\xd9 EI [ (not the end\n"
+    picture = b"\xff\xd8\xff\xfe" + (len(comment) + 2).to_bytes(2, "big") + comment + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\xff\x00 EI ( \x90\xff\xd9"
+    write("E38-inline-jpeg", before + inline(b"/W 8 /H 8 /BPC 8 /CS /G /F /DCT", picture) + after)
+    # a filter without a checksum proves nothing
+    write("E39-odd-in-hex", b"", {4: stream(odd.hex().encode() + b">", b"/Filter /ASCIIHexDecode")})
+    # more ways to say which layers show
+    names = {b"AnyOff": b"<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AnyOff >>", b"NoneOff": b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOff >>",
+             b"AllOff": b"<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AllOff >>", b"BothOff": b"<< /Type /OCMD /OCGs [6 0 R 8 0 R] /P /AllOff >>",
+             b"And": b"<< /Type /OCMD /VE [/And 7 0 R [/Not 6 0 R]] >>", b"AndNot": b"<< /Type /OCMD /VE [/And 7 0 R 6 0 R] >>",
+             b"Or": b"<< /Type /OCMD /VE [/Or 6 0 R 7 0 R] >>", b"OrNot": b"<< /Type /OCMD /VE [/Or 6 0 R [/Not 7 0 R]] >>",
+             b"Screen": b"8 0 R", b"Paper": b"9 0 R"}
+    write("E40-layer-rules", b"".join(b"/OC /%s BDC %sEMC\n" % (n, line(700 - 20 * i, n)) for i, n in enumerate(names)) + b"/OC /Paper BDC /P BMC " + line(480, b"one inside") + b"EMC " + line(460, b"after it") + b"EMC " + line(440, b"end"),
+          {6: b"<< /Type /OCG /Name (off) >>", 7: b"<< /Type /OCG /Name (on) >>", 8: b"<< /Type /OCG /Name (not on the screen) /Usage << /View << /ViewState /OFF >> >> >>",
+           9: b"<< /Type /OCG /Name (on paper, and on the screen) /Usage << /Print << /PrintState /ON >> /View << /ViewState /ON >> >> >>"},
+          resources=b"/Properties << %s >>" % b" ".join(b"/%s %s" % item for item in names.items()),
+          catalog=b"/OCProperties << /OCGs [6 0 R 7 0 R 8 0 R 9 0 R] /D << /OFF [6 0 R 9 0 R] /AS [<< /Event /View /Category [/View] /OCGs [8 0 R 9 0 R] >>] >> >>")
+    # a stamp that covers a little less than half of a letter, and two over the same line, a little apart
+    noted("E41-stamp-aside", line(700, b"Total due"), [(b"/Subtype /Stamp /Rect [119 694 219 714]", b"0 0 100 20", line(7, b"PAID", 0))])
+    noted("E42-two-stamps", line(700, b"Invoice number 2024-0017 due 14 June 2026"),
+          [(b"/Subtype /Stamp /Rect [90 690 290 720]", b"0 0 200 30", line(12, b"PAID IN FULL", 0)), (b"/Subtype /Stamp /Rect [94 690 294 720]", b"0 0 200 30", line(12, b"APPROVED", 0))])
+    # capitals are how an appearance shows a value, not another value
+    noted("E43-capitals", line(700, b"Name:"), [(b"/Subtype /Widget /FT /Tx /T (n) /V (Ada Lovelace) /Rect [118 694 290 714]", b"0 0 172 20", line(6, b"ADA LOVELACE", 2))])
+    # rows of an appearance above and below the box that shows it
+    noted("E44-scrolled", line(740, b"Remarks"), [(b"/Subtype /Widget /FT /Tx /T (n) /Rect [72 640 272 660]", b"0 0 200 20", line(46, b"above", 2) + line(6, b"shown", 2) + line(-34, b"below", 2))])
+    # a range of characters whose ends are of different lengths, which are the same numbers
+    write("E45-odd-range", line(700, b"abc"), mapped(b"2 beginbfrange <61> <0063> <0058> <62> <62> <0059> endbfrange"))
 
 
 if __name__ == "__main__":

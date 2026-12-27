@@ -10,6 +10,7 @@ libjpeg-turbo and OpenJPEG make of the file. `src/decoder_tests.blood` compares.
 """
 
 import argparse
+import base64
 import io
 import pathlib
 import subprocess
@@ -262,6 +263,11 @@ def jpeg2000(tools: pathlib.Path) -> None:
     one("one level smaller", "-n", "5", least=48)
     one("two levels smaller, moved on its grid", "-n", "4", "-d", "13,7", least=24)
 
+    # sixteen bits have more than 36 passes
+    Image.fromarray((grey.astype(np.uint16) * 257) ^ np.random.default_rng(5).integers(0, 255, grey.shape, dtype=np.uint16)).save(work / "w.pgm")
+    data = made("w.pgm")
+    file.picture("sixteen bits", (96, 72), data, b"/Filter /JPXDecode", grey, 0, 0.6, 1)
+
     def derived(data: bytes) -> bytes:
         # one step size told, the others follow from it (T.800 E.1.1.2, equation E-5)
         (at,) = markers(data, 0x5C)
@@ -279,14 +285,42 @@ def jpeg2000(tools: pathlib.Path) -> None:
 
 # ---- Fax, by libtiff ----
 
-def tiff(g: Grey, compression: str, options: int = 0) -> bytes:
-    info = {278: g.shape[0]}
+def filtered(g: Grey) -> bytes:
+    """Rows of PNG in each of its five filters in turn (PNG specification, 9.2)."""
+    out, above = b"", [0] * g.shape[1]
+    for y, row in enumerate(g.tolist()):
+        kind, line = y % 5, []
+        for x, v in enumerate(row):
+            a, b, c = row[x - 1] if x else 0, above[x], above[x - 1] if x else 0
+            nearest = min((a, b, c), key=lambda s: abs(a + b - c - s))
+            line.append((v - (0, a, b, (a + b) // 2, nearest)[kind]) % 256)
+        out += bytes([kind, *line])
+        above = row
+    return zlib.compress(out)
+
+
+def png_rows(im: Image.Image) -> bytes:
+    """The compressed rows of a PNG file."""
+    data, at, out = encoded(im, "PNG"), 8, b""
+    while at < len(data):
+        length = int.from_bytes(data[at : at + 4], "big")
+        out += data[at + 8 : at + 8 + length] if data[at + 4 : at + 8] == b"IDAT" else b""
+        at += 12 + length
+    return out
+
+
+def tiff(g: Grey | Image.Image, compression: str, options: int = 0, predictor: int = 1) -> tuple[bytes, int]:
+    """The data of a file of one strip, and which of its samples is black: 0 for the ones, 1 for the zeros."""
+    page = Image.fromarray(g) if isinstance(g, np.ndarray) else g
+    info = {278: page.height}
     if compression == "group3":
         info[292] = options
-    page = Image.fromarray(g).convert("1", dither=Image.Dither.NONE)
+    if predictor > 1:
+        info[317] = predictor
+    if compression != "tiff_lzw":
+        page = page.convert("1", dither=Image.Dither.NONE)
     raw = encoded(page, "TIFF", compression=compression, tiffinfo=info)
     im = Image.open(io.BytesIO(raw))
-    # black is 0 in the picture, which TIFF then says of its samples
     start, length = im.tag_v2[273][0], im.tag_v2[279][0]
     return raw[start : start + length], im.tag_v2[262]
 
@@ -416,6 +450,12 @@ def box(width: int, height: int, x: int = 0, y: int = 0, how: int = 0) -> bytes:
     return b"".join(v.to_bytes(4, "big") for v in (width, height, x, y)) + bytes([how])
 
 
+def long_number(data: bytes) -> bytes:
+    """The same segment with the number of its page in four bytes."""
+    refers = data[5] >> 5
+    return data[:4] + bytes([data[4] | 64]) + data[5 : 6 + refers] + bytes(3) + data[6 + refers :]
+
+
 def page_start(width: int, height: int, black: bool = False) -> bytes:
     return segment(1, 48, width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes(8) + bytes([4 if black else 0]) + b"\0\0")
 
@@ -502,6 +542,7 @@ def jbig2() -> None:
     for template in range(4):
         one(f"template {template}", head + region(2, px, template), px)
         one(f"template {template}, lines that repeat", head + region(2, px, template, typical=True), px)
+    one("page numbers of four bytes", long_number(head) + long_number(region(2, px)), px)
     one("template 0, free places", head + region(2, px, 0, free=[(-5, -3), (6, -4), (-8, 0), (4, -1)]), px)
     one("template 1, free place", head + region(2, px, 1, free=[(-7, -2)]), px)
     one("template 2, free place", head + region(2, px, 2, True, free=[(5, -6)]), px)
@@ -612,6 +653,22 @@ def raw() -> None:
     one("CMYK", np.dstack([g, g, g, k]).tobytes(), 8, b"/DeviceCMYK", (255 - g.astype(int)) * (255 - k.astype(int)) / 255, rendered=False, most=2)
     one("Separation", g.tobytes(), 8, b"[/Separation /Black /DeviceGray %s]" % tint, 255 - g)
     one("Separation of 4 bits", packed(g >> 4, 4), 4, b"[/Separation /Black /DeviceGray %s]" % tint, 255 - (g >> 4) * 17)
+    # the codecs of streams, with files written by libpng, libtiff and Python
+    im = Image.fromarray(g)
+    ink = Image.merge("RGB", (im, im, im))
+    for name, picture, colours, space in (("grey", im, 1, b"/DeviceGray"), ("RGB", ink, 3, b"/DeviceRGB")):
+        file.picture(f"rows of PNG, {name}", size, png_rows(picture), b"/BitsPerComponent 8 /ColorSpace %s /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %d /Columns 40 >>" % (space, colours), g, mean=0.5, most=1)
+        data, _ = tiff(picture, "tiff_lzw", predictor=2)
+        file.picture(f"LZW of TIFF, {name}", size, data, b"/BitsPerComponent 8 /ColorSpace %s /Filter /LZWDecode /DecodeParms << /Predictor 2 /Colors %d /Columns 40 >>" % (space, colours), g, mean=0.5, most=1)
+    noise = np.random.default_rng(3).integers(0, 256, (90, 101), dtype=np.uint8)
+    # few values, so that the filters meet ties
+    file.picture("rows of PNG, every filter", (101, 90), filtered(noise % 5 * 61), b"/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 101 >>", noise % 5 * 61)
+    data, _ = tiff(noise, "tiff_lzw")
+    file.picture("LZW with full tables", (101, 90), data, b"/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /LZWDecode", noise)
+    for cut in (1, 2, 3):
+        # all but the last bytes, so that the last group is a short one; what is not there is not a row
+        whole = noise[:, : 101 - cut]
+        file.picture(f"ASCII85, {cut}", (101 - cut, 9), base64.a85encode(whole[:9].tobytes()) + b"~>", b"/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCII85Decode", whole[:9])
     rows = np.where(g >= 128, 1, 0)
     file.picture("stencil", size, packed(rows, 1), b"/ImageMask true", rows * 255, rendered=False)
     file.write()
