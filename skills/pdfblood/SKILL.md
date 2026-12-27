@@ -8,11 +8,12 @@ description: Read PDF files with the pdfblood command - text, tables, search, pa
 Start with `read`. It prints Markdown with tables, marks each page and stays under 25,000 bytes.
 
 ```sh
-pdfblood read FILE                   # a long file: outline, first pages, and the command for the rest
-pdfblood read FILE --find 'WORDS'    # lines with these words and their pages; best for one fact in a long file
-pdfblood read FILE --pages 12-14     # only these pages
+pdfblood read FILE                              # a long file: outline, first pages, and the command for the rest
+pdfblood read FILE --find 'net debt|leverage'   # lines with either, and their pages: best for facts in a long file
+pdfblood read FILE --pages 12-14                # only these pages
 ```
 
+- Search in the language of the file.
 - Lines `<!-- next: ... -->` in the output, and `next: ...` after an error, are commands to run as they are.
 - Pages that "need OCR" have text only in pictures. Render them as the note says and look at the image. Do not
   answer as if they were blank.

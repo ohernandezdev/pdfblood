@@ -93,6 +93,13 @@ def main() -> None:
     check("find within the limit", len(out.encode()) <= 2000 and "not shown" in out, out)
     check("find says where the rest is", next_commands(out) != [], out)
 
+    out = run("read", long, "--find", "alpha7 line 3 |ALPHA50 line 3 | ")[1]
+    check("find either", [m for m in re.findall(r"^page (\d+):", out, re.M)] == ["7", "50"], out)
+    check("find says which is missing", "no match for" not in out and "no match for 'nowhere at all'" in run("read", long, "--find", "Chapter 7|nowhere at all")[1], out)
+    out = run("read", long, "--find", "chapter; alpha21 line, nowhere")[1]
+    check("find the closest", "closest have 2 of 4" in out and set(re.findall(r"^page (\d+):", out, re.M)) == {"21"}, out)
+    check("find only separators", run("read", long, "--find", " | ")[0] == 2, "separators")
+
     # scans are named at the top and in place, with what to do
     image = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length 8 >>\nstream\n\xaa\x55\xaa\x55\xaa\x55\xaa\x55\nendstream"
     scan = write("read-scan.pdf", pdf([

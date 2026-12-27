@@ -69,7 +69,8 @@ pdfblood --licenses | --version | --help
 `read` is made for a reader with little room, such as a coding agent. It prints one file as Markdown, with a mark before
 each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit). A file that does not fit gives an
 outline by page, the first pages, and the exact command that prints the following ones. `--find` prints only the lines
-that hold the words, in any case, each with its page.
+that hold the words, in any case, each with its page; `'a|b'` finds either, and when no line has the words as given, the
+closest lines are shown and said to be that.
 
 Pages that need OCR are named in the first lines and where they stand, by the rule of `inspect`. Every error ends with a
 line `next: COMMAND` to try. What pdfblood itself says is always in an HTML comment, and a comment inside the PDF's text
