@@ -313,14 +313,14 @@ Not implemented: rendering, OCR, writing PDFs, the structure tree, certificate e
 ## Speed
 
 Every page of the 68 readable, unencrypted public test files (262 pages), one process per file, medians of 5 runs on an
-AMD Ryzen 7 9800X3D (`scripts/bench.sh` reproduces it):
+AMD Ryzen 7 9800X3D that was doing other work too (`scripts/bench.sh` reproduces it):
 
 | | text | words | tables | largest peak memory |
 |---|---|---|---|---|
-| pdfblood | 0.18 s | 0.18 s | 0.34 s | 9.1 MB |
-| pdfplumber 0.11.11 | 11.2 s | 11.2 s | 11.7 s | 58.0 MB |
-| pdfplumber, already imported (import time not counted) | 7.2 s | 7.2 s | 7.9 s | |
-| pdftotext 26.01 | 0.70 s | | | 20.5 MB |
+| pdfblood | 0.28 s | 0.29 s | 0.37 s | 9.9 MB |
+| pdfplumber 0.11.11 | 14.6 s | 15.4 s | 15.1 s | 56.9 MB |
+| pdfplumber, already imported (import time not counted) | 9.4 s | 9.4 s | 10.1 s | |
+| pdftotext 26.01 | 0.91 s | | | 20.6 MB |
 
 Several files are read in parallel: with 8 jobs, 32 copies of a 300-page document took about 5 times less time than with one
 job. A single file is read by one thread.
