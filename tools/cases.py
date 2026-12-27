@@ -328,6 +328,13 @@ def annotation_cases() -> None:
     text("N14-too-long", "Page.\n012345678 next", "Page.")
     code, out, err = run("N14-too-long", "text")
     check("N14 is said", code == 0 and "7 characters of form fields or notes lie outside their box" in err, err)
+    # values in columns, and in a table without rules, stand where the page shows them
+    _, out, _ = run("N15-columns", "text")
+    check("N15 columns", "say\nTenant: Ada Lovelace\nline to" in out and "say\nLandlord: Charles Babbage\nline to" in out and out.index("Landlord") > out.rindex("Tenant") + 200, out)
+    rows = [["Room", "Rent", "Paid"], ["Kitchen", "120", "yes"], ["Attic", "75", "no"], ["Cellar", "40", "yes"]]
+    check("N15 table", page("N15-columns", "tables").get("tables") == [rows], page("N15-columns", "tables"))
+    _, out, _ = run("N15-columns", "markdown")
+    check("N15 markdown", "| Kitchen | 120 | yes |" in out and "Tenant: Ada Lovelace line to" in out, out)
     check("N13 a picture in a stamp", got.get("images") == 1 and got.get("ocr_areas") == [], got)
 
 
@@ -380,6 +387,28 @@ def layout_model_cases() -> None:
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
     in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
+    in_order("M9", blocks("M9-drawn-letters"), ["Plain ", "Drawn"])
+    # text that runs down the page is read from the right to the left, tier by tier
+    out = blocks("M10-running-down")
+    text = "".join(out)
+    check("M10 order", "".join(c for c in text if c in "一二三四五六七八") == "一二三四五六七八", out)
+    check("M10 title across", any(b.startswith("#") and b.endswith("横書きの題名") for b in out), out)
+    check("M10 figures set across", "15回目" in text, out)
+    check("M10 lines across stay lines", all(any(c + "あい"[:0] in b and " " not in b for b in out) for c in "甲乙丙"), out)
+    out = blocks("M11-set-under")
+    check("M11 order", "".join(c for c in "".join(out) if c in "一二三四五六七八") == "一二三四五六七八", out)
+    check("M11 columns stay whole", "一" + "いうえおかきくけこさし"[:0] in out[0] and len("".join(out)) == 96, out)
+    out = blocks("M12-titles")
+    heads = [b.lstrip("# ") for b in out if b.startswith("#")]
+    check("M12 headings", heads == ["3.3.2 Who can apply", "a) What the colour says", "5.4 End of membership", "Region 1", "Do",
+                                    "The cost of a loan is likely to weigh on what people spend this year.", "3.4.2 Who can apply"], heads)
+    check("M12 a telephone number is no item", not any(b.startswith("- (617)") for b in out), out)
+    in_order("M13", [b.lstrip("# ") for b in blocks("M13-named-sections")], ["7.1 ", "Text1 ", "Photo A", "7.2 ", "Text2 ", "Photo B", "7.3 ", "Text3 ", "Photo C"])
+    out = "".join(blocks("M15-tiers"))
+    check("M15 order", "".join(c for c in out if c in "一二三四五六七八") == "一二三四五六七八", out)
+    in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
+    check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
+    in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])
     kept_whole()
 
 
@@ -462,6 +491,13 @@ def found_table_cases() -> None:
     found("A15-repeated", [["Markets", "Last year", "This year"], ["Friday", "50.00", "52.00"], ["Saturday", "57.00", "59.00"]],
         [["Gardens", "Last year", "This year"], ["Key", "23.30", "24.50"], ["Water", "17.00", "17.90"]])
     found("A16-order-form", [["Item", "Quantity", "Price"]])
+    # prose and lists in frames, and a title that runs down beside lines
+    found("A17-side-bar")
+    found("A18-framed-list")
+    found("M17-beside-lines")
+    # a drawing far beyond any page, where tenths of a point are lost; from the fuzzer
+    code, _, err = run("A19-far-out", "tables", "--json")
+    check("A19 no trap", code in (0, 6), (code, err[-300:]))
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)

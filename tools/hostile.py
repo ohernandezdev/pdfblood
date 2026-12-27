@@ -230,6 +230,20 @@ def repeated_work() -> dict[str, bytes]:
     out["pages-share-many-chars"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> >>", [chars, helvetica])
     lines = stream(b"".join(b"%d 0 m %d 800 l S 0 %d m 800 %d l S " % (i % 600, i % 600, i % 790, i % 790) for i in range(5000)))
     out["pages-share-many-lines"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [lines])
+    # and pages crowded with what the searches for tables and columns compare
+    rng = random.Random(3)
+    plain = b"<< /Type /Page /Contents 3 0 R /Resources << /Font << /F1 4 0 R >> >> >>"
+
+    def words(spots, size: int) -> bytes:
+        return b"BT /F1 %d Tf " % size + b"".join(b"1 0 0 1 %.1f %.1f Tm (%d) Tj " % (x, y, i % 997) for i, (x, y) in enumerate(spots)) + b"ET "
+
+    grid = b"".join(b"10 %d m 590 %d l S " % (i * 6, i * 6) for i in range(130)) + b"".join(b"%d 0 m %d 790 l S " % (i * 9, i * 9) for i in range(66))
+    shades = b"".join(b"%.2f g %.1f %.1f %.1f %.1f re f " % (rng.random(), rng.uniform(0, 600), rng.uniform(0, 790), rng.uniform(1, 90), rng.uniform(1, 40)) for _ in range(8000)) + b"0 g "
+    out["crowded-figures"] = pages_with(40, plain, [stream(words([(6 * (i % 100) + 1, 3 * (i // 100) + 1) for i in range(26_000)], 2)), helvetica])
+    out["crowded-grid"] = pages_with(60, plain, [stream(grid + words([(9 * (i % 66) + 1, 6 * (i // 66) + 1) for i in range(8500)], 3)), helvetica])
+    out["crowded-shades"] = pages_with(60, plain, [stream(shades + words([(rng.uniform(0, 600), rng.uniform(0, 790)) for _ in range(8000)], 5)), helvetica])
+    # the pages sampled for Markdown are held until they are written
+    out["crowded-curves"] = pages_with(30, plain, [stream(b"".join(b"%d %d m %d %d %d %d %d %d c f " % (i % 600, i * 7 % 790, i % 50, i % 60, i % 70, i % 80, i % 90, i % 99) for i in range(300_000))), helvetica])
     cut = zlib.compress(b" " * 50_000_000, 9)[:-20]
     out["pages-share-damaged-content"] = pages_with(2000, b"<< /Type /Page /Contents 3 0 R >>", [b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(cut), cut)])
     rows = stream(b"\0" * 10, b" /DecodeParms << /Predictor 12 /Columns 16000000 /Colors 4 >>")
@@ -607,7 +621,7 @@ def main() -> None:
         del data
         for path in paths:
             # the ones that take the whole budget of work need not take it ten times
-            check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS)
+            check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS)
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
         alone = all_at_once(args.binary, whole, 1, work / "one-job.out")

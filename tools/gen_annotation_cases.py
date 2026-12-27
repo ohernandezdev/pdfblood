@@ -1,4 +1,4 @@
-"""Writes the annotation cases N1 to N14 in tests/cases/ (the PDFs are committed).
+"""Writes the annotation cases N1 to N15 in tests/cases/ (the PDFs are committed).
 
 Each is one page with a line or two of its own and annotations: filled fields, notes, stamps,
 states, flags, a matrix, nested forms, fields without an appearance, repeats and damage.
@@ -160,6 +160,26 @@ def main() -> None:
     f = File()
     notes = [f.add(field(b"72 600 132 620", text + b" /V (0123456789 hidden)", f.says(b"0123456789 hidden", b"0 0 60 20"))), f.add(field(b"140 600 240 620", text + b" /V (next)", f.says(b"next", b"0 0 100 20")))]
     f.write("N14-too-long", line(72, 700, b"Page."), notes)
+
+
+    # the order of reading: values in the columns of a page of two, and in the open table under them
+    f = File()
+    notes, words = [], b""
+    prose = [b"the people who sign this form say", b"that they have read it from the first", b"line to the last, and that what they", b"have written is true and whole as far", b"as they know it on the day they sign"]
+    for x, label, value in ((60, b"Tenant:", b"Ada Lovelace"), (330, b"Landlord:", b"Charles Babbage")):
+        for k in range(12):
+            words += line(x, 720 - 15 * k, label if k == 6 else prose[(k + x) % 5])
+        notes.append(f.add(field(b"%d %d %d %d" % (x + 60, 624, x + 200, 640), text + b" /V (%s)" % value, f.says(value, b"0 0 140 16"))))
+    for r, row in enumerate(((b"Room", b"Rent", b"Paid"), (b"Kitchen", b"120", b"yes"), (b"Attic", b"75", b"no"), (b"Cellar", b"40", b"yes"))):
+        y = 480 - 18 * r
+        words += line(60, y, row[0])
+        for x, value in ((220, row[1]), (380, row[2])):
+            if r == 0:
+                words += line(x, y, value)
+            else:
+                notes.append(f.add(field(b"%d %d %d %d" % (x - 2, y - 5, x + 60, y + 11), text + b" /V (%s)" % value, f.says(value, b"0 0 62 16"))))
+    words += b"60 474 m 440 474 l S 60 420 m 440 420 l S\n"
+    f.write("N15-columns", words, notes, catalog=b"/AcroForm << /Fields [%s] >>" % b" ".join(notes))
 
 
 if __name__ == "__main__":
