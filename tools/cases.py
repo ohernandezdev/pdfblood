@@ -323,6 +323,13 @@ def annotation_cases() -> None:
     text("N14-too-long", "Page.\n012345678 next", "Page.")
     code, out, err = run("N14-too-long", "text")
     check("N14 is said", code == 0 and "7 characters of form fields or notes lie outside their box" in err, err)
+    # values in columns, and in a table without rules, stand where the page shows them
+    _, out, _ = run("N15-columns", "text")
+    check("N15 columns", "say\nTenant: Ada Lovelace\nline to" in out and "say\nLandlord: Charles Babbage\nline to" in out and out.index("Landlord") > out.rindex("Tenant") + 200, out)
+    rows = [["Room", "Rent", "Paid"], ["Kitchen", "120", "yes"], ["Attic", "75", "no"], ["Cellar", "40", "yes"]]
+    check("N15 table", page("N15-columns", "tables").get("tables") == [rows], page("N15-columns", "tables"))
+    _, out, _ = run("N15-columns", "markdown")
+    check("N15 markdown", "| Kitchen | 120 | yes |" in out and "Tenant: Ada Lovelace line to" in out, out)
     check("N13 a picture in a stamp", got.get("images") == 1 and got.get("ocr_areas") == [], got)
 
 
