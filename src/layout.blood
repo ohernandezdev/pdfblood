@@ -272,8 +272,9 @@ priv struct RowSpan {
     x1: f64
     top: f64
     bottom: f64
-    /// The highest bottom of what was joined into it.
+    /// The highest bottom of what was joined into it, and how many stretches that was.
     low: f64
+    cells: u64 = 1
     letters: u64
     digits: u64
     row: u64
@@ -465,6 +466,7 @@ priv fn Flank.add(mut s: Flank, span: RowSpan) {
         l.top = std.f64.min(l.top, span.top)
         l.bottom = std.f64.max(l.bottom, span.bottom)
         l.low = std.f64.min(l.low, span.low)
+        l.cells += 1
         l.letters += span.letters
         l.digits += span.digits
         s.lines[n - 1] = l
@@ -529,7 +531,14 @@ priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
     }
     let most = std.num.max(starts[0].len(), starts[1].len())
     // three rows at least, and nearly all of them
-    met >= 2 && met * 10 >= most * 7
+    if met >= 2 && met * 10 >= most * 7 {
+        return true
+    }
+    // titles in the margin, each beside the start of its paragraph, which can have others of its own
+    let titles = if a.lines.len() < b.lines.len() { 0u64 } else { 1u64 }
+    let side = if titles == 0 { a.is_prose() } else { b.is_prose() }
+    let level = std.f64.abs(a.lines[0].bottom - b.lines[0].bottom) < 0.3 * em
+    !side && level && met >= 2 && met * 10 >= starts[titles].len() * 8
 }
 
 /// How many lines have a rule under them: the boxes of a form, or the rows of a table.
@@ -584,7 +593,15 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     // figures do not count: rows of numbers are no prose
     let (ll, rl) = (left.letters - left.digits, right.letters - right.digits)
     if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl {
-        return true
+        // but the first cell of a row is no title: it stands beside others
+        let (one, many) = if l == 1 { (left.lines[0].row, right.lines.view_of()) } else { (right.lines[0].row, left.lines.view_of()) }
+        return for line in many {
+            if line.row == one && line.cells >= 2 {
+                break false
+            }
+        } else {
+            true
+        }
     }
     if l < 2 || r < 2 {
         return false
@@ -1210,6 +1227,7 @@ pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) ->
     let kept: Vec<Box4> = []
     for b in boxes {
         let letters: u64 = 0
+        let digits: u64 = 0
         let cut = false
         let top = b.y1
         let bottom = b.y0
@@ -1221,6 +1239,7 @@ pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) ->
             let within = cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1
             if within {
                 letters += p.len
+                digits += count_digits(sheet.text.view_of()[p.at..p.at + p.len])
                 top = std.f64.min(top, p.top)
                 bottom = std.f64.max(bottom, p.bottom)
                 if p.x0 < b.x0 - 1.0 || p.x1 > b.x1 + 1.0 {
@@ -1234,7 +1253,8 @@ pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) ->
                 }
             }
         }
-        if letters >= 20 && !cut && outside && bottom - top > 1.8 * em {
+        // a tinted column of a table holds figures that belong to the rows it crosses
+        if letters >= 20 && digits * 2 <= letters && !cut && outside && bottom - top > 1.8 * em {
             let crosses = for k in kept {
                 let apart = b.x0 >= k.x1 - 1.0 || b.x1 <= k.x0 + 1.0 || b.y0 >= k.y1 - 1.0 || b.y1 <= k.y0 + 1.0
                 if !apart && !holds(k, b) {

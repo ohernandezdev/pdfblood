@@ -266,10 +266,52 @@ priv struct Cells {
     words: Vec<Vec<u64>> = []
 }
 
+/// Whether the grid is only the shading of one column of a larger table: most of its rows have one cell
+/// with text, and that text stands level with words outside.
+priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, first: u64, members: Vec<u32>, inside: Vec<u32>) -> bool {
+    let rows: u64 = 0
+    let single: u64 = 0
+    let here: u64 = 0
+    for c in 0..table.cells.len() {
+        if c > 0 && table.cells[c].y0 > table.cells[c - 1].y0 + 1.0 {
+            here = 0
+        }
+        if cells.words[c].len() > 0 {
+            here += 1
+            if here == 1 {
+                rows += 1
+                single += 1
+            } else if here == 2 {
+                single -= 1
+            }
+        }
+    }
+    if single * 2 <= rows {
+        return false
+    }
+    // lines with words inside (1), and those of them with words outside too (2)
+    let base = line_of[0]
+    let held: Vec<u8> = Vec.filled((line_of[line_of.len() - 1] - base).to_u64() + 1, 0u8)
+    let own: Vec<bool> = Vec.filled(line_of.len(), false)
+    for m in inside {
+        held[(line_of[m.to_u64()] - base).to_u64()] = 1
+        own[m.to_u64()] = true
+    }
+    let shared: u64 = 0
+    for m in members {
+        let k = m.to_u64()
+        if k < line_of.len() && !own[k] && held[(line_of[k] - base).to_u64()] == 1 {
+            held[(line_of[k] - base).to_u64()] = 2
+            shared += 1
+        }
+    }
+    shared * 2 > rows
+}
+
 /// Takes the words that stand in the cells of ruled tables out of `members` (which count from
 /// `first` in the order of the lines) and puts a stand-in for each table in their place: a table is read
 /// row by row, and where cells have several lines, cell by cell.
-priv fn take_tables(page: PageContent, rules: Rules, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
+priv fn take_tables(page: PageContent, rules: Rules, line_of: Vec<u32>, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
     let ruled = ruled_cells(page, rules)
     if ruled.len() == 0 {
         return members.clone()
@@ -331,7 +373,7 @@ priv fn take_tables(page: PageContent, rules: Rules, first: u64, mut sheet: Shee
                 break
             }
         }
-        if cut || filled < 3 {
+        if cut || filled < 3 || shades_a_column(table, cells, line_of, first, members, inside) {
             continue
         }
         for m in inside {
@@ -460,7 +502,7 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
         collect_walls(page, em, mut sheet.walls)
         // only while each piece is one word
         if segments.len() == line_of.len() {
-            members = take_tables(page, rules, opening, mut sheet, members, mut tables)
+            members = take_tables(page, rules, line_of, opening, mut sheet, members, mut tables)
         }
         members = collect_frames(page, mut sheet, members)
     }
