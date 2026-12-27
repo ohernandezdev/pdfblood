@@ -204,6 +204,21 @@ def turned():
     return [p]
 
 
+def turned_long():
+    """The text runs up the page, and a table without upright rules is longer than the page is wide."""
+    p = Page()
+    at = (60, 220, 400, 600)
+    rows = [("Ward", "Type", "Effective date", "Key conduct regulations"), ("Chiyoda", "1 + 2", "June 15, 2018", "Prior notification to neighbors"),
+            ("Chuo", "1", "June 16, 2018", "Complaint record keeping"), ("Minato", "2", "June 17, 2018", "Proper waste disposal rules"),
+            ("Koto", "1 + 2", "June 18, 2018", "Subject to guidance and orders")]
+    for r, row in enumerate(rows):
+        for y, s in zip(at, row):
+            p.text(0, 0, s, 9, matrix=f"0 1 -1 0 {150 + 16 * r} {y}")
+    for x in (138, 153, 217):
+        p.ops.append(f"1 w {x} 60 m {x} 750 l S")
+    return [p]
+
+
 def odd_sizes():
     p = Page()
     # a font that says it is under a point high and is drawn wide
@@ -348,7 +363,7 @@ def beside_lines():
 
 
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
-         "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
+         "M5-initial": initial, "M6-turned": turned, "M18-turned-long": turned_long, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
          "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines}
 
 if __name__ == "__main__":

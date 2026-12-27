@@ -389,6 +389,7 @@ def layout_model_cases() -> None:
                                            "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
     in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
+    in_order("M18", blocks("M18-turned-long"), ["| Ward | Type | Effective date | Key conduct regulations |\n| --- | --- | --- | --- |\n| Chiyoda | 1 + 2 | June 15, 2018 | Prior notification to neighbors |"])
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
     in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
     in_order("M9", blocks("M9-drawn-letters"), ["Plain ", "Drawn"])
