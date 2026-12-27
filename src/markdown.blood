@@ -480,8 +480,12 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         let size: f64 = 0.0
         let bold: u64 = 0
         let mono: u64 = 0
+        let base: f64 = 0.0
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
+            if c.size >= size {
+                base = c.base
+            }
             size = std.f64.max(size, c.size)
             let f = c.font.to_u64()
             if f < fonts.fonts.len() {
@@ -499,6 +503,11 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
             top = std.f64.min(top, bottom - 0.7 * size)
         }
+        if w.direction == 0 && size >= 1.0 && base > top - 2.0 * size && base < bottom + 2.0 * size {
+            // symbol fonts state boxes that say little about where their glyphs stand; the baseline does
+            top = base - 0.78 * size
+            bottom = base + 0.22 * size
+        }
         sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
     }
 }
@@ -513,7 +522,9 @@ priv fn is_dense_form(sheet: Sheet, reading: Reading) -> bool {
     let reach = 0.8 * sheet.body_size
     for row in reading.rows {
         for r in sheet.rules {
-            if r.start < row.x1 && r.end > row.x0 && (std.f64.abs(r.pos - row.bottom) < reach || std.f64.abs(r.pos - row.top) < reach) {
+            // a rule as long as the line is an underline
+            let longer = r.start < row.x0 - 2.0 * sheet.body_size || r.end > row.x1 + 2.0 * sheet.body_size
+            if longer && r.start < row.x1 && r.end > row.x0 && (std.f64.abs(r.pos - row.bottom) < reach || std.f64.abs(r.pos - row.top) < reach) {
                 ruled += 1
                 break
             }
@@ -846,6 +857,7 @@ pub fn markdown_value(page: PageContent, fonts: FontStore, o: Options, box: Box4
     let parts = take_apart(page, fonts, o, box)?
     settle_body(mut parts.sheet, profile)
     collect_rules(page, parts.sheet.body_size, mut parts.sheet.rules)
+    collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
     let height = page.geometry.height
     let header = Reading {}
     let footer = Reading {}
