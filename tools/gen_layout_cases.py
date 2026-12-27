@@ -118,6 +118,23 @@ def open_table():
     return [p]
 
 
+def framed_table():
+    """A panel with a line of text over a ruled table: the table stands in the panel."""
+    p = Page()
+    p.lines(54, 60, prose("Before", 4, 100))
+    p.box(54, 140, 400, 280)
+    p.text(64, 160, "Panel with a table of its own")
+    for r in range(3):
+        for c in range(2):
+            p.text(74 + 120 * c, 194 + 20 * r, f"p{r}q{c}")
+    for r in range(4):
+        p.rule(64, 180 + 20 * r, 304, 180 + 20 * r)
+    for c in range(3):
+        p.rule(64 + 120 * c, 180, 64 + 120 * c, 240)
+    p.lines(54, 320, prose("After", 4, 100))
+    return [p]
+
+
 def headings():
     p = Page()
     p.text(54, 60, "Manual", 20, "F2")
@@ -179,7 +196,7 @@ def odd_sizes():
 
 
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
-         "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes}
+         "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

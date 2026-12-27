@@ -28,6 +28,7 @@ pub struct Fragment {
     len: u64
     /// Written right to left.
     rtl: bool
+    italic: bool = false
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
@@ -49,6 +50,7 @@ pub struct Row {
     size: f64
     bold: bool
     mono: bool
+    italic: bool = false
     letters: u64
     stands: u8
     /// The table or frame it stands for.
@@ -59,6 +61,8 @@ pub struct Sheet {
     pieces: Vec<Fragment> = []
     text: Vec<u8> = []
     body_size: f64 = 10.0
+    /// How high the page is.
+    height: f64 = 792.0
     /// The page is mostly in a right to left script.
     rtl: bool = false
     /// Set in vertical writing: the pieces are single characters, and the page lies on its side.
@@ -222,6 +226,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
     let bold: u64 = 0
     let mono: u64 = 0
+    let italic: u64 = 0
     // the size of most letters, found by majority vote
     let votes: i64 = 0
     for m in line {
@@ -238,6 +243,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             if p.mono {
                 mono += p.len
             }
+            if p.italic {
+                italic += p.len
+            }
         }
         let weight = p.len.to_i64()
         if std.f64.abs(p.size - row.size) < 0.3 {
@@ -252,6 +260,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     }
     row.bold = row.letters > 0 && bold * 10 >= row.letters * 8
     row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
+    row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
     row
 }
 
@@ -398,8 +407,20 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
             while k < row.first + row.count && !span.solid {
                 let q = sheet.pieces[order[k].to_u64()]
                 let gap = q.x0 - span.x1
-                let mark = k == from + 1 && gap < 4.0 * em && is_mark(sheet.text.view_of()[p.at..p.at + p.len])
+                // `(37)` at the end of a line is the number of a formula, not the mark of what follows
+                let mark = k == from + 1 && gap < (if from == row.first { 4.0 } else { 2.0 }) * em && is_mark(sheet.text.view_of()[p.at..p.at + p.len])
                 if gap >= least && !mark {
+                    break
+                }
+                let middle = (row.top + row.bottom) * 0.5
+                let walled = for w in sheet.walls {
+                    if w.pos > span.x1 - 0.5 && w.pos < q.x0 + 0.5 && w.start < middle && w.end > middle {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if walled {
                     break
                 }
                 if gap >= NARROW * sheet.body_size && !mark {
@@ -446,6 +467,9 @@ priv struct Cut {
 /// One side of a possible boundary, line by line.
 priv struct Flank {
     lines: Vec<RowSpan> = []
+    /// Stretches as long as a line of text, and their letters.
+    long: u64 = 0
+    long_letters: u64 = 0
     /// The stretches its lines are made of: the cells, if it is part of a table.
     strips: u64 = 0
     letters: u64 = 0
@@ -457,6 +481,10 @@ priv struct Flank {
 
 priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.strips += 1
+    if span.letters >= 20 && span.digits * 2 < span.letters {
+        s.long += 1
+        s.long_letters += span.letters
+    }
     s.letters += span.letters
     s.digits += span.digits
     if span.label {
@@ -492,7 +520,8 @@ priv fn Flank.stretches(s: Flank) -> u64 {
 
 /// Whether its lines are long enough to be running text; figures do not count.
 priv fn Flank.is_prose(s: Flank) -> bool {
-    s.letters - s.digits >= PROSE * s.stretches()
+    // the pieces of formulas between the lines of a paper do not make it a table
+    s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters
 }
 
 /// The usual distance between the tops of consecutive lines.
@@ -1185,7 +1214,7 @@ pub fn collect_rules(page: PageContent, mut sheet: Sheet) {
 }
 
 /// The lower edges of the shapes no higher than `high`, down the page.
-priv fn long_edges(page: PageContent, em: f64, high: f64, mut out: Vec<Edge>) {
+pub fn long_edges(page: PageContent, em: f64, high: f64, mut out: Vec<Edge>) {
     for s in page.shapes {
         if s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > high {
             continue
@@ -1259,7 +1288,10 @@ pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) ->
             let within = cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1
             if within {
                 letters += p.len
-                digits += count_digits(sheet.text.view_of()[p.at..p.at + p.len])
+                if p.stands == STANDS_WORD {
+                    // a table's stand-in has no text of its own
+                    digits += count_digits(sheet.text.view_of()[p.at..p.at + p.len])
+                }
                 top = std.f64.min(top, p.top)
                 bottom = std.f64.max(bottom, p.bottom)
                 if p.x0 < b.x0 - 1.0 || p.x1 > b.x1 + 1.0 {

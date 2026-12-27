@@ -292,13 +292,14 @@ def layout_model_cases() -> None:
     in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
+    in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
     kept_whole()
 
 
 def kept_whole() -> None:
     """The Markdown of the cases holds the letters of their words: none lost, none twice."""
     ink = lambda s: Counter(c for c in unicodedata.normalize("NFKC", s) if c.isalnum())
-    for name in ("M1-two-columns", "M2-side-box", "M3-open-table", "M4-headings", "M5-initial", "M6-turned", "M7-odd-sizes", "W8-columns", "V13-footnote-markers", "V18-dense-form", "T6-merged-cell"):
+    for name in ("M1-two-columns", "M2-side-box", "M3-open-table", "M4-headings", "M5-initial", "M6-turned", "M7-odd-sizes", "M8-framed-table", "W8-columns", "V13-footnote-markers", "V18-dense-form", "T6-merged-cell"):
         words = Counter()
         _, out, _ = run(name, "words", "--json")
         for p in json.loads(out)["pages"]:
