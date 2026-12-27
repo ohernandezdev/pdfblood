@@ -536,6 +536,39 @@ priv fn Flank.is_prose(s: Flank) -> bool {
     s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters && s.long * 4 >= s.strips
 }
 
+/// Whether its lines follow each other as in a block of text, not scattered down the page.
+priv fn Flank.is_block(s: Flank) -> bool {
+    let height: f64 = 0.0
+    for l in s.lines {
+        height += l.bottom - l.top
+    }
+    s.pitch() < 2.5 * height / s.lines.len().to_f64()
+}
+
+/// How much of its width its lines fill, on average.
+priv fn Flank.fill(s: Flank) -> f64 {
+    let width = s.width()
+    if width <= 0.0 {
+        return 1.0
+    }
+    let sum: f64 = 0.0
+    for l in s.lines {
+        sum += l.x1 - l.x0
+    }
+    sum / (s.lines.len().to_f64() * width)
+}
+
+/// How wide its lines reach, from the leftmost start to the rightmost end.
+priv fn Flank.width(s: Flank) -> f64 {
+    let x0 = s.lines[0].x0
+    let x1 = s.lines[0].x1
+    for l in s.lines {
+        x0 = std.f64.min(x0, l.x0)
+        x1 = std.f64.max(x1, l.x1)
+    }
+    x1 - x0
+}
+
 /// The usual distance between the tops of consecutive lines.
 priv fn Flank.pitch(s: Flank) -> f64 {
     let steps: Vec<f64> = []
@@ -615,11 +648,13 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
     let n: u64 = 0
     let k: u64 = 0
     for l in few {
-        while k < many.len() && many[k].bottom < l.bottom - 0.15 * em {
+        // a line set larger than the page's text may stand a little lower or higher
+        let slack = std.f64.max(0.15 * em, 0.12 * (l.bottom - l.top))
+        while k < many.len() && many[k].bottom < l.bottom - slack {
             k += 1
         }
         // the words of a row may differ a little among themselves
-        if k < many.len() && many[k].low <= l.bottom + 0.15 * em {
+        if k < many.len() && many[k].low <= l.bottom + slack {
             n += 1
         }
     }
@@ -643,7 +678,8 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     // a title or a note in the margin, beside running text
     // figures do not count: rows of numbers are no prose
     let (ll, rl) = (left.letters - left.digits, right.letters - right.digits)
-    if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl {
+    // it stands beside the first line of the text, not further down, where it is a field read across
+    if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll && left.lines[0].top < right.lines[0].bottom || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl && right.lines[0].top < left.lines[0].bottom {
         // but the first cell of a row is no title: it stands beside others
         let (one, many) = if l == 1 { (left.lines[0].row, right.lines.view_of()) } else { (right.lines[0].row, left.lines.view_of()) }
         return for line in many {
@@ -673,13 +709,20 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return false
     }
-    if prose && l >= 3 && r >= 3 {
+    // labels beside what they name: nearly every line stands level with one on the other side, and one
+    // side is much narrower. Read across, as rows
+    let (lw, rw) = (left.width(), right.width())
+    // labels are short; the lines of a narrow column of prose fill it
+    let narrow = if lw < rw { left } else { right }
+    let labels_beside = level * 10 >= few * 9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && narrow.fill() < 0.75
+    if prose && l >= 3 && r >= 3 && !labels_beside {
         return true
     }
     // lines out of step were not set as rows
     // but the head of a table has cells of a word or two on several lines
     // and the labels of a form stand by what is filled in, if a little higher or lower
-    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r && left.labels * 2 < l && right.labels * 2 < r {
+    // and the lines of a column are set close together, not scattered over the page
+    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r && left.labels * 2 < l && right.labels * 2 < r && left.is_block() && right.is_block() {
         return true
     }
     // two blocks such as addresses: close-set lines, more on one side than on the other, far apart
@@ -696,7 +739,8 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let whole = left.stretches() == l && right.stretches() == r
     // and so are many lines, or labels of a letter or two, that all stand level with the other side
     let short = if l <= r { left } else { right }
-    let rows = level * 10 >= few * 9 && (few >= 6 || short.letters < 5 * few)
+    // when unsure, rows: read across, nothing is put out of its place
+    let rows = level * 10 >= few * 9
     whole && !rows && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
