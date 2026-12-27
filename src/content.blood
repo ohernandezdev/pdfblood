@@ -198,6 +198,8 @@ priv struct Interpreter {
     limits: Limits
     /// Operands were left out because there were too many.
     crowded: bool = false
+    /// Operands read since the last operator.
+    fresh: u64 = 0
     /// Decoded streams: the page's content first, then forms.
     streams: Vec<Vec<u8>> = []
     stream_of: Map<u64, u64> = []
@@ -737,6 +739,7 @@ priv fn Interpreter.push(mut it: Interpreter, operand: Operand) {
         it.crowded = true
         return
     }
+    it.fresh += 1
     it.operands.push(operand)
 }
 
@@ -997,6 +1000,9 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
                     it.items.push(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: if c == 't' { 1.0 } else { 0.0 } })
                 }
             } else {
+                if it.compatibility == 0 {
+                    it.garbled = true
+                }
                 end = pos + 1
             }
         }
@@ -1334,6 +1340,25 @@ priv fn is_operator(word: [u8]) -> bool {
     }
 }
 
+/// How many operands the operators of text and position take; any number for the others.
+priv fn most_operands(word: [u8]) -> u64 {
+    let key: u64 = 0
+    for i in 0..std.num.min(word.len(), 4) {
+        key = (key << 8) | word[i].to_u64()
+    }
+    match key {
+        // q Q BT ET T*
+        0x71 | 0x51 | 0x4254 | 0x4554 | 0x542a => 0
+        // Tj TJ Tc Tw Tz TL Ts Tr Do
+        0x546a | 0x544a | 0x5463 | 0x5477 | 0x547a | 0x544c | 0x5473 | 0x5472 | 0x446f => 1
+        // Td TD Tf
+        0x5464 | 0x5444 | 0x5466 => 2
+        // Tm cm
+        0x546d | 0x636d => 6
+        _ => 0xffffffff
+    }
+}
+
 /// Whether a run of NUL bytes starts at `pos` and more content follows it: a sign of a block that
 /// was overwritten. Padding at the end of a stream is not.
 priv fn zero_run(d: [u8], pos: u64) -> bool {
@@ -1427,6 +1452,11 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         } else if n == 2 && c == 'E' && at(d, pos + 1) == 'X' && it.compatibility > 0 {
             it.compatibility -= 1
         }
+        if it.compatibility == 0 && it.fresh > most_operands(d[pos..end]) {
+            // the operator of the first ones was lost
+            it.garbled = true
+        }
+        it.fresh = 0
         let second = at(d, pos + 1)
         let third = at(d, pos + 2)
         let have = it.operands.len() - floor
