@@ -320,7 +320,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, markdown_cases, table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, markdown_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

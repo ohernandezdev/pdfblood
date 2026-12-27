@@ -432,6 +432,77 @@ priv struct Placed {
     mark: bool = false
 }
 
+/// A line of a run, `from..to`, as a look over its glyphs finds it.
+@derive(Copy)
+priv struct Seen {
+    from: u64
+    to: u64
+    base: f64
+    /// The largest size, and that of the first glyph that can be seen.
+    large: f64
+    first: f64
+    visible: u64
+    /// Letters of one size that touch, and blanks: its words end at the blanks.
+    plain: bool
+}
+
+/// What a page needs beyond cutting its lines at the blanks. Most pages need nothing.
+priv struct Survey {
+    lines: Vec<Seen> = []
+    /// Some glyph lies on the one before it: a double, an overlaid text, a covered blank.
+    over: bool = false
+    /// Sizes jump within a line.
+    jumps: bool = false
+}
+
+/// No gap that ends a word is narrower than this share of the size, however tight the line is set.
+const TOUCHING: f64 = 0.05
+
+priv fn survey(run: [Placed]) -> Survey {
+    let out = Survey {}
+    let n = run.len()
+    let from: u64 = 0
+    while from < n {
+        let head = run[from]
+        let seen = Seen { from, to: from + 1, base: head.base, large: head.em, first: if head.blank { 0.0 } else { head.em }, visible: if head.blank { 0 } else { 1 }, plain: true }
+        let a = head
+        let i = from + 1
+        while i < n && run[i].group == head.group {
+            let b = run[i]
+            let under = a.u1 - b.u0
+            if under > 0.0 && under > 0.4 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
+                out.over = true
+                seen.plain = false
+            }
+            if b.em != a.em {
+                seen.plain = false
+                seen.large = std.f64.max(seen.large, b.em)
+                if b.em > 1.5 * a.em || a.em > 1.5 * b.em {
+                    out.jumps = true
+                }
+            }
+            if !b.blank {
+                seen.visible += 1
+                if seen.first == 0.0 {
+                    seen.first = b.em
+                }
+                if !a.blank && 0.0 - under > TOUCHING * a.em {
+                    seen.plain = false
+                }
+            }
+            if b.script || b.mark || b.u0 < a.u0 {
+                seen.plain = false
+            }
+            a = b
+            i += 1
+        }
+        seen.to = i
+        out.lines.push(seen)
+        from = i
+    }
+    out
+}
+
 /// The frame a run is read in: compat reads by uprightness, else by the writing direction.
 priv fn frame_of(c: Char, directional: bool) -> u8 {
     if directional && c.direction < 4 {
@@ -573,10 +644,45 @@ priv fn on_top(a: Placed, b: Placed) -> bool {
     std.f64.min(a.u1, b.u1) - std.f64.max(a.u0, b.u0) > 0.5 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0)
 }
 
+/// Drops the glyphs drawn again within about a point of the same glyph (fake bold), keeping the first
+/// drawn. In a line, ordered from the left, the two are neighbours or nearly.
+priv fn drop_doubles(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
+    let any = false
+    for i in 1..run.len() {
+        let b = run[i]
+        for back in 1u64..7 {
+            if back > i || run[i - back].group != b.group || b.u0 - run[i - back].u0 > 1.0 {
+                break
+            }
+            let a = run[i - back]
+            if !a.script && drawn_twice(chars[a.index.to_u64()], chars[b.index.to_u64()], pool) {
+                run[if a.index < b.index { i } else { i - back }].script = true
+                any = true
+                break
+            }
+        }
+    }
+    if any {
+        remove_marked(mut run)
+    }
+}
+
+/// Takes out the entries whose `script` is set.
+priv fn remove_marked(mut run: Vec<Placed>) {
+    let kept: u64 = 0
+    for i in 0..run.len() {
+        let p = run[i]
+        if !p.script {
+            run[kept] = p
+            kept += 1
+        }
+    }
+    run.truncate(kept)
+}
+
 /// Drops the blanks drawn over glyphs of another string (padding, or the text under a highlight):
 /// they separate nothing. A blank drawn next to one of its neighbours stays, however tight.
 priv fn drop_covered_blanks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
-    let kept: u64 = 0
     let any = false
     for i in 0..run.len() {
         let p = run[i]
@@ -605,20 +711,8 @@ priv fn drop_covered_blanks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         run[i].script = covered
     }
     any = mark_cancelled_blanks(mut run, chars, pool) || any
-    if !any {
-        return
-    }
-    for i in 0..run.len() {
-        let p = run[i]
-        if !p.script {
-            run[kept] = p
-            kept += 1
-        }
-        run[i].script = false
-    }
-    run.truncate(kept)
-    for i in 0..kept {
-        run[i].script = false
+    if any {
+        remove_marked(mut run)
     }
 }
 
@@ -692,21 +786,18 @@ priv fn positions(run: Vec<Placed>) -> Vec<u32> {
 /// Puts back glyphs that were drawn in the middle of a line but have a baseline of their own, as the
 /// signs of some mathematical fonts do: what was drawn before and after them stands in one line, with
 /// room between for just them.
-priv fn rejoin_strays(mut run: Vec<Placed>) {
+priv fn rejoin_strays(mut run: Vec<Placed>, lines: Vec<Seen>) -> bool {
     let few: Vec<(u64, u64)> = []
-    let from: u64 = 0
-    while from < run.len() {
-        let to = from + 1
-        while to < run.len() && run[to].group == run[from].group {
-            to += 1
+    for i in 0..lines.len() {
+        let l = lines[i]
+        // closer to a line beside it than lines of text are
+        let near = (i > 0 && l.base - lines[i - 1].base < 0.9 * lines[i - 1].large) || (i + 1 < lines.len() && lines[i + 1].base - l.base < 0.9 * lines[i + 1].large)
+        if near && l.to - l.from <= 12 {
+            few.push((l.from, l.to))
         }
-        if to - from <= 12 {
-            few.push((from, to))
-        }
-        from = to
     }
-    if few.len() == 0 || run.len() < 4 {
-        return
+    if few.len() == 0 {
+        return false
     }
     let at = positions(run)
     let moved = false
@@ -729,6 +820,7 @@ priv fn rejoin_strays(mut run: Vec<Placed>) {
     if moved {
         order_lines(mut run, false)
     }
+    moved
 }
 
 /// A piece of a line as it was drawn: glyphs that follow each other, `from..to` of the drawing order.
@@ -748,7 +840,7 @@ const LAYERS: u32 = 8
 /// Pulls apart texts drawn over each other on one line (a hidden layer, a slide's covered text, a
 /// repeated logo): read glyph by glyph from the left they would interleave. Each becomes a line of
 /// its own, in drawing order. A single glyph over another (an accent, a stroke) stays.
-priv fn untangle(mut run: Vec<Placed>, vertical: bool) {
+priv fn untangle(mut run: Vec<Placed>, vertical: bool) -> bool {
     let tangled: Vec<(u64, u64)> = []
     let from: u64 = 0
     let n = run.len()
@@ -767,7 +859,7 @@ priv fn untangle(mut run: Vec<Placed>, vertical: bool) {
         from = to
     }
     if tangled.len() == 0 {
-        return
+        return false
     }
     // room for the layers between the lines
     for i in 0..n {
@@ -782,6 +874,7 @@ priv fn untangle(mut run: Vec<Placed>, vertical: bool) {
     if split {
         order_lines(mut run, vertical)
     }
+    split
 }
 
 /// Gives each phrase of line `from..to` the first layer where it collides with nothing.
@@ -893,7 +986,17 @@ const CAPITAL: f64 = 0.7
 /// Moves drop capitals up to the line whose first word they begin, the highest beside them (some rise a
 /// line above it); by their baseline they belong to
 /// a later one.
-priv fn raise_drop_capitals(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
+priv fn raise_drop_capitals(mut run: Vec<Placed>, seen: Survey, chars: [Char], pool: [u8]) -> bool {
+    let possible = seen.jumps || (for l in seen.lines {
+        if l.visible == 1 && l.large >= 12.0 {
+            break true
+        }
+    } else {
+        false
+    })
+    if !possible {
+        return false
+    }
     let starts: Vec<u64> = []
     let found: Vec<u64> = []
     for i in 0..run.len() {
@@ -914,7 +1017,7 @@ priv fn raise_drop_capitals(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
     }
     if found.len() == 0 {
-        return
+        return false
     }
     starts.push(run.len())
     let moved = false
@@ -962,6 +1065,7 @@ priv fn raise_drop_capitals(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
     if moved {
         order_lines(mut run, false)
     }
+    moved
 }
 
 /// A stretch of small glyphs that could hang from a line beside it: entries `from..to` of the run.
@@ -980,40 +1084,33 @@ priv struct Hung {
 
 /// Moves small glyphs that touch larger ones above or below (subscripts, superscripts) into that
 /// line. A subscript stacked under a superscript is read after it. `run` is ordered by line, then along it.
-priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
-    let starts: Vec<u64> = []
-    for i in 0..run.len() {
-        if i == 0 || run[i].group != run[i - 1].group {
-            starts.push(i)
-        }
+priv fn join_scripts(mut run: Vec<Placed>, seen: Vec<Seen>, chars: [Char], pool: [u8]) -> bool {
+    let lines = seen.len()
+    if lines < 2 {
+        return false
     }
-    starts.push(run.len())
-    if starts.len() < 3 {
-        return
-    }
-    let lines = starts.len() - 1
     let hung: Vec<Hung> = []
     for line in 0..lines {
-        let from = starts[line]
-        let to = starts[line + 1]
-        if to - from > 64 {
+        let from = seen[line].from
+        let to = seen[line].to
+        if to - from > 64 || seen[line].visible == 0 {
             continue
         }
         // the nearest lines, below first; lines of blanks or of other columns may lie between
         for step in 0u64..6 {
             let away = step / 2 + 1
             let t = if step % 2 == 0 { line + away } else if line >= away { line - away } else { lines }
-            if t >= lines || starts[t + 1] - starts[t] > 100_000 || std.f64.abs(run[starts[t]].base - run[from].base) > 2.5 * run[from].em {
+            if t >= lines || seen[line].first >= SMALL * seen[t].large || seen[t].to - seen[t].from > 100_000 || std.f64.abs(seen[t].base - run[from].base) > 2.5 * run[from].em {
                 continue
             }
-            if attaches(run.view_of(), from, to, starts[t], starts[t + 1], chars, pool) {
+            if attaches(run.view_of(), from, to, seen[t].from, seen[t].to, chars, pool) {
                 // one entry per stretch: a line can hold several, far apart
                 let first = from
                 let end = run[from].u1
                 for i in from + 1..to + 1 {
                     if i == to || run[i].u0 - end >= 0.3 * (run[i].v1 - run[i].v0) {
                         if hung.len() < 4000 {
-                            hung.push(Hung { from: first, to: i, line, base: starts[t], u0: run[first].u0, u1: end })
+                            hung.push(Hung { from: first, to: i, line, base: seen[t].from, u0: run[first].u0, u1: end })
                         }
                         if i < to {
                             first = i
@@ -1028,7 +1125,7 @@ priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
     }
     if hung.len() == 0 {
-        return
+        return false
     }
     for i in 0..hung.len() {
         for j in i + 1..hung.len() {
@@ -1053,6 +1150,7 @@ priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
     }
     order_lines(mut run, false)
+    true
 }
 
 /// Whether every visible glyph of line `from..to` is a script of a glyph in `base_from..base_to`,
@@ -1575,20 +1673,28 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             }
         }
     }
-    if rules.has(RULE_FAKE_BOLD) {
+    let directional = rules.has(RULE_DIRECTION)
+    let lined = directional && rules.has(RULE_BASELINE) && !settings.use_text_flow
+    if rules.has(RULE_FAKE_BOLD) && !lined {
         mark_doubles(chars, pool, mut skip)
     }
-    let directional = rules.has(RULE_DIRECTION)
     let run: Vec<Placed> = []
-    if directional && rules.has(RULE_BASELINE) && !settings.use_text_flow {
+    let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
+    let gaps: Vec<f64> = []
+    if lined {
         list.lined = true
         let count: [u64; 7] = [0, 0, 0, 0, 0, 0, 0]
+        // glyphs much wider than their size: a font may lie about it
+        let wide = false
         for i in 0..n {
             if !skip[i] {
-                count[frame_of(chars[i], true).to_u64()] += 1
+                let c = chars[i]
+                count[frame_of(c, true).to_u64()] += 1
+                wide = wide || c.x1 - c.x0 > 1.3 * c.size
             }
         }
-        let scales = font_scales(chars, skip)
+        let scales: Vec<f64> = if wide { font_scales(chars, skip) } else { [] }
+        let alone = count[0] == n
         let fixed: Option<f64> = if settings.y_tolerance != 3.0 { .Some(settings.y_tolerance) } else { .None }
         let line: u32 = 0
         loop {
@@ -1607,37 +1713,67 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             let right_to_left = false
             run.clear()
             for i in 0..n {
-                if skip[i] || frame_of(chars[i], true) != frame {
+                let c = chars[i]
+                if !alone && (skip[i] || frame_of(c, true) != frame) {
                     continue
                 }
-                let next = place(chars[i], frame, i)
-                next.blank = is_blank(text_of(pool, chars[i]))
-                let f = chars[i].font.to_u64()
-                if f < scales.len() {
-                    next.em *= scales[f]
-                }
-                let lead = pool[chars[i].at.to_u64()]
-                if lead >= 0xc2 || lead == '^' || lead == '~' || lead == '`' {
-                    marked = marked || mark_of(text_of(pool, chars[i])) != 0
+                let next = place(c, frame, i)
+                let lead = pool[c.at.to_u64()]
+                if c.len == 1 && lead > 32 {
+                    // nearly every glyph is one printable ASCII character
+                    marked = marked || lead == '^' || lead == '~' || lead == '`'
+                } else {
+                    let t = text_of(pool, c)
+                    next.blank = is_blank(t)
+                    marked = marked || mark_of(t) != 0
                     right_to_left = right_to_left || is_rtl_lead(lead)
+                }
+                if wide && c.font.to_u64() < scales.len() {
+                    next.em *= scales[c.font.to_u64()]
                 }
                 run.push(next)
             }
             group_baselines(mut run, fixed, frame == 5)
-            drop_covered_blanks(mut run, chars, pool)
+            let seen = survey(run.view_of())
+            if seen.over && rules.has(RULE_FAKE_BOLD) {
+                drop_doubles(mut run, chars, pool)
+            }
+            if seen.over {
+                drop_covered_blanks(mut run, chars, pool)
+            }
             if marked {
                 settle_marks(mut run, chars, pool)
             }
             if frame < 4 {
-                rejoin_strays(mut run)
-                raise_drop_capitals(mut run, chars, pool)
-                join_scripts(mut run, chars, pool)
+                if seen.over || marked {
+                    seen = survey(run.view_of())
+                }
+                if rejoin_strays(mut run, seen.lines) {
+                    seen = survey(run.view_of())
+                }
+                if raise_drop_capitals(mut run, seen, chars, pool) {
+                    seen = survey(run.view_of())
+                }
+                if join_scripts(mut run, seen.lines, chars, pool) {
+                    seen = survey(run.view_of())
+                }
             }
-            untangle(mut run, frame == 5)
+            if seen.over && untangle(mut run, frame == 5) || frame >= 4 {
+                seen = survey(run.view_of())
+            }
             list.marks = marked
             list.turns = right_to_left && rules.has(RULE_RIGHT_TO_LEFT)
             let first = list.words.len()
-            line = cut_words(mut list, run.view_of(), frame, line, chars, pool, settings, rules)
+            let simple = rules.has(RULE_GAP) && !settings.x_tolerance_set && settings.x_tolerance_ratio is .None && !settings.keep_blank_chars && punctuation.len() == 0 && frame != 5
+            for l in seen.lines {
+                let slice = run.view_of()[l.from..l.to]
+                if simple && l.plain {
+                    cut_at_blanks(mut list, slice, line, chars, pool, settings.expand_ligatures)
+                } else {
+                    let _ = cut_words(mut list, slice, frame, line, chars, pool, settings, rules, punctuation, mut gaps)
+                }
+                line += 1
+            }
             if list.turns {
                 order_right_to_left(mut list, first)
             }
@@ -1668,18 +1804,30 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
             let sideways = placed == 5 || frame == 1 || frame == 3
             group_lines(mut run, (if sideways { settings.x_tolerance } else { settings.y_tolerance }) + slack, placed == 5)
         }
-        let _ = cut_words(mut list, run.view_of(), placed, 0, chars, pool, settings, rules)
+        let _ = cut_words(mut list, run.view_of(), placed, 0, chars, pool, settings, rules, punctuation, mut gaps)
     }
     list
 }
 
+/// Cuts a plain line into words: at its blanks and nowhere else.
+priv fn cut_at_blanks(mut list: WordList, run: [Placed], line: u32, chars: [Char], pool: [u8], expand: bool) {
+    let first = list.members.len()
+    for p in run {
+        if p.blank {
+            list.close(chars, pool, first, line, expand)
+            first = list.members.len()
+        } else {
+            list.members.push(p.index)
+        }
+    }
+    list.close(chars, pool, first, line, expand)
+}
+
 /// Cuts a run, ordered by line and then along it, into words. Lines are numbered from `line`; returns
 /// the next free number.
-priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars: [Char], pool: [u8], settings: WordSettings, rules: Rules) -> u32 {
+priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars: [Char], pool: [u8], settings: WordSettings, rules: Rules, punctuation: str, mut gaps: Vec<f64>) -> u32 {
     let slack: f64 = if rules.has(RULE_EXACT_GAP) { SAME } else { 0.0 }
     let proportional = rules.has(RULE_GAP) && !settings.x_tolerance_set && settings.x_tolerance_ratio is .None
-    let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
-    let gaps: Vec<f64> = []
     let non_upright = frame == 5
     let across_tolerance = if frame == 1 || frame == 3 { settings.x_tolerance } else { settings.y_tolerance }
     let notes = rules.has(RULE_BASELINE) && frame < 5
