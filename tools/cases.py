@@ -284,7 +284,7 @@ def found_table_cases() -> None:
     found("A9-separate", [["Lugo", "10", "12"], ["Soria", "14", "9"], ["Teruel", "3", "5"]], [["Lugo", "11", "13"], ["Soria", "15", "8"], ["Teruel", "4", "6"]])
     found("A10-one-column")
     found("A11-boxed-headings", [
-        ["Income", "Number of children", None, None, None], [None, "0", "1", "2", "3"], ["$100", "85", "442", "731", "823"],
+        ["Income", "Number of children", None, None, None], ["", "0", "1", "2", "3"], ["$100", "85", "442", "731", "823"],
         ["$200", "81", "443", "732", "824"], ["$300", "78", "444", "733", "825"], ["$400", "74", "445", "734", "826"],
     ])
     found("A12-pairs", [
