@@ -211,7 +211,8 @@ priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, ve
                 let j = low
                 while j < vertical.len() && vertical[j].pos <= centre && j - low < 200 {
                     if vertical[j].pos > before && vertical[j].start < middle && vertical[j].end > middle {
-                        rule = true
+                        // letters without a gap are one word that is too wide for its cell
+                        rule = c.x0 - x1 > 0.1 * (w.bottom - w.top) || !is_letter_of(page, c) || !is_letter_of(page, page.chars[words.members[m - 1].to_u64()])
                         break
                     }
                     j += 1
@@ -234,6 +235,14 @@ priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, ve
         }
         push_atom(mut ink, at, x0, x1, w.top, w.bottom, first)
     }
+}
+
+priv fn is_letter_of(page: PageContent, c: Char) -> bool {
+    if c.len == 0 {
+        return false
+    }
+    let b = page.text[c.at.to_u64()]
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0xc3 && b != 0xe2
 }
 
 /// Whether a dollar sign follows a figure: the amount of the next column, set close.
@@ -285,11 +294,11 @@ priv fn is_currency(t: [u8]) -> bool {
 }
 
 /// Whether `a` is a sign that belongs to what follows it, however far: a currency before a figure
-/// (set at the left of its column) or a bullet before a text.
+/// (set at the left of its column), a bullet or the mark of a note before a text.
 priv fn leads_text(ink: Ink, a: Atom, b: Atom) -> bool {
     let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
     let far = b.x0 - a.x1 > 8.0 * (a.bottom - a.top)
-    !far && (is_currency(t) && b.value || is_bullet(t) && !b.value)
+    !far && (is_currency(t) && b.value || !b.value && (is_bullet(t) || t[0] == '(' && is_enumerator(t)))
 }
 
 /// Whether `b` is the end of the figure `a`: a percent sign or a closing bracket set apart from it.
@@ -663,6 +672,9 @@ priv fn line_break(ink: Ink, area: Region, a: Seg, b: Seg, width: f64) -> u8 {
     }
     if goes_on(ink, first) || left_open(ink, last) {
         return LINE_GOES_ON
+    }
+    if b.value && !a.value && b.to - b.from == 1 {
+        return LINE_NEW
     }
     let space = 0.5 * std.f64.max(first.advance, last.advance)
     if (a.x1 - a.x0) + space + (first.x1 - first.x0) <= width {
@@ -1354,7 +1366,10 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
         }
         let height = a.bottom - a.top
         let far = b.top - a.top > 1.5 * pitch && b.top - a.bottom > 0.3 * height
-        if open {
+        if b.top - a.top < 0.6 * height && b.top > a.top && shared < (b.to - b.from) + (a.to - a.from) {
+            // half a line lower: cells of one row set at different heights
+            apart_at[i] = false
+        } else if open {
             let ruled = rule_between(horizontal, a.bottom - 0.3 * height, b.top + 0.3 * height, area.segs[spots[b.from].seg].x0, area.segs[spots[b.to - 1].seg].x1) is .Some(_)
             apart_at[i] = if ruled {
                 true
@@ -1518,6 +1533,53 @@ priv fn heading_lines(ink: Ink, area: Region, lines: Vec<BandLine>, spots: Vec<S
     if n <= 8 { n } else { 0 }
 }
 
+/// Headings that share out the columns under them in equal groups, one each: `2024` and `2025` over
+/// two columns each, at whichever side of its group each is set. A rule under them or their being
+/// years tells them from the first lines of longer headings.
+priv fn spread_evenly(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine>, i: u64, n: u64, below: Vec<bool>, strips: Vec<Strip>, mut spots: Vec<Spot>) -> bool {
+    let l = lines[i]
+    let from = l.from
+    if from < l.to && spots[from].from == 0 {
+        from += 1
+    }
+    let count = l.to - from
+    if count < 2 || i + 1 >= lines.len() {
+        return false
+    }
+    let years = true
+    for p in from..l.to {
+        years = years && area.segs[spots[p].seg].value
+    }
+    let bottom = if i + 1 < n { lines[n - 1].top } else { lines[i + 1].top }
+    if !years && rule_between(horizontal, l.bottom - 1.0, bottom, strips[1].x0, strips[strips.len() - 1].x1) is .None {
+        return false
+    }
+    // the columns from the second on that have text below
+    let first: u64 = 1
+    let last = strips.len()
+    while first < last && !below[first] {
+        first += 1
+    }
+    while last > first && !below[last - 1] {
+        last -= 1
+    }
+    let each = (last - first) / count
+    if each < 2 || each * count != last - first {
+        return false
+    }
+    for p in from..l.to {
+        let group = first + (p - from) * each
+        if spots[p].from < group || spots[p].to >= group + each {
+            return false
+        }
+    }
+    for p in from..l.to {
+        spots[p].from = first + (p - from) * each
+        spots[p].to = spots[p].from + each - 1
+    }
+    true
+}
+
 /// Widens the headings that stand over several columns, by the rule under them or because they are
 /// centred over them. `strips` holds the extents of the columns.
 priv fn spread_headings(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine>, n: u64, strips: Vec<Strip>, mut spots: Vec<Spot>) {
@@ -1532,6 +1594,9 @@ priv fn spread_headings(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine
                     below[c] = true
                 }
             }
+        }
+        if spread_evenly(area, horizontal, lines, i, n, below, strips, mut spots) {
+            continue
         }
         for p in l.from..l.to {
             let s = area.segs[spots[p].seg]
@@ -1591,29 +1656,50 @@ priv fn spread_headings(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine
     }
 }
 
-/// The lines after which the heading starts a new row: those with a heading over several columns
-/// that have headings of their own below.
+/// The lines at which the heading starts a new row: under a heading that stands over several
+/// columns with headings of their own, and at one that stands under those (a unit for all).
 priv fn heading_layers(lines: Vec<BandLine>, spots: Vec<Spot>, n: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..n {
-        if i + 1 >= n {
-            break
-        }
-        let over = false
         for p in lines[i].from..lines[i].to {
             if spots[p].from == spots[p].to {
                 continue
             }
-            for q in lines[i + 1].from..lines[i + 1].to {
-                let inside = spots[q].from >= spots[p].from && spots[q].to <= spots[p].to && spots[q].to - spots[q].from < spots[p].to - spots[p].from
-                over = over || inside
+            // the next line with a heading under this one
+            let found = false
+            for j in i + 1..n {
+                for q in lines[j].from..lines[j].to {
+                    found = found || within(spots[q], spots[p])
+                }
+                if found {
+                    out.push(j)
+                    break
+                }
+            }
+            // and the one right above
+            if i > 0 {
+                for q in lines[i - 1].from..lines[i - 1].to {
+                    if within(spots[q], spots[p]) {
+                        out.push(i)
+                        break
+                    }
+                }
             }
         }
-        if over {
-            out.push(i + 1)
+    }
+    out.sort()
+    let kept: Vec<u64> = []
+    for at in out {
+        if kept.len() == 0 || kept[kept.len() - 1] != at {
+            kept.push(at)
         }
     }
-    out
+    kept
+}
+
+/// Whether one spot covers some of the columns of another but not all.
+priv fn within(a: Spot, b: Spot) -> bool {
+    a.from >= b.from && a.to <= b.to && a.to - a.from < b.to - b.from
 }
 
 // ---- What is a table ----
@@ -1907,6 +1993,8 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
     let wide: u64 = 0
     let lines: u64 = 0
     let parted: u64 = 0
+    // the line before was a long one that may end on this
+    let begun = false
     for l in area.lines {
         let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
         if y <= above.pos {
@@ -1922,6 +2010,7 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
                 continue
             }
             parts += 1
+            lines += if parts == 1 { 1u64 } else { 0u64 }
             let width = std.f64.min(s.x1, above.end) - std.f64.max(s.x0, above.start)
             if width > 0.6 * (above.end - above.start) {
                 if prose[k] {
@@ -1930,13 +2019,21 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
                 // one sentence is enough to part two tables
                 let end = area.atoms[s.to - 1]
                 let c = ink.text[end.at + end.len - 1]
-                if s.to - s.from >= 8 && (c == ':' || c == '.') && l.1 - l.0 == 1 {
+                if s.to - s.from >= 8 && l.1 - l.0 == 1 {
+                    if c == ':' || c == '.' {
+                        wide += 3
+                    }
+                    begun = true
+                    continue
+                }
+            } else if begun && l.1 - l.0 == 1 {
+                let end = area.atoms[s.to - 1]
+                let c = ink.text[end.at + end.len - 1]
+                if c == ':' || c == '.' {
                     wide += 3
                 }
             }
-        }
-        if parts > 0 {
-            lines += 1
+            begun = false
         }
         if parts > 1 {
             parted += 1
@@ -2062,6 +2159,30 @@ priv fn is_sentence(ink: Ink, area: Region, s: Seg, columns: Vec<Strip>) -> bool
     c == '.' || c == ':'
 }
 
+/// Whether a line opens a block of its own beside the first column, such as the totals under the
+/// lines of an invoice: after a gap, a label where the table has figures.
+priv fn is_aside(area: Region, s: Seg, run: Vec<Seg>, far: bool) -> bool {
+    if !far || s.value {
+        return false
+    }
+    let columns = text_columns(run.view_of())
+    if columns.len() < 3 || s.core <= columns[0].x1 {
+        return false
+    }
+    let texts: u64 = 0
+    let figures: u64 = 0
+    for o in run {
+        if o.x1 > s.core && o.core < s.x1 {
+            if o.value {
+                figures += 1
+            } else {
+                texts += 1
+            }
+        }
+    }
+    figures >= 2 && figures > texts
+}
+
 /// Whether two lines have the same words, some of them letters.
 priv fn same_text(ink: Ink, area: Region, a: Stretch, b: Stretch) -> bool {
     let i = area.segs[a.from].from
@@ -2122,6 +2243,9 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             if j - i >= 3 && same_text(ink, area, first, p) {
                 break
             }
+            if is_aside(area, area.segs[p.from], run, p.top - pieces[last].bottom > 0.8 * height) {
+                break
+            }
             let tried: Vec<Seg> = []
             let start: u64 = if run.len() > 240 { run.len() - 240 } else { 0 }
             while start > 0 && run[start].line == run[start - 1].line {
@@ -2156,7 +2280,9 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
                 if p.to - p.from != 1 || pieces[start].top - p.bottom > 1.2 * height || columns.len() < 3 {
                     break
                 }
-                if s.x0 < columns[0].x1 || s.x0 < columns[1].x0 - 3.0 * height || s.x1 > columns[columns.len() - 1].x1 + 3.0 * height {
+                let last_column = columns[columns.len() - 1]
+                let over = std.f64.abs((s.x0 + s.x1) - (columns[1].x0 + last_column.x1)) < 2.0 * height || columns.len() > 3 && std.f64.abs((s.x0 + s.x1) - (columns[2].x0 + last_column.x1)) < 2.0 * height
+                if !over || s.x0 < columns[0].x1 || s.x0 < columns[1].x0 - 3.0 * height || s.x1 > columns[columns.len() - 1].x1 + 3.0 * height {
                     break
                 }
                 start -= 1
