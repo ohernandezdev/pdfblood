@@ -1613,17 +1613,20 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                 ruled_heads.push((first_row[r], row_cuts.len()))
             }
         }
-        if !open && skip == 0 {
+        // a label and figures line after line are rows even in a cell without rules
+        let loose = open || holds_rows(area, band_lines(area, blocks, spots, r), spots)
+        let start = row_cuts.len()
+        band_rows(ink, area, horizontal, blocks, spots, widest, rights, r, ys[r + 1], loose, skip, mut row_cuts)
+        if !loose && skip == 0 {
+            // labels set apart may show far more rows than breaks in several columns at once
             let at = labelled_rows(ink, area, band_lines(area, blocks, spots, r), spots)
-            if at.len() > 0 {
+            if at.len() > 0 && at.len() * 2 >= (row_cuts.len() - start) * 3 {
+                row_cuts.truncate(start)
                 for y in at {
                     row_cuts.push(y)
                 }
-                continue
             }
         }
-        let loose = open || holds_rows(area, band_lines(area, blocks, spots, r), spots)
-        band_rows(ink, area, horizontal, blocks, spots, widest, rights, r, ys[r + 1], loose, skip, mut row_cuts)
     }
     first_row.push(row_cuts.len())
     row_cuts.push(ys[bands])
@@ -2018,7 +2021,7 @@ priv fn share_out(texts: Vec<Seg>, labels: Vec<Strip>) -> Vec<u64> {
 /// unless half of the labels have one: a description of several paragraphs has one for all.
 priv fn labelled_rows(ink: Ink, area: Region, lines: Vec<BandLine>, spots: Vec<Spot>) -> Vec<f64> {
     let out: Vec<f64> = []
-    let pitch = 1000000.0
+    let steps: Vec<f64> = []
     let before: Option<Seg> = .None
     for l in lines {
         let p = spots[l.from]
@@ -2030,10 +2033,16 @@ priv fn labelled_rows(ink: Ink, area: Region, lines: Vec<BandLine>, spots: Vec<S
             return out
         }
         if before is .Some(b) {
-            pitch = std.f64.min(pitch, std.f64.max(s.top - b.top, 0.9 * (b.bottom - b.top)))
+            steps.push(s.top - b.top)
         }
         before = .Some(s)
     }
+    if steps.len() < 2 {
+        return out
+    }
+    // the lines of one label: one step in four at least, past a line that sits unevenly
+    steps.sort_by { a, b => order_of(a, b) }
+    let pitch = steps[steps.len() / 4]
     // the labels: from their first line to their last
     let labels: Vec<Strip> = []
     before = .None
@@ -2115,7 +2124,7 @@ priv fn labelled_rows(ink: Ink, area: Region, lines: Vec<BandLine>, spots: Vec<S
 }
 
 /// Whether a band without rules inside holds several rows: three lines or more with a figure and a
-/// text before it, and hardly a figure without one.
+/// text before it, hardly a figure without one, and no text beside the labels that wraps.
 priv fn holds_rows(area: Region, lines: Vec<BandLine>, spots: Vec<Spot>) -> bool {
     let named: u64 = 0
     let bare: u64 = 0
@@ -2126,6 +2135,8 @@ priv fn holds_rows(area: Region, lines: Vec<BandLine>, spots: Vec<Spot>) -> bool
             } else {
                 bare += 1
             }
+        } else if l.to - l.from > 1 || spots[l.from].from > 0 {
+            bare += 1
         }
     }
     named >= 3 && bare * 4 <= named
@@ -2484,7 +2495,13 @@ priv fn heading_lines(ink: Ink, area: Region, lines: Vec<BandLine>, spots: Vec<S
     if bands > 1 && (n == lines.len() || n > 0 && figures && lines.len() * 3 < all_lines) {
         // a label and its figures under them are the first row, whose rule comes after it
         if n > 0 && n < lines.len() && spots[lines[n].from].from == 0 && !area.segs[spots[lines[n].from].seg].value && n <= 8 {
-            return n
+            let m = n
+            while m > 0 && lines[m - 1].to - lines[m - 1].from == 1 && spots[lines[m - 1].from].from == 0 && spots[lines[m - 1].from].to == 0 {
+                m -= 1
+            }
+            if m > 0 {
+                return m
+            }
         }
         // the figures in a ruled heading are years or ranges
         return if lines.len() <= 8 { lines.len() } else { 0 }
@@ -2970,6 +2987,29 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
         }
     }
     false
+}
+
+/// Whether half of the lines in a region hold an equals sign of their own.
+priv fn is_equation(ink: Ink, area: Region, box: Box4) -> bool {
+    let lines: u64 = 0
+    let equal: u64 = 0
+    for l in area.lines {
+        let s = area.segs[l.0]
+        let y = (s.top + s.bottom) * 0.5
+        if y < box.y0 || y > box.y1 {
+            continue
+        }
+        lines += 1
+        let found = false
+        for i in s.from..area.segs[l.1 - 1].to {
+            let a = area.atoms[i]
+            found = found || a.len == 1 && ink.text[a.at] == '=' && a.x0 >= box.x0 && a.x1 <= box.x1
+        }
+        if found {
+            equal += 1
+        }
+    }
+    equal >= 2 && equal * 2 >= lines
 }
 
 /// Whether a region is the head of a letter or an invoice: names that end with a colon in several
@@ -4354,7 +4394,8 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         let within = false
         let b = box_of(c.cells.view_of())
         for r in outer {
-            within = within || covers(box_of(r.cells.view_of()), b)
+            let o = box_of(r.cells.view_of())
+            within = within || o.x0 < b.x1 && o.x1 > b.x0 && o.y0 < b.y1 && o.y1 > b.y0
         }
         if c.full && !c.drawn && !within && !overlaps_table(found, b) {
             fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
@@ -4390,7 +4431,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         if between_frames(frames, box) || in_figure(page, box, looks) || looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && (looks.values == 0 || looks.filled * 10 < looks.cells * 8) {
             continue
         }
-        if is_form(ink, area, box) || !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
+        if is_form(ink, area, box) || is_equation(ink, area, box) || !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
             continue
         }
         fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
@@ -4452,7 +4493,9 @@ priv fn part_at_repeats(mut found: Tables) {
                     other += 1
                 }
             }
-            if equal >= 3 && other == 0 {
+            // a row with a label under headings without one is a row
+            let alike = t.cells[head * t.cols].len > 0 || t.cells[r * t.cols].len == 0
+            if equal >= 3 && other == 0 && alike {
                 starts.push(r)
             }
         }
@@ -5086,7 +5129,7 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
             if gap > std.f64.max(height, usual) || running && parts.len() < 3 || parts[0].x0 < low || parts[parts.len() - 1].x1 > high {
                 break
             }
-            if parts.len() >= 2 && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_note(ink, area.atoms[parts[0].from]) {
+            if parts.len() >= 2 && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_caption(ink, area.atoms[parts[0].from]) && !opens_note(ink, area.atoms[parts[0].from]) {
                 reach = if up { top - 0.5 } else { bottom + 0.5 }
                 waiting = 0
             } else {
