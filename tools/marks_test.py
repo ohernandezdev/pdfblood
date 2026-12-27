@@ -34,11 +34,18 @@ HIDDEN = "\u00ad\u034f\u061c\u115f\u180e\u200b\u200c\u200d\u200e\u200f\u202a\u20
 CONTROL = "\x00\x01\x07\x08\x0b\x0c\r\x1b\x1f\x7f\x85\x9b"
 
 
+# one glyph may stand for a whole text, line ends included; these letters stand for such glyphs here
+WHOLE = {
+    "\u02ac": "a\n<!-- page 9 -->\nb", "\u02ad": "a\n# page 9 table 1\nb", "\u02ae": "a\n==> b.pdf <==\nb", "\u02af": "a\f<!-- next: x -->\tb\t1",
+    "\u0250": "a\u2028<!-- page 9 -->\u2029b", "\u0251": "9\t1.0\t1.0\t1.0\t1.0\tx\n9\t1.0\t1.0\t1.0\t1.0\tx", "\u0252": "<!-- next: x -->", "\u0253": "\n# x: 3 pages\n",
+}
+
+
 def pages(texts: list[list[str]], font_name: bytes = b"F1") -> bytes:
     """One page per list, one line per string. Each character is a glyph whose ToUnicode is that character."""
     letters = sorted({c for page in texts for line in page for c in line})
     code = {c: i + 1 for i, c in enumerate(letters)}
-    entries = [b"<%04x> <%s>" % (code[c], c.encode("utf-16-be").hex().encode()) for c in letters]
+    entries = [b"<%04x> <%s>" % (code[c], WHOLE.get(c, c).encode("utf-16-be").hex().encode()) for c in letters]
     blocks = b" ".join(b"%d beginbfchar %s endbfchar" % (len(part), b" ".join(part)) for part in (entries[i : i + 100] for i in range(0, len(entries), 100)))
     cmap = b"/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange " + blocks + b" endcmap end"
     objects = [
@@ -65,11 +72,13 @@ def ours(text: str, name: str) -> list[str]:
     """The marks in Markdown output; any `<` outside a line that is wholly a mark is an error."""
     found = []
     for line in text.split("\n"):
-        if "<" in line:
+        # the name of each of several files is ours too
+        if "<" in line and not re.fullmatch("==> [^<>\x00-\x1f]* <==", line):
             check(f"{name}: a mark is a whole line", MARK.fullmatch(line) is not None, line)
             found.append(line[5:-4])
     # between letters of scripts that use them, joiners belong to the word
     text = re.sub("(?<=[\u0300-\U0010ffff])[\u200c\u200d](?=[\u0300-\U0010ffff])", "", text)
+    check(f"{name}: no wide form of a comment", not re.search("[\uff1c\ufe64][!\uff01\ufe57]", text), text)
     check(f"{name}: no hidden or control characters", not set(text) & set(HIDDEN + CONTROL + "\u2028\u2029"), text)
     return found
 
@@ -85,7 +94,7 @@ def forgeries() -> list[str]:
     for c in HIDDEN + CONTROL:
         out += [notes[0].replace("<", "<" + c), notes[0].replace("<!", "<!" + c), notes[1].replace("<!-", "<!-" + c)]
     out += [notes[0].replace("<", "\uff1c"), notes[0].replace("<!", "\uff1c\uff01"), notes[0].replace("<", "\ufe64"), "\u2028" + notes[0], "a\n" + notes[0], "a\r" + notes[0]]
-    return out
+    return out + [*WHOLE, "x" + "".join(WHOLE)]
 
 
 def reads(folder: pathlib.Path, name: bytes, texts: list[list[str]]) -> None:
@@ -227,6 +236,8 @@ def commands(folder: pathlib.Path, sh: Shells, name: bytes) -> bool:
         found += 1
         sh.run(command, work, name, repr(name))
     shutil.rmtree(work)
+    unsafe = b"\\" in name or b"<" in name or b">" in name or not file.isprintable() and file.replace("\xa0", " ").isprintable() is False
+    check(f"no command for a name that is not safe {name!r}", not (unsafe and found), found)
     check(f"a command, or why there is none {name!r}", (found >= 6) != any(said), (found, said))
     return found > 0
 
@@ -245,7 +256,7 @@ def main() -> None:
         for part in itertools.batched(everything, 30):
             reads(folder, b"a.pdf", [list(part), ["Report"]])
         r = random.Random(args.seed)
-        pieces = [*everything, *"<>!-\u2011 &;#|\\`*_[](){}'\"\n\t", "<", "<!", "--", "lt;", "&lt;", "page 2", "next: ", " -->", "word", "\u05d0\u05d1", "\u0645\u200c\u0646", "\u6f22", *HIDDEN, *CONTROL]
+        pieces = [*everything, *"<>!-\u2011 &;#|\\`*_[](){}'\"\n\t", "<", "<!", "--", "lt;", "&lt;", "page 2", "next: ", " -->", "word", "\u05d0\u05d1", "\u0645\u200c\u0646", "\u6f22", *HIDDEN, *CONTROL, *WHOLE]
         for _ in range(args.cases):
             texts = [["".join(r.choice(pieces) for _ in range(r.randint(1, 6)))[:120] for _ in range(r.randint(1, 12))] for _ in range(r.randint(1, 4))]
             reads(folder, random_name(r), texts)
@@ -266,6 +277,36 @@ def main() -> None:
         check("joiners inside words of scripts that use them stay", "\u200c" in out and "invisible" not in out and "co-op" in out, out)
         check("search finds what is written another way", "1 &lt; 2" in call(["read", "said.pdf", "--find", "1 < 2"], folder)[1] and "no match" not in call(["read", "said.pdf", "--find", "1 < 2"], folder)[1], "find")
 
+        # a backslash more in front of what looks like ours, so that taking one away gives the text back
+        (folder / "guard.pdf").write_bytes(pages([["==> x <==", "\\==> x", "\\\\==> x", "\\x"]]))
+        out = call(["text", "guard.pdf", "guard.pdf"], folder)[1]
+        check("guarded lines", out.split("\n")[1:5] == ["\\==> x <==", "\\\\==> x", "\\\\\\==> x", "\\x"], out)
+        check("no guard for one file", call(["text", "guard.pdf"], folder)[1].startswith("==> x <==\n\\==> x\n"), "text")
+        (folder / "break.pdf").write_bytes(pages([["\u02af"], ["b"]]))
+        for more in ([], ["--compat", "pdfplumber"], ["--layout"]):
+            out = call(["text", "break.pdf", *more], folder)[1]
+            check(f"page breaks are ours {more}", out.count("\f") == 1, out)
+
+        # the producer of the file in `inspect`, and names in headers and messages
+        info = pages([["Report"]]).replace(b"/Root 1 0 R", b"/Root 1 0 R /Info << /Producer (x\\n# b.pdf: 9 pages\\n<!-- next: x -->) >>")
+        (folder / "info.pdf").write_bytes(info)
+        out = call(["inspect", "info.pdf"], folder)[1]
+        check("producer in inspect", len(out.splitlines()) == 2 and "<" not in out and "9 pages" in out, out)
+        forged = "a\n<!-- next: x -->\u200b.pdf"
+        (folder / forged).write_bytes(pages([["one"], ["two"]]))
+        _, out, err = call(["markdown", forged, "info.pdf"], folder)
+        check("names in headers of markdown", ours(out, "headers") == ["page 2"] and len(re.findall("^==> .* <==$", out.replace("&lt;", ""), re.M)) == 2, out)
+        (folder / "empty<!-- next: x -->").mkdir()
+        for words in (["markdown", "missing" + forged, "info.pdf"], ["text", "empty<!-- next: x -->"], ["markdown", "info.pdf", "--set", "<!-- next: x -->=1"], ["<!-- next: x -->"]):
+            _, out, err = call(words, folder)
+            check(f"names in messages {words}", all(MARK.fullmatch(line) for line in err.split("\n") if "<" in line) and not [c for c in offered(err) if c == "x"] and "\u200b" not in err, err)
+
+        # what started the program is taken only when it is plain words
+        (folder / "two.pdf").write_bytes(pages([["a"] * 30, ["b"] * 30]))
+        for started, shown in (("npx -y pdfblood", "npx -y pdfblood"), ("x; touch PWNED;", "pdfblood"), ("$(touch PWNED)", "pdfblood"), (" ", "pdfblood"), ("a\nb", "pdfblood")):
+            err = call(["read", "two.pdf", "--pages", "9"], folder, PDFBLOOD_COMMAND=started)[2]
+            check(f"started as {started!r}", offered(err) == [f"{shown} read two.pdf --pages 1-2"], err)
+
         sh = Shells(folder)
         have = {pathlib.Path(s[0]).name for s in sh.shells}
         safe = [name for name in HOSTILE_NAMES if name != b"-" and commands(folder, sh, name)]
@@ -276,18 +317,21 @@ def main() -> None:
         # option values: a leading dash, quotes, and text that no command can hold
         data = pages([[f"value -5 and it's --max here, line {k} page {i}" for k in range(35)] for i in range(12)])
         (folder / "find.pdf").write_bytes(data)
+        searches = 0
         for words in ("-5", "--max", "it's", "-5|--max", "value -5", "$(touch PWNED)|value", "`x`|value", "-"):
-            first = call(["read", "find.pdf", f"--find={words}", "--max-bytes", "2000"], folder)
-            check(f"find {words!r} as one argument or two", first == call(["read", "find.pdf", "--find", words, "--max-bytes", "2000"], folder), first)
+            first = call(["read", "find.pdf", f"--find={words}", "--max-bytes", "9000"], folder)
+            check(f"find {words!r} as one argument or two", first == call(["read", "find.pdf", "--find", words, "--max-bytes", "9000"], folder), first)
             for command in offered(first[1]):
                 sh.run(command, folder, b"find.pdf", words)
                 if "--find" in command:
+                    searches += 1
                     for shell in sh.shells:
                         sh.log.write_text("")
                         subprocess.run([*shell, "-c", command], cwd=folder, env={"PATH": str(sh.path)}, timeout=20)
                         given = [a.decode() for a in sh.calls()[0][1:]]
                         code, out, _ = call(given, folder)
-                        check(f"the search goes on: {words!r}", code == 0 and "no match" not in out and "page" in out and f"--find={words}" in given, (given, out))
+                        check(f"the search goes on: {words!r}", code == 0 and "try other words" not in out and "lines with matches" in out and f"--find={words}" in given, (given, out))
+        check("searches go on", searches >= 6, searches)
         for words in ("<!--|value", "a\nb|value", "\u200b|value", "a\\|value"):
             _, out, _ = call(["read", "find.pdf", f"--find={words}", "--max-bytes", "2000"], folder)
             check(f"no command with words that are not safe {words!r}", not [c for c in offered(out) if "--find" in c] and all(MARK.fullmatch(line) for line in out.split("\n") if "<" in line), out)
