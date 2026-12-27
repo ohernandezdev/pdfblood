@@ -293,13 +293,24 @@ priv fn starts_letter(pool: [u8], c: Char) -> bool {
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
     let bold_fonts = bold_faces(fonts)
     let mono_fonts: Vec<bool> = []
+    let italic_fonts: Vec<bool> = []
     for f in fonts.fonts {
+        italic_fonts.push(f.italic || names_italic(f.name))
         mono_fonts.push(f.monospace || has_one_width(f))
     }
     // where glyphs are drawn a second time to look bold
     let aside: Vec<u64> = []
     let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
-    mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
+    let seen: u64 = 0
+    for c in page.chars {
+        if !is_blank(page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]) {
+            seen += 1
+        }
+    }
+    if words.members.len() < seen {
+        // the words leave out what is drawn twice
+        mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
+    }
     let doubled: Map<u64, bool> = []
     for i in 0..skip.len() {
         if skip[i] {
@@ -347,11 +358,11 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
                 tinted += 1
             }
             let f = c.font.to_u64()
-            if f < fonts.fonts.len() {
+            if f < bold_fonts.len() {
                 if bold_fonts[f] || c.shade & CHAR_STROKED != 0 || doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
                     bold += 1
                 }
-                if fonts.fonts[f].italic || names_italic(fonts.fonts[f].name) {
+                if italic_fonts[f] {
                     italic += 1
                 }
                 if mono_fonts[f] {
@@ -763,8 +774,8 @@ priv fn collect_down(page: PageContent, fonts: FontStore, beside: Vec<bool>, mut
 }
 
 /// The text of a page that runs one way: its tables and the pieces of its running text.
-priv struct PageLayer {
-    /// The page with this text only, turned so that the text reads across.
+pub struct PageLayer {
+    /// The drawing of the page, turned so that the text reads across.
     page: PageContent
     found: Tables
     sheet: Sheet
@@ -826,7 +837,11 @@ priv fn take_apart(mut page: PageContent, fonts: FontStore, o: Options, box: Box
         side.sheet.height = side.page.geometry.height
         collect_down(side.page, fonts, beside, mut side.sheet)
         finish_layer(mut side, [])
-        if side.page.chars.len() > page.chars.len() {
+        let more = side.page.chars.len() > page.chars.len()
+        // the drawing is needed again, the characters are not
+        side.page.chars = []
+        side.page.text = []
+        if more {
             out.push(move side)
             if page.chars.len() > 0 {
                 out.push(across_layer(mut page, fonts, o, mut found, mut dropped))
@@ -877,8 +892,11 @@ priv fn across_layer(mut page: PageContent, fonts: FontStore, o: Options, mut fo
         }
     }
     collect_pieces(page, words, fonts, found, whole, missing, mut sheet, mut turned)
-    let layer = PageLayer { page: PageContent.empty(page.geometry), found: Tables {}, sheet: move sheet, members: [], turned: move turned }
-    std.mem.swap(mut layer.page, mut page)
+    let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned }
+    // what went wrong with the page stays with it
+    std.mem.swap(mut layer.page.shapes, mut page.shapes)
+    std.mem.swap(mut layer.page.points, mut page.points)
+    std.mem.swap(mut layer.page.images, mut page.images)
     std.mem.swap(mut layer.found, mut found)
     finish_layer(mut layer, whole)
     layer
@@ -928,7 +946,7 @@ priv fn settle_body(mut sheet: Sheet, profile: Profile) {
 }
 
 /// The rows of a page in the order to write them.
-priv struct Arranged {
+pub struct Arranged {
     header: Reading = Reading {}
     reading: Reading = Reading {}
     footer: Reading = Reading {}
@@ -1010,43 +1028,69 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     let work = doc.work_left
     let warnings = doc.warnings.clone()
     let count = std.num.min(n, SAMPLE)
-    let kept: Vec<(u64, Vec<PageLayer>)> = []
     for k in 0..count {
         let index = k * n / count
+        let said = doc.warnings.len()
         let page = read_page(mut doc, mut store, pages[index])
         if page.failed is .Some(_) || page.chars.len() > 60_000 {
             continue
         }
-        let turn = main_turn(page)
+        // a page about which there is something to say is read again when its turn comes
+        let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page.estimated_font.len() == 0 && page.outside_crop == 0 && doc.warnings.len() == said
         let box = page.geometry.box
-        if turn != 0 {
-            turn_page(mut page, turn)
-            box = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
-        }
-        let parts = try take_apart(mut page, store, o, box)
-        if parts is .Ok(got) {
+        let begun = try begin_draft(mut page, store, o, box, index)
+        if begun is .Ok(draft) {
+            draft.whole = clean && o.crop is .None
             profile.pages += 1
-            for l in 0..got.len() {
-                profile.survey(got[l].sheet, got[l].members, got[l].page.geometry.height, index)
-                // the drawing is needed again, the characters are not
-                got[l].page.chars = []
-                got[l].page.text = []
+            for l in 0..draft.layers.len() {
+                profile.survey(draft.layers[l].sheet, draft.layers[l].members, draft.layers[l].page.geometry.height, index)
             }
-            kept.push((index, move got))
+            profile.drafts.push(move draft)
         }
     }
     profile.settle()
-    for k in 0..kept.len() {
-        let index = kept[k].0
-        let arranged = arrange(mut kept[k].1, profile, index)
-        profile.note_titles(kept[k].1[0].sheet, arranged.reading, blocks_of(kept[k].1[0].sheet, arranged.reading, profile), index)
-        for i in 0..arranged.islands.len() {
-            profile.note_titles(kept[k].1[1].sheet, arranged.islands[i], blocks_of(kept[k].1[1].sheet, arranged.islands[i], profile), index)
+    let drafts = std.mem.take(mut profile.drafts)
+    for k in 0..drafts.len() {
+        finish_draft(mut drafts[k], profile)
+        profile.note_titles(drafts[k].layers[0].sheet, drafts[k].arranged.reading, drafts[k].blocks, drafts[k].index)
+        for i in 0..drafts[k].islands.len() {
+            profile.note_titles(drafts[k].layers[1].sheet, drafts[k].arranged.islands[i], drafts[k].islands[i], drafts[k].index)
         }
     }
+    profile.drafts = move drafts
     doc.work_left = work
     doc.warnings = move warnings
     profile
+}
+
+/// A page read and arranged, all but its headings, which take the whole sample to tell.
+pub struct Draft {
+    index: u64
+    layers: Vec<PageLayer>
+    arranged: Arranged = Arranged {}
+    blocks: Blocks = Blocks {}
+    /// The blocks of the text that runs the other way, for each of its parts.
+    islands: Vec<Blocks> = []
+    /// Nothing is left to do with the page but to write it.
+    whole: bool = false
+}
+
+priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, index: u64) -> Draft fails { PdfError } {
+    let turn = main_turn(page)
+    let area = box
+    if turn != 0 {
+        turn_page(mut page, turn)
+        area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+    }
+    Draft { index, layers: take_apart(mut page, fonts, o, area)? }
+}
+
+priv fn finish_draft(mut d: Draft, profile: Profile) {
+    d.arranged = arrange(mut d.layers, profile, d.index)
+    d.blocks = blocks_of(d.layers[0].sheet, d.arranged.reading, profile)
+    for reading in d.arranged.islands {
+        d.islands.push(blocks_of(d.layers[1].sheet, reading, profile))
+    }
 }
 
 /// Whether the item before or after this one starts with an asterisk too.
@@ -1059,23 +1103,17 @@ priv fn starred(blocks: Blocks, i: u64) -> bool {
     false
 }
 
-/// Writes layer `k` as read in `reading`, with the blocks of the other layer in their places.
-priv fn write_layer(layers: Vec<PageLayer>, k: u64, reading: Reading, islands: Vec<Reading>, profile: Profile, mut w: Writer) {
-    let blocks = blocks_of(layers[k].sheet, reading, profile)
-    mark_headings(layers[k].sheet, reading, mut blocks, profile)
-    write_blocks(layers, k, reading, blocks, islands, profile, mut w)
-}
-
-priv fn write_blocks(layers: Vec<PageLayer>, layer: u64, reading: Reading, blocks: Blocks, islands: Vec<Reading>, profile: Profile, mut w: Writer) {
+/// Writes the blocks of layer `layer` as read in `reading`, those of the other one in their places.
+priv fn write_blocks(d: Draft, layer: u64, reading: Reading, blocks: Blocks, mut w: Writer) {
     let widths: Vec<u64> = []
     let before: u8 = 0
     for i in 0..blocks.list.len() {
         let b = blocks.list[i]
         let text = blocks.text.view_of()[b.at..b.at + b.len]
         if b.kind == BLOCK_TABLE {
-            write_table(layers[layer].found, b.index, mut w)
+            write_table(d.layers[layer].found, b.index, mut w)
         } else if b.kind == BLOCK_ISLAND {
-            write_layer(layers, 1, islands[b.index], [], profile, mut w)
+            write_blocks(d, 1, d.arranged.islands[b.index], d.islands[b.index], mut w)
         } else if b.kind == BLOCK_HEADING {
             w.separate(false)
             for _ in 0..b.level {
@@ -1085,7 +1123,7 @@ priv fn write_blocks(layers: Vec<PageLayer>, layer: u64, reading: Reading, block
             w.out.push_bytes(text)
         } else if b.kind == BLOCK_CODE {
             w.separate(false)
-            write_code(layers[layer].sheet, reading, b, mut w)
+            write_code(d.layers[layer].sheet, reading, b, mut w)
         } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
             // one asterisk alone marks a note, not a list
             w.separate(false)
@@ -1163,25 +1201,40 @@ priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
 }
 
 pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
-    let turn = main_turn(page)
-    let area = box
-    if turn != 0 {
-        turn_page(mut page, turn)
-        area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+    let draft = begin_draft(mut page, fonts, o, box, index)?
+    finish_draft(mut draft, profile)
+    write_draft(mut draft, profile, format, mut out)
+}
+
+/// Writes the page if the sample has all of it, and lets it go.
+pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) -> bool {
+    for k in 0..profile.drafts.len() {
+        if profile.drafts[k].index == index && profile.drafts[k].whole {
+            let draft = Draft { index, layers: [] }
+            std.mem.swap(mut draft, mut profile.drafts[k])
+            write_draft(mut draft, profile, format, mut out)
+            return true
+        }
     }
-    let layers = take_apart(mut page, fonts, o, area)?
-    let arranged = arrange(mut layers, profile, index)
+    false
+}
+
+priv fn write_draft(mut d: Draft, profile: Profile, format: u8, mut out: std.bytes.Bytes) {
+    mark_headings(d.layers[0].sheet, d.arranged.reading, mut d.blocks, profile)
+    for i in 0..d.islands.len() {
+        mark_headings(d.layers[1].sheet, d.arranged.islands[i], mut d.islands[i], profile)
+    }
     let w = Writer { out: std.bytes.Bytes.new() }
-    write_margin(layers[0].sheet, arranged.header, mut w)
-    if layers.len() > 1 {
-        write_margin(layers[1].sheet, arranged.side_header, mut w)
+    write_margin(d.layers[0].sheet, d.arranged.header, mut w)
+    if d.layers.len() > 1 {
+        write_margin(d.layers[1].sheet, d.arranged.side_header, mut w)
     }
-    write_layer(layers, 0, arranged.reading, arranged.islands, profile, mut w)
-    write_margin(layers[0].sheet, arranged.footer, mut w)
-    if layers.len() > 1 {
-        write_margin(layers[1].sheet, arranged.side_footer, mut w)
+    write_blocks(d, 0, d.arranged.reading, d.blocks, mut w)
+    write_margin(d.layers[0].sheet, d.arranged.footer, mut w)
+    if d.layers.len() > 1 {
+        write_margin(d.layers[1].sheet, d.arranged.side_footer, mut w)
     }
-    for layer in layers {
+    for layer in d.layers {
         if layer.turned.len() > 0 {
             w.separate(false)
             w.out.push_bytes(layer.turned.view_of())

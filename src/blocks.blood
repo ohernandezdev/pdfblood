@@ -87,6 +87,8 @@ pub struct Profile {
     letters: u64 = 0
     marks: Vec<Mark> = []
     heads: Vec<HeadStyle> = []
+    /// The sampled pages, for when they are written.
+    drafts: Vec<Draft> = []
 }
 
 // ---- Text of rows ----
@@ -1058,6 +1060,18 @@ priv fn has_outer_number(sheet: Sheet, order: [u32], row: Row) -> bool {
     false
 }
 
+/// The pieces that can be in the margins or right beside them: those in the outer quarters of the page.
+priv fn near_edges(sheet: Sheet, members: Vec<u32>, height: f64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
+        if p.top < 0.25 * height || p.bottom > 0.75 * height {
+            out.push(m)
+        }
+    }
+    out
+}
+
 /// The first and last rows of a page that could be running headers and footers: in the outer
 /// eighth of the page.
 priv fn margin_rows(rows: Vec<Row>, height: f64) -> Vec<u64> {
@@ -1089,7 +1103,7 @@ priv fn is_clear(rows: Vec<Row>, i: u64, height: f64, body: f64) -> bool {
 /// Splits off the running header and footer. Returns the other pieces.
 pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profile, page: u64, mut header: Reading, mut footer: Reading) -> Vec<u32> {
     let order: Vec<u32> = []
-    let rows = rows_of(sheet, members.view_of(), mut order)
+    let rows = rows_of(sheet, near_edges(sheet, members, height).view_of(), mut order)
     let taken: Vec<u64> = []
     let line: Vec<u8> = []
     for i in margin_rows(rows, height) {
@@ -1127,14 +1141,17 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
             taken.push(i)
         }
     }
-    let rest: Vec<u32> = []
+    if taken.len() == 0 {
+        return members.clone()
+    }
+    let gone: Vec<u32> = []
     for i in 0..rows.len() {
         let r = rows[i]
         if !taken.contains(i) {
-            for k in r.first..r.first + r.count {
-                rest.push(order[k])
-            }
             continue
+        }
+        for k in r.first..r.first + r.count {
+            gone.push(order[k])
         }
         let top = r.top < 0.5 * height
         let moved = r
@@ -1152,6 +1169,12 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         } else {
             footer.breaks.push(footer.rows.len())
             footer.rows.push(moved)
+        }
+    }
+    let rest: Vec<u32> = []
+    for m in members {
+        if !gone.contains(m) {
+            rest.push(m)
         }
     }
     rest
@@ -1189,7 +1212,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
         }
     }
     let order: Vec<u32> = []
-    let rows = rows_of(sheet, members.view_of(), mut order)
+    let rows = rows_of(sheet, near_edges(sheet, members, height).view_of(), mut order)
     let line: Vec<u8> = []
     for i in margin_rows(rows, height) {
         line.clear()
