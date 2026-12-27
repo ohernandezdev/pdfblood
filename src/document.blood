@@ -119,6 +119,8 @@ pub struct Document {
     too_many_objects: bool = false
     /// The file ends inside an update that was being added to it.
     cut_update: bool = false
+    /// A scan met an object that lost its beginning, or a stream that lost its end.
+    headless: bool = false
     /// Decoded content streams asked for more than once, so they are inflated no more than twice.
     kept: Map<u64, Vec<u8>> = []
     kept_bytes: u64 = 0
@@ -989,6 +991,17 @@ priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
     true
 }
 
+/// Whether the data of a stream, whose keyword ends at `from`, ends with `endstream` where its length says.
+priv fn ends_as_said(d: [u8], length: Option<i64>, from: u64) -> bool {
+    let .Some(n) = length else { return false }
+    if n < 0 || n.to_u64() > d.len() {
+        return false
+    }
+    let end = line_end(d, from)
+    let start = if at(d, end) == 13 && at(d, end + 1) == 10 { end + 2 } else { end + 1 }
+    leads_to(d, start + n.to_u64(), "endstream")
+}
+
 /// The start of the next line that opens an object, or the length of the data.
 priv fn next_header(d: [u8], from: u64) -> u64 {
     loop (i: u64 = from) {
@@ -1015,6 +1028,8 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
     let size = doc.data.len()
     // the next line that opens an object: known until the reading passes it
     let ahead: u64 = 0
+    // inside an object whose end has not come yet
+    let open = false
     doc.containers.clear()
     let i: u64 = 0
     while i < size {
@@ -1049,13 +1064,27 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
                     }
                     // stream bytes are not read as object headers
                     let end = doc.find_endstream(j + 6)
-                    i = if end >= size { j + 6 } else { end + 9 }
+                    open = true
+                    if ahead < end && !ends_as_said(doc.data.view_of(), scratch.int(scratch.lookup(value, "Length")), j + 6) {
+                        // another object begins before the next `endstream`: the one of this stream is lost
+                        doc.headless = true
+                        end = if better { ahead } else { end }
+                    }
+                    i = if end >= size { j + 6 } else if end == ahead { end } else { end + 9 }
                     continue
                 }
                 // another object may follow `endobj` on the same line
-                i = if !p.cut && keyword_at(d, j, "endobj") { j + 6 } else { line_end(d, i) }
+                open = p.cut || !keyword_at(d, j, "endobj")
+                i = if open { line_end(d, i) } else { j + 6 }
                 continue
             }
+        }
+        if c == 'e' && keyword_at(d, i, "endobj") {
+            if !open {
+                // the end of an object whose beginning is not there
+                doc.headless = true
+            }
+            open = false
         }
         if c == 't' && i + 7 <= size && same_bytes(d[i..i + 7], "trailer") {
             trailers.push(i + 7)
