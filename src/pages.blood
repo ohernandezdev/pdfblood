@@ -93,6 +93,30 @@ priv fn Document.inherit(mut doc: Document, dict: u32, from: Inherited) -> Inher
     out
 }
 
+/// Whether a page without `/Contents`, which would be blank, has its content under a key that says nothing: a stream, or
+/// a list of streams, that no other key of a page holds.
+priv fn Document.lost_contents(mut doc: Document, dict: u32) -> bool {
+    if doc.objs.lookup(dict, "Contents") != 0 {
+        return false
+    }
+    for i in 0..doc.objs.dict_len(dict) {
+        let key = doc.objs.dict_key(dict, i)
+        if same_bytes(key, "Metadata") || same_bytes(key, "Thumb") {
+            continue
+        }
+        let broken = doc.broken_hits
+        let value = doc.resolve(doc.objs.dict_value(dict, i))
+        if doc.objs.kind(value) == .Array {
+            value = doc.item(value, 0)
+        }
+        doc.broken_hits = broken
+        if doc.objs.kind(value) == .Stream {
+            return true
+        }
+    }
+    false
+}
+
 /// Walks the tree depth first. With no page from it, every object of type Page is one.
 pub fn Document.page_tree(mut doc: Document) -> PageTree {
     let pages: Vec<PageRef> = []
@@ -126,7 +150,6 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         }
         let broken = doc.broken_hits
         let dict = doc.resolve(h)
-        let damaged = doc.broken_hits != broken
         if doc.objs.dict_of(dict) == 0 {
             lost += 1
             continue
@@ -135,6 +158,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         if doc.objs.is_null(kind) {
             kind = doc.get(dict, "type")
         }
+        doc.check_keys(dict)
         let kids = doc.get(dict, "Kids")
         let is_pages = doc.objs.is_name(kind, "Pages")
         let is_page = doc.objs.is_name(kind, "Page")
@@ -148,7 +172,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         if is_page {
             let inherited = doc.inherit(dict, pending.inherited)
             let page = doc.page_of(dict, inherited)
-            page.damaged = damaged
+            page.damaged = doc.broken_hits != broken || doc.lost_contents(dict)
             pages.push(page)
         } else if is_pages {
             if pending.depth >= MAX_TREE_DEPTH {
@@ -178,7 +202,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         for num in 0..doc.xref.len() {
             let broken = doc.broken_hits
             let h = doc.load(num)
-            let damaged = doc.broken_hits != broken
+            let damaged = doc.broken_hits != broken || doc.lost_contents(h)
             if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Page") {
                 if pages.len() >= MAX_PAGES {
                     doc.limit_hits += 1

@@ -1,7 +1,7 @@
 """Looks for silent loss: damaged copies of good documents whose text shrinks while the run says all is well.
 
 For each document, mutants of every kind are made (seeded); one that exits 0 with no page error and
-gives fewer characters than the original is kept and listed, with what was changed where.
+lacks characters that the original gives is kept and listed, with the bytes around the change.
 
   mutants.py --corpus DIR [--files 60] [--per-kind 3] [--seed 1] [--keep DIR]
 """
@@ -20,18 +20,18 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 KINDS = ["truncate", "zero", "delete", "insert", "bitflip", "length", "offset", "endobj", "endstream", "count", "kids", "tail"]
 
 
-def read(binary: str, path: pathlib.Path) -> tuple[int, int, bool]:
-    """Exit status, characters of text, and whether any record carries an error."""
+def read(binary: str, path: pathlib.Path) -> tuple[int, collections.Counter, bool]:
+    """Exit status, how often each character comes, and whether any record carries an error."""
     env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
     try:
         p = subprocess.run([binary, "text", "--jsonl", "--jobs", "1", str(path)], capture_output=True, timeout=60, env=env)
     except subprocess.TimeoutExpired:
-        return -99, 0, True
-    chars, errors = 0, False
+        return -99, collections.Counter(), True
+    chars, errors = collections.Counter(), False
     for line in p.stdout.decode("utf-8", "replace").splitlines():
         record = json.loads(line)
         errors = errors or record["error"] is not None
-        chars += len("".join((record["result"] or "").split()))
+        chars.update("".join((record["result"] or "").split()))
     return p.returncode, chars, errors
 
 
@@ -98,7 +98,7 @@ def main() -> None:
             break
         if 1000 < path.stat().st_size < 600_000:
             code, chars, errors = read(args.binary, path)
-            if code == 0 and not errors and chars > 100:
+            if code == 0 and not errors and chars.total() > 100:
                 good.append((path, chars))
 
     def one(item):
@@ -115,12 +115,14 @@ def main() -> None:
                 target.write_bytes(made[0])
                 code, after, errors = read(args.binary, target)
                 runs += 1
-                if code == 0 and not errors and after < chars:
-                    found.append({"mutant": target.name, "source": str(path.relative_to(corpus)), "kind": kind, "at": made[1], "before": chars, "after": after})
+                lost = (chars - after).total()
+                if code == 0 and not errors and lost:
+                    at = made[1]
+                    found.append({"mutant": target.name, "source": str(path.relative_to(corpus)), "kind": kind, "at": at, "lost": lost, "of": chars.total(), "was": repr(data[max(0, at - 40) : at + 60]), "is": repr(made[0][max(0, at - 40) : at + 60])})
                 else:
                     target.unlink()
                 if code not in (0, 3, 4, 5, 6):
-                    found.append({"mutant": target.name, "source": str(path.relative_to(corpus)), "kind": "BAD EXIT %d" % code, "at": made[1], "before": chars, "after": after})
+                    found.append({"mutant": target.name, "source": str(path.relative_to(corpus)), "kind": "BAD EXIT %d" % code, "at": made[1], "lost": chars.total(), "of": chars.total()})
         return found, runs
 
     silent, runs = [], 0
@@ -128,6 +130,7 @@ def main() -> None:
         for found, n in pool.map(one, enumerate(good)):
             silent += found
             runs += n
+    silent.sort(key=lambda s: -s["lost"] / s["of"])
     (keep / "silent.json").write_text(json.dumps(silent, indent=1))
     print(f"{len(good)} documents, {runs} mutants, {len(silent)} silent losses")
     print(collections.Counter(s["kind"] for s in silent).most_common())
