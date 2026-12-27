@@ -74,4 +74,5 @@ fi
 
 cp LICENSE THIRD_PARTY.md README.md npm/
 npm pack ./npm --pack-destination build --silent
+python3 -I tools/addresses.py "build/pdfblood-$version.tgz"
 ls -l "build/pdfblood-$version.tgz"

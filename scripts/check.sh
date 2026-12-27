@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# The whole check: types, lints, unit tests, the build, the cases, the command line, damaged input
-# and parity with pdfplumber. Run scripts/setup.sh once first.
+# The whole check: repository addresses in the docs and the package, types, lints, unit tests, the
+# build, the cases, the command line, damaged input and parity with pdfplumber. Run scripts/setup.sh once first.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
 [ -x .venv/bin/python ] && [ -d corpus ] || { echo "run scripts/setup.sh first" >&2; exit 1; }
 
+python3 -I tools/addresses.py
 $CAP blood check
 $CAP blood lint
 $CAP blood test
