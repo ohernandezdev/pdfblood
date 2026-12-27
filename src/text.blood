@@ -157,7 +157,7 @@ priv fn upright_box(w: Word) -> Box4 {
 
 /// The lines of a page's words in reading order: columns are read one after another, in the order
 /// the page model finds. Text of each direction is ordered by itself.
-pub fn reading_lines(words: WordList, tolerance: f64, rules: Rules) -> Lines {
+pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: Rules) -> Lines {
     let lines = word_lines(words, tolerance, rules)
     if !rules.has(RULE_COLUMNS) || !words.lined {
         return lines
@@ -171,7 +171,7 @@ pub fn reading_lines(words: WordList, tolerance: f64, rules: Rules) -> Lines {
         while to < lines.lines.len() && words.words[lines.order[lines.lines[to].from].to_u64()].direction == class {
             to += 1
         }
-        if class == 5 || !order_lines_of(words, lines, from, to, em, mut out) {
+        if class == 5 || !order_lines_of(page, words, lines, from, to, em, mut out) {
             for k in from..to {
                 let line = lines.lines[k]
                 append_line(mut out, lines.order.view_of()[line.from..line.to])
@@ -183,7 +183,7 @@ pub fn reading_lines(words: WordList, tolerance: f64, rules: Rules) -> Lines {
 }
 
 /// Appends lines `from..to` in reading order; false, with nothing done, when they already are.
-priv fn order_lines_of(words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
+priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
     if to - from < 2 {
         return false
     }
@@ -231,11 +231,18 @@ priv fn order_lines_of(words: WordList, lines: Lines, from: u64, to: u64, em: f6
     for i in 0..segments.len() {
         members.push(i.to_u32())
     }
+    mark_tall(mut sheet)
+    if words.words[lines.order[lines.lines[from].from].to_u64()].direction == 0 {
+        collect_rules(page, mut sheet)
+        collect_walls(page, em, mut sheet.walls)
+        members = collect_frames(page, mut sheet, members)
+    }
     let reading = Reading {}
     read_in_order(sheet, members.view_of(), 0, mut reading)
-    if reading.cuts == 0 {
+    if reading.cuts == 0 && sheet.frames.len() == 0 {
         return false
     }
+    move_notes(sheet, mut reading)
     let row: Vec<u32> = []
     for r in reading.rows {
         row.clear()
@@ -374,10 +381,10 @@ pub fn layout_text(words: WordList, settings: WordSettings, box: Box4, rules: Ru
     }
 }
 
-/// The text of a set of characters: their words, one line per line group.
-pub fn plain_text(chars: [Char], pool: [u8], settings: WordSettings, rules: Rules, mut out: Vec<u8>) {
-    let words = extract_words(chars, pool, settings, rules)
-    let lines = reading_lines(words, settings.y_tolerance, rules)
+/// The text of a page: its words, line by line in reading order.
+pub fn plain_text(page: PageContent, settings: WordSettings, rules: Rules, mut out: Vec<u8>) {
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
+    let lines = reading_lines(page, words, settings.y_tolerance, rules)
     join_lines(words, lines, mut out)
 }
 
