@@ -456,6 +456,29 @@ priv fn holds_rows(words: WordList, lines: Lines, cells: Cells, from: u64, to: u
     tall >= 4 && filled >= 2 && brief + 1 >= filled && shared * 10 >= held * 6
 }
 
+/// Whether the cells `from..to`, several rows joined by a cell that spans them, have one line each but for
+/// the spanning ones: then the lines are the rows.
+priv fn are_single_rows(cells: Cells, from: u64, to: u64, line_of: Vec<u32>, first: u64) -> bool {
+    for c in from..to {
+        let held = cells.words[c].view_of()
+        if held.len() == 0 || line_of[held[0] - first] == line_of[held[held.len() - 1] - first] {
+            continue
+        }
+        let box = cells.boxes[c]
+        let spans = for k in from..to {
+            if cells.boxes[k].y0 > box.y0 + 1.0 && cells.boxes[k].y0 < box.y1 - 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !spans {
+            return false
+        }
+    }
+    true
+}
+
 /// Appends the lines of a table. `line_of` tells the line of each place.
 priv fn append_table(words: WordList, lines: Lines, cells: Cells, line_of: Vec<u32>, first: u64, mut out: Lines) {
     let n = cells.boxes.len()
@@ -464,6 +487,9 @@ priv fn append_table(words: WordList, lines: Lines, cells: Cells, line_of: Vec<u
     // the cells before this one are written already
     let across: u64 = 0
     for c in 0..n {
+        if c < across {
+            continue
+        }
         // the cells of a row share its upper rule
         if cells.boxes[c].y0 > top + 1.0 {
             append_line(mut out, row.view_of())
@@ -473,10 +499,26 @@ priv fn append_table(words: WordList, lines: Lines, cells: Cells, line_of: Vec<u
             while end < n && cells.boxes[end].y0 <= top + 1.0 {
                 end += 1
             }
-            across = if holds_rows(words, lines, cells, c, end, line_of, first) { end } else { 0 }
+            // the rows that a cell beside them spans belong to it
+            let low = cells.boxes[c].y1
+            for k in c..end {
+                low = std.f64.max(low, cells.boxes[k].y1)
+            }
+            let last = end
+            while last < n && cells.boxes[last].y0 < low - 1.0 {
+                low = std.f64.max(low, cells.boxes[last].y1)
+                last += 1
+            }
+            across = if last > end && are_single_rows(cells, c, last, line_of, first) {
+                last
+            } else if holds_rows(words, lines, cells, c, end, line_of, first) {
+                end
+            } else {
+                0
+            }
             if across > 0 {
                 let places: Vec<u64> = []
-                for k in c..end {
+                for k in c..across {
                     for place in cells.words[k] {
                         places.push(place)
                     }
