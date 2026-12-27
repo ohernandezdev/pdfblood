@@ -121,8 +121,8 @@ def review_cases() -> None:
         count = sum(c["text"] == "a" for c in got.get("chars", []))
         check(f"D5 {depth}", count >= least, count)
         check(f"D5 {depth} error", got.get("error", {}).get("code") == (None if status == 0 else "limit_exceeded"), got.get("error"))
-    tables("D6-csv-empty-row", [[["top"], [""]]], [[["top"], [""]]])
-    code, out, _ = run("D6-csv-empty-row", "tables", "--csv")
+    tables("D6-csv-empty-row", [[["top"], [""]]], [[["top"], [""]]], "--strategy", "lines")
+    code, out, _ = run("D6-csv-empty-row", "tables", "--csv", "--strategy", "lines")
     check("D6 csv", (code, out) == (0, 'top\n""\n'), out)
     for name, password in (("D7-password-latin1", "contrase\u00f1a"), ("D7-password-pdfdoc", "pass\u20ac")):
         got = page(name, "text", password=password)
@@ -402,8 +402,70 @@ def table_cases() -> None:
     tables("T6-merged-cell", [[["title across", None], ["c", "d"]]], [[["title across", None], ["c", "d"]]])
 
 
+def found_table_cases() -> None:
+    """The default finder; the files come from make_table_cases.py."""
+
+    def found(name: str, *expected: list) -> dict:
+        code, out, err = run(name, "tables", "--json")
+        pages = json.loads(out)["pages"] if code == 0 else []
+        got = [t for p in pages for t in p.get("tables", [])]
+        check(f"{name} tables", got == list(expected), (got, err))
+        return pages[-1] if pages else {}
+
+    found("A1-statement", [
+        ["", "Year ended June 30,", None], ["", "2024", "2023"], ["Revenue:", "", ""], ["Products", "1,200", "1,100"], ["Services", "300", "250"],
+        ["Income before taxes and other\ncharges", "(40)", "75"], ["Total", "$ 1,460", "$ 1,425"],
+    ])
+    found("A2-headings", [
+        ["", "Men", None, "Women", None], ["Age", "Number", "Share", "Number", "Share"], ["0-14", "120", "30.0", "118", "29.1"],
+        ["15-64", "210", "52.5", "215", "53.1"], ["65+", "70", "17.5", "72", "17.8"],
+    ])
+    found("A3-invoice", [
+        ["Item", "Qty", "Price", "Amount"], ["Router\nwith two aerials", "2", "40.00", "80.00"], ["Cable", "10", "1.50", "15.00"], ["Support", "1", "99.00", "99.00"],
+    ])
+    found("A4-lists")
+    found("A5-prose")
+    ports = [["Port", "Ships", "Tons"], ["Vigo", "12", "340"], ["Bilbao", "31", "980"], ["Gijon", "7", "150"]]
+    found("A6-group-rules", ports + [["Cadiz", "15", "410"]])
+    found("A7-turned", ports)
+    last = found("A8-two-pages", [["Ann", "10"], ["Bob", "20"], ["Cyd", "35"]], [["Dan", "41"], ["Eve", "57"], ["Fay", "60"]])
+    check("A8 says that it continues", last.get("continues_page") == 1, last)
+    _, out, _ = run("A8-two-pages", "tables")
+    check("A8 plain", "# page 2 table 1 (continues page 1 table 1)" in out, out)
+    _, _, err = run("A8-two-pages", "tables", "--csv")
+    check("A8 csv", "continues table 1 of page 1" in err, err)
+    code, out, _ = run("A8-two-pages", "tables", "--jsonl", *COMPAT)
+    check("A8 compat says nothing", "continues" not in out, out)
+    found("A9-separate", [["Lugo", "10", "12"], ["Soria", "14", "9"], ["Teruel", "3", "5"]], [["Lugo", "11", "13"], ["Soria", "15", "8"], ["Teruel", "4", "6"]])
+    found("A10-one-column")
+    found("A11-boxed-headings", [
+        ["Income", "Number of children", None, None, None], ["", "0", "1", "2", "3"], ["$100", "85", "442", "731", "823"],
+        ["$200", "81", "443", "732", "824"], ["$300", "78", "444", "733", "825"], ["$400", "74", "445", "734", "826"],
+    ])
+    found("A12-pairs", [
+        ["Model", "First", None, "Second", None], ["", "MSE", "MAE", "MSE", "MAE"], ["24", ".09", ".24", ".10", ".25"],
+        ["48", ".15", ".31", ".16", ".32"], ["96", ".18", ".34", ".20", ".37"],
+    ])
+    found("A13-parts", [
+        ["", "2024", "2023"], ["Sales", "98", "91"], ["Services", "22", "19"], ["Gross margin", "40", "38"], ["Expenses:", "", ""],
+        ["Research", "7", "6"], ["Rent", "6", "5"], ["Total", "13", "11"],
+    ])
+    found("A14-tariff", [
+        ["Service", "Fee"], ["1. Statements", ""], ["Up to six months", "0.02 for each entry,\n7.50 at least"],
+        ["Up to one year", "0.02 for each entry,\n10.00 at least"], ["Older ones", "0.03 for each entry,\n15.00 at least"], ["2. Cards", "20.00"],
+    ])
+    found("A15-repeated", [["Markets", "Last year", "This year"], ["Friday", "50.00", "52.00"], ["Saturday", "57.00", "59.00"]],
+        [["Gardens", "Last year", "This year"], ["Key", "23.30", "24.50"], ["Water", "17.00", "17.90"]])
+    found("A16-order-form", [["Item", "Quantity", "Price"]])
+    # `lines` still finds only what is ruled, and turning the rule off gives it
+    code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
+    check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)
+    code, out, _ = run("A6-group-rules", "tables", "--json", "--compat", "auto-tables")
+    check("A6 rule off", [len(t) for t in json.loads(out)["pages"][0]["tables"]] == [2], out)
+
+
 def main() -> None:
-    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases, found_table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

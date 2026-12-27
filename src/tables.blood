@@ -45,16 +45,16 @@ pub struct Edge {
     end: f64
 }
 
-priv struct Edges {
+pub struct Edges {
     vertical: Vec<Edge> = []
     horizontal: Vec<Edge> = []
 }
 
-priv fn too_large() -> PdfError {
+pub fn too_large() -> PdfError {
     PdfError.new(.LimitExceeded, "the table search would exceed a limit; no table is returned for this page")
 }
 
-priv fn order_of(a: f64, b: f64) -> std.Ordering {
+pub fn order_of(a: f64, b: f64) -> std.Ordering {
     if a < b {
         std.Ordering.Less
     } else if a > b {
@@ -98,8 +98,14 @@ priv fn visible_shapes(shapes: [Shape]) -> Vec<bool> {
     out
 }
 
+pub const EDGES_ALL: u8 = 0
+/// Lines only, as the `lines_strict` strategy wants.
+pub const EDGES_LINES: u8 = 1
+/// What is drawn as a rule or a frame, without the sides of shaded areas.
+pub const EDGES_RULES: u8 = 2
+
 /// The edges of the drawn shapes, lines first, then rectangle sides, then curve pieces.
-priv fn drawn_edges(page: PageContent, rules: Rules, strict: bool, mut out: Edges) {
+pub fn drawn_edges(page: PageContent, rules: Rules, which: u8, mut out: Edges) {
     let invisible = rules.has(RULE_INVISIBLE)
     let slanted = rules.has(RULE_SLANTED)
     let thin = rules.has(RULE_THIN_RECTS)
@@ -125,7 +131,7 @@ priv fn drawn_edges(page: PageContent, rules: Rules, strict: bool, mut out: Edge
             out.vertical.push(Edge { pos: s.x0, start: s.top, end: s.bottom })
         }
     }
-    if strict {
+    if which == EDGES_LINES {
         return
     }
     for i in 0..page.shapes.len() {
@@ -141,6 +147,9 @@ priv fn drawn_edges(page: PageContent, rules: Rules, strict: bool, mut out: Edge
             } else {
                 out.vertical.push(Edge { pos: (s.x0 + s.x1) * 0.5, start: s.top, end: s.bottom })
             }
+            continue
+        }
+        if which == EDGES_RULES && (s.paint & PAINT_STROKE == 0 || s.paint & PAINT_STROKE_CLEAR != 0) {
             continue
         }
         out.horizontal.push(Edge { pos: s.top, start: s.x0, end: s.x1 })
@@ -330,7 +339,7 @@ priv fn keep_clear_boundaries(words: WordList, mut edges: Vec<Edge>) fails { Pdf
 // ---- Snap, join, filter ----
 
 /// Moves every edge of a group of near positions to the group's mean.
-priv fn snap(mut edges: Vec<Edge>, tolerance: f64) {
+pub fn snap(mut edges: Vec<Edge>, tolerance: f64) {
     edges.sort_by { a, b => order_of(a.pos, b.pos) }
     let n = edges.len()
     let from: u64 = 0
@@ -362,7 +371,7 @@ priv fn snap(mut edges: Vec<Edge>, tolerance: f64) {
 }
 
 /// Merges collinear pieces no more than `tolerance` apart and drops what stays short.
-priv fn join(mut edges: Vec<Edge>, tolerance: f64, min_length: f64) {
+pub fn join(mut edges: Vec<Edge>, tolerance: f64, min_length: f64) {
     edges.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else if a.start != b.start { order_of(a.start, b.start) } else { order_of(a.end, b.end) } }
     let kept: u64 = 0
     for i in 0..edges.len() {
@@ -451,14 +460,14 @@ priv fn close_open_borders(mut vertical: Vec<Edge>, horizontal: Vec<Edge>, toler
 
 /// An intersection, and the chains of edges through it.
 @derive(Copy)
-priv struct Meet {
+pub struct Meet {
     x: f64
     y: f64
     vertical: u32
     horizontal: u32
 }
 
-priv struct Grid {
+pub struct Grid {
     points: Vec<Meet> = []
     /// Linked lists of edge numbers: (edge, next); 0 ends.
     chain: Vec<(u32, u32)> = []
@@ -473,7 +482,7 @@ priv struct Crossing {
 }
 
 /// Every place where a vertical and a horizontal edge cross, sorted by x then y.
-priv fn intersections(vertical: Vec<Edge>, horizontal: Vec<Edge>, ix: f64, iy: f64, mut grid: Grid) fails { PdfError } {
+pub fn intersections(vertical: Vec<Edge>, horizontal: Vec<Edge>, ix: f64, iy: f64, mut grid: Grid) fails { PdfError } {
     let found: Vec<Crossing> = []
     let work: u64 = 0
     let n = horizontal.len()
@@ -555,7 +564,7 @@ priv fn connected(grid: Grid, a: u32, b: u32, mut work: u64) -> bool {
 
 /// A cell, by its corner points: top-left, top-right, bottom-left, bottom-right.
 @derive(Copy)
-priv struct Cell {
+pub struct Cell {
     a: u32
     b: u32
     c: u32
@@ -581,7 +590,7 @@ priv fn point_at(grid: Grid, x: f64, y: f64) -> Option<u64> {
     }
 }
 
-priv fn find_cells(grid: Grid) -> Vec<Cell> fails { PdfError } {
+pub fn find_cells(grid: Grid) -> Vec<Cell> fails { PdfError } {
     let n = grid.points.len()
     // the points of each row, in order of x
     let rows: Vec<u32> = Vec.with_capacity(n)
@@ -650,7 +659,7 @@ priv fn root_of(mut parent: Vec<u32>, i: u32) -> u32 {
 }
 
 @derive(Copy)
-priv struct Member {
+pub struct Member {
     group: u32
     x0: f64
     top: f64
@@ -659,15 +668,16 @@ priv struct Member {
 }
 
 @derive(Copy)
-priv struct Span {
+pub struct Span {
     from: u64
     to: u64
     top: f64
     left: f64
 }
 
-/// Cells that share a corner, transitively, form a table; tables are ordered by their first corner.
-priv fn group_cells(grid: Grid, cells: Vec<Cell>) -> (Vec<Member>, Vec<Span>) {
+/// Cells that share a corner, transitively, form a table if they are `least` or more; tables are
+/// ordered by their first corner.
+pub fn group_cells(grid: Grid, cells: Vec<Cell>, least: u64) -> (Vec<Member>, Vec<Span>) {
     let n = grid.points.len()
     let parent: Vec<u32> = Vec.with_capacity(n)
     for i in 0..n {
@@ -694,7 +704,7 @@ priv fn group_cells(grid: Grid, cells: Vec<Cell>) -> (Vec<Member>, Vec<Span>) {
     let from: u64 = 0
     for i in 0..members.len() {
         if i + 1 == members.len() || members[i + 1].group != members[i].group {
-            if i + 1 - from > 1 {
+            if i + 1 - from >= least {
                 spans.push(Span { from, to: i + 1, top: members[from].top, left: members[from].x0 })
             }
             from = i + 1
@@ -707,14 +717,14 @@ priv fn group_cells(grid: Grid, cells: Vec<Cell>) -> (Vec<Member>, Vec<Span>) {
 // ---- Text of the cells ----
 
 @derive(Copy)
-priv struct Centre {
+pub struct Centre {
     x: f64
     y: f64
     index: u32
 }
 
 /// The words of a cell joined by spaces, one line per group of tops.
-priv fn cell_text(chars: [Char], pool: [u8], settings: WordSettings, rules: Rules, box: Box4, mut out: Vec<u8>) fails { PdfError } {
+pub fn cell_text(chars: [Char], pool: [u8], settings: WordSettings, rules: Rules, box: Box4, mut out: Vec<u8>) fails { PdfError } {
     let words = extract_words(chars, pool, settings, rules)
     if settings.layout {
         layout_text(words, settings, box, rules, mut out)?
@@ -744,7 +754,7 @@ priv fn cell_text(chars: [Char], pool: [u8], settings: WordSettings, rules: Rule
     }
 }
 
-priv fn index_of(values: [f64], v: f64) -> u64 {
+pub fn index_of(values: [f64], v: f64) -> u64 {
     let low: u64 = 0
     let high = values.len()
     while low < high {
@@ -758,7 +768,7 @@ priv fn index_of(values: [f64], v: f64) -> u64 {
     low
 }
 
-priv fn extract_table(page: PageContent, centres: Vec<Centre>, members: [Member], settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+pub fn extract_table(page: PageContent, centres: Vec<Centre>, members: [Member], settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
     let xs: Vec<f64> = []
     for m in members {
         xs.push(m.x0)
@@ -896,7 +906,7 @@ pub struct RuledCells {
 /// page in order. None when the drawing is too large to search.
 pub fn ruled_cells(page: PageContent, rules: Rules) -> Vec<RuledCells> {
     let edges = Edges {}
-    drawn_edges(page, rules, false, mut edges)
+    drawn_edges(page, rules, EDGES_ALL, mut edges)
     if edges.vertical.len() < 2 || edges.horizontal.len() < 2 || edges.vertical.len() + edges.horizontal.len() > MAX_EDGES {
         return []
     }
@@ -915,7 +925,7 @@ pub fn ruled_cells(page: PageContent, rules: Rules) -> Vec<RuledCells> {
         return []
     }
     let .Ok(cells) = try find_cells(grid) else { return [] }
-    let grouped = group_cells(grid, cells)
+    let grouped = group_cells(grid, cells, 2)
     let out: Vec<RuledCells> = []
     for span in grouped.1 {
         let first = grouped.0[span.from]
@@ -932,16 +942,27 @@ pub fn ruled_cells(page: PageContent, rules: Rules) -> Vec<RuledCells> {
 
 /// The tables of a page or of its crop `box`.
 pub fn find_tables(page: PageContent, settings: TableSettings, box: Box4, rules: Rules) -> Tables fails { PdfError } {
-    let vs = settings.vertical_strategy
-    let hs = settings.horizontal_strategy
+    // given lines are for the strategies that say how to use them
+    let explicit = settings.explicit_vertical_lines.len() + settings.explicit_horizontal_lines.len() > 0
+    let auto = settings.vertical_strategy == STRATEGY_AUTO && settings.horizontal_strategy == STRATEGY_AUTO && rules.has(RULE_AUTO) && !explicit
+    let vs = if settings.vertical_strategy == STRATEGY_AUTO { STRATEGY_LINES } else { settings.vertical_strategy }
+    let hs = if settings.horizontal_strategy == STRATEGY_AUTO { STRATEGY_LINES } else { settings.horizontal_strategy }
+    if auto {
+        // a page too large for the search by text is searched by its rules, as `lines` does
+        let outcome = try auto_tables(page, settings, rules)
+        match outcome {
+            .Ok(found) => return found.clone()
+            .Err(_) => {}
+        }
+    }
     let edges = Edges {}
     let drawn = Edges {}
     let strict = Edges {}
     if vs == STRATEGY_LINES || hs == STRATEGY_LINES {
-        drawn_edges(page, rules, false, mut drawn)
+        drawn_edges(page, rules, EDGES_ALL, mut drawn)
     }
     if vs == STRATEGY_LINES_STRICT || hs == STRATEGY_LINES_STRICT {
-        drawn_edges(page, rules, true, mut strict)
+        drawn_edges(page, rules, EDGES_LINES, mut strict)
     }
     let by_words = vs == STRATEGY_TEXT || hs == STRATEGY_TEXT
     let words = WordList {}
@@ -1001,7 +1022,7 @@ pub fn find_tables(page: PageContent, settings: TableSettings, box: Box4, rules:
         return found
     }
     let cells = find_cells(grid)?
-    let grouped = group_cells(grid, cells)
+    let grouped = group_cells(grid, cells, 2)
     let members: [Member] = grouped.0.view_of()
     if grouped.1.len() == 0 {
         return found
@@ -1026,4 +1047,91 @@ pub fn find_tables(page: PageContent, settings: TableSettings, box: Box4, rules:
         found.tables = kept
     }
     found
+}
+
+// ---- Tables over several pages ----
+
+/// The last table of a page, when nothing but a footer follows it: where its columns are.
+pub struct TailTable {
+    page: u64
+    number: u64
+    lefts: Vec<f64>
+    right: f64
+    /// The first lines of the page, by their letters.
+    header: Vec<Vec<u8>>
+}
+
+/// The letters of each line between two heights of a page, top to bottom, up to `most` lines.
+/// Figures and signs are left out, so that a page number does not make two headers differ.
+priv fn letters_between(page: PageContent, y0: f64, y1: f64, most: u64) -> Vec<Vec<u8>> {
+    let order: Vec<(f64, f64, u32)> = []
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = (c.top + c.bottom) * 0.5
+        if c.direction == 0 && y >= y0 && y < y1 {
+            order.push((y, c.x0, i.to_u32()))
+        }
+    }
+    order.sort_by { a, b => if a.0 != b.0 { order_of(a.0, b.0) } else { order_of(a.1, b.1) } }
+    let out: Vec<Vec<u8>> = []
+    let last: f64 = -1000000.0
+    for o in order {
+        let c = page.chars[o.2.to_u64()]
+        if o.0 - last > 0.4 * (c.bottom - c.top) {
+            if out.len() >= most {
+                return out
+            }
+            out.push([])
+            last = o.0
+        }
+        for i in c.at.to_u64()..c.at.to_u64() + c.len.to_u64() {
+            let b = page.text[i]
+            if is_letter(b) || b >= 0x80 {
+                out[out.len() - 1].push(b | 0x20)
+            }
+        }
+    }
+    out
+}
+
+/// The table that may go on over the page: the last one, with at most two lines (a footer) below.
+pub fn tail_table(page: PageContent, found: Tables, number: u64) -> Option<TailTable> {
+    let n = found.tables.len()
+    if n == 0 || letters_between(page, found.tables[n - 1].box.y1, page.geometry.box.y1, 3).len() > 2 {
+        return .None
+    }
+    .Some(TailTable { page: number, number: n, lefts: found.tables[n - 1].lefts.clone(), right: found.tables[n - 1].box.x1, header: letters_between(page, page.geometry.box.y0, page.geometry.box.y1, 12) })
+}
+
+/// Whether the first table of a page goes on from the table that ended the page before: its columns
+/// lie in the same places, and what stands above it stood at the top of that page too or says
+/// `continued`. A title of its own makes it another table.
+pub fn continues_table(page: PageContent, found: Tables, tail: TailTable, number: u64) -> bool {
+    if found.tables.len() == 0 || number != tail.page + 1 {
+        return false
+    }
+    let first = found.tables[0].box
+    let lefts: [f64] = found.tables[0].lefts.view_of()
+    if lefts.len() < 2 || lefts.len() != tail.lefts.len() {
+        return false
+    }
+    let above = letters_between(page, page.geometry.box.y0, first.y0, 12)
+    let said = false
+    for l in above {
+        let t: str = try { std.text.from_utf8_slice(l.view_of())? } catch { std.Malformed { .. } => "" }
+        said = said || t.contains("contin") || t.ends_with("cont") || t.ends_with("contd")
+    }
+    for l in above {
+        if !said && l.len() > 0 && !tail.header.contains(l) {
+            return false
+        }
+    }
+    // columns found from the text shift with it: a tenth of the width is the same place
+    let slack = 0.1 * (tail.right - tail.lefts[0])
+    for i in 0..lefts.len() {
+        if std.f64.abs(lefts[i] - tail.lefts[i]) > slack {
+            return false
+        }
+    }
+    true
 }
