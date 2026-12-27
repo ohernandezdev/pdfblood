@@ -209,6 +209,21 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
 /// A share of the font size: word spaces are wider, kerning is narrower.
 const WORD_GAP: f64 = 0.17
 
+/// Chinese and Japanese are written without word spaces and justified between characters, so beside
+/// them only a wider gap ends a word.
+const EAST_ASIAN_GAP: f64 = 0.3
+
+/// Whether the text starts with a Chinese or Japanese character or full-width form. Korean is left
+/// out: it has word spaces.
+priv fn is_east_asian(t: [u8]) -> bool {
+    if t.len() < 3 {
+        return false
+    }
+    let a = t[0]
+    let b = t[1]
+    (a == 0xe2 && b >= 0xba) || (a >= 0xe3 && a <= 0xe9) || (a == 0xef && ((b >= 0xa4 && b <= 0xab) || (b >= 0xbc && b <= 0xbf)))
+}
+
 /// The widest gap, as a share of the size, that can still be letter spacing.
 const WIDEST_SPACING: f64 = 0.4
 
@@ -591,7 +606,11 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                 if settings.x_tolerance_ratio is .Some(ratio) {
                     gap = ratio * last.size
                 } else if proportional && !non_upright {
-                    gap = spacing.0 + spacing.1 * (previous.v1 - previous.v0)
+                    let em = previous.v1 - previous.v0
+                    gap = spacing.0 + spacing.1 * em
+                    if is_east_asian(text_of(pool, last)) || is_east_asian(t) {
+                        gap = std.f64.max(gap, EAST_ASIAN_GAP * em)
+                    }
                 }
                 let new_line = !(p.script || previous.script) && std.f64.abs(p.v0 - previous.v0) > across_tolerance + slack
                 let split = if non_upright {

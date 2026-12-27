@@ -1,0 +1,148 @@
+# pdfblood
+
+One native command that inspects PDF files and extracts text, words and tables, made for pipelines and coding agents.
+Linux x86-64. Written in [Blood](https://github.com/anomalyco/blood); the only thing to install is the binary.
+
+```sh
+pdfblood text report.pdf                     # text, page by page
+pdfblood tables --csv report.pdf             # ruled tables as CSV
+pdfblood markdown report.pdf                 # headings, paragraphs, lists, tables
+pdfblood inspect inbox/ --recursive          # which pages are text, scans or empty
+pdfblood text --jsonl --jobs 8 inbox/        # one JSON record per page
+curl -s https://example.org/a.pdf | pdfblood words --json -
+```
+
+## Build
+
+Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
+
+```sh
+scripts/build.sh          # writes ./pdfblood
+```
+
+## Commands
+
+```
+pdfblood text     FILE... [--pages SPEC] [--json|--jsonl] [--layout] [--crop BOX] [--set name=value]...
+pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
+pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
+pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
+pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
+pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl]
+pdfblood info     FILE... [--jsonl]
+pdfblood --licenses | --version | --help
+```
+
+- `FILE` is a PDF, a directory (its `.pdf` files by name; `--recursive` goes further down) or `-` for standard input.
+- `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
+  order and does not depend on `N`.
+- `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
+- `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
+- A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+
+## Output
+
+`--json` prints one object per file (`{"pages":[{"page":1,"text":"..."}]}`); with several files, one line each with a
+`file` field. `--jsonl` prints one record per page, `{"file", "page", "result", "error"}`, as soon as it is ready. A file
+that cannot be read gives a record with `"page": null` and does not stop the others.
+
+Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
+
+| Status | Meaning |
+|---|---|
+| 0 | ok (a closed output pipe also ends quietly with 0) |
+| 1 | the output could not be written |
+| 2 | wrong usage |
+| 3 | a file cannot be read |
+| 4 | not a readable PDF, or too big |
+| 5 | encrypted and not opened |
+| 6 | the run finished but something is missing |
+
+With several files the status is 0 if all went well, 6 if something failed but something was produced, and the first
+failure's status if nothing was.
+
+## Behaviour, and `--compat pdfplumber`
+
+`--compat pdfplumber` gives what pdfplumber 0.11.11 gives with default settings. Without it, the following rules apply
+where pdfplumber differs from what a reader of the page would expect. `--compat NAME[,NAME]` turns single rules off.
+
+| Rule | Default behaviour |
+|---|---|
+| `gap` | the gap that splits words follows the size and letter spacing of each line, not a fixed 3 pt; beside Chinese and Japanese characters it is wider |
+| `columns` | `text` reads columns one after another |
+| `direction` | rotated, upside-down and mirrored text reads in its own direction |
+| `baseline` | subscripts and superscripts join their line |
+| `fake-bold` | glyphs drawn twice almost in place count once |
+| `empty-glyph` | glyphs without text make no empty words |
+| `exact-gap` | a gap equal to the tolerance does not depend on rounding |
+| `char-spacing`, `quote-line`, `form-state`, `vertical-metrics`, `string-escapes`, `odd-hex`, `fill-F`, `cmap4` | as ISO 32000 and OpenType say (`Tc` after every glyph, `"` moves to the next line, forms inherit the text state, ...) |
+| `base14-widths`, `symbol-encoding`, `missing-widths`, `missing-font`, `embedded-cmap`, `winansi-bullet`, `cid-fallback` | widths and characters from the file (or a stated estimate) where pdfplumber ignores them or has none |
+| `page-origin`, `box-order` | the top left corner of the page is (0, 0), whatever the MediaBox |
+| `crop-box` | text outside the CropBox is kept and said on standard error |
+| `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
+| `prose-tables` | the text strategy does not cut words or turn prose into a table |
+| `layout-rows` | `--layout` gives exactly as many lines as the page has |
+| `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept |
+
+## inspect
+
+Each page is one of:
+
+- `text`: 10 or more readable characters (or any, with images covering under half the page), or only text that cannot
+  be decoded;
+- `mixed`: readable text and images over half the page or more;
+- `scan`: no readable text and images over 5 % of the page or more, or text drawn as shapes (200 filled curves);
+- `empty`: none of these.
+
+`needs_ocr` is true for scans, for pages whose text mostly cannot be decoded, and for mixed pages with under 100
+readable characters. On 108 pages labelled by hand the kind was right on 98 and `needs_ocr` on 82; most disagreements
+are pages whose visible text has no Unicode mapping in the file, which pdfblood reports as needing OCR. Text inside
+images that share a page with normal text is not detected, and drawings without text count as `empty`.
+
+## markdown
+
+Headings come from size and weight, paragraphs from line spacing, columns from gutters that several rows leave free, and
+tables from ruled lines. Right-to-left scripts are put in reading order. It works best on papers, reports and articles.
+Where it falls short: forms with many small boxes come out as fragments; formulas are linearised; rules-free tables are
+plain rows; tables ruled only around groups can keep several rows in one cell; labels of charts are listed; footnote
+marks and side boxes may land apart from where they belong.
+
+## Robustness
+
+Input is treated as hostile: time, memory and recursion are bounded, a limit that leaves content out is reported, and a
+file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. The cryptography used to open
+encrypted files is unaudited.
+
+Not implemented: rendering, OCR, writing PDFs, the structure tree, annotations and form fields, certificate encryption.
+
+## Speed
+
+Every page of the 68 readable, unencrypted public test files (262 pages), one process per file, medians of 5 runs on an
+AMD Ryzen 7 9800X3D (`scripts/bench.sh` reproduces it):
+
+| | text | words | tables | largest peak memory |
+|---|---|---|---|---|
+| pdfblood | 0.18 s | 0.18 s | 0.17 s | 8.5 MB |
+| pdfplumber 0.11.11 | 11.4 s | 11.2 s | 12.2 s | 59.5 MB |
+| pdfplumber, already imported (import time not counted) | 7.5 s | 7.2 s | 8.2 s | |
+| pdftotext 26.01 | 0.69 s | | | 20.7 MB |
+
+Several files are read in parallel: with 8 jobs, 32 copies of a 300-page document took 5.8 times less time than with one
+job. A single file is read by one thread.
+
+## Development
+
+```sh
+scripts/setup.sh          # Python packages for comparison and the public test files (pinned digests)
+scripts/check.sh          # types, lints, tests, damaged input and parity with pdfplumber
+scripts/bench.sh          # speed and peak memory
+```
+
+The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
+limiter) in front of heavy commands.
+
+`scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+
+## Licence
+
+MIT, see `LICENSE`. Data and library notices that travel with the binary are in `THIRD_PARTY.md` and `pdfblood --licenses`.
