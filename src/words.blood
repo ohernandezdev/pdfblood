@@ -189,24 +189,48 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
 /// A share of the font size: word spaces are wider, kerning is narrower.
 const WORD_GAP: f64 = 0.17
 
-/// The gap that ends a word on the line `run[from..to]`: the line's own letter spacing (the median
-/// gap between neighbours, when it is under 0.4 of the size) plus a share of the size.
+/// The widest gap, as a share of the size, that can still be letter spacing.
+const WIDEST_SPACING: f64 = 0.4
+
+/// Where the stretch of line that starts at `from` ends: at the next line, or at a gap too wide to
+/// be letter spacing.
+priv fn stretch_end(run: [Placed], from: u64) -> u64 {
+    let reach = run[from].u1
+    let end = from + 1
+    while end < run.len() && run[end].group == run[from].group {
+        let b = run[end]
+        if b.u0 - reach > WIDEST_SPACING * (b.v1 - b.v0) {
+            break
+        }
+        reach = if b.u0 < reach { std.f64.max(reach, b.u1) } else { b.u1 }
+        end += 1
+    }
+    end
+}
+
+/// The gap that ends a word in the stretch `run[from..to]`: its own letter spacing plus a share
+/// of the size. The spacing is the lower quartile of the gaps between neighbours; in a stretch with
+/// few gaps it counts only if they are all alike and small.
 priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, f64) {
     gaps.clear()
     let size: f64 = 0.0
+    // how far the glyphs before reach: a mark drawn over a letter ends inside it
+    let reach: f64 = run[from].u1
     for i in from + 1..to {
         let a = run[i - 1]
         let b = run[i]
         if i - from > 4096 {
             break
         }
+        let before = reach
+        reach = if b.u0 < reach { std.f64.max(reach, b.u1) } else { b.u1 }
         if is_blank(text_of(pool, chars[a.index.to_u64()])) || is_blank(text_of(pool, chars[b.index.to_u64()])) {
             continue
         }
-        let gap = b.u0 - a.u1
+        let gap = b.u0 - before
         let em = a.v1 - a.v0
         size = std.f64.max(size, em)
-        if gap <= 0.4 * em && gap >= -0.5 * em {
+        if gap <= WIDEST_SPACING * em && gap >= -0.5 * em {
             gaps.push(std.f64.max(gap, 0.0))
         } else {
             gaps.push(1000000000.0)
@@ -216,10 +240,12 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
         return (0.0, WORD_GAP)
     }
     gaps.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
-    // the lower middle: with as many word gaps as letter gaps, the letter gap counts
-    let median = gaps[(gaps.len() - 1) / 2]
-    if median < 1000000000.0 {
-        (median, WORD_GAP)
+    let spacing = gaps[(gaps.len() - 1) / 4]
+    if gaps.len() < 4 && (gaps[gaps.len() - 1] - spacing > 0.05 * size || spacing > 0.25 * size) {
+        return (0.0, WORD_GAP)
+    }
+    if spacing < 1000000000.0 {
+        (spacing, WORD_GAP)
     } else {
         (0.0, WORD_GAP)
     }
@@ -381,11 +407,16 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
             }
         }
         let found = false
+        let covers = false
         let first = if low > base_from + 4 { low - 4 } else { base_from }
         let last = if low + 4 < base_to { low + 4 } else { base_to }
         for k in first..last {
             let b = run[k]
             let tall = b.v1 - b.v0
+            if height < 0.85 * tall && std.f64.min(s.u1, b.u1) - std.f64.max(s.u0, b.u0) > 0.6 * (s.u1 - s.u0) && !is_blank(text_of(pool, chars[b.index.to_u64()])) {
+                covers = true
+                break
+            }
             if height >= 0.85 * tall || is_blank(text_of(pool, chars[b.index.to_u64()])) {
                 continue
             }
@@ -393,10 +424,9 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
             let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || std.f64.abs(b.u0 - s.u1) < 0.2 * tall
             if beside && overlap >= 0.4 * height {
                 found = true
-                break
             }
         }
-        if !found {
+        if !found || covers {
             return false
         }
         any = true
@@ -477,20 +507,20 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
         let across_tolerance = if frame == 1 || frame == 3 { settings.x_tolerance } else { settings.y_tolerance }
         if !settings.use_text_flow {
             group_lines(mut run, line_tolerance + slack, non_upright)
-            if rules.has(RULE_BASELINE) && (frame == 0) {
+            if rules.has(RULE_BASELINE) && (frame == 0 || frame == 4) {
                 join_scripts(mut run, chars, pool)
             }
         }
         let first = list.members.len()
         let previous: Placed = run[0]
         let spacing: (f64, f64) = (0.0, WORD_GAP)
+        let stretch: u64 = 0
         for i in 0..run.len() {
-            if proportional && !non_upright && !settings.use_text_flow && (i == 0 || run[i].group != run[i - 1].group) {
-                let end = i + 1
-                while end < run.len() && run[end].group == run[i].group {
-                    end += 1
-                }
-                spacing = line_gap(run.view_of(), i, end, chars, pool, mut gaps)
+            let apart = false
+            if proportional && !non_upright && !settings.use_text_flow && i == stretch {
+                stretch = stretch_end(run.view_of(), i)
+                spacing = line_gap(run.view_of(), i, stretch, chars, pool, mut gaps)
+                apart = i > 0 && run[i].group == run[i - 1].group
             }
             let p = run[i]
             let c = chars[p.index.to_u64()]
@@ -517,13 +547,19 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                     p.u0 < previous.u0 - slack || p.u0 > previous.u1 + gap + slack || new_line
                 }
                 let next_line = !settings.use_text_flow && p.group != previous.group
-                if split || alone || next_line {
+                if split || alone || next_line || apart {
                     list.close(chars, pool, first, settings.expand_ligatures)
                     first = list.members.len()
                 }
             }
+            // by the line's own measure, the next gap starts where the glyphs so far reach
+            let reach = previous.u1
+            let over = proportional && !non_upright && list.members.len() > first && p.u0 < reach
             list.members.push(p.index)
             previous = p
+            if over {
+                previous.u1 = std.f64.max(previous.u1, reach)
+            }
             if alone {
                 list.close(chars, pool, first, settings.expand_ligatures)
                 first = list.members.len()
