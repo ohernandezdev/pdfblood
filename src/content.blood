@@ -430,6 +430,20 @@ priv fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 {
     if y > x { y } else { x }
 }
 
+/// Four zero codes in a row, in a font of one byte per code, are an overwritten block and not text.
+priv fn Interpreter.check_zeros(mut it: Interpreter, font: Font, data: [u8]) {
+    if font.composite {
+        return
+    }
+    let run: u64 = 0
+    for b in data {
+        run = if b == 0 { run + 1 } else { 0 }
+        if run == 4 {
+            it.garbled = true
+        }
+    }
+}
+
 /// `Tj`, `TJ`, `'` and `"`: a string operand, or an array of strings and numbers.
 priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand, mut page: PageContent, rules: Rules, limits: Limits) {
     if !it.state.has_font {
@@ -458,6 +472,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
         let from = operand.at.to_u64()
         let bytes: [u8] = it.bytes.view_of()[from..from + operand.len.to_u64()]
         let data: Vec<u8> = bytes.to_vec()
+        it.check_zeros(store.fonts[index], data.view_of())
         it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
         return
     }
@@ -477,6 +492,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
             let at = item.at.to_u64()
             let bytes: [u8] = it.bytes.view_of()[at..at + item.len.to_u64()]
             let data: Vec<u8> = bytes.to_vec()
+            it.check_zeros(store.fonts[index], data.view_of())
             it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
             if it.stop {
                 break
@@ -712,6 +728,14 @@ priv fn Interpreter.push(mut it: Interpreter, operand: Operand) {
     it.operands.push(operand)
 }
 
+/// A name nobody took is left where a new part begins: its operator was lost.
+priv fn Interpreter.check_left(mut it: Interpreter, floor: u64) {
+    let n = it.operands.len()
+    if n > floor && it.operands[n - 1].kind == OPERAND_NAME && it.compatibility == 0 {
+        it.garbled = true
+    }
+}
+
 /// Drops the operand buffers once nothing on the stack points into them.
 priv fn Interpreter.release(mut it: Interpreter) {
     if it.operands.len() == 0 {
@@ -745,7 +769,7 @@ priv fn Interpreter.numbers(it: Interpreter, n: u64, mut out: [f64; 6]) -> bool 
 }
 
 /// Skips a `<< ... >>` or `{ ... }` operand starting after its opener.
-priv fn skip_balanced(d: [u8], from: u64) -> u64 {
+priv fn skip_balanced(d: [u8], from: u64, in_dictionary: bool, mut odd: bool) -> u64 {
     let depth: u64 = 1
     let scratch: Vec<u8> = []
     let i = from
@@ -777,6 +801,23 @@ priv fn skip_balanced(d: [u8], from: u64) -> u64 {
                 i += 1
             }
             i += 1
+            continue
+        }
+        // only numbers, names and three words come between the brackets of a dictionary
+        if in_dictionary && is_letter(c) {
+            let end = keyword_end(d, i)
+            let word: [u8] = d[i..end]
+            if d[i - 1] != '/' && !(same_bytes(word, "true") || same_bytes(word, "false") || same_bytes(word, "null") || same_bytes(word, "R")) {
+                odd = true
+            }
+            i = end
+            continue
+        }
+        if c == '/' {
+            i += 1
+            while i < d.len() && !is_space(d[i]) && !is_delimiter(d[i]) {
+                i += 1
+            }
             continue
         }
         if c == '{' {
@@ -846,6 +887,10 @@ priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules
         if !n.ok {
             return (.None, pos + 1)
         }
+        // a second dot: two numbers ran into each other
+        if n.real && at(d, n.end) == '.' {
+            it.garbled = true
+        }
         return (.Some(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: n.value_of() }), n.end)
     }
     if c == '/' {
@@ -864,14 +909,17 @@ priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules
     }
     if c == '<' {
         if at(d, pos + 1) == '<' {
-            return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 2))
+            return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 2, true, mut it.garbled))
         }
         let at = it.bytes.len()
         let found = read_hex(d, pos + 1, rules.has(RULE_ODD_HEX), mut it.bytes)
+        if found.odd || !found.closed {
+            it.garbled = true
+        }
         return (.Some(Operand { kind: OPERAND_STRING, at: at.to_u32(), len: (it.bytes.len() - at).to_u32(), value: 0.0 }), found.end)
     }
     if c == '{' {
-        return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 1))
+        return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 1, false, mut it.garbled))
     }
     (.None, pos)
 }
@@ -1274,10 +1322,11 @@ priv fn is_operator(word: [u8]) -> bool {
 /// Whether a run of NUL bytes starts at `pos` and more content follows it: a sign of a block that
 /// was overwritten. Padding at the end of a stream is not.
 priv fn zero_run(d: [u8], pos: u64) -> bool {
-    if (pos > 0 && d[pos - 1] == 0) || !zeroed(d, pos) {
+    // some writers separate operators with one
+    if at(d, pos + 1) != 0 || (pos > 0 && d[pos - 1] == 0) {
         return false
     }
-    let i = pos + 8
+    let i = pos + 2
     while i < d.len() {
         if !is_content_space(d[i]) {
             return true
@@ -1409,12 +1458,14 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             } else if c == 'n' {
                 it.clear_path()
             } else if c == 'q' {
+                it.check_left(floor)
                 if it.states.len() >= MAX_SAVED_STATES {
                     page.limit = true
                 } else {
                     it.states.push(it.state)
                 }
             } else if c == 'Q' {
+                it.check_left(floor)
                 if it.states.len() > states {
                     if (try it.states.pop()).ok() is .Some(saved) {
                         it.state = saved
@@ -1483,6 +1534,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     let wanted = if second == 'j' { OPERAND_STRING } else { OPERAND_ARRAY }
                     if text.kind == wanted {
                         it.show(store, text, mut page, rules, doc.limits)
+                    } else {
+                        it.garbled = true
                     }
                     it.drop_operands(1, floor)
                 } else if second == 'd' || second == 'D' {
@@ -1524,6 +1577,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                         }
                         it.state.size = size.value
                         it.select_font(mut doc, mut store, resources, mut page)
+                    } else {
+                        it.garbled = true
                     }
                     it.drop_operands(2, floor)
                 } else if second == 'c' || second == 'w' || second == 'z' || second == 'L' || second == 's' || second == 'r' {

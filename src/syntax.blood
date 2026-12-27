@@ -59,19 +59,6 @@ pub fn skip_space(d: [u8], from: u64) -> u64 {
     }
 }
 
-/// Whether eight NUL bytes start at `i`: white space by the letter of the standard, but what an
-/// overwritten block looks like.
-pub fn zeroed(d: [u8], i: u64) -> bool {
-    if i + 8 > d.len() {
-        return false
-    }
-    for k in 0u64..8 {
-        if d[i + k] != 0 {
-            return false
-        }
-    }
-    true
-}
 
 /// The index of the next CR or LF at or after `from`, or the length.
 pub fn line_end(d: [u8], from: u64) -> u64 {
@@ -221,6 +208,8 @@ pub struct StringEnd {
     end: u64
     closed: bool
     too_deep: bool
+    /// A hexadecimal string holds something that is neither a digit nor white space, or a NUL.
+    odd: bool = false
 }
 
 /// A literal string after its `(`: appends the decoded bytes.
@@ -295,6 +284,7 @@ pub fn read_literal(d: [u8], from: u64, rules: StringRules, mut out: Vec<u8>) ->
 pub fn read_hex(d: [u8], from: u64, pad_high: bool, mut out: Vec<u8>) -> StringEnd {
     let high: u8 = 0
     let have = false
+    let odd = false
     let i = from
     while i < d.len() {
         let c = d[i]
@@ -302,7 +292,7 @@ pub fn read_hex(d: [u8], from: u64, pad_high: bool, mut out: Vec<u8>) -> StringE
             if have {
                 out.push(if pad_high { high * 16 } else { high })
             }
-            return StringEnd { end: i + 1, closed: true, too_deep: false }
+            return StringEnd { end: i + 1, closed: true, too_deep: false, odd }
         }
         if hex_value(c) is .Some(v) {
             if have {
@@ -312,10 +302,12 @@ pub fn read_hex(d: [u8], from: u64, pad_high: bool, mut out: Vec<u8>) -> StringE
                 high = v
                 have = true
             }
+        } else if c == 0 || !is_content_space(c) {
+            odd = true
         }
         i += 1
     }
-    StringEnd { end: i, closed: false, too_deep: false }
+    StringEnd { end: i, closed: false, too_deep: false, odd }
 }
 
 /// State of one parse: where it is, and whether a limit cut something.
@@ -374,6 +366,9 @@ pub fn Parser.value(mut p: Parser, d: [u8], mut o: Objects) -> u32 {
             p.pos = end.end
             if !end.closed {
                 p.cut = true
+            }
+            if end.odd {
+                p.junk = true
             }
             return o.add_bytes(.Text, p.scratch.view_of())
         }

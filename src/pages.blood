@@ -93,11 +93,20 @@ priv fn Document.inherit(mut doc: Document, dict: u32, from: Inherited) -> Inher
     out
 }
 
+priv fn Document.is_page(mut doc: Document, h: u32) -> bool {
+    let dict = doc.resolve(h)
+    doc.objs.is_name(doc.get(dict, "Type"), "Page")
+}
+
 /// Whether a page without `/Contents`, which would be blank, has its content under a key that says nothing: a stream, or
 /// a list of streams, that no other key of a page holds.
 priv fn Document.lost_contents(mut doc: Document, dict: u32) -> bool {
     if doc.objs.lookup(dict, "Contents") != 0 {
         return false
+    }
+    // the dictionary of another object ran into this one
+    if doc.objs.lookup(dict, "BaseFont") != 0 || doc.objs.lookup(dict, "Length") != 0 || doc.objs.lookup(dict, "Kids") != 0 {
+        return true
     }
     for i in 0..doc.objs.dict_len(dict) {
         let key = doc.objs.dict_key(dict, i)
@@ -125,6 +134,8 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
     let nothing = Inherited { resources: 0, media: 0, crop: 0, rotate: 0 }
     let stack: Vec<Pending> = []
     let top = doc.objs.lookup(catalog, "Pages")
+    let root = doc.resolve(top)
+    let said = doc.get_int(root, "Count") ?? 0
     if top != 0 {
         stack.push(Pending { node: top, depth: 0, inherited: nothing })
     }
@@ -142,7 +153,8 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         if node.kind == .Ref {
             let num = node.a.to_u64()
             if num < seen.len() {
-                if seen[num] {
+                // a page listed twice is there twice; a part of the tree met again is a loop
+                if seen[num] && !(better && doc.is_page(h)) {
                     continue
                 }
                 seen[num] = true
@@ -214,10 +226,15 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
                 pages.push(page)
             }
         }
+        said = 0
         // pages found this way are the ones that survived: the tree that lists them all did not
         if pages.len() > 0 {
             lost += 1
         }
+    }
+    // pdfplumber leaves out a page listed twice, and so does its compatibility mode without a word
+    if better && lost == 0 && said > 0 && said.to_u64() > pages.len() {
+        lost = said.to_u64() - pages.len()
     }
     PageTree { pages, lost }
 }

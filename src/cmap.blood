@@ -34,6 +34,8 @@ pub struct CMap {
     reread: bool = true
     /// Read `UniJIS-UTF8` as older Adobe data has it, where no code starts with E0.
     without_e0: bool = false
+    /// From a file, and damaged there.
+    odd: bool = false
 }
 
 priv fn index_u32(at: u64) -> u64 {
@@ -273,6 +275,15 @@ priv struct Scanner {
     pos: u64 = 0
     text: Vec<u8> = []
     number: i64 = 0
+    /// Something in a section is not what a writer puts there: an entry may be lost.
+    odd: bool = false
+}
+
+/// Compares the entries a section announces with those it had, once it ends.
+priv fn Scanner.count(mut s: Scanner, announced: i64, had: i64) {
+    if announced != had {
+        s.odd = true
+    }
 }
 
 priv fn Scanner.next(mut s: Scanner, d: [u8]) -> u8 {
@@ -289,6 +300,9 @@ priv fn Scanner.next(mut s: Scanner, d: [u8]) -> u8 {
         }
         let end = read_hex(d, s.pos + 1, true, mut s.text)
         s.pos = end.end
+        if end.odd || !end.closed {
+            s.odd = true
+        }
         return TOKEN_HEX
     }
     if c == '(' {
@@ -354,6 +368,8 @@ pub struct UnicodeMap {
     room: u64 = 0
     /// Set when a limit cut the map short.
     cut: bool = false
+    /// Set when what the file has is damaged.
+    odd: bool = false
 }
 
 pub fn UnicodeMap.new() -> UnicodeMap {
@@ -439,15 +455,21 @@ pub fn utf16be_text(bytes: [u8], mut out: Vec<u8>) {
 pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
     let s = Scanner {}
     let section: u8 = 0
-    let operands: Vec<u32> = []
     let strings: Vec<Vec<u8>> = []
     let text: Vec<u8> = []
+    let announced: i64 = 0
+    let had: i64 = 0
     while !m.cut {
         let token = s.next(d)
         if token == TOKEN_END {
             break
         }
         if token == TOKEN_KEYWORD {
+            if section != 0 {
+                s.count(announced, had)
+            }
+            announced = s.number
+            had = 0
             let word: [u8] = s.text.view_of()
             section = if same_bytes(word, "beginbfchar") {
                 1
@@ -460,7 +482,6 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
             } else {
                 0
             }
-            operands.clear()
             strings.clear()
             continue
         }
@@ -472,6 +493,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                 text.clear()
                 utf16be_text(strings[1].view_of(), mut text)
                 m.set(code_of(strings[0].view_of()), text.view_of())
+                had += 1
                 strings.clear()
             }
         } else if section == 2 {
@@ -484,6 +506,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                         let high = code_of(strings[1].view_of())
                         m.set_range(low, high, strings[2].view_of())
                     }
+                    had += 1
                     strings.clear()
                 }
             } else if token == TOKEN_OPEN && strings.len() == 2 {
@@ -508,6 +531,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                     m.set(code.to_u32(), text.view_of())
                     code += 1
                 }
+                had += 1
                 strings.clear()
             }
         } else if section == 3 || section == 4 {
@@ -529,10 +553,12 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                         continue(code + 1)
                     }
                 }
+                had += 1
                 strings.clear()
             }
         }
     }
+    m.odd = s.odd
 }
 
 /// A `bfrange` with one destination string: its last four bytes count up.
@@ -569,6 +595,8 @@ pub fn parse_embedded_cmap(d: [u8], mut map: CMap) {
     let section: u8 = 0
     let strings: Vec<Vec<u8>> = []
     let ranges: Vec<CodeRange> = []
+    let announced: i64 = 0
+    let had: i64 = 0
     let last_name: Vec<u8> = []
     let parent: Vec<u8> = []
     let in_wmode = false
@@ -578,6 +606,11 @@ pub fn parse_embedded_cmap(d: [u8], mut map: CMap) {
             break
         }
         if token == TOKEN_KEYWORD {
+            if section != 0 {
+                s.count(announced, had)
+            }
+            announced = s.number
+            had = 0
             let word: [u8] = s.text.view_of()
             if same_bytes(word, "usecmap") {
                 parent = last_name.clone()
@@ -612,6 +645,7 @@ pub fn parse_embedded_cmap(d: [u8], mut map: CMap) {
                 if n >= 1 && n <= 4 && map.spaces.len() < 4096 {
                     map.spaces.push(CodeRange { length: n.to_u8(), low: code_of(strings[0].view_of()), high: code_of(strings[1].view_of()), cid: 0 })
                 }
+                had += 1
                 strings.clear()
             }
         } else if token == TOKEN_NUMBER && section != 1 && strings.len() == codes {
@@ -621,10 +655,12 @@ pub fn parse_embedded_cmap(d: [u8], mut map: CMap) {
             if n >= 1 && n <= 4 && high >= low && s.number >= 0 && s.number <= 0xffffff {
                 ranges.push(CodeRange { length: n.to_u8(), low, high, cid: s.number.to_u64().to_u32() })
             }
+            had += 1
             strings.clear()
         }
     }
     ranges.sort_by { a, b => if a.length != b.length { a.length.cmp(b.length) } else { a.low.cmp(b.low) } }
+    map.odd = s.odd
     map.layers.push(Layer { ranges })
     if parent.len() > 0 {
         let _ = load_predefined(parent.view_of(), mut map)

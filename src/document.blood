@@ -117,6 +117,8 @@ pub struct Document {
     /// Set when a limit left something out.
     limit_hits: u64 = 0
     too_many_objects: bool = false
+    /// The file ends inside an update that was being added to it.
+    cut_update: bool = false
     /// Decoded content streams asked for more than once, so they are inflated no more than twice.
     kept: Map<u64, Vec<u8>> = []
     kept_bytes: u64 = 0
@@ -702,6 +704,18 @@ priv fn find_startxref(d: [u8]) -> Option<u64> {
     .Some(n.int.to_u64())
 }
 
+/// Whether objects follow the last `%%EOF`: an update that was cut before its own end.
+priv fn update_begins(d: [u8]) -> bool {
+    let end = loop (i: u64 = if d.len() > 4096 { d.len() - 4096 } else { 0 }, last: u64 = d.len()) {
+        let at = std.bytes.find(d, i, d.len(), b"%%EOF")
+        if at >= d.len() {
+            break last
+        }
+        continue(at + 5, at + 5)
+    }
+    end < d.len() && next_header(d, end) < d.len()
+}
+
 /// Reads a classic `xref` table section; returns its trailer dictionary.
 priv fn Document.read_table(mut doc: Document, offset: u64) -> Option<u32> {
     let numbers: Vec<u64> = []
@@ -876,6 +890,10 @@ priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32>
 /// Follows the cross-reference sections from the newest one. False if the newest is unusable.
 priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
     let .Some(newest) = find_startxref(doc.data.view_of()) else { return false }
+    if update_begins(doc.data.view_of()) {
+        doc.cut_update = true
+        return false
+    }
     let seen: Vec<u64> = []
     let next: u64 = newest
     let first = true

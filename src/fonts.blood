@@ -481,6 +481,9 @@ priv fn Font.to_unicode(mut f: Font, mut doc: Document, stream: u32) {
     f.unicode.parse(data.view_of())
     let _ = doc.spend(ENTRY_WORK * f.unicode.entries.len())
     f.unicode.finish()
+    if f.unicode.odd {
+        doc.broken_hits += 1
+    }
     if f.unicode.cut {
         doc.limit_hits += 1
     }
@@ -715,6 +718,9 @@ priv fn Font.declared_widths(mut f: Font, mut doc: Document, dict: u32, descript
             let code = first + i.to_i64()
             if code >= 0 && code < 256 {
                 let item = doc.item(widths, i)
+                if doc.objs.number(item) is .None {
+                    doc.broken_hits += 1
+                }
                 f.widths[code.to_u64()] = (doc.objs.number(item) ?? missing) * hscale
             }
         }
@@ -831,6 +837,9 @@ priv fn Font.load_cmap(mut f: Font, mut doc: Document, encoding: u32, name: [u8]
         let data = stream_bytes(mut doc, encoding)
         let map = CMap {}
         parse_embedded_cmap(data.view_of(), mut map)
+        if map.odd {
+            doc.broken_hits += 1
+        }
         map.reread = doc.rules.has(RULE_CMAP_RESYNC)
         let mapped = map.layers.len() > 0 && (map.layers[0].ranges.len() > 0 || map.layers.len() > 1)
         if mapped {
@@ -948,10 +957,33 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
     }
 }
 
+/// Whether a font has a stream under a key that says nothing: its map to characters, under a key that was changed.
+priv fn stray_stream(mut doc: Document, dict: u32) -> bool {
+    for i in 0..doc.objs.dict_len(dict) {
+        let key = doc.objs.dict_key(dict, i)
+        if same_bytes(key, "ToUnicode") || same_bytes(key, "Encoding") || same_bytes(key, "Metadata") {
+            continue
+        }
+        let value = doc.objs.dict_value(dict, i)
+        if doc.objs.kind(value) == .Ref {
+            let broken = doc.broken_hits
+            let target = doc.resolve(value)
+            doc.broken_hits = broken
+            if doc.objs.kind(target) == .Stream {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Loads the font dictionary `dict` (resolved).
 pub fn load_font(mut doc: Document, dict: u32) -> Font {
     let f = Font {}
     doc.check_keys(dict)
+    if stray_stream(mut doc, dict) {
+        doc.broken_hits += 1
+    }
     let subtype = doc.get(dict, "Subtype")
     let composite = doc.objs.is_name(subtype, "Type0")
     if !composite && !doc.objs.is_name(subtype, "CIDFontType0") && !doc.objs.is_name(subtype, "CIDFontType2") {
