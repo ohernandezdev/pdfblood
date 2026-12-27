@@ -775,13 +775,50 @@ priv fn interval_of(edges: Vec<f64>, v: f64) -> Option<u64> {
     .Some(low)
 }
 
+/// Which boundaries of a grid part a currency sign from its amount, or a percent sign or a closing
+/// bracket from the figure before it: a strip that holds nothing else is no column.
+priv fn symbol_columns(ink: Ink, area: Region, xs: Vec<f64>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(xs.len(), false)
+    let opens: Vec<u64> = Vec.filled(xs.len(), 0u64)
+    let closes: Vec<u64> = Vec.filled(xs.len(), 0u64)
+    let all: Vec<u64> = Vec.filled(xs.len(), 0u64)
+    for a in area.atoms {
+        if interval_of(xs, (a.x0 + a.x1) * 0.5) is .Some(c) {
+            let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
+            all[c] += 1
+            if is_currency(t) {
+                opens[c] += 1
+            }
+            if a.len == 1 && (t[0] == '%' || t[0] == ')') || a.len == 2 && t[0] == ')' && t[1] == '%' {
+                closes[c] += 1
+            }
+        }
+    }
+    for c in 0..xs.len() - 1 {
+        if all[c] == 0 {
+            continue
+        }
+        if opens[c] == all[c] && c + 2 < xs.len() {
+            out[c + 1] = true
+        } else if closes[c] == all[c] && c > 0 {
+            out[c] = true
+        }
+    }
+    out
+}
+
 /// Drops the boundaries of empty strips too narrow for a character: the two sides of a double
 /// rule, and the padding between shaded cells.
-priv fn drop_slivers(mut edges: Vec<f64>, held: Vec<bool>, least: f64) -> Vec<u64> {
+priv fn drop_slivers(mut edges: Vec<f64>, held: Vec<bool>, joined: Vec<bool>, least: f64) -> Vec<u64> {
     let place: Vec<u64> = Vec.filled(edges.len(), 0u64)
     let kept: Vec<f64> = []
     kept.push(edges[0])
     for i in 1..edges.len() {
+        if joined[i] {
+            // the boundary goes and its strips become one
+            place[i] = kept.len()
+            continue
+        }
         let narrow = !held[i - 1] && edges[i] - edges[i - 1] < least
         if narrow && kept.len() > 1 {
             // the strip joins what came before it
@@ -980,8 +1017,9 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     if reach.x0 < box.x0 {
         held_x[0] = true
     }
-    let place_x = drop_slivers(mut xs, held_x, 0.7 * height)
-    let place_y = drop_slivers(mut ys, held_y, 0.6 * height)
+    let joined = symbol_columns(ink, area, xs)
+    let place_x = drop_slivers(mut xs, held_x, joined, 0.7 * height)
+    let place_y = drop_slivers(mut ys, held_y, Vec.filled(ys.len(), false), 0.6 * height)
     let cols = xs.len() - 1
     let bands = ys.len() - 1
     xs[0] = std.f64.min(xs[0], reach.x0)
@@ -1176,7 +1214,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
             skip = heading_lines(ink, area, lines, spots, bands, figures, area.lines.len())
             if skip > 0 {
-                spread_headings(area, horizontal, lines, skip, extents, mut spots)
+                spread_headings(ink, area, horizontal, lines, skip, extents, mut spots)
                 heading_rows = 1
                 for at in heading_layers(lines, spots, skip) {
                     row_cuts.push((lines[at - 1].bottom + lines[at].top) * 0.5)
@@ -1277,7 +1315,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
     }
     if heading_rows > 1 {
-        out = join_heading_cells(out, filled, row_cuts, heading_rows)
+        out = join_heading_cells(out, filled, row_cuts, heading_rows, mut chars_of)
     }
     for bi in 0..blocks.len() {
         let b = blocks[bi]
@@ -1616,51 +1654,50 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
 
 // ---- Headings of tables that are not fully ruled ----
 
-/// In a heading of several rows a cell reaches over the empty ones above it, up to the heading they
-/// stand under, and then over those below it.
-priv fn join_heading_cells(cells: Vec<Member>, filled: Vec<bool>, row_cuts: Vec<f64>, rows: u64) -> Vec<Member> {
+/// A heading of several lines beside one that stands over others is cut by the row between them;
+/// its parts, each over the same single column, are one cell again. Where there is only one part it
+/// stays in the row it is printed in.
+priv fn join_heading_cells(cells: Vec<Member>, filled: Vec<bool>, row_cuts: Vec<f64>, rows: u64, mut chars_of: Vec<(u32, u32)>) -> Vec<Member> {
     let out: Vec<Member> = []
     let end = row_cuts[rows]
-    let heads: Vec<Member> = []
-    let has: Vec<bool> = []
+    let heads: Vec<u64> = []
     for i in 0..cells.len() {
-        if cells[i].bottom <= end {
-            heads.push(cells[i])
-            has.push(filled[i])
-        } else {
-            out.push(cells[i])
+        if cells[i].bottom <= end && filled[i] {
+            heads.push(i)
         }
     }
-    let gone: Vec<bool> = Vec.filled(heads.len(), false)
-    for up in [true, false] {
-        for i in 0..heads.len() {
-            if !has[i] {
-                continue
-            }
-            loop {
-                let next = heads.len()
-                for k in 0..heads.len() {
-                    let touches = if up { heads[k].bottom == heads[i].top } else { heads[k].top == heads[i].bottom }
-                    if !has[k] && !gone[k] && touches && heads[k].x0 == heads[i].x0 && heads[k].x1 == heads[i].x1 {
-                        next = k
-                        break
-                    }
-                }
-                if next == heads.len() {
+    let gone: Vec<bool> = Vec.filled(cells.len(), false)
+    let bottoms: Vec<f64> = []
+    for c in cells {
+        bottoms.push(c.bottom)
+    }
+    for i in heads {
+        if gone[i] {
+            continue
+        }
+        loop {
+            let next = cells.len()
+            for k in heads {
+                if !gone[k] && cells[k].top == bottoms[i] && cells[k].x0 == cells[i].x0 && cells[k].x1 == cells[i].x1 {
+                    next = k
                     break
                 }
-                gone[next] = true
-                if up {
-                    heads[i].top = heads[next].top
-                } else {
-                    heads[i].bottom = heads[next].bottom
+            }
+            if next == cells.len() {
+                break
+            }
+            gone[next] = true
+            bottoms[i] = bottoms[next]
+            for c in 0..chars_of.len() {
+                if chars_of[c].1 == cells[next].group {
+                    chars_of[c] = (chars_of[c].0, cells[i].group)
                 }
             }
         }
     }
-    for i in 0..heads.len() {
+    for i in 0..cells.len() {
         if !gone[i] {
-            out.push(heads[i])
+            out.push(Member { group: cells[i].group, x0: cells[i].x0, top: cells[i].top, x1: cells[i].x1, bottom: bottoms[i] })
         }
     }
     out
@@ -1788,7 +1825,7 @@ priv fn shares_rule(area: Region, spots: Vec<Spot>, l: BandLine, p: u64, h: Edge
 
 /// Widens the headings that stand over several columns, by the rule under them or because they are
 /// centred over them. `strips` holds the extents of the columns.
-priv fn spread_headings(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine>, n: u64, strips: Vec<Strip>, mut spots: Vec<Spot>) {
+priv fn spread_headings(ink: Ink, area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine>, n: u64, strips: Vec<Strip>, mut spots: Vec<Spot>) {
     let columns = strips.len()
     for i in 0..n {
         let l = lines[i]
@@ -1837,7 +1874,9 @@ priv fn spread_headings(area: Region, horizontal: Vec<Edge>, lines: Vec<BandLine
             let centre = (s.x0 + s.x1) * 0.5
             let from = spots[p].from
             let to = spots[p].to
-            let single = from == to && s.x0 > strips[from].x0 - 0.2 * height && s.x1 < strips[from].x1 + 0.2 * height
+            // `(in thousands)` over the middle column of three is over all of them
+            let unit = l.to - l.from == 1 && (ink.text[area.atoms[s.from].at] == '(' || s.to - s.from >= 3)
+            let single = !unit && from == to && s.x0 > strips[from].x0 - 0.2 * height && s.x1 < strips[from].x1 + 0.2 * height
             for a in low..=from {
                 for b in to..high {
                     if a == b || b - a <= to - from {
@@ -2389,6 +2428,37 @@ priv fn is_sentence(ink: Ink, area: Region, s: Seg, columns: Vec<Strip>) -> bool
     c == '.' || c == ':'
 }
 
+/// The segments of the pieces `from..=to` that have several parts.
+priv fn run_after(area: Region, pieces: Vec<Stretch>, from: u64, to: u64) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    for i in from..=to {
+        if pieces[i].to - pieces[i].from >= 2 {
+            for k in pieces[i].from..pieces[i].to {
+                out.push(area.segs[k])
+            }
+        }
+    }
+    out
+}
+
+/// Whether a part of a line is a long text across two columns or more: a line of a paragraph with a
+/// wide space in it.
+priv fn holds_sentence(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
+    for k in p.from..p.to {
+        let s = area.segs[k]
+        let hits: u64 = 0
+        for c in columns {
+            if s.x1 > c.x0 && s.core < c.x1 {
+                hits += 1
+            }
+        }
+        if s.to - s.from >= 7 && hits >= 2 {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether a line opens a block of its own beside the first column, such as the totals under the
 /// lines of an invoice: after a gap, a label where the table has figures.
 priv fn is_aside(area: Region, s: Seg, run: Vec<Seg>, far: bool) -> bool {
@@ -2506,6 +2576,9 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             if j - i >= 3 && same_text(ink, area, first, p) {
                 break
             }
+            if holds_sentence(area, p, text_columns(run.view_of())) {
+                break
+            }
             if is_aside(area, area.segs[p.from], run, p.top - pieces[last].bottom > 0.8 * height) {
                 break
             }
@@ -2531,6 +2604,30 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             }
             last = j
             j += 1
+        }
+        // a first line that is one of a paragraph goes
+        while last > i && holds_sentence(area, pieces[i], text_columns(run_after(area, pieces, i + 1, last).view_of())) {
+            i += 1
+            while i < last && pieces[i].to - pieces[i].from < 2 {
+                i += 1
+            }
+            run = run_after(area, pieces, i, last)
+            first = pieces[i]
+        }
+        // a sum without a label ends a table
+        while last > i && last + 1 < pieces.len() && pieces[last + 1].lane == first.lane && pieces[last + 1].to - pieces[last + 1].from == 1 {
+            let p = pieces[last + 1]
+            let s = area.segs[p.from]
+            let columns = text_columns(run.view_of())
+            let height = p.bottom - p.top
+            let aligned = false
+            for c in 1..columns.len() {
+                aligned = aligned || std.f64.abs(columns[c].x1 - s.x1) < 0.5 * height
+            }
+            if !s.value || !aligned || p.top - pieces[last].bottom > 1.5 * height {
+                break
+            }
+            last += 1
         }
         if last > i {
             // headings over several columns stand alone on their lines above the first row
