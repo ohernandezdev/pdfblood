@@ -181,12 +181,12 @@ def main() -> None:
     # what only an annotation shows
     shown = stream(b"BT /F1 12 Tf 10 40 Td (This remark stands on the page and in no text of it.) Tj ET", b"/Type /XObject /Subtype /Form /BBox [0 0 400 100] /Resources << /Font << /F1 5 0 R >> >>")
     note = b"<< /Type /Annot /Subtype /Stamp /Rect [72 500 472 600] /AP << /N 6 0 R >> >>"
-    # small pictures with two lines of writing: one is a logo with its slogan, five are a page cut into clippings
+    # small pictures with two lines of writing: one is a logo with its slogan, three are a page cut into clippings
     strip = Image.new("L", (800, 200), 255)
     for i in range(2):
         ImageDraw.Draw(strip).text((20, 20 + 80 * i), LINES[i], fill=20, font=ImageFont.load_default(size=46))
     _, image = picture(strip, encoded(strip, "JPEG", quality=70), b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode")
-    for name, count in (("S10-look-logo", 1), ("S11-look-clippings", 5)):
+    for name, count in (("S10-look-logo", 1), ("S11-look-clippings", 3)):
         content = b"".join(b"q 240 0 0 60 56 %d cm /I Do Q\n" % (540 - 80 * i) for i in range(count))
         (OUT / f"{name}.pdf").write_bytes(pdf(title + content, [font, image], b"/Font << /F1 5 0 R >> /XObject << /I 6 0 R >>"))
     # a stencil over the picture: ones hide it, zeros show it

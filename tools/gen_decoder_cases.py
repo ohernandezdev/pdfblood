@@ -542,6 +542,11 @@ def jbig2() -> None:
     for template in range(4):
         one(f"template {template}", head + region(2, px, template), px)
         one(f"template {template}, lines that repeat", head + region(2, px, template, typical=True), px)
+    # noise has every context, the one that says that a line repeats too
+    noise = np.random.default_rng(11).integers(0, 2, (60, 90))
+    noise[20:26] = noise[20]
+    for template in range(4):
+        one(f"noise, template {template}", page_start(90, 60) + region(2, noise.tolist(), template, typical=True), noise.tolist())
     one("page numbers of four bytes", long_number(head) + long_number(region(2, px)), px)
     one("template 0, free places", head + region(2, px, 0, free=[(-5, -3), (6, -4), (-8, 0), (4, -1)]), px)
     one("template 1, free place", head + region(2, px, 1, free=[(-7, -2)]), px)

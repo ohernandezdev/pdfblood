@@ -274,7 +274,7 @@ def look_cases() -> None:
     check("S10 a logo with its slogan", got.get("needs_ocr") is False, got)
     got = page("S11-look-clippings", "inspect", "--look")
     x0, top, x1, bottom = got["ocr_areas"][0]["box"] if got.get("ocr_areas") else (0, 0, 0, 0)
-    check("S11 clippings count together", reasons(got) == ["picture_text"] and len(got["ocr_areas"]) == 1 and 185 < top < 215 and 540 < bottom < 575, got)
+    check("S11 clippings count together", reasons(got) == ["picture_text"] and len(got["ocr_areas"]) == 1 and 185 < top < 215 and 380 < bottom < 415, got)
     got = page("S12-look-hidden", "inspect", "--look")
     check("S12 a stencil hides it", got.get("needs_ocr") is False, got)
     got = page("S12-look-shown", "inspect", "--look")
