@@ -16,6 +16,7 @@ which must stay under 1 GB together and give the same output as one job.
 
 import argparse
 import hashlib
+import itertools
 import os
 import pathlib
 import random
@@ -28,7 +29,9 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
+# of the processor, on the computer where the limits were set; `slowdown` tells how much longer this one may take
 SECONDS = 20.0
+PACE = 0.108
 RSS_KB = 400 << 10
 TOGETHER_KB = 1 << 20
 COMMANDS = [
@@ -288,6 +291,13 @@ def repeated_work() -> dict[str, bytes]:
         page = b"<< /Type /Page /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << %s >> >> >>" % names
         out[f"fonts-share-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, content, stream(shared), *[font] * count])
     out["one-string-of-long-texts"] = one_page(b"BT /F1 9 Tf <" + b"0001" * 200_000 + b"> Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"5 0 R", b"7 0 R"), stream(long)])
+    # each page has a font of its own with a name of 20,000 letters, and each page looks at all the fonts so far
+    count = 2000
+    fonts = [b"<< /Type /Font /Subtype /Type1 /BaseFont /F%d%s >>" % (i, b"A" * 20_000) for i in range(count)]
+    offsets = b" ".join(b"%d %d" % (5 + count + i, at) for i, at in enumerate(itertools.accumulate([0, *(len(f) + 1 for f in fonts[:-1])])))
+    held = stream(offsets + b" " + b" ".join(fonts), b" /Type /ObjStm /N %d /First %d" % (count, len(offsets) + 1))
+    pages = [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 %d 0 R >> >> >>" % (5 + count + i) for i in range(count)]
+    out["long-font-names"] = pdf([catalog, b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (5 + i) for i in range(count)), count), stream(b"BT /F1 9 Tf 9 700 Td (ab) Tj ET"), held, *pages], xref=False)
     # a name looked for among 200,000, a million times
     image = stream(b"", b" /Type /XObject /Subtype /Image /Width 1 /Height 1")
     many = b"<< /XObject << %s /X 6 0 R >> >>" % b" ".join(b"/Y%d 6 0 R" % i for i in range(200_000))
@@ -570,9 +580,21 @@ def mutate(data: bytes, rng: random.Random) -> bytes:
     return bytes(b)
 
 
-def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes]:
+def slowdown() -> float:
+    """How many times longer than there a fixed piece of work takes here and now, at least 1. It has nothing to do with the
+    program, so a program that got slower does not get more time. A shared core counts too: neighbours can halve its pace."""
+    best = float("inf")
+    for _ in range(3):
+        before, seen = time.process_time(), {}
+        for i in range(3_000_000):
+            seen[i * 7 % 100_003] = i
+        best = min(best, time.process_time() - before)
+    return max(1.0, best / PACE)
+
+
+def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[int, float, int, bytes]:
     """Exit status (negative for a signal), seconds of work, peak RSS in KiB and stderr. On a busy machine a run waits
-    long for its turn, so what counts is the time it was given; one that only sleeps is stopped all the same."""
+    long for its turn, so what counts is the time it was given; one that never ends or only sleeps is stopped all the same."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -581,8 +603,9 @@ def run(binary: str, args: list[str], path: str) -> tuple[int, float, int, bytes
         os.dup2(null, 1)
         os.dup2(w, 2)
         resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
-        signal.alarm(6 * int(SECONDS))
-        resource.setrlimit(resource.RLIMIT_CPU, (int(SECONDS) + 5, int(SECONDS) + 5))
+        most = int(4 * SECONDS * slower)
+        signal.alarm(5 * most)
+        resource.setrlimit(resource.RLIMIT_CPU, (most, most))
         os.execv(binary, [binary, *args, path])
     os.close(w)
     err = b""
@@ -612,16 +635,26 @@ def main() -> None:
     count = 0
     worst_time = (0.0, "")
     worst_rss = (0, "")
+    slower = slowdown()
+    print(f"this computer takes {slower:.1f} times as long as the one of the limits: {SECONDS * slower:.0f} s for each run", flush=True)
 
     def check(name: str, path: pathlib.Path, commands=COMMANDS) -> None:
-        nonlocal count, worst_time, worst_rss
+        nonlocal count, worst_time, worst_rss, slower
         for command in commands:
-            code, seconds, rss, err = run(args.binary, command, str(path))
+            code, seconds, rss, err = run(args.binary, command, str(path), slower)
+            for _ in range(2):
+                if code not in ALLOWED or seconds <= SECONDS * slower:
+                    break
+                # the computer may have become busy since; one that is slow by itself stays slow
+                slower = max(slower, slowdown())
+                again = run(args.binary, command, str(path), slower)
+                print(f"{name} [{' '.join(command)}] took {seconds:.1f} s, and {again[1]:.1f} s again; the limit is {SECONDS * slower:.0f} s now", flush=True)
+                code, seconds, rss, err = min((code, seconds, rss, err), again, key=lambda one: one[1]) if again[0] in ALLOWED else again
             count += 1
             label = f"{name} [{' '.join(command)}]"
             worst_time = max(worst_time, (seconds, label))
             worst_rss = max(worst_rss, (rss, label))
-            if code not in ALLOWED or seconds > SECONDS or rss > RSS_KB + path.stat().st_size // 1024:
+            if code not in ALLOWED or seconds > SECONDS * slower or rss > RSS_KB + path.stat().st_size // 1024:
                 first = err.decode("utf-8", "replace").strip().split("\n")[0][:300]
                 fails.append(f"{label}: exit {code}, {seconds:.1f} s, {rss // 1024} MB: {first}")
                 keep = work / f"fail-{len(fails)}.pdf"
