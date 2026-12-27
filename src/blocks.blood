@@ -657,10 +657,16 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     if last == ',' || last == ';' || last == '-' || text[0] >= 'a' && text[0] <= 'z' && b.kind != BLOCK_ITEM && !(b.bold && b.len > 2) {
         return false
     }
+    let (letters, figures) = letters_and_figures(text)
+    if b.count >= 3 && figures * 4 >= letters {
+        // a name over an address
+        return false
+    }
     let ratio = b.size / body
     let next = i + 1
-    if next >= blocks.list.len() && reading.rows[b.first].top > 0.5 * sheet.height {
-        // nothing under it: the last line of a page is no title
+    // a sentence, unless it carries a number, as `Article 3. Scope.` does, or is the bold title of a text
+    let over = next < blocks.list.len() && blocks.list[next].kind == BLOCK_PARAGRAPH && blocks.list[next].len >= 40
+    if last == '.' && figures == 0 && !(b.bold && over) && section_depth(text) == 0 {
         return false
     }
     if ratio >= 1.12 {
@@ -676,8 +682,12 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
         return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2 || alone && b.first < 3
     }
     // papers set the titles of sections in bold a size below the text
-    if ratio < (if b.bold { 0.84 } else { 0.95 }) || next >= blocks.list.len() {
+    if ratio < (if b.bold { 0.84 } else { 0.95 }) {
         return false
+    }
+    if next >= blocks.list.len() {
+        // the page can end under a title, but only its weight says so
+        return b.bold && !profile.bold_body && b.count == 1 && b.len <= 100 && last != ':' && last != '.'
     }
     let sentence = last == '.' && b.len > 60
     let after = b.first + b.count
@@ -689,7 +699,7 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     let followed = (under.kind != BLOCK_LINE || below > 0.6 * body) && !more
     if b.bold && !profile.bold_body {
         // a label in bold introduces a few words, a title a text
-        return b.len <= 160 && !sentence && followed && (last != ':' || prose)
+        return b.len <= 160 && !sentence && followed && (last != ':' && !(text[0] >= 'a' && text[0] <= 'z') || prose)
     }
     let first = reading.rows[b.first]
     let clear = b.first == 0 || first.stands != STANDS_WORD || reading.breaks.contains(b.first) || first.top - reading.rows[b.first - 1].bottom > 0.6 * body
@@ -856,7 +866,9 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         // the same words at the same height on another page, or a line apart that most pages have there
         // `132 Name of the author`, no larger than the text
         let numbered = clear && !rows[i].bold && rows[i].size <= 1.02 * sheet.body_size && has_outer_number(sheet, order.view_of(), rows[i])
-        let runs = outer && (twins >= 1 || numbered) || clear && outer && (alike >= 2 && alike * 5 >= profile.pages * 2 || is_page_number(line.view_of()))
+        // the last line of a page, short and well apart, belongs to the page and not to its text
+        let foot = i + 1 == rows.len() && i > 0 && rows[i].top > 0.9 * height && rows[i].letters <= 60 && rows[i].top - rows[i - 1].bottom > 2.0 * sheet.body_size
+        let runs = foot || outer && (twins >= 1 || numbered) || clear && outer && (alike >= 2 && alike * 5 >= profile.pages * 2 || is_page_number(line.view_of()))
         if runs {
             taken.push(i)
         }
