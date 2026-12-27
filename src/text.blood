@@ -182,6 +182,11 @@ pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: 
     out
 }
 
+/// Whether a text that starts with this byte is neither a word nor a number.
+priv fn is_sign(first: u8) -> bool {
+    !(is_letter(first) || is_digit(first) || (first >= 0xc3 && first <= 0xdf) || first == '(')
+}
+
 /// Appends lines `from..to` in reading order; false, with nothing done, when they already are.
 priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
     if to - from < 2 {
@@ -196,6 +201,7 @@ priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u
     for k in from..to {
         let line = lines.lines[k]
         let start = line.from
+        let first = sheet.pieces.len()
         let box = upright_box(words.words[lines.order[start].to_u64()])
         for i in line.from + 1..line.to + 1 {
             let next = if i < line.to { upright_box(words.words[lines.order[i].to_u64()]) } else { box }
@@ -221,6 +227,17 @@ priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u
             above = box
             start = i
             box = next
+        }
+        // fonts differ in where they say their letters end: a sign in the middle of a line is on it
+        for i in first..sheet.pieces.len() {
+            let p = sheet.pieces[i]
+            for k in std.num.max(first + 1, i) - 1..std.num.min(i + 2, sheet.pieces.len()) {
+                let q = sheet.pieces[k]
+                if k != i && p.len <= 3 && is_sign(sheet.text[p.at]) && !is_sign(sheet.text[q.at]) && p.size > 0.8 * q.size && p.size < 1.25 * q.size && std.f64.max(q.x0 - p.x1, p.x0 - q.x1) < em {
+                    sheet.pieces[i].top = q.top
+                    sheet.pieces[i].bottom = q.bottom
+                }
+            }
         }
     }
     if !beside {

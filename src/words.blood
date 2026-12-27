@@ -166,7 +166,7 @@ priv fn slot(hash: u64, across: u64, down: u64, mask: u64) -> u64 {
 
 priv fn drawn_twice(a: Char, b: Char, pool: [u8]) -> bool {
     // closer than a fraction of the glyph, so real double letters stay
-    let across = std.f64.min(1.0, 0.45 * (a.x1 - a.x0))
+    let across = std.f64.min(1.0, if a.x1 - a.x0 < 0.07 * a.size && mark_of(text_of(pool, a)) != 0 { 0.03 * a.size } else { 0.45 * (a.x1 - a.x0) })
     std.f64.abs(a.x0 - b.x0) < across && std.f64.abs(a.top - b.top) <= std.f64.min(1.0, 0.2 * a.size) && a.size == b.size && a.font == b.font && a.direction == b.direction && std.bytes.eq(text_of(pool, a), text_of(pool, b))
 }
 
@@ -563,7 +563,7 @@ priv fn on_top(a: Placed, b: Placed) -> bool {
 
 /// Drops the blanks drawn over glyphs of another string (padding, or the text under a highlight):
 /// they separate nothing. A blank drawn next to one of its neighbours stays, however tight.
-priv fn drop_covered_blanks(mut run: Vec<Placed>) {
+priv fn drop_covered_blanks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
     let kept: u64 = 0
     let any = false
     for i in 0..run.len() {
@@ -592,6 +592,7 @@ priv fn drop_covered_blanks(mut run: Vec<Placed>) {
         any = any || covered
         run[i].script = covered
     }
+    any = mark_cancelled_blanks(mut run, chars, pool) || any
     if !any {
         return
     }
@@ -606,6 +607,110 @@ priv fn drop_covered_blanks(mut run: Vec<Placed>) {
     run.truncate(kept)
     for i in 0..kept {
         run[i].script = false
+    }
+}
+
+/// Whether the blank `k` follows a letter and is taken back by a kern, so that the letters around it
+/// touch: programs hide such blanks in words.
+@inline
+priv fn is_cancelled(a: Placed, blank: Placed, b: Placed) -> bool {
+    let width = blank.u1 - blank.u0
+    // where letters are set closer than their widths the blank starts before the letter ends
+    width > 0.15 * b.em && b.u0 - blank.u0 < 0.3 * width && b.u0 - a.u1 < 0.05 * b.em && std.f64.abs(blank.u0 - a.u1) < 0.03 * b.em
+}
+
+priv fn is_small_letter(t: [u8]) -> bool {
+    (t.len() == 1 && t[0] >= 'a' && t[0] <= 'z') || (t.len() == 2 && t[0] == 0xc3 && t[1] >= 0xa0)
+}
+
+priv fn continues_word(t: [u8]) -> bool {
+    is_small_letter(t) || (t.len() == 1 && (t[0] == '.' || t[0] == ',' || t[0] == ';' || t[0] == ':' || t[0] == '!' || t[0] == '?' || t[0] == ')'))
+}
+
+/// Marks the cancelled blanks. Only where the other blanks of the line can be seen: in the text layer of
+/// a scan the letters fill the gaps.
+priv fn mark_cancelled_blanks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -> bool {
+    let any = false
+    let from: u64 = 0
+    while from < run.len() {
+        let to = from + 1
+        let open: u64 = 0
+        let closed: u64 = 0
+        while to < run.len() && run[to].group == run[from].group {
+            if run[to - 1].blank && to - 1 > from && !run[to].blank && !run[to - 2].blank {
+                let gap = run[to].u0 - run[to - 2].u1
+                if gap > 0.1 * run[to].em {
+                    open += 1
+                } else if is_cancelled(run[to - 2], run[to - 1], run[to]) {
+                    closed += 1
+                }
+            }
+            to += 1
+        }
+        if closed > 0 && open >= 2 * closed {
+            for k in from + 1..to - 1 {
+                if run[k].blank && !run[k - 1].blank && !run[k + 1].blank && is_cancelled(run[k - 1], run[k], run[k + 1]) {
+                    // inside a word, or before a stop: between words the same kern is only tight
+                    if !is_small_letter(text_of(pool, chars[run[k - 1].index.to_u64()])) || !continues_word(text_of(pool, chars[run[k + 1].index.to_u64()])) {
+                        continue
+                    }
+                    run[k].script = true
+                    any = true
+                }
+            }
+        }
+        from = to
+    }
+    any
+}
+
+/// Puts back glyphs that were drawn in the middle of a line but have a baseline of their own, as the
+/// signs of some mathematical fonts do: what was drawn before and after them stands in one line, with
+/// room between for just them.
+priv fn rejoin_strays(mut run: Vec<Placed>) {
+    let few: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < run.len() {
+        let to = from + 1
+        while to < run.len() && run[to].group == run[from].group {
+            to += 1
+        }
+        if to - from <= 12 {
+            few.push((from, to))
+        }
+        from = to
+    }
+    if few.len() == 0 || run.len() < 4 {
+        return
+    }
+    let last: u64 = 0
+    for p in run {
+        last = std.num.max(last, p.index.to_u64())
+    }
+    // where each character stands in the run; 0 for those that are not in it
+    let at: Vec<u32> = Vec.filled(last + 2, 0u32)
+    for i in 0..run.len() {
+        at[run[i].index.to_u64()] = (i + 1).to_u32()
+    }
+    let moved = false
+    for f in few {
+        for i in f.0..f.1 {
+            let p = run[i]
+            let index = p.index.to_u64()
+            if p.blank || index == 0 || at[index - 1] == 0 || at[index + 1] == 0 {
+                continue
+            }
+            let a = run[at[index - 1].to_u64() - 1]
+            let b = run[at[index + 1].to_u64() - 1]
+            let level = std.f64.abs(a.base - b.base) < 0.1 * a.em && a.group != p.group && b.group != p.group
+            if level && p.em > SMALL * a.em && std.f64.abs(p.base - a.base) < 0.9 * a.em && p.u0 >= a.u1 - 0.1 * a.em && p.u1 <= b.u0 + 0.1 * a.em && b.u0 - a.u1 < (p.u1 - p.u0) + 1.2 * a.em {
+                run[i].group = a.group
+                moved = true
+            }
+        }
+    }
+    if moved {
+        order_lines(mut run, false)
     }
 }
 
@@ -803,6 +908,8 @@ priv fn raise_drop_capitals(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
         let top = big.base - CAPITAL * big.em
         let best: Option<u64> = .None
+        // the text goes on beside it, on the line it stands on or on one between
+        let others = i + 1 < run.len() && run[i + 1].group == big.group && run[i + 1].u0 - big.u1 < 1.5 * run[i + 1].em
         while line > 0 && run[starts[line - 1]].base > top {
             line -= 1
             for k in starts[line]..starts[line + 1] {
@@ -815,9 +922,12 @@ priv fn raise_drop_capitals(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
                     best = .Some(k)
                     break
                 }
+                if begins {
+                    others = true
+                }
             }
         }
-        if best is .Some(k) {
+        if others && best is .Some(k) {
             let g = run[k]
             run[i].group = g.group
             run[i].key = g.key - 0.0001
@@ -1473,11 +1583,12 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                 run.push(next)
             }
             group_baselines(mut run, fixed, frame == 5)
-            drop_covered_blanks(mut run)
+            drop_covered_blanks(mut run, chars, pool)
             if marked {
                 settle_marks(mut run, chars, pool)
             }
             if frame < 4 {
+                rejoin_strays(mut run)
                 raise_drop_capitals(mut run, chars, pool)
                 join_scripts(mut run, chars, pool)
             }
