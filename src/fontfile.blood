@@ -28,13 +28,12 @@ priv fn add_mapping(mut out: Vec<GlyphChar>, glyph: u32, char: u32) {
     }
 }
 
-priv fn format_4(d: [u8], at: u64, offset_from_entry: bool, mut out: Vec<GlyphChar>) {
+priv fn format_4(d: [u8], at: u64, offset_from_entry: bool, mut work: u64, mut out: Vec<GlyphChar>) {
     let segments = be16(d, at + 6).to_u64() / 2
     let ends = at + 14
     let starts = ends + 2 * segments + 2
     let deltas = starts + 2 * segments
     let ranges = deltas + 2 * segments
-    let work: u64 = 0
     for i in 0..segments {
         if ranges + 2 * i + 2 > d.len() || work > MAX_FONT_ENTRIES {
             break
@@ -93,8 +92,8 @@ priv fn format_2(d: [u8], at: u64, mut out: Vec<GlyphChar>) {
 }
 
 /// The (glyph, character) pairs of the Unicode subtables, sorted by glyph, one per glyph: the
-/// highest character wins.
-pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool) -> Vec<GlyphChar> {
+/// highest character wins. `read` counts the pairs gone through.
+pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool, mut read: u64) -> Vec<GlyphChar> {
     let out: Vec<GlyphChar> = []
     let tables = be16(d, 4).to_u64()
     let cmap: u64 = 0
@@ -137,7 +136,7 @@ pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool) -> Vec<GlyphChar> 
         } else if format == 2 {
             format_2(d, at, mut out)
         } else if format == 4 {
-            format_4(d, at, offset_from_entry, mut out)
+            format_4(d, at, offset_from_entry, mut read, mut out)
         } else if format == 6 {
             let first = be16(d, at + 6)
             let n = be16(d, at + 8)
@@ -149,6 +148,10 @@ pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool) -> Vec<GlyphChar> 
             let n = be32at(d, at + 16).to_u64()
             let room = if at + 20 > d.len() { 0 } else { (d.len() - at - 20) / 2 }
             for j in 0..(if n > room { room } else { n }) {
+                read += 1
+                if read > MAX_FONT_ENTRIES {
+                    break
+                }
                 let code = first.to_u64() + j
                 if code <= 0x10ffff {
                     add_mapping(mut out, be16(d, at + 20 + 2 * j), code.to_u32())
@@ -156,10 +159,9 @@ pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool) -> Vec<GlyphChar> 
             }
         } else if format == 12 {
             let groups = be32at(d, at + 12).to_u64()
-            let work: u64 = 0
             for g in 0..groups {
                 let group = at + 16 + 12 * g
-                if group + 12 > d.len() || work > MAX_FONT_ENTRIES {
+                if group + 12 > d.len() || read > MAX_FONT_ENTRIES {
                     break
                 }
                 let start = be32at(d, group).to_u64()
@@ -169,10 +171,10 @@ pub fn truetype_glyph_chars(d: [u8], offset_from_entry: bool) -> Vec<GlyphChar> 
                     continue
                 }
                 loop (code: u64 = start) {
-                    if code > end || work > MAX_FONT_ENTRIES {
+                    if code > end || read > MAX_FONT_ENTRIES {
                         break
                     }
-                    work += 1
+                    read += 1
                     let id = glyph + (code - start)
                     if id <= 0xffffff {
                         add_mapping(mut out, id.to_u32(), code.to_u32())

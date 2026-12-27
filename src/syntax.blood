@@ -496,6 +496,13 @@ priv fn closes_object(d: [u8], i: u64) -> bool {
     keyword_at(d, i, "endobj") || keyword_at(d, i, "stream") || keyword_at(d, i, "endstream")
 }
 
+/// The arena is full: reading on would only take time.
+priv fn Parser.give_up(mut p: Parser, d: [u8], mut o: Objects) {
+    o.full = true
+    p.too_deep = true
+    p.pos = d.len()
+}
+
 priv fn Parser.array(mut p: Parser, d: [u8], mut o: Objects) -> u32 {
     if p.depth >= MAX_NESTING {
         p.too_deep = true
@@ -534,6 +541,10 @@ priv fn Parser.array(mut p: Parser, d: [u8], mut o: Objects) -> u32 {
         // nested dictionary or array can show damage
         let junk = p.junk
         items.push(p.value(d, mut o))
+        if o.full || o.used() + 4 * items.len() >= o.room {
+            p.give_up(d, mut o)
+            break
+        }
         if c != '<' && c != '[' {
             p.junk = junk
         }
@@ -580,7 +591,9 @@ priv fn Parser.dictionary(mut p: Parser, d: [u8], mut o: Objects) -> u32 {
         p.pos = read_name(d, from, mut p.scratch)
         p.check_name(d, from)
         let key = o.text.len()
-        o.text.append_copy(p.scratch.view_of().to_vec())
+        for b in p.scratch {
+            o.text.push(b)
+        }
         let key_len = p.scratch.len()
         let i = skip_space(d, p.pos)
         if at(d, i) == '>' && at(d, i + 1) == '>' {
@@ -591,6 +604,10 @@ priv fn Parser.dictionary(mut p: Parser, d: [u8], mut o: Objects) -> u32 {
         }
         let value = p.value(d, mut o)
         entries.push(Entry { key: key.to_u32(), key_len: key_len.to_u32(), val: value })
+        if o.full || o.used() + 12 * entries.len() >= o.room {
+            p.give_up(d, mut o)
+            break
+        }
     }
     p.depth -= 1
     o.add_dict(entries.view_of())

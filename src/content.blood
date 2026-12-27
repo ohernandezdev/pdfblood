@@ -1,12 +1,9 @@
 // The content stream interpreter (ISO 32000 §8 and §9): characters, painted paths and images.
 namespace pdfblood
 
-pub const MAX_PAGE_CONTENT: u64 = 201_326_592
 pub const MAX_FORM_DEPTH: u64 = 512
 pub const MAX_FORMS: u64 = 20_000
 pub const MAX_SAVED_STATES: u64 = 100_000
-pub const MAX_CHARS: u64 = 1_500_000
-pub const MAX_PATHS: u64 = 600_000
 pub const MAX_SEGMENTS: u64 = 2_000_000
 pub const MAX_OPERANDS: u64 = 4_000_000
 pub const MAX_OPERAND_ITEMS: u64 = 2_000_000
@@ -110,7 +107,6 @@ pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
 pub struct FontStore {
     fonts: Vec<Font> = []
     by_object: Map<u64, u64> = []
-    entries: u64 = 0
 }
 
 pub fn FontStore.new() -> FontStore {
@@ -232,6 +228,8 @@ priv fn resource(mut doc: Document, resources: u32, category: str, name: [u8]) -
     let dict = doc.resolve(resources)
     let group = doc.get(dict, category)
     let n = doc.objs.dict_len(group)
+    // every entry may be looked at
+    let _ = doc.spend(n + doc.objs.dict_len(dict))
     let k = n
     while k > 0 {
         k -= 1
@@ -259,7 +257,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         it.state.has_font = true
         return
     }
-    if it.fonts_loaded >= MAX_PAGE_FONTS || store.entries > 4_000_000 {
+    if it.fonts_loaded >= MAX_PAGE_FONTS || doc.font_bytes > doc.limits.held || doc.work_left == 0 {
         page.limit = true
         it.state.has_font = false
         return
@@ -282,7 +280,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         let before = doc.broken_hits
         let font = load_font(mut doc, dict)
         font.damaged = doc.broken_hits != before
-        store.entries += font.unicode.entries.len() + font.ranges.len() + font.glyphs.len()
+        doc.font_bytes += font.size()
         index = store.fonts.len()
         store.fonts.push(move font)
         store.by_object.insert(cache_key, index)
@@ -296,7 +294,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
 }
 
 /// Shows one string at the current text position.
-priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8], mut need_spacing: bool, mut page: PageContent, rules: Rules) {
+priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8], mut need_spacing: bool, mut page: PageContent, rules: Rules, limits: Limits) {
     let s = it.state
     let th = s.scale * 0.01
     let spacing = s.spacing * th
@@ -326,7 +324,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let .Some(glyph) = step.0 else {
             continue(end)
         }
-        if page.chars.len() >= MAX_CHARS {
+        if page.chars.len() >= limits.chars || page.text.len() > limits.text {
             page.limit = true
             it.stop = true
             break
@@ -418,10 +416,6 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         }
         continue(end)
     }
-    if page.text.len() > 200_000_000 {
-        page.limit = true
-        it.stop = true
-    }
 }
 
 priv fn min4(a: f64, b: f64, c: f64, d: f64) -> f64 {
@@ -437,7 +431,7 @@ priv fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 {
 }
 
 /// `Tj`, `TJ`, `'` and `"`: a string operand, or an array of strings and numbers.
-priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand, mut page: PageContent, rules: Rules) {
+priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand, mut page: PageContent, rules: Rules, limits: Limits) {
     if !it.state.has_font {
         return
     }
@@ -464,7 +458,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
         let from = operand.at.to_u64()
         let bytes: [u8] = it.bytes.view_of()[from..from + operand.len.to_u64()]
         let data: Vec<u8> = bytes.to_vec()
-        it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules)
+        it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
         return
     }
     let from = operand.at.to_u64()
@@ -483,7 +477,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
             let at = item.at.to_u64()
             let bytes: [u8] = it.bytes.view_of()[at..at + item.len.to_u64()]
             let data: Vec<u8> = bytes.to_vec()
-            it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules)
+            it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
             if it.stop {
                 break
             }
@@ -511,7 +505,7 @@ priv fn Interpreter.segment(mut it: Interpreter, op: u8, x: f64, y: f64) {
 }
 
 /// Paints the current path: each subpath becomes a line, a rectangle or a curve.
-priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent) {
+priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, most: u64) {
     if it.path_broken {
         page.limit = true
     }
@@ -526,7 +520,7 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent) 
                 end += 1
             }
             if end - start > 1 {
-                if page.shapes.len() >= MAX_PATHS {
+                if page.shapes.len() >= most {
                     page.limit = true
                     break
                 }
@@ -632,6 +626,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 /// The box an image placed by the CTM covers: the unit square.
 priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent) {
     if page.images.len() >= 100_000 {
+        page.limit = true
         return
     }
     let m = it.state.ctm
@@ -950,11 +945,12 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
     let key = h.to_u64()
     if doc.kept.get_view(key) is .Some(data) {
         it.decoded += data.len()
-        into.append_copy(data.view_of().to_vec())
+        into.append_copy(data)
         return true
     }
-    let room = if it.decoded > MAX_PAGE_CONTENT { 0 } else { MAX_PAGE_CONTENT - it.decoded }
-    let decoded = doc.decode_stream(h, if room > MAX_STREAM { MAX_STREAM } else { room })
+    let most = doc.limits.content
+    let room = if it.decoded > most { 0 } else { most - it.decoded }
+    let decoded = doc.decode_stream(h, if room > doc.limits.stream { doc.limits.stream } else { room })
     if decoded.status & DECODE_UNSUPPORTED != 0 {
         page.failed = .Some(PdfError.new(.UnsupportedFeature, "a stream uses a filter that is not supported"))
         return false
@@ -966,27 +962,21 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
         page.damaged = true
     }
     it.decoded += decoded.data.len()
-    into.append_copy(decoded.data.view_of().to_vec())
+    if decoded.status != 0 && into.len() == 0 {
+        into = std.mem.replace(mut decoded.data, [])
+        return true
+    }
+    into.reserve(decoded.data.len())
+    into.append_copy(decoded.data)
     if decoded.status == 0 {
         // a stream asked for a second time is likely shared by many pages
         let times = (doc.asked.lookup(key) ?? 0) + 1
         doc.asked.insert(key, times)
-        if times > 1 && doc.kept_bytes + decoded.data.len() <= MAX_KEPT {
+        if times > 1 && doc.kept_bytes + decoded.data.len() <= doc.limits.held {
             doc.kept_bytes += decoded.data.len()
             doc.kept.insert(key, std.mem.replace(mut decoded.data, []))
         }
     }
-    true
-}
-
-/// Takes `bytes` of content off what the file may still have interpreted; false, and nothing more
-/// after it, once that is used up.
-priv fn Document.spend(mut doc: Document, bytes: u64) -> bool {
-    if bytes > doc.work_left {
-        doc.work_left = 0
-        return false
-    }
-    doc.work_left -= bytes
     true
 }
 
@@ -1018,7 +1008,10 @@ priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dic
             page.damaged = true
             continue
         }
-        active.push(part)
+        // only a form can be drawn inside itself, and a long list would be searched at every `Do`
+        if doc.objs.lookup(part, "Subtype") != 0 && active.len() < MAX_FORM_DEPTH {
+            active.push(part)
+        }
         if !it.decode(mut doc, part, mut out, mut page) {
             break
         }
@@ -1071,6 +1064,11 @@ priv fn image_kind(mut doc: Document, image: u32) -> u8 {
 
 /// `Do`: draws an image (its box is noted) or enters a form.
 priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
+    if doc.work_left == 0 {
+        page.failed = .Some(out_of_work())
+        it.stop = true
+        return
+    }
     let resources = frames[frames.len() - 1].resources
     let entry = resource(mut doc, resources, "XObject", it.name.view_of())
     let object = doc.resolve(entry)
@@ -1165,6 +1163,7 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
         if it.garbled || (it.in_text && !it.stop) {
             page.damaged = true
         }
+        let _ = doc.spend(CHAR_WORK * (page.chars.len() + page.shapes.len()))
     }
     if doc.broken_hits != broken || info.damaged {
         page.damaged = true
@@ -1381,21 +1380,21 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.segment('h', 0.0, 0.0)
                 }
             } else if c == 'S' {
-                it.paint(PAINT_STROKE, mut page)
+                it.paint(PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'f' || (c == 'F' && rules.has(RULE_FILL_F)) {
-                it.paint(PAINT_FILL, mut page)
+                it.paint(PAINT_FILL, mut page, doc.limits.shapes)
             } else if c == 'B' {
-                it.paint(PAINT_FILL | PAINT_STROKE, mut page)
+                it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 's' {
                 if it.path.len() > 0 {
                     it.segment('h', 0.0, 0.0)
                 }
-                it.paint(PAINT_STROKE, mut page)
+                it.paint(PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'b' {
                 if it.path.len() > 0 {
                     it.segment('h', 0.0, 0.0)
                 }
-                it.paint(PAINT_FILL | PAINT_STROKE, mut page)
+                it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'n' {
                 it.clear_path()
             } else if c == 'q' {
@@ -1432,7 +1431,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     if c == '\'' || rules.has(RULE_QUOTE_LINE) {
                         it.next_line(0.0, 0.0 - it.state.leading)
                     }
-                    it.show(store, text, mut page, rules)
+                    it.show(store, text, mut page, rules, doc.limits)
                 }
                 it.drop_operands(need, floor)
             } else if c == 'g' || c == 'G' {
@@ -1472,7 +1471,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     let text = it.operands[it.operands.len() - 1]
                     let wanted = if second == 'j' { OPERAND_STRING } else { OPERAND_ARRAY }
                     if text.kind == wanted {
-                        it.show(store, text, mut page, rules)
+                        it.show(store, text, mut page, rules, doc.limits)
                     }
                     it.drop_operands(1, floor)
                 } else if second == 'd' || second == 'D' {
@@ -1566,14 +1565,14 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 }
                 it.drop_operands(4, floor)
             } else if c == 'f' && second == '*' {
-                it.paint(PAINT_FILL, mut page)
+                it.paint(PAINT_FILL, mut page, doc.limits.shapes)
             } else if c == 'B' && second == '*' {
-                it.paint(PAINT_FILL | PAINT_STROKE, mut page)
+                it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'b' && second == '*' {
                 if it.path.len() > 0 {
                     it.segment('h', 0.0, 0.0)
                 }
-                it.paint(PAINT_FILL | PAINT_STROKE, mut page)
+                it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'E' && second == 'T' {
                 it.in_text = false
             } else if c == 'B' && second == 'T' {

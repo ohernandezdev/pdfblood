@@ -52,12 +52,22 @@ pub struct Objects {
     items: Vec<u32>
     entries: Vec<Entry>
     streams: Vec<StreamData>
-    /// Set once the arena holds `MAX_NODES`; further objects read as null.
+    /// The most bytes the arena may hold.
+    room: u64 = LEAST_ARENA
+    /// Set once it holds them; further objects read as null.
     full: bool = false
 }
 
-pub const MAX_NODES: u64 = 6_000_000
-pub const MAX_OBJECT_TEXT: u64 = 256_000_000
+/// The room of an arena nobody set another for: two million small objects and their text.
+pub const LEAST_ARENA: u64 = 67_108_864
+/// Offsets into the text pool are 32 bits wide.
+pub const MOST_ARENA: u64 = 3_000_000_000
+
+/// The bytes the arena's contents take.
+@inline
+pub fn Objects.used(o: Objects) -> u64 {
+    24 * o.nodes.len() + o.text.len() + 4 * o.items.len() + 12 * o.entries.len() + 32 * o.streams.len()
+}
 
 pub fn Objects.new() -> Objects {
     let nodes: Vec<Node> = []
@@ -66,7 +76,7 @@ pub fn Objects.new() -> Objects {
 }
 
 pub fn Objects.add(mut o: Objects, node: Node) -> u32 {
-    if o.nodes.len() >= MAX_NODES || o.text.len() >= MAX_OBJECT_TEXT {
+    if o.full || o.used() >= o.room {
         o.full = true
         return 0
     }
@@ -92,8 +102,14 @@ pub fn Objects.add_ref(mut o: Objects, num: u32, gen: u32) -> u32 {
 
 /// A name or a string: the bytes are copied to the text pool.
 pub fn Objects.add_bytes(mut o: Objects, kind: Kind, bytes: [u8]) -> u32 {
+    if o.full || o.used() + bytes.len() >= o.room {
+        o.full = true
+        return 0
+    }
     let at = o.text.len().to_u32()
-    o.text.append_copy(bytes.to_vec())
+    for b in bytes {
+        o.text.push(b)
+    }
     o.add(Node { kind, a: at, b: bytes.len().to_u32(), v: 0 })
 }
 
@@ -141,13 +157,17 @@ pub fn Objects.is_null(o: Objects, h: u32) -> bool {
     o.node(h).kind == .Null
 }
 
+/// Numbers read as integers stay within this, as `read_number` keeps them, so that adding an index to one cannot
+/// overflow.
+pub const MAX_INTEGER: f64 = 1000000000000000000.0
+
 /// The value of an integer, or of a real truncated toward zero.
 pub fn Objects.int(o: Objects, h: u32) -> Option<i64> {
     let n = o.node(h)
     if n.kind == .Int {
         .Some(n.v.to_i64())
     } else if n.kind == .Real {
-        .Some(std.f64.from_bits(n.v).to_i64())
+        .Some(std.f64.min(std.f64.max(std.f64.from_bits(n.v), 0.0 - MAX_INTEGER), MAX_INTEGER).to_i64())
     } else {
         .None
     }
@@ -293,7 +313,13 @@ pub fn Objects.stream_data(o: Objects, h: u32) -> Option<StreamData> {
 /// Points a name or string at new bytes (after decryption).
 pub fn Objects.replace_bytes(mut o: Objects, h: u32, bytes: [u8]) {
     let i = h.to_u64()
-    if i >= o.nodes.len() || o.text.len() >= MAX_OBJECT_TEXT {
+    if i >= o.nodes.len() {
+        return
+    }
+    if o.used() + bytes.len() >= o.room {
+        // what is there is still encrypted: better no text than that
+        o.full = true
+        o.nodes[i].b = 0
         return
     }
     let at = o.text.len().to_u32()

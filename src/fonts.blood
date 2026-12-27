@@ -14,6 +14,8 @@ const CID_COLLECTION: u8 = 3
 const CID_NONE: u8 = 4
 
 const NO_TEXT: u32 = 0xffffffff
+/// Work of one entry of a font's tables: it is read, sorted and looked up.
+const ENTRY_WORK: u64 = 16
 
 @derive(Copy)
 pub struct Piece {
@@ -79,6 +81,11 @@ pub struct Font {
     /// Vertical fonts only: the horizontal widths, for the default position vector.
     across: Vec<WidthRange> = []
     across_default: f64 = 1000.0
+}
+
+/// About how many bytes its tables hold.
+pub fn Font.size(f: Font) -> u64 {
+    8192 + 16 * f.unicode.entries.len() + f.unicode.pool.len() + f.pool.len() + 40 * (f.ranges.len() + f.across.len()) + 8 * f.glyphs.len()
 }
 
 priv fn Font.piece_of(mut f: Font, from: u64) -> Piece {
@@ -357,11 +364,11 @@ priv fn afm_name(g: AfmGlyph, mut out: Vec<u8>) {
 // ---- Loading ----
 
 /// The bytes of a stream, or nothing.
-priv fn stream_bytes(mut doc: Document, h: u32, limit: u64) -> Vec<u8> {
+priv fn stream_bytes(mut doc: Document, h: u32) -> Vec<u8> {
     if doc.objs.kind(h) != .Stream {
         return []
     }
-    let decoded = doc.decode_stream(h, limit)
+    let decoded = doc.decode_stream(h, doc.limits.stream)
     if decoded.status & DECODE_LIMIT != 0 {
         doc.limit_hits += 1
     }
@@ -448,6 +455,7 @@ priv fn Font.set_from_name(mut f: Font, code: u64, name: [u8], zapf: bool) {
 /// `/Differences`: a code followed by the names of it and the codes after it.
 priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: Vec<Vec<u8>>, zapf: bool) {
     let n = doc.objs.array_len(array)
+    let _ = doc.spend(ENTRY_WORK * n)
     let code: i64 = 0
     for i in 0..(if n > 100_000 { 100_000 } else { n }) {
         let item = doc.item(array, i)
@@ -465,8 +473,10 @@ priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: 
 }
 
 priv fn Font.to_unicode(mut f: Font, mut doc: Document, stream: u32) {
-    let data = stream_bytes(mut doc, stream, MAX_STREAM)
+    let data = stream_bytes(mut doc, stream)
+    f.unicode.room = doc.limits.held
     f.unicode.parse(data.view_of())
+    let _ = doc.spend(ENTRY_WORK * f.unicode.entries.len())
     f.unicode.finish()
     if f.unicode.cut {
         doc.limit_hits += 1
@@ -530,7 +540,7 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
     if !has_encoding && standard is .None {
         let program = doc.get(descriptor, "FontFile")
         if doc.objs.kind(program) == .Stream {
-            let data = stream_bytes(mut doc, program, MAX_STREAM)
+            let data = stream_bytes(mut doc, program)
             let length = doc.get_int(program, "Length1") ?? 0
             let n = if length > 0 && length.to_u64() < data.len() { length.to_u64() } else { data.len() }
             let entries = type1_encoding(data.view_of()[0..n])
@@ -742,6 +752,11 @@ priv fn Font.width_list(mut f: Font, mut doc: Document, array: u32, values: u64)
     let n = doc.objs.array_len(array)
     let i: u64 = 0
     while i < n {
+        // an array may be given again and again among the elements
+        if !doc.spend(2 * ENTRY_WORK) {
+            doc.limit_hits += 1
+            return
+        }
         if f.ranges.len() >= 600_000 {
             doc.limit_hits += 1
             return
@@ -751,6 +766,7 @@ priv fn Font.width_list(mut f: Font, mut doc: Document, array: u32, values: u64)
         let first = doc.objs.int(first_h)
         if doc.objs.kind(second) == .Array {
             let m = doc.objs.array_len(second)
+            let _ = doc.spend(ENTRY_WORK * m)
             let k: u64 = 0
             let j: u64 = 0
             while j + values <= m && f.ranges.len() < 600_000 {
@@ -806,7 +822,7 @@ priv fn Font.load_cmap(mut f: Font, mut doc: Document, encoding: u32, name: [u8]
         return
     }
     if doc.objs.kind(encoding) == .Stream && doc.rules.has(RULE_EMBEDDED_CMAP) {
-        let data = stream_bytes(mut doc, encoding, MAX_STREAM)
+        let data = stream_bytes(mut doc, encoding)
         let map = CMap {}
         parse_embedded_cmap(data.view_of(), mut map)
         map.reread = doc.rules.has(RULE_CMAP_RESYNC)
@@ -895,8 +911,13 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
     if same_bytes(ordering, "Identity") || same_bytes(ordering, "UCS") {
         let program = doc.get(descriptor, "FontFile2")
         if doc.objs.kind(program) == .Stream {
-            let data = stream_bytes(mut doc, program, MAX_STREAM)
-            f.glyphs = truetype_glyph_chars(data.view_of(), doc.rules.has(RULE_CMAP4))
+            let data = stream_bytes(mut doc, program)
+            let read: u64 = 0
+            f.glyphs = truetype_glyph_chars(data.view_of(), doc.rules.has(RULE_CMAP4), mut read)
+            let _ = doc.spend(ENTRY_WORK * read)
+            if read >= MAX_FONT_ENTRIES {
+                doc.limit_hits += 1
+            }
             f.cid_text = CID_TRUETYPE
         }
         return
