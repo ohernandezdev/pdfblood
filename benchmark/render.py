@@ -12,6 +12,8 @@ ROOT = HERE.parent
 SPEED = json.loads((HERE / "results.json").read_text())
 QUALITY = json.loads((HERE / "quality.json").read_text())
 ENGINES = ["pdfblood", "PyMuPDF4LLM", "opendataloader", "pdfplumber", "PyMuPDF", "pdftotext", "MarkItDown"]
+# the npm page of the package shows the README too, and there a picture needs its whole address
+PICTURES = "https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs"
 TASKS = {"text": "Plain text", "tables": "Tables", "markdown": "Markdown with tables"}
 
 
@@ -123,7 +125,7 @@ def quality_source() -> str:
 
 def chart_words() -> str:
     parts = [f"{r['engine']} {seconds(r['seconds'])} and {number(r['peak_mb'])} MB" for r in rows("markdown")]
-    return f"![Time and peak memory to turn {SPEED['pages']} pages into Markdown: {'; '.join(parts)}](docs/speed.svg)"
+    return f"![Time and peak memory to turn {SPEED['pages']} pages into Markdown: {'; '.join(parts)}]({PICTURES}/speed.svg)"
 
 
 def chart() -> str:

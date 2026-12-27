@@ -41,7 +41,7 @@ To try it without installing: `npx -y pdfblood read report.pdf`. You can also [b
 
 ## What comes out
 
-![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](docs/example.png)
+![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/example.png)
 
 The page is from a public report to the US Congress. The output, as text:
 
@@ -75,7 +75,7 @@ The quality test is our own: [how it was done, and the full comparison](docs/ben
 Java tools is not counted; that of pdfblood is.
 
 <!-- numbers: chart -->
-![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.55 s and 15 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](docs/speed.svg)
+![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.55 s and 15 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)
 <!-- end -->
 
 <!-- numbers: speed -->
@@ -148,7 +148,7 @@ inbox/invoice.pdf	1	text	-
 - It does no OCR: it names the pages that need it.
 - It does not edit or write PDFs.
 - It runs on Linux (x86-64, arm64) and on macOS 15 or later on Apple silicon.
-- It is version 0.1.0, written in a language that is still pre-alpha.
+- It is version 0.1.1, written in a language that is still pre-alpha.
 
 ## Commands
 
