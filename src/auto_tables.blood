@@ -310,7 +310,9 @@ priv fn is_currency(t: [u8]) -> bool {
 priv fn leads_text(ink: Ink, a: Atom, b: Atom) -> bool {
     let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
     let gap = (b.x0 - a.x1) / (a.bottom - a.top)
-    gap < 14.0 && is_currency(t) && b.value || gap < 8.0 && !b.value && is_bullet(t)
+    // fonts that name their characters wrongly turn a currency into another sign
+    let sign = is_currency(t) || t.len() == 1 && t[0] == '!'
+    gap < 14.0 && sign && b.value || gap < 8.0 && !b.value && is_bullet(t)
 }
 
 /// `(a)`, `(1)` or `[2]`, which at the start of a line opens a note, or the letter that stands for a
@@ -1704,7 +1706,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             looks.head = std.f64.max(looks.head, filled_in[r].to_f64() / cells.to_f64())
         }
     }
-    looks.rows = rows
+    looks.rows = row_cuts.len() - 1 - first_cut
     looks.cols = columns
     for f in filled_in {
         if f >= 2 {
@@ -1967,6 +1969,12 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
             if taken >= 3 {
                 breaks = 0
                 holds = 1
+            }
+        }
+        // a label of two lines with its figures on the second, under a row that has its own
+        if breaks == 0 && holds == 0 && a.values && b.to - b.from == 1 && spots[b.from].from == 0 && spots[b.from].to == 0 && i + 1 < lines.len() && lines[i + 1].values && spots[lines[i + 1].from].from == 0 {
+            if line_break(ink, area, area.segs[spots[b.from].seg], area.segs[spots[lines[i + 1].from].seg], widest[0], rights[0]) == LINE_GOES_ON {
+                breaks = 1
             }
         }
         let height = a.bottom - a.top
@@ -3970,7 +3978,134 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     }
     accept(page, centres, shaded, nothing, false, settings, rules, mut found, mut work)?
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
+    join_parts(ink, mut found)
     found
+}
+
+/// Joins two tables that are one, cut where the title of a group or an empty row stands: the lower
+/// one has the same columns at the same places and starts with figures, without a heading of its own,
+/// and nothing but such titles lies between them. The titles become rows.
+priv fn join_parts(ink: Ink, mut found: Tables) {
+    if found.tables.len() < 2 {
+        return
+    }
+    let all: Vec<Atom> = []
+    for a in ink.atoms {
+        all.push(a)
+    }
+    let area = build_region(ink, [], move all)
+    let i: u64 = 1
+    while i < found.tables.len() {
+        let a = found.tables[i - 1].clone()
+        let b = found.tables[i].clone()
+        let titles: Vec<Seg> = []
+        if !goes_on_below(ink, area, found.text, a, b, mut titles) {
+            i += 1
+            continue
+        }
+        for s in titles {
+            let at = found.text.len()
+            for k in s.from..s.to {
+                if k > s.from {
+                    found.text.push(' ')
+                }
+                for j in area.atoms[k].at..area.atoms[k].at + area.atoms[k].len {
+                    found.text.push(ink.text[j])
+                }
+            }
+            a.cells.push(CellText { present: true, at, len: found.text.len() - at })
+            for _ in 1..a.cols {
+                a.cells.push(CellText { present: true, at, len: 0 })
+            }
+            a.tops.push(s.top)
+        }
+        for c in b.cells {
+            a.cells.push(c)
+        }
+        for t in b.tops {
+            a.tops.push(t)
+        }
+        // the columns of the longer part are the surer ones
+        if b.rows > a.rows {
+            a.lefts = b.lefts.clone()
+        }
+        a.rows += titles.len() + b.rows
+        a.box.x0 = std.f64.min(a.box.x0, b.box.x0)
+        a.box.x1 = std.f64.max(a.box.x1, b.box.x1)
+        a.box.y1 = b.box.y1
+        let kept: Vec<Table> = []
+        for k in 0..found.tables.len() {
+            if k + 1 == i {
+                kept.push(a.clone())
+            } else if k != i {
+                kept.push(found.tables[k].clone())
+            }
+        }
+        found.tables = kept
+    }
+}
+
+priv fn goes_on_below(ink: Ink, area: Region, text: Vec<u8>, a: Table, b: Table, mut titles: Vec<Seg>) -> bool {
+    if a.cols != b.cols || a.cols < 2 || a.lefts.len() != a.cols || b.lefts.len() != b.cols || std.f64.abs(a.box.x0 - b.box.x0) > 6.0 || std.f64.abs(a.box.x1 - b.box.x1) > 6.0 {
+        return false
+    }
+    // a row starts with its label and holds figures and nothing else
+    let figures: u64 = 0
+    for c in 0..b.cols {
+        let t = b.cells[c]
+        if t.len == 0 {
+            if c == 0 {
+                return false
+            }
+            continue
+        }
+        let digits = false
+        let letters = false
+        for k in t.at..t.at + t.len {
+            digits = digits || is_digit(text[k])
+            letters = letters || is_letter(text[k])
+        }
+        if c == 0 && !letters || c > 0 && (letters || !digits) {
+            return false
+        }
+        if c > 0 {
+            figures += 1
+        }
+    }
+    if figures == 0 {
+        return false
+    }
+    // DBG "join? ${a.box.y1} ${b.box.y0} ${a.lefts} ${b.lefts}"
+    let near = a.box.y1
+    for l in area.lines {
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let middle = (s.top + s.bottom) * 0.5
+            if middle <= a.box.y1 || middle >= b.box.y0 || s.x1 < a.box.x0 || s.x0 > a.box.x1 {
+                continue
+            }
+            // DBG "  between ${s.x0} ${s.x1} ${s.top} ${s.bottom} near $near n ${l.1 - l.0}"
+            // a title at the left that the first figures leave room for, no more than an empty row away
+            if l.1 - l.0 > 1 || s.x0 > a.box.x0 + 3.0 * (s.bottom - s.top) || s.x1 > a.box.x0 + 0.6 * (a.box.x1 - a.box.x0) || opens_title(ink, area, s) || s.top - near > 2.5 * (s.bottom - s.top) || titles.len() == 2 {
+                return false
+            }
+            titles.push(s)
+            near = s.bottom
+        }
+    }
+    let height = (b.box.y1 - b.box.y0) / b.rows.to_f64()
+    if b.box.y0 - near > 1.2 * height {
+        return false
+    }
+    // the columns lie where they lay above
+    for c in 1..a.cols {
+        let width = (if c + 1 < a.cols { a.lefts[c + 1] } else { a.box.x1 }) - a.lefts[c]
+        // the gap after the labels is as wide as the longest of them allows
+        if std.f64.abs(a.lefts[c] - b.lefts[c]) > (if c == 1 { 0.8 } else { 0.4 }) * width {
+            return false
+        }
+    }
+    true
 }
 
 /// Drops the table that a much larger one covers whole; false when it is not covered or holds two
