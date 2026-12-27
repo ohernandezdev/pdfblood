@@ -85,6 +85,10 @@ priv fn is_value(t: [u8]) -> bool {
     let letters: u64 = 0
     let dashes: u64 = 0
     let i: u64 = 0
+    // `R50` or `Q4` is a name
+    if t.len() > 0 && is_letter(t[0]) {
+        return false
+    }
     while i < t.len() {
         let c = t[i]
         if is_digit(c) {
@@ -309,10 +313,11 @@ priv fn leads_text(ink: Ink, a: Atom, b: Atom) -> bool {
     gap < 14.0 && is_currency(t) && b.value || gap < 8.0 && !b.value && is_bullet(t)
 }
 
-/// `(a)`, `(1)` or `[2]`, which at the start of a line opens a note.
+/// `(a)`, `(1)` or `[2]`, which at the start of a line opens a note, or the letter that stands for a
+/// hollow bullet.
 priv fn opens_note(ink: Ink, a: Atom) -> bool {
     let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
-    (t[0] == '(' || t[0] == '[') && t.len() <= 4 && is_enumerator(t)
+    (t[0] == '(' || t[0] == '[') && t.len() <= 4 && is_enumerator(t) || t.len() == 1 && t[0] == 'o' 
 }
 
 /// Whether `b` is the end of the figure `a`: a percent sign, a closing bracket or a currency sign
@@ -2128,6 +2133,21 @@ priv fn agreement(mut values: Vec<f64>, slack: f64) -> f64 {
     best.to_f64() / values.len().to_f64()
 }
 
+/// The value of a text of one to three figures; 0 for any other.
+priv fn small_number(t: [u8]) -> u64 {
+    if t.len() > 3 {
+        return 0
+    }
+    let n: u64 = 0
+    for c in t {
+        if !is_digit(c) {
+            return 0
+        }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
+}
+
 /// How well the text keeps to its columns, and what else tells a table from other things.
 priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, height: f64, mut looks: Looks) {
     let good: u64 = 0
@@ -2137,6 +2157,9 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
         let rights: Vec<f64> = []
         let middles: Vec<f64> = []
         let numbers = true
+        // `4`, `5`, `6`: the numbers of the lines
+        let counting = c == 0
+        let count: u64 = 0
         for p in spots {
             if p.from != c || p.to != c {
                 continue
@@ -2147,11 +2170,14 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
             middles.push((s.core + s.x1) * 0.5)
             let a = area.atoms[s.from]
             numbers = numbers && s.to - s.from == 1 && is_enumerator(ink.text.view_of()[a.at..a.at + a.len])
+            let n = if s.to - s.from == 1 { small_number(ink.text.view_of()[a.at..a.at + a.len]) } else { 0u64 }
+            counting = counting && n > 0 && (count == 0 || n == count + 1)
+            count = n
         }
         if lefts.len() < 2 {
             continue
         }
-        if numbers {
+        if numbers || counting && lefts.len() >= 3 {
             looks.numbering += 1
         }
         judged += 1
@@ -2204,6 +2230,10 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         if l.cols - l.numbering < 2 || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 {
             return false
         }
+        // the key of a chart in its frame
+        if l.values == 0 && l.bands < 2 && l.rows < 4 {
+            return false
+        }
         // the boxes of a diagram between two lines
         if l.values == 0 && l.bands <= 2 && l.filled * 10 < l.cells * 7 {
             return false
@@ -2233,6 +2263,36 @@ priv fn goes_beyond_text(area: Region, box: Box4) -> bool {
         }
     }
     false
+}
+
+/// Curves and slanted lines in a region: a figure has them, a table hardly ever.
+priv fn figure_marks(page: PageContent, box: Box4) -> u64 {
+    let n: u64 = 0
+    for s in page.shapes {
+        if s.x1 < box.x0 || s.x0 > box.x1 || s.bottom < box.y0 || s.top > box.y1 || s.paint & (PAINT_FILL | PAINT_STROKE) == 0 {
+            continue
+        }
+        if s.kind == SHAPE_LINE && s.x1 - s.x0 > 1.0 && s.bottom - s.top > 1.0 {
+            n += 1
+        }
+        if s.kind == SHAPE_CURVE && s.count >= 2 {
+            // a stepped outline is no curve
+            for k in s.first.to_u64() + 1..s.first.to_u64() + s.count.to_u64() {
+                let a = page.points[k - 1]
+                let b = page.points[k]
+                if std.f64.abs(a.x - b.x) > 0.5 && std.f64.abs(a.y - b.y) > 0.5 {
+                    n += 1
+                    break
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Whether a region found is part of a figure: three such marks where there are few filled cells.
+priv fn in_figure(page: PageContent, box: Box4, l: Looks) -> bool {
+    (l.filled < 24 || l.filled * 10 < l.cells * 6) && figure_marks(page, box) >= 3
 }
 
 /// Whether a line of a chart runs through a region: a curve of many points or a slanted line over
@@ -2325,7 +2385,7 @@ priv fn is_contents(ink: Ink, atoms: Vec<Atom>, two: bool) -> bool {
     if first.1 - first.0 == 1 && area.segs[first.0].x0 > (area.segs[area.lines[area.lines.len() - 1].1 - 1].x0 - 100.0) && !area.segs[first.0].value {
         return false
     }
-    numbers >= (if two { 2u64 } else { 5u64 }) && numbers * 10 >= area.lines.len() * 6 && texts * 10 >= numbers * 9
+    numbers >= (if two || part > 0 { 2u64 } else { 5u64 }) && numbers * 10 >= area.lines.len() * 6 && texts * 10 >= numbers * 9
 }
 
 /// Whether rows found by their alignment alone are a table. Stricter: nothing drawn vouches for it.
@@ -2994,6 +3054,27 @@ priv fn head_groups(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
     true
 }
 
+/// Whether each part of a line stands over one column after the first, no two over the same.
+priv fn heads_each(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
+    let before: u64 = 0
+    for k in p.from..p.to {
+        let s = area.segs[k]
+        let hits: u64 = 0
+        let at: u64 = 0
+        for c in 0..columns.len() {
+            if s.x1 > columns[c].x0 && s.core < columns[c].x1 {
+                hits += 1
+                at = c
+            }
+        }
+        if hits != 1 || at <= before {
+            return false
+        }
+        before = at
+    }
+    true
+}
+
 /// Where columns part, half-way between them, with the outer sides.
 priv fn middles_between(columns: Vec<Strip>) -> Vec<f64> {
     let out: Vec<f64> = []
@@ -3052,6 +3133,8 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
     // DBG "gutters $gutters"
     let pieces = page_pieces(area, prose, gutters)
     let out: Vec<Box4> = []
+    // where the last region ended
+    let floor: u64 = 0
     let i: u64 = 0
     while i < pieces.len() {
         let first = pieces[i]
@@ -3154,12 +3237,12 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             let start = i
             // one step further up while only a title of the first rows has been met
             let at = i
-            while at > 0 && pieces[at - 1].lane == first.lane && i - at < 4 && !pieces[at - 1].prose {
+            while at > floor && pieces[at - 1].lane == first.lane && i - at < 4 && !pieces[at - 1].prose {
                 let p = pieces[at - 1]
                 let s = area.segs[p.from]
                 let height = p.bottom - p.top
                 let columns = text_columns(run.view_of())
-                if p.to - p.from > 1 && pieces[at].top - p.bottom < 1.5 * height && head_groups(area, p, columns) {
+                if p.to - p.from > 1 && pieces[at].top - p.bottom < 2.5 * height && (head_groups(area, p, columns) || heads_each(area, p, columns)) {
                     at -= 1
                     start = at
                     continue
@@ -3179,11 +3262,11 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
                     }
                     break
                 }
-                if !heads_columns(area, pieces[start], columns, s, pieces[start].top - p.bottom < 0.6 * height) {
-                    break
+                if heads_columns(area, pieces[start], columns, s, pieces[start].top - p.bottom < 0.6 * height) {
+                    start = at
                 }
-                start = at
             }
+            floor = last + 1
             i = start
             let first = pieces[i]
             let box = Box4 { x0: run[0].x0, y0: first.top, x1: run[0].x1, y1: pieces[last].bottom }
@@ -3440,7 +3523,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
         // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1)}"
-        if looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
+        if in_figure(page, box, looks) || looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
             continue
         }
         if !is_open_table(looks, mine.len() > 1) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
@@ -3645,7 +3728,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
-        if (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
+        if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
             continue
         }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
