@@ -29,6 +29,8 @@ pub struct Fragment {
     /// Written right to left.
     rtl: bool
     stands: u8 = 0
+    /// Stands beside two or more lines of smaller text.
+    tall: bool = false
 }
 
 /// A row of pieces: `count` entries of the order list from `first`.
@@ -90,6 +92,56 @@ pub fn order_of_values(a: f64, b: f64) -> std.Ordering {
 /// long as the row does not grow much taller than its tallest piece. Lines of neighbouring columns
 /// that are set out of step would otherwise chain into one.
 pub fn rows_of(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
+    let tall: Vec<u32> = []
+    let plain: Vec<u32> = []
+    for m in members {
+        if sheet.pieces[m.to_u64()].tall {
+            tall.push(m)
+        } else {
+            plain.push(m)
+        }
+    }
+    let rows = level_rows(sheet, plain.view_of(), mut order)
+    if tall.len() > 0 {
+        // an icon or a large word would tie the lines beside it into one
+        for row in level_rows(sheet, tall.view_of(), mut order) {
+            rows.push(row)
+        }
+        rows.sort_by { a, b =>
+            let x = order_of_values(a.top, b.top)
+            if x == std.Ordering.Equal { order_of_values(a.x0, b.x0) } else { x }
+        }
+    }
+    rows
+}
+
+/// Finds the pieces that stand beside several lines of smaller text.
+pub fn mark_tall(mut sheet: Sheet) {
+    let marked: u64 = 0
+    for i in 0..sheet.pieces.len() {
+        let t = sheet.pieces[i]
+        let height = t.bottom - t.top
+        if t.stands != STANDS_WORD || height < 1.8 * sheet.body_size || marked >= 200 {
+            continue
+        }
+        let high = t.bottom
+        let low = t.top
+        for p in sheet.pieces {
+            let middle = (p.top + p.bottom) * 0.5
+            if p.stands == STANDS_WORD && p.len > 0 && middle > t.top && middle < t.bottom && p.bottom - p.top < 0.6 * height {
+                high = std.f64.min(high, p.bottom)
+                low = std.f64.max(low, p.top)
+            }
+        }
+        // the highest of them ends before the lowest starts: two lines
+        if high <= low {
+            sheet.pieces[i].tall = true
+            marked += 1
+        }
+    }
+}
+
+priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
     let sorted: Vec<u32> = members.to_vec()
     sorted.sort_by { a, b =>
         let p = sheet.pieces[a.to_u64()]
@@ -708,6 +760,79 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
         }
         out.rows.push(moved)
     }
+}
+
+/// Moves the notes at the foot of a column behind the rest of the page: the text of the column
+/// goes on in the next one. They are smaller than the text, and a rule or their mark shows where
+/// they start.
+pub fn move_notes(sheet: Sheet, mut reading: Reading) {
+    let em = sheet.body_size
+    let n = reading.rows.len()
+    let edges: Vec<u64> = [0]
+    for b in reading.breaks {
+        if b > edges[edges.len() - 1] && b < n {
+            edges.push(b)
+        }
+    }
+    edges.push(n)
+    // (first, end) of each group of notes
+    let notes: Vec<(u64, u64)> = []
+    for e in 0..edges.len() - 1 {
+        let from = edges[e]
+        let to = edges[e + 1]
+        let k = to
+        while k > from && reading.rows[k - 1].stands == STANDS_WORD && reading.rows[k - 1].size <= 0.93 * em {
+            k -= 1
+        }
+        if k == to || k == from || to == n || reading.rows[k - 1].stands != STANDS_WORD || std.f64.abs(reading.rows[k - 1].size - em) > 0.07 * em {
+            continue
+        }
+        // only when the text goes on higher up, in another column
+        if reading.rows[to].top > reading.rows[k].top {
+            continue
+        }
+        let head = reading.rows[k]
+        let above = reading.rows[k - 1].bottom
+        let ruled = for r in sheet.rules {
+            if r.pos >= above - 0.2 * em && r.pos <= head.top + 0.5 * em && r.start < head.x1 && r.end > head.x0 {
+                break true
+            }
+        } else {
+            false
+        }
+        let first = sheet.pieces[reading.order[head.first].to_u64()]
+        let c = sheet.text[first.at]
+        let marked = (is_digit(c) || c == '*' || c == 0xe2 && first.len == 3) && head.top - above > 0.4 * em
+        if ruled || marked {
+            notes.push((k, to))
+        }
+    }
+    if notes.len() == 0 {
+        return
+    }
+    let rows: Vec<Row> = []
+    let breaks: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..n {
+        while next < notes.len() && i >= notes[next].1 {
+            next += 1
+        }
+        if edges.contains(i) {
+            breaks.push(rows.len())
+        }
+        if next < notes.len() && i >= notes[next].0 {
+            continue
+        }
+        rows.push(reading.rows[i])
+    }
+    for group in notes {
+        breaks.push(rows.len())
+        for i in group.0..group.1 {
+            rows.push(reading.rows[i])
+        }
+    }
+    reading.rows = move rows
+    reading.breaks = move breaks
 }
 
 // ---- What stands apart ----
