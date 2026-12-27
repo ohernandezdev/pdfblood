@@ -33,7 +33,11 @@ pdfblood info     FILE... [--jsonl]
 pdfblood --licenses | --version | --help
 ```
 
-- `FILE` is a PDF, a directory (its `.pdf` files by name; `--recursive` goes further down) or `-` for standard input.
+- `FILE` is a PDF, a directory (its `.pdf` files by name; `--recursive` goes further down) or `-` for standard input,
+  which can be named once. In a directory, a `.pdf` name that is not a regular file is reported, not opened, and links
+  to directories are not followed (which is said).
+- In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
+  backslash is doubled, so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
   order and does not depend on `N`.
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
@@ -47,6 +51,9 @@ pdfblood --licenses | --version | --help
 that cannot be read gives a record with `"page": null` and does not stop the others.
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
+That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the
+file ends in or whose checksum does not match, and objects or content holding bytes no PDF writer puts there. A change
+that leaves the file well formed, such as a letter lost inside a string, cannot be told from the original.
 
 | Status | Meaning |
 |---|---|
@@ -68,10 +75,10 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 
 | Rule | Default behaviour |
 |---|---|
-| `gap` | the gap that splits words follows the size and letter spacing of each line, not a fixed 3 pt; beside Chinese and Japanese characters it is wider |
+| `gap` | the gap that splits words follows the size and letter spacing of each line, not a fixed 3 pt; beside Chinese and Japanese characters it is wider, and labels set half a size apart stay whole |
 | `columns` | `text` reads columns one after another |
 | `direction` | rotated, upside-down and mirrored text reads in its own direction |
-| `baseline` | subscripts and superscripts join their line |
+| `baseline` | subscripts and superscripts join their line; a superscript over a subscript stays apart; a footnote mark is a word of its own |
 | `fake-bold` | glyphs drawn twice almost in place count once |
 | `empty-glyph` | glyphs without text make no empty words |
 | `exact-gap` | a gap equal to the tolerance does not depend on rounding |
@@ -83,6 +90,18 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept |
+| `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
+
+### Known differences under `--compat pdfplumber`
+
+- CID to Unicode for the Chinese, Japanese and Korean collections comes from the publisher's `cid2code.txt`. For a few
+  rare CIDs it gives another radical or compatibility character than pdfplumber's tables, or a character where
+  pdfplumber prints `(cid:N)`; the obsolete WP-Symbol CMaps differ too.
+- A file with damaged cross-reference data is rebuilt by scanning it, and fonts that pdfplumber then fails to read
+  (`(cid:N)`) may be decoded.
+- With the text strategy for tables, rotated cells holding glyphs without text can differ.
+- A form's own `cm` no longer moves what is drawn after the form, which can change which tables are found.
+- A damaged page is reported (exit 6) even where the text is the same as pdfplumber's.
 
 ## inspect
 
@@ -94,23 +113,33 @@ Each page is one of:
 - `scan`: no readable text and images over 5 % of the page or more, or text drawn as shapes (200 filled curves);
 - `empty`: none of these.
 
-`needs_ocr` is true for scans, for pages whose text mostly cannot be decoded, and for mixed pages with under 100
-readable characters. On 108 pages labelled by hand the kind was right on 98 and `needs_ocr` on 82; most disagreements
-are pages whose visible text has no Unicode mapping in the file, which pdfblood reports as needing OCR. Text inside
-images that share a page with normal text is not detected, and drawings without text count as `empty`.
+`needs_ocr` is true for scans, for pages whose text mostly cannot be decoded, for mixed pages with under 100 readable
+characters, and for pages with a picture that looks like an unread page: black and white, grey or nearly as large as the
+page, covering a fifth of it or more, with fewer than one readable character per 1000 square points over it (so a fax
+header or a stamp does not hide a scan). JSON output lists the large pictures in `large_images`.
+
+On pages labelled by hand, the kind was right on 98 of 108. `needs_ocr` was tuned on 65 pages and measured on 65 others:
+right on 43; it missed 5 of 15 pages that needed OCR, all of them charts, screenshots or a captioned picture in colour
+and none a scan, and raised 17 false alarms in 50, mostly drawings and pictures with no text at all. Missing a scan is
+taken to be worse than a false alarm. Text in colour pictures smaller than the page is not detected.
 
 ## markdown
 
-Headings come from size and weight, paragraphs from line spacing, columns from gutters that several rows leave free, and
-tables from ruled lines. Right-to-left scripts are put in reading order. It works best on papers, reports and articles.
-Where it falls short: forms with many small boxes come out as fragments; formulas are linearised; rules-free tables are
-plain rows; tables ruled only around groups can keep several rows in one cell; labels of charts are listed; footnote
-marks and side boxes may land apart from where they belong.
+Headings come from size and weight (page numbers, telephone numbers and captions are not titles), paragraphs from line
+spacing and indents, columns from gutters that several rows leave free, and tables from ruled lines. Right-to-left
+scripts are put in reading order, and text that cannot be seen on the page is left out, except the text layer of a scan.
+A form of many small boxes is given as laid-out text in a code block rather than read column by column.
+
+It works best on papers, reports and articles. Where it falls short: formulas are linearised; rules-free tables are
+plain rows; tables ruled only around groups can keep several rows in one cell; labels of charts are listed; numbered and
+run-in subheadings are not headings; side boxes may land apart from where they belong.
 
 ## Robustness
 
 Input is treated as hostile: time, memory and recursion are bounded, a limit that leaves content out is reported, and a
-file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB.
+file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. A file whose content unpacks
+to far more than its size (2 GiB, or 100 times the file, of content to interpret) is read up to that point and each
+further page says it was not read.
 
 Memory: beyond its own size, the heaviest of the hostile inputs in `tools/hostile.py` takes under 190 MB, and that check
 fails above 256 MB. With `--jobs N`, `N` files are worked on at once, so the bound is `N` times that; eight copies of the
