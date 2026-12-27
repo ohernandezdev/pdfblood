@@ -182,6 +182,51 @@ pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: 
     out
 }
 
+/// The box around a line.
+priv fn line_box(words: WordList, lines: Lines, k: u64) -> Box4 {
+    let line = lines.lines[k]
+    let a = upright_box(words.words[lines.order[line.from].to_u64()])
+    let b = upright_box(words.words[lines.order[line.to - 1].to_u64()])
+    Box4 { x0: std.f64.min(a.x0, b.x0), y0: std.f64.min(a.y0, b.y0), x1: std.f64.max(a.x1, b.x1), y1: std.f64.max(a.y1, b.y1) }
+}
+
+/// Whether the line before or after line `k` lies on it.
+priv fn overlaid(words: WordList, lines: Lines, k: u64, from: u64, to: u64) -> bool {
+    let a = line_box(words, lines, k)
+    for other in std.num.max(k, from + 1) - 1..std.num.min(k + 2, to) {
+        if other == k {
+            continue
+        }
+        let b = line_box(words, lines, other)
+        let height = std.f64.min(a.y1 - a.y0, b.y1 - b.y0)
+        if std.f64.min(a.y1, b.y1) - std.f64.max(a.y0, b.y0) > 0.7 * height && std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0) > 2.0 * height && touching_words(words, lines, k, other) >= 2 {
+            return true
+        }
+    }
+    false
+}
+
+/// How many words of one line lie on words of the other.
+priv fn touching_words(words: WordList, lines: Lines, k: u64, other: u64) -> u64 {
+    let n: u64 = 0
+    let a = lines.lines[k]
+    let b = lines.lines[other]
+    if (a.to - a.from) * (b.to - b.from) > 10_000 {
+        return 0
+    }
+    for i in a.from..a.to {
+        let p = upright_box(words.words[lines.order[i].to_u64()])
+        for j in b.from..b.to {
+            let q = upright_box(words.words[lines.order[j].to_u64()])
+            if std.f64.min(p.x1, q.x1) - std.f64.max(p.x0, q.x0) > 0.3 * std.f64.min(p.x1 - p.x0, q.x1 - q.x0) {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
 /// Whether a text that starts with this byte is neither a word nor a number.
 priv fn is_sign(first: u8) -> bool {
     !(is_letter(first) || is_digit(first) || (first >= 0xc3 && first <= 0xdf) || first == '(')
@@ -202,9 +247,15 @@ priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u
         let line = lines.lines[k]
         let start = line.from
         let first = sheet.pieces.len()
+        // texts drawn over each other stay whole, or the page model would thread their words together
+        let whole = overlaid(words, lines, k, from, to)
         let box = upright_box(words.words[lines.order[start].to_u64()])
         for i in line.from + 1..line.to + 1 {
             let next = if i < line.to { upright_box(words.words[lines.order[i].to_u64()]) } else { box }
+            if whole && i < line.to {
+                box = Box4 { x0: std.f64.min(box.x0, next.x0), y0: std.f64.min(box.y0, next.y0), x1: std.f64.max(box.x1, next.x1), y1: std.f64.max(box.y1, next.y1) }
+                continue
+            }
             let at = sheet.text.len()
             let rtl = false
             for m in start..i {

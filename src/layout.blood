@@ -478,6 +478,11 @@ priv fn Flank.stretches(s: Flank) -> u64 {
     if s.strips * 2 > s.lines.len() * 3 { s.strips } else { s.lines.len() }
 }
 
+/// Whether its lines are long enough to be running text; figures do not count.
+priv fn Flank.is_prose(s: Flank) -> bool {
+    s.letters - s.digits >= PROSE * s.stretches()
+}
+
 /// The usual distance between the tops of consecutive lines.
 priv fn Flank.pitch(s: Flank) -> f64 {
     let steps: Vec<f64> = []
@@ -596,7 +601,7 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         return false
     }
     // the cells of a row are short, however long the row
-    let prose = ll >= PROSE * left.stretches() && rl >= PROSE * right.stretches()
+    let prose = left.is_prose() && right.is_prose()
     if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return false
     }
@@ -604,7 +609,8 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         return true
     }
     // lines out of step were not set as rows
-    if apart && l >= 3 && r >= 3 {
+    // but the head of a table has cells of a word or two on several lines
+    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r {
         return true
     }
     // two blocks such as addresses: close-set lines, more on one side than on the other, far apart
@@ -719,8 +725,14 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
                 ends = s.x0 < x && s.x1 > x || i > from && ruled_between(sheet, x, em, ruled[i])
             }
             if ends {
-                if i >= from + 2 {
-                    if try_cut(sheet, sorted.view_of()[from..i], x, em) is .Some(cut) {
+                let through = i < sorted.len() && sorted[i].x0 < x && sorted[i].x1 > x
+                // what else stands in the row that runs across is not part of a column either
+                let to = i
+                while through && to > from && sorted[to - 1].row == sorted[i].row {
+                    to -= 1
+                }
+                if to >= from + 2 {
+                    if try_cut(sheet, sorted.view_of()[from..to], x, em) is .Some(cut) {
                         let better = match best {
                             .Some(b) => cut.score > b.score
                             .None => true
@@ -731,7 +743,13 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
                     }
                 }
                 // a span on the boundary is left out; after a rule the span starts the next stretch
-                from = if i < sorted.len() && sorted[i].x0 < x && sorted[i].x1 > x { i + 1 } else { i }
+                from = i
+                while through && from < sorted.len() && sorted[from].row == sorted[i].row {
+                    from += 1
+                }
+                if from > i {
+                    i = from - 1
+                }
             }
             i += 1
         }
@@ -778,7 +796,7 @@ priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
 
 /// Whether what follows the boundary in most rows that cross it is a figure: a column of a table, even
 /// when another block of text stands further right.
-priv fn is_figure_column(run: [Strip], x: f64) -> bool {
+priv fn is_figure_column(run: [Strip], x: f64, prose: bool) -> bool {
     let rows: u64 = 0
     let figures: u64 = 0
     // strips come by height, those of one row close together
@@ -806,7 +824,8 @@ priv fn is_figure_column(run: [Strip], x: f64) -> bool {
             }
         }
     }
-    figures >= 2 && figures * 2 >= rows
+    // the head of a table has a single row of figures under it
+    if prose { figures >= 2 && figures * 2 >= rows } else { figures > 0 && figures * 8 >= rows }
 }
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
@@ -830,7 +849,7 @@ priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64) -> Option<Cut> {
         }
     }
     let (left, right) = sides_of(run[from..to], x)
-    if !are_columns(sheet, left, right, em) || is_figure_column(run[from..to], x) {
+    if !are_columns(sheet, left, right, em) || is_figure_column(run[from..to], x, left.is_prose() && right.is_prose()) {
         return .None
     }
     let (lt, lb) = left.reach()

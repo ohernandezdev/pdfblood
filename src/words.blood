@@ -664,6 +664,19 @@ priv fn mark_cancelled_blanks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) -
     any
 }
 
+/// Where each character stands in the run, counted from 1; 0 for those that are not in it.
+priv fn positions(run: Vec<Placed>) -> Vec<u32> {
+    let last: u64 = 0
+    for p in run {
+        last = std.num.max(last, p.index.to_u64())
+    }
+    let at: Vec<u32> = Vec.filled(last + 2, 0u32)
+    for i in 0..run.len() {
+        at[run[i].index.to_u64()] = (i + 1).to_u32()
+    }
+    at
+}
+
 /// Puts back glyphs that were drawn in the middle of a line but have a baseline of their own, as the
 /// signs of some mathematical fonts do: what was drawn before and after them stands in one line, with
 /// room between for just them.
@@ -683,15 +696,7 @@ priv fn rejoin_strays(mut run: Vec<Placed>) {
     if few.len() == 0 || run.len() < 4 {
         return
     }
-    let last: u64 = 0
-    for p in run {
-        last = std.num.max(last, p.index.to_u64())
-    }
-    // where each character stands in the run; 0 for those that are not in it
-    let at: Vec<u32> = Vec.filled(last + 2, 0u32)
-    for i in 0..run.len() {
-        at[run[i].index.to_u64()] = (i + 1).to_u32()
-    }
+    let at = positions(run)
     let moved = false
     for f in few {
         for i in f.0..f.1 {
@@ -1095,11 +1100,12 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
                 continue
             }
             let overlap = std.f64.min(s.v1, b.v1) - std.f64.max(s.v0, b.v0)
-            // after its base; before it only for a figure, as in an isotope. Marks of a chart's
+            // after its base; before it only for a figure, as in an isotope, or with some room at the
+            // start of a line, as the number of a footnote. Marks of a chart's
             // grid that happen to lie along a label follow nothing.
             let t = text_of(pool, c)
             let figure = t.len() > 0 && is_digit(t[0])
-            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || (figure && std.f64.abs(b.u0 - s.u1) < 0.2 * tall)
+            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || (figure && std.f64.abs(b.u0 - s.u1) < (if k == base_from { 1.6 } else { 0.2 }) * tall)
             if beside && overlap >= 0.4 * height {
                 found = true
             }
@@ -1190,6 +1196,7 @@ priv fn over_glyph(mark: Placed, b: Placed) -> bool {
 /// Puts each mark right after the letter it is drawn over, wherever its own box begins.
 priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
     let moved = false
+    let at = positions(run)
     for i in 0..run.len() {
         let p = run[i]
         if p.blank || mark_of(text_of(pool, chars[p.index.to_u64()])) == 0 {
@@ -1197,6 +1204,21 @@ priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
         let best: Option<u64> = .None
         let nearest: f64 = 1000000000.0
+        // some programs lift a mark by moving its baseline: then its letter is on another line, but
+        // drawn right before or after it
+        let index = p.index.to_u64()
+        for near in (if index > 3 { index - 3 } else { 0 })..std.num.min(index + 4, at.len()) {
+            let k = at[near].to_u64()
+            if k == 0 || near == index || run[k - 1].group == p.group || run[k - 1].blank || !over_glyph(p, run[k - 1]) {
+                continue
+            }
+            let t = text_of(pool, chars[near])
+            let away = std.f64.abs(p.u0 + p.u1 - run[k - 1].u0 - run[k - 1].u1)
+            if mark_of(t) == 0 && t.len() > 1 && away < nearest {
+                nearest = away
+                best = .Some(k - 1)
+            }
+        }
         let low = if i > 6 { i - 6 } else { 0 }
         for k in low..i + 7 {
             if k == i || k >= run.len() || run[k].blank || run[k].group != p.group || !over_glyph(p, run[k]) {
@@ -1214,6 +1236,7 @@ priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
         if best is .Some(k) {
             // several marks on a letter keep the order they were drawn in
+            run[i].group = run[k].group
             run[i].key = run[k].u0 + 0.0001 + 0.0000001 * (p.index % 512).to_f64()
             run[i].u0 = std.f64.max(p.u0, run[k].u0)
             run[i].u1 = std.f64.max(std.f64.min(p.u1, run[k].u1), run[i].u0)
