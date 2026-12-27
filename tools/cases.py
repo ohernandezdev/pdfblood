@@ -218,6 +218,13 @@ def review_fix_cases() -> None:
     text("V15-cjk-label", "\u7dcf\u6570\n\u7dcf\u6570\n\u7dcf \u6570")
 
 
+def inspect_cases() -> None:
+    # a scan under a fax header and a stamp: enough characters to look like a text page, none of them on the picture
+    got = page("V16-scan-fax-header", "inspect")
+    check("V16 needs OCR", got.get("needs_ocr") is True and got.get("characters") == 137, got)
+    check("V16 large image", got.get("large_images") == [{"coverage": 1.0, "characters": 137, "type": "grey"}], got)
+
+
 def table_cases() -> None:
     tables("T1-diagonals", [], [[["", ""], ["x", ""]]])
     tables("T2-thick-rules", [[["a", "b"], ["c", "d"]]], [[["", "", "", "", ""], ["", "a", "", "b", ""], ["", "", "", "", ""], ["", "c", "", "d", ""], ["", "", "", "", ""]]])
@@ -228,7 +235,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

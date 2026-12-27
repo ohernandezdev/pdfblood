@@ -64,12 +64,25 @@ pub struct Point {
     y: f64
 }
 
+/// What an image is made of, as far as it tells a scanned page from a photograph.
+pub const IMAGE_UNKNOWN: u8 = 0
+pub const IMAGE_BILEVEL: u8 = 1
+pub const IMAGE_GRAY: u8 = 2
+pub const IMAGE_COLOUR: u8 = 3
+
+/// An image on the page: the box it covers, in output coordinates.
+@derive(Copy)
+pub struct Picture {
+    area: Box4
+    kind: u8
+}
+
 pub struct PageContent {
     chars: Vec<Char> = []
     text: Vec<u8> = []
     shapes: Vec<Shape> = []
     points: Vec<Point> = []
-    images: Vec<Box4> = []
+    images: Vec<Picture> = []
     geometry: PageGeometry
     /// The page could not be processed at all.
     failed: Option<PdfError> = Option.None
@@ -602,7 +615,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 }
 
 /// The box an image placed by the CTM covers: the unit square.
-priv fn Interpreter.image(it: Interpreter, mut page: PageContent) {
+priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent) {
     if page.images.len() >= 100_000 {
         return
     }
@@ -612,7 +625,7 @@ priv fn Interpreter.image(it: Interpreter, mut page: PageContent) {
     let x_high = max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c)
     let y_low = min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)
     let y_high = max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)
-    page.images.push(g.output(x_low, y_low, x_high, y_high))
+    page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), kind })
 }
 
 // ---- Colour ----
@@ -1013,6 +1026,34 @@ priv fn Document.matrix(mut doc: Document, h: u32) -> Option<Matrix> {
     .Some(Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] })
 }
 
+/// Whether an image is black and white only, grey or in colour.
+priv fn image_kind(mut doc: Document, image: u32) -> u8 {
+    let mask = doc.get(image, "ImageMask")
+    if doc.objs.kind(mask) == .Bool && doc.objs.node(mask).a != 0 {
+        return IMAGE_BILEVEL
+    }
+    if doc.get_int(image, "BitsPerComponent") is .Some(1) {
+        return IMAGE_BILEVEL
+    }
+    let filter = doc.get(image, "Filter")
+    let last = if doc.objs.kind(filter) == .Array && doc.objs.array_len(filter) > 0 { doc.item(filter, doc.objs.array_len(filter) - 1) } else { filter }
+    if doc.objs.is_name(last, "CCITTFaxDecode") || doc.objs.is_name(last, "JBIG2Decode") {
+        return IMAGE_BILEVEL
+    }
+    let space = doc.get(image, "ColorSpace")
+    let family = if doc.objs.kind(space) == .Array { doc.item(space, 0) } else { space }
+    if doc.objs.is_name(family, "DeviceGray") || doc.objs.is_name(family, "CalGray") {
+        return IMAGE_GRAY
+    }
+    if doc.objs.is_name(family, "ICCBased") {
+        let profile = doc.item(space, 1)
+        if doc.get_int(profile, "N") is .Some(1) {
+            return IMAGE_GRAY
+        }
+    }
+    IMAGE_COLOUR
+}
+
 /// `Do`: draws an image (its box is noted) or enters a form.
 priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     let resources = frames[frames.len() - 1].resources
@@ -1025,7 +1066,11 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     }
     let subtype = doc.get(object, "Subtype")
     if doc.objs.is_name(subtype, "Image") {
-        it.image(mut page)
+        let broken = doc.broken_hits
+        let kind = image_kind(mut doc, object)
+        // only says what kind of picture it is: nothing is lost without it
+        doc.broken_hits = broken
+        it.image(kind, mut page)
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
@@ -1531,7 +1576,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let ascii85 = it.inline_is_ascii85(mark)
                 it.clear_stack(mark)
                 inline_mark = floor
-                it.image(mut page)
+                it.image(IMAGE_UNKNOWN, mut page)
                 pos = skip_inline_data(d, end, ascii85)
                 // where binary data ends is a guess: what looks odd after it proves nothing
                 it.compatibility += 1

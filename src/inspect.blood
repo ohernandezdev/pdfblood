@@ -12,8 +12,32 @@
 //   scan   otherwise, with coverage 0.05 or more, or outlined
 //   empty  none of these
 //
-//   needs_ocr  scan; or mostly unreadable text; or mixed with fewer than 100 readable characters
+//   needs_ocr  scan; or mostly unreadable text; or mixed with fewer than 100 readable characters; or
+//          a picture that looks like a page with next to no text on it: black and white, grey or
+//          almost as large as the page, covering a fifth of it or more, with fewer than one readable
+//          character per 1000 square points. A page of text has one per 150 to 250, so a fax header
+//          or a stamp over a scan does not hide it. Several strips of a scan count together. Colour
+//          pictures smaller than that are taken for photographs.
 namespace pdfblood
+
+/// A picture below this share of the page is not looked into.
+const LISTED_SHARE: f64 = 0.05
+/// The share of the page from which a picture can hold text worth reading.
+const PICTURE_SHARE: f64 = 0.2
+/// A picture with fewer readable characters than one per this many square points has none to speak of.
+const POINTS_PER_CHARACTER: f64 = 1000.0
+/// From this share on, even a colour picture is taken for a page.
+const PAGE_SHARE: f64 = 0.7
+const MAX_LISTED: u64 = 64
+
+/// A large picture: the share of the page it covers, the readable characters over it, and what it
+/// is made of.
+@derive(Copy)
+pub struct LargeImage {
+    share: f64
+    characters: u64
+    kind: u8
+}
 
 pub struct Inspection {
     kind: str
@@ -22,6 +46,7 @@ pub struct Inspection {
     unreadable: u64
     images: u64
     coverage: f64
+    large: Vec<LargeImage> = []
 }
 
 priv fn readable_text(t: [u8]) -> bool {
@@ -42,17 +67,18 @@ priv fn readable_text(t: [u8]) -> bool {
     !(t.len() == 1 && t[0] < 32)
 }
 
-priv fn image_coverage(images: Vec<Box4>, page: Box4) -> f64 {
+/// The share of the page under `images`, sampled on a 64 x 64 grid; `cells` is left marked.
+priv fn image_coverage(images: Vec<Picture>, page: Box4, mut cells: Vec<bool>) -> f64 {
     let width = page.x1 - page.x0
     let height = page.y1 - page.y0
     if images.len() == 0 || width <= 0.0 || height <= 0.0 {
         return 0.0
     }
-    let cells: Vec<bool> = Vec.filled(4096, false)
     let step_x = width / 64.0
     let step_y = height / 64.0
     let work: u64 = 0
-    for image in images {
+    for picture in images {
+        let image = picture.area
         // grid points are cell centres
         let from_x = std.f64.clamp(std.f64.ceil((image.x0 - page.x0) / step_x - 0.5), 0.0, 64.0).to_u64()
         let to_x = std.f64.clamp(std.f64.floor((image.x1 - page.x0) / step_x - 0.5) + 1.0, 0.0, 64.0).to_u64()
@@ -77,9 +103,71 @@ priv fn image_coverage(images: Vec<Box4>, page: Box4) -> f64 {
     covered.to_f64() / 4096.0
 }
 
+/// Whether a picture of this kind and size is likely to be a page of text rather than a photograph.
+priv fn like_a_page(kind: u8, share: f64) -> bool {
+    kind != IMAGE_COLOUR || share >= PAGE_SHARE
+}
+
+/// Looks into the large pictures: lists them, and says whether any, or the strips of one, look
+/// like a page that has not been read.
+priv fn unread_pictures(page: PageContent, centres: [(f64, f64)], mut listed: Vec<LargeImage>) -> bool {
+    let box = page.geometry.box
+    let page_area = (box.x1 - box.x0) * (box.y1 - box.y0)
+    if page.images.len() == 0 || page_area <= 0.0 {
+        return false
+    }
+    let unread = false
+    let pictures: Vec<Picture> = []
+    for i in 0..page.images.len() {
+        let picture = page.images[i]
+        let x0 = std.f64.max(picture.area.x0, box.x0)
+        let y0 = std.f64.max(picture.area.y0, box.y0)
+        let x1 = std.f64.min(picture.area.x1, box.x1)
+        let y1 = std.f64.min(picture.area.y1, box.y1)
+        if x1 <= x0 || y1 <= y0 {
+            continue
+        }
+        let share = (x1 - x0) * (y1 - y0) / page_area
+        if picture.kind != IMAGE_COLOUR && pictures.len() < 10_000 {
+            pictures.push(picture)
+        }
+        if share < LISTED_SHARE || listed.len() >= MAX_LISTED {
+            continue
+        }
+        let inside: u64 = 0
+        for centre in centres {
+            if centre.0 >= x0 && centre.0 < x1 && centre.1 >= y0 && centre.1 < y1 {
+                inside += 1
+            }
+        }
+        listed.push(LargeImage { share, characters: inside, kind: picture.kind })
+        if share >= PICTURE_SHARE && like_a_page(picture.kind, share) && inside.to_f64() * POINTS_PER_CHARACTER < share * page_area {
+            unread = true
+        }
+    }
+    // a scan cut into strips or tiles: the pictures that are not in colour, together
+    if !unread && pictures.len() > 1 {
+        let cells: Vec<bool> = Vec.filled(4096, false)
+        let share = image_coverage(pictures, box, mut cells)
+        if share >= PICTURE_SHARE {
+            let inside: u64 = 0
+            for centre in centres {
+                let x = std.f64.clamp((centre.0 - box.x0) / (box.x1 - box.x0) * 64.0, 0.0, 63.0).to_u64()
+                let y = std.f64.clamp((centre.1 - box.y0) / (box.y1 - box.y0) * 64.0, 0.0, 63.0).to_u64()
+                if cells[y * 64 + x] {
+                    inside += 1
+                }
+            }
+            unread = inside.to_f64() * POINTS_PER_CHARACTER < share * page_area
+        }
+    }
+    unread
+}
+
 pub fn inspect_page(page: PageContent) -> Inspection {
     let readable: u64 = 0
     let unreadable: u64 = 0
+    let centres: Vec<(f64, f64)> = []
     for c in page.chars {
         let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
         if is_blank(t) || t.len() == 0 {
@@ -87,6 +175,7 @@ pub fn inspect_page(page: PageContent) -> Inspection {
         }
         if readable_text(t) {
             readable += 1
+            centres.push(((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5))
         } else {
             unreadable += 1
         }
@@ -97,7 +186,8 @@ pub fn inspect_page(page: PageContent) -> Inspection {
             filled_curves += 1
         }
     }
-    let coverage = image_coverage(page.images, page.geometry.box)
+    let cells: Vec<bool> = Vec.filled(4096, false)
+    let coverage = image_coverage(page.images, page.geometry.box, mut cells)
     let outlined = readable < 20 && filled_curves >= 200
     let garbled = unreadable > 0 && unreadable >= readable
     let has_words = readable >= 10 || (readable > 0 && coverage < 0.5)
@@ -111,9 +201,11 @@ pub fn inspect_page(page: PageContent) -> Inspection {
     } else {
         "empty"
     }
-    let needs_ocr = kind == "scan" || garbled || (kind == "mixed" && readable < 100)
+    let large: Vec<LargeImage> = []
+    let unread = unread_pictures(page, centres.view_of(), mut large)
+    let needs_ocr = kind == "scan" || garbled || (kind == "mixed" && readable < 100) || unread
 
-    Inspection { kind, needs_ocr, readable, unreadable, images: page.images.len(), coverage }
+    Inspection { kind, needs_ocr, readable, unreadable, images: page.images.len(), coverage, large }
 }
 
 pub fn inspect_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, job: Job, number: u64) {
@@ -138,6 +230,21 @@ pub fn inspect_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, jo
         out.push_u64(found.images)
         out.push_str(",\"image_coverage\":")
         json_number(mut out, coverage)
+        out.push_str(",\"large_images\":[")
+        for i in 0..found.large.len() {
+            let picture = found.large[i]
+            if i > 0 {
+                out.push_byte(',')
+            }
+            out.push_str("{\"coverage\":")
+            json_number(mut out, std.f64.round(picture.share * 1000.0) / 1000.0)
+            out.push_str(",\"characters\":")
+            out.push_u64(picture.characters)
+            out.push_str(",\"type\":\"")
+            out.push_str(if picture.kind == IMAGE_BILEVEL { "bilevel" } else if picture.kind == IMAGE_GRAY { "grey" } else if picture.kind == IMAGE_COLOUR { "colour" } else { "unknown" })
+            out.push_str("\"}")
+        }
+        out.push_byte(']')
         return
     }
     if job.named {
