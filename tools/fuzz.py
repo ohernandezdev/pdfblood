@@ -966,7 +966,9 @@ def main() -> None:
         print(target)
         return
     deadline = time.monotonic() + args.seconds
-    work = [(args.binary, args.corpus, args.seed, at, min(BATCH, args.first + args.cases - at), args.asan, args.keep, deadline, args.threads) for at in range(args.first, args.first + args.cases, BATCH)]
+    # an instrumented program gives little memory back between files
+    batch = BATCH // 4 if args.asan else BATCH
+    work = [(args.binary, args.corpus, args.seed, at, min(batch, args.first + args.cases - at), args.asan, args.keep, deadline, args.threads) for at in range(args.first, args.first + args.cases, batch)]
     cases, fails, slowest, most, codes = 0, [], 0.0, 0, collections.Counter()
     with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
         for n, found, took, rss, status in pool.imap_unordered(worker, work):
