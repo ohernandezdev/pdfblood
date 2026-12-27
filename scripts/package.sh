@@ -73,6 +73,7 @@ if [ -n "${PDFBLOOD_DARWIN_ARM64:-}" ]; then
 fi
 
 cp LICENSE THIRD_PARTY.md README.md npm/
+mkdir -p build
 npm pack ./npm --pack-destination build --silent
 python3 -I tools/addresses.py "build/pdfblood-$version.tgz"
 ls -l "build/pdfblood-$version.tgz"
