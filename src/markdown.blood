@@ -1093,6 +1093,22 @@ priv fn other_side(b: Box4, vertical: bool, width: f64, height: f64) -> Box4 {
 /// from what does not; a long document is not read twice.
 const SAMPLE: u64 = 24
 
+/// The bytes that the sampled pages may hold until they are written. Twenty-four pages of 1,500 words take 4 MB; maps
+/// and hostile files take hundreds, and several files can be read at once.
+const SAMPLE_BYTES: u64 = 16_777_216
+
+/// About what a page holds until it is written: its words, its drawing and its tables.
+priv fn held_by(draft: PageDraft) -> u64 {
+    let sum: u64 = 0
+    for l in draft.layers {
+        sum += 128 * l.sheet.pieces.len() + l.sheet.text.len() + 72 * l.page.shapes.len() + 16 * l.page.points.len() + 128 * l.page.images.len() + l.found.text.len()
+        for t in l.found.tables {
+            sum += 24 * t.cells.len()
+        }
+    }
+    sum
+}
+
 /// What the document has in common, from pages spread evenly over it.
 pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageRef>, o: Options) -> Profile {
     let profile = Profile {}
@@ -1104,6 +1120,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     let work = doc.work_left
     let warnings = doc.warnings.clone()
     let count = std.num.min(n, SAMPLE)
+    let room = SAMPLE_BYTES
     for k in 0..count {
         let index = k * n / count
         let said = doc.warnings.len()
@@ -1121,7 +1138,13 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
             for l in 0..draft.layers.len() {
                 profile.survey(draft.layers[l].sheet, draft.layers[l].members, draft.layers[l].page.geometry.height, index)
             }
-            profile.drafts.push(move draft)
+            let size = held_by(draft)
+            // a page too large to keep has told what it has in common with the others, and is read again when its
+            // turn comes
+            if size <= room {
+                room -= size
+                profile.drafts.push(move draft)
+            }
         }
     }
     profile.settle()
