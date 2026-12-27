@@ -869,6 +869,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let tries: u64 = if sorted.len() > 20_000 { 8 } else { 48 }
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
+        let narrow = narrow_rows(sorted.view_of(), x, em)
         let from: u64 = 0
         // the same, with what is left of the row that ended the stretch before
         let mates: u64 = 0
@@ -877,10 +878,10 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
             let ends = i == sorted.len()
             if !ends {
                 let s = sorted[i]
-                ends = s.x0 < x && s.x1 > x || i > from && rule_across(sheet, x, em, ruled[i])
+                ends = s.x0 < x && s.x1 > x || narrow[i] || i > from && rule_across(sheet, x, em, ruled[i])
             }
             if ends {
-                let through = i < sorted.len() && sorted[i].x0 < x && sorted[i].x1 > x
+                let through = i < sorted.len() && (sorted[i].x0 < x && sorted[i].x1 > x || narrow[i])
                 // what else stands in the row that runs across is not part of a column either
                 let to = i
                 while through && to > from && sorted[to - 1].row == sorted[i].row {
@@ -927,6 +928,36 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         }
     }
     best
+}
+
+/// The labels that end just before `x` with the rest of their row just after it, much closer than the
+/// rows around them are set apart there: a question and its answer, one line across the boundary.
+/// Half the gap of the rows that come closest, as full lines of a column do (short lines stand further
+/// off and say nothing of the gutter), and less than a gutter is ever made of.
+priv fn narrow_rows(sorted: [RowSpan], x: f64, em: f64) -> Vec<bool> {
+    let marks: Vec<bool> = Vec.filled(sorted.len(), false)
+    let gaps: Vec<f64> = []
+    for i in 1..sorted.len() {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if a.row == b.row && a.x1 <= x && b.x0 > x {
+            gaps.push(b.x0 - a.x1)
+        }
+    }
+    if gaps.len() < 3 {
+        return marks
+    }
+    let ordered = gaps.clone()
+    ordered.sort_by { a, b => order_of_values(a, b) }
+    let usual = ordered[ordered.len() / 4]
+    for i in 1..sorted.len() {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if a.label && a.row == b.row && a.x1 <= x && b.x0 > x && b.x0 - a.x1 < 0.5 * usual && b.x0 - a.x1 < 1.5 * em {
+            marks[i - 1] = true
+        }
+    }
+    marks
 }
 
 /// Whether one of the rules `range` runs across `x`: what is above it is read before what is below.
