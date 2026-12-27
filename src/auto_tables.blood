@@ -4491,19 +4491,19 @@ priv fn turned_text(page: PageContent) -> u8 {
 
 /// Finds the tables of a page from its rules and its text. A page whose text runs up or down is
 /// read as it is meant to be held.
-pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
+pub fn auto_tables(page: PageContent, words: Option<WordList>, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     let b = page.geometry.box
     for c in page.chars {
         if c.x1 < b.x0 || c.x0 > b.x1 || c.bottom < b.y0 || c.top > b.y1 {
-            return tables_in_view(seen_part(page), settings, rules)?
+            return tables_in_view(seen_part(page), .None, settings, rules)?
         }
     }
     for s in page.shapes {
         if s.paint & PAINT_NOTE != 0 {
-            return tables_in_view(seen_part(page), settings, rules)?
+            return tables_in_view(seen_part(page), .None, settings, rules)?
         }
     }
-    tables_in_view(page, settings, rules)?
+    tables_in_view(page, words, settings, rules)?
 }
 
 /// The page without what lies wholly beyond its edges, where some catalogues leave the tables of
@@ -4526,12 +4526,16 @@ priv fn seen_part(page: PageContent) -> PageContent {
     out
 }
 
-priv fn tables_in_view(page: PageContent, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
+priv fn tables_in_view(page: PageContent, words: Option<WordList>, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     let direction = turned_text(page)
     if direction == 0 {
-        return upright_tables(page, settings, rules)?
+        if words is .Some(known) {
+            return upright_tables(page, known, settings, rules)?
+        }
+        return upright_tables(page, words_of(page, settings, rules), settings, rules)?
     }
-    let found = upright_tables(turned_page(page, direction), settings, rules)?
+    let turned = turned_page(page, direction)
+    let found = upright_tables(turned, words_of(turned, settings, rules), settings, rules)?
     let box = page.geometry.box
     for i in 0..found.tables.len() {
         let b = found.tables[i].box
@@ -4544,21 +4548,30 @@ priv fn tables_in_view(page: PageContent, settings: TableSettings, rules: Rules)
     found
 }
 
-priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
-    let words = extract_words(page.chars.view_of(), page.text.view_of(), settings.text, rules)
+priv fn words_of(page: PageContent, settings: TableSettings, rules: Rules) -> WordList {
+    extract_words(page.chars.view_of(), page.text.view_of(), settings.text, rules)
+}
+
+priv fn upright_tables(page: PageContent, words: WordList, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     if words.words.len() > MAX_STRATEGY_WORDS {
         fail too_large()
     }
     // what runs down the page keeps to no row, whichever way its letters stand
     let runs = find_down(page)
     if runs.len() > 0 {
-        for i in 0..words.words.len() {
-            let w = words.words[i]
-            if w.count > 0 && runs[words.members[w.first].to_u64()] != RUNS_ACROSS {
-                words.words[i].upright = false
+        let marked = words.clone()
+        for i in 0..marked.words.len() {
+            let w = marked.words[i]
+            if w.count > 0 && runs[marked.members[w.first].to_u64()] != RUNS_ACROSS {
+                marked.words[i].upright = false
             }
         }
+        return tables_among(page, marked, settings, rules)?
     }
+    tables_among(page, words, settings, rules)?
+}
+
+priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     let leaders = leader_dots(page, words)
     let centres = Centres {}
     let work: u64 = 0

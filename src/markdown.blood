@@ -548,7 +548,7 @@ priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut foun
     for area in areas {
         let part = page.clone()
         crop_page(mut part, area)
-        let again = try find_tables(part, o.tables, area, o.rules)
+        let again = try find_tables(part, .None, o.tables, area, o.rules)
         if again is .Ok(more) {
             let base = found.text.len()
             for b in more.text {
@@ -877,10 +877,15 @@ priv fn take_down(mut page: PageContent, found: Tables, mut dropped: Vec<bool>, 
 /// The layers of a page: the one with most of its text first. A page has two when a part of its text
 /// runs across and a part down.
 priv fn take_apart(mut page: PageContent, fonts: FontStore, o: Options, box: Box4) -> Vec<PageLayer> fails { PdfError } {
-    let found = find_tables(page, o.tables, box, o.rules)?
+    // the search for tables and the text need the same words, unless they were given settings of their own
+    let words: Option<WordList> = if same_settings(o.words, o.tables.text) { .Some(extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)) } else { .None }
+    let found = find_tables(page, words, o.tables, box, o.rules)?
     let dropped: Vec<bool> = Vec.filled(found.tables.len(), false)
     let beside: Vec<bool> = []
     let down = take_down(mut page, found, mut dropped, mut beside)
+    if down is .Some(_) {
+        words = .None
+    }
     let out: Vec<PageLayer> = []
     if down is .Some(d) {
         let side = PageLayer { page: d, found: Tables {}, sheet: Sheet { vertical: true }, members: [] }
@@ -894,21 +899,21 @@ priv fn take_apart(mut page: PageContent, fonts: FontStore, o: Options, box: Box
         if more {
             out.push(move side)
             if page.chars.len() > 0 {
-                out.push(across_layer(mut page, fonts, o, mut found, mut dropped))
+                out.push(across_layer(mut page, words, fonts, o, mut found, mut dropped))
             }
         } else {
-            out.push(across_layer(mut page, fonts, o, mut found, mut dropped))
+            out.push(across_layer(mut page, words, fonts, o, mut found, mut dropped))
             out.push(move side)
         }
     } else {
-        out.push(across_layer(mut page, fonts, o, mut found, mut dropped))
+        out.push(across_layer(mut page, words, fonts, o, mut found, mut dropped))
     }
     out
 }
 
-priv fn across_layer(mut page: PageContent, fonts: FontStore, o: Options, mut found: Tables, mut dropped: Vec<bool>) -> PageLayer {
+priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: FontStore, o: Options, mut found: Tables, mut dropped: Vec<bool>) -> PageLayer {
     let kept: Vec<u64> = []
-    let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
+    let words = if known is .Some(list) { list } else { extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules) }
     part_from_prose(page, o, words, mut found, mut dropped)
     for i in 0..found.tables.len() {
         if !dropped[i] && real_table(found.tables[i]) {
