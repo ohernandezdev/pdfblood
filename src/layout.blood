@@ -60,6 +60,8 @@ pub struct Sheet {
     rtl: bool = false
     /// Horizontal rules: position, start and end.
     rules: Vec<Edge> = []
+    /// These and the lower edges of boxes one line high.
+    edges: Vec<Edge> = []
     /// Vertical rules between blocks of text, likewise.
     walls: Vec<Edge> = []
     /// Framed or tinted boxes around text.
@@ -487,6 +489,23 @@ priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
     met >= 2 && met * 10 >= most * 7
 }
 
+/// How many lines have a rule under them: the boxes of a form, or the rows of a table.
+priv fn ruled_lines(sheet: Sheet, s: Flank) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.lines.len() {
+        let a = s.lines[i]
+        let low = if i + 1 < s.lines.len() { (s.lines[i + 1].top + s.lines[i + 1].bottom) * 0.5 } else { a.bottom + (a.bottom - a.top) }
+        for r in sheet.edges {
+            // longer than the line, or it is an underline
+            if r.pos > (a.top + a.bottom) * 0.5 && r.pos < low && r.start < a.x1 && r.end > a.x0 && r.end - r.start > 1.1 * (a.x1 - a.x0) {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
 /// How many lines of the shorter side stand level with a line of the other.
 priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
     let (few, many) = if a.lines.len() <= b.lines.len() { (a.lines.view_of(), b.lines.view_of()) } else { (b.lines.view_of(), a.lines.view_of()) }
@@ -504,7 +523,7 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
 }
 
 /// Whether two sides are read one after the other, and not across.
-priv fn are_columns(left: Flank, right: Flank, em: f64) -> bool {
+priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let l = left.lines.len()
     let r = right.lines.len()
     if l == 0 || r == 0 {
@@ -530,7 +549,7 @@ priv fn are_columns(left: Flank, right: Flank, em: f64) -> bool {
     let few = std.num.min(l, r)
     let apart = level * 2 < few
     let prose = left.letters >= 18 * l && right.letters >= 18 * r
-    if in_step(left, right, em) {
+    if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return false
     }
     if prose && l >= 3 && r >= 3 {
@@ -624,7 +643,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
             continue
         }
         let (left, right) = sides_of(run, w.pos)
-        if are_walled(left, right, em) {
+        if are_walled(sheet, left, right, em) {
             let (lt, lb) = left.reach()
             let (rt, rb) = right.reach()
             let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
@@ -651,7 +670,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
             }
             if ends {
                 if i >= from + 2 {
-                    if try_cut(sorted.view_of()[from..i], x, em) is .Some(cut) {
+                    if try_cut(sheet, sorted.view_of()[from..i], x, em) is .Some(cut) {
                         let better = match best {
                             .Some(b) => cut.score > b.score
                             .None => true
@@ -695,7 +714,7 @@ priv fn sides_of(run: [Strip], x: f64) -> (Flank, Flank) {
 
 /// Whether the blocks on the two sides of a vertical rule are read one after the other: the rule says
 /// so, unless the lines stand level as the cells of a table do.
-priv fn are_walled(left: Flank, right: Flank, em: f64) -> bool {
+priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let l = left.lines.len()
     let r = right.lines.len()
     if l == 0 || r == 0 || l + r < 3 || left.solid + right.solid > 0 {
@@ -704,11 +723,11 @@ priv fn are_walled(left: Flank, right: Flank, em: f64) -> bool {
     if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
         return false
     }
-    are_columns(left, right, em) || level_lines(left, right, em) * 2 <= std.num.min(l, r)
+    are_columns(sheet, left, right, em) || level_lines(left, right, em) * 2 <= std.num.min(l, r)
 }
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(run: [Strip], x: f64, em: f64) -> Option<Cut> {
+priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64) -> Option<Cut> {
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column
@@ -728,7 +747,7 @@ priv fn try_cut(run: [Strip], x: f64, em: f64) -> Option<Cut> {
         }
     }
     let (left, right) = sides_of(run[from..to], x)
-    if !are_columns(left, right, em) {
+    if !are_columns(sheet, left, right, em) {
         return .None
     }
     let (lt, lb) = left.reach()
@@ -965,9 +984,16 @@ pub fn join_initials(mut sheet: Sheet) {
 }
 
 /// The horizontal rules of the page, thin rectangles included.
-pub fn collect_rules(page: PageContent, em: f64, mut out: Vec<Edge>) {
+pub fn collect_rules(page: PageContent, mut sheet: Sheet) {
+    let em = sheet.body_size
+    long_edges(page, em, 0.4 * em, mut sheet.rules)
+    long_edges(page, em, 3.5 * em, mut sheet.edges)
+}
+
+/// The lower edges of the shapes no higher than `high`, down the page.
+priv fn long_edges(page: PageContent, em: f64, high: f64, mut out: Vec<Edge>) {
     for s in page.shapes {
-        if s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > 0.4 * em {
+        if s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > high {
             continue
         }
         let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
@@ -978,7 +1004,7 @@ pub fn collect_rules(page: PageContent, em: f64, mut out: Vec<Edge>) {
                 out.clear()
                 return
             }
-            out.push(Edge { pos: (s.top + s.bottom) * 0.5, start: s.x0, end: s.x1 })
+            out.push(Edge { pos: if s.bottom - s.top > 0.4 * em { s.bottom } else { (s.top + s.bottom) * 0.5 }, start: s.x0, end: s.x1 })
         }
     }
     out.sort_by { a, b => order_of_values(a.pos, b.pos) }
