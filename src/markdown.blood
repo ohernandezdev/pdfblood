@@ -448,6 +448,18 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
     for f in fonts.fonts {
         bold_fonts.push(f.bold || names_bold(f.name))
     }
+    let turn = sheet.turn
+    let width = page.geometry.width
+    let height = page.geometry.height
+    // where glyphs are drawn a second time to look bold
+    let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
+    mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
+    let doubled: Map<u64, bool> = []
+    for i in 0..skip.len() {
+        if skip[i] {
+            doubled.insert(double_key(page.chars[i].x0, page.chars[i].top), true)
+        }
+    }
     for number in 0..words.words.len() {
         let w = words.words[number]
         let cx = (w.x0 + w.x1) * 0.5
@@ -467,8 +479,9 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
-        if w.direction == 1 || w.direction == 3 || !w.upright && w.direction == 4 {
-            // text running up or down the page is set apart
+        let sideways = w.direction == 1 || w.direction == 3 || w.direction == 2 && turn != 0
+        if turn == 0 && sideways || turn != 0 && w.direction != turn || !w.upright && w.direction == 4 {
+            // text that runs another way than the page's is set apart
             if turned.len() > 0 {
                 turned.push(' ')
             }
@@ -489,7 +502,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             size = std.f64.max(size, c.size)
             let f = c.font.to_u64()
             if f < fonts.fonts.len() {
-                if bold_fonts[f] {
+                if bold_fonts[f] || doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
                     bold += 1
                 }
                 if fonts.fonts[f].monospace {
@@ -508,7 +521,17 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             top = base - 0.78 * size
             bottom = base + 0.22 * size
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+        // a page whose text runs up, down or upside down is turned to be read
+        let place = if turn == 1 {
+            Box4 { x0: height - w.bottom, x1: height - w.top, y0: w.x0, y1: w.x1 }
+        } else if turn == 3 {
+            Box4 { x0: w.top, x1: w.bottom, y0: width - w.x1, y1: width - w.x0 }
+        } else if turn == 2 {
+            Box4 { x0: width - w.x1, x1: width - w.x0, y0: height - w.bottom, y1: height - w.top }
+        } else {
+            Box4 { x0: w.x0, x1: w.x1, y0: top, y1: bottom }
+        }
+        sheet.pieces.push(Fragment { x0: place.x0, x1: place.x1, top: place.y0, bottom: place.y1, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
     }
 }
 
@@ -586,6 +609,39 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
     true
 }
 
+/// A place on the page, to two points.
+priv fn double_key(x: f64, y: f64) -> u64 {
+    cell(2.0 * x) * 1_000_003 + cell(2.0 * y)
+}
+
+/// The two glyphs of a double lie up to a point apart, perhaps on either side of a boundary.
+priv fn near_double(doubled: Map<u64, bool>, c: Char) -> bool {
+    for dx in [-1.0f64, 1.0] {
+        for dy in [-1.0f64, 1.0] {
+            if doubled.contains(double_key(c.x0 + dx, c.top + dy)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The way most of the page's text runs: 0 is across, else as `Char.direction`.
+priv fn main_turn(words: WordList) -> u8 {
+    let letters: [u64; 5] = [0u64, 0, 0, 0, 0]
+    let all: u64 = 0
+    for w in words.words {
+        letters[std.num.min(w.direction, 4).to_u64()] += w.len
+        all += w.len
+    }
+    for d in 1u64..4 {
+        if letters[d] * 5 > all * 4 {
+            return d.to_u8()
+        }
+    }
+    0
+}
+
 /// Whether the page is set in vertical writing, as Japanese and Chinese books are.
 priv fn is_vertical(page: PageContent, fonts: FontStore) -> bool {
     let down: u64 = 0
@@ -612,7 +668,6 @@ priv fn collect_vertical(page: PageContent, width: f64, mut sheet: Sheet) {
         }
         sheet.pieces.push(Fragment { x0: c.top, x1: c.bottom, top: width - c.x1, bottom: width - c.x0, size: c.x1 - c.x0, bold: false, mono: false, at, len: t.len(), rtl: false })
     }
-    sheet.vertical = true
 }
 
 /// A page taken apart: its words, its tables, and the pieces of the running text.
@@ -636,6 +691,11 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     }
     let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
     let sheet = Sheet {}
+    sheet.turn = if vertical { 4 } else { main_turn(words) }
+    if sheet.turn != 0 {
+        // tables are found in upright text only
+        kept.clear()
+    }
     let turned: Vec<u8> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
     let whole: Vec<u64> = []
@@ -674,6 +734,11 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     Parts { words, found, sheet, members, turned }
 }
 
+/// How high the page is when its text is upright.
+priv fn reading_height(page: PageContent, sheet: Sheet) -> f64 {
+    if sheet.turn == 0 || sheet.turn == 2 { page.geometry.height } else { page.geometry.width }
+}
+
 /// The size the page's text is measured against: the document's, when the page uses it.
 priv fn settle_body(mut sheet: Sheet, profile: Profile) {
     if profile.body == 0.0 {
@@ -708,7 +773,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     let work = doc.work_left
     let warnings = doc.warnings.clone()
     let count = std.num.min(n, SAMPLE)
-    let kept: Vec<(u64, Parts, f64, Vec<Shape>)> = []
+    let kept: Vec<(u64, Parts, f64)> = []
     for k in 0..count {
         let index = k * n / count
         let page = read_page(mut doc, mut store, pages[index])
@@ -717,9 +782,12 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
         }
         let parts = try take_apart(page, store, o, page.geometry.box)
         if parts is .Ok(got) {
-            profile.survey(got.sheet, got.members, page.geometry.height, index)
-            collect_rules(page, mut got.sheet)
-            kept.push((index, move got, page.geometry.height, []))
+            let height = reading_height(page, got.sheet)
+            profile.survey(got.sheet, got.members, height, index)
+            if got.sheet.turn == 0 {
+                collect_rules(page, mut got.sheet)
+            }
+            kept.push((index, move got, height))
         }
     }
     profile.settle()
@@ -830,15 +898,15 @@ priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
 pub fn markdown_value(page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
     let parts = take_apart(page, fonts, o, box)?
     settle_body(mut parts.sheet, profile)
-    let height = if parts.sheet.vertical { page.geometry.width } else { page.geometry.height }
-    if !parts.sheet.vertical {
+    let height = reading_height(page, parts.sheet)
+    if parts.sheet.turn == 0 {
         collect_rules(page, mut parts.sheet)
         collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
     }
     let header = Reading {}
     let footer = Reading {}
     let rest = take_margins(parts.sheet, parts.members, height, profile, index, mut header, mut footer)
-    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
+    let free = if parts.sheet.turn != 0 { move rest } else { collect_frames(page, mut parts.sheet, rest) }
     let reading = Reading {}
     read_in_order(parts.sheet, free.view_of(), 0, mut reading)
     move_notes(parts.sheet, mut reading)
