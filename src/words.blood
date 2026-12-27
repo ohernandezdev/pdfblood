@@ -184,6 +184,47 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
     }
 }
 
+// ---- The gap that ends a word ----
+
+/// A share of the font size: word spaces are wider, kerning is narrower.
+const WORD_GAP: f64 = 0.17
+
+/// The gap that ends a word on the line `run[from..to]`: the line's own letter spacing (the median
+/// gap between neighbours, when it is under 0.4 of the size) plus a share of the size.
+priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, f64) {
+    gaps.clear()
+    let size: f64 = 0.0
+    for i in from + 1..to {
+        let a = run[i - 1]
+        let b = run[i]
+        if i - from > 4096 {
+            break
+        }
+        if is_blank(text_of(pool, chars[a.index.to_u64()])) || is_blank(text_of(pool, chars[b.index.to_u64()])) {
+            continue
+        }
+        let gap = b.u0 - a.u1
+        let em = a.v1 - a.v0
+        size = std.f64.max(size, em)
+        if gap <= 0.4 * em && gap >= -0.5 * em {
+            gaps.push(std.f64.max(gap, 0.0))
+        } else {
+            gaps.push(1000000000.0)
+        }
+    }
+    if gaps.len() < 2 {
+        return (0.0, WORD_GAP)
+    }
+    gaps.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    // the lower middle: with as many word gaps as letter gaps, the letter gap counts
+    let median = gaps[(gaps.len() - 1) / 2]
+    if median < 1000000000.0 {
+        (median, WORD_GAP)
+    } else {
+        (0.0, WORD_GAP)
+    }
+}
+
 // ---- Words ----
 
 /// A character in the frame of its writing direction: `u` runs along the line, `v` across.
@@ -413,6 +454,7 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     let slack: f64 = if rules.has(RULE_EXACT_GAP) { SAME } else { 0.0 }
     let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
     let run: Vec<Placed> = []
+    let gaps: Vec<f64> = []
     let start: u64 = 0
     while start < n {
         let frame = frame_of(chars[start], directional)
@@ -441,7 +483,15 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
         }
         let first = list.members.len()
         let previous: Placed = run[0]
+        let spacing: (f64, f64) = (0.0, WORD_GAP)
         for i in 0..run.len() {
+            if proportional && !non_upright && !settings.use_text_flow && (i == 0 || run[i].group != run[i - 1].group) {
+                let end = i + 1
+                while end < run.len() && run[end].group == run[i].group {
+                    end += 1
+                }
+                spacing = line_gap(run.view_of(), i, end, chars, pool, mut gaps)
+            }
             let p = run[i]
             let c = chars[p.index.to_u64()]
             let t = text_of(pool, c)
@@ -458,8 +508,7 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                 if settings.x_tolerance_ratio is .Some(ratio) {
                     gap = ratio * last.size
                 } else if proportional && !non_upright {
-                    let em = previous.v1 - previous.v0
-                    gap = std.f64.max(std.f64.min(gap, 0.25 * em), 0.15 * em)
+                    gap = spacing.0 + spacing.1 * (previous.v1 - previous.v0)
                 }
                 let new_line = !(p.script || previous.script) && std.f64.abs(p.v0 - previous.v0) > across_tolerance + slack
                 let split = if non_upright {
