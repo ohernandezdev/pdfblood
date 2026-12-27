@@ -1099,7 +1099,6 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     // DBG "segs"
     // columns
     let cuts: Vec<f64> = []
-    let widths: Vec<Strip> = []
     let first_new: Vec<u64> = []
     for c in 0..cols {
         first_new.push(cuts.len())
@@ -3295,9 +3294,16 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
     let grouped = group_cells(grid, cells, 1)
     let members: [Member] = grouped.0.view_of()
     let none: Vec<bool> = []
+    // the grids with two cells or more, sorted by their tops as they are found
+    let boxes: Vec<Box4> = []
+    for span in grouped.1 {
+        if span.to - span.from >= 2 {
+            boxes.push(box_of(members[span.from..span.to]))
+        }
+    }
     for span in grouped.1 {
         let trimmed = drop_captions(whole, members[span.from..span.to])
-        extend_rows(ink, whole, prose, mut trimmed)
+        extend_rows(ink, whole, prose, boxes, mut trimmed)
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
         let chars_of: Vec<(u32, u32)> = []
@@ -3460,9 +3466,10 @@ priv fn is_open_grid(members: [Member]) -> bool {
     whole > part
 }
 
-/// Adds the lines right above and below that keep to the columns of a ruled table: a heading over
+/// Adds the lines right above and below, outside `others`, that keep to the columns of a ruled
+/// table: a heading over
 /// the first rule, a total under the last. Each side becomes one more cell from side to side.
-priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<Member>) {
+priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>, mut members: Vec<Member>) {
     let box = box_of(members.view_of())
     let inside: Vec<Seg> = []
     for s in area.segs {
@@ -3520,6 +3527,20 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<M
             }
             let height = bottom - top
             let gap = if up { near - bottom } else { top - near }
+            // the rows of another grid are not this one's, but for a grid drawn in two parts
+            let taken = false
+            for o in others {
+                if o.y0 > middle {
+                    break
+                }
+                if o.y1 > middle && o.x0 < box.x1 && o.x1 > box.x0 && (o.y0 >= box.y1 + 0.6 * height || o.y1 <= box.y0 - 0.6 * height) {
+                    taken = true
+                    break
+                }
+            }
+            if taken {
+                break
+            }
             // DBG "  up $up y $top gap $gap usual $usual parts ${parts.len()} keeps ${keeps_columns(columns, parts)} running $running x ${parts[0].x0} ${parts[parts.len() - 1].x1} box ${box.x0} ${box.x1}"
             if gap > std.f64.max(height, usual) || running || parts[0].x0 < low || parts[parts.len() - 1].x1 > high {
                 break
