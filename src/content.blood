@@ -4,10 +4,6 @@ namespace pdfblood
 pub const MAX_FORM_DEPTH: u64 = 512
 pub const MAX_FORMS: u64 = 20_000
 pub const MAX_SAVED_STATES: u64 = 100_000
-pub const MAX_SEGMENTS: u64 = 2_000_000
-pub const MAX_OPERANDS: u64 = 4_000_000
-pub const MAX_OPERAND_ITEMS: u64 = 2_000_000
-pub const MAX_OPERAND_BYTES: u64 = 64_000_000
 pub const MAX_TOKENS: u64 = 30_000_000
 pub const MAX_PAGE_FONTS: u64 = 4096
 
@@ -199,6 +195,9 @@ priv struct Interpreter {
     path: Vec<Segment> = []
     path_broken: bool = false
     segments: u64 = 0
+    limits: Limits
+    /// Operands were left out because there were too many.
+    crowded: bool = false
     /// Decoded streams: the page's content first, then forms.
     streams: Vec<Vec<u8>> = []
     stream_of: Map<u64, u64> = []
@@ -218,9 +217,9 @@ priv struct Interpreter {
     stop: bool = false
 }
 
-priv fn new_interpreter(ctm: Matrix) -> Interpreter {
+priv fn new_interpreter(ctm: Matrix, limits: Limits) -> Interpreter {
     let key: [u8; 16] = [0x35u8, 0x9d, 0x1c, 0x77, 0x4e, 0xa1, 0x08, 0xf3, 0x62, 0xbb, 0x90, 0x2d, 0xce, 0x41, 0x7a, 0x56]
-    Interpreter { state: initial_state(ctm), fonts_seen: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)) }
+    Interpreter { state: initial_state(ctm), limits, fonts_seen: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)) }
 }
 
 /// The value of `name` in the `category` dictionary of `resources`, unresolved.
@@ -497,7 +496,7 @@ priv fn Interpreter.next_line(mut it: Interpreter, tx: f64, ty: f64) {
 // ---- Paths ----
 
 priv fn Interpreter.segment(mut it: Interpreter, op: u8, x: f64, y: f64) {
-    if it.segments >= MAX_SEGMENTS {
+    if it.segments >= it.limits.segments {
         it.path_broken = true
         return
     }
@@ -600,7 +599,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     }
     let at = page.points.len()
     let kept: u64 = 0
-    if kind == SHAPE_CURVE && at + n <= MAX_SEGMENTS {
+    if kind == SHAPE_CURVE && at + n <= it.limits.segments {
         for p in points {
             page.points.push(p)
         }
@@ -706,7 +705,8 @@ priv fn Interpreter.white(it: Interpreter, kind: u8) -> bool {
 // ---- Operands ----
 
 priv fn Interpreter.push(mut it: Interpreter, operand: Operand) {
-    if it.operands.len() >= MAX_OPERANDS {
+    if it.operands.len() >= it.limits.segments {
+        it.crowded = true
         return
     }
     it.operands.push(operand)
@@ -915,8 +915,12 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
         let item: Option<Operand> = found.0
         let end = found.1
         if item is .Some(o) {
-            if depth == 0 && it.items.len() < MAX_OPERAND_ITEMS && it.bytes.len() < MAX_OPERAND_BYTES {
-                it.items.push(o)
+            if depth == 0 {
+                if it.items.len() < it.limits.segments && it.bytes.len() < it.limits.content {
+                    it.items.push(o)
+                } else {
+                    it.crowded = true
+                }
             }
         } else if end == pos {
             // `true`, `false` and other words; anything else is one byte
@@ -927,7 +931,7 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
                 if it.compatibility == 0 && !same_bytes(word, "true") && !same_bytes(word, "false") && !same_bytes(word, "null") {
                     it.garbled = true
                 }
-                if depth == 0 && (same_bytes(word, "true") || same_bytes(word, "false")) && it.items.len() < MAX_OPERAND_ITEMS {
+                if depth == 0 && (same_bytes(word, "true") || same_bytes(word, "false")) && it.items.len() < it.limits.segments {
                     it.items.push(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: if c == 't' { 1.0 } else { 0.0 } })
                 }
             } else {
@@ -1147,7 +1151,7 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     let page = PageContent.empty(geometry)
     let broken = doc.broken_hits
     let limited = doc.limit_hits
-    let it = new_interpreter(geometry.matrix)
+    let it = new_interpreter(geometry.matrix, doc.limits)
     let active: Vec<u32> = []
     let main: Vec<u8> = []
     if doc.work_left == 0 {
@@ -1164,6 +1168,9 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
         // every text object is closed, unless the content was cut short
         if it.garbled || (it.in_text && !it.stop) {
             page.damaged = true
+        }
+        if it.crowded {
+            page.limit = true
         }
         let _ = doc.spend(CHAR_WORK * (page.chars.len() + page.shapes.len()))
     }
@@ -1299,7 +1306,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             continue
         }
         it.tokens += 1
-        if it.tokens > MAX_TOKENS || it.bytes.len() > MAX_OPERAND_BYTES {
+        if it.tokens > MAX_TOKENS || it.bytes.len() > it.limits.content {
             page.limit = true
             it.stop = true
             break
