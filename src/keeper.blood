@@ -9,7 +9,7 @@
 //
 // Half a page of text is still text, but half a page of JSON breaks the record it is in. So in the JSON forms the first
 // process writes a page only once it has the whole of it. It never holds more than that one page, however many files are read
-// at a time, and the memory for it counts towards the ceiling.
+// at a time, and while it is on its way it counts towards the ceiling as well.
 //
 // The ceiling on memory: the limits on what a file may hold are there to keep far below it; this is for the mistake in them
 // that nobody has found yet, so that one PDF never costs anybody the machine. A watch looks at the memory in use some
@@ -79,7 +79,7 @@ pub struct Keeper {
     size: std.sync.Atomic<u64>
     /// The pipe to the first process and its number; none when the system gave no second process.
     first: Option<(i32, i32)>
-    /// The first process holds each page until it is whole; and the bytes of the last one sent, which it may hold now.
+    /// The first process holds each page until it is whole; and the bytes of the one that is on its way to it.
     whole_pages: bool
     held: std.sync.Atomic<u64>
 }
@@ -161,6 +161,8 @@ pub fn Keeper.write(k: Keeper, chunk: Chunk, skipped: u64) -> u8 needs { std.sys
         k.held.store(size_of(chunk), .SeqCst)
     }
     let gone = k.send(TO_OUTPUT, 0, 0, rest) && k.send(TO_ERRORS, 0, 0, chunk.err.view_of()) && k.send(CHUNK_ENDS, if chunk.head { 1 } else { 0 }, if chunk.last { 1 } else { 0 }, [])
+    // it is written now, unless the reader of the output takes its time
+    k.held.store(0, .SeqCst)
     if gone { WRITE_OK } else { WRITE_CLOSED }
 }
 

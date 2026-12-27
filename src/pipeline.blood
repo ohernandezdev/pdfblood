@@ -121,12 +121,13 @@ pub fn read_input(input: Input, named: bool, mut data: std.bytes.Bytes) -> Optio
     outcome
 }
 
-/// Reads one input and runs the command over it.
-pub fn run_input(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs, std.sys.Stdio } {
+/// Reads one input and runs the command over it. `size` gets its size, which for standard input is not known before.
+priv fn run_input(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, size: std.sync.Atomic<u64>, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs, std.sys.Stdio } {
     let data = std.bytes.Bytes.new()
     if read_input(input, job.named, mut data) is .Some(e) {
         return refuse(job, o, PdfError.new(e.code, e.message), emit)
     }
+    size.store(data.len(), .SeqCst)
     run_document(std.bytes.Bytes.into_vec(move data), o, password, job, emit)
 }
 
@@ -183,7 +184,7 @@ pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, bytes: u64
         }
         keeper.size.store(input_size(inputs.list[i]), .SeqCst)
         let made: u64 = 0
-        let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i)) { move chunk =>
+        let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i), keeper.size) { move chunk =>
             made += 1
             if i != from || made > written {
                 state = keeper.write(chunk, if i == from && made == written + 1 { bytes } else { 0 })

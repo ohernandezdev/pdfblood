@@ -259,38 +259,46 @@ def halves() -> None:
                 check("the pages before it are whole", len(pages) <= 2 and pages == wanted[1]["pages"][: len(pages)] and records[1]["error"]["code"] == "internal_error", str(records[1])[-300:])
 
     # the same by the ceiling, wherever it falls: from too little for the page to enough for it
+    dense = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(200_000)) + b"ET"), b"/Filter /FlateDecode ")
+    large = write("ceilings.pdf", document([text_page(b"before"), dense, text_page(b"after")]))
+
     def under(mb: int, form: str) -> tuple[int, bytes]:
-        p = subprocess.run([BIN, "words", form, "--jobs", "1", "--max-memory", f"{mb}M", big, last], capture_output=True, timeout=60, env=env)
+        p = subprocess.run([BIN, "chars", form, "--jobs", "1", "--max-memory", f"{mb}M", large, last], capture_output=True, timeout=60, env=env)
         return p.returncode, p.stdout
 
-    tries = [(mb, form) for form in ("--json", "--jsonl") for mb in range(64, 192, 8)]
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for (mb, form), (code, out) in zip(tries, pool.map(lambda one: under(*one), tries)):
-            files = {json.loads(line)["file"] for line in out.splitlines()}
-            check(f"JSON under a ceiling of {mb} MB {form}", code in (0, 6) and files == {big, last}, (code, len(out)))
+    for form in ("--json", "--jsonl"):
+        codes = []
+        sizes = [*range(64, 256, 12), 1024]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for mb, (code, out) in zip(sizes, pool.map(under, sizes, [form] * len(sizes))):
+                files = {json.loads(line)["file"] for line in out.splitlines()}
+                check(f"JSON under a ceiling of {mb} MB {form}", code in (0, 6) and files == {large, last}, (code, len(out)))
+                codes.append(code)
+        check(f"the ceiling was reached and was not {form}", (codes[0], codes[-1]) == (6, 0), codes)
 
-    # a page is out before the next one is read
+    # a page is out before the next ones are read
+    many = write("many.pdf", document([text_page(b"before")] + [dense] * 4))
     for form in ("--jsonl", "--json"):
-        p = subprocess.Popen([BIN, "words", form, big], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        got = b""
-        while b"before" not in got:
-            part = os.read(p.stdout.fileno(), 65536)
-            check(f"the first page comes {form}", part != b"", got[:200])
+        began = time.time()
+        p = subprocess.Popen([BIN, "words", form, many], stdout=subprocess.PIPE, env=env)
+        got, came = b"", 0.0
+        while part := os.read(p.stdout.fileno(), 65536):
             got += part
-        # what it has not read it cannot have written: the next page is far longer than what is here
-        check(f"page by page {form}", b"before" in got and len(got) < 1000 and p.poll() is None, len(got))
-        rest, _ = p.communicate(timeout=60)
-        check(f"and the rest {form}", b"after" in rest and p.returncode == 0, p.returncode)
+            if not came and b"before" in got:
+                came = time.time() - began
+        took = time.time() - began
+        p.stdout.close()
+        check(f"page by page {form}", p.wait() == 0 and 0 < came < took / 2, (came, took))
 
 
 def blame() -> None:
     """Standard input cannot be read twice, so nothing else is read beside it: it pays for no other file."""
-    # each fits below the ceiling, eight at a time do not
+    # each fits well below the ceiling, eight at a time do not
     crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(60_000)) + b"ET"), b"/Filter /FlateDecode ")
     medium, first = write("medium.pdf", document([crowd])), write("light-1.pdf", document([text_page(b"first")]))
     env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
     for before in ([], [first], [first, first]):
-        command = [BIN, "text", "--jsonl", "--jobs", "8", "--max-memory", "64M", *before, "-", *[medium] * 8]
+        command = [BIN, "text", "--jsonl", "--jobs", "8", "--max-memory", "96M", *before, "-", *[medium] * 8]
         p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         # long enough for the other files to reach the ceiling, were they read meanwhile
         time.sleep(0.8)
