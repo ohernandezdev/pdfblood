@@ -148,6 +148,11 @@ def bombs() -> dict[str, bytes]:
     out["forms-20000-deep"] = one_page(b"/X Do", b"<< /XObject << /X 6 0 R >> >>", deep)
     nodes = [b"<< /Type /Pages /Kids [%d 0 R] >>" % (i + 3) for i in range(20_000)]
     out["page-tree-20000-deep"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", *nodes, b"<< /Type /Page >>"])
+    # 2,000 pages sharing one stream that inflates to 60 MB: the work limit, not the page count, sets the time
+    shared = stream(b" " * 60_000_000 + b"BT /F1 12 Tf 72 700 Td (x) Tj ET")
+    pages = [b"<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"] * 2000
+    kids = b" ".join(b"%d 0 R" % (4 + i) for i in range(len(pages)))
+    out["shared-content-pages"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] >>" % kids, shared, *pages])
     out["empty"] = b""
     out["header-only"] = b"%PDF-1.7\n"
     out["garbage"] = bytes(random.Random(7).randbytes(1 << 20))

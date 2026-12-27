@@ -919,6 +919,12 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
 
 /// Decodes a content stream into the interpreter's stream list.
 priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut into: Vec<u8>, mut page: PageContent) -> bool {
+    let key = h.to_u64()
+    if doc.kept.get_view(key) is .Some(data) {
+        it.decoded += data.len()
+        into.append_copy(data.view_of().to_vec())
+        return true
+    }
     let room = if it.decoded > MAX_PAGE_CONTENT { 0 } else { MAX_PAGE_CONTENT - it.decoded }
     let decoded = doc.decode_stream(h, if room > MAX_STREAM { MAX_STREAM } else { room })
     if decoded.status & DECODE_UNSUPPORTED != 0 {
@@ -933,7 +939,31 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
     }
     it.decoded += decoded.data.len()
     into.append_copy(decoded.data.view_of().to_vec())
+    if decoded.status == 0 {
+        // a stream asked for a second time is likely shared by many pages
+        let times = (doc.asked.lookup(key) ?? 0) + 1
+        doc.asked.insert(key, times)
+        if times > 1 && doc.kept_bytes + decoded.data.len() <= MAX_KEPT {
+            doc.kept_bytes += decoded.data.len()
+            doc.kept.insert(key, std.mem.replace(mut decoded.data, []))
+        }
+    }
     true
+}
+
+/// Takes `bytes` of content off what the file may still have interpreted; false, and nothing more
+/// after it, once that is used up.
+priv fn Document.spend(mut doc: Document, bytes: u64) -> bool {
+    if bytes > doc.work_left {
+        doc.work_left = 0
+        return false
+    }
+    doc.work_left -= bytes
+    true
+}
+
+priv fn out_of_work() -> PdfError {
+    PdfError.new(.LimitExceeded, "not read: the content of this file unpacks to far more than its size, and the work limit is used up")
 }
 
 /// The page's content streams, joined with a new line.
@@ -1031,6 +1061,12 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         it.streams.push(move bytes)
         it.stream_of.insert(object.to_u64(), data)
     }
+    // drawing a form again costs its length again
+    if !doc.spend(it.streams[data].len()) {
+        page.failed = .Some(out_of_work())
+        it.stop = true
+        return
+    }
     let own = doc.get(object, "Resources")
     let inner = if doc.objs.dict_len(own) > 0 { own } else { resources }
     let matrix_handle = doc.get(object, "Matrix")
@@ -1053,7 +1089,15 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     let limited = doc.limit_hits
     let it = new_interpreter(geometry.matrix)
     let active: Vec<u32> = []
-    let main = it.page_stream(mut doc, info.dict, mut active, mut page)
+    let main: Vec<u8> = []
+    if doc.work_left == 0 {
+        page.failed = .Some(out_of_work())
+    } else {
+        main = it.page_stream(mut doc, info.dict, mut active, mut page)
+        if page.failed is .None && !doc.spend(main.len()) {
+            page.failed = .Some(out_of_work())
+        }
+    }
     if page.failed is .None {
         it.streams.push(move main)
         it.run(mut doc, mut store, info.resources, mut active, mut page)

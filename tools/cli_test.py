@@ -299,6 +299,17 @@ def main() -> None:
     code, _, err = run("text", locked, password="")
     check("empty password variable", code == 5 and "needs a password" in err, (code, err))
 
+    # many pages sharing content that unpacks to 60 MB: a work limit ends it, page by page
+    shared = stream(zlib.compress(b" " * 60_000_000 + b"BT /F1 10 Tf 20 100 Td (again) Tj ET"), b"/Filter /FlateDecode ")
+    pages = 80
+    kids = b" ".join(b"%d 0 R" % (5 + i) for i in range(pages))
+    many = write("shared.pdf", pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, pages),
+                                    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", shared]
+                                   + [b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >>"] * pages))
+    code, out, _ = run("text", many, "--jsonl")
+    records = [json.loads(line) for line in out.splitlines()]
+    check("work limit", code == 6 and len(records) == pages and records[0]["result"] == "again" and records[-1]["error"]["code"] == "limit_exceeded", (code, records[:1], records[-1:]))
+
     print(f"cli tests: {passed} passed")
 
 

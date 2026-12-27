@@ -3,6 +3,10 @@
 namespace pdfblood
 
 pub const MAX_FILE: u64 = 1_073_741_824
+/// Bytes of page and form content that may be interpreted for one file, however small it is.
+pub const LEAST_WORK: u64 = 2_147_483_648
+/// Decoded streams held for reuse.
+pub const MAX_KEPT: u64 = 134_217_728
 pub const MAX_OBJECT_NUMBER: u64 = 2_000_000
 pub const MAX_PREV: u64 = 128
 pub const MAX_DECODED_INDEX: u64 = 134_217_728
@@ -67,6 +71,12 @@ pub struct Document {
     /// Set when a limit left something out.
     limit_hits: u64 = 0
     too_many_objects: bool = false
+    /// Decoded content streams asked for more than once, so they are inflated no more than twice.
+    kept: Map<u64, Vec<u8>> = []
+    kept_bytes: u64 = 0
+    asked: Map<u64, u64> = []
+    /// How many more bytes of content this file may have interpreted.
+    work_left: u64 = 0
     scanned: bool = false
     warned_scan: bool = false
     warnings: Vec<str> = []
@@ -1067,6 +1077,9 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
     if data.len() < 8 {
         fail PdfError.new(.InvalidPdf, "not a PDF: the file is too short")
     }
+    // far more content than any real file of this size holds, and still a bound on the time
+    let generous = 100 * data.len()
+    doc.work_left = if generous > LEAST_WORK { generous } else { LEAST_WORK }
     doc.data = data
     doc.rules = rules
     let t = Trailer { root: 0, encrypt: 0, id: 0 }
