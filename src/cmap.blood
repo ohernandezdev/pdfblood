@@ -457,6 +457,7 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
     let section: u8 = 0
     let strings: Vec<Vec<u8>> = []
     let text: Vec<u8> = []
+    let any = false
     let announced: i64 = 0
     let had: i64 = 0
     while !m.cut {
@@ -472,9 +473,13 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
             if section != 0 {
                 s.count(announced, had)
             }
+            let word: [u8] = s.text.view_of()
+            if section == 0 && (same_bytes(word, "endbfchar") || same_bytes(word, "endbfrange") || same_bytes(word, "endcidchar") || same_bytes(word, "endcidrange")) {
+                // the beginning of this section is lost
+                s.odd = true
+            }
             announced = s.number
             had = 0
-            let word: [u8] = s.text.view_of()
             section = if same_bytes(word, "beginbfchar") {
                 1
             } else if same_bytes(word, "beginbfrange") {
@@ -485,6 +490,9 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                 4
             } else {
                 0
+            }
+            if section != 0 || same_bytes(word, "begincmap") {
+                any = true
             }
             strings.clear()
             continue
@@ -521,6 +529,9 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                     if t == TOKEN_END || t == TOKEN_CLOSE {
                         break
                     }
+                    if t != TOKEN_HEX && t != TOKEN_NAME && t != TOKEN_NUMBER {
+                        s.odd = true
+                    }
                     if code > high || m.cut {
                         continue
                     }
@@ -534,6 +545,10 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
                     }
                     m.set(code.to_u32(), text.view_of())
                     code += 1
+                }
+                if code <= high {
+                    // fewer texts than codes
+                    s.odd = true
                 }
                 had += 1
                 strings.clear()
@@ -562,7 +577,8 @@ pub fn UnicodeMap.parse(mut m: UnicodeMap, d: [u8]) {
             }
         }
     }
-    m.odd = s.odd
+    // an empty map is still a map; data that opens none is something else, such as a stream that lost its filter
+    m.odd = s.odd || (d.len() > 0 && !any)
 }
 
 /// A `bfrange` with one destination string: its last four bytes count up.

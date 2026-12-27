@@ -565,6 +565,10 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
         }
     }
     let to_unicode = doc.get(dict, "ToUnicode")
+    if doc.objs.kind(to_unicode) == .Dict {
+        // it was a stream
+        doc.broken_hits += 1
+    }
     if doc.objs.kind(to_unicode) == .Stream {
         f.to_unicode(mut doc, to_unicode)
         for code in 0u64..256 {
@@ -872,6 +876,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
     f.composite = true
     let descriptor = doc.get(descendant, "FontDescriptor")
     doc.check_keys(descendant)
+    doc.check_keys(descriptor)
     f.describe(mut doc, descendant, descriptor)
     let encoding = doc.get(dict, "Encoding")
     if doc.objs.is_null(encoding) {
@@ -912,6 +917,9 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
         f.cid_text = CID_TABLE
         f.to_unicode(mut doc, to_unicode)
         return
+    }
+    if doc.objs.kind(to_unicode) == .Dict {
+        doc.broken_hits += 1
     }
     if !doc.objs.is_null(to_unicode) {
         if contains_bytes(doc.objs.bytes(to_unicode), "Identity") || contains_bytes(name.view_of(), "Identity") || contains_bytes(collection.1.view_of(), "Identity") {
@@ -985,6 +993,10 @@ pub fn load_font(mut doc: Document, dict: u32) -> Font {
         doc.broken_hits += 1
     }
     let subtype = doc.get(dict, "Subtype")
+    if doc.objs.kind(subtype) != .Name {
+        // every font says what it is
+        doc.broken_hits += 1
+    }
     let composite = doc.objs.is_name(subtype, "Type0")
     if !composite && !doc.objs.is_name(subtype, "CIDFontType0") && !doc.objs.is_name(subtype, "CIDFontType2") {
         f.load_simple(mut doc, dict, dict, true)
@@ -1005,6 +1017,9 @@ pub fn load_font(mut doc: Document, dict: u32) -> Font {
         f.load_composite(mut doc, dict, descendant)
     } else {
         // Not a CID font: read as a simple font, one byte per code.
+        if !doc.objs.is_name(kind, "Type1") && !doc.objs.is_name(kind, "TrueType") && !doc.objs.is_name(kind, "Type3") {
+            doc.broken_hits += 1
+        }
         f.load_simple(mut doc, dict, dict, false)
     }
     f

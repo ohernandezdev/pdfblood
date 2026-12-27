@@ -243,12 +243,57 @@ pub fn Document.resolve(mut doc: Document, h: u32) -> u32 {
     }
 }
 
-/// Notes a dictionary of known kind with a key that no writer gives it: one with bytes that are not printable ASCII.
-/// It was another key once, and what that said is lost.
+/// The keys that say what a page shows, of five letters and more.
+const TEXT_KEYS: [str; 24] = [
+    "Contents", "Resources", "MediaBox", "Rotate", "Subtype", "BaseFont", "FirstChar", "LastChar", "Widths", "FontDescriptor", "Encoding",
+    "ToUnicode", "DescendantFonts", "CIDSystemInfo", "BaseEncoding", "Differences", "FontMatrix", "CharProcs", "Matrix", "Filter", "DecodeParms",
+    "MissingWidth", "Descent", "Ordering",
+]
+
+/// Whether one letter changed, added or left out makes `b` of `a`.
+priv fn one_letter_off(a: [u8], b: str) -> bool {
+    let n = a.len()
+    let m = b.len()
+    if n > m + 1 || m > n + 1 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n && i < m && a[i] == b.byte(i) {
+        i += 1
+    }
+    if i == n && i == m {
+        return false
+    }
+    let j = i
+    if n >= m {
+        i += 1
+    }
+    if m >= n {
+        j += 1
+    }
+    while i < n && j < m && a[i] == b.byte(j) {
+        i += 1
+        j += 1
+    }
+    i == n && j == m
+}
+
+/// Notes a dictionary of known kind with a key that no writer gives it: one with bytes that are not printable ASCII, or
+/// one letter away from a standard key it does not have. It was that key once, and what it said is lost.
 pub fn Document.check_keys(mut doc: Document, dict: u32) {
     for i in 0..doc.objs.dict_len(dict) {
-        for b in doc.objs.dict_key(dict, i) {
+        let key = doc.objs.dict_key(dict, i)
+        for b in key {
             if b < 0x21 || b > 0x7e {
+                doc.broken_hits += 1
+                return
+            }
+        }
+        if key.len() < 4 {
+            continue
+        }
+        for known in TEXT_KEYS {
+            if one_letter_off(key, known) && doc.objs.lookup(dict, known) == 0 {
                 doc.broken_hits += 1
                 return
             }
