@@ -14,6 +14,8 @@ pub struct Summary {
     partial: u64 = 0
     produced: u64 = 0
     first_failure: u8 = 0
+    /// pdfblood itself failed on one of them.
+    fault: bool = false
 }
 
 pub fn Summary.add(mut s: Summary, r: FileResult) {
@@ -34,9 +36,11 @@ pub fn Summary.add(mut s: Summary, r: FileResult) {
 }
 
 /// One file: its own status. Several: 6 when something is missing but something was produced, the
-/// first failure's status when nothing was.
+/// first failure's status when nothing was. A fault of our own is not to be taken for one of a file.
 pub fn Summary.status(s: Summary) -> u8 {
-    if s.failed == 0 && s.partial == 0 {
+    if s.fault {
+        exit_status(.Internal)
+    } else if s.failed == 0 && s.partial == 0 {
         0
     } else if s.files == 1 {
         s.first_failure
@@ -127,20 +131,36 @@ pub fn run_input(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, 
 }
 
 pub fn write_chunk(chunk: Chunk) -> u8 needs { std.sys.Stdio } {
-    let state: u8 = 0
-    if chunk.out.len() > 0 {
-        let written = try std.sys.Stdio.write_out_no_sigpipe(chunk.out.view_of())
-        if written is .Err(e) {
-            state = if e.kind is .BrokenPipe { 1 } else { 2 }
-        }
+    let state = write_bytes(chunk.out.view_of())
+    write_messages(chunk)
+    state
+}
+
+/// Writes to standard output.
+pub fn write_bytes(out: [u8]) -> u8 needs { std.sys.Stdio } {
+    if out.len() == 0 {
+        return WRITE_OK
     }
-    if chunk.err.len() > 0 {
-        let written = try std.sys.Stdio.write_err_bytes_no_sigpipe(chunk.err.view_of())
+    let written = try std.sys.Stdio.write_out_no_sigpipe(out)
+    match written {
+        .Ok(_) => WRITE_OK
+        .Err(e) => if e.kind is .BrokenPipe { WRITE_CLOSED } else { WRITE_FAILED }
+    }
+}
+
+/// Writes what a chunk has for standard error.
+pub fn write_messages(chunk: Chunk) needs { std.sys.Stdio } {
+    write_errors(chunk.err.view_of())
+}
+
+/// Writes to standard error.
+pub fn write_errors(bytes: [u8]) needs { std.sys.Stdio } {
+    if bytes.len() > 0 {
+        let written = try std.sys.Stdio.write_err_bytes_no_sigpipe(bytes)
         if written is .Err(_) {
             // nowhere left to report it; the exit status still tells what happened
         }
     }
-    state
 }
 
 priv fn job_of(inputs: Inputs, i: u64) -> Job {
@@ -154,25 +174,24 @@ priv fn copy_password(password: Option<Vec<u8>>) -> Option<Vec<u8>> {
     }
 }
 
-/// Inputs `from` to `end`, one after another, on this thread. `written` chunks of the first are written already.
-pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, o: Options, password: Option<Vec<u8>>, ceiling: Ceiling, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+/// Inputs `from` to `end`, one after another, on this thread. `written` chunks of the first are written already, and `bytes`
+/// of the one after them.
+pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, bytes: u64, o: Options, password: Option<Vec<u8>>, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     for i in from..end {
         if state != WRITE_OK {
             break
         }
-        ceiling.size.store(input_size(inputs.list[i]), .SeqCst)
+        keeper.size.store(input_size(inputs.list[i]), .SeqCst)
         let made: u64 = 0
         let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i)) { move chunk =>
             made += 1
-            if i == from && made <= written {
-                ceiling.pass(chunk)
-            } else {
-                state = ceiling.write(chunk)
+            if i != from || made > written {
+                state = keeper.write(chunk, if i == from && made == written + 1 { bytes } else { 0 })
             }
             state == WRITE_OK
         }
         summary.add(result)
-        ceiling.finish(i, summary)
+        keeper.finish(result)
     }
 }
 
@@ -343,20 +362,20 @@ priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.
 }
 
 /// Runs a file with the full limits and writes what follows the `written` chunks its first run gave.
-priv fn run_again(inputs: Inputs, i: u64, move whole: Vec<u8>, o: Options, password: Option<Vec<u8>>, written: u64, ceiling: Ceiling, mut state: u8) -> FileResult needs { std.sys.Stdio, std.tasks.Tasks } {
-    ceiling.size.store(whole.len(), .SeqCst)
+priv fn run_again(inputs: Inputs, i: u64, move whole: Vec<u8>, o: Options, password: Option<Vec<u8>>, written: u64, keeper: Keeper, mut state: u8) -> FileResult needs { std.sys.Stdio, Processes, std.tasks.Tasks } {
+    keeper.size.store(whole.len(), .SeqCst)
     let made: u64 = 0
     run_document(move whole, o, copy_password(password), job_of(inputs, i)) { move chunk =>
         made += 1
         if made > written {
-            state = ceiling.write(chunk)
+            state = keeper.write(chunk, 0)
         }
         state == WRITE_OK
     }
 }
 
 /// The inputs from `from` on, several at a time; this thread writes them in order.
-pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, ceiling: Ceiling, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     let n = inputs.list.len()
     let workers = if jobs > MAX_WORKERS { MAX_WORKERS } else { jobs }
     let chans: Vec<std.sync.Channel<Chunk>> = Vec.new_linear()
@@ -374,7 +393,7 @@ pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<
     }
     let next = std.sync.Atomic<u64>.new(from)
     let gate = Gate { front: std.sync.Atomic<u64>.new(from), stopped: std.sync.Atomic<bool>.new(false), files: std.sync.Atomic<u64>.new(0), output: std.sync.Atomic<u64>.new(0) }
-    ceiling.alone.store(false, .SeqCst)
+    keeper.together()
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..workers {
@@ -393,11 +412,11 @@ pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<
                     .Ok(chunk) => {
                         if std.mem.replace(mut chunk.file, Option.None) is .Some(whole) {
                             let bytes = whole.len()
-                            again = .Some(run_again(inputs, i, move whole, o, password, written, ceiling, mut state))
+                            again = .Some(run_again(inputs, i, move whole, o, password, written, keeper, mut state))
                             gate.files.fetch_sub(bytes, .SeqCst)
                         } else {
                             let size = size_of(chunk)
-                            state = ceiling.write(chunk)
+                            state = keeper.write(chunk, 0)
                             written += 1
                             held[i].fetch_sub(size, .SeqCst)
                             gate.output.fetch_sub(size, .SeqCst)
@@ -412,8 +431,9 @@ pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<
             }
             if state == WRITE_OK {
                 let r = results[i].load(.SeqCst)
-                summary.add(again ?? FileResult { status: (r / 2).to_u8(), produced: r % 2 == 1 })
-                ceiling.finish(i, summary)
+                let result = again ?? FileResult { status: (r / 2).to_u8(), produced: r % 2 == 1 }
+                summary.add(result)
+                keeper.finish(result)
                 let _ = tickets.send(0)
             }
         }

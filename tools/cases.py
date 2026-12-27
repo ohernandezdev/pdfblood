@@ -522,7 +522,7 @@ def found_table_cases() -> None:
     found("A18-framed-list")
     found("M17-beside-lines")
     # from the fuzzer: a drawing far beyond any page, where tenths of a point are lost, and headings over rows that go
-    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells"):
+    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells", "A23-huge-letter"):
         code, _, err = run(name, "tables", "--json")
         check(f"{name} no trap", code in (0, 6), (code, err[-300:]))
     # text at places that are no numbers once took all the memory there was

@@ -1,13 +1,16 @@
 """End-to-end tests of the command line on small PDFs built here: output, errors, exit statuses."""
 
+import concurrent.futures
 import hashlib
 import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -159,13 +162,82 @@ def ceiling() -> None:
     # a reader that takes its time, and one that leaves
     p = subprocess.run(["sh", "-c", '"$0" text --jobs 4 --max-memory 64M "$@" | (sleep 1; cat)', BIN, first, heavy, last], capture_output=True, timeout=30, env=env)
     check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
-    p = subprocess.run([BIN, "text", first, last], capture_output=True, timeout=30, env={**env, "PDFBLOOD_RESUME": "1 1 0 0 1 0 0 1 0"})
-    check("the place of another program", b"first" in p.stdout and b"last" in p.stdout, p.stdout)
     code, _, err = run("text", first, "--max-memory", "10M")
     check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
     for size in ("0", "1G", "300000K", "100000000"):
         code, out, _ = run("text", first, "--max-memory", size)
         check(f"ceiling {size}", code == 0 and out.strip() == "first", (code, out))
+
+
+def second_process(first: int, seconds: float) -> int | None:
+    """The process that reads for `first`, once it has had `seconds` of the processor."""
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        try:
+            for pid in pathlib.Path(f"/proc/{first}/task/{first}/children").read_text().split():
+                used = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                if (int(used[11]) + int(used[12])) / os.sysconf("SC_CLK_TCK") >= seconds:
+                    return int(pid)
+        except (OSError, IndexError):
+            return None
+        time.sleep(0.002)
+    return None
+
+
+def faults() -> None:
+    """A process that dies while it reads takes nothing of the other files with it, and what is out is not written twice."""
+    if not pathlib.Path("/proc/self/task").exists():
+        return
+    crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(120_000)) + b"ET"), b"/Filter /FlateDecode ")
+    slow = write("slow.pdf", document([text_page(b"before")] + [crowd] * 6 + [text_page(b"after")]))
+    first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    for form in (["--jsonl"], ["--json"], []):
+        for jobs in ("1", "4"):
+            command = [BIN, "text", *form, "--jobs", jobs, first, slow, last]
+            whole = subprocess.run(command, capture_output=True, timeout=60, env=env)
+            check(f"slow file {form} {jobs}", whole.returncode == 0, whole.stderr)
+            for times in (1, 5):
+                p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                killed = 0
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    got = pool.submit(p.communicate, None, 60)
+                    while killed < times:
+                        pid = second_process(p.pid, 0.1)
+                        if pid is None:
+                            break
+                        try:
+                            os.kill(pid, signal.SIGSEGV if killed % 2 else signal.SIGKILL)
+                        except ProcessLookupError:
+                            break
+                        killed += 1
+                        while os.path.exists(f"/proc/{pid}/task") and p.poll() is None and str(pid) in open(f"/proc/{p.pid}/task/{p.pid}/children").read():
+                            time.sleep(0.001)
+                    out, err = got.result()
+                check(f"killed {form} {jobs} {times}", killed >= 1, killed)
+                if times == 1 and jobs == "4":
+                    # among others it is tried again
+                    check(f"one death is made good {form}", p.returncode == 0 and out == whole.stdout and err == whole.stderr, (p.returncode, len(out), len(whole.stdout), err))
+                else:
+                    check(f"a file that kills is given up {form} {jobs}", p.returncode == 7 and err.count(b"internal_error") == 1, (p.returncode, err))
+                    check(f"the others are whole {form} {jobs}", b"first" in out and b"last" in out and out.count(b"before") <= 1, out[:300])
+                    if form == ["--jsonl"]:
+                        records = [json.loads(line) for line in out.splitlines()]
+                        pages = [(r["file"], r["page"]) for r in records]
+                        check(f"each page once {jobs}", len(set(pages)) == len(pages) and [r["file"] for r in records if r["error"]] == [slow], pages)
+                    if form == ["--json"]:
+                        check(f"valid JSON {jobs}", [json.loads(line)["file"] for line in out.splitlines()] == [first, slow, last], out[:300])
+    # when the first process is gone nobody waits for the second
+    p = subprocess.Popen([BIN, "text", slow], stdout=subprocess.DEVNULL, env=env)
+    pid = second_process(p.pid, 0.05)
+    p.kill()
+    p.wait()
+    for _ in range(200):
+        if not os.path.exists(f"/proc/{pid}") or pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            break
+        time.sleep(0.005)
+    else:
+        check("the second process ends with the first", False, pid)
 
 
 def main() -> None:
@@ -363,6 +435,7 @@ def main() -> None:
     check("work limit", code == 6 and len(records) == pages and records[0]["result"] == "again" and records[-1]["error"]["code"] == "limit_exceeded", (code, records[:1], records[-1:]))
 
     ceiling()
+    faults()
     print(f"cli tests: {passed} passed")
 
 
