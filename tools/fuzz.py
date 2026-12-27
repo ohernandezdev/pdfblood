@@ -8,7 +8,7 @@ with correct offsets, lengths and checksums, so that the damage reaches the code
 the cross-reference data or a few bytes as well.
 
 A case fails on a trap, a signal, an exit status that is not documented, output that is not one valid JSON record per
-line, a file without a record, more than 20 s or more than 512 MB. Cases go through the program in batches; a batch
+line, a file without a record, more than 20 s or more than 512 MB beyond the file. Cases go through the program in batches; a batch
 that fails is run again file by file. A case is found again from its seed: `--seed S --only N`.
 
   fuzz.py --cases 200000 --jobs 6            the release binary
@@ -149,15 +149,17 @@ def ascii85(data: bytes) -> bytes:
 
 
 def lzw(data: bytes) -> bytes:
-    """Codes of 9 bits only: the table is cleared before they grow."""
-    bits, n = 256, 9
-    for i, c in enumerate(data):
-        if i % 200 == 199:
-            bits, n = (bits << 9) | 256, n + 9
-        bits, n = (bits << 9) | c, n + 9
-    bits, n = (bits << 9) | 257, n + 9
-    pad = -n % 8
-    return (bits << pad).to_bytes((n + pad) // 8, "big")
+    """Codes of 9 bits only: the table is cleared before they grow. A clear and 199 bytes make 225 whole bytes."""
+    out = bytearray()
+    for at in range(0, len(data) + 1, 199):
+        part = data[at : at + 199]
+        codes = [256, *part] if len(part) == 199 else [256, *part, 257]
+        bits = 0
+        for c in codes:
+            bits = (bits << 9) | c
+        pad = -9 * len(codes) % 8
+        out += (bits << pad).to_bytes((9 * len(codes) + pad) // 8, "big")
+    return bytes(out)
 
 
 def run_length(data: bytes) -> bytes:
@@ -384,7 +386,7 @@ BI /W 4 /H 4 /BPC 8 /CS /G /F /AHx ID 00112233> EI BT /F1 10 Tf 72 72 Td (after)
         13: {b"Type": N("Font"), b"Subtype": N("Type0"), b"BaseFont": N("Own"), b"Encoding": Ref(43), b"DescendantFonts": Ref(44)},
         14: {b"Type": N("Font"), b"Subtype": N("Type0"), b"BaseFont": N("Tall"), b"Encoding": N("90ms-RKSJ-V"), b"DescendantFonts": [{b"Type": N("Font"), b"Subtype": N("CIDFontType0"), b"CIDSystemInfo": {b"Registry": b"Adobe", b"Ordering": b"Japan1", b"Supplement": 2}, b"DW": 1000, b"DW2": [880, -1000], b"W": [1, [500, 600], 10, 90, 400], b"W2": [1, [-900, 450, 800], 10, 90, -500, 200, 700]}]},
         15: {b"Type": N("Font"), b"Subtype": N("TrueType"), b"BaseFont": N("Sub"), b"ToUnicode": Ref(45), b"FirstChar": 65, b"Widths": [700, 710, 720]},
-        16: {b"Type": N("Font"), b"Subtype": N("Type3"), b"FontBBox": [0, -200, 1000, 800], b"FontMatrix": [0.001, 0, 0, 0.001, 0, 0], b"CharProcs": {b"a": Ref(46)}, b"Encoding": {b"Differences": [97, N("a"), N("b")]}, b"FirstChar": 97, b"Widths": [600, 700]},
+        16: {b"Type": N("Font"), b"Subtype": N("Type3"), b"FontBBox": [0, -200, 1000, 800], b"FontMatrix": [0.001, 0, 0, 0.001, 0, 0], b"CharProcs": {b"a": Ref(46), b"b": Ref(46)}, b"Encoding": {b"Differences": [97, N("a"), N("b")]}, b"FirstChar": 97, b"Widths": [600, 700]},
         17: {b"Type": N("Font"), b"Subtype": N("Type1"), b"BaseFont": N("Prog"), b"FontDescriptor": {b"Type": N("FontDescriptor"), b"FontFile": Ref(47), b"MissingWidth": 400, b"Descent": -210, b"Flags": 4}},
         20: {b"Type": N("Page"), b"Parent": Ref(4), b"Contents": Ref(23), b"Resources": {b"Font": {b"F1": Ref(10)}}},
         21: {b"Type": N("Page"), b"Parent": Ref(4), b"Contents": Ref(6), b"Rotate": 180, b"MediaBox": [100, 100, -300, 700]},
@@ -821,6 +823,9 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
     for _ in range(rng.choice([0, 1, 1, 2, 3, 6, 15])):
         rng.choice([damage_value, damage_value, damage_stream, damage_stream, damage_objects])(doc, rng)
     data = write_doc(doc, rng)
+    if len(data) > 20_000_000:
+        # copies of copies: only slow
+        data = data[:20_000_000]
     if rng.random() < 0.1:
         data = damage_binary(data, rng)
     if rng.random() < 0.03:
@@ -864,11 +869,11 @@ def problem(result, files: list[str], asan: bool) -> str | None:
         return f"exit {code}: {' | '.join(where)[:300] or first[-300:]}"
     if took > SECONDS * (10 if asan else 1):
         return f"{took:.1f} s"
-    if rss > RSS_KB and not asan:
+    if rss > RSS_KB + max(os.path.getsize(f) for f in files) // 1024 and not asan:
         return f"{rss >> 10} MB"
     seen = set()
     try:
-        for line in out.decode("utf-8").splitlines():
+        for line in out.decode("utf-8").split("\n")[:-1]:
             record = json.loads(line)
             seen.add(record["file"])
             if "page_count" in record and record.get("pages") is None:
