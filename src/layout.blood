@@ -300,6 +300,10 @@ priv fn common_edges(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<f64> {
     let em = sheet.body_size
     let starts: Vec<f64> = []
     for row in rows {
+        // words set in cells of one width line up anywhere
+        if row.mono {
+            continue
+        }
         let reach = sheet.pieces[order[row.first].to_u64()].x1
         for k in row.first + 1..row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
@@ -352,7 +356,8 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
             usual = ordered[ordered.len() / 2]
         }
         let em = std.f64.max(row.size, 0.5 * sheet.body_size)
-        let least = std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em)
+        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence
+        let least = if row.mono { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
@@ -774,11 +779,22 @@ priv fn Flank.reach(s: Flank) -> (f64, f64) {
 
 // ---- Order ----
 
+priv fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
+    let top: f64 = 1000000000.0
+    let bottom: f64 = -1000000000.0
+    for m in members {
+        top = std.f64.min(top, sheet.pieces[m.to_u64()].top)
+        bottom = std.f64.max(bottom, sheet.pieces[m.to_u64()].bottom)
+    }
+    (top, bottom)
+}
+
 /// Appends the rows of `members` in reading order.
 pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading) {
     if members.len() == 0 {
         return
     }
+    let em = sheet.body_size
     let local: Vec<u32> = []
     let rows = rows_of(sheet, members, mut local)
     let cut: Option<Cut> = .None
@@ -808,6 +824,29 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
             out.cuts += 1
             read_in_order(sheet, above.view_of(), depth + 1, mut out)
             out.breaks.push(out.rows.len())
+            let (left_top, left_bottom) = extent(sheet, left)
+            let (right_top, right_bottom) = extent(sheet, right)
+            let next = extent(sheet, below).0
+            // text beside a picture's caption that runs on below it: the caption must not cut it in two
+            let near = 0.8 * em
+            if below.len() > 0 && next - left_bottom < near && next - right_bottom > 2.0 * em && left_top < right_bottom {
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                for m in below {
+                    left.push(m)
+                }
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+                return
+            }
+            if below.len() > 0 && next - right_bottom < near && next - left_bottom > 2.0 * em && right_top < left_bottom {
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                for m in below {
+                    right.push(m)
+                }
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+                return
+            }
             if sheet.rtl {
                 read_in_order(sheet, right.view_of(), depth + 1, mut out)
                 out.breaks.push(out.rows.len())
