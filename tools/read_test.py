@@ -19,6 +19,11 @@ def tall(title: bytes, lines: int, word: bytes = b"filler") -> bytes:
     return stream(b"BT /F1 14 Tf 10 185 Td (%s) Tj ET BT /F1 4 Tf 10 175 Td %s ET" % (title, body))
 
 
+def title_of(i: int) -> str:
+    """A title for page `i` that no other page has, whatever becomes of its digits."""
+    return "Story of " + "".join("bcdfghjklm"[int(d)] + "aeiou"[int(d) % 5] for d in str(i))
+
+
 def next_commands(out: str) -> list[list[str]]:
     """The commands that notes offer, split as a shell would."""
     return [shlex.split(c) for c in re.findall(r"^<!-- next: (pdfblood .*) -->$", out, re.M)]
@@ -43,10 +48,10 @@ def main() -> None:
     check("chosen page", code == 0 and "first page" not in out and "<!-- page 2 -->" in out, out)
 
     # a long file: outline, then pages up to the limit, then commands that give exactly the rest
-    long = write("read long's.pdf", document([tall(b"Chapter %d" % i, 30, b"alpha%d" % i) for i in range(1, 61)]))
+    long = write("read long's.pdf", document([tall(title_of(i).encode(), 30, b"alpha%d" % i) for i in range(1, 61)]))
     code, out, err = run("read", long)
     check("limit kept", code == 0 and len(out.encode()) <= LIMIT, (code, len(out)))
-    check("outline", "60: Chapter 60" in out and out.index("60: Chapter 60") < out.index("<!-- page 1 -->"), out[:1500])
+    check("outline", f"60: {title_of(60)}" in out and out.index(f"60: {title_of(60)}") < out.index("<!-- page 1 -->"), out[:1500])
     seen, rounds = [], 0
     while True:
         check("limit kept on the way", len(out.encode()) <= LIMIT, len(out))
@@ -79,7 +84,7 @@ def main() -> None:
 
     # one page larger than the limit is cut at a line, said, and the command given returns all of it
     code, out, _ = run("read", long, "--pages", "5", "--max-bytes", "1000")
-    check("cut page", len(out.encode()) <= 1000 and "Chapter 5" in out and "line 29" not in out and "cut" in out, out)
+    check("cut page", len(out.encode()) <= 1000 and title_of(5) in out and "line 29" not in out and "cut" in out, out)
     whole = follow(next_commands(out)[0])[1]
     check("the whole page", "line 29" in whole and next_commands(whole) == [], whole)
 
@@ -107,8 +112,8 @@ def main() -> None:
         text_page(b"la comisi\xf3n de Or\xe1n; caf\xe9")]))
     check("find without accents", "comisi\u00f3n de Or\u00e1n" in run("read", accents, "--find", "COMISION DE ORAN")[1], run("read", accents, "--find", "COMISION DE ORAN"))
     check("find with accents", "caf\u00e9" in run("read", accents, "--find", "CAF\u00c9")[1], "accents")
-    check("find says which is missing", "no match for" not in out and "no match for 'nowhere at all'" in run("read", long, "--find", "Chapter 7|nowhere at all")[1], out)
-    out = run("read", long, "--find", "chapter; alpha21 line, nowhere")[1]
+    check("find says which is missing", "no match for" not in out and "no match for 'nowhere at all'" in run("read", long, "--find", f"{title_of(7)}|nowhere at all")[1], out)
+    out = run("read", long, "--find", "story; alpha21 line, nowhere")[1]
     check("find the closest", "closest have 2 of 4" in out and marks(out) == ["21"], out)
     check("find only separators", run("read", long, "--find", " | ")[0] == 2, "separators")
 
