@@ -4,6 +4,8 @@ A run passes when every command ends with a documented exit status (never a trap
 within 10 s and 1 GB of peak memory. Inputs: the `from-oss-fuzz` files of the corpus, seeded
 truncations and mutations of the corpus, and hand-built bombs.
 
+Also: every /Encrypt entry given wrong values, and a large file truncated while it is being read.
+
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
   hostile.py --files 100     cut and mutate a seeded sample of that many files
@@ -154,6 +156,50 @@ def bombs() -> dict[str, bytes]:
     return out
 
 
+def encrypt_fuzz() -> dict[str, bytes]:
+    """Every entry of an /Encrypt dictionary replaced by every kind of wrong value."""
+    base = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+                stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET")])
+    hex32 = b"<" + b"00112233445566778899aabbccddeeff" * 2 + b">"
+    hex48 = b"<" + b"00112233445566778899aabbccddeeff" * 3 + b">"
+    usual = {
+        "V": b"4", "R": b"4", "Length": b"128", "P": b"-4", "O": hex32, "U": hex32, "OE": hex32, "UE": hex32,
+        "CF": b"<< /StdCF << /CFM /AESV2 >> >>", "StmF": b"/StdCF", "StrF": b"/StdCF", "Filter": b"/Standard", "EncryptMetadata": b"true",
+    }
+    newest = {**usual, "V": b"5", "R": b"6", "Length": b"256", "O": hex48, "U": hex48, "CF": b"<< /StdCF << /CFM /AESV3 >> >>"}
+    wrong = {
+        "empty": b"", "zero": b"0", "minus": b"-1", "huge": b"99999999999999999999", "float": b"1.5e30", "nostring": b"()",
+        "nul": b"<00>", "long": b"(" + b"a" * 4000 + b")", "array": b"[]", "dict": b"<<>>", "name": b"/Nothing", "dangling": b"999 0 R",
+    }
+    out = {}
+    for label, entries in (("r4", usual), ("r6", newest)):
+        for key in entries:
+            for kind, value in wrong.items():
+                body = b" ".join(b"/%s %s" % (k.encode(), value if k == key else v) for k, v in entries.items())
+                trailer = b"/Encrypt << %s >> /ID [<00> <00>] /Root" % body
+                out[f"{label}-{key}-{kind}"] = base.replace(b"/Root", trailer, 1)
+    return out
+
+
+def truncated_while_read(binary: str, work: pathlib.Path, check_one) -> None:
+    """Shortens a large file 0 to 160 ms after the command starts on it."""
+    big = work / "big.pdf"
+    whole = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                 b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+                 stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET"), stream(os.urandom(200 << 20), flate=False)])
+    for i, delay in enumerate(range(0, 170, 8)):
+        big.write_bytes(whole)
+        pid = os.fork()
+        if pid == 0:
+            time.sleep(delay / 1000)
+            os.truncate(big, len(whole) // (2 + i % 5))
+            os._exit(0)
+        check_one(f"truncated-after-{delay}ms", big)
+        os.waitpid(pid, 0)
+    big.unlink()
+
+
 def mutate(data: bytes, rng: random.Random) -> bytes:
     b = bytearray(data)
     for _ in range(rng.choice([1, 1, 2, 5, 20])):
@@ -247,6 +293,12 @@ def main() -> None:
         scratch.write_bytes(data)
         check(f"bomb:{name}", scratch)
     print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
+
+    for name, data in encrypt_fuzz().items():
+        scratch.write_bytes(data)
+        check(f"encrypt:{name}", scratch, [["text"]])
+    truncated_while_read(args.binary, work, lambda name, path: check(name, path, [["text"]]))
+    print(f"encryption entries and truncation while reading done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf"))
     if args.files and args.files < len(chosen):
