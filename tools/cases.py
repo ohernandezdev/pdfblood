@@ -10,6 +10,8 @@ import os
 import pathlib
 import subprocess
 import sys
+import unicodedata
+from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = os.environ.get("PDFBLOOD_BIN", str(ROOT / "pdfblood"))
@@ -235,7 +237,60 @@ def markdown_cases() -> None:
     entry = "continued on an indented line that also reaches the right hand margin here, and ends."
     check("V17 references stay whole", sum(row.startswith(who) and row.endswith(entry) for row in out.splitlines() for who in ("Adams", "Brown", "Clark", "Davis", "Evans")) == 5, out)
     code, out, err = run("V18-dense-form", "markdown")
-    check("V18 a dense form is laid out", code == 0 and out.startswith("```") and "Left box 00: name of the taxpayer and address Right box 00" in out, (code, out[:200], err))
+    rows = [f"Left box {i}{k}: name of the taxpayer and address Right box {i}{k}: identifying number of the spouse" for i in range(3) for k in range(11)]
+    check("V18 a form is read box by box, row by row", code == 0 and all(r in out.split("\n\n") for r in rows), (code, out[:200], err))
+    layout_model_cases()
+
+
+def blocks(name: str) -> list[str]:
+    code, out, err = run(name, "markdown")
+    check(f"{name} status", code == 0, (code, err))
+    return out.strip().split("\n\n")
+
+
+def in_order(name: str, out: list[str], starts: list[str]) -> None:
+    """Each block starts as said, one after the other, and there are no more."""
+    got = [b[:len(s)] for b, s in zip(out, starts)]
+    check(f"{name} order", got == starts and len(out) == len(starts), [b[:40] for b in out])
+
+
+def layout_model_cases() -> None:
+    # two columns: the title across, the left column, the right one, then the note; levels hold on every page
+    out = blocks("M1-two-columns")
+    want: list[str] = []
+    for n in (1, 2, 3):
+        want += [f"<!-- page {n} -->"] if n > 1 else []
+        want += [f"A Journal of Layout {n}"] + (["# The Title of the Paper"] if n == 1 else [])
+        want += [f"## {n}. Section number {n}", f"Left{n} ", f"### {n}.1 Subsection of {n}", f"Right{n} ", f"{n} Note{n} "]
+    in_order("M1", out, want)
+    check("M1 a paragraph goes on in the next column", all("in the middle of a sentence go" in b for b in out if b.startswith("Left")), out[3][-200:])
+    check("M1 notes stay whole", all(b.endswith("smaller than the text.") for b in out if " Note" in b[:8]), out[6])
+    in_order("M2", blocks("M2-side-box"), ["# Report", "Before ", "Beside ", "## In brief", "Boxed ", "After "])
+    out = blocks("M3-open-table")
+    for r in range(6):
+        for word in (f"name{r}", f"{r}1", f"{r}2", f"last{r}"):
+            check(f"M3 {word} kept", "\n".join(out).count(word) == 1, out)
+    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "Run-in title of a paragraph that is long enough to fill the whole of the first line and more. The text",
+                                           "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
+    in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
+    in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
+    in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
+    kept_whole()
+
+
+def kept_whole() -> None:
+    """The Markdown of the cases holds the letters of their words: none lost, none twice."""
+    ink = lambda s: Counter(c for c in unicodedata.normalize("NFKC", s) if c.isalnum())
+    for name in ("M1-two-columns", "M2-side-box", "M3-open-table", "M4-headings", "M5-initial", "M6-turned", "M7-odd-sizes", "W8-columns", "V13-footnote-markers", "V18-dense-form", "T6-merged-cell"):
+        words = Counter()
+        _, out, _ = run(name, "words", "--json")
+        for p in json.loads(out)["pages"]:
+            words += ink("".join(w["text"] for w in p["words"]))
+        _, out, _ = run(name, "markdown", "--json")
+        text = Counter()
+        for p in json.loads(out)["pages"]:
+            text += ink(p["markdown"])
+        check(f"{name} letters kept", words == text, (words - text, text - words))
 
 
 def table_cases() -> None:
