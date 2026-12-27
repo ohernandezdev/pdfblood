@@ -13,6 +13,8 @@ pub const BLOCK_TABLE: u8 = 4
 pub const BLOCK_CODE: u8 = 5
 /// A row with wide gaps, or an entry of a table of contents: a line of its own.
 pub const BLOCK_LINE: u8 = 6
+/// Text that runs the other way, down the page or across it.
+pub const BLOCK_ISLAND: u8 = 7
 
 @derive(Copy)
 pub struct TextBlock {
@@ -23,8 +25,12 @@ pub struct TextBlock {
     /// Its text in the pool.
     at: u64
     len: u64
+    /// Which table or island it is.
+    index: u64 = 0
     size: f64
     bold: bool
+    /// All of it is set in a colour.
+    tinted: bool = false
     level: u64 = 0
     /// The length of an item's mark, and whether it is a number.
     mark: u64 = 0
@@ -47,11 +53,15 @@ pub struct Blocks {
 priv struct Mark {
     page: u64
     text: u64
+    /// The same with its figures.
+    exact: u64
     /// The number it shows, if any.
     number: u64
     y: f64
     size: f64
     clear: bool
+    /// Of the text that runs down the page.
+    vertical: bool
 }
 
 @derive(Copy)
@@ -73,6 +83,7 @@ pub struct Profile {
     /// Of them, the bold ones.
     bold_sizes: Vec<(f64, u64)> = []
     mono_letters: u64 = 0
+    tinted_letters: u64 = 0
     letters: u64 = 0
     marks: Vec<Mark> = []
     heads: Vec<HeadStyle> = []
@@ -156,12 +167,12 @@ pub fn code_text(sheet: Sheet, order: [u32], row: Row, left: f64, mut out: Vec<u
 
 /// Whether the text ends, or starts, with an ideograph or kana: those join without a space.
 priv fn cjk_start(t: [u8]) -> bool {
-    t.len() >= 3 && t[0] >= 0xe3 && t[0] <= 0xe9
+    is_cjk_lead(t)
 }
 
 priv fn cjk_end(t: [u8]) -> bool {
     let n = t.len()
-    n >= 3 && t[n - 3] >= 0xe3 && t[n - 3] <= 0xe9
+    n >= 3 && is_cjk_lead(t[n - 3..n])
 }
 
 /// Appends a line to the block that starts at `from`, undoing a hyphenated word break.
@@ -251,7 +262,8 @@ pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
         if k == 1 && n > 4 && t[1] >= 'A' && t[1] <= 'Z' && t[2] == ')' && (t[3] == ' ' || t[3] == '(') {
             return .Some((3, true))
         }
-        let word = k > 2 && !is_digit(t[1]) && !is_roman(t[1..k])
+        // `(617) 565-9860` is a telephone number
+        let word = k > 2 && !is_digit(t[1]) && !is_roman(t[1..k]) || k == 4 && is_digit(t[1]) && k + 2 < n && is_digit(t[k + 2])
         if k > 1 && k + 1 < n && t[k] == ')' && t[k + 1] == ' ' && !word {
             return .Some((k + 1, true))
         }
@@ -324,6 +336,10 @@ priv fn has_words(line: [u8]) -> bool {
 
 /// `Figure 3`, `Table 2.1` and their like in a few languages.
 pub fn is_caption(line: [u8]) -> bool {
+    // a triangle that points up or down, at the picture
+    if line.len() > 3 && line[0] == 0xe2 && line[1] == 0x96 && (line[2] == 0xb2 || line[2] == 0xb3 || line[2] == 0xbc || line[2] == 0xbd) {
+        return true
+    }
     let words: [str; 31] = ["Diagram", "DIAGRAM", "Chart", "CHART", "Exhibit", "Scheme", "Gr\u{e1}fico", "Ilustraci\u{f3}n", "Quadro", "Tabela", "\u{422}\u{430}\u{431}\u{43b}\u{438}\u{446}\u{430}", "\u{8868}", "\u{d45c}", "\u{adf8}\u{b9bc}", "Figure", "FIGURE", "Fig.", "FIG.", "Table", "TABLE", "Tabelle", "Abbildung", "Tableau", "Figura", "FIGURA", "Tabla", "TABLA", "Cuadro", "\u{420}\u{438}\u{441}.", "\u{56fe}", "\u{56f3}"]
     for word in words {
         let n = word.len()
@@ -388,6 +404,12 @@ pub fn section_depth(t: [u8]) -> u64 {
     if depth > 0 && i + 1 < n && t[i] == ' ' && !is_digit(t[i + 1]) { depth } else { 0 }
 }
 
+/// The ideographic full stop at the end.
+priv fn ends_in_stop(t: [u8]) -> bool {
+    let n = t.len()
+    n >= 3 && t[n - 3] == 0xe3 && t[n - 2] == 0x80 && t[n - 1] == 0x82
+}
+
 /// The last character closes a sentence.
 priv fn ends_sentence(t: [u8]) -> bool {
     let n = t.len()
@@ -398,7 +420,7 @@ priv fn ends_sentence(t: [u8]) -> bool {
         return false
     }
     let c = t[n - 1]
-    c == '.' || c == '!' || c == '?' || c == ':' || c == ';' || n >= 3 && t[n - 3] == 0xe3 && t[n - 2] == 0x80 && t[n - 1] == 0x82
+    c == '.' || c == '!' || c == '?' || c == ':' || c == ';' || ends_in_stop(t[0..n])
 }
 
 // ---- Rows into blocks ----
@@ -469,6 +491,27 @@ priv fn is_stretched(sheet: Sheet, order: [u32], row: Row, margin: f64, end: f64
     least > 0.6 * widest_row_gap(sheet, order, row)
 }
 
+/// Whether the row starts with a short mark or number and its text at `x`.
+priv fn hangs_from_mark(sheet: Sheet, order: [u32], row: Row, x: f64) -> bool {
+    let mark = sheet.pieces[order[row.first].to_u64()]
+    let text = sheet.pieces[order[row.first + 1].to_u64()]
+    let t = sheet.text.view_of()[mark.at..mark.at + mark.len]
+    mark.len <= 5 && (count_digits(t) > 0 || !is_letter(t[0])) && std.f64.abs(text.x0 - x) < 0.3 * row.size
+}
+
+/// Where the text of a row ends. In vertical writing a stop or a comma can hang below the last line
+/// of the grid.
+priv fn text_end(sheet: Sheet, order: [u32], row: Row) -> f64 {
+    if sheet.vertical && row.count > 1 {
+        let p = sheet.pieces[order[row.first + row.count - 1].to_u64()]
+        let t = sheet.text.view_of()[p.at..p.at + p.len]
+        if p.len == 3 && t[0] == 0xe3 && t[1] == 0x80 && (t[2] == 0x81 || t[2] == 0x82) {
+            return p.x0
+        }
+    }
+    row.x1
+}
+
 /// Groups the rows of a page into blocks.
 pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
     let out = Blocks {}
@@ -516,13 +559,14 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             for k in i..to {
                 if rows[k].stands == STANDS_WORD {
                     margin = std.f64.min(margin, rows[k].x0)
-                    end = std.f64.max(end, rows[k].x1)
+                    end = std.f64.max(end, text_end(sheet, order, rows[k]))
                 }
             }
             hanging = hangs(rows[i..to], margin, end, body)
         }
-        if row.stands == STANDS_TABLE {
-            out.list.push(TextBlock { kind: BLOCK_TABLE, first: i, count: 1, at: row.index, len: 0, size: row.size, bold: false })
+        if row.stands != STANDS_WORD {
+            let kind = if row.stands == STANDS_ISLAND { BLOCK_ISLAND } else { BLOCK_TABLE }
+            out.list.push(TextBlock { kind, first: i, count: 1, at: out.text.len(), len: 0, index: row.index, size: row.size, bold: false })
             before.clear()
             continue
         }
@@ -548,7 +592,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         let n = out.list.len()
         let joins = false
         let same = false
-        if n > 0 && !broke && out.list[n - 1].kind != BLOCK_TABLE {
+        if n > 0 && !broke && rows[i - 1].stands == STANDS_WORD {
             let block = out.list[n - 1]
             let p = rows[i - 1]
             let large = std.f64.max(row.size / body, 1.0)
@@ -566,7 +610,9 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             let small = line[0] >= 'a' && line[0] <= 'z'
             let open = !ends_sentence(before.view_of())
             // centred lines, as in an address or a list of authors, end where they were meant to
-            let centred = std.f64.abs(row.x0 + row.x1 - p.x0 - p.x1) < body && std.f64.abs(row.x0 - p.x0) > body
+            // the text of a note goes on under its first word, not under its number
+            let hung = p.count > 1 && hangs_from_mark(sheet, order, p, row.x0)
+            let centred = !hung && std.f64.abs(row.x0 + row.x1 - p.x0 - p.x1) < body && std.f64.abs(row.x0 - p.x0) > body
             let comma = before.len() > 0 && before[before.len() - 1] == ','
             // a line that stops halfway is not filled text, as in the steps of an algorithm
             let halfway = p.x1 < end - 0.45 * (end - margin) && end - margin > 20.0 * body
@@ -581,6 +627,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             // bold lines next to plain ones are titles or labels
             // bold that goes on into the line belongs to a run-in title
             if p.bold != row.bold && (p.bold && short && !head.bold || row.bold && ended) {
+                same = false
+            }
+            // a title in colour ends where the text starts; a link in colour goes on in it
+            if block.tinted && !row.tinted && !head.tinted && !small && open && !comma {
                 same = false
             }
             if row.mono && p.mono && !profile.mono_body && block.kind != BLOCK_ITEM {
@@ -608,7 +658,8 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else {
                 let indented = row.x0 > p.x0 + 0.8 * body
                 let outdented = row.x0 < p.x0 - 0.8 * body && block.count > 1
-                joins = !ended && !outdented && (!indented || small && open)
+                // after a full line that ends no sentence an indented one goes on: the indent hangs
+                joins = !ended && !outdented && (!indented || hung || open && (small || !room && before.len() >= 30 && p.x1 > end - 0.1 * (end - margin)))
             }
         }
         if broke && n > 0 && marker is .None && !apart && !apart_before && line[0] >= 'a' && line[0] <= 'z' {
@@ -628,9 +679,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             last.count += 1
             last.len = out.text.len() - last.at
             last.bold = last.bold && row.bold
+            last.tinted = last.tinted && row.tinted
             out.list[n - 1] = last
         } else {
-            let block = TextBlock { kind: BLOCK_PARAGRAPH, first: i, count: 1, at: out.text.len(), len: line.len(), size: row.size, bold: row.bold, indent: row.x0, set_off }
+            let block = TextBlock { kind: BLOCK_PARAGRAPH, first: i, count: 1, at: out.text.len(), len: line.len(), size: row.size, bold: row.bold, tinted: row.tinted, indent: row.x0, set_off }
             if marker is .Some(m) {
                 block.kind = BLOCK_ITEM
                 block.mark = m.0
@@ -645,6 +697,15 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         }
         apart_before = apart
         std.mem.swap(mut before, mut line)
+    }
+    // a command by itself between two stretches of code
+    for i in 1..std.num.max(out.list.len(), 1) {
+        let b = out.list[i]
+        let near = out.list[i - 1].kind == BLOCK_CODE || i + 1 < out.list.len() && out.list[i + 1].kind == BLOCK_CODE
+        if b.kind == BLOCK_PARAGRAPH && b.count == 1 && near && rows[b.first].mono && !profile.mono_body {
+            b.kind = BLOCK_CODE
+            out.list[i] = b
+        }
     }
     nest_items(mut out, body)
     out
@@ -674,19 +735,6 @@ priv fn nest_items(mut blocks: Blocks, body: f64) {
 
 // ---- Headings ----
 
-/// How much of the page is set in (about) this size or a larger one.
-priv fn share_above(sheet: Sheet, reading: Reading, size: f64) -> f64 {
-    let all: u64 = 0
-    let large: u64 = 0
-    for r in reading.rows {
-        all += r.letters
-        if r.size >= size - 0.3 {
-            large += r.letters
-        }
-    }
-    if all == 0 { 0.0 } else { large.to_f64() / all.to_f64() }
-}
-
 /// Two numbers or more, one of them a postal code: four or five figures that are no year of this
 /// century or the last.
 priv fn is_address(t: [u8]) -> bool {
@@ -712,16 +760,105 @@ priv fn is_address(t: [u8]) -> bool {
     code && numbers >= 2
 }
 
+/// A year and a month, with the day or not: `3 November 2023`, `12 de mayo de 2024`, `May 2020`.
+priv fn is_date(t: [u8]) -> bool {
+    // how the names of the months start in the languages of western Europe
+    let months: [str; 32] = ["jan", "ene", "gen", "feb", "f\u{e9}v", "mar", "m\u{e4}r", "apr", "abr", "avr", "may", "mai", "mag", "jun", "jui", "giu", "jul", "lug", "aug", "ago", "ao\u{fb}", "sep", "set", "oct", "okt", "nov", "dec", "ott", "out", "dez", "dic", "d\u{e9}c"]
+    if t.len() > 40 {
+        return false
+    }
+    let year = false
+    let month = false
+    let words: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let from = i
+        while i < t.len() && t[i] != ' ' {
+            i += 1
+        }
+        let n = count_digits(t[from..i])
+        if n == 4 && i - from <= 5 && (t[from] == '1' && t[from + 1] == '9' || t[from] == '2' && t[from + 1] == '0') {
+            year = true
+        } else if n > 2 {
+            return false
+        } else if n == 0 && i > from {
+            words += 1
+            for m in months {
+                if i - from >= m.len() && same_word(t[from..from + m.len()], m) {
+                    month = true
+                }
+            }
+        }
+        i += 1
+    }
+    year && month && words <= 4
+}
+
+/// The bytes of `t` are those of `word`, in capitals or not.
+priv fn same_word(t: [u8], word: str) -> bool {
+    for i in 0..word.len() {
+        let c = if t[i] >= 'A' && t[i] <= 'Z' { t[i] + 32 } else { t[i] }
+        if c != word.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// An address of the web or of mail.
+priv fn has_link(t: [u8]) -> bool {
+    for i in 0..t.len() {
+        if t[i] == '@' || i + 3 < t.len() && (same_bytes(t[i..i + 3], "://") || same_bytes(t[i..i + 4], "www.")) {
+            return true
+        }
+    }
+    false
+}
+
+/// Figures without words in two blocks one after the other: the scale or the shares of a chart, whose title stands over them.
+priv fn is_scale(blocks: Blocks, i: u64) -> bool {
+    if i + 1 >= blocks.list.len() {
+        return false
+    }
+    for k in i..i + 2 {
+        let b = blocks.list[k]
+        let (letters, figures) = letters_and_figures(blocks.text.view_of()[b.at..b.at + b.len])
+        if figures == 0 || letters > 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// `Do` over a list, or the letter over its entries in an index: too short for a title by itself, but larger than the
+/// text that starts under it, at the same margin or a little further in.
+priv fn is_brief_title(blocks: Blocks, i: u64, body: f64) -> bool {
+    let b = blocks.list[i]
+    if b.len > 3 || b.size < 1.1 * body || i + 1 >= blocks.list.len() {
+        return false
+    }
+    for c in blocks.text.view_of()[b.at..b.at + b.len] {
+        if !is_letter(c) {
+            return false
+        }
+    }
+    let under = blocks.list[i + 1]
+    under.len >= 12 && under.size < b.size && under.indent > b.indent - 0.5 * body && under.indent < b.indent + 3.0 * body
+}
+
 /// Whether a block stands out from the text as a title does.
 priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile: Profile) -> bool {
     let b = blocks.list[i]
     let body = sheet.body_size
-    if b.kind == BLOCK_TABLE || b.kind == BLOCK_CODE || b.kind == BLOCK_LINE || b.count > 5 || b.len > 300 || b.len == 0 {
+    if b.kind == BLOCK_TABLE || b.kind == BLOCK_ISLAND || b.kind == BLOCK_CODE || b.kind == BLOCK_LINE || b.count > 5 || b.len > 300 || b.len == 0 {
         return false
     }
     let text = blocks.text.view_of()[b.at..b.at + b.len]
     // bullets are not titles, numbers can be
-    if b.kind == BLOCK_ITEM && (!b.numbered || text[0] == '(' || text[0] == '[') || !title_like(text) {
+    let next = i + 1
+    // but a bullet can stand before a title in bold with a paragraph under it
+    let marked = b.kind == BLOCK_ITEM && !b.numbered && b.bold && !profile.bold_body && next < blocks.list.len() && blocks.list[next].kind == BLOCK_PARAGRAPH && !blocks.list[next].bold && blocks.list[next].len >= 40
+    if b.kind == BLOCK_ITEM && (!b.numbered && !marked || text[0] == '(' || text[0] == '[') || !title_like(text) && !is_brief_title(blocks, i, body) {
         return false
     }
     let last = text[text.len() - 1]
@@ -729,23 +866,17 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     if last == ',' || last == ';' || last == '-' || text[0] >= 'a' && text[0] <= 'z' && b.kind != BLOCK_ITEM && !(b.bold && b.len > 2) {
         return false
     }
-    let (letters, figures) = letters_and_figures(text)
-    if b.count >= 3 && figures * 4 >= letters {
-        // a name over an address
-        return false
-    }
-    if is_address(text) {
+    let (_, figures) = letters_and_figures(text)
+    if is_address(text) || is_date(text) || ends_in_stop(text) {
         return false
     }
     let ratio = b.size / body
-    let next = i + 1
+    if next < blocks.list.len() && b.kind != BLOCK_ITEM && is_scale(blocks, next) {
+        return false
+    }
     // a sentence, unless it carries a number, as `Article 3. Scope.` does, or is the bold title of a text
     let over = next < blocks.list.len() && blocks.list[next].kind == BLOCK_PARAGRAPH && blocks.list[next].len >= 40
     if last == '.' && figures == 0 && !(b.bold && over) && section_depth(text) == 0 {
-        return false
-    }
-    if ratio >= 1.1 && ratio < 1.5 && !b.bold && b.count >= 3 && b.len > 160 {
-        // the summary under the title of an article
         return false
     }
     if ratio >= 1.1 && ratio < 1.15 && !b.bold && !over {
@@ -753,26 +884,23 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
         return false
     }
     if ratio >= 1.1 {
-        // a size that sets much of the page is text, however small the rest may be, unless it sets the
-        // first lines only
-        let alone = for k in 0..blocks.list.len() {
-            if k != i && blocks.list[k].kind != BLOCK_TABLE && blocks.list[k].size >= b.size - 0.3 {
-                break false
-            }
-        } else {
-            true
-        }
-        return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2 || alone && b.first < 3
+        return true
     }
-    // papers set the titles of sections in bold a size below the text
-    if ratio < (if b.bold { 0.84 } else { 0.95 }) {
+    // papers set the titles of sections in bold a size below the text; without two lines or so of that
+    // text under it, small bold print is a label or the head of a table
+    if ratio < 0.95 && !(b.bold && ratio >= 0.84 && over && blocks.list[next].len >= 80 && blocks.list[next].size > b.size + 0.3) {
         return false
     }
     if next >= blocks.list.len() {
         // the page can end under a title, but only its weight says so
         return b.bold && !profile.bold_body && b.count == 1 && b.len <= 100 && last != ':' && last != '.'
     }
-    let sentence = last == '.' && b.len > 60
+    // the title of a figure whose number stands apart from it
+    if i > 0 && blocks.list[i - 1].len <= 16 && b.kind != BLOCK_ITEM && is_caption(blocks.text.view_of()[blocks.list[i - 1].at..blocks.list[i - 1].at + blocks.list[i - 1].len]) {
+        return false
+    }
+    // a sentence can be a title, over a text a good deal longer
+    let sentence = last == '.' && b.len > 60 && !(b.count <= 2 && over && blocks.list[next].len >= 2 * b.len)
     let after = b.first + b.count
     let below = if after < reading.rows.len() { reading.rows[after].top - reading.rows[after - 1].bottom } else { 0.0 }
     let under = blocks.list[next]
@@ -780,7 +908,7 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     // something else is set under it, not one more line of a list in bold
     let more = under.bold && under.size <= b.size + 0.3 && under.kind == BLOCK_PARAGRAPH && next + 1 < blocks.list.len() && blocks.list[next + 1].bold
     let followed = (under.kind != BLOCK_LINE || below > 0.6 * body) && !more
-    if b.bold && !profile.bold_body {
+    if b.bold && !profile.bold_body && !(reading.rows[b.first].mono && !profile.mono_body) {
         // a label in bold introduces a few words, a title a text
         return b.len <= 160 && !sentence && followed && (last != ':' && !(text[0] >= 'a' && text[0] <= 'z') || prose)
     }
@@ -794,10 +922,15 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     if first.italic && b.count == 1 && b.len <= 80 && last != '.' && prose && under.len >= 120 && !reading.rows[after].italic && std.bytes.find_byte(text, 0, text.len(), ',') == text.len() {
         return clear && std.f64.abs(under.size - body) < 0.1 * body
     }
+    // a line in colour over text that is not
+    if b.tinted && profile.tinted_letters * 4 < profile.letters && b.count <= 2 && b.len <= 160 && last != '.' && (under.kind == BLOCK_PARAGRAPH && under.len >= 10 && !under.tinted || under.kind == BLOCK_TABLE) && !has_link(text) {
+        return clear
+    }
     // `3.2 Title` in the size of the text, with room above and below
     let depth = section_depth(text)
-    let deeper = section_depth(blocks.text.view_of()[under.at..under.at + (if under.kind == BLOCK_TABLE { 0 } else { under.len })]) > depth
-    if (depth >= 2 || b.set_off) && (prose || deeper) && b.count == 1 && b.len <= 90 && last != '.' && followed {
+    let deeper = section_depth(blocks.text.view_of()[under.at..under.at + under.len]) > depth
+    let entry = (under.kind == BLOCK_PARAGRAPH || under.kind == BLOCK_ITEM) && under.len >= 20 && section_depth(blocks.text.view_of()[under.at..under.at + under.len]) == 0
+    if (depth >= 2 && entry || b.set_off && prose || deeper && (depth >= 2 || b.set_off)) && b.count == 1 && b.len <= 90 && last != '.' && last != ':' && followed {
         return clear && below > 0.45 * body
     }
     false
@@ -852,6 +985,14 @@ pub fn mark_headings(sheet: Sheet, reading: Reading, mut blocks: Blocks, profile
     }
     for i in titles {
         let b = blocks.list[i]
+        if b.kind == BLOCK_ITEM && !b.numbered {
+            // a title says more than its bullet
+            while b.mark < b.len && blocks.text[b.at + b.mark] == ' ' {
+                b.mark += 1
+            }
+            b.at += b.mark
+            b.len -= b.mark
+        }
         b.kind = BLOCK_HEADING
         b.level = level_of(profile, b.size, b.bold)
         blocks.list[i] = b
@@ -867,6 +1008,14 @@ priv fn text_key(t: [u8]) -> u64 {
         if !is_digit(c) && c != ' ' {
             h = (h ^ c.to_u64()).wrapping_mul(1099511628211)
         }
+    }
+    h
+}
+
+priv fn exact_key(t: [u8]) -> u64 {
+    let h: u64 = 1469598103934665603
+    for c in t {
+        h = (h ^ c.to_u64()).wrapping_mul(1099511628211)
     }
     h
 }
@@ -948,18 +1097,21 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         row_text(sheet, order.view_of(), rows[i], mut line)
         let key = text_key(line.view_of())
         let number = number_in(line.view_of())
+        let exact = exact_key(line.view_of())
         let clear = is_clear(rows, i, height, sheet.body_size)
         let twins: u64 = 0
         let alike: u64 = 0
         for m in profile.marks {
-            if m.page != page && std.f64.abs(m.y - rows[i].top) < 3.0 {
+            if m.page != page && m.vertical == sheet.vertical && std.f64.abs(m.y - rows[i].top) < 3.0 {
                 // a number that differs has to follow the page: `Article 76.` and `Article 82.` at the
                 // top of two pages are no header
                 let steady = m.number == number || m.number + page == number + m.page
-                if m.text == key && steady {
+                // `3.3.2 Scope` and `3.4.2 Scope` in large type are two titles
+                if (if rows[i].size <= 1.2 * sheet.body_size { m.text == key && steady } else { m.exact == exact }) {
                     twins += 1
                 }
-                if m.clear && std.f64.abs(m.size - rows[i].size) < 0.3 {
+                // what is set larger than the text is the title of a page, though every page has one there
+                if m.clear && std.f64.abs(m.size - rows[i].size) < 0.3 && rows[i].size <= 1.2 * sheet.body_size {
                     alike += 1
                 }
             }
@@ -1019,7 +1171,6 @@ pub fn count_size(mut sizes: Vec<(f64, u64)>, size: f64, letters: u64) {
 
 /// First pass over a sampled page: sizes, weights and margin rows.
 pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, height: f64, page: u64) {
-    profile.pages += 1
     for p in sheet.pieces {
         if p.stands != STANDS_WORD {
             continue
@@ -1027,6 +1178,9 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
         profile.letters += p.len
         if p.mono {
             profile.mono_letters += p.len
+        }
+        if p.tinted {
+            profile.tinted_letters += p.len
         }
         let size = std.f64.round(p.size * 2.0) * 0.5
         count_size(mut profile.sizes, size, p.len)
@@ -1040,7 +1194,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
     for i in margin_rows(rows, height) {
         line.clear()
         row_text(sheet, order.view_of(), rows[i], mut line)
-        profile.marks.push(Mark { page, text: text_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
+        profile.marks.push(Mark { page, text: text_key(line.view_of()), exact: exact_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size), vertical: sheet.vertical })
     }
 }
 

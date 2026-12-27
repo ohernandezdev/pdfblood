@@ -13,6 +13,8 @@ pub const STANDS_WORD: u8 = 0
 pub const STANDS_TABLE: u8 = 1
 /// `at` is the index of the frame.
 pub const STANDS_FRAME: u8 = 2
+/// `at` is the index of a block of text that runs the other way, down the page or across it.
+pub const STANDS_ISLAND: u8 = 3
 
 /// A word, or the stand-in for something read as a whole.
 @derive(Copy)
@@ -29,6 +31,8 @@ pub struct Fragment {
     /// Written right to left.
     rtl: bool
     italic: bool = false
+    /// Set in a colour.
+    tinted: bool = false
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
@@ -51,6 +55,7 @@ pub struct Row {
     bold: bool
     mono: bool
     italic: bool = false
+    tinted: bool = false
     letters: u64
     stands: u8
     /// The table or frame it stands for.
@@ -96,6 +101,118 @@ pub fn order_of_values(a: f64, b: f64) -> std.Ordering {
         std.Ordering.Greater
     } else {
         std.Ordering.Equal
+    }
+}
+
+// ---- Blocks of text among text that runs another way ----
+
+/// A part of a row without wide gaps, and the group it is in.
+priv struct Patch {
+    box: Box4
+    em: f64
+    pieces: Vec<u32>
+    group: u64
+}
+
+/// Groups the pieces that stand near each other: lines up to an em apart, words up to two. `others` are the
+/// boxes of the page's other text. A group that would close around some of it is taken apart again.
+pub fn groups_of(sheet: Sheet, members: Vec<u32>, others: Vec<Box4>) -> Vec<Vec<u32>> {
+    let order: Vec<u32> = []
+    let patches: Vec<Patch> = []
+    for row in rows_of(sheet, members.view_of(), mut order) {
+        for k in row.first..row.first + row.count {
+            let p = sheet.pieces[order[k].to_u64()]
+            let box = Box4 { x0: p.x0, y0: p.top, x1: p.x1, y1: p.bottom }
+            let n = patches.len()
+            if k > row.first && p.x0 - patches[n - 1].box.x1 < 2.0 * p.size {
+                patches[n - 1].box = around(patches[n - 1].box, box)
+                patches[n - 1].em = std.f64.max(patches[n - 1].em, p.size)
+                patches[n - 1].pieces.push(order[k])
+            } else {
+                patches.push(Patch { box, em: p.size, pieces: [order[k]], group: n })
+            }
+        }
+    }
+    let out: Vec<Vec<u32>> = []
+    let open: Vec<u64> = []
+    for i in 0..patches.len() {
+        open.push(i)
+    }
+    for reach in [1.2f64, 0.5, 0.0] {
+        join_patches(mut patches, open, reach)
+        let again: Vec<u64> = []
+        for g in open {
+            if patches[g].group != g {
+                continue
+            }
+            let mine: Vec<u64> = []
+            let box = patches[g].box
+            for i in open {
+                if patches[i].group == g {
+                    mine.push(i)
+                    box = around(box, patches[i].box)
+                }
+            }
+            let closed = for b in others {
+                let x = (b.x0 + b.x1) * 0.5
+                let y = (b.y0 + b.y1) * 0.5
+                if x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if closed && reach > 0.0 && mine.len() > 1 {
+                for i in mine {
+                    again.push(i)
+                }
+                continue
+            }
+            let group: Vec<u32> = []
+            for i in mine {
+                for m in patches[i].pieces {
+                    group.push(m)
+                }
+            }
+            out.push(move group)
+        }
+        for i in again {
+            patches[i].group = i
+        }
+        open = move again
+    }
+    out
+}
+
+priv fn around(a: Box4, b: Box4) -> Box4 {
+    Box4 { x0: std.f64.min(a.x0, b.x0), y0: std.f64.min(a.y0, b.y0), x1: std.f64.max(a.x1, b.x1), y1: std.f64.max(a.y1, b.y1) }
+}
+
+/// The patch a group is named after.
+priv fn first_patch(patches: Vec<Patch>, i: u64) -> u64 {
+    let k = i
+    while patches[k].group != k {
+        k = patches[k].group
+    }
+    k
+}
+
+/// Gives patches that are at most `reach` em apart one group, named after one of them.
+priv fn join_patches(mut patches: Vec<Patch>, open: Vec<u64>, reach: f64) {
+    for i in 0..open.len() {
+        // a page has some hundreds; the limit bounds hostile ones
+        for k in i + 1..std.num.min(open.len(), i + 2000) {
+            let a = patches[open[i]].box
+            let b = patches[open[k]].box
+            let near = reach * std.f64.min(patches[open[i]].em, patches[open[k]].em)
+            if b.x0 - a.x1 <= near && a.x0 - b.x1 <= near && b.y0 - a.y1 <= near && a.y0 - b.y1 <= near {
+                let from = first_patch(patches, open[k])
+                patches[from].group = first_patch(patches, open[i])
+            }
+        }
+    }
+    for i in open {
+        patches[i].group = first_patch(patches, i)
     }
 }
 
@@ -227,6 +344,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let bold: u64 = 0
     let mono: u64 = 0
     let italic: u64 = 0
+    let tinted: u64 = 0
     // the size of most letters, found by majority vote
     let votes: i64 = 0
     for m in line {
@@ -246,6 +364,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             if p.italic {
                 italic += p.len
             }
+            if p.tinted {
+                tinted += p.len
+            }
         }
         let weight = p.len.to_i64()
         if std.f64.abs(p.size - row.size) < 0.3 {
@@ -261,6 +382,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     row.bold = row.letters > 0 && bold * 10 >= row.letters * 8
     row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
     row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
+    row.tinted = row.letters > 0 && tinted * 10 >= row.letters * 8
     row
 }
 
@@ -330,6 +452,11 @@ priv fn is_mark(t: [u8]) -> bool {
     }
     let last = t[t.len() - 1]
     last == '.' || last == ')' || last == ']'
+}
+
+/// A number without a period before a word, as notes are numbered.
+priv fn is_note_number(sheet: Sheet, p: Fragment, q: Fragment) -> bool {
+    p.len <= 3 && q.len > 0 && q.stands == STANDS_WORD && count_digits(sheet.text.view_of()[p.at..p.at + p.len]) == p.len && is_letter(sheet.text[q.at])
 }
 
 /// The places at which many rows have a word start, as the lines of a right-hand column do.
@@ -420,7 +547,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
                 let q = sheet.pieces[order[k].to_u64()]
                 let gap = q.x0 - span.x1
                 // `(37)` at the end of a line is the number of a formula, not the mark of what follows
-                let mark = k == from + 1 && gap < (if from == row.first { 4.0 } else { 2.0 }) * em && is_mark(sheet.text.view_of()[p.at..p.at + p.len])
+                let mark = k == from + 1 && gap < (if from == row.first { 4.0 } else { 2.0 }) * em && (is_mark(sheet.text.view_of()[p.at..p.at + p.len]) || is_note_number(sheet, p, q))
                 if gap >= least && !mark {
                     break
                 }
@@ -669,6 +796,10 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         }
     }
     if l < 2 || r < 2 {
+        return false
+    }
+    // a column of single signs, such as the `Q` and `A` of questions and answers, belongs to the lines beside it
+    if left.letters <= 2 * l {
         return false
     }
     // figures belong to the row they stand in
@@ -994,7 +1125,7 @@ priv fn Flank.reach(s: Flank) -> (f64, f64) {
 
 // ---- Order ----
 
-priv fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
+pub fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
     let top: f64 = 1000000000.0
     let bottom: f64 = -1000000000.0
     for m in members {
@@ -1002,6 +1133,50 @@ priv fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
         bottom = std.f64.max(bottom, sheet.pieces[m.to_u64()].bottom)
     }
     (top, bottom)
+}
+
+/// Where a side of a few short lines names what stands beside it, the stretches between the blank bands that run
+/// across both sides, each with its title first; empty when the sides are columns of a text.
+priv fn sections_of(sheet: Sheet, left: Vec<u32>, right: Vec<u32>) -> Vec<Vec<u32>> {
+    let em = sheet.body_size
+    let letters: u64 = 0
+    for m in left {
+        letters += sheet.pieces[m.to_u64()].len
+    }
+    let other: u64 = 0
+    for m in right {
+        other += sheet.pieces[m.to_u64()].len
+    }
+    // titles and captions hold a fraction of what the text beside them does
+    if letters * 3 > other {
+        return []
+    }
+    // (piece, whether it is on the left), down the page
+    let all: Vec<(u32, bool)> = []
+    for m in left {
+        all.push((m, true))
+    }
+    for m in right {
+        all.push((m, false))
+    }
+    all.sort_by { a, b => order_of_values(sheet.pieces[a.0.to_u64()].top, sheet.pieces[b.0.to_u64()].top) }
+    let out: Vec<Vec<u32>> = []
+    let part: Vec<u32> = []
+    let bottom: f64 = -1000000000.0
+    let sides = (false, false)
+    for i in 0..all.len() {
+        let p = sheet.pieces[all[i].0.to_u64()]
+        // a stretch has both sides, and the next starts on the left
+        if sides.0 && sides.1 && all[i].1 && p.top - bottom > em {
+            out.push(std.mem.take(mut part))
+            sides = (false, false)
+        }
+        part.push(all[i].0)
+        bottom = std.f64.max(bottom, p.bottom)
+        sides = (sides.0 || all[i].1, sides.1 || !all[i].1)
+    }
+    out.push(move part)
+    out
 }
 
 /// Appends the rows of `members` in reading order.
@@ -1039,6 +1214,15 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
             out.cuts += 1
             read_in_order(sheet, above.view_of(), depth + 1, mut out)
             out.breaks.push(out.rows.len())
+            let parts = sections_of(sheet, left, right)
+            if parts.len() > 1 {
+                for part in parts {
+                    read_in_order(sheet, part.view_of(), depth + 1, mut out)
+                    out.breaks.push(out.rows.len())
+                }
+                read_in_order(sheet, below.view_of(), depth + 1, mut out)
+                return
+            }
             let (left_top, left_bottom) = extent(sheet, left)
             let (right_top, right_bottom) = extent(sheet, right)
             let next = extent(sheet, below).0

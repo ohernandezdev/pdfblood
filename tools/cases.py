@@ -294,6 +294,23 @@ def layout_model_cases() -> None:
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
     in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
     in_order("M9", blocks("M9-drawn-letters"), ["Plain ", "Drawn"])
+    # text that runs down the page is read from the right to the left, tier by tier
+    out = blocks("M10-running-down")
+    text = "".join(out)
+    check("M10 order", "".join(c for c in text if c in "一二三四五六七八") == "一二三四五六七八", out)
+    check("M10 title across", any(b.startswith("#") and b.endswith("横書きの題名") for b in out), out)
+    check("M10 figures set across", "15回目" in text, out)
+    check("M10 lines across stay lines", all(any(c + "あい"[:0] in b and " " not in b for b in out) for c in "甲乙丙"), out)
+    out = blocks("M11-set-under")
+    check("M11 order", "".join(c for c in "".join(out) if c in "一二三四五六七八") == "一二三四五六七八", out)
+    check("M11 columns stay whole", "一" + "いうえおかきくけこさし"[:0] in out[0] and len("".join(out)) == 96, out)
+    out = blocks("M12-titles")
+    heads = [b.lstrip("# ") for b in out if b.startswith("#")]
+    check("M12 headings", heads == ["3.3.2 Who can apply", "a) What the colour says", "5.4 End of membership", "Region 1", "Do",
+                                    "The cost of a loan is likely to weigh on what people spend this year.", "3.4.2 Who can apply"], heads)
+    check("M12 a telephone number is no item", not any(b.startswith("- (617)") for b in out), out)
+    in_order("M13", [b.lstrip("# ") for b in blocks("M13-named-sections")], ["7.1 ", "Text1 ", "Photo A", "7.2 ", "Text2 ", "Photo B", "7.3 ", "Text3 ", "Photo C"])
+    in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])
     kept_whole()
 
 

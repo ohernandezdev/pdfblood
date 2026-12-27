@@ -44,6 +44,8 @@ pub const CHAR_CROPPED: u8 = 16
 pub const CHAR_TINY: u8 = 4
 /// Filled and outlined in one go, as programs do to make a bold face they do not have.
 pub const CHAR_STROKED: u8 = 8
+/// Filled in a colour, not in black, white or grey.
+pub const CHAR_TINTED: u8 = 32
 
 pub const SHAPE_LINE: u8 = 0
 pub const SHAPE_RECT: u8 = 1
@@ -55,6 +57,8 @@ pub const PAINT_FILL_WHITE: u8 = 4
 pub const PAINT_STROKE_WHITE: u8 = 8
 pub const PAINT_FILL_CLEAR: u8 = 16
 pub const PAINT_STROKE_CLEAR: u8 = 32
+/// Filled in a colour, not in black, white or grey.
+pub const PAINT_FILL_TINT: u8 = 64
 
 /// A painted subpath. `first` and `count` locate a curve's points.
 @derive(Copy)
@@ -395,7 +399,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let size = if font.vertical { x_high - x_low } else { y_high - y_low }
         let filled = s.render == 0 || s.render == 2 || s.render == 4 || s.render == 6
         let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0)
-        let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 })
+        let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 }) | (if s.render != 1 && s.paint & PAINT_FILL_TINT != 0 { CHAR_TINTED } else { 0 })
         page.chars.push(Char {
             shade,
             at: text_at.to_u32(),
@@ -687,13 +691,40 @@ priv fn space_kind(mut doc: Document, resources: u32, name: [u8]) -> u8 {
     }
 }
 
-priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, white: bool) {
+/// Takes the colour whose numbers are on the stack; `kind` is that of its space.
+priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
     let bit = if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }
-    if white {
+    it.state.paint &= ~bit
+    if it.white(kind) {
         it.state.paint |= bit
-    } else {
-        it.state.paint &= ~bit
     }
+    if !stroke {
+        it.state.paint &= ~PAINT_FILL_TINT
+        if it.tinted(kind) {
+            it.state.paint |= PAINT_FILL_TINT
+        }
+    }
+}
+
+/// Whether the numbers on the stack name a colour in a space of `kind`, and no shade of grey: a
+/// fifth of the scale between its strongest and weakest part shows on screen and in print.
+priv fn Interpreter.tinted(it: Interpreter, kind: u8) -> bool {
+    let n = kind.to_u64()
+    if n < 3 || it.operands.len() < n {
+        return false
+    }
+    let high: f64 = 0.0
+    let low: f64 = 1.0
+    for k in 0u64..3 {
+        let v = it.operands[it.operands.len() - n + k]
+        if v.kind != OPERAND_NUMBER {
+            return false
+        }
+        high = std.f64.max(high, v.value)
+        low = std.f64.min(low, v.value)
+    }
+    let black = if n == 4 { it.operands[it.operands.len() - 1].value } else { 0.0 }
+    (high - low) * (1.0 - black) > 0.2
 }
 
 /// Whether the numbers on the stack name white in a space of `kind`.
@@ -1234,7 +1265,7 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     }
     if page.outside_crop == page.chars.len() {
         for i in 0..page.chars.len() {
-            page.chars[i].shade = page.chars[i].shade & (CHAR_CROPPED - 1)
+            page.chars[i].shade = page.chars[i].shade & ~CHAR_CROPPED
         }
     }
 }
@@ -1484,7 +1515,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     } else {
                         it.state.fill_space = 1
                     }
-                    it.set_colour(stroke, it.white(1))
+                    it.set_colour(stroke, 1)
                     it.drop_operands(1, floor)
                 }
             } else if c == 'k' || c == 'K' {
@@ -1495,7 +1526,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     } else {
                         it.state.fill_space = 4
                     }
-                    it.set_colour(stroke, it.white(4))
+                    it.set_colour(stroke, 4)
                     it.drop_operands(4, floor)
                 }
             } else if c == 'w' || c == 'J' || c == 'j' || c == 'M' || c == 'i' {
@@ -1655,7 +1686,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     } else {
                         it.state.fill_space = 3
                     }
-                    it.set_colour(stroke, it.white(3))
+                    it.set_colour(stroke, 3)
                     it.drop_operands(3, floor)
                 }
             } else if (c == 'c' && second == 's') || (c == 'C' && second == 'S') {
@@ -1676,13 +1707,13 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                         it.state.fill_space = kind
                     }
                     // the initial colour of the device spaces is black
-                    it.set_colour(stroke, false)
+                    it.set_colour(stroke, 0)
                     it.drop_operands(1, floor)
                 }
             } else if (c == 's' && second == 'c') || (c == 'S' && second == 'C') {
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
-                it.set_colour(stroke, it.white(kind))
+                it.set_colour(stroke, kind)
                 it.clear_stack(floor)
             } else if c == 'g' && second == 's' {
                 if have >= 1 {
@@ -1711,7 +1742,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             if (c == 's' && second == 'c' && third == 'n') || (c == 'S' && second == 'C' && third == 'N') {
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
-                it.set_colour(stroke, it.white(kind))
+                it.set_colour(stroke, kind)
                 it.clear_stack(floor)
             } else if c == 'B' && second == 'M' && third == 'C' {
                 it.drop_operands(1, floor)
