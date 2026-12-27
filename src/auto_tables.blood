@@ -475,6 +475,54 @@ priv fn join_symbol_columns(ink: Ink, area: Region, segs: [Seg], mut columns: Ve
     }
 }
 
+/// A heading set beside the figures it heads, not over them, makes a column of its own; the two
+/// belong together when one stands wholly above the other and nothing else is as near.
+priv fn join_headings_beside(segs: [Seg], height: f64, mut strips: Vec<Strip>) {
+    let k: u64 = 0
+    while k < strips.len() {
+        let mine = line_range(segs, strips[k])
+        let best = strips.len()
+        let distance = 6.0 * height
+        // a heading has few lines and all of them come before those of its column
+        if mine.1 >= mine.0 && mine.1 - mine.0 <= 5 {
+            for n in 0..strips.len() {
+                if n + 1 != k && n != k + 1 {
+                    continue
+                }
+                let other = line_range(segs, strips[n])
+                let gap = std.f64.max(strips[n].x0 - strips[k].x1, strips[k].x0 - strips[n].x1)
+                if other.0 > mine.1 && gap < distance {
+                    best = n
+                    distance = gap
+                }
+            }
+        }
+        if best < strips.len() {
+            strips[best] = Strip { x0: std.f64.min(strips[best].x0, strips[k].x0), x1: std.f64.max(strips[best].x1, strips[k].x1) }
+            drop_strip(mut strips, k)
+        } else {
+            k += 1
+        }
+    }
+}
+
+/// The first and the last line with a segment inside a strip.
+priv fn line_range(segs: [Seg], strip: Strip) -> (u64, u64) {
+    let first: u64 = 1
+    let last: u64 = 0
+    let any = false
+    for s in segs {
+        if s.x0 >= strip.x0 - 0.5 && s.x1 <= strip.x1 + 0.5 {
+            if !any {
+                first = s.line
+                any = true
+            }
+            last = s.line
+        }
+    }
+    (first, last)
+}
+
 priv fn drop_strip(mut strips: Vec<Strip>, at: u64) {
     for i in at + 1..strips.len() {
         strips[i - 1] = strips[i]
@@ -655,7 +703,20 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     unique(mut xs)
     unique(mut ys)
     let box = Box4 { x0: xs[0], y0: ys[0], x1: xs[xs.len() - 1], y1: ys[ys.len() - 1] }
-    let area = build_region(ink, vertical, atoms_inside(ink, box, taken))
+    // a word that sticks out at a side belongs to its cell whole
+    let reach = box
+    for a in ink.atoms {
+        let y = (a.top + a.bottom) * 0.5
+        if y >= box.y0 && y < box.y1 && a.x0 < box.x1 && a.x1 > box.x0 {
+            if a.x0 < box.x0 && a.x1 > box.x0 + 1.0 {
+                reach.x0 = std.f64.min(reach.x0, a.x0 - 0.5)
+            }
+            if a.x1 > box.x1 && a.x0 < box.x1 - 1.0 {
+                reach.x1 = std.f64.max(reach.x1, a.x1 + 0.5)
+            }
+        }
+    }
+    let area = build_region(ink, vertical, atoms_inside(ink, reach, taken))
     let height = median_height(area.atoms)
     looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len() }
     let same: Vec<Member> = []
@@ -676,10 +737,15 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             held_y[r] = true
         }
     }
+    if reach.x0 < box.x0 {
+        held_x[0] = true
+    }
     let place_x = drop_slivers(mut xs, held_x, 0.7 * height)
     let place_y = drop_slivers(mut ys, held_y, 0.6 * height)
     let cols = xs.len() - 1
     let bands = ys.len() - 1
+    xs[0] = std.f64.min(xs[0], reach.x0)
+    xs[cols] = std.f64.max(xs[cols], reach.x1)
     // the blocks, and which one owns each square of the grid
     let blocks: Vec<Block> = []
     let owner: Vec<u32> = Vec.filled(cols * bands, 0xffffffffu32)
@@ -740,6 +806,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
         let strips = text_columns(mine.view_of())
         join_symbol_columns(ink, area, mine.view_of(), mut strips)
+        join_headings_beside(mine.view_of(), height, mut strips)
         let in_lines: u64 = 0
         for i in 0..mine.len() {
             if i == 0 || mine[i].line != mine[i - 1].line {
@@ -993,6 +1060,22 @@ priv fn band_lines(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64) -
     out
 }
 
+/// The middle one of the distances between neighbouring lines that both hold figures; 0 if there
+/// are none.
+priv fn figure_pitch(lines: Vec<BandLine>) -> f64 {
+    let steps: Vec<f64> = []
+    for i in 1..lines.len() {
+        if lines[i].values && lines[i - 1].values {
+            steps.push(lines[i].top - lines[i - 1].top)
+        }
+    }
+    if steps.len() == 0 {
+        return 0.0
+    }
+    steps.sort_by { a, b => order_of(a, b) }
+    steps[steps.len() / 2]
+}
+
 /// Cuts one ruled band into rows, adding the cuts below its top to `cuts`. The first `skip` lines
 /// are a heading that has been dealt with.
 priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Block>, spots: Vec<Spot>, widest: Vec<f64>, r: u64, floor: f64, open: bool, skip: u64, mut cuts: Vec<f64>) {
@@ -1009,10 +1092,27 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
         }
     }
     let apart_at: Vec<bool> = Vec.filled(lines.len(), false)
+    // the last text of each column in the row being built
+    let none = spots.len()
+    let last: Vec<u64> = Vec.filled(widest.len(), none)
+    // how far apart rows of figures are
+    let usual = figure_pitch(lines)
     let strong: u64 = 0
     for i in 1..lines.len() {
         let a = lines[i - 1]
         let b = lines[i]
+        if apart_at[i - 1] {
+            for c in 0..last.len() {
+                last[c] = none
+            }
+        }
+        for q in a.from..a.to {
+            if blocks[spots[q].block].r0 == r && blocks[spots[q].block].r1 == r + 1 {
+                for c in spots[q].from..=spots[q].to {
+                    last[c] = q
+                }
+            }
+        }
         if i < skip {
             continue
         }
@@ -1023,38 +1123,38 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
         let breaks: u64 = 0
         let holds: u64 = 0
         let shared: u64 = 0
-        // columns that only the lower line has
+        // columns that the row above has no text in
         let fresh: u64 = 0
         for q in b.from..b.to {
             let below = spots[q]
             if blocks[below.block].r0 != r || blocks[below.block].r1 != r + 1 {
                 continue
             }
-            let met = false
-            for p in a.from..a.to {
-                let above = spots[p]
-                if blocks[above.block].r0 != r || blocks[above.block].r1 != r + 1 || above.to < below.from || above.from > below.to {
-                    continue
-                }
-                met = true
-                if above.from != above.to || below.from != below.to {
-                    // a heading over several columns, or a title across them
-                    if above.from != below.from || above.to != below.to {
-                        breaks += 1
-                        shared += 1
-                    }
-                    continue
-                }
-                shared += 1
-                let verdict = line_break(ink, area, area.segs[above.seg], area.segs[below.seg], widest[below.from])
-                if verdict == LINE_NEW {
-                    breaks += 1
-                } else if verdict == LINE_GOES_ON {
-                    holds += 1
+            // the last text of the row above in the same columns
+            let above = none
+            for c in below.from..=below.to {
+                if last[c] != none && (above == none || last[c] > above) {
+                    above = last[c]
                 }
             }
-            if !met {
+            if above == none {
                 fresh += 1
+                continue
+            }
+            shared += 1
+            let over = spots[above]
+            if over.from != over.to || below.from != below.to {
+                // a heading over several columns, or a title across them
+                if over.from != below.from || over.to != below.to {
+                    breaks += 1
+                }
+                continue
+            }
+            let verdict = line_break(ink, area, area.segs[over.seg], area.segs[below.seg], widest[below.from])
+            if verdict == LINE_NEW {
+                breaks += 1
+            } else if verdict == LINE_GOES_ON {
+                holds += 1
             }
         }
         let height = a.bottom - a.top
@@ -1071,8 +1171,9 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
             } else if holds > 0 {
                 far
             } else {
-                // nothing tells: a line that adds columns, or fills two of them, is a row
-                far || fresh > 0 || shared >= 2
+                // nothing tells: a line that adds columns, or fills two of them, is a row, and so is
+                // one as far down as the rows of figures are from each other
+                far || fresh > 0 || shared >= 2 || usual > 0.0 && b.top - a.top > 0.95 * usual
             }
         } else {
             apart_at[i] = breaks >= 2 && breaks >= holds || far && shared >= 2
@@ -1581,8 +1682,8 @@ priv fn is_closed(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
 }
 
 /// Whether two rules one above the other enclose part of a table: no paragraph lies between them,
-/// and what does is a single line, unless the band above is `boxed`, or has several parts on most
-/// lines.
+/// and what does is a single line, unless the band above is `boxed`, or has several parts on
+/// one line in four (the others are wrapped cells and titles).
 priv fn belong(area: Region, prose: Vec<bool>, above: Edge, below: Edge, boxed: bool) -> bool {
     let wide: u64 = 0
     let lines: u64 = 0
@@ -1614,7 +1715,7 @@ priv fn belong(area: Region, prose: Vec<bool>, above: Edge, below: Edge, boxed: 
             parted += 1
         }
     }
-    wide < 3 && (lines <= 1 && !boxed || parted > 0 && parted * 2 >= lines)
+    wide < 3 && (lines <= 1 && !boxed || parted > 0 && parted * 4 >= lines)
 }
 
 // ---- Tables without rules ----
@@ -1778,6 +1879,23 @@ priv fn open_regions(area: Region, prose: Vec<bool>) -> Vec<Box4> {
             j += 1
         }
         if last > i {
+            // headings over several columns stand alone on their lines above the first row
+            let start = i
+            while start > 0 && pieces[start - 1].lane == first.lane && i - start < 3 && !pieces[start - 1].prose {
+                let p = pieces[start - 1]
+                let s = area.segs[p.from]
+                let height = p.bottom - p.top
+                let columns = text_columns(run.view_of())
+                if p.to - p.from != 1 || pieces[start].top - p.bottom > 1.2 * height || columns.len() < 3 {
+                    break
+                }
+                if s.x0 < columns[0].x1 || s.x0 < columns[1].x0 - 3.0 * height || s.x1 > columns[columns.len() - 1].x1 + 3.0 * height {
+                    break
+                }
+                start -= 1
+            }
+            i = start
+            let first = pieces[i]
             let box = Box4 { x0: run[0].x0, y0: first.top, x1: run[0].x1, y1: pieces[last].bottom }
             for q in i..=last {
                 for k in pieces[q].from..pieces[q].to {
@@ -1942,50 +2060,85 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, cen
         let open = is_open_grid(trimmed.view_of())
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks)
         // DBG "ruled ${box_of(made.view_of()).x0} ${box_of(made.view_of()).y0} ${box_of(made.view_of()).x1} ${box_of(made.view_of()).y1} open $open rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box_of(made.view_of()))}"
-        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box_of(made.view_of())) || overlaps_table(found, box_of(made.view_of())) {
+        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box_of(made.view_of())) || shaded && goes_beyond(whole, prose, box_of(made.view_of())) || overlaps_table(found, box_of(made.view_of())) {
             continue
         }
         extract_table(page, centres, made.view_of(), settings, rules, mut found, mut work)?
     }
 }
 
-/// Whether the rows of an open region go on beyond its sides: rules under some of the columns of a
-/// table (years, sums) enclose only those. Another table at its side has rules at the same height.
+/// Whether the rows of an open region go on beyond one of its sides: rules under some of the
+/// columns of a table (years, sums) enclose only those. Another table at its side has rules at the
+/// same height.
 priv fn is_part(area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4) -> bool {
     let lines: u64 = 0
-    let more: u64 = 0
+    let left: u64 = 0
+    let right: u64 = 0
     for l in area.lines {
         let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
         if y < box.y0 || y >= box.y1 {
             continue
         }
         let inside = false
-        let outside = false
+        let before = false
+        let after = false
         for k in l.0..l.1 {
             let s = area.segs[k]
             let x = (s.x0 + s.x1) * 0.5
             if x >= box.x0 && x < box.x1 {
                 inside = true
+            } else if !prose[k] && x < box.x0 {
+                before = true
             } else if !prose[k] {
-                outside = true
+                after = true
             }
         }
         if inside {
             lines += 1
+            if before {
+                left += 1
+            }
+            if after {
+                right += 1
+            }
         }
-        if inside && outside {
-            more += 1
-        }
-    }
-    if more * 2 < lines {
-        return false
     }
     for h in horizontal {
-        if h.end - h.start >= 60.0 && (h.end < box.x0 || h.start > box.x1) && (std.f64.abs(h.pos - box.y0) < 3.0 || std.f64.abs(h.pos - box.y1) < 3.0) {
-            return false
+        if h.end - h.start >= 60.0 && (std.f64.abs(h.pos - box.y0) < 3.0 || std.f64.abs(h.pos - box.y1) < 3.0) {
+            if h.end < box.x0 {
+                left = 0
+            }
+            if h.start > box.x1 {
+                right = 0
+            }
         }
     }
-    true
+    left * 2 >= lines || right * 2 >= lines
+}
+
+/// Whether a line of several parts lies right above or below a box: a table of which the box is
+/// only the shaded part.
+priv fn goes_beyond(area: Region, prose: Vec<bool>, box: Box4) -> bool {
+    for l in area.lines {
+        let first = area.segs[l.0]
+        let height = first.bottom - first.top
+        let y = (first.top + first.bottom) * 0.5
+        let near = y < box.y0 && box.y0 - first.bottom < height || y >= box.y1 && first.top - box.y1 < height
+        if !near {
+            continue
+        }
+        let parts: u64 = 0
+        for k in l.0..l.1 {
+            let x = (area.segs[k].x0 + area.segs[k].x1) * 0.5
+            if x >= box.x0 && x < box.x1 && !prose[k] {
+                parts += 1
+            }
+        }
+        if parts >= 2 {
+            return true
+        }
+    }
+    false
 }
 
 priv fn box_of(members: [Member]) -> Box4 {
