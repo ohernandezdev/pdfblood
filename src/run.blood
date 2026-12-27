@@ -407,6 +407,30 @@ priv fn doc_warnings(mut doc: Document, job: Job, mut err: std.bytes.Bytes) {
     doc.warnings.clear()
 }
 
+/// What is wrong with a file as a whole, known once its pages have been read. Every command that reads a file says all
+/// of it and ends with status 6: no page would.
+pub fn file_problems(doc: Document, tree: PageTree) -> Vec<PdfError> {
+    let out: Vec<PdfError> = []
+    if doc.too_many_objects {
+        out.push(PdfError.new(.LimitExceeded, "objects numbered beyond 2,000,000 were ignored"))
+    }
+    if doc.headless {
+        out.push(PdfError.new(.InvalidPdf, "an object of the file has lost its beginning or its end; an older one may stand in for it"))
+    }
+    if doc.cut_end {
+        out.push(PdfError.new(.InvalidPdf, "the file ends too early: what came after is missing, and older versions of it may stand in"))
+    }
+    if tree.limited {
+        out.push(PdfError.new(.LimitExceeded, "a limit was reached while listing the pages; some may be missing"))
+    }
+    if tree.lost > 0 {
+        let lost = tree.lost
+        let message: str = "$lost page tree entries could not be read; their pages are missing"
+        out.push(PdfError.new(.InvalidPdf, message))
+    }
+    out
+}
+
 /// A file that could not be processed: its message, and its record in the JSON formats.
 pub fn refuse(job: Job, o: Options, e: PdfError, emit: (move Chunk) -> bool) -> FileResult {
     let chunk = Chunk.new()
@@ -465,7 +489,6 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
     if doc.wants_more() {
         return again
     }
-    let cut_short = doc.limit_hits > 0
     let count = tree.pages.len()
     if count == 0 {
         let chunk = Chunk.new()
@@ -601,27 +624,9 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
     if json {
         tail.out.push_str("]}\n")
     }
-    if doc.too_many_objects {
+    for e in file_problems(doc, tree) {
         status = 6
-        error_line(mut tail.err, job, PdfError.new(.LimitExceeded, "objects numbered beyond 2,000,000 were ignored"))
-    }
-    if doc.headless {
-        status = 6
-        error_line(mut tail.err, job, PdfError.new(.InvalidPdf, "an object of the file has lost its beginning or its end; an older one may stand in for it"))
-    }
-    if doc.cut_end {
-        status = 6
-        error_line(mut tail.err, job, PdfError.new(.InvalidPdf, "the file ends too early: what came after is missing, and older versions of it may stand in"))
-    }
-    if cut_short {
-        status = 6
-        error_line(mut tail.err, job, PdfError.new(.LimitExceeded, "a limit was reached while listing the pages; some may be missing"))
-    }
-    if tree.lost > 0 {
-        status = 6
-        let lost = tree.lost
-        let message: str = "$lost page tree entries could not be read; their pages are missing"
-        error_line(mut tail.err, job, PdfError.new(.InvalidPdf, message))
+        error_line(mut tail.err, job, e)
     }
     let _ = emit(move tail)
     FileResult { status, produced: true }

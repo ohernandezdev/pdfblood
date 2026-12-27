@@ -55,7 +55,11 @@ COMMANDS = [
     ["markdown"],
     ["inspect"],
     ["info"],
+    ["read"],
+    ["read", "--find", "word|line 3"],
 ]
+# what `read` may give: its own limit
+READ_BYTES = 25_000
 
 
 # ---- Objects ----
@@ -865,7 +869,7 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
     return os.waitstatus_to_exitcode(status), took, usage.ru_maxrss, out_path.read_bytes(), err
 
 
-def problem(result, files: list[str], asan: bool) -> str | None:
+def problem(result, files: list[str], asan: bool, records: bool = True) -> str | None:
     code, took, rss, out, err = result
     first = err.decode("utf-8", "replace")
     if code not in ALLOWED:
@@ -875,6 +879,12 @@ def problem(result, files: list[str], asan: bool) -> str | None:
         return f"{took:.1f} s"
     if rss > RSS_KB + max(os.path.getsize(f) for f in files) // 1024 and not asan:
         return f"{rss >> 10} MB"
+    if records is False:
+        try:
+            out.decode("utf-8")
+        except UnicodeDecodeError as e:
+            return f"bad output: {e!r}"[:300]
+        return f"{len(out)} bytes from read" if len(out) > READ_BYTES else "nothing said" if not out and not err else None
     seen = set()
     try:
         for line in out.decode("utf-8").split("\n")[:-1]:
@@ -908,6 +918,22 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         path.write_bytes(make_case(docs, seed, i))
         files.append(str(path))
     base = [*command, "--jsonl"]
+    if command[0] == "read":
+        # one file at a time, and no records
+        out = pathlib.Path(keep) / f"out-{os.getpid()}"
+        fails, slowest, most, codes = [], 0.0, 0, collections.Counter()
+        for i, path in enumerate(files):
+            one = run(binary, [*command, path], SECONDS * (10 if asan else 1), asan, out)
+            slowest, most = max(slowest, one[1]), max(most, one[2])
+            codes[one[0]] += 1
+            what = problem(one, [path], asan, records=False)
+            if what:
+                kept = pathlib.Path(keep) / f"{seed}-{start + i}.pdf"
+                kept.write_bytes(pathlib.Path(path).read_bytes())
+                fails.append((start + i, " ".join(command), what, str(kept)))
+        for path in [*files, out, out.with_suffix(".err")]:
+            os.unlink(path)
+        return count, fails, slowest, most, codes
     fails = []
     # on the disk: a page listed thousands of times gives a lot of output
     out = pathlib.Path(keep) / f"out-{os.getpid()}"

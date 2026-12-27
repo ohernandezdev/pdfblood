@@ -1,9 +1,11 @@
 # pdfblood
 
 One native command that inspects PDF files and extracts text, words and tables, made for pipelines and coding agents.
-Linux x86-64. Written in [Blood](https://github.com/anomalyco/blood); the only thing to install is the binary.
+Linux on x86-64 and arm64. Written in [Blood](https://github.com/anomalyco/blood); the only thing to install is one binary.
 
 ```sh
+pdfblood read report.pdf                     # Markdown with tables, within an output limit: start here
+pdfblood read report.pdf --find 'net debt'   # the lines with these words, and their pages
 pdfblood text report.pdf                     # text, page by page
 pdfblood tables --csv report.pdf             # ruled tables as CSV
 pdfblood markdown report.pdf                 # headings, paragraphs, lists, tables
@@ -12,17 +14,35 @@ pdfblood text --jsonl --jobs 8 inbox/        # one JSON record per page
 curl -s https://example.org/a.pdf | pdfblood words --json -
 ```
 
+## Install
+
+```sh
+npx -y pdfblood read report.pdf              # run it without installing
+npm install -g pdfblood                      # or install the command
+```
+
+The package holds the binaries; no install script runs and nothing else is downloaded. The Linux binaries are static:
+they need no particular distribution or C library.
+
+For coding agents there is a skill that says when and how to use pdfblood, and how to install it:
+
+```sh
+npx skills add ohernandezdev/pdfblood
+```
+
 ## Build
 
 Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
 
 ```sh
 scripts/build.sh          # writes ./pdfblood
+scripts/package.sh        # writes the npm package, build/pdfblood-VERSION.tgz (see the script for what it needs)
 ```
 
 ## Commands
 
 ```
+pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N]
 pdfblood text     FILE... [--pages SPEC] [--json|--jsonl] [--layout] [--crop BOX] [--set name=value]...
 pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
@@ -43,6 +63,20 @@ pdfblood --licenses | --version | --help
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+
+## read
+
+`read` is made for a reader with little room, such as a coding agent. It prints one file as Markdown, with a mark before
+each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit). A file that does not fit gives an
+outline by page, the first pages, and the exact command that prints the following ones.
+
+`--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
+them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
+given, the closest lines are shown and said to be that.
+
+Pages that need OCR are named in the first lines and where they stand, by the rule of `inspect`. Every error ends with a
+line `next: COMMAND` to try. What pdfblood itself says is always in an HTML comment, and a comment inside the PDF's text
+is written `&lt;!--`, so the file cannot pass its text for a note. Control characters are written `\xHH`.
 
 ## Output
 

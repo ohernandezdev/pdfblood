@@ -41,7 +41,11 @@ COMMANDS = [
     ["tables", "--set", "vertical_strategy=text", "--set", "text_layout=true", "--set", "snap_tolerance=0", "--json"],
     ["tables", "--set", "intersection_tolerance=1000000", "--set", "join_tolerance=1000000", "--json"],
     ["text", "--layout", "--set", "x_density=0.02", "--set", "y_density=0.02"],
+    ["read"],
+    ["read", "--find", "a|line 3"],
 ]
+# damage has to be said by each way of reading a file
+SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read"]]
 
 
 def pdf(objects: list[bytes], root: int = 1, xref: bool = True) -> bytes:
@@ -488,7 +492,7 @@ def main() -> None:
     if wanted("small"):
         for name, data in said_losses().items():
             scratch.write_bytes(data)
-            for command in COMMANDS[:2]:
+            for command in SAY_COMMANDS:
                 code, _, _, err = run(args.binary, command, str(scratch))
                 count += 1
                 if code != (0 if name == "good" else 6):
