@@ -503,9 +503,28 @@ priv fn text_end(sheet: Sheet, order: [u32], row: Row) -> f64 {
     row.x1
 }
 
+/// Whether the text starts with a small letter: Latin, Greek or Cyrillic.
+priv fn starts_small(t: [u8]) -> bool {
+    if t.len() < 2 || t[0] < 0x80 {
+        return t.len() > 0 && t[0] >= 'a' && t[0] <= 'z'
+    }
+    if t[0] == 0xc4 || t[0] == 0xc5 {
+        // capitals and small letters take turns; from U+0139 to U+0148 and from U+0179 the small ones are even
+        let even = t[1] % 2 == 0
+        let turned = t[0] == 0xc4 && t[1] >= 0xb9 || t[0] == 0xc5 && (t[1] <= 0x88 || t[1] >= 0xb9)
+        return even == turned
+    }
+    t[0] == 0xc3 && t[1] >= 0x9f || t[0] == 0xce && t[1] >= 0xac || t[0] == 0xcf && t[1] <= 0x8e || t[0] == 0xd0 && t[1] >= 0xb0 || t[0] == 0xd1 && t[1] <= 0x9f
+}
+
 /// How the measures of `join_score` weigh, in their order. Fitted to the paragraphs that publishers marked in the tags of
 /// their own files (tools/fit_joins.py).
-const JOIN_WEIGHTS: [f64; 16] = [0.45, -2.09, -1.27, -0.53, -1.83, -1.45, -0.78, -0.84, -1.27, -1.50, -0.69, -0.63, -2.79, 1.99, -0.85, 2.36]
+const JOIN_WEIGHTS: [f64; 16] = [0.48, -1.91, -1.49, -0.49, -1.85, -1.45, -0.78, -0.87, -1.15, -1.90, -0.68, -0.57, -2.87, 1.98, -0.86, 2.35]
+
+/// Whether two rows are set alike and as titles are: larger than the text, or bold where that is not.
+priv fn is_title_line(a: Row, b: Row, body: f64, profile: Profile) -> bool {
+    std.f64.abs(a.size - b.size) <= 0.1 * b.size && a.bold == b.bold && a.tinted == b.tinted && (b.size > 1.12 * body || b.bold && !profile.bold_body)
+}
 
 /// Whether row `i` goes on in the paragraph of the row before it: likely above 0. `range` is the stretch of rows it is
 /// in, `edges` where that starts and ends, `texts` the two lines and `word` how wide its first word is.
@@ -517,19 +536,21 @@ priv fn join_score(sheet: Sheet, rows: [Row], range: (u64, u64), i: u64, edges: 
     let wide = (gap - spacing * std.f64.max(b.size / em, 1.0)) / em
     // against the gap above: the lines of a paragraph are evenly set
     let grown = if i >= range.0 + 2 && rows[i - 2].stands == STANDS_WORD { std.f64.min(std.f64.max((gap - a.top + rows[i - 2].bottom) / em, -1.0), 1.0) } else { 0.0 }
-    // where the lines around end: beside a picture they are shorter than the column is wide
-    let end = std.f64.max(a.x1, b.x1)
+    // where the lines before and those after end: beside a picture they are shorter than the column is wide
+    let ends = [std.f64.max(a.x1, b.x1), std.f64.max(a.x1, b.x1)]
     for k in (if i >= range.0 + 4 { i - 4 } else { range.0 })..std.num.min(range.1, i + 4) {
         let r = rows[k]
         if r.stands == STANDS_WORD && std.f64.abs(r.size - b.size) < 0.15 * em && r.top - a.bottom < 8.0 * em && a.top - r.bottom < 8.0 * em {
-            end = std.f64.max(end, r.x1)
+            let side = if k < i { 0u64 } else { 1u64 }
+            ends[side] = std.f64.max(ends[side], r.x1)
         }
     }
+    let end = std.f64.min(ends[0], ends[1])
     let further = (b.x0 - a.x0) / em
     let room = word + 0.3 * b.size
     let (before, line) = texts
     let stop = ends_sentence(before)
-    let small = line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0
+    let small = starts_small(line)
     let measures: [f64; 16] = [
         1.0,
         std.f64.min(std.f64.max(wide, -1.0), 1.0),
@@ -651,7 +672,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else if apart || apart_before || marker is .Some(m) && !m.1 || set_off || hanging && row.x0 <= margin + 0.8 * body {
                 // a row of cells, a bullet, a section number, or an entry whose further lines are set in
                 joins = false
-            } else if (p.bold && !row.bold && !head.bold || p.tinted && !row.tinted && !head.tinted) && !(line[0] >= 'a' && line[0] <= 'z' && !ends_sentence(before.view_of())) {
+            } else if is_title_line(p, row, body, profile) && has_words(before.view_of()) && has_words(line.view_of()) && !(marker is .Some(_)) {
+                // the lines of a title stand up to half a line apart, whatever the text does
+                joins = row.top - p.bottom <= std.f64.max(spacing + 0.35 * body, 0.6 * row.size)
+            } else if (p.bold && !row.bold && !head.bold || p.tinted && !row.tinted && !head.tinted) && !(starts_small(line.view_of()) && !ends_sentence(before.view_of())) {
                 // a line in bold or in a colour and the next that is not: a title or a label. To lose one in the text is
                 // worse than to have a paragraph in two
                 joins = false
@@ -740,12 +764,12 @@ priv fn nest_items(mut blocks: Blocks, body: f64) {
 
 /// How the measures of a title weigh, in the order of `title_measures`. Fitted on pages with their headings marked by
 /// hand and on the tags of public files, split by publisher (tools/fit_titles.py): none is set by hand.
-const TITLE_WEIGHTS: [f64; 24] = [-2.26, -2.65, 1.98, 1.40, 1.15, -1.44, -0.83, -0.53, -1.07, -1.18, -1.49, -1.73, -1.85, -1.51, 1.42, -0.08, 1.03, 0.54, 0.77, -0.26, -1.31, 1.29, 1.16, -1.07]
+const TITLE_WEIGHTS: [f64; 24] = [-2.57, -2.99, 1.50, 1.47, 1.13, -1.54, -0.49, -0.67, -1.35, -1.21, -1.77, -1.72, -2.07, -1.68, 1.72, 0.14, 1.48, 0.43, 0.89, -0.23, -1.38, 1.60, 0.93, -0.93]
 /// How much the block itself says, and how much the blocks of its style in the whole document.
-const OWN_WEIGHT: f64 = 0.61
-const STYLE_WEIGHT: f64 = 0.65
+const OWN_WEIGHT: f64 = 0.66
+const STYLE_WEIGHT: f64 = 0.60
 /// Where the most titles are right for the fewest wrong ones.
-const TITLE_LIMIT: f64 = -0.90
+const TITLE_LIMIT: f64 = -0.76
 
 /// Titles of one rank look alike all over a document. What the blocks of one look have in common.
 @derive(Copy)
@@ -901,7 +925,7 @@ priv fn title_score(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, look
         std.num.min(long, 120).to_f64() / 60.0,
         as_measure(sentence),
         as_measure(last == ':'),
-        as_measure(text[0] >= 'a' && text[0] <= 'z' && !b.numbered),
+        as_measure(starts_small(text) && !b.numbered),
         std.f64.min(figures.to_f64() / (letters + figures).to_f64(), 0.6) * 2.0,
         as_measure(has_link(text)),
         as_measure(is_caption(text)),
