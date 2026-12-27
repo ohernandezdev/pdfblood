@@ -189,7 +189,7 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
 }
 
 /// The brightness of a picture object, at least `least` samples wide when it has them. Nothing when
-/// its codec is not read here (JPEG 2000, JBIG2) or its data is unusable.
+/// its codec is not read here (some kinds of JPEG 2000 and JBIG2) or its data is unusable.
 priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) -> Option<Grey> {
     let width = (doc.get_int(object, "Width") ?? doc.get_int(object, "W") ?? 0)
     let height = (doc.get_int(object, "Height") ?? doc.get_int(object, "H") ?? 0)
@@ -214,15 +214,20 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
     }
     let codec = doc.objs.bytes(last).to_vec()
     let c: [u8] = codec.view_of()
-    if same_bytes(c, "JPXDecode") || same_bytes(c, "JBIG2Decode") {
-        return .None
-    }
     let decode = doc.get(object, "Decode")
     let inverted = doc.objs.array_len(decode) >= 2 && (doc.objs.number(doc.item(decode, 0)) ?? 0.0) > (doc.objs.number(doc.item(decode, 1)) ?? 1.0)
     let factor = if w / least > 1 { w / least } else { 1 }
     let stream = doc.decode_stream(object, MAX_RAW_PICTURE)
     if stream.data.len() == 0 || stream.status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
         return .None
+    }
+    if same_bytes(c, "JPXDecode") {
+        let space = doc.get(object, "ColorSpace")
+        // samples that are places in a table
+        if doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Indexed") {
+            return .None
+        }
+        return jpeg2000_grey(stream.data.view_of(), least)
     }
     let mask = doc.get(object, "ImageMask")
     let stencil = doc.objs.boolean(mask) ?? false
@@ -243,6 +248,21 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
             return .Some(Grey { width: g.width, height: g.height, data })
         }
         return grey
+    }
+    if same_bytes(c, "JBIG2Decode") {
+        let shared = doc.get(parameters, "JBIG2Globals")
+        let globals: Vec<u8> = if doc.objs.kind(shared) == .Stream { doc.decode_stream(shared, MAX_RAW_PICTURE).data } else { [] }
+        let s = Shrink.new(w, factor)
+        if !jbig2_rows(stream.data.view_of(), globals.view_of(), w, h, mut s) {
+            return .None
+        }
+        let .Some(grey) = Shrink.finish(move s) else { return .None }
+        if inverted {
+            for i in 0..grey.data.len() {
+                grey.data[i] = 255 - grey.data[i]
+            }
+        }
+        return .Some(grey)
     }
     if same_bytes(c, "CCITTFaxDecode") || same_bytes(c, "CCF") {
         let columns = doc.get_int(parameters, "Columns") ?? 1728
@@ -368,6 +388,11 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
         if doc.objs.kind(soft) == .Stream {
             stencil_cover = doc.objs.boolean(doc.get(soft, "ImageMask")) ?? false
             cover = picture_grey(mut doc, soft, least, mut left)
+            if cover is .None {
+                // without its mask it is not known what shows
+                canvas.unread.push(i)
+                continue
+            }
         }
         let stencil = doc.objs.boolean(doc.get(picture.object, "ImageMask")) ?? false
         // what lies under a stencil or a masked picture shows: white letters come on a dark box
