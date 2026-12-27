@@ -1180,8 +1180,8 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
                 resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
             signal.alarm(int(seconds) + 1)
             env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
-            env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1:quarantine_size_mb=32"
-            env["TSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1"
+            env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1:quarantine_size_mb=32:hard_rss_limit_mb=4000"
+            env["TSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1:hard_rss_limit_mb=4000"
             env["UBSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1"
             os.execve(binary, [binary, *args], env)
         finally:
