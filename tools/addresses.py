@@ -104,7 +104,7 @@ def main() -> None:
         wrong += [f"{name}: {p}" for p in problems(text, notices)]
         if name.endswith("package.json"):
             wrong += [f"{name}: {p}" for p in package_problems(text)]
-    if f"npx skills add {REPOSITORY}" not in files["README.md"].decode():
+    if not re.search(rf"npx (-y )?skills add {REPOSITORY}\b", files["README.md"].decode()):
         wrong.append("README.md does not say how to add the skill")
     if wrong:
         sys.exit("wrong addresses:\n  " + "\n  ".join(wrong))

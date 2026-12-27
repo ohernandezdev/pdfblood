@@ -19,18 +19,25 @@ written in [Blood](https://github.com/anomalyco/blood).
 - **One 6.5 MB binary.** No Python, no Java, no models.
 <!-- end -->
 
-Paste this to your agent:
+## Install
+
+**With your agent.** Copy this and paste it to Claude Code, Codex, Cursor or the one you use:
 
 ```
-Use pdfblood to read PDFs. Install it with: npx skills add ohernandezdev/pdfblood
+Install pdfblood and use it whenever you need to read a PDF:
+1. npm install -g pdfblood
+2. npx -y skills add ohernandezdev/pdfblood -g -y
+Then check it with: pdfblood --version
 ```
 
-Or install it yourself. It runs on Linux, x86-64 and arm64, and on macOS 15 or later on Apple silicon.
+**By hand.** One command, on Linux (x86-64 and arm64) and on macOS 15 or later on Apple silicon:
 
 ```sh
-npx -y pdfblood read report.pdf      # run it, nothing to install
-npm install -g pdfblood              # or keep the command
+npm install -g pdfblood
+pdfblood read report.pdf
 ```
+
+To try it without installing: `npx -y pdfblood read report.pdf`. You can also [build it yourself](#build-it-yourself).
 
 ## What comes out
 
@@ -158,15 +165,23 @@ inbox/invoice.pdf	1	text	-
 `FILE` can be `-` for standard input, and `FILE...` also a folder. Everything else is in the
 [reference](docs/reference.md), and what happens with damaged and hostile files in [robustness](docs/robustness.md).
 
-## Build
+## Build it yourself
 
-Needs the Blood compiler named in `.blood-version` and Clang 16 or later:
+You need git, curl and Clang 16 or later (`sudo apt install git curl clang`, or `xcode-select --install` on macOS). The rest
+is the [Blood](https://github.com/anomalyco/blood) compiler, which goes in `~/.blood`:
 
 ```sh
-scripts/build.sh          # writes ./pdfblood
+git clone https://github.com/ohernandezdev/pdfblood
+cd pdfblood
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$(cat .blood-version)"
+scripts/build.sh
+./pdfblood read report.pdf
 ```
 
-Tests and packaging: [development](docs/development.md).
+The build takes some seconds and writes one file, `./pdfblood`. To have the command everywhere, copy it to a folder of your
+`PATH`: `mkdir -p ~/.local/bin && cp pdfblood ~/.local/bin/`.
+
+Tests, benchmark and packaging: [development](docs/development.md).
 
 ## Licence
 
