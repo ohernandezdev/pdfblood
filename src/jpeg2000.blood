@@ -1,8 +1,7 @@
 // The brightness of a JPEG 2000 picture (ITU-T T.800), at the smallest of its sizes that is enough.
 //
 // One component is rebuilt, the one that carries the brightness; packets of the others and of finer
-// resolutions are stepped over. Values are kept as real numbers in both transforms, which can put
-// the lossless one off by a level.
+// resolutions are stepped over. Values are kept as real numbers in both transforms.
 namespace pdfblood
 
 priv struct Coding {
@@ -695,7 +694,8 @@ priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u
     }
     let w = halved(tx1, drop) - halved(tx0, drop)
     let h = halved(ty1, drop) - halved(ty0, drop)
-    let shift = 128.0f32
+    // rounded to the nearest
+    let shift = 128.5f32
     let scale = power_of_two(8 - p.0.to_i64()).to_f32()
     for y in 0..h {
         for x in 0..w {
@@ -1149,6 +1149,19 @@ priv fn lift(mut line: Vec<f32>, n: u64, first: u64, by: f32) {
     }
 }
 
+/// The same for the lossless transform, whose steps are rounded down to whole numbers (T.800 F.3.8.2). Left out, the
+/// rounding adds up over the levels to several shades.
+@inline
+priv fn lift_whole(mut line: Vec<f32>, n: u64, first: u64, by: f32, more: f32) {
+    let i = first
+    while i < n {
+        let before = if i > 0 { line[i - 1] } else { line[i + 1] }
+        let after = if i + 1 < n { line[i + 1] } else { line[i - 1] }
+        line[i] += std.f32.floor(by * (before + after) + more)
+        i += 2
+    }
+}
+
 priv fn inverse_line(mut line: Vec<f32>, n: u64, odd: bool, lossless: bool) {
     // `odd`: the line starts on a detail sample
     let even_at: u64 = if odd { 1 } else { 0 }
@@ -1160,8 +1173,9 @@ priv fn inverse_line(mut line: Vec<f32>, n: u64, odd: bool, lossless: bool) {
         return
     }
     if lossless {
-        lift(mut line, n, even_at, -0.25f32)
-        lift(mut line, n, odd_at, 0.5f32)
+        // subtracting the whole part of (a + b + 2) / 4 is adding that of (1 - a - b) / 4
+        lift_whole(mut line, n, even_at, -0.25f32, 0.25f32)
+        lift_whole(mut line, n, odd_at, 0.5f32, 0.0f32)
         return
     }
     let i: u64 = 0
