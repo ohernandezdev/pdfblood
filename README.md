@@ -89,8 +89,22 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
+| `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
+
+### Form fields and annotations
+
+What a reader sees through an annotation is read as part of the page: its appearance is drawn like any other form, in the
+state it is in (`/AS`), unless it is hidden or not for the screen. Pop-ups and the comments kept in them stay out, and
+so do highlights and other marks over the page's own words. The borders of fields are not rules of tables. What the page
+already reads in the same place, as in a flattened form, is not repeated.
+
+- A field or note with a value and no text in its appearance (none at all, an empty one, or a picture) is laid out in
+  Helvetica where a viewer would put it, and standard error says so. Values of password fields are left out.
+- Characters that lie wholly outside the box of their annotation are hidden by it; they are left out, which is said.
+- Where the appearance and the stored value differ (`1.460.289` for `1460289`), the appearance counts.
+- Text on two layers, such as a signature over a line of the page, is read line by line, both together.
 
 ### Known differences under `--compat pdfplumber`
 
@@ -119,7 +133,7 @@ send, each with a `box` (as `--crop` takes it) and a `reason`:
 - `undecodable`: a font does not say what its letters are;
 - `poor_layer`: the text layer of a scan is mostly noise;
 - `drawn_text`: letters are drawn as shapes;
-- `annotation_text`: a note, stamp or filled form field shows text, which the other commands do not read;
+- `annotation_text`: only with the `annotations` rule off: a note, stamp or filled form field shows text;
 - `damaged`: part of the page could not be read, and there is no text in the rest;
 - `unread_picture`: a picture that looks like an unread page: black and white, grey or nearly as large as the page,
   covering a fifth of it or more, with fewer than one readable character per 1000 square points over it (so a fax header
@@ -168,7 +182,7 @@ fails above 256 MB. With `--jobs N`, `N` files are worked on at once, so the bou
 heaviest input took 1.4 GB with `--jobs 8`. `--jobs 1` keeps it to one. The cryptography used to open
 encrypted files is unaudited.
 
-Not implemented: rendering, OCR, writing PDFs, the structure tree, annotations and form fields, certificate encryption.
+Not implemented: rendering, OCR, writing PDFs, the structure tree, certificate encryption.
 
 ## Speed
 

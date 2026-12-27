@@ -162,6 +162,32 @@ def bombs() -> dict[str, bytes]:
     return out
 
 
+def annotation_bombs(rng: random.Random, each: int) -> dict[str, bytes]:
+    """The annotation cases with changed bytes, and pages whose annotations ask for far too much."""
+    out = {}
+    for path in sorted((ROOT / "tests" / "cases").glob("N*.pdf")):
+        data = path.read_bytes()
+        for i in range(each):
+            damaged = bytearray(data)
+            for _ in range(rng.choice([1, 2, 5, 20])):
+                damaged[rng.randrange(len(data))] = rng.choice([0, 32, 47, 60, 62, 91, 93, 255, rng.randrange(256)])
+            out[f"{path.stem}:{i}"] = bytes(damaged)
+
+    def noted(annots: bytes, more: list[bytes]) -> bytes:
+        page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots %s >>" % annots
+        return pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET"), *more])
+
+    form = b"/Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /F1 4 0 R >> >>"
+    note = b"<< /Subtype /Widget /FT /Tx /Rect [72 %d 172 %d] /V (value %d) %s >>"
+    heavy = stream(b"BT /F1 1 Tf (0123456789012345678901234567890123456789) Tj ET " * 20000, form)
+    out["a thousand boxes with one long appearance"] = noted(b"[" + b" ".join(note % (i % 700, i % 700 + 20, i, b"/AP << /N 6 0 R >>") for i in range(1000)) + b"]", [heavy])
+    out["fifty thousand values in one place"] = noted(b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]", [])
+    out["a value of a million letters"] = noted(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 6 0 R >>]", [stream(b"word " * 200000)])
+    out["parents in a ring"] = noted(b"[<< /Subtype /Widget /Rect [72 72 172 92] /Parent 6 0 R >>]", [b"<< /Parent 7 0 R >>", b"<< /Parent 6 0 R >>"])
+    out["a choice of many"] = noted(b"[" + b"<< /Subtype /Widget /FT /Ch /Rect [72 72 172 92] /V (z) /Opt 6 0 R >> " * 3000 + b"]", [b"[" + b"[(a) (b)] " * 10000 + b"]"])
+    return out
+
+
 def picture_fuzz(rng: random.Random, each: int) -> dict[str, bytes]:
     """The picture cases with damaged pictures, and pictures that ask for far too much."""
     out = {}
@@ -331,6 +357,11 @@ def main() -> None:
         scratch.write_bytes(data)
         check(f"picture:{name}", scratch, [["inspect", "--look", "--json"]])
     print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)
+
+    for name, data in annotation_bombs(random.Random(args.seed), 5 * args.mutants).items():
+        scratch.write_bytes(data)
+        check(f"annotations:{name}", scratch, [["text"], ["markdown"], ["inspect", "--json"]])
+    print(f"annotations done: {count} runs, {len(fails)} failures", flush=True)
 
     for name, data in encrypt_fuzz().items():
         scratch.write_bytes(data)
