@@ -461,44 +461,57 @@ const TOUCHING: f64 = 0.05
 priv fn survey(run: [Placed]) -> Survey {
     let out = Survey {}
     let n = run.len()
-    let from: u64 = 0
-    while from < n {
-        let head = run[from]
-        let seen = Seen { from, to: from + 1, base: head.base, large: head.em, first: if head.blank { 0.0 } else { head.em }, visible: if head.blank { 0 } else { 1 }, plain: true }
-        let a = head
-        let i = from + 1
-        while i < n && run[i].group == head.group {
-            let b = run[i]
-            let under = a.u1 - b.u0
-            if under > 0.0 && under > 0.4 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
-                out.over = true
-                seen.plain = false
+    let i: u64 = 0
+    while i < n {
+        let from = i
+        let group = run[i].group
+        let base = run[i].base
+        let u0 = run[i].u0
+        let u1 = run[i].u1
+        let em = run[i].em
+        let blank = run[i].blank
+        let large = em
+        let first = if blank { 0.0 } else { em }
+        let visible: u64 = if blank { 0 } else { 1 }
+        let plain = !(run[i].script || run[i].mark)
+        i += 1
+        while i < n && run[i].group == group {
+            let b0 = run[i].u0
+            let b1 = run[i].u1
+            let empty = run[i].blank
+            let under = u1 - b0
+            if under > 0.0 {
+                if under > 0.4 * std.f64.min(u1 - u0, b1 - b0) {
+                    out.over = true
+                    plain = false
+                }
+            } else if !empty && !blank && 0.0 - under > TOUCHING * em {
+                plain = false
             }
-            if b.em != a.em {
-                seen.plain = false
-                seen.large = std.f64.max(seen.large, b.em)
-                if b.em > 1.5 * a.em || a.em > 1.5 * b.em {
+            if run[i].em != em {
+                let next = run[i].em
+                plain = false
+                large = std.f64.max(large, next)
+                if next > 1.5 * em || em > 1.5 * next {
                     out.jumps = true
                 }
+                em = next
             }
-            if !b.blank {
-                seen.visible += 1
-                if seen.first == 0.0 {
-                    seen.first = b.em
-                }
-                if !a.blank && 0.0 - under > TOUCHING * a.em {
-                    seen.plain = false
+            if !empty {
+                visible += 1
+                if first == 0.0 {
+                    first = em
                 }
             }
-            if b.script || b.mark || b.u0 < a.u0 {
-                seen.plain = false
+            if b0 < u0 || run[i].script || run[i].mark {
+                plain = false
             }
-            a = b
+            u0 = b0
+            u1 = b1
+            blank = empty
             i += 1
         }
-        seen.to = i
-        out.lines.push(seen)
-        from = i
+        out.lines.push(Seen { from, to: i, base, large, first, visible, plain })
     }
     out
 }
@@ -600,42 +613,107 @@ const LINE_MOST: f64 = 3.0
 const SMALL_SHARE: f64 = 0.12
 const SMALL: f64 = 0.85
 
-/// Groups placed characters into lines by their baselines. Leaves the slice ordered by line, then
-/// along it.
+/// Characters drawn one after another on one baseline, to the right and in one size: `from..to` of a run.
+@derive(Copy)
+priv struct Drawn {
+    from: u64
+    to: u64
+    base: f64
+    em: f64
+    u0: f64
+    /// Where its last character starts.
+    last: f64
+}
+
+/// Groups placed characters into lines by their baselines, and orders them by line, then along it.
+/// Text is drawn in long stretches that are in order already, so stretches are sorted, and the
+/// characters of a line only where its stretches overlap.
 priv fn group_baselines(mut run: Vec<Placed>, fixed: Option<f64>, vertical: bool) {
-    // the same line drawn in pieces differs by rounding, which is no reason to sort
-    let sorted = for i in 1..run.len() {
-        if run[i].base < run[i - 1].base - 0.001 {
-            break false
+    let chunks: Vec<Drawn> = []
+    let sorted = true
+    let i: u64 = 0
+    let n = run.len()
+    while i < n {
+        let head = run[i]
+        let last = head.u0
+        let k = i + 1
+        while k < n {
+            let u = run[k].u0
+            // the same line drawn in pieces differs by rounding
+            if u < last || run[k].em != head.em || std.f64.abs(run[k].base - head.base) > 0.001 {
+                break
+            }
+            last = u
+            k += 1
         }
-    } else {
-        true
+        if chunks.len() > 0 && head.base < chunks[chunks.len() - 1].base {
+            sorted = false
+        }
+        chunks.push(Drawn { from: i, to: k, base: head.base, em: head.em, u0: head.u0, last })
+        i = k
     }
     if !sorted {
-        run.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.index.cmp(b.index) } }
+        chunks.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.from.cmp(b.from) } }
     }
+    let out: Vec<Placed> = Vec.with_capacity(n)
     let group: u32 = 0
-    for i in 1..run.len() {
-        let a = run[i - 1]
-        let b = run[i]
-        let step = b.base - a.base
-        if step > 0.01 {
-            let small = std.f64.min(a.em, b.em)
-            let large = std.f64.max(a.em, b.em)
-            let most = if fixed is .Some(tolerance) {
-                tolerance + SAME
-            } else if small < SMALL * large {
-                std.f64.min(LINE_MOST, SMALL_SHARE * large)
-            } else {
-                std.f64.min(LINE_MOST, LINE_SHARE * small)
+    let first: u64 = 0
+    while first < chunks.len() {
+        let end = first + 1
+        while end < chunks.len() {
+            let a = chunks[end - 1]
+            let b = chunks[end]
+            let step = b.base - a.base
+            if step > 0.01 {
+                let small = std.f64.min(a.em, b.em)
+                let large = std.f64.max(a.em, b.em)
+                let most = if fixed is .Some(tolerance) {
+                    tolerance + SAME
+                } else if small < SMALL * large {
+                    std.f64.min(LINE_MOST, SMALL_SHARE * large)
+                } else {
+                    std.f64.min(LINE_MOST, LINE_SHARE * small)
+                }
+                if step > most {
+                    break
+                }
             }
-            if step > most {
-                group += 1
+            end += 1
+        }
+        // the stretches of the line, from the left
+        let many = end - first > 64
+        for k in first + 1..(if many { first + 1 } else { end }) {
+            let c = chunks[k]
+            let at = k
+            while at > first && (chunks[at - 1].u0 > c.u0 || (chunks[at - 1].u0 == c.u0 && chunks[at - 1].from > c.from)) {
+                chunks[at] = chunks[at - 1]
+                at -= 1
+            }
+            chunks[at] = c
+        }
+        let start = out.len()
+        let tangled = many
+        for k in first..end {
+            if k > first && chunks[k].u0 <= chunks[k - 1].last {
+                tangled = true
+            }
+            for m in chunks[k].from..chunks[k].to {
+                let p = run[m]
+                p.group = group
+                out.push(p)
             }
         }
-        run[i].group = group
+        if tangled || vertical {
+            let line: Vec<Placed> = out.view_of()[start..out.len()].to_vec()
+            order_lines(mut line, vertical)
+            for m in 0..line.len() {
+                out[start + m] = line[m]
+            }
+        }
+        group += 1
+        first = end
     }
-    order_lines(mut run, vertical)
+    run = move out
 }
 
 /// Whether two glyphs lie on each other: at least half of the narrower is covered.
