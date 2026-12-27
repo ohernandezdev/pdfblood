@@ -17,7 +17,8 @@ Memory: what is kept of one file is bounded by its size, 128 MB for a small one;
 with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual.
 
 The files are read by a second process whose output goes through the first. So a fault of pdfblood that ends it (status 7)
-costs the file that caused it and no other, and no line is lost or written twice. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
+costs the file that caused it and no other, and no line is lost or written twice. One case is not covered yet: if that process ends
+while a page is half written, the JSON of that file, or with `--jsonl` its last line, is broken; status and message say so. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
 more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
 under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. On macOS, whose memory functions give less back to
 the system, one takes up to 700 MB and all together 1.3 GB, and the check allows 800 MB and 1.5 GB. The cryptography used to open encrypted files is
