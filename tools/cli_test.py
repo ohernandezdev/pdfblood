@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -272,8 +273,8 @@ def main() -> None:
     check("markdown", code == 0 and "first page" in out and "<!-- page 2 -->" in out, out)
 
     # a directory holding a pipe, names that are not UTF-8 or carry escapes, and a link to a directory
-    odd = WORK / "odd"
-    shutil.rmtree(odd, ignore_errors=True)
+    # outside the package directory: the compiler refuses a package that holds links or pipes
+    odd = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-cli-"))
     (odd / "elsewhere").mkdir(parents=True)
     listed = odd / "listed"
     listed.mkdir()
@@ -290,6 +291,7 @@ def main() -> None:
     check("names stay apart", names[2:] == ["c\\xfe.pdf", "c\\xff.pdf", "d\\x1b[2J.pdf"], names)
     check("no control characters on stderr", "\x1b" not in err, err)
     check("linked directory said", "link to a directory" in err, err)
+    shutil.rmtree(odd)
 
     code, _, err = run("text", "-", "-")
     check("standard input once", code == 2 and "only once" in err, (code, err))
