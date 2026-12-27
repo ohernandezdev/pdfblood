@@ -110,7 +110,11 @@ marks and side boxes may land apart from where they belong.
 ## Robustness
 
 Input is treated as hostile: time, memory and recursion are bounded, a limit that leaves content out is reported, and a
-file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. The cryptography used to open
+file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB.
+
+Memory: beyond its own size, the heaviest of the hostile inputs in `tools/hostile.py` takes under 190 MB, and that check
+fails above 256 MB. With `--jobs N`, `N` files are worked on at once, so the bound is `N` times that; eight copies of the
+heaviest input took 1.4 GB with `--jobs 8`. `--jobs 1` keeps it to one. The cryptography used to open
 encrypted files is unaudited.
 
 Not implemented: rendering, OCR, writing PDFs, the structure tree, annotations and form fields, certificate encryption.

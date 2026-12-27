@@ -1,7 +1,7 @@
 """Feeds damaged and hostile files to the binary.
 
 A run passes when every command ends with a documented exit status (never a trap or a signal),
-within 10 s and 1 GB of peak memory. Inputs: the `from-oss-fuzz` files of the corpus, seeded
+within 10 s and 256 MB of peak memory. Inputs: the `from-oss-fuzz` files of the corpus, seeded
 truncations and mutations of the corpus, and hand-built bombs.
 
 Also: every /Encrypt entry given wrong values, and a large file truncated while it is being read.
@@ -24,7 +24,7 @@ import zlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
 SECONDS = 10.0
-RSS_KB = 1 << 20
+RSS_KB = 256 << 10
 COMMANDS = [
     ["text"],
     ["words", "--json"],
