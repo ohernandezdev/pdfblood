@@ -315,6 +315,54 @@ priv fn is_part_of_rows(sheet: Sheet, table: RuledCells, cells: Cells, line_of: 
     single * 2 > rows && shared * 2 > rows || shared * 10 >= filled * 7 && letters < 30 * shared
 }
 
+/// Gives back the lines of which a part stands under the table but in none of its cells: a last row that
+/// is ruled in part. They are read whole after it.
+priv fn release_open_rows(sheet: Sheet, table: RuledCells, line_of: Vec<u32>, first: u64, members: Vec<u32>, mut cells: Cells, mut inside: Vec<u32>) {
+    if inside.len() == 0 {
+        return
+    }
+    let base = line_of[0]
+    // lines with words in the cells (1), and with others between the sides of the table (2)
+    let held: Vec<u8> = Vec.filled((line_of[line_of.len() - 1] - base).to_u64() + 1, 0u8)
+    let own: Vec<bool> = Vec.filled(line_of.len(), false)
+    for m in inside {
+        held[(line_of[m.to_u64()] - base).to_u64()] = 1
+        own[m.to_u64()] = true
+    }
+    let open = false
+    for m in members {
+        let k = m.to_u64()
+        if k >= line_of.len() || own[k] || held[(line_of[k] - base).to_u64()] == 0 {
+            continue
+        }
+        let p = sheet.pieces[k]
+        let x = (p.x0 + p.x1) * 0.5
+        if x > table.box.x0 && x < table.box.x1 {
+            held[(line_of[k] - base).to_u64()] = 2
+            open = true
+        }
+    }
+    if !open {
+        return
+    }
+    let kept: Vec<u32> = []
+    for m in inside {
+        if held[(line_of[m.to_u64()] - base).to_u64()] == 1 {
+            kept.push(m)
+        }
+    }
+    inside = move kept
+    for c in 0..cells.words.len() {
+        let left: Vec<u64> = []
+        for place in cells.words[c] {
+            if held[(line_of[place - first] - base).to_u64()] == 1 {
+                left.push(place)
+            }
+        }
+        cells.words[c] = move left
+    }
+}
+
 /// Takes the words that stand in the cells of ruled tables out of `members` (which count from
 /// `first` in the order of the lines) and puts a stand-in for each table in their place: a table is read
 /// row by row, and where cells have several lines, cell by cell.
@@ -376,6 +424,7 @@ priv fn take_tables(ruled: Vec<RuledCells>, line_of: Vec<u32>, first: u64, mut s
                 break
             }
         }
+        release_open_rows(sheet, table, line_of, first, members, mut cells, mut inside)
         // a row or two of shading in a longer table
         let held: u64 = 0
         for i in 0..inside.len() {
