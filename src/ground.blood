@@ -18,9 +18,12 @@ const GROUND_SQUARES: f64 = 1000.0
 /// Steps along outlines and squares of letters. A page that needs more is a drawing in which every place counts as painted.
 const MOST_GROUND_STEPS: u64 = 20_000_000
 
-/// Where the page is painted in anything but white.
+/// Where a part of the page is painted in anything but white.
 priv struct Ground {
     side: f64
+    /// The corner of the part, whole squares from that of the page.
+    left: f64
+    top: f64
     columns: u64
     rows: u64
     /// While areas are added: how many begin less how many end at a square. After `settle`: how many cover it.
@@ -36,16 +39,21 @@ priv struct Ground {
 /// symbol font. Text under other text of its size cannot be read.
 const LARGER: f64 = 1.2
 
-priv fn Ground.new(width: f64, height: f64) -> Ground {
+/// For the part `asked` of a page `width` by `height`: many pages have white letters in a line at their foot and nowhere else.
+priv fn Ground.new(width: f64, height: f64, asked: Box4) -> Ground {
     let side = std.f64.max(GROUND_SQUARE, std.f64.max(width, height) / GROUND_SQUARES)
-    let columns = std.f64.ceil(std.f64.max(width, 1.0) / side).to_u64() + 1
-    let rows = std.f64.ceil(std.f64.max(height, 1.0) / side).to_u64() + 1
+    // letters beyond the edge of the paper stay outside
+    let left = std.f64.floor(std.f64.min(std.f64.max(asked.x0, 0.0), std.f64.max(width, 0.0)) / side) * side
+    let top = std.f64.floor(std.f64.min(std.f64.max(asked.y0, 0.0), std.f64.max(height, 0.0)) / side) * side
+    let columns = std.f64.ceil(std.f64.max(std.f64.min(asked.x1, width) - left, 1.0) / side).to_u64() + 1
+    let rows = std.f64.ceil(std.f64.max(std.f64.min(asked.y1, height) - top, 1.0) / side).to_u64() + 1
     // one more each way, where areas end
-    Ground { side, columns, rows, covers: Vec.filled((columns + 1) * (rows + 1), 0i32), letters: Vec.filled(columns * rows, 0u32) }
+    Ground { side, left, top, columns, rows, covers: Vec.filled((columns + 1) * (rows + 1), 0i32), letters: Vec.filled(columns * rows, 0u32) }
 }
 
-/// The squares that a box touches, or none when it is off the page or nowhere.
-priv fn Ground.squares(g: Ground, b: Box4) -> Option<(u64, u64, u64, u64)> {
+/// The squares that a box touches, or none when it is off that part of the page or nowhere.
+priv fn Ground.squares(g: Ground, on_page: Box4) -> Option<(u64, u64, u64, u64)> {
+    let b = Box4 { x0: on_page.x0 - g.left, y0: on_page.y0 - g.top, x1: on_page.x1 - g.left, y1: on_page.y1 - g.top }
     let right = g.columns.to_f64() * g.side
     let low = g.rows.to_f64() * g.side
     // a place that is no number is on no side of the page
@@ -204,9 +212,9 @@ priv fn Ground.add_letters(mut g: Ground, page: PageContent) {
     }
 }
 
-/// Whether there is something behind the middle of a character. Fonts can say that their letters hang far below the line, so
-/// the place just above the line counts too.
-priv fn Ground.holds(g: Ground, page: PageContent, c: Char) -> bool {
+/// Where to look behind a character: its middle, and the place just above the line, for fonts can say that their letters hang
+/// far below it.
+priv fn places_behind(c: Char) -> (Point, Point) {
     let x = (c.x0 + c.x1) * 0.5
     let y = (c.top + c.bottom) * 0.5
     let up = 0.3 * (if c.direction == 1 || c.direction == 3 { c.x1 - c.x0 } else { c.bottom - c.top })
@@ -221,7 +229,13 @@ priv fn Ground.holds(g: Ground, page: PageContent, c: Char) -> bool {
     } else {
         Point { x, y }
     }
-    g.holds_at(page, c, Point { x, y }) || g.holds_at(page, c, above)
+    (Point { x, y }, above)
+}
+
+/// Whether there is something behind a character.
+priv fn Ground.holds(g: Ground, page: PageContent, c: Char) -> bool {
+    let (middle, above) = places_behind(c)
+    g.holds_at(page, c, middle) || g.holds_at(page, c, above)
 }
 
 priv fn Ground.holds_at(g: Ground, page: PageContent, c: Char, p: Point) -> bool {
@@ -283,18 +297,26 @@ const READABLE_SHARE: f64 = 0.25
 /// at their characters.
 pub fn take_unseen(mut page: PageContent) {
     let any = [false, false, false, false]
+    // the part of the page where such letters are
+    let asked = Box4 { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
     for c in page.chars {
         if c.shade & (CHAR_WHITE | CHAR_UNSEEN) != 0 {
             any[way_hidden(page, c).to_u64()] = true
+            let above = places_behind(c).1
+            asked.x0 = std.f64.min(asked.x0, std.f64.min(c.x0, above.x))
+            asked.y0 = std.f64.min(asked.y0, std.f64.min(c.top, above.y))
+            asked.x1 = std.f64.max(asked.x1, std.f64.max(c.x1, above.x))
+            asked.y1 = std.f64.max(asked.y1, std.f64.max(c.bottom, above.y))
         }
     }
     let (white, unpainted, small) = (any[IN_WHITE.to_u64()], any[UNPAINTED.to_u64()], any[TOO_SMALL.to_u64()])
     if white || unpainted || small {
         // what was left out for want of room may be what counts, so then all of the page does
         let (wide, high) = (page.geometry.width, page.geometry.height)
-        let behind = Ground.new(if white { wide } else { 0.0 }, high)
-        let outlines = Ground.new(if white { wide } else { 0.0 }, high)
-        let shown = Ground.new(if unpainted { wide } else { 0.0 }, high)
+        let nowhere = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        let behind = Ground.new(wide, high, if white { asked } else { nowhere })
+        let outlines = Ground.new(wide, high, if white { asked } else { nowhere })
+        let shown = Ground.new(wide, high, if unpainted { asked } else { nowhere })
         behind.all = page.limit
         shown.all = page.limit
         if white {
