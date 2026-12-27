@@ -155,10 +155,10 @@ AMD Ryzen 7 9800X3D (`scripts/bench.sh` reproduces it):
 
 | | text | words | tables | largest peak memory |
 |---|---|---|---|---|
-| pdfblood | 0.18 s | 0.18 s | 0.17 s | 8.5 MB |
-| pdfplumber 0.11.11 | 11.4 s | 11.2 s | 12.2 s | 59.5 MB |
-| pdfplumber, already imported (import time not counted) | 7.5 s | 7.2 s | 8.2 s | |
-| pdftotext 26.01 | 0.69 s | | | 20.7 MB |
+| pdfblood | 0.18 s | 0.18 s | 0.16 s | 8.9 MB |
+| pdfplumber 0.11.11 | 11.2 s | 11.2 s | 11.7 s | 58.0 MB |
+| pdfplumber, already imported (import time not counted) | 7.2 s | 7.2 s | 7.9 s | |
+| pdftotext 26.01 | 0.70 s | | | 20.5 MB |
 
 Several files are read in parallel: with 8 jobs, 32 copies of a 300-page document took about 5 times less time than with one
 job. A single file is read by one thread.
