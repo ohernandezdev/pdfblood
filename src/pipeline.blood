@@ -248,7 +248,7 @@ priv fn Gate.is_front(g: Gate, i: u64) -> bool {
     g.front.load(.SeqCst) == i
 }
 
-priv fn size_of(chunk: Chunk) -> u64 {
+pub fn size_of(chunk: Chunk) -> u64 {
     chunk.out.len() + chunk.err.len()
 }
 
@@ -351,7 +351,8 @@ priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.
             break
         }
         let i = next.fetch_add(1, .SeqCst)
-        if i >= inputs.list.len() {
+        // there is one of these for each input up to the last of this turn
+        if i >= results.len() {
             break
         }
         let result = work_on(inputs, i, o, password, workers, gate, chans[i], held[i])
@@ -374,9 +375,28 @@ priv fn run_again(inputs: Inputs, i: u64, move whole: Vec<u8>, o: Options, passw
     }
 }
 
-/// The inputs from `from` on, several at a time; this thread writes them in order.
-pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
+/// The inputs from `from` on, up to `jobs` at a time. Standard input is read by itself: it cannot be read again, so it would
+/// have to pay for a fault in any file beside it.
+pub fn run_all(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     let n = inputs.list.len()
+    let at = from
+    while at < n && state == WRITE_OK {
+        let end = at
+        while end < n && !inputs.list[end].stdin {
+            end += 1
+        }
+        if jobs > 1 && end > at + 1 {
+            run_together(inputs, at, end, o, password, std.num.min(jobs, end - at), keeper, mut summary, mut state)
+        } else {
+            end = std.num.max(end, at + 1)
+            run_in_turn(inputs, at, end, 0, 0, o, password, keeper, mut summary, mut state)
+        }
+        at = end
+    }
+}
+
+/// Inputs `from` to `n`, several at a time; this thread writes them in order.
+priv fn run_together(inputs: Inputs, from: u64, n: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, keeper: Keeper, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     let workers = if jobs > MAX_WORKERS { MAX_WORKERS } else { jobs }
     let chans: Vec<std.sync.Channel<Chunk>> = Vec.new_linear()
     let results: Vec<std.sync.Atomic<u64>> = Vec.new_linear()
@@ -393,7 +413,7 @@ pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<
     }
     let next = std.sync.Atomic<u64>.new(from)
     let gate = Gate { front: std.sync.Atomic<u64>.new(from), stopped: std.sync.Atomic<bool>.new(false), files: std.sync.Atomic<u64>.new(0), output: std.sync.Atomic<u64>.new(0) }
-    keeper.together()
+    keeper.together(true)
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..workers {
@@ -445,6 +465,7 @@ pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<
         }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
+    keeper.together(false)
     chans.drain_with { move c => c.close_drain { move _chunk => () } }
     results.drain_with { move r => let _ = std.sync.Atomic.into_inner(move r) }
     held.drain_with { move h => let _ = std.sync.Atomic.into_inner(move h) }

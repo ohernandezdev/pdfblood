@@ -7,6 +7,10 @@
 // can be told to be the one, so the first of them is tried again alone before it is given up. All of this costs some
 // 100 microseconds for a whole run, and a copy of the output from one process to the other.
 //
+// Half a page of text is still text, but half a page of JSON breaks the record it is in. So in the JSON forms the first
+// process writes a page only once it has the whole of it. It never holds more than that one page, however many files are read
+// at a time, and the memory for it counts towards the ceiling.
+//
 // The ceiling on memory: the limits on what a file may hold are there to keep far below it; this is for the mistake in them
 // that nobody has found yet, so that one PDF never costs anybody the machine. A watch looks at the memory in use some
 // hundred times a second and ends the second process above the ceiling.
@@ -75,10 +79,18 @@ pub struct Keeper {
     size: std.sync.Atomic<u64>
     /// The pipe to the first process and its number; none when the system gave no second process.
     first: Option<(i32, i32)>
+    /// The first process holds each page until it is whole; and the bytes of the last one sent, which it may hold now.
+    whole_pages: bool
+    held: std.sync.Atomic<u64>
 }
 
-pub fn Keeper.new(asked: Option<u64>, machine: u64, first: Option<(i32, i32)>) -> Keeper {
-    Keeper { asked, machine, size: std.sync.Atomic<u64>.new(0), first }
+pub fn Keeper.new(o: Options, machine: u64, first: Option<(i32, i32)>) -> Keeper {
+    Keeper { asked: o.max_memory, machine, size: std.sync.Atomic<u64>.new(0), first, whole_pages: holds_pages(o), held: std.sync.Atomic<u64>.new(0) }
+}
+
+/// Whether a page that is written in part spoils the output.
+priv fn holds_pages(o: Options) -> bool {
+    o.format == FORMAT_JSON || o.format == FORMAT_JSONL
 }
 
 /// How much memory may be in use while a file of `size` bytes is read. It has to fit with what is made of it: the objects of
@@ -100,7 +112,7 @@ const TO_ERRORS: u8 = 2
 const CHUNK_ENDS: u8 = 3
 /// A file is done, with its status and whether any page was written.
 const FILE_ENDS: u8 = 4
-/// From here on several files are read at a time.
+/// From here on several files are read at a time, or one again when the first number is 0.
 const TOGETHER: u8 = 5
 
 /// Sends one message; false once nobody reads.
@@ -145,6 +157,9 @@ pub fn Keeper.write(k: Keeper, chunk: Chunk, skipped: u64) -> u8 needs { std.sys
         write_messages(chunk)
         return state
     }
+    if k.whole_pages {
+        k.held.store(size_of(chunk), .SeqCst)
+    }
     let gone = k.send(TO_OUTPUT, 0, 0, rest) && k.send(TO_ERRORS, 0, 0, chunk.err.view_of()) && k.send(CHUNK_ENDS, if chunk.head { 1 } else { 0 }, if chunk.last { 1 } else { 0 }, [])
     if gone { WRITE_OK } else { WRITE_CLOSED }
 }
@@ -153,8 +168,8 @@ pub fn Keeper.finish(k: Keeper, r: FileResult) needs { Processes } {
     let _ = k.send(FILE_ENDS, r.status, if r.produced { 1 } else { 0 }, [])
 }
 
-pub fn Keeper.together(k: Keeper) needs { Processes } {
-    let _ = k.send(TOGETHER, 0, 0, [])
+pub fn Keeper.together(k: Keeper, several: bool) needs { Processes } {
+    let _ = k.send(TOGETHER, if several { 1 } else { 0 }, 0, [])
 }
 
 /// The memory in use. macOS packs away what has not been touched for a while and no longer counts it as resident, so
@@ -182,7 +197,7 @@ pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdi
             Processes.leave(1)
         }
         let room = ceiling(k.asked, k.machine, k.size.load(.SeqCst))
-        if room > 0 && (memory_used() ?? 0) > room {
+        if room > 0 && (memory_used() ?? 0) + k.held.load(.SeqCst) > room {
             if k.first is .None {
                 std.sys.Stdio.eprintln("pdfblood: error[limit_exceeded]: more than ${size_text(room)} of memory in use; the rest was not read (--max-memory allows more)")
                 Processes.leave(6)
@@ -247,7 +262,7 @@ pub fn keep(inputs: Inputs, o: Options, machine: u64) -> Role needs { std.sys.Fs
             }
             .Ok(pid) => {
                 let _ = Processes.close(ends[1])
-                let state = pass_on(ends[0], mut place)
+                let state = pass_on(ends[0], holds_pages(o), mut place)
                 let _ = Processes.close(ends[0])
                 if go_on(wait_for(pid), state, inputs, o, machine, mut place) is .Some(status) {
                     break .Keeper { status }
@@ -259,12 +274,14 @@ pub fn keep(inputs: Inputs, o: Options, machine: u64) -> Role needs { std.sys.Fs
     }
 }
 
-/// Writes what comes through the pipe until that ends, and keeps count of it.
-priv fn pass_on(pipe: i32, mut place: Place) -> u8 needs { std.sys.Stdio, Processes } {
+/// Writes what comes through the pipe until that ends, and keeps count of it: as it comes, or with `whole_pages` each chunk
+/// once it is complete. What there is of one that never is goes nowhere.
+priv fn pass_on(pipe: i32, whole_pages: bool, mut place: Place) -> u8 needs { std.sys.Stdio, Processes } {
     let buffer: Vec<u8> = Vec.filled(65_536, 0u8)
     // the header in hand, and how many bytes of its message are still to come
     let header: Vec<u8> = []
     let left: u64 = 0
+    let held = Chunk.new()
     let state = WRITE_OK
     loop (k: u64 = 0) {
         let got = try Processes.read(pipe, mut buffer.view_of_mut(), 65_536)
@@ -287,10 +304,18 @@ priv fn pass_on(pipe: i32, mut place: Place) -> u8 needs { std.sys.Stdio, Proces
                     continue
                 }
                 left = header[4].to_u64() | header[5].to_u64() << 8 | header[6].to_u64() << 16 | header[7].to_u64() << 24
+                // room for all of it at once: to grow bit by bit would take twice as much
+                if whole_pages && header[0] == TO_OUTPUT {
+                    held.out.reserve(left)
+                }
             }
             let take = std.num.min(left, n - at)
             let part = buffer.view_of()[at..at + take]
-            if header[0] == TO_OUTPUT {
+            if whole_pages && header[0] == TO_OUTPUT {
+                held.out.push_bytes(part)
+            } else if whole_pages && header[0] == TO_ERRORS {
+                held.err.push_bytes(part)
+            } else if header[0] == TO_OUTPUT {
                 state = write_bytes(part)
                 place.bytes += take
             } else if header[0] == TO_ERRORS {
@@ -299,6 +324,13 @@ priv fn pass_on(pipe: i32, mut place: Place) -> u8 needs { std.sys.Stdio, Proces
             at += take
             left -= take
             if left == 0 {
+                if whole_pages && header[0] == CHUNK_ENDS {
+                    state = write_bytes(held.out.view_of())
+                    if state == WRITE_OK {
+                        write_messages(held)
+                    }
+                    held = Chunk.new()
+                }
                 place.count(header[0], header[1], header[2])
                 header.clear()
             }
@@ -322,7 +354,7 @@ priv fn Place.count(mut p: Place, kind: u8, a: u8, b: u8) {
         p.summary.add(FileResult { status: a, produced: b == 1 })
         p = Place { file: p.file + 1, alone: p.alone, summary: p.summary }
     } else if kind == TOGETHER {
-        p.alone = false
+        p.alone = a == 0
     }
 }
 

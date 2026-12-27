@@ -213,36 +213,91 @@ def second_process(first: int, worked: float) -> int | None:
     return None
 
 
-def records_of(out: bytes, killed: str) -> list[dict]:
-    """The records in JSON output of a run whose reading process was killed on the file `killed`.
+def halves() -> None:
+    """In the JSON forms a page is written whole or not at all, whenever the reading process ends."""
+    crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(60_000)) + b"ET"), b"/Filter /FlateDecode ")
+    big = write("halves.pdf", document([text_page(b"before"), crowd, crowd, text_page(b"after")]))
+    first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
 
-    A process killed while a page goes through the pipe leaves the first part of that page written, and the error of the
-    file is put right behind it. That one line is no JSON; docs/robustness.md says so. Whether a kill falls into that
-    moment is chance, so the line is taken for the error in it, but only one, only of that file, and only if it is just that:
-    the beginning of the file's output with the whole error behind it. Anything else fails here."""
-    records, broken = [], 0
-    name = json.dumps(killed)
-    for line in out.decode().splitlines():
-        try:
-            records.append(json.loads(line))
-            continue
-        except ValueError:
-            broken += 1
-        page, whole = f'{{"file":{name},"page":', f'{{"file":{name},"pages":['
-        at = line.rfind(page + "null,")
-        if at > 0:
-            # --jsonl: part of the record of a page, then the record of the error
-            begun, record = line[:at], json.loads(line[at:])
-            check("a broken line begins as a page of the killed file", begun.startswith(page) or page.startswith(begun), line[:200])
-        else:
-            # --json: the list of pages, cut, then its end
-            at = line.rfind('],"error":')
-            check("a broken line begins as the killed file", at > 0 and line.startswith(whole), line[:200])
-            record = {"file": killed, **json.loads("{" + line[at + 2 :])}
-        check("a broken line ends with the error", record["file"] == killed and record["error"]["code"] == "internal_error", line[-300:])
-        records.append(record)
-    check("one broken line at most", broken <= 1, broken)
-    return records
+    def cut(command: list[str]) -> tuple[int, bytes, bytes]:
+        """Kills the reading process while a page of `big`, longer than a pipe holds, is on its way to the first one."""
+        p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        pid = second_process(p.pid, 0.03)
+        os.kill(p.pid, signal.SIGSTOP)
+        # the first process takes nothing now: once the other one no longer works, it waits in the middle of a page
+        worked, since = -1.0, time.time()
+        while time.time() - since < 0.4:
+            now = processes()[pid][2]
+            if now > worked + 0.015:
+                worked, since = now, time.time()
+        os.kill(pid, signal.SIGKILL)
+        os.kill(p.pid, signal.SIGCONT)
+        out, err = p.communicate(timeout=60)
+        return p.returncode, out, err
+
+    for form in ("--jsonl", "--json"):
+        for jobs in ("1", "4"):
+            command = [BIN, "words", form, "--jobs", jobs, first, big, last]
+            whole = subprocess.run(command, capture_output=True, timeout=60, env=env)
+            check(f"crowded file {form} {jobs}", whole.returncode == 0 and len(whole.stdout) > 500_000, (whole.returncode, whole.stderr))
+            code, out, err = cut(command)
+            if jobs == "4":
+                # among others it is tried again, and goes on where the last whole page ended
+                check(f"cut in a page and made good {form}", (code, out, err) == (0, whole.stdout, whole.stderr), (code, len(out), len(whole.stdout), err))
+                continue
+            check(f"cut in a page {form}", code == 7 and err.count(b"internal_error") == 1, (code, err))
+            records, wanted = ([json.loads(line) for line in text.splitlines()] for text in (out, whole.stdout))
+            if form == "--jsonl":
+                mine = [r for r in records if r["file"] == big]
+                check("the pages before it are whole", 1 <= len(mine) <= 3 and mine[:-1] == [r for r in wanted if r["file"] == big][: len(mine) - 1], len(mine))
+                check("then its error", mine[-1]["page"] is None and mine[-1]["error"]["code"] == "internal_error", str(mine[-1])[:300])
+                check("and the others", [r for r in records if r["file"] != big] == [r for r in wanted if r["file"] != big], str(records)[:300])
+            else:
+                check("the others are the same", [records[0], records[2]] == [wanted[0], wanted[2]], str(records)[:300])
+                pages = records[1].get("pages", [])
+                check("the pages before it are whole", len(pages) <= 2 and pages == wanted[1]["pages"][: len(pages)] and records[1]["error"]["code"] == "internal_error", str(records[1])[-300:])
+
+    # the same by the ceiling, wherever it falls: from too little for the page to enough for it
+    def under(mb: int, form: str) -> tuple[int, bytes]:
+        p = subprocess.run([BIN, "words", form, "--jobs", "1", "--max-memory", f"{mb}M", big, last], capture_output=True, timeout=60, env=env)
+        return p.returncode, p.stdout
+
+    tries = [(mb, form) for form in ("--json", "--jsonl") for mb in range(64, 192, 8)]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for (mb, form), (code, out) in zip(tries, pool.map(lambda one: under(*one), tries)):
+            files = {json.loads(line)["file"] for line in out.splitlines()}
+            check(f"JSON under a ceiling of {mb} MB {form}", code in (0, 6) and files == {big, last}, (code, len(out)))
+
+    # a page is out before the next one is read
+    for form in ("--jsonl", "--json"):
+        p = subprocess.Popen([BIN, "words", form, big], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        got = b""
+        while b"before" not in got:
+            part = os.read(p.stdout.fileno(), 65536)
+            check(f"the first page comes {form}", part != b"", got[:200])
+            got += part
+        # what it has not read it cannot have written: the next page is far longer than what is here
+        check(f"page by page {form}", b"before" in got and len(got) < 1000 and p.poll() is None, len(got))
+        rest, _ = p.communicate(timeout=60)
+        check(f"and the rest {form}", b"after" in rest and p.returncode == 0, p.returncode)
+
+
+def blame() -> None:
+    """Standard input cannot be read twice, so nothing else is read beside it: it pays for no other file."""
+    # each fits below the ceiling, eight at a time do not
+    crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(60_000)) + b"ET"), b"/Filter /FlateDecode ")
+    medium, first = write("medium.pdf", document([crowd])), write("light-1.pdf", document([text_page(b"first")]))
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    for before in ([], [first], [first, first]):
+        command = [BIN, "text", "--jsonl", "--jobs", "8", "--max-memory", "64M", *before, "-", *[medium] * 8]
+        p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        # long enough for the other files to reach the ceiling, were they read meanwhile
+        time.sleep(0.8)
+        out, err = p.communicate(document([text_page(b"piped")]), timeout=60)
+        records = [json.loads(line) for line in out.splitlines()]
+        check(f"standard input among large files, after {len(before)}", [(r["file"], r["result"]) for r in records[: len(before) + 1]] == [(f, "first") for f in before] + [("-", "piped")], (p.returncode, err))
+        check(f"and those files, after {len(before)}", p.returncode == 0 and err == b"" and [r["file"] for r in records[len(before) + 1 :]] == [medium] * 8 and not any(r["error"] for r in records), (p.returncode, err))
 
 
 def faults() -> None:
@@ -283,11 +338,11 @@ def faults() -> None:
                     check(f"a file that kills is given up {form} {jobs}", p.returncode == 7 and err.count(b"internal_error") == 1, (p.returncode, err))
                     check(f"the others are whole {form} {jobs}", b"first" in out and b"last" in out and out.count(b"before") <= 1, out[:300])
                     if form == ["--jsonl"]:
-                        records = records_of(out, slow)
+                        records = [json.loads(line) for line in out.splitlines()]
                         pages = [(r["file"], r["page"]) for r in records]
                         check(f"each page once {jobs}", len(set(pages)) == len(pages) and [r["file"] for r in records if r["error"]] == [slow], pages)
                     if form == ["--json"]:
-                        check(f"valid JSON {jobs}", [r["file"] for r in records_of(out, slow)] == [first, slow, last], out[:300])
+                        check(f"valid JSON {jobs}", [json.loads(line)["file"] for line in out.splitlines()] == [first, slow, last], out[:300])
     # when the first process is gone nobody waits for the second
     p = subprocess.Popen([BIN, "text", slow], stdout=subprocess.DEVNULL, env=env)
     pid = second_process(p.pid, 0.05)
@@ -556,6 +611,8 @@ def main() -> None:
     check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
     ceiling()
     faults()
+    halves()
+    blame()
     print(f"cli tests: {passed} passed")
 
 
