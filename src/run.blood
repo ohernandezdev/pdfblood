@@ -7,6 +7,9 @@ pub struct Chunk {
     err: std.bytes.Bytes
     /// The bytes of a file that needs more than its share of memory: whoever writes has to run it.
     file: Option<Vec<u8>> = Option.None
+    /// It opens the list of the file's pages; it is the last of the file.
+    head: bool = false
+    last: bool = false
 }
 
 pub fn Chunk.new() -> Chunk {
@@ -503,8 +506,26 @@ pub fn refuse(job: Job, o: Options, e: PdfError, emit: (move Chunk) -> bool) -> 
         json_error(mut chunk.out, e)
         chunk.out.push_str("}\n")
     }
+    chunk.last = true
     let _ = emit(move chunk)
     FileResult { status: exit_status(e.code), produced: false }
+}
+
+/// What closes the output of a file that cannot be read on: `begun` when the list of its pages was opened.
+pub fn cut_short(job: Job, o: Options, begun: bool, e: PdfError) -> Chunk {
+    let out = Chunk.new()
+    if begun && o.format == FORMAT_JSON {
+        error_line(mut out.err, job, e)
+        out.out.push_str("],\"error\":")
+        json_error(mut out.out, e)
+        out.out.push_str("}\n")
+        return out
+    }
+    let _ = refuse(job, o, e) { move chunk =>
+        out = move chunk
+        true
+    }
+    out
 }
 
 /// Runs the command over the bytes of one file.
@@ -535,6 +556,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
                 chunk.out.push_str("{")
             }
             chunk.out.push_str("\"encrypted\":true,\"page_count\":null,\"pages\":null}\n")
+            chunk.last = true
             let _ = emit(move chunk)
             return FileResult { status: 0, produced: true }
         }
@@ -600,6 +622,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         head.out.push_str(job.name)
         head.out.push_str(" <==\n")
     }
+    head.head = true
     if !emit(move head) {
         return FileResult { status, produced: true }
     }
@@ -693,6 +716,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         status = 6
         error_line(mut tail.err, job, e)
     }
+    tail.last = true
     let _ = emit(move tail)
     FileResult { status, produced: true }
 }

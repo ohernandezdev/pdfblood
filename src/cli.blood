@@ -36,6 +36,8 @@ pub struct Options {
     rules: Rules
     /// 0 chooses from the CPU count.
     jobs: u64 = 0
+    /// Bytes of memory the program may use; 0 for no limit of its own.
+    max_memory: Option<u64> = Option.None
     recursive: bool = false
     /// `read`: the most it prints, 0 for no limit.
     max_bytes: u64 = 25000
@@ -77,6 +79,8 @@ pub const USAGE: str = """
       --strategy NAME        auto, lines, lines_strict, text or explicit
       --compat pdfplumber    behave as pdfplumber 0.11.11 (or name rules, comma separated)
       --jobs N               files read at the same time (default: the CPU count, at most 8)
+      --max-memory SIZE      the most memory to use, such as 512M or 4G (default: 2G, more for files over
+                             340 MB, never over three quarters of the machine's); 0 for no limit
       --look                 inspect: look for writing in the pictures too (slower)
       --recursive            look into the directories inside a directory
       --licenses             licences and notices
@@ -93,6 +97,24 @@ priv fn usage_error(message: str) -> PdfError {
 /// A usage error with the command to try instead.
 pub fn usage_hint(message: str, next: str) -> PdfError {
     PdfError { code: .Usage, message: message.clone(), next: next.clone() }
+}
+
+/// `512M`, `4G`, `300000K` or a number of bytes.
+priv fn parse_size(t: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(t)
+    if bytes.len() == 0 {
+        return .None
+    }
+    let last = bytes[bytes.len() - 1]
+    let unit: u64 = if last == 'K' || last == 'k' { 1024 } else if last == 'M' || last == 'm' { 1_048_576 } else if last == 'G' || last == 'g' { 1_073_741_824 } else { 1 }
+    let n: u64 = 0
+    for b in bytes.view_of()[0..if unit > 1 { bytes.len() - 1 } else { bytes.len() }] {
+        if b < '0' || b > '9' || n > 1_000_000_000_000 {
+            return .None
+        }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    if unit > 1 && bytes.len() == 1 || n > 1_000_000_000_000_000 / unit { .None } else { .Some(n * unit) }
 }
 
 priv fn parse_count(s: str) -> Option<u64> {
@@ -528,10 +550,10 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             o.look = true
             continue
         }
-        let valued: [str; 8] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find"]
+        let valued: [str; 9] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find", "--max-memory"]
         let which: Option<u64> = .None
         let value: str = ""
-        for k in 0u64..8 {
+        for k in 0u64..9 {
             if arg == valued[k] {
                 if i >= args.len() {
                     fail usage_error("$arg needs a value")
@@ -584,6 +606,12 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                     }
                     o.find = value
                     for_read = true
+                } else if k == 8 {
+                    let n = parse_size(value) ?? 1
+                    if n != 0 && n < LEAST_CEILING {
+                        fail usage_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit")
+                    }
+                    o.max_memory = .Some(n)
                 } else {
                     let n = parse_count(value) ?? 0
                     if n == 0 || n > 256 {

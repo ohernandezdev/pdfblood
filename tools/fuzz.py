@@ -1166,6 +1166,9 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
 
 def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: pathlib.Path) -> tuple[int, float, int, bytes, bytes]:
     """Exit status (negative for a signal), seconds, peak RSS in KiB, stdout and the start of stderr."""
+    if asan:
+        # an instrumented program needs far more, and addresses without end
+        args = [args[0], "--max-memory", "0", *args[1:]]
     err_path = out_path.with_suffix(".err")
     start = time.monotonic()
     pid = os.fork()

@@ -154,20 +154,26 @@ priv fn copy_password(password: Option<Vec<u8>>) -> Option<Vec<u8>> {
     }
 }
 
-/// One input after another, on this thread.
-pub fn run_in_turn(inputs: Inputs, o: Options, password: Option<Vec<u8>>, mut state: u8) -> Summary needs { std.sys.Fs, std.sys.Stdio } {
-    let summary = Summary {}
-    for i in 0..inputs.list.len() {
+/// Inputs `from` to `end`, one after another, on this thread. `written` chunks of the first are written already.
+pub fn run_in_turn(inputs: Inputs, from: u64, end: u64, written: u64, o: Options, password: Option<Vec<u8>>, ceiling: Ceiling, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    for i in from..end {
         if state != WRITE_OK {
             break
         }
+        ceiling.size.store(input_size(inputs.list[i]), .SeqCst)
+        let made: u64 = 0
         let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i)) { move chunk =>
-            state = write_chunk(chunk)
-            state == 0
+            made += 1
+            if i == from && made <= written {
+                ceiling.pass(chunk)
+            } else {
+                state = ceiling.write(chunk)
+            }
+            state == WRITE_OK
         }
         summary.add(result)
+        ceiling.finish(i, summary)
     }
-    summary
 }
 
 /// Files worked on at once, whatever `--jobs` says: each has a share of the memory (`Limits.share`).
@@ -237,6 +243,11 @@ priv fn known_size(input: Input) -> Option<u64> needs { std.sys.Fs } {
         .Ok(s) => if s.kind is .File { .Some(s.len) } else { .None }
         .Err(_) => .Some(0)
     }
+}
+
+/// The size of an input, 0 where that is not known.
+pub fn input_size(input: Input) -> u64 needs { std.sys.Fs } {
+    known_size(input) ?? 0
 }
 
 /// Reads and runs input `i` with a share of the memory. If that is not enough the writer gets the bytes of the file,
@@ -332,19 +343,20 @@ priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.
 }
 
 /// Runs a file with the full limits and writes what follows the `written` chunks its first run gave.
-priv fn run_again(inputs: Inputs, i: u64, move whole: Vec<u8>, o: Options, password: Option<Vec<u8>>, written: u64, mut state: u8) -> FileResult needs { std.sys.Stdio } {
+priv fn run_again(inputs: Inputs, i: u64, move whole: Vec<u8>, o: Options, password: Option<Vec<u8>>, written: u64, ceiling: Ceiling, mut state: u8) -> FileResult needs { std.sys.Stdio, std.tasks.Tasks } {
+    ceiling.size.store(whole.len(), .SeqCst)
     let made: u64 = 0
     run_document(move whole, o, copy_password(password), job_of(inputs, i)) { move chunk =>
         made += 1
         if made > written {
-            state = write_chunk(chunk)
+            state = ceiling.write(chunk)
         }
         state == WRITE_OK
     }
 }
 
-/// Several inputs at a time; this thread writes them in order.
-pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs: u64, mut state: u8) -> Summary needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+/// The inputs from `from` on, several at a time; this thread writes them in order.
+pub fn run_together(inputs: Inputs, from: u64, o: Options, password: Option<Vec<u8>>, jobs: u64, ceiling: Ceiling, mut summary: Summary, mut state: u8) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let n = inputs.list.len()
     let workers = if jobs > MAX_WORKERS { MAX_WORKERS } else { jobs }
     let chans: Vec<std.sync.Channel<Chunk>> = Vec.new_linear()
@@ -360,15 +372,15 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
     for _ in 0..2 * workers {
         let _ = tickets.send(0)
     }
-    let next = std.sync.Atomic<u64>.new(0)
-    let gate = Gate { front: std.sync.Atomic<u64>.new(0), stopped: std.sync.Atomic<bool>.new(false), files: std.sync.Atomic<u64>.new(0), output: std.sync.Atomic<u64>.new(0) }
-    let summary = Summary {}
+    let next = std.sync.Atomic<u64>.new(from)
+    let gate = Gate { front: std.sync.Atomic<u64>.new(from), stopped: std.sync.Atomic<bool>.new(false), files: std.sync.Atomic<u64>.new(0), output: std.sync.Atomic<u64>.new(0) }
+    ceiling.alone.store(false, .SeqCst)
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..workers {
             tasks.push_linear(fork { work(inputs, o, password, chans.view_of(), held.view_of(), workers, gate, tickets, next, results.view_of()) })
         }
-        for i in 0..n {
+        for i in from..n {
             if state != WRITE_OK {
                 break
             }
@@ -381,11 +393,11 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
                     .Ok(chunk) => {
                         if std.mem.replace(mut chunk.file, Option.None) is .Some(whole) {
                             let bytes = whole.len()
-                            again = .Some(run_again(inputs, i, move whole, o, password, written, mut state))
+                            again = .Some(run_again(inputs, i, move whole, o, password, written, ceiling, mut state))
                             gate.files.fetch_sub(bytes, .SeqCst)
                         } else {
                             let size = size_of(chunk)
-                            state = write_chunk(chunk)
+                            state = ceiling.write(chunk)
                             written += 1
                             held[i].fetch_sub(size, .SeqCst)
                             gate.output.fetch_sub(size, .SeqCst)
@@ -401,6 +413,7 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
             if state == WRITE_OK {
                 let r = results[i].load(.SeqCst)
                 summary.add(again ?? FileResult { status: (r / 2).to_u8(), produced: r % 2 == 1 })
+                ceiling.finish(i, summary)
                 let _ = tickets.send(0)
             }
         }
@@ -416,5 +429,4 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
     results.drain_with { move r => let _ = std.sync.Atomic.into_inner(move r) }
     held.drain_with { move h => let _ = std.sync.Atomic.into_inner(move h) }
     tickets.close_drain { move _t => () }
-    summary
 }
