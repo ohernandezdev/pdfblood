@@ -7,6 +7,7 @@ pub const WRITE_CLOSED: u8 = 1
 pub const WRITE_FAILED: u8 = 2
 
 /// The result of a whole run, from the results of its files.
+@derive(Copy)
 pub struct Summary {
     files: u64 = 0
     failed: u64 = 0
@@ -114,7 +115,10 @@ pub fn write_chunk(chunk: Chunk) -> u8 needs { std.sys.Stdio } {
         }
     }
     if chunk.err.len() > 0 {
-        let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe(chunk.err.view_of())
+        let written = try std.sys.Stdio.write_err_bytes_no_sigpipe(chunk.err.view_of())
+        if written is .Err(_) {
+            // nowhere left to report it; the exit status still tells what happened
+        }
     }
     state
 }
@@ -146,7 +150,60 @@ pub fn run_in_turn(inputs: Inputs, o: Options, password: Option<Vec<u8>>, mut st
     summary
 }
 
-priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.sync.Channel<Chunk>], tickets: std.sync.Channel<u64>, next: std.sync.Atomic<u64>, results: [std.sync.Atomic<u64>]) needs { std.sys.Fs, std.sys.Stdio } {
+/// Output that all workers together may hold for files the writer has not reached yet.
+const BACKLOG_BYTES: u64 = 134217728
+
+/// What a worker has produced and its channel has not yet taken.
+priv struct Backlog {
+    waiting: std.VecDeque<Chunk>
+    bytes: u64 = 0
+    most: u64
+}
+
+priv fn size_of(chunk: Chunk) -> u64 {
+    chunk.out.len() + chunk.err.len()
+}
+
+/// Takes one more chunk and hands the channel what it has room for, so the worker can go on. Over
+/// its share it waits for room instead. False once nobody reads.
+priv fn Backlog.deliver(mut b: Backlog, ch: std.sync.Channel<Chunk>, move chunk: Chunk) -> bool {
+    b.bytes += size_of(chunk)
+    b.waiting.push_back(chunk)
+    loop (k: u64 = 0) {
+        let .Some(front) = b.waiting.pop_front() else { break true }
+        let size = size_of(front)
+        if b.bytes > b.most {
+            if ch.send(move front).is_err() {
+                break false
+            }
+        } else {
+            match ch.try_send(move front) {
+                .Ok(_) => {}
+                .Err(.Full { item }) => {
+                    b.waiting.push_front(move item)
+                    break true
+                }
+                .Err(.Closed { .. }) => break false
+            }
+        }
+        b.bytes -= size
+        continue(k + 1)
+    }
+}
+
+/// Hands over everything still held, waiting for room.
+priv fn Backlog.flush(mut b: Backlog, ch: std.sync.Channel<Chunk>) {
+    loop (k: u64 = 0) {
+        let .Some(front) = b.waiting.pop_front() else { break }
+        if ch.send(move front).is_err() {
+            break
+        }
+        continue(k + 1)
+    }
+    b.bytes = 0
+}
+
+priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.sync.Channel<Chunk>], tickets: std.sync.Channel<u64>, next: std.sync.Atomic<u64>, results: [std.sync.Atomic<u64>], share: u64) needs { std.sys.Fs, std.sys.Stdio } {
     loop (k: u64 = 0) {
         // a ticket bounds how far ahead of the writer a file may be started
         let ticket = try tickets.recv()
@@ -157,7 +214,9 @@ priv fn work(inputs: Inputs, o: Options, password: Option<Vec<u8>>, chans: [std.
         if i >= inputs.list.len() {
             break
         }
-        let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i)) { move chunk => chans[i].send(move chunk).is_ok() }
+        let backlog = Backlog { waiting: std.VecDeque.new(), most: share }
+        let result = run_input(inputs.list[i], o, copy_password(password), job_of(inputs, i)) { move chunk => backlog.deliver(chans[i], move chunk) }
+        backlog.flush(chans[i])
         results[i].store(result.status.to_u64() * 2 + if result.produced { 1 } else { 0 }, .SeqCst)
         chans[i].close()
         continue(k + 1)
@@ -170,7 +229,7 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
     let chans: Vec<std.sync.Channel<Chunk>> = Vec.new_linear()
     let results: Vec<std.sync.Atomic<u64>> = Vec.new_linear()
     for _ in 0..n {
-        chans.push_linear(std.sync.Channel.new(4))
+        chans.push_linear(std.sync.Channel.new(32))
         results.push_linear(std.sync.Atomic<u64>.new(0))
     }
     let tickets: std.sync.Channel<u64> = std.sync.Channel.unbounded()
@@ -182,7 +241,7 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..jobs {
-            tasks.push_linear(fork { work(inputs, o, password, chans.view_of(), tickets, next, results.view_of()) })
+            tasks.push_linear(fork { work(inputs, o, password, chans.view_of(), tickets, next, results.view_of(), BACKLOG_BYTES / jobs) })
         }
         for i in 0..n {
             if state != WRITE_OK {
@@ -216,8 +275,8 @@ pub fn run_together(inputs: Inputs, o: Options, password: Option<Vec<u8>>, jobs:
         }
         tasks.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
-    chans.drain_with { move c => c.close_drain { move chunk => () } }
+    chans.drain_with { move c => c.close_drain { move _chunk => () } }
     results.drain_with { move r => let _ = std.sync.Atomic.into_inner(move r) }
-    tickets.close_drain { move t => () }
+    tickets.close_drain { move _t => () }
     summary
 }

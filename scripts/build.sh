@@ -3,4 +3,4 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
-$CAP blood build bp.main -o ./pdfblood
+$CAP blood build -o ./pdfblood

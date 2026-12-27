@@ -87,12 +87,12 @@ priv fn substring_of(t: [u8], of: str) -> bool {
         return false
     }
     for i in 0..of.len() - n + 1 {
-        let same = true
-        for k in 0..n {
+        let same = for k in 0..n {
             if of.byte(i + k) != t[k] {
-                same = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if same {
             return true
@@ -134,53 +134,73 @@ priv fn text_hash(t: [u8], font: u32) -> u64 {
     (h ^ font.to_u64()).wrapping_mul(1099511628211)
 }
 
-@derive(Copy)
-priv struct Twin {
-    hash: u64
-    top: f64
-    x0: f64
-    index: u32
+/// The 4 pt cell a coordinate falls in; anything absurd shares one.
+priv fn cell(v: f64) -> u64 {
+    if v > -1000000000.0 && v < 1000000000.0 {
+        // shifted to be positive, so that truncating rounds down
+        (v * 0.25 + 1000000000.0).to_u64()
+    } else {
+        0
+    }
 }
 
-/// Marks the glyphs drawn again within about a point of the same glyph (fake bold).
+priv fn slot(hash: u64, across: u64, down: u64, mask: u64) -> u64 {
+    let mixed = (hash ^ across.wrapping_mul(0x9e3779b97f4a7c15)).wrapping_add(down.wrapping_mul(0xc2b2ae3d27d4eb4f))
+    (mixed.wrapping_mul(0x9e3779b97f4a7c15) >> 32) & mask
+}
+
+priv fn drawn_twice(a: Char, b: Char, pool: [u8]) -> bool {
+    // closer than a fraction of the glyph, so real double letters stay
+    let across = std.f64.min(1.0, 0.45 * (a.x1 - a.x0))
+    std.f64.abs(a.x0 - b.x0) < across && std.f64.abs(a.top - b.top) <= std.f64.min(1.0, 0.2 * a.size) && a.size == b.size && a.font == b.font && a.direction == b.direction && std.bytes.eq(text_of(pool, a), text_of(pool, b))
+}
+
+/// Marks the glyphs drawn again within about a point of the same glyph (fake bold). Glyphs are
+/// filed by text and position as they come, so each is compared only with those near it.
 priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
-    let order: Vec<Twin> = []
+    let size: u64 = 16
+    while size < 2 * chars.len() {
+        size *= 2
+    }
+    let mask = size - 1
+    // the newest glyph of each slot, and the one filed before each glyph; 0 ends a chain
+    let heads: Vec<u32> = Vec.filled(size, 0u32)
+    let before: Vec<u32> = Vec.filled(chars.len(), 0u32)
     for i in 0..chars.len() {
         let c = chars[i]
-        if c.len > 0 {
-            order.push(Twin { hash: text_hash(text_of(pool, c), c.font), top: c.top, x0: c.x0, index: i.to_u32() })
+        if c.len == 0 {
+            continue
         }
-    }
-    order.sort_by { a, b =>
-        if a.hash != b.hash {
-            a.hash.cmp(b.hash)
-        } else if a.top < b.top {
-            std.Ordering.Less
-        } else if a.top > b.top {
-            std.Ordering.Greater
-        } else if a.x0 < b.x0 {
-            std.Ordering.Less
-        } else if a.x0 > b.x0 {
-            std.Ordering.Greater
-        } else {
-            a.index.cmp(b.index)
-        }
-    }
-    for i in 0..order.len() {
-        let a = chars[order[i].index.to_u64()]
-        let j = i + 1
-        let looked: u64 = 0
-        while j < order.len() && looked < 400 && order[j].hash == order[i].hash && order[j].top - order[i].top <= 1.0 {
-            let b = chars[order[j].index.to_u64()]
-            looked += 1
-            j += 1
-            // closer than a fraction of the glyph, so real double letters stay
-            let across = std.f64.min(1.0, 0.45 * (a.x1 - a.x0))
-            if std.f64.abs(a.x0 - b.x0) < across && std.f64.abs(a.top - b.top) <= std.f64.min(1.0, 0.2 * a.size) && a.size == b.size && a.font == b.font && a.direction == b.direction && std.bytes.eq(text_of(pool, a), text_of(pool, b)) {
-                let later = if order[i].index > order[j - 1].index { order[i].index } else { order[j - 1].index }
-                skip[later.to_u64()] = true
+        let hash = text_hash(text_of(pool, c), c.font)
+        let across0 = cell(c.x0 - 1.0)
+        let across1 = cell(c.x0 + 1.0)
+        let down0 = cell(c.top - 1.0)
+        let down1 = cell(c.top + 1.0)
+        let found = false
+        for corner in 0u64..4u64 {
+            if found || (corner & 1 == 1 && across0 == across1) || (corner >= 2 && down0 == down1) {
+                continue
+            }
+            let across = if corner & 1 == 1 { across1 } else { across0 }
+            let down = if corner >= 2 { down1 } else { down0 }
+            let at = heads[slot(hash, across, down, mask)]
+            let looked: u64 = 0
+            while at > 0 && looked < 400 {
+                let j = at.to_u64() - 1
+                if drawn_twice(chars[j], c, pool) {
+                    found = true
+                    break
+                }
+                at = before[j]
+                looked += 1
             }
         }
+        if found {
+            skip[i] = true
+        }
+        let home = slot(hash, cell(c.x0), cell(c.top), mask)
+        before[i] = heads[home]
+        heads[home] = (i + 1).to_u32()
     }
 }
 
@@ -214,6 +234,7 @@ priv fn stretch_end(run: [Placed], from: u64) -> u64 {
 priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, f64) {
     gaps.clear()
     let size: f64 = 0.0
+    let touching: u64 = 0
     // how far the glyphs before reach: a mark drawn over a letter ends inside it
     let reach: f64 = run[from].u1
     for i in from + 1..to {
@@ -231,12 +252,17 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
         let em = a.v1 - a.v0
         size = std.f64.max(size, em)
         if gap <= WIDEST_SPACING * em && gap >= -0.5 * em {
-            gaps.push(std.f64.max(gap, 0.0))
+            let kept = if gap > 0.000001 { gap } else { 0.0 }
+            if kept == 0.0 {
+                touching += 1
+            }
+            gaps.push(kept)
         } else {
             gaps.push(1000000000.0)
         }
     }
-    if gaps.len() < 2 {
+    // most glyphs touch: the lower quartile is nothing, with no need to sort
+    if gaps.len() < 2 || touching > (gaps.len() - 1) / 4 {
         return (0.0, WORD_GAP)
     }
     gaps.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
@@ -302,10 +328,34 @@ priv fn compare_f64(a: f64, b: f64) -> std.Ordering {
     }
 }
 
+/// Whether the run is already by line position: content order mostly is, and then needs no sort.
+priv fn descends(run: [Placed]) -> bool {
+    for i in 1..run.len() {
+        if run[i].v0 < run[i - 1].v0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn out_of_line_order(run: [Placed], vertical: bool) -> bool {
+    for i in 1..run.len() {
+        let a = run[i - 1]
+        let b = run[i]
+        if b.group < a.group || (b.group == a.group && (b.u0 < a.u0 || (b.u0 == a.u0 && ((vertical && b.u1 < a.u1) || b.index < a.index)))) {
+            return true
+        }
+    }
+    false
+}
+
 /// Gives each placed character its line: values more than `tolerance` above the one before start
 /// a new line. Leaves the slice ordered by line, then along it.
 priv fn group_lines(mut run: Vec<Placed>, tolerance: f64, vertical: bool) {
-    run.sort_by { a, b => if a.v0 != b.v0 { compare_f64(a.v0, b.v0) } else { a.index.cmp(b.index) } }
+    // characters arrive by index, so only the position can be out of order
+    if descends(run.view_of()) {
+        run.sort_by { a, b => if a.v0 != b.v0 { compare_f64(a.v0, b.v0) } else { a.index.cmp(b.index) } }
+    }
     let group: u32 = 0
     let previous: f64 = 0.0
     for i in 0..run.len() {
@@ -320,6 +370,9 @@ priv fn group_lines(mut run: Vec<Placed>, tolerance: f64, vertical: bool) {
 }
 
 priv fn order_lines(mut run: Vec<Placed>, vertical: bool) {
+    if !out_of_line_order(run.view_of(), vertical) {
+        return
+    }
     run.sort_by { a, b =>
         if a.group != b.group {
             a.group.cmp(b.group)

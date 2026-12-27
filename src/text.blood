@@ -46,15 +46,25 @@ pub fn word_groups(words: WordList, tolerance: f64, rules: Rules) -> Vec<u32> {
         let a = across(words.words[i], directional)
         levels.push(Level { class: a.0, value: a.1, index: i.to_u32() })
     }
-    levels.sort_by { a, b =>
-        if a.class != b.class {
-            a.class.cmp(b.class)
-        } else if a.value < b.value {
-            std.Ordering.Less
-        } else if a.value > b.value {
-            std.Ordering.Greater
-        } else {
-            a.index.cmp(b.index)
+    // words mostly come in reading order already; then there is nothing to sort
+    let ordered = for i in 1..n {
+        if levels[i].class < levels[i - 1].class || (levels[i].class == levels[i - 1].class && levels[i].value < levels[i - 1].value) {
+            break false
+        }
+    } else {
+        true
+    }
+    if !ordered {
+        levels.sort_by { a, b =>
+            if a.class != b.class {
+                a.class.cmp(b.class)
+            } else if a.value < b.value {
+                std.Ordering.Less
+            } else if a.value > b.value {
+                std.Ordering.Greater
+            } else {
+                a.index.cmp(b.index)
+            }
         }
     }
     let group: Vec<u32> = Vec.filled(n, 0u32)
@@ -92,15 +102,37 @@ priv fn widest_gap(words: WordList, members: [u32], least: f64) -> Option<(f64, 
     if members.len() < 2 {
         return .None
     }
+    // words nearly always come left to right: then there is nothing to copy or sort
+    let reach = words.words[members[0].to_u64()].x1
+    let previous = words.words[members[0].to_u64()].x0
+    let width = least
+    let best: Option<(f64, f64)> = .None
+    let ordered = for i in 1..members.len() {
+        let w = words.words[members[i].to_u64()]
+        if w.x0 < previous {
+            break false
+        }
+        previous = w.x0
+        if w.x0 - reach >= width {
+            width = w.x0 - reach
+            best = .Some((reach, w.x0))
+        }
+        reach = std.f64.max(reach, w.x1)
+    } else {
+        true
+    }
+    if ordered {
+        return best
+    }
     let spans: Vec<(f64, f64)> = []
     for m in members {
         let w = words.words[m.to_u64()]
         spans.push((w.x0, w.x1))
     }
     spans.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
-    let reach = spans[0].1
-    let best: Option<(f64, f64)> = .None
-    let width = least
+    reach = spans[0].1
+    best = .None
+    width = least
     for i in 1..spans.len() {
         let gap = spans[i].0 - reach
         if gap >= width {
