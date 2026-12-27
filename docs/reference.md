@@ -246,7 +246,7 @@ order. Three questions are answered by a score each instead of by rules: whether
 one side after the other or across, whether a line goes on in the paragraph above it, and whether a block is a title.
 A score weighs 16 to 26 measures, such as how many lines stand level, how far apart they are, their size and weight against
 what follows, and what the other blocks of the same style in the document look like. The weights were fitted to the tags of
-public documents of governments and to pages marked by hand (`tools/fit_weights.py`). The levels of headings follow size,
+public documents of governments and to pages whose titles an AI marked (`tools/fit_weights.py`). The levels of headings follow size,
 weight, colour, capitals and section numbers over the whole document, of which up to 24 pages are read first, so a page
 reads the same alone and with the others. Footnotes go to the end of the page, a paragraph goes on across columns, and text
 in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
