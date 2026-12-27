@@ -27,7 +27,7 @@ pdfblood read FILE --pages 12-14                # only these pages
 Other commands, when `read` is not enough:
 
 ```sh
-pdfblood tables --csv FILE           # ruled tables; --json also; --strategy text for tables without lines
+pdfblood tables --csv FILE           # tables with and without lines; --json also
 pdfblood text --layout FILE          # text placed as on the page, for forms and columns of figures
 pdfblood inspect FILE                # per page: text, scan, mixed or empty, and whether it needs OCR
 pdfblood markdown --jsonl DIR        # many files: one JSON record per page

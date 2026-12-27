@@ -30,7 +30,8 @@ pub struct Char {
 
 /// Drawn invisibly (render modes 3 and 7, no opacity, under a point in size).
 pub const CHAR_UNSEEN: u8 = 1
-/// Filled in white: seen only on something darker.
+/// Filled in white, or not painted but made a hole for what is painted next (render mode 7): seen only where there is
+/// something else than paper (`take_unseen`).
 pub const CHAR_WHITE: u8 = 2
 /// Wholly outside the CropBox: not on the page that viewers show and printers print.
 pub const CHAR_CROPPED: u8 = 16
@@ -65,6 +66,10 @@ pub const PAINT_NOTE: u8 = 128
 pub struct Shape {
     kind: u8
     paint: u8
+    /// A line that runs down to the right.
+    falls: bool
+    /// How wide its outline is drawn, when it is.
+    width: f32
     x0: f64
     top: f64
     x1: f64
@@ -115,6 +120,10 @@ pub struct PageContent {
     shapes: Vec<Shape> = []
     points: Vec<Point> = []
     images: Vec<Picture> = []
+    /// Where a shading or a pattern was painted, which are not looked into: the boxes that clipping left of them.
+    washes: Vec<Box4> = []
+    /// Where curves reach out of the boxes of `shapes`, which go by their ends.
+    bulges: Vec<Box4> = []
     geometry: PageGeometry
     /// The page could not be processed at all.
     failed: Option<PdfError> = Option.None
@@ -140,6 +149,8 @@ pub struct PageContent {
     visible: Option<Box4> = Option.None
     /// What Markdown leaves out of the page's text or writes in another way.
     changes: Changes = Changes {}
+    /// What Markdown leaves out because nobody can see it.
+    left_out: Vec<u8> = []
 }
 
 pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
@@ -177,6 +188,11 @@ pub struct State {
     paint: u8
     /// Fills in a colour, not in black, white or grey.
     tinted: bool
+    /// Fills with a pattern.
+    patterned: bool
+    /// Paints the difference to what is there, so that white on paper is black.
+    inverts: bool
+    line_width: f64
     fill_space: u8
     stroke_space: u8
     /// The clip in force, in the interpreter's list; 0 for none.
@@ -200,6 +216,9 @@ priv fn initial_state(ctm: Matrix) -> State {
         has_font: false,
         paint: 0,
         tinted: false,
+        patterned: false,
+        inverts: false,
+        line_width: 1.0,
         fill_space: 1,
         stroke_space: 1,
         clip: 0,
@@ -260,6 +279,8 @@ pub struct Interpreter {
     /// `W` was read: the path in hand clips what comes after it.
     clip_next: bool = false
     /// Letters shown since `BT` clip what comes after `ET` (render modes 4 to 7); where they start.
+    /// Control points outside the box around the ends of their curve, with the place of that end in the path.
+    bends: Vec<(u32, Point)> = []
     text_clips: bool = false
     text_from: u64 = 0
     /// The boxes around clips, in device space; the first stands for no clip.
@@ -465,7 +486,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let size = if font.vertical { x_high - x_low } else { y_high - y_low }
         let filled = s.render == 0 || s.render == 2 || s.render == 4 || s.render == 6
         let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0)
-        let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 }) | (if s.render != 1 && s.tinted { CHAR_TINTED } else { 0 })
+        let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if s.render == 7 || !unseen && !font.drawn && !s.inverts && (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 }) | (if s.render != 1 && s.tinted { CHAR_TINTED } else { 0 })
         if it.is_off() {
             page.on_off_layers += if is_blank(page.text.view_of()[text_at..page.text.len()]) { 0 } else { 1 }
             page.text.truncate(text_at)
@@ -651,6 +672,19 @@ priv fn Interpreter.segment(mut it: Interpreter, op: u8, x: f64, y: f64) {
     it.path.push(Segment { op, x, y })
 }
 
+/// Notes a control point of the curve that is about to end at `x`, `y`, when it pulls the curve out of the box around its
+/// ends. The path itself keeps only the ends.
+priv fn Interpreter.bend(mut it: Interpreter, cx: f64, cy: f64, x: f64, y: f64) {
+    let n = it.path.len()
+    if n == 0 || it.path_broken || it.path[n - 1].op == 'h' {
+        return
+    }
+    let p = it.path[n - 1]
+    if cx < std.f64.min(p.x, x) || cx > std.f64.max(p.x, x) || cy < std.f64.min(p.y, y) || cy > std.f64.max(p.y, y) {
+        it.bends.push((n.to_u32(), Point { x: cx, y: cy }))
+    }
+}
+
 /// Paints the current path: each subpath becomes a line, a rectangle or a curve.
 priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, most: u64) {
     if it.path_broken {
@@ -658,7 +692,9 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
     }
     if it.path.len() > 0 && it.path[0].op == 'm' && !it.is_off() {
         let m = it.state.ctm
-        let paint = mode | (it.state.paint & (PAINT_FILL_WHITE | PAINT_STROKE_WHITE | PAINT_FILL_CLEAR | PAINT_STROKE_CLEAR))
+        let kept: u8 = if it.state.inverts { PAINT_FILL_CLEAR | PAINT_STROKE_CLEAR } else { PAINT_FILL_WHITE | PAINT_STROKE_WHITE | PAINT_FILL_CLEAR | PAINT_STROKE_CLEAR }
+        let paint = mode | it.state.paint & kept
+        let first = page.shapes.len()
         let n = it.path.len()
         let start: u64 = 0
         while start < n {
@@ -675,8 +711,75 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
             }
             start = end
         }
+        // curves reach further than their ends
+        let seen = paint & PAINT_FILL != 0 && paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 || paint & PAINT_STROKE != 0 && paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if seen && it.bends.len() > 0 {
+            it.note_bulges(m, mut page)
+        }
+        if mode & PAINT_FILL != 0 && it.state.patterned && paint & PAINT_FILL_CLEAR == 0 {
+            for i in first..page.shapes.len() {
+                let s = page.shapes[i]
+                page.wash(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
+            }
+        }
     }
     it.clear_path()
+}
+
+/// Adds the box around each curve of the path in hand that leaves the box around its ends.
+priv fn Interpreter.note_bulges(it: Interpreter, m: Matrix, mut page: PageContent) {
+    let k: u64 = 0
+    while k < it.bends.len() {
+        let at = it.bends[k].0.to_u64()
+        let p = it.path[at - 1]
+        let box = Box4 { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+        let corners: Vec<Point> = [Point { x: p.x, y: p.y }]
+        if at < it.path.len() {
+            corners.push(Point { x: it.path[at].x, y: it.path[at].y })
+        }
+        while k < it.bends.len() && it.bends[k].0.to_u64() == at {
+            corners.push(it.bends[k].1)
+            k += 1
+        }
+        for c in corners {
+            let x = m.a * c.x + m.c * c.y + m.e
+            let y = m.b * c.x + m.d * c.y + m.f
+            box = Box4 { x0: std.f64.min(box.x0, x), y0: std.f64.min(box.y0, y), x1: std.f64.max(box.x1, x), y1: std.f64.max(box.y1, y) }
+        }
+        let area = page.geometry.output(box.x0, box.y0, box.x1, box.y1)
+        let n = page.bulges.len()
+        if n < MOST_BULGES {
+            page.bulges.push(area)
+        } else {
+            page.bulges[n - 1] = union_of(page.bulges[n - 1], area)
+        }
+    }
+}
+
+/// Most of the curves of one page whose bulges are kept apart: a drawing has more, but seldom with white words on it.
+const MOST_BULGES: u64 = 100_000
+/// Most of the areas of one page that are kept apart.
+const MOST_WASHES: u64 = 4_000
+
+/// Notes an area painted with what is not looked into; past a number of them they are taken together.
+pub fn PageContent.wash(mut page: PageContent, area: Box4) {
+    let n = page.washes.len()
+    if n < MOST_WASHES {
+        page.washes.push(area)
+    } else {
+        page.washes[n - 1] = union_of(page.washes[n - 1], area)
+    }
+}
+
+/// `sh`: paints all that clipping leaves.
+priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
+    if it.is_off() || it.state.paint & PAINT_FILL_CLEAR != 0 {
+        return
+    }
+    let clip = it.clips[it.state.clip.to_u64()]
+    if clip.x1 > clip.x0 && clip.y1 > clip.y0 {
+        page.wash(page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1))
+    }
 }
 
 /// Narrows the clip to the box around the path in hand. The path's own outline is not kept: what is
@@ -698,6 +801,14 @@ priv fn Interpreter.narrow_clip(mut it: Interpreter) {
         }
         let x = m.a * s.x + m.c * s.y + m.e
         let y = m.b * s.x + m.d * s.y + m.f
+        x0 = std.f64.min(x0, x)
+        x1 = std.f64.max(x1, x)
+        y0 = std.f64.min(y0, y)
+        y1 = std.f64.max(y1, y)
+    }
+    for b in it.bends {
+        let x = m.a * b.1.x + m.c * b.1.y + m.e
+        let y = m.b * b.1.x + m.d * b.1.y + m.f
         x0 = std.f64.min(x0, x)
         x1 = std.f64.max(x1, x)
         y0 = std.f64.min(y0, y)
@@ -738,6 +849,7 @@ pub fn Interpreter.clear_path(mut it: Interpreter) {
         it.narrow_clip()
     }
     it.path.clear()
+    it.bends.clear()
     it.path_broken = false
     it.segments = 0
 }
@@ -824,7 +936,8 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
         }
         height = high - low
     }
-    page.shapes.push(Shape { kind, paint, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
+    let width = (it.state.line_width * std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))).to_f32()
+    page.shapes.push(Shape { kind, paint, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
 }
 
 /// The box an image placed by the CTM covers: the unit square.
@@ -892,6 +1005,8 @@ priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
     }
     if !stroke {
         it.state.tinted = it.is_tinted(kind)
+        let n = it.operands.len()
+        it.state.patterned = n > 0 && it.operands[n - 1].kind == OPERAND_NAME
     }
 }
 
@@ -1760,6 +1875,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     continue
                 }
                 if it.numbers(6, mut v) {
+                    it.bend(v[0], v[1], v[4], v[5])
+                    it.bend(v[2], v[3], v[4], v[5])
                     it.segment('c', v[4], v[5])
                 }
                 it.drop_operands(6, floor)
@@ -1770,6 +1887,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     continue
                 }
                 if it.numbers(4, mut v) {
+                    it.bend(v[0], v[1], v[2], v[3])
                     it.segment('c', v[2], v[3])
                 }
                 it.drop_operands(4, floor)
@@ -1856,6 +1974,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.set_colour(stroke, 4)
                     it.drop_operands(4, floor)
                 }
+            } else if c == 'w' && have >= 1 && it.operands[it.operands.len() - 1].kind == OPERAND_NUMBER {
+                it.state.line_width = std.f64.abs(it.operands[it.operands.len() - 1].value)
+                it.drop_operands(1, floor)
             } else if c == 'w' || c == 'J' || c == 'j' || c == 'M' || c == 'i' {
                 if have >= 1 && it.operands[it.operands.len() - 1].kind != OPERAND_NUMBER {
                     it.garbled = true
@@ -2065,6 +2186,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     }
                     // the initial colour of the device spaces is black
                     it.set_colour(stroke, 0)
+                    if !stroke {
+                        it.state.patterned = false
+                    }
                     it.drop_operands(1, floor)
                 }
             } else if (c == 's' && second == 'c') || (c == 'S' && second == 'C') {
@@ -2087,6 +2211,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.drop_operands(1, floor)
                 }
             } else if (c == 'r' && second == 'i') || (c == 's' && second == 'h') || (c == 'M' && second == 'P') {
+                if c == 's' {
+                    it.shade(mut page)
+                }
                 it.drop_operands(1, floor)
             } else if c == 'D' && second == 'P' {
                 it.drop_operands(2, floor)
@@ -2187,12 +2314,18 @@ pub fn Interpreter.is_off(it: Interpreter) -> bool {
 priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8]) {
     let entry = resource(mut doc, resources, "ExtGState", name)
     let dict = doc.resolve(entry)
+    if doc.get_number(dict, "LW") is .Some(width) {
+        it.state.line_width = std.f64.abs(width)
+    }
+    let blend = doc.get(dict, "BM")
+    if doc.objs.kind(blend) == .Array {
+        blend = doc.item(blend, 0)
+    }
+    if !doc.objs.is_null(blend) {
+        it.state.inverts = doc.objs.is_name(blend, "Difference") || doc.objs.is_name(blend, "Exclusion")
+    }
     // how inks mix matters only where the pictures are looked at
     if doc.looking {
-        let blend = doc.get(dict, "BM")
-        if doc.objs.kind(blend) == .Array {
-            blend = doc.item(blend, 0)
-        }
         let over = doc.get(dict, "op")
         if doc.objs.is_null(over) {
             over = doc.get(dict, "OP")

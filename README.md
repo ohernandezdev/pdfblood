@@ -72,11 +72,11 @@ outline by page, the first pages, and the exact command that prints the followin
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
 them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
-given, the closest lines are shown and said to be that.
+given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
-as by `inspect` alone.
+as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
 What pdfblood says itself is always a whole line `<!-- ... -->`, on standard error too when it is a command. Those that
 start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the same in sh, dash, bash
@@ -263,8 +263,13 @@ reads the same alone and with the others. Footnotes go to the end of the page, a
 in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
 are read as written. Running headers and footers are kept, at the start and the end of the page.
 
-No word of the page is left out, except text that cannot be seen (the text layer of a scan is kept), a word drawn again as
-its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
+No word of the page is left out, except text that nobody can see, a word drawn again as its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
+
+Files hide words in white on paper, without any paint, or too small to read. Such text is left out only when that is
+certain, and how much is said. White letters are kept wherever anything but paper or white paint was put on their place, by a
+fill, an outline, a gradient, a pattern, a picture or a larger letter; letters without paint over pictures (the text layer
+of a scan), gradients, patterns and curves; and small letters on a page whose text is small. So now and then hidden words
+come through. `text`, `words`, `chars` and `tables` give all of them.
 
 A page can hold text that runs across and text that runs down, as Japanese newsletters do: each is read by itself, whether
 or not the font says it is for vertical writing, and the parts of one are put in their place among the other.

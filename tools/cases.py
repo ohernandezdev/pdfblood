@@ -441,6 +441,27 @@ def table_cases() -> None:
     tables("T6-merged-cell", [[["title across", None], ["c", "d"]]], [[["title across", None], ["c", "d"]]])
 
 
+def hidden_cases() -> None:
+    """What can be seen stays, and what nobody can see is left out and said (tools/gen_hidden_cases.py)."""
+    seen = ["Fill", "Shading", "Stroke", "Slanted", "Thick", "Hatch", "Pattern", "Tiling", "Form", "Picture", "Half", "Softly", "In", "Later", "Partly", "Digit", "A", "Inverted", "Clipped", "Scanned",
+            "Mini", "Note"]
+    code, out, err = run("H1-seen", "markdown", "--jsonl")
+    pages = [json.loads(line)["result"] for line in out.splitlines()]
+    check("H1 pages", code == 0 and len(pages) == len(seen), (code, len(pages), err))
+    for word, text in zip(seen, pages):
+        check(f"H1 {word}", word in text.replace("#", " ").split(), text)
+    # a word larger than its glyph, whose own letters are white on paper
+    check("H1 says no more than it must", [line for line in err.splitlines() if "cannot be seen" in line and "page 17: 10 characters" not in line] == [], err)
+    hidden = ["White", "Framed", "Panel", "Crossed", "Unpainted", "Transparent", "Hole", "Tiny", "Under", "Clearfill", "Offlayer", "Aside"]
+    code, out, err = run("H2-hidden", "markdown", "--jsonl")
+    pages = [json.loads(line)["result"] for line in out.splitlines()]
+    for n, (word, text) in enumerate(zip(hidden, pages), 1):
+        check(f"H2 {word}", text.split() == ["Paper"] * (2 if word == "Under" else 1), text)
+        check(f"H2 {word} is said", f"page {n}: {len(word)} characters that cannot be seen on the page were left out" in err, err)
+    code, out, _ = run("H2-hidden", "text")
+    check("H2 text has all", all(word in out for word in hidden if word != "Under"), out)
+
+
 def found_table_cases() -> None:
     """The default finder; the files come from make_table_cases.py."""
 
@@ -651,7 +672,7 @@ def engine_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, table_cases, found_table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, hidden_cases, table_cases, found_table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)
