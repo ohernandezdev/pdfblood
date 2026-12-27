@@ -236,7 +236,8 @@ const WORD_GAP: f64 = 0.17
 /// Chinese and Japanese are written without word spaces and justified between characters, so beside
 /// them only a wider gap ends a word.
 const EAST_ASIAN_GAP: f64 = 0.3
-/// Between two of them, labels are often set half a size apart.
+/// Between two of them, labels are often set half a size apart: where the whole stretch is, or where
+/// it is too short to tell.
 const EAST_ASIAN_LABEL_GAP: f64 = 0.6
 
 /// Whether the text starts with a Chinese or Japanese character or full-width form. Korean is left
@@ -271,8 +272,9 @@ priv fn stretch_end(run: [Placed], from: u64) -> u64 {
 
 /// The gap that ends a word in the stretch `run[from..to]`: its own letter spacing plus a share
 /// of the size. The spacing is the lower quartile of the gaps between neighbours; in a stretch with
-/// few gaps it counts only if they are all alike and small.
-priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, f64) {
+/// few gaps it counts only if they are all alike and small. Also says whether the letters are
+/// clearly set apart.
+priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, bool) {
     gaps.clear()
     let size: f64 = 0.0
     let touching: u64 = 0
@@ -293,29 +295,46 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
         let em = a.em
         size = std.f64.max(size, em)
         if gap <= WIDEST_SPACING * em && gap >= -0.5 * em {
-            let kept = if gap > 0.000001 { gap } else { 0.0 }
-            if kept == 0.0 {
+            if gap <= 0.000001 {
                 touching += 1
             }
-            gaps.push(kept)
+            gaps.push(gap)
         } else {
             gaps.push(1000000000.0)
         }
     }
     // most glyphs touch: the lower quartile is nothing, with no need to sort
     if gaps.len() < 2 || touching > (gaps.len() - 1) / 4 {
-        return (0.0, WORD_GAP)
+        return (if touching * 4 > gaps.len() * 3 { tight_spacing(gaps, size) } else { 0.0 }, false)
     }
-    gaps.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    gaps.sort_by { a, b => compare_f64(a, b) }
     let spacing = gaps[(gaps.len() - 1) / 4]
-    if gaps.len() < 4 && (gaps[gaps.len() - 1] - spacing > 0.05 * size || spacing > 0.25 * size) {
-        return (0.0, WORD_GAP)
+    if spacing >= 1000000000.0 || (gaps.len() < 4 && (gaps[gaps.len() - 1] - spacing > 0.05 * size || spacing > 0.25 * size)) {
+        return (0.0, false)
     }
-    if spacing < 1000000000.0 {
-        (spacing, WORD_GAP)
-    } else {
-        (0.0, WORD_GAP)
+    (std.f64.max(spacing, 0.0), spacing > 0.2 * size)
+}
+
+/// The spacing of a line whose letters are set closer than their widths: the gap that three quarters
+/// of its letters share, or 0 when they do not agree (kerning differs from pair to pair).
+priv fn tight_spacing(gaps: Vec<f64>, size: f64) -> f64 {
+    if gaps.len() < 8 {
+        return 0.0
     }
+    let guess = gaps[gaps.len() / 2]
+    if guess > -0.01 * size {
+        guess = gaps[gaps.len() / 3]
+    }
+    if guess > -0.01 * size {
+        return 0.0
+    }
+    let alike: u64 = 0
+    for g in gaps {
+        if std.f64.abs(g - guess) < 0.005 * size {
+            alike += 1
+        }
+    }
+    if alike * 4 >= gaps.len() * 3 { guess } else { 0.0 }
 }
 
 // ---- Footnote markers ----
@@ -1319,10 +1338,11 @@ priv fn reverse_words(mut list: WordList, from: u64, to: u64) {
     }
 }
 
-/// Some files hold brackets in right-to-left text as they look, others as they are meant. Where the
+/// Some files hold brackets and guillemets in right-to-left text as they look, others as they are meant. Where the
 /// first one of a line closes, they are as they look and are swapped.
 priv fn mirror_brackets(mut list: WordList, from: u64, to: u64) {
     let closes: Option<bool> = .None
+    let quotes: Option<bool> = .None
     for k in from..to {
         let w = list.words[k]
         for i in w.at..w.at + w.len {
@@ -1330,16 +1350,26 @@ priv fn mirror_brackets(mut list: WordList, from: u64, to: u64) {
             if closes is .None && (c == '(' || c == ')' || c == '[' || c == ']') {
                 closes = .Some(c == ')' || c == ']')
             }
+            if quotes is .None && c == 0xc2 && i + 1 < w.at + w.len && (list.text[i + 1] == 0xab || list.text[i + 1] == 0xbb) {
+                quotes = .Some(list.text[i + 1] == 0xbb)
+            }
         }
     }
-    let .Some(swap) = closes else { return }
-    if !swap {
+    let brackets = closes is .Some(true)
+    let guillemets = quotes is .Some(true)
+    if !brackets && !guillemets {
         return
     }
     for k in from..to {
         let w = list.words[k]
         for i in w.at..w.at + w.len {
             let c = list.text[i]
+            if guillemets && c == 0xc2 && i + 1 < w.at + w.len && (list.text[i + 1] == 0xab || list.text[i + 1] == 0xbb) {
+                list.text[i + 1] = list.text[i + 1] ^ 0x10
+            }
+            if !brackets {
+                continue
+            }
             list.text[i] = if c == '(' { ')' } else if c == ')' { '(' } else if c == '[' { ']' } else if c == ']' { '[' } else { c }
         }
     }
@@ -1383,6 +1413,13 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     if rules.has(RULE_EMPTY_GLYPH) {
         for i in 0..n {
             if chars[i].len == 0 {
+                skip[i] = true
+            }
+        }
+    }
+    if rules.has(RULE_CROP_BOX) {
+        for i in 0..n {
+            if chars[i].shade & CHAR_CROPPED != 0 {
                 skip[i] = true
             }
         }
@@ -1500,12 +1537,14 @@ priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars
         return line
     }
     let previous: Placed = run[0]
-    let spacing: (f64, f64) = (0.0, WORD_GAP)
+    let spacing: (f64, bool) = (0.0, false)
     let stretch: u64 = 0
+    let begun: u64 = 0
     for i in 0..run.len() {
         let apart = false
         if proportional && !non_upright && !settings.use_text_flow && i == stretch {
             stretch = stretch_end(run, i)
+            begun = i
             spacing = line_gap(run, i, stretch, chars, pool, mut gaps)
             apart = i > 0 && run[i].group == run[i - 1].group
         }
@@ -1531,10 +1570,10 @@ priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars
                 gap = ratio * last.size
             } else if proportional && !non_upright {
                 let em = previous.em
-                gap = spacing.0 + spacing.1 * em
+                gap = spacing.0 + WORD_GAP * em
                 let before = is_east_asian(text_of(pool, last))
                 let after = is_east_asian(t)
-                if before && after {
+                if before && after && (spacing.1 || stretch - begun <= 3) {
                     gap = std.f64.max(gap, EAST_ASIAN_LABEL_GAP * em)
                 } else if before || after {
                     gap = std.f64.max(gap, EAST_ASIAN_GAP * em)

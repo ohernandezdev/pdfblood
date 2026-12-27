@@ -232,11 +232,11 @@ priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
                 w.out.push_byte(' ')
                 if lines.len() > 0 {
                     let text: Vec<u8> = []
-                    logical_cell(lines[k][u].view_of(), mut text)
+                    push_all(mut text, lines[k][u].view_of())
                     table_cell(mut w.out, text.view_of())
                 } else if cell.present {
                     let text: Vec<u8> = []
-                    logical_cell(found.text.view_of()[cell.at..cell.at + cell.len], mut text)
+                    push_all(mut text, found.text.view_of()[cell.at..cell.at + cell.len])
                     table_cell(mut w.out, text.view_of())
                 }
                 w.out.push_str(" |")
@@ -254,129 +254,17 @@ priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
 
 // ---- Right to left ----
 
-priv fn is_rtl(c: u32) -> bool {
-    (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefc)
-}
-
-/// Appends a word; one in Arabic or Hebrew, which the page holds as drawn from left to right, is
-/// turned to reading order, its presentation forms replaced by the letters.
+/// Appends a word, which is in reading order already; says whether it is written right to left.
 priv fn push_logical(word: [u8], mut out: Vec<u8>) -> bool {
-    let .Ok(text) = try std.text.from_utf8_slice(word) else {
-        for c in word {
-            out.push(c)
-        }
-        return false
-    }
-    let points: Vec<u32> = []
     let turned = false
-    for c in text.chars() {
-        let c: u32 = c
-        if is_rtl(c) {
-            turned = true
-        }
-        points.push(c)
-    }
-    if !turned {
-        for c in word {
-            out.push(c)
-        }
-        return false
-    }
-    let n = points.len()
-    let k = n
-    while k > 0 {
-        k -= 1
-        let c = points[k]
-        if c >= '0' && c <= '9' {
-            // digits keep their own order
-            let from = k
-            while from > 0 && points[from - 1] >= '0' && points[from - 1] <= '9' {
-                from -= 1
-            }
-            for i in from..k + 1 {
-                push_utf8(mut out, points[i])
-            }
-            k = from
-        } else if c >= 0xfb50 {
-            let one: Vec<u32> = []
-            one.push(c)
-            for part in nfkc(one.view_of()) {
-                push_utf8(mut out, part)
-            }
-        } else if c == '(' {
-            out.push(')')
-        } else if c == ')' {
-            out.push('(')
-        } else if c == '[' {
-            out.push(']')
-        } else if c == ']' {
-            out.push('[')
-        } else {
-            push_utf8(mut out, c)
+    for i in 0..word.len() {
+        let c = word[i]
+        out.push(c)
+        if !turned && c >= 0xd6 && (word.len() - i >= 2) && (i == 0 || c >= 0xc0) {
+            turned = is_rtl_text(word[i..std.num.min(word.len(), i + (if c < 0xe0 { 2u64 } else { 3u64 }))])
         }
     }
-    true
-}
-
-/// The text of a table cell in reading order, line by line.
-priv fn logical_cell(text: [u8], mut out: Vec<u8>) {
-    loop (from: u64 = 0) {
-        let to = std.bytes.find_byte(text, from, text.len(), '\n')
-        let words: Vec<Vec<u8>> = []
-        let turned: Vec<bool> = []
-        let rtl: u64 = 0
-        loop (at: u64 = from) {
-            let end = std.bytes.find_byte(text, at, to, ' ')
-            let word: Vec<u8> = []
-            let is = push_logical(text[at..end], mut word)
-            if is {
-                rtl += 1
-            }
-            words.push(move word)
-            turned.push(is)
-            if end >= to {
-                break
-            }
-            continue(end + 1)
-        }
-        let n = words.len()
-        let order: Vec<u64> = []
-        if rtl * 2 <= n {
-            for k in 0..n {
-                order.push(k)
-            }
-        } else {
-            let k = n
-            while k > 0 {
-                k -= 1
-                if turned[k] {
-                    order.push(k)
-                    continue
-                }
-                let first = k
-                while first > 0 && !turned[first - 1] {
-                    first -= 1
-                }
-                for i in first..k + 1 {
-                    order.push(i)
-                }
-                k = first
-            }
-        }
-        for i in 0..order.len() {
-            if i > 0 {
-                out.push(' ')
-            }
-            for c in words[order[i]] {
-                out.push(c)
-            }
-        }
-        if to >= text.len() {
-            break
-        }
-        out.push('\n')
-        continue(to + 1)
-    }
+    turned
 }
 
 /// Whether something darker than white lies under the point: a filled shape or an image.

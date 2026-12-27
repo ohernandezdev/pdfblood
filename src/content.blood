@@ -38,6 +38,8 @@ pub struct Char {
 pub const CHAR_UNSEEN: u8 = 1
 /// Filled in white: seen only on something darker.
 pub const CHAR_WHITE: u8 = 2
+/// Wholly outside the CropBox: not on the page that viewers show and printers print.
+pub const CHAR_CROPPED: u8 = 4
 
 pub const SHAPE_LINE: u8 = 0
 pub const SHAPE_RECT: u8 = 1
@@ -1181,7 +1183,8 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     page
 }
 
-/// Counts the characters that the CropBox hides; they are kept, and said.
+/// Marks and counts the characters that the CropBox hides. Text and words leave them out, and say so;
+/// a box that hides everything is taken for a mistake.
 priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     let g = page.geometry
     let m = g.matrix
@@ -1195,9 +1198,37 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     let by = m.b * x1 + m.d * y1 + m.f
     let visible = g.output(std.f64.min(ax, bx), std.f64.min(ay, by), std.f64.max(ax, bx), std.f64.max(ay, by))
     page.visible = .Some(visible)
-    for c in page.chars {
-        if c.x1 < visible.x0 || c.x0 > visible.x1 || c.bottom < visible.y0 || c.top > visible.y1 {
-            page.outside_crop += 1
+    // a string that begins or ends on the page is kept whole: cutting it would cut words
+    let from: u64 = 0
+    let n = page.chars.len()
+    while from < n {
+        let to = from
+        let inside = false
+        while to < n {
+            let c = page.chars[to]
+            if to > from {
+                let p = page.chars[to - 1]
+                let near = std.f64.max(c.x0 - p.x1, p.x0 - c.x1) < 2.0 * c.size && std.f64.max(c.top - p.bottom, p.top - c.bottom) < 0.0
+                if std.f64.abs(c.base - p.base) > 0.5 || !near {
+                    break
+                }
+            }
+            if !(c.x1 < visible.x0 || c.x0 > visible.x1 || c.bottom < visible.y0 || c.top > visible.y1) {
+                inside = true
+            }
+            to += 1
+        }
+        if !inside {
+            page.outside_crop += to - from
+            for i in from..to {
+                page.chars[i].shade = page.chars[i].shade | CHAR_CROPPED
+            }
+        }
+        from = to
+    }
+    if page.outside_crop == page.chars.len() {
+        for i in 0..page.chars.len() {
+            page.chars[i].shade = page.chars[i].shade & (CHAR_UNSEEN | CHAR_WHITE)
         }
     }
 }
