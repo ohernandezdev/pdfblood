@@ -74,7 +74,9 @@ outline by page, the first pages, and the exact command that prints the followin
 them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
 given, the closest lines are shown and said to be that.
 
-Pages that need OCR are named in the first lines and where they stand, by the rule of `inspect`. Every error ends with a
+Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
+looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
+as by `inspect` alone. Every error ends with a
 line `next: COMMAND` to try. What pdfblood itself says is always in an HTML comment, and a comment inside the PDF's text
 is written `&lt;!--`, so the file cannot pass its text for a note. Control characters are written `\xHH`.
 
@@ -197,7 +199,8 @@ Input is treated as hostile: time, memory and recursion are bounded, a limit tha
 file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. The work a file may take is
 counted (512 MiB of content, or 100 times the file if that is more; a character counts as 16 bytes): one that asks for more
 is read up to that point and each further page says it was not read. No hostile input in `tools/hostile.py` takes more than
-some seconds.
+some seconds. Looking into pictures has a budget of its own, so it never costs the file any text: a file whose pictures
+use it up has the rest of them judged by their size.
 
 Memory: what is kept of one file is bounded by its size, 128 MB for a small one; the check fails if a hostile input takes
 400 MB beyond the file itself. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
