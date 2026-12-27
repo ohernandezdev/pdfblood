@@ -225,6 +225,19 @@ def inspect_cases() -> None:
     check("V16 large image", got.get("large_images") == [{"coverage": 1.0, "characters": 137, "type": "grey"}], got)
 
 
+def markdown_cases() -> None:
+    code, out, err = run("V17-markdown", "markdown")
+    check("V17 status", code == 0, (code, err))
+    headings = [line for line in out.splitlines() if line.startswith("#")]
+    check("V17 only the title is a heading", headings == ["# A Real Title"], headings)
+    check("V17 section mark", "\n\n* * *\n\n" in out, out)
+    check("V17 hidden text", "invisible" not in out and "white words" not in out, out)
+    entry = "continued on an indented line that also reaches the right hand margin here, and ends."
+    check("V17 references stay whole", sum(row.startswith(who) and row.endswith(entry) for row in out.splitlines() for who in ("Adams", "Brown", "Clark", "Davis", "Evans")) == 5, out)
+    code, out, err = run("V18-dense-form", "markdown")
+    check("V18 a dense form is laid out", code == 0 and out.startswith("```") and "Left box 00: name of the taxpayer and address Right box 00" in out, (code, out[:200], err))
+
+
 def table_cases() -> None:
     tables("T1-diagonals", [], [[["", ""], ["x", ""]]])
     tables("T2-thick-rules", [[["a", "b"], ["c", "d"]]], [[["", "", "", "", ""], ["", "a", "", "b", ""], ["", "", "", "", ""], ["", "c", "", "d", ""], ["", "", "", "", ""]]])
@@ -235,7 +248,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, markdown_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

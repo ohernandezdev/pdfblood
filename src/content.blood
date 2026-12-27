@@ -30,7 +30,14 @@ pub struct Char {
     /// Writing direction on screen: 0 right, 1 up, 2 left, 3 down, 4 slanted or vertical writing.
     direction: u8
     font: u32
+    /// `CHAR_UNSEEN` and `CHAR_WHITE`: ways a reader of the page does not see it.
+    shade: u8 = 0
 }
+
+/// Drawn invisibly (render modes 3 and 7, no opacity, under a point in size).
+pub const CHAR_UNSEEN: u8 = 1
+/// Filled in white: seen only on something darker.
+pub const CHAR_WHITE: u8 = 2
 
 pub const SHAPE_LINE: u8 = 0
 pub const SHAPE_RECT: u8 = 1
@@ -124,6 +131,8 @@ priv struct State {
     leading: f64
     rise: f64
     size: f64
+    /// The text render mode (`Tr`).
+    render: u8
     font: u32
     has_font: bool
     paint: u8
@@ -143,6 +152,7 @@ priv fn initial_state(ctm: Matrix) -> State {
         leading: 0.0,
         rise: 0.0,
         size: 1.0,
+        render: 0,
         font: 0,
         has_font: false,
         paint: 0,
@@ -371,14 +381,19 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let base = if direction == 1 || direction == 3 { e + g.x_shift } else { (g.height - f) + g.y_shift }
         let text_at = page.text.len()
         font.push_text(glyph.cid, mut page.text)
+        let size = if font.vertical { x_high - x_low } else { y_high - y_low }
+        let filled = s.render == 0 || s.render == 2 || s.render == 4 || s.render == 6
+        let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0) || size < 1.0
+        let shade = (if unseen { CHAR_UNSEEN } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 })
         page.chars.push(Char {
+            shade,
             at: text_at.to_u32(),
             len: (page.text.len() - text_at).to_u32(),
             x0: box.x0,
             x1: box.x1,
             top: box.y0,
             bottom: box.y1,
-            size: if font.vertical { x_high - x_low } else { y_high - y_low },
+            size,
             base,
             upright,
             direction: if font.vertical { 4 } else { direction },
@@ -1522,6 +1537,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                             it.state.leading = v[0]
                         } else if second == 's' {
                             it.state.rise = v[0]
+                        } else if second == 'r' {
+                            it.state.render = if v[0] >= 0.0 && v[0] < 8.0 { v[0].to_u64().to_u8() } else { 0 }
                         }
                     }
                     it.drop_operands(1, floor)
