@@ -158,16 +158,43 @@ pub fn mark_tall(mut sheet: Sheet) {
     }
 }
 
+/// A piece or a span by its place: from the top, then from the left.
+@derive(Copy)
+priv struct PlaceKey {
+    down: f64
+    across: f64
+    piece: u32
+}
+
+priv fn is_after(a: PlaceKey, b: PlaceKey) -> bool {
+    a.down > b.down || !(a.down < b.down) && a.across > b.across
+}
+
+/// Text mostly comes in order: then there is nothing to sort.
+priv fn sort_placed(mut keys: Vec<PlaceKey>) {
+    let ordered = for i in 1..keys.len() {
+        if is_after(keys[i - 1], keys[i]) {
+            break false
+        }
+    } else {
+        true
+    }
+    if !ordered {
+        keys.sort_by { a, b => if is_after(b, a) { std.Ordering.Less } else if is_after(a, b) { std.Ordering.Greater } else { std.Ordering.Equal } }
+    }
+}
+
 priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
-    let sorted: Vec<u32> = members.to_vec()
-    sorted.sort_by { a, b =>
-        let p = sheet.pieces[a.to_u64()]
-        let q = sheet.pieces[b.to_u64()]
+    let keys: Vec<PlaceKey> = Vec.with_capacity(members.len())
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
         // a stand-in is placed by its top: it is read from there
-        let pm = if p.stands == STANDS_WORD { p.top + p.bottom } else { 2.0 * p.top }
-        let qm = if q.stands == STANDS_WORD { q.top + q.bottom } else { 2.0 * q.top }
-        let x = order_of_values(pm, qm)
-        if x == std.Ordering.Equal { order_of_values(p.x0, q.x0) } else { x }
+        keys.push(PlaceKey { down: if p.stands == STANDS_WORD { p.top + p.bottom } else { 2.0 * p.top }, across: p.x0, piece: m })
+    }
+    sort_placed(mut keys)
+    let sorted: Vec<u32> = Vec.with_capacity(keys.len())
+    for k in keys {
+        sorted.push(k.piece)
     }
     let rows: Vec<Row> = []
     let line: Vec<u32> = []
@@ -216,7 +243,16 @@ priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row
         for k in i..j {
             line.push(sorted[k])
         }
-        line.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].x0, sheet.pieces[b.to_u64()].x0) }
+        let level = for k in 1..line.len() {
+            if sheet.pieces[line[k - 1].to_u64()].x0 > sheet.pieces[line[k].to_u64()].x0 {
+                break false
+            }
+        } else {
+            true
+        }
+        if !level {
+            line.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].x0, sheet.pieces[b.to_u64()].x0) }
+        }
         rows.push(make_row(sheet, line.view_of(), mut order))
         i = j
     }
@@ -823,10 +859,14 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         i = j
     }
     common.sort_by { a, b => if a.1 > b.1 { std.Ordering.Less } else if a.1 < b.1 { std.Ordering.Greater } else { order_of_values(a.0, b.0) } }
-    let sorted = spans.clone()
-    sorted.sort_by { a, b =>
-        let x = order_of_values(a.top + a.bottom, b.top + b.bottom)
-        if x == std.Ordering.Equal { order_of_values(a.x0, b.x0) } else { x }
+    let keys: Vec<PlaceKey> = Vec.with_capacity(spans.len())
+    for i in 0..spans.len() {
+        keys.push(PlaceKey { down: spans[i].top + spans[i].bottom, across: spans[i].x0, piece: i.to_u32() })
+    }
+    sort_placed(mut keys)
+    let sorted: Vec<RowSpan> = Vec.with_capacity(spans.len())
+    for k in keys {
+        sorted.push(spans[k.piece.to_u64()])
     }
     // the rules that lie between each span and the one before it; both lists run down the page
     let ruled: Vec<(u64, u64)> = []
@@ -875,9 +915,20 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     }
     // a page of very many pieces is not worth as many tries
     let tries: u64 = if sorted.len() > 20_000 { 8 } else { 48 }
+    // only a label can be set close to what stands after it
+    let labels = for s in sorted {
+        if s.label {
+            break true
+        }
+    } else {
+        false
+    }
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
-        let narrow = narrow_rows(sorted.view_of(), x, em)
+        if most_shared(sorted.view_of(), x) <= (if best is .Some(b) { b.score } else { 0.0 }) {
+            continue
+        }
+        let narrow: Vec<bool> = if labels { narrow_rows(sorted.view_of(), x, em) } else { [] }
         let from: u64 = 0
         // the same, with what is left of the row that ended the stretch before
         let mates: u64 = 0
@@ -886,20 +937,25 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
             let ends = i == sorted.len()
             if !ends {
                 let s = sorted[i]
-                ends = s.x0 < x && s.x1 > x || narrow[i] || i > from && rule_across(sheet, x, em, ruled[i])
+                ends = s.x0 < x && s.x1 > x || labels && narrow[i] || i > from && rule_across(sheet, x, em, ruled[i])
             }
             if ends {
-                let through = i < sorted.len() && (sorted[i].x0 < x && sorted[i].x1 > x || narrow[i])
+                let through = i < sorted.len() && (sorted[i].x0 < x && sorted[i].x1 > x || labels && narrow[i])
                 // what else stands in the row that runs across is not part of a column either
                 let to = i
                 while through && to > from && sorted[to - 1].row == sorted[i].row {
                     to -= 1
                 }
                 let found: Option<Cut> = .None
-                if to >= from + 2 {
+                // in running text a line may bridge a narrow gutter: the rest of its row counts too
+                let wider = i >= mates + 2 && (to < i || mates < from)
+                // trying is dear, and of no use where no boundary could be better than the best one
+                let least = if best is .Some(b) { b.score } else { 0.0 }
+                let worth = most_shared(sorted.view_of()[std.num.min(from, if wider { mates } else { from })..std.num.max(to, i)], x) > least
+                if worth && to >= from + 2 {
                     found = try_cut(sheet, sorted.view_of()[from..to], x, em, false)
                 }
-                if found is .None && i >= mates + 2 && (to < i || mates < from) {
+                if worth && found is .None && wider {
                     // in running text a line may bridge a narrow gutter, and the rest of its row
                     // is still part of the columns
                     found = try_cut(sheet, sorted.view_of()[mates..i], x, em, true)
@@ -936,6 +992,21 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         }
     }
     best
+}
+
+/// The most height that text on both sides of `x` can share in `run`: no boundary through a part of it scores more.
+priv fn most_shared(run: [RowSpan], x: f64) -> f64 {
+    let (lt, lb, rt, rb) = (1000000000.0f64, -1000000000.0f64, 1000000000.0f64, -1000000000.0f64)
+    for s in run {
+        if (s.x0 + s.x1) * 0.5 <= x {
+            lt = std.f64.min(lt, s.top)
+            lb = std.f64.max(lb, s.bottom)
+        } else {
+            rt = std.f64.min(rt, s.top)
+            rb = std.f64.max(rb, s.bottom)
+        }
+    }
+    std.f64.min(lb, rb) - std.f64.max(lt, rt)
 }
 
 /// The labels that end just before `x` with the rest of their row just after it, much closer than the
@@ -979,8 +1050,8 @@ priv fn rule_across(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
 }
 
 priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
-    let left = Flank {}
-    let right = Flank {}
+    let left = Flank { lines: Vec.with_capacity(run.len()) }
+    let right = Flank { lines: Vec.with_capacity(run.len()) }
     for s in run {
         if (s.x0 + s.x1) * 0.5 <= x {
             left.add(s)
