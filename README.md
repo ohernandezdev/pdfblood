@@ -182,7 +182,7 @@ AMD Ryzen 7 9800X3D (`scripts/bench.sh` reproduces it):
 
 | | text | words | tables | largest peak memory |
 |---|---|---|---|---|
-| pdfblood | 0.18 s | 0.18 s | 0.16 s | 8.9 MB |
+| pdfblood | 0.18 s | 0.18 s | 0.34 s | 9.1 MB |
 | pdfplumber 0.11.11 | 11.2 s | 11.2 s | 11.7 s | 58.0 MB |
 | pdfplumber, already imported (import time not counted) | 7.2 s | 7.2 s | 7.9 s | |
 | pdftotext 26.01 | 0.70 s | | | 20.5 MB |
