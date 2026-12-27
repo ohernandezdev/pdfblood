@@ -66,13 +66,6 @@ priv struct Mark {
     vertical: bool
 }
 
-@derive(Copy)
-priv struct HeadStyle {
-    size: f64
-    bold: bool
-    uses: u64
-}
-
 /// How much of the document is set in one kind of type.
 @derive(Copy)
 priv struct Face {
@@ -96,7 +89,8 @@ pub struct Profile {
     mono_letters: u64 = 0
     letters: u64 = 0
     marks: Vec<Mark> = []
-    heads: Vec<HeadStyle> = []
+    /// The styles of the titles, one of each rank.
+    heads: Vec<TitleStyle> = []
     faces: Vec<Face> = []
     styles: Vec<TitleStyle> = []
     /// The sampled pages, for when they are written.
@@ -657,6 +651,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else if apart || apart_before || marker is .Some(m) && !m.1 || set_off || hanging && row.x0 <= margin + 0.8 * body {
                 // a row of cells, a bullet, a section number, or an entry whose further lines are set in
                 joins = false
+            } else if (p.bold && !row.bold && !head.bold || p.tinted && !row.tinted && !head.tinted) && !(line[0] >= 'a' && line[0] <= 'z' && !ends_sentence(before.view_of())) {
+                // a line in bold or in a colour and the next that is not: a title or a label. To lose one in the text is
+                // worse than to have a paragraph in two
+                joins = false
             } else {
                 joins = join_score(sheet, rows, (from, to), i, (margin, end), spacing, (before.view_of(), line.view_of()), head.x1 - head.x0) > 0.2
             }
@@ -742,12 +740,12 @@ priv fn nest_items(mut blocks: Blocks, body: f64) {
 
 /// How the measures of a title weigh, in the order of `title_measures`. Fitted on pages with their headings marked by
 /// hand and on the tags of public files, split by publisher (tools/fit_titles.py): none is set by hand.
-const TITLE_WEIGHTS: [f64; 24] = [-2.47, -2.58, 2.00, 1.39, 1.15, -1.39, -0.87, -0.59, -1.25, -1.05, -1.37, -1.74, -1.84, -1.48, 1.66, -0.11, 1.03, 0.47, 0.79, -0.32, -1.33, 1.36, 1.23, -1.05]
+const TITLE_WEIGHTS: [f64; 24] = [-2.26, -2.65, 1.98, 1.40, 1.15, -1.44, -0.83, -0.53, -1.07, -1.18, -1.49, -1.73, -1.85, -1.51, 1.42, -0.08, 1.03, 0.54, 0.77, -0.26, -1.31, 1.29, 1.16, -1.07]
 /// How much the block itself says, and how much the blocks of its style in the whole document.
-const OWN_WEIGHT: f64 = 0.63
-const STYLE_WEIGHT: f64 = 0.64
+const OWN_WEIGHT: f64 = 0.61
+const STYLE_WEIGHT: f64 = 0.65
 /// Where the most titles are right for the fewest wrong ones.
-const TITLE_LIMIT: f64 = -1.04
+const TITLE_LIMIT: f64 = -0.90
 
 /// Titles of one rank look alike all over a document. What the blocks of one look have in common.
 @derive(Copy)
@@ -983,17 +981,27 @@ priv fn cases(t: [u8]) -> (u64, u64) {
     (capitals, small)
 }
 
-/// The level of a title: one more than the number of kinds of type, by size and then weight, that set titles in the
-/// document and stand out more. One seen once, other than the title of the document, does not count.
-priv fn level_of(profile: Profile, size: f64, bold: bool) -> u64 {
-    let level: u64 = 1
-    let largest: f64 = 0.0
-    for h in profile.heads {
-        largest = std.f64.max(largest, h.size)
+/// Whether titles of style `a` stand over those of style `b`: by size, then weight, colour, capitals and the depth of
+/// their section numbers.
+priv fn outranks(a: TitleStyle, b: TitleStyle) -> bool {
+    if a.size != b.size {
+        a.size > b.size
+    } else if a.bold != b.bold {
+        a.bold
+    } else if a.tinted != b.tinted {
+        a.tinted
+    } else if a.capitals != b.capitals {
+        a.capitals
+    } else {
+        std.num.max(a.depth, 1) < std.num.max(b.depth, 1)
     }
+}
+
+/// The level of a title: one more than the number of the document's main ranks above it.
+priv fn level_of(profile: Profile, style: TitleStyle) -> u64 {
+    let level: u64 = 1
     for h in profile.heads {
-        let counts = h.uses >= 2 || h.size > largest - 0.3 || profile.pages <= 1
-        if counts && (h.size > size + 0.4 || std.f64.abs(h.size - size) <= 0.4 && h.bold && !bold) {
+        if outranks(h, style) {
             level += 1
         }
     }
@@ -1011,6 +1019,7 @@ pub fn mark_headings(sheet: Sheet, reading: Reading, mut blocks: Blocks, profile
     }
     for i in titles {
         let b = blocks.list[i]
+        let level = level_of(profile, style_of(sheet, reading, blocks, b))
         if b.kind == BLOCK_ITEM && !b.numbered {
             // a title says more than its bullet
             while b.mark < b.len && blocks.text[b.at + b.mark] == ' ' {
@@ -1020,7 +1029,7 @@ pub fn mark_headings(sheet: Sheet, reading: Reading, mut blocks: Blocks, profile
             b.len -= b.mark
         }
         b.kind = BLOCK_HEADING
-        b.level = level_of(profile, b.size, b.bold)
+        b.level = level
         blocks.list[i] = b
     }
 }
@@ -1334,18 +1343,19 @@ pub fn Profile.weigh_styles(mut profile: Profile, sheet: Sheet, reading: Reading
     }
 }
 
-/// Last pass: the kinds of type that set titles, for their levels.
+/// Last pass: the ranks of the titles, for their levels.
 pub fn Profile.note_titles(mut profile: Profile, sheet: Sheet, reading: Reading, blocks: Blocks) {
     let look = look_of(reading, blocks)
     for i in 0..blocks.list.len() {
         if !is_title(sheet, reading, blocks, i, look, profile) {
             continue
         }
-        let b = blocks.list[i]
+        let style = style_of(sheet, reading, blocks, blocks.list[i])
+        style.blocks = 1
         let known = for k in 0..profile.heads.len() {
             let h = profile.heads[k]
-            if std.f64.abs(h.size - b.size) <= 0.4 && h.bold == b.bold {
-                h.uses += 1
+            if !outranks(h, style) && !outranks(style, h) {
+                h.blocks += 1
                 profile.heads[k] = h
                 break true
             }
@@ -1353,7 +1363,13 @@ pub fn Profile.note_titles(mut profile: Profile, sheet: Sheet, reading: Reading,
             false
         }
         if !known && profile.heads.len() < 256 {
-            profile.heads.push(HeadStyle { size: b.size, bold: b.bold, uses: 1 })
+            profile.heads.push(style)
         }
     }
+}
+
+/// Keeps the ranks that set the most titles: Markdown has six levels, and a brochure can have twenty kinds of titles.
+pub fn Profile.settle_ranks(mut profile: Profile) {
+    profile.heads.sort_by { a, b => if a.blocks != b.blocks { order_of_values(b.blocks.to_f64(), a.blocks.to_f64()) } else if outranks(a, b) { std.Ordering.Less } else if outranks(b, a) { std.Ordering.Greater } else { std.Ordering.Equal } }
+    profile.heads.truncate(std.num.min(profile.heads.len(), 5))
 }
