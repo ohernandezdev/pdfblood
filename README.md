@@ -41,12 +41,12 @@ To try it without installing: `npx -y pdfblood read report.pdf`. You can also [b
 
 ## What comes out
 
-![Left, the top of a page of a report to the US Congress on the energy that servers use, with a table of three scenarios over five years. Right, the Markdown that pdfblood makes of it, rendered: the same title and the same table, cell by cell](docs/example.png)
+![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](docs/example.png)
 
-Left, the top of a page from a report to the US Congress. Right, what this command makes of it, rendered:
+The page is from a public report to the US Congress. The output, as text:
 
 ```console
-$ pdfblood markdown --crop 0,0,595,424 server-energy.pdf
+$ pdfblood markdown server-energy.pdf
 [...]
 | Improved operation scenario |  |  |  |  |  |
 | --- | --- | --- | --- | --- | --- |
