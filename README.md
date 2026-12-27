@@ -1,3 +1,5 @@
+![pdfblood turns 364 PDF pages into Markdown in 0.547 s, 94 times faster than PyMuPDF4LLM, in 14.7 MB of memory, 29 times less. Every table is exact on 59 % of the pages, against 41 %. One 6.5 MB binary](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/demo.gif)
+
 # pdfblood
 
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
@@ -9,8 +11,6 @@
 [![MIT licence](https://img.shields.io/badge/licence-MIT-444?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
 
 **Fast, light PDF reading for people, pipelines and AI agents.**
-
-![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/example.png)
 
 Clean Markdown, real tables and plain text come out, and it tells you which pages are scans. One small native program,
 written in [Blood](https://github.com/anomalyco/blood).
@@ -43,7 +43,9 @@ To try it without installing: `npx -y pdfblood read report.pdf`. You can also [b
 
 ## What comes out
 
-The page in the picture is from a public report to the US Congress. The output, as text:
+![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/example.png)
+
+The page is from a public report to the US Congress. The output, as text:
 
 ```console
 $ pdfblood markdown server-energy.pdf
