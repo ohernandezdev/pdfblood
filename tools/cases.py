@@ -175,7 +175,8 @@ def better_cases() -> None:
 
 def damaged_cases() -> None:
     # reading /Length has the file scanned again, which leaves fewer objects than the one being read
-    text("X1-rescan-shrinks", "mid-line")
+    # (the object is there only for whoever has its offset, so the scan says that one lost its beginning)
+    text("X1-rescan-shrinks", "mid-line", status=6)
     # a ToUnicode map that does not inflate: both pages that use the font say so
     for number in ("1", "2"):
         got = page("X2-damaged-tounicode", "text", "--pages", number, status=6)
