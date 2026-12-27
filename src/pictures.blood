@@ -280,6 +280,8 @@ pub struct Canvas {
     height: u64
     scale: f64
     data: Vec<u8>
+    /// Where a picture has painted.
+    touched: Vec<bool>
     /// Which of the page's pictures could not be decoded.
     unread: Vec<u64> = []
     painted: u64 = 0
@@ -288,8 +290,9 @@ pub struct Canvas {
 /// Letters of 6 points are 9 samples high at this scale, enough to tell them from specks.
 const SAMPLES_PER_POINT: f64 = 1.5
 
-/// Paints the page's pictures, in order, on white.
-pub fn paint_pictures(mut doc: Document, page: PageContent, mut left: u64) -> Option<Canvas> {
+/// Paints the page's pictures, in order, on white. With `closer`, for a page that has nothing else, a
+/// small picture is looked at from half as far: it can be a whole page made small.
+pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut left: u64) -> Option<Canvas> {
     let box = page.geometry.box
     let across = box.x1 - box.x0
     let down = box.y1 - box.y0
@@ -299,12 +302,23 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, mut left: u64) -> Op
     // a poster is looked at from further away, a stamp from nearer
     let longest = std.f64.max(across, down)
     let scale = std.f64.max(std.f64.min(SAMPLES_PER_POINT, 1700.0 / longest), 900.0 / longest)
+    if closer {
+        let area = 0.0
+        for picture in page.images {
+            area += std.f64.max(0.0, picture.seen.x1 - picture.seen.x0) * std.f64.max(0.0, picture.seen.y1 - picture.seen.y0)
+        }
+        if area < 0.35 * across * down {
+            scale = scale * 2.0
+        }
+    }
     let width = std.f64.ceil(across * scale).to_u64()
     let height = std.f64.ceil(down * scale).to_u64()
     if width < 8 || height < 8 {
         return .None
     }
-    let canvas = Canvas { width, height, scale, data: Vec.filled(width * height, 255u8) }
+    let canvas = Canvas { width, height, scale, data: Vec.filled(width * height, 255u8), touched: Vec.filled(width * height, false) }
+    let shapes_done: u64 = 0
+    let ground_left: u64 = 50_000_000
     // one picture used again and again, as tiles or bullets are, is decoded once
     let kept: Vec<(u32, u64, Option<Grey>)> = []
     for i in 0..page.images.len() {
@@ -356,10 +370,40 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, mut left: u64) -> Op
             cover = picture_grey(mut doc, soft, least, mut left)
         }
         let stencil = doc.objs.boolean(doc.get(picture.object, "ImageMask")) ?? false
+        // what lies under a stencil or a masked picture shows: white letters come on a dark box
+        if picture.sheer {
+            while shapes_done < picture.over.to_u64() && shapes_done < page.shapes.len() {
+                canvas.ground(page.shapes[shapes_done], box, mut ground_left)
+                shapes_done += 1
+            }
+        }
         canvas.paint(grey, cover, stencil_cover, stencil, picture, page.geometry, x0.to_u64(), y0.to_u64(), std.f64.ceil(x1).to_u64(), std.f64.ceil(y1).to_u64())
         canvas.painted += 1
     }
     .Some(canvas)
+}
+
+/// Fills a box painted before the pictures over it: white, or a middle grey that stands for any colour.
+priv fn Canvas.ground(mut canvas: Canvas, s: Shape, box: Box4, mut left: u64) {
+    if s.kind != SHAPE_RECT || s.paint & PAINT_FILL == 0 || s.paint & PAINT_FILL_CLEAR != 0 {
+        return
+    }
+    let x0 = std.f64.clamp((s.x0 - box.x0) * canvas.scale, 0.0, canvas.width.to_f64()).to_u64()
+    let x1 = std.f64.clamp((s.x1 - box.x0) * canvas.scale, 0.0, canvas.width.to_f64()).to_u64()
+    let y0 = std.f64.clamp((s.top - box.y0) * canvas.scale, 0.0, canvas.height.to_f64()).to_u64()
+    let y1 = std.f64.clamp((s.bottom - box.y0) * canvas.scale, 0.0, canvas.height.to_f64()).to_u64()
+    if x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) > left {
+        return
+    }
+    left -= (x1 - x0) * (y1 - y0)
+    let shade: u8 = if s.paint & PAINT_FILL_WHITE != 0 { 255 } else { 128 }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if !canvas.touched[y * canvas.width + x] {
+                canvas.data[y * canvas.width + x] = shade
+            }
+        }
+    }
 }
 
 priv fn Canvas.paint(mut canvas: Canvas, grey: Grey, cover: Option<Grey>, stencil_cover: bool, stencil: bool, picture: Picture, g: PageGeometry, x0: u64, y0: u64, x1: u64, y1: u64) {
@@ -383,6 +427,7 @@ priv fn Canvas.paint(mut canvas: Canvas, grey: Grey, cover: Option<Grey>, stenci
             }
             let sample = grey.data[(v * gh).to_u64() * grey.width + (u * gw).to_u64()].to_u32()
             let at = y * canvas.width + x
+            canvas.touched[at] = true
             let alpha: u32 = 255
             if stencil {
                 alpha = 255 - sample

@@ -23,16 +23,25 @@ priv struct Group {
     /// Letters by the height of their row, dark ones and light ones.
     dark: Vec<u32>
     light: Vec<u32>
+    /// Marks in its rows, and all marks in the box around them.
+    marks: u64
+    around: u64
+    longest: u64
 }
 
 /// Letters it takes in a picture to be more than a brand name or a chance pattern, before its size
 /// is counted in. The labels of the smallest charts seen have about 30.
 const FEW_LETTERS: f64 = 20.0
+const FEW_LETTERS_ON_BARE_PAGE: f64 = 15.0
 /// And how many more in a picture as large as the page: leaves, bricks and waves make about one row
 /// of false letters for each sixth of a page of photograph.
 const LETTERS_PER_PAGE: f64 = 60.0
 /// The same where the page has next to no text of its own: then what its pictures say is all it says.
 const LETTERS_PER_BARE_PAGE: f64 = 25.0
+/// In a picture of this share of the page or more, of whose marks less than half stand in rows, rows
+/// are likely chance: they have to hold twice the letters, unless one is too long for that.
+const WIDE_PICTURE: f64 = 0.2
+const LONG_ROW: u64 = 30
 /// Fewer characters than this are a page number, a date or a short title.
 const BARE_PAGE: u64 = 50
 /// Pictures below this share of the page are logos, buttons and icons unless they hold much writing.
@@ -184,7 +193,7 @@ priv fn shape_marks(page: PageContent, scale: f64, width: u64, height: u64, turn
     marks
 }
 
-const TALLEST: u64 = 160
+const TALLEST: u64 = 330
 
 priv fn group_of(mut groups: Vec<Group>, home: u64, box: Box4) -> u64 {
     for k in 0..groups.len() {
@@ -194,7 +203,7 @@ priv fn group_of(mut groups: Vec<Group>, home: u64, box: Box4) -> u64 {
             return k
         }
     }
-    groups.push(Group { home, box, dark: Vec.filled(TALLEST, 0u32), light: Vec.filled(TALLEST, 0u32) })
+    groups.push(Group { home, box, dark: Vec.filled(TALLEST, 0u32), light: Vec.filled(TALLEST, 0u32), marks: 0, around: 0, longest: 0 })
     groups.len() - 1
 }
 
@@ -237,7 +246,7 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
     let found: u64 = 0
     if pictures && page.images.len() > 0 {
         let left = doc.looks_left
-        let painted = paint_pictures(mut doc, page, mut left)
+        let painted = paint_pictures(mut doc, page, readable < 10, mut left)
         doc.looks_left = left
         if painted is .Some(canvas) {
             for k in canvas.unread {
@@ -245,7 +254,8 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
             }
             if canvas.painted > 0 {
                 let map = read_map(page, canvas.width, canvas.height, canvas.scale)
-                for l in canvas_lines(canvas) {
+                let spots: Vec<Spot> = []
+                for l in canvas_lines(canvas, mut spots) {
                     found += l.letters.to_u64()
                     if map.covers(l) {
                         continue
@@ -265,11 +275,23 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
                         }
                     }
                     let g = group_of(mut groups, home, area)
+                    groups[g].marks += l.marks.to_u64()
+                    groups[g].longest = if l.letters.to_u64() > groups[g].longest { l.letters.to_u64() } else { groups[g].longest }
                     let h = if l.height.to_u64() < TALLEST { l.height.to_u64() } else { TALLEST - 1 }
                     if l.light {
                         groups[g].light[h] += l.letters
                     } else {
                         groups[g].dark[h] += l.letters
+                    }
+                }
+                for s in spots {
+                    let x = box.x0 + s.x.to_f64() / canvas.scale
+                    let y = box.y0 + s.y.to_f64() / canvas.scale
+                    for g in 0..(if groups.len() < 64 { groups.len() } else { 64 }) {
+                        let b = groups[g].box
+                        if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                            groups[g].around += 1
+                        }
                     }
                 }
             }
@@ -286,6 +308,7 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
         groups.clear()
     }
     let per_page = if readable < BARE_PAGE { LETTERS_PER_BARE_PAGE } else { LETTERS_PER_PAGE }
+    let few = if readable < BARE_PAGE { FEW_LETTERS_ON_BARE_PAGE } else { FEW_LETTERS }
     let enough_drawn = if readable < BARE_PAGE { DRAWN_ON_BARE_PAGE } else { DRAWN_LETTERS }
     for g in groups {
         let n = g.letters()
@@ -298,15 +321,15 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
             let y0 = std.f64.max(b.y0, box.y0)
             let y1 = std.f64.min(b.y1, box.y1)
             share = std.f64.max(0.0, (x1 - x0) * (y1 - y0) / (across * down))
-            // a letterhead or a footer
-            edge = y1 < box.y0 + down * 0.15 || y0 > box.y1 - down * 0.12
+            // a letterhead or a footer, in a picture of its own or in the paper's
+            edge = g.box.y1 < box.y0 + down * 0.15 || g.box.y0 > box.y1 - down * 0.12
         } else if page.images.len() > 500 {
             share = 0.0
         }
         if share < SMALL_PICTURE || edge {
             small += n
             small_box = .Some(if small_box is .Some(b) { union_of(b, g.box) } else { g.box })
-        } else if n.to_f64() >= FEW_LETTERS + per_page * share {
+        } else if n.to_f64() >= (few + per_page * share) * (if share >= WIDE_PICTURE && readable >= BARE_PAGE && g.marks * 2 < g.around && g.longest < LONG_ROW { 2.0 } else { 1.0 }) {
             sight.areas.push(Unread { box: g.box, drawn: false })
         }
     }
@@ -329,7 +352,7 @@ pub fn look_at(mut doc: Document, page: PageContent, pictures: bool, readable: u
         let lines = better(move level, move upright)
         if lines.len() > 0 {
             let map = read_map(page, width, height, scale)
-            let drawn = Group { home: std.u64.MAX, box: box, dark: Vec.filled(TALLEST, 0u32), light: [] }
+            let drawn = Group { home: std.u64.MAX, box: box, dark: Vec.filled(TALLEST, 0u32), light: [], marks: 0, around: 0, longest: 0 }
             drawn.light = Vec.filled(TALLEST, 0u32)
             let area: Option<Box4> = .None
             for l in lines {
@@ -362,9 +385,9 @@ priv fn on_page(l: WritingLine, box: Box4, scale: f64) -> Box4 {
 }
 
 /// The rows of writing on the canvas, read level or turned, whichever gives more.
-priv fn canvas_lines(canvas: Canvas) -> Vec<WritingLine> {
+priv fn canvas_lines(canvas: Canvas, mut spots: Vec<Spot>) -> Vec<WritingLine> {
     let level: Vec<WritingLine> = []
-    writing_lines(canvas.data.view_of(), canvas.width, canvas.height, mut level)
+    writing_lines(canvas.data.view_of(), canvas.width, canvas.height, mut level, mut spots)
     let turn: Vec<u8> = Vec.filled(canvas.data.len(), 0u8)
     for y in 0..canvas.height {
         for x in 0..canvas.width {
@@ -372,6 +395,13 @@ priv fn canvas_lines(canvas: Canvas) -> Vec<WritingLine> {
         }
     }
     let upright: Vec<WritingLine> = []
-    writing_lines(turn.view_of(), canvas.height, canvas.width, mut upright)
+    let turned_spots: Vec<Spot> = []
+    writing_lines(turn.view_of(), canvas.height, canvas.width, mut upright, mut turned_spots)
+    if letters_in(upright) > letters_in(level) {
+        spots.clear()
+        for s in turned_spots {
+            spots.push(Spot { x: s.y, y: s.x, light: s.light })
+        }
+    }
     better(move level, move upright)
 }

@@ -21,6 +21,14 @@ pub struct WritingLine {
     light: bool
 }
 
+/// Where a mark is, for telling writing, whose marks stand in rows, from leaves and bricks.
+@derive(Copy)
+pub struct Spot {
+    x: u32
+    y: u32
+    light: bool
+}
+
 @derive(Copy)
 pub struct Mark {
     x0: u32
@@ -304,31 +312,38 @@ pub fn writing_rows(mut marks: Vec<Mark>, height: u64, scale: u32, light: bool, 
 }
 
 /// The rows of writing in a grey picture of `width` by `height`, small and large letters.
-pub fn writing_lines(grey: [u8], width: u64, height: u64, mut out: Vec<WritingLine>) {
+/// `spots` gets every mark, in a row or not.
+pub fn writing_lines(grey: [u8], width: u64, height: u64, mut out: Vec<WritingLine>, mut spots: Vec<Spot>) {
     if width < 8 || height < 8 {
         return
     }
-    writing_at(grey, width, height, 1, mut out)
-    // letters taller than the window are looked for in a third of the size
-    if width >= 48 && height >= 48 {
-        let w = width / 3
-        let h = height / 3
-        let small: Vec<u8> = Vec.with_capacity(w * h)
-        for y in 0..h {
-            for x in 0..w {
+    writing_at(grey, width, height, 1, mut out, mut spots)
+    // letters taller than the window are looked for in a third of the size, and titles in a ninth
+    let larger = grey.to_vec()
+    let w = width
+    let h = height
+    let scale: u32 = 1
+    while scale < 9 && w >= 48 && h >= 48 {
+        let small: Vec<u8> = Vec.with_capacity((w / 3) * (h / 3))
+        for y in 0..h / 3 {
+            for x in 0..w / 3 {
                 let sum: u32 = 0
                 for k in 0u64..3 {
-                    let at = (y * 3 + k) * width + x * 3
-                    sum += grey[at].to_u32() + grey[at + 1].to_u32() + grey[at + 2].to_u32()
+                    let at = (y * 3 + k) * w + x * 3
+                    sum += larger[at].to_u32() + larger[at + 1].to_u32() + larger[at + 2].to_u32()
                 }
                 small.push((sum / 9).to_u8())
             }
         }
-        writing_at(small.view_of(), w, h, 3, mut out)
+        w /= 3
+        h /= 3
+        scale *= 3
+        writing_at(small.view_of(), w, h, scale, mut out, mut spots)
+        larger = move small
     }
 }
 
-priv fn writing_at(grey: [u8], width: u64, height: u64, scale: u32, mut out: Vec<WritingLine>) {
+priv fn writing_at(grey: [u8], width: u64, height: u64, scale: u32, mut out: Vec<WritingLine>, mut spots: Vec<Spot>) {
     let sums: Vec<u32> = Vec.filled((width + 1) * (height + 1), 0u32)
     for y in 0..height {
         let line: u32 = 0
@@ -340,6 +355,9 @@ priv fn writing_at(grey: [u8], width: u64, height: u64, scale: u32, mut out: Vec
     for light in [false, true] {
         let marks: Vec<Mark> = []
         marks_of(grey, width, height, sums.view_of(), light, mut marks)
+        for m in marks {
+            spots.push(Spot { x: (m.x0 + m.x1) / 2 * scale, y: (m.y0 + m.y1) / 2 * scale, light })
+        }
         writing_rows(mut marks, height, scale, light, mut out)
     }
 }
