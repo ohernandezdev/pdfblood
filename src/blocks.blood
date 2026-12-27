@@ -78,7 +78,7 @@ pub struct Profile {
 // ---- Text of rows ----
 
 pub fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>) {
-    if out.len() > 0 && !(sheet.turn == 4 && (cjk_end(out.view_of()) || cjk_start(sheet.text.view_of()[p.at..p.at + p.len]))) {
+    if out.len() > 0 && !(sheet.vertical && (cjk_end(out.view_of()) || cjk_start(sheet.text.view_of()[p.at..p.at + p.len]))) {
         out.push(' ')
     }
     for i in p.at..p.at + p.len {
@@ -218,6 +218,16 @@ pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
         }
         return .None
     }
+    // a glyph of a symbol font without a character, at the start of a line: a bullet
+    if n > 8 && t[0] == '(' && t[1] == 'c' && t[2] == 'i' && t[3] == 'd' && t[4] == ':' {
+        let k: u64 = 5
+        while k < n && is_digit(t[k]) {
+            k += 1
+        }
+        if k + 2 < n && t[k] == ')' && t[k + 1] == ' ' && t[k + 2] != '(' {
+            return .Some((k + 1, false))
+        }
+    }
     // `[12]`, as reference lists number their entries
     if t[0] == '[' {
         let k: u64 = 1
@@ -288,7 +298,7 @@ priv fn title_like(line: [u8]) -> bool {
 
 /// `Figure 3`, `Table 2.1` and their like in a few languages.
 pub fn is_caption(line: [u8]) -> bool {
-    let words: [str; 17] = ["Figure", "FIGURE", "Fig.", "FIG.", "Table", "TABLE", "Tabelle", "Abbildung", "Tableau", "Figura", "FIGURA", "Tabla", "TABLA", "Cuadro", "\u{420}\u{438}\u{441}.", "\u{56fe}", "\u{56f3}"]
+    let words: [str; 31] = ["Diagram", "DIAGRAM", "Chart", "CHART", "Exhibit", "Scheme", "Gr\u{e1}fico", "Ilustraci\u{f3}n", "Quadro", "Tabela", "\u{422}\u{430}\u{431}\u{43b}\u{438}\u{446}\u{430}", "\u{8868}", "\u{d45c}", "\u{adf8}\u{b9bc}", "Figure", "FIGURE", "Fig.", "FIG.", "Table", "TABLE", "Tabelle", "Abbildung", "Tableau", "Figura", "FIGURA", "Tabla", "TABLA", "Cuadro", "\u{420}\u{438}\u{441}.", "\u{56fe}", "\u{56f3}"]
     for word in words {
         let n = word.len()
         if line.len() > n && same_bytes(line[0..n], word) {
@@ -541,7 +551,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else {
                 let indented = row.x0 > p.x0 + 0.8 * body
                 let outdented = row.x0 < p.x0 - 0.8 * body && block.count > 1
-                joins = !ended && !indented && !outdented
+                joins = !ended && !outdented && (!indented || small && open)
             }
         }
         if broke && n > 0 && marker is .None && !apart && !apart_before && line[0] >= 'a' && line[0] <= 'z' {
@@ -661,7 +671,8 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
         return clear && followed && !sentence
     }
     // `3.2 Title` in the size of the text, with room above and below
-    if (depth >= 2 || b.set_off) && b.count == 1 && b.len <= 90 && last != '.' && followed {
+    let text_below = next < blocks.list.len() && (blocks.list[next].kind == BLOCK_PARAGRAPH && blocks.list[next].len >= 40 || section_depth(blocks.text.view_of()[blocks.list[next].at..blocks.list[next].at + blocks.list[next].len]) > depth)
+    if (depth >= 2 || b.set_off) && text_below && b.count == 1 && b.len <= 90 && last != '.' && followed {
         return clear && below > 0.45 * body
     }
     false

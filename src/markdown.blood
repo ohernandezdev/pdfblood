@@ -318,6 +318,23 @@ priv fn is_hidden(page: PageContent, words: WordList, w: Word) -> bool {
     (unseen + white) * 2 > w.count && !backed(page, x, y)
 }
 
+/// Whether all characters of the font are equally wide, as those of a typewriter face are. A few
+/// characters can be so by chance.
+priv fn has_one_width(f: Font) -> bool {
+    let n: u64 = 0
+    let width: f64 = 0.0
+    for w in f.widths {
+        if w > 0.0 {
+            if n > 0 && std.f64.abs(w - width) > 0.002 {
+                return false
+            }
+            width = w
+            n += 1
+        }
+    }
+    n >= 12
+}
+
 /// Bold faces that do not say so in the font's flags or by the word: Computer Modern, the free
 /// clones of Times and Helvetica, and the usual names of weights.
 priv fn names_bold(name: str) -> bool {
@@ -333,12 +350,11 @@ priv fn names_bold(name: str) -> bool {
 /// The words of the page as pieces, leaving out those inside the kept tables.
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
     let bold_fonts: Vec<bool> = []
+    let mono_fonts: Vec<bool> = []
     for f in fonts.fonts {
         bold_fonts.push(f.bold || names_bold(f.name))
+        mono_fonts.push(f.monospace || has_one_width(f))
     }
-    let turn = sheet.turn
-    let width = page.geometry.width
-    let height = page.geometry.height
     // where glyphs are drawn a second time to look bold
     let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
     mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
@@ -367,8 +383,9 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
-        let sideways = w.direction == 1 || w.direction == 3 || w.direction == 2 && turn != 0
-        if turn == 0 && sideways || turn != 0 && w.direction != turn || !w.upright && w.direction == 4 {
+        // a stamp across the page, but not vertical writing
+        let slanted = w.direction == 4 && w.count > 0 && !stands_vertical(page, fonts, words.members[w.first])
+        if w.direction == 1 || w.direction == 3 || slanted {
             // text that runs another way than the page's is set apart
             if turned.len() > 0 {
                 turned.push(' ')
@@ -393,7 +410,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
                 if bold_fonts[f] || c.shade & CHAR_STROKED != 0 || doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
                     bold += 1
                 }
-                if fonts.fonts[f].monospace {
+                if mono_fonts[f] {
                     mono += 1
                 }
             }
@@ -409,17 +426,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             top = base - 0.78 * size
             bottom = base + 0.22 * size
         }
-        // a page whose text runs up, down or upside down is turned to be read
-        let place = if turn == 1 {
-            Box4 { x0: height - w.bottom, x1: height - w.top, y0: w.x0, y1: w.x1 }
-        } else if turn == 3 {
-            Box4 { x0: w.top, x1: w.bottom, y0: width - w.x1, y1: width - w.x0 }
-        } else if turn == 2 {
-            Box4 { x0: width - w.x1, x1: width - w.x0, y0: height - w.bottom, y1: height - w.top }
-        } else {
-            Box4 { x0: w.x0, x1: w.x1, y0: top, y1: bottom }
-        }
-        sheet.pieces.push(Fragment { x0: place.x0, x1: place.x1, top: place.y0, bottom: place.y1, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
     }
 }
 
@@ -514,20 +521,9 @@ priv fn near_double(doubled: Map<u64, bool>, c: Char) -> bool {
     false
 }
 
-/// The way most of the page's text runs: 0 is across, else as `Char.direction`.
-priv fn main_turn(words: WordList) -> u8 {
-    let letters: [u64; 5] = [0u64, 0, 0, 0, 0]
-    let all: u64 = 0
-    for w in words.words {
-        letters[std.num.min(w.direction, 4).to_u64()] += w.len
-        all += w.len
-    }
-    for d in 1u64..4 {
-        if letters[d] * 5 > all * 4 {
-            return d.to_u8()
-        }
-    }
-    0
+priv fn stands_vertical(page: PageContent, fonts: FontStore, member: u32) -> bool {
+    let f = page.chars[member.to_u64()].font.to_u64()
+    f < fonts.fonts.len() && fonts.fonts[f].vertical
 }
 
 /// Whether the page is set in vertical writing, as Japanese and Chinese books are.
@@ -579,11 +575,7 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     }
     let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
     let sheet = Sheet {}
-    sheet.turn = if vertical { 4 } else { main_turn(words) }
-    if sheet.turn != 0 {
-        // tables are found in upright text only
-        kept.clear()
-    }
+    sheet.vertical = vertical
     let turned: Vec<u8> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
     let whole: Vec<u64> = []
@@ -622,9 +614,9 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     Parts { words, found, sheet, members, turned }
 }
 
-/// How high the page is when its text is upright.
+/// How high the page is as its text is read.
 priv fn reading_height(page: PageContent, sheet: Sheet) -> f64 {
-    if sheet.turn == 0 || sheet.turn == 2 { page.geometry.height } else { page.geometry.width }
+    if sheet.vertical { page.geometry.width } else { page.geometry.height }
 }
 
 /// The size the page's text is measured against: the document's, when the page uses it.
@@ -668,11 +660,17 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
         if page.failed is .Some(_) || page.chars.len() > 60_000 {
             continue
         }
-        let parts = try take_apart(page, store, o, page.geometry.box)
+        let turn = main_turn(page)
+        let box = page.geometry.box
+        if turn != 0 {
+            turn_page(mut page, turn)
+            box = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+        }
+        let parts = try take_apart(page, store, o, box)
         if parts is .Ok(got) {
             let height = reading_height(page, got.sheet)
             profile.survey(got.sheet, got.members, height, index)
-            if got.sheet.turn == 0 {
+            if !got.sheet.vertical {
                 collect_rules(page, mut got.sheet)
             }
             kept.push((index, move got, height))
@@ -694,10 +692,21 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     profile
 }
 
+/// Whether the item before or after this one starts with an asterisk too.
+priv fn starred(blocks: Blocks, i: u64) -> bool {
+    for k in [i.wrapping_sub(1), i + 1] {
+        if k < blocks.list.len() && blocks.list[k].kind == BLOCK_ITEM && blocks.text[blocks.list[k].at] == '*' {
+            return true
+        }
+    }
+    false
+}
+
 priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Parts, mut w: Writer) {
     let widths: Vec<u64> = []
     let before: u8 = 0
-    for b in blocks.list {
+    for i in 0..blocks.list.len() {
+        let b = blocks.list[i]
         let from = if b.kind == BLOCK_TABLE { 0u64 } else { b.at }
         let text = blocks.text.view_of()[from..from + b.len]
         if b.kind == BLOCK_TABLE {
@@ -712,6 +721,11 @@ priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Part
         } else if b.kind == BLOCK_CODE {
             w.separate(false)
             write_code(sheet, reading, b, mut w)
+        } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
+            // one asterisk alone marks a note, not a list
+            w.separate(false)
+            w.out.push_byte('\\')
+            w.out.push_bytes(text)
         } else if b.kind == BLOCK_ITEM {
             // references in brackets are entries of their own, not Markdown items
             let bracket = text[0] == '['
@@ -783,18 +797,24 @@ priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
     }
 }
 
-pub fn markdown_value(page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
-    let parts = take_apart(page, fonts, o, box)?
+pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
+    let turn = main_turn(page)
+    let area = box
+    if turn != 0 {
+        turn_page(mut page, turn)
+        area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+    }
+    let parts = take_apart(page, fonts, o, area)?
     settle_body(mut parts.sheet, profile)
     let height = reading_height(page, parts.sheet)
-    if parts.sheet.turn == 0 {
+    if !parts.sheet.vertical {
         collect_rules(page, mut parts.sheet)
         collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
     }
     let header = Reading {}
     let footer = Reading {}
     let rest = take_margins(parts.sheet, parts.members, height, profile, index, mut header, mut footer)
-    let free = if parts.sheet.turn != 0 { move rest } else { collect_frames(page, mut parts.sheet, rest) }
+    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
     let reading = Reading {}
     read_in_order(parts.sheet, free.view_of(), 0, mut reading)
     move_notes(parts.sheet, mut reading)

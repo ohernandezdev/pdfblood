@@ -58,9 +58,8 @@ pub struct Sheet {
     body_size: f64 = 10.0
     /// The page is mostly in a right to left script.
     rtl: bool = false
-    /// The way the text runs on the page, as `Char.direction`; the pieces are turned to be read. With 4,
-    /// vertical writing, they are single characters.
-    turn: u8 = 0
+    /// Set in vertical writing: the pieces are single characters, and the page lies on its side.
+    vertical: bool = false
     /// Horizontal rules: position, start and end.
     rules: Vec<Edge> = []
     /// These and the lower edges of boxes one line high.
@@ -266,6 +265,8 @@ priv struct Strip {
     solid: bool
     /// Ends in a colon, as the label of a field does.
     label: bool
+    /// Set in a typewriter face.
+    mono: bool = false
 }
 
 pub fn count_digits(t: [u8]) -> u64 {
@@ -361,7 +362,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false }
+            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -422,6 +423,7 @@ priv struct Flank {
     digits: u64 = 0
     labels: u64 = 0
     solid: u64 = 0
+    mono: u64 = 0
 }
 
 priv fn Flank.add(mut s: Flank, span: Strip) {
@@ -432,6 +434,9 @@ priv fn Flank.add(mut s: Flank, span: Strip) {
     }
     if span.solid {
         s.solid += 1
+    }
+    if span.mono {
+        s.mono += span.letters
     }
     let n = s.lines.len()
     if n > 0 && s.lines[n - 1].row == span.row && !span.solid {
@@ -530,6 +535,9 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
     n
 }
 
+/// The letters of a line of prose on average, short last lines included: three words.
+const PROSE: u64 = 16
+
 /// Whether two sides are read one after the other, and not across.
 priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let l = left.lines.len()
@@ -542,8 +550,9 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         return (left.solid > 0 || l >= 2) && (right.solid > 0 || r >= 2)
     }
     // a title or a note in the margin, beside running text
-    let (ll, rl) = (left.letters, right.letters)
-    if l == 1 && r >= 4 && rl >= 18 * r && !left.lines[0].label && left.digits * 2 < ll || r == 1 && l >= 4 && ll >= 18 * l && rl >= 10 && right.digits * 2 < rl {
+    // figures do not count: rows of numbers are no prose
+    let (ll, rl) = (left.letters - left.digits, right.letters - right.digits)
+    if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl {
         return true
     }
     if l < 2 || r < 2 {
@@ -556,7 +565,11 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let level = level_lines(left, right, em)
     let few = std.num.min(l, r)
     let apart = level * 2 < few
-    let prose = left.letters >= 18 * l && right.letters >= 18 * r
+    // code and the comments beside it
+    if !apart && left.mono == left.letters && right.mono == right.letters {
+        return false
+    }
+    let prose = ll >= PROSE * l && rl >= PROSE * r
     if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return false
     }
