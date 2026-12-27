@@ -19,8 +19,11 @@ pub struct InlineImage {
     jpeg: bool = false
 }
 
-/// The most that a Flate stream inside the content is unpacked to for its end.
-const MAX_INLINE: u64 = 16_000_000
+/// How far the end of an image is looked for, and how much it is unpacked to for that. Images written into the content
+/// are meant to be small (§8.9.7 speaks of 4 KB); the largest seen has 200 KB.
+const MAX_INLINE: u64 = 4_000_000
+/// What a Flate stream costs that turns out to be broken: how far it got is not known.
+const BROKEN_WORK: u64 = 1_000_000
 
 pub fn Interpreter.name_at(it: Interpreter, o: Operand) -> [u8] from { it } {
     it.bytes.view_of()[o.at.to_u64()..o.at.to_u64() + o.len.to_u64()]
@@ -128,7 +131,10 @@ priv fn jpeg_end(d: [u8], from: u64) -> Option<u64> {
 }
 
 /// Where the data that starts at `from` ends by its own account.
-priv fn told_end(d: [u8], from: u64, image: InlineImage) -> Option<u64> {
+///
+/// Every image of a page may ask for a search to the end of the content, so what is searched is taken off the work the
+/// file may take.
+priv fn told_end(mut doc: Document, all: [u8], from: u64, image: InlineImage) -> Option<u64> {
     if image.length > 0 {
         return .Some(from + image.length)
     }
@@ -136,15 +142,20 @@ priv fn told_end(d: [u8], from: u64, image: InlineImage) -> Option<u64> {
         let .Some(n) = image.plain_length() else { return .None }
         return .Some(from + n)
     }
+    if doc.work_left == 0 {
+        return .None
+    }
+    let d: [u8] = if all.len() - from > MAX_INLINE { all[..from + MAX_INLINE] } else { all }
     if image.filter == FILTER_FLATE {
         let options = std.compress.deflate.Options { max_out: MAX_INLINE, max_blocks: 1_000_000, size_hint: 0 }
         let out: Vec<u8> = []
         let done = try std.compress.deflate.inflate_zlib_prefix_into(d[from..], options, mut out)
         if done is .Ok(prefix) {
             if prefix is .Complete { consumed, .. } {
-                return .Some(from + consumed)
+                return if doc.spend(consumed + out.len()) { .Some(from + consumed) } else { .None }
             }
         }
+        let _ = doc.spend(BROKEN_WORK)
         return .None
     }
     if image.filter == FILTER_ASCIIHEX || image.filter == FILTER_ASCII85 {
@@ -152,13 +163,15 @@ priv fn told_end(d: [u8], from: u64, image: InlineImage) -> Option<u64> {
         while end < d.len() && d[end] != '>' {
             end += 1
         }
-        return if end < d.len() { .Some(end + 1) } else { .None }
+        return if doc.spend(end - from) && end < d.len() { .Some(end + 1) } else { .None }
     }
     if image.filter == FILTER_RUNLENGTH {
-        return run_length_end(d, from)
+        let end = run_length_end(d, from)
+        return if doc.spend((end ?? d.len()) - from) { end } else { .None }
     }
     if image.jpeg {
-        return jpeg_end(d, from)
+        let end = jpeg_end(d, from)
+        return if doc.spend((end ?? d.len()) - from) { end } else { .None }
     }
     .None
 }
@@ -203,13 +216,13 @@ priv fn reads_like_content(d: [u8], from: u64) -> bool {
 }
 
 /// The place after the `EI` of an image whose `ID` ends at `after`, and whether its own entries led there.
-priv fn inline_end(d: [u8], after: u64, image: InlineImage) -> (u64, bool) {
+priv fn inline_end(mut doc: Document, d: [u8], after: u64, image: InlineImage) -> (u64, bool) {
     // one white space byte ends `ID`; some writers put a whole line end
     let starts: [u64; 2] = [after + 1, after + 2]
     let from = if after + 1 < d.len() { after + 1 } else { d.len() }
     for k in 0u64..(if after + 1 < d.len() && d[after] == 13 && d[after + 1] == 10 { 2 } else { 1 }) {
         if starts[k] <= d.len() {
-            if told_end(d, starts[k], image) is .Some(end) {
+            if told_end(mut doc, d, starts[k], image) is .Some(end) {
                 if end <= d.len() {
                     if closing_mark(d, end) is .Some(place) {
                         return (place, true)

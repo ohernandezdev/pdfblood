@@ -165,6 +165,22 @@ def bombs() -> dict[str, bytes]:
     pages = [b"<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>"] * 2000
     kids = b" ".join(b"%d 0 R" % (4 + i) for i in range(len(pages)))
     out["shared-content-pages"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] >>" % kids, shared, *pages])
+    # inline images that each send the search for their end to the end of the content, or unpack to much
+    picture = b"BI /W 9 /H 9 /BPC 8 /CS /G /F /%s ID %s EI Q\n"
+    packed = zlib.compress(bytes(4_000_000), 9)
+    for name, code, data in (("hex", b"AHx", b"00"), ("runs", b"RL", b"\x7e"), ("jpeg", b"DCT", b"x"), ("flate", b"Fl", packed), ("broken-flate", b"Fl", packed[:-40] + b"\xff" * 40)):
+        one = picture % (code, data)
+        out[f"inline-ends-{name}"] = one_page(one * (40_000_000 // len(one)))
+    # a page of many parts, all one stream that breaks off near its end
+    broken = bytearray(zlib.compress(b" " * 200_000_000, 9))
+    broken[-3000:-2900] = b"\xff" * 100
+    parts = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [%s] >>" % (b"4 0 R " * 400)
+    out["contents-that-break"] = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", parts, b"<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream" % (len(broken), broken)])
+    # memberships that share one long list of layers, each asked for over and over
+    count = 20_000
+    names = b" ".join(b"/L%d << /Type /OCMD /OCGs 6 0 R /P /AllOn >>" % i for i in range(count))
+    marked = b"".join(b"/OC /L%d BDC EMC " % i for i in range(count))
+    out["layers-that-share-a-list"] = one_page(marked * 20, b"<< /Properties << %s >> >>" % names, [b"[" + b"7 0 R " * 100_000 + b"]", b"<< /Type /OCG >>"])
     out["empty"] = b""
     out["header-only"] = b"%PDF-1.7\n"
     out["garbage"] = bytes(random.Random(7).randbytes(1 << 20))
@@ -198,6 +214,9 @@ def annotation_bombs(rng: random.Random, each: int) -> dict[str, bytes]:
     out["a thousand boxes with one long appearance"] = noted(b"[" + b" ".join(note % (i % 700, i % 700 + 20, i, b"/AP << /N 6 0 R >>") for i in range(1000)) + b"]", [heavy])
     out["fifty thousand values in one place"] = noted(b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]", [])
     out["a value of a million letters"] = noted(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 6 0 R >>]", [stream(b"word " * 200000)])
+    out["ten thousand appearances of another long value"] = noted(b"[" + b"<< /Subtype /Widget /FT /Tx /Rect [72 72 172 92] /AP << /N 6 0 R >> /V 7 0 R >> " * 10_000 + b"]", [stream(b"BT /F1 9 Tf (shown) Tj ET", form), stream(b"word " * 200000)])
+    sizes = b" ".join(b"<< /Subtype /Stamp /Rect [72 700 172 720] /AP << /N %d 0 R >> >>" % (6 + i) for i in range(300))
+    out["stamps of every size"] = noted(b"[" + sizes + b"]", [stream(b"BT /F1 %.9f Tf %s ET" % (1.06 ** (i - 150), b"(xxxxxxxxxxxxxxxxxxxx) Tj " * 200), form) for i in range(300)])
     out["300 pages with a hundred thousand links"] = shared(b"4 0 R", [b"[" + b"<< /Subtype /Link /AP 0 >> " * 100_000 + b"]"])
     out["300 pages with fifty thousand values"] = shared(b"4 0 R", [b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]"])
     out["300 pages with a value of a million letters"] = shared(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 4 0 R >>]", [stream(b"word " * 200000)])

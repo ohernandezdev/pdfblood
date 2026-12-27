@@ -722,7 +722,8 @@ pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decode
 }
 
 /// What a broken Flate stream holds before the place where it breaks. The library gives nothing of data that is wrong, but
-/// it does of data that ends early: the longest beginning of the input that holds no fault is looked for by halves.
+/// it does of data that ends early: the longest beginning of the input that holds no fault is looked for by halves. Every
+/// try stops at the break if not before, so none takes more than the last good one, which is what they are charged.
 pub fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8> {
     let .Some(info) = doc.objs.stream_data(h) else { return [] }
     let status: u32 = 0
@@ -735,11 +736,15 @@ pub fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8>
         return []
     }
     let input = raw.view_of()[2..]
-    let options = std.compress.deflate.Options { max_out, max_blocks: 1_000_000_000, size_hint: 0 }
+    // the content of a page is not larger; a break in more than that is left alone
+    let most = std.num.min(max_out, 16_000_000)
+    let options = std.compress.deflate.Options { max_out: most, max_blocks: 1_000_000_000, size_hint: 0 }
     let best: Vec<u8> = []
     let good: u64 = 0
     let bad = input.len()
+    let tries: u64 = 0
     while bad - good > 1 {
+        tries += 1
         let middle = good + (bad - good) / 2
         let out: Vec<u8> = []
         let tried = try std.compress.deflate.inflate_prefix_into(input[..middle], options, 32768, mut out)
@@ -749,10 +754,8 @@ pub fn Document.before_break(mut doc: Document, h: u32, max_out: u64) -> Vec<u8>
         } else {
             bad = middle
         }
-        if !doc.spend(middle + best.len()) {
-            break
-        }
     }
+    let _ = doc.spend(tries * (good + best.len()))
     best
 }
 

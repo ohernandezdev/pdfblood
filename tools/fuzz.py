@@ -1287,6 +1287,11 @@ def main() -> None:
     global DRAWN
     DRAWN = args.drawn
     DOCS.extend(feature_docs(random.Random(0)))
+    # small files for inline images, maps, layers, annotations and fields
+    for p in sorted([*(ROOT / "tests" / "cases").glob("E*.pdf"), *(ROOT / "tests" / "cases").glob("N*.pdf")]):
+        doc = load_real(p.read_bytes())
+        if doc:
+            DOCS.append(doc)
     corpus = pathlib.Path(args.corpus)
     if corpus.is_dir():
         found = sorted(corpus.rglob("*.pdf"))
@@ -1298,7 +1303,7 @@ def main() -> None:
                     DOCS.append(doc)
     if args.pictures:
         found = sorted(corpus.rglob("*.pdf")) if corpus.is_dir() else []
-        gather_pictures([*sorted((ROOT / "tests" / "cases").glob("S*.pdf")), *found])
+        gather_pictures([*sorted((ROOT / "tests" / "cases").glob("S*.pdf")), *sorted((ROOT / "tests" / "pictures").glob("*.pdf")), *found])
         print("pictures:", {k.decode(): len(v) for k, v in PICTURES.items()})
     # derived once here, not in every worker
     for kind in CIPHERS:
