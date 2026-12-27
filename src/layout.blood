@@ -254,7 +254,7 @@ pub fn widest_row_gap(sheet: Sheet, order: [u32], row: Row) -> f64 {
 
 /// A stretch of a row without a gap that could be a column boundary.
 @derive(Copy)
-priv struct Strip {
+priv struct RowSpan {
     x0: f64
     x1: f64
     top: f64
@@ -337,8 +337,8 @@ const NARROW: f64 = 0.42
 
 /// Cuts the rows at gaps wider than their word spaces, and at narrower ones before a common edge. Where the letters of a line are spaced to
 /// fill it, its usual gap is wide too, so a boundary has to exceed twice that.
-priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
-    let spans: Vec<Strip> = []
+priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
+    let spans: Vec<RowSpan> = []
     let gaps: Vec<f64> = []
     let edges = common_edges(sheet, order, rows)
     for r in 0..rows.len() {
@@ -362,7 +362,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -418,7 +418,7 @@ priv struct Cut {
 
 /// One side of a possible boundary, line by line.
 priv struct Flank {
-    lines: Vec<Strip> = []
+    lines: Vec<RowSpan> = []
     letters: u64 = 0
     digits: u64 = 0
     labels: u64 = 0
@@ -426,7 +426,7 @@ priv struct Flank {
     mono: u64 = 0
 }
 
-priv fn Flank.add(mut s: Flank, span: Strip) {
+priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.letters += span.letters
     s.digits += span.digits
     if span.label {
@@ -594,7 +594,7 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
 }
 
 /// The best boundary of a set of spans.
-priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
+priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let em = sheet.body_size
     // where rows have gaps, near the text on either side: columns share an edge
     let places: Vec<f64> = []
@@ -645,7 +645,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
     }
     let best: Option<Cut> = .None
     for w in sheet.walls {
-        let beside: Vec<Strip> = []
+        let beside: Vec<RowSpan> = []
         for s in sorted {
             let middle = (s.top + s.bottom) * 0.5
             if middle > w.start && middle < w.end {
@@ -687,7 +687,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
             let ends = i == sorted.len()
             if !ends {
                 let s = sorted[i]
-                ends = s.x0 < x && s.x1 > x || i > from && ruled_between(sheet, x, em, ruled[i])
+                ends = s.x0 < x && s.x1 > x || i > from && rule_across(sheet, x, em, ruled[i])
             }
             if ends {
                 if i >= from + 2 {
@@ -711,7 +711,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
 }
 
 /// Whether one of the rules `range` runs across `x`: what is above it is read before what is below.
-priv fn ruled_between(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
+priv fn rule_across(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
     for k in range.0..range.1 {
         if sheet.rules[k].start < x - 2.0 * em && sheet.rules[k].end > x + 2.0 * em {
             return true
@@ -720,7 +720,7 @@ priv fn ruled_between(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool 
     false
 }
 
-priv fn sides_of(run: [Strip], x: f64) -> (Flank, Flank) {
+priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
     let left = Flank {}
     let right = Flank {}
     for s in run {
@@ -748,7 +748,7 @@ priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
 }
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64) -> Option<Cut> {
+priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64) -> Option<Cut> {
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column
