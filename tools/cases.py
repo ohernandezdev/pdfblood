@@ -499,9 +499,10 @@ def found_table_cases() -> None:
     found("A17-side-bar")
     found("A18-framed-list")
     found("M17-beside-lines")
-    # a drawing far beyond any page, where tenths of a point are lost; from the fuzzer
-    code, _, err = run("A19-far-out", "tables", "--json")
-    check("A19 no trap", code in (0, 6), (code, err[-300:]))
+    # from the fuzzer: a drawing far beyond any page, where tenths of a point are lost, and headings over rows that go
+    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells"):
+        code, _, err = run(name, "tables", "--json")
+        check(f"{name} no trap", code in (0, 6), (code, err[-300:]))
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)
