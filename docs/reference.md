@@ -227,7 +227,7 @@ decodes them (JPEG, JPEG 2000, JBIG2, fax and plain samples), finds rows of lett
 text already has. It takes about 10 ms a page, some 35 times as long as `inspect` alone. Pictures it cannot decode, and
 those beyond a file's limit of work, are judged as without it.
 
-Measured once on 265 pages from as many documents, none used for tuning, labelled by looking at them; 121 need OCR:
+Measured once on 265 pages from as many documents, none used for tuning, labelled by an AI that looked at them; 121 need OCR:
 
 | | needs OCR and missed | false alarms |
 |---|---|---|

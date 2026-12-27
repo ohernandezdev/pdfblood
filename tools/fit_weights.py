@@ -13,7 +13,7 @@ Where the examples behind the weights in src/ came from; neither the pages nor t
     Australia put into 670 of their own documents, found through the open crawl CC-MAIN-2021-31;
   - titles: the same tags in 200 of them; pages of DocLayNet 1.2 (CDLA-Permissive-1.0) and of opendataloader-bench and
     DP-Bench (Apache-2.0, MIT); public documents, documents made for the purpose, and 216 pages drawn at random from the
-    public web, whose titles were marked by hand for this.
+    public web, whose titles an AI marked for this.
 
 What is taken from a page is a label and the measures, numbers such as the size of a line against the text around it.
 
