@@ -586,6 +586,35 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
     true
 }
 
+/// Whether the page is set in vertical writing, as Japanese and Chinese books are.
+priv fn is_vertical(page: PageContent, fonts: FontStore) -> bool {
+    let down: u64 = 0
+    for c in page.chars {
+        let f = c.font.to_u64()
+        if f < fonts.fonts.len() && fonts.fonts[f].vertical && c.direction == 4 {
+            down += 1
+        }
+    }
+    down * 2 > page.chars.len()
+}
+
+/// The characters of a page in vertical writing as pieces, turned a quarter so that its columns are
+/// lines: they run down the page and follow each other from the right to the left.
+priv fn collect_vertical(page: PageContent, width: f64, mut sheet: Sheet) {
+    for c in page.chars {
+        let at = sheet.text.len()
+        let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if is_blank(t) || t.len() == 0 || c.shade & (CHAR_UNSEEN | CHAR_TINY) == CHAR_UNSEEN {
+            continue
+        }
+        for b in t {
+            sheet.text.push(b)
+        }
+        sheet.pieces.push(Fragment { x0: c.top, x1: c.bottom, top: width - c.x1, bottom: width - c.x0, size: c.x1 - c.x0, bold: false, mono: false, at, len: t.len(), rtl: false })
+    }
+    sheet.vertical = true
+}
+
 /// A page taken apart: its words, its tables, and the pieces of the running text.
 priv struct Parts {
     words: WordList
@@ -599,7 +628,8 @@ priv struct Parts {
 priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -> Parts fails { PdfError } {
     let found = find_tables(page, o.tables, box, o.rules)?
     let kept: Vec<u64> = []
-    for i in 0..found.tables.len() {
+    let vertical = is_vertical(page, fonts)
+    for i in 0..(if vertical { 0 } else { found.tables.len() }) {
         if real_table(found.tables[i]) {
             kept.push(i)
         }
@@ -615,7 +645,11 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
         }
     }
     kept = move whole
-    collect_pieces(page, words, fonts, found, kept, missing, mut sheet, mut turned)
+    if vertical {
+        collect_vertical(page, page.geometry.width, mut sheet)
+    } else {
+        collect_pieces(page, words, fonts, found, kept, missing, mut sheet, mut turned)
+    }
     sheet.body_size = body_size(sheet.pieces)
     join_initials(mut sheet)
     mark_tall(mut sheet)
@@ -796,13 +830,15 @@ priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
 pub fn markdown_value(page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
     let parts = take_apart(page, fonts, o, box)?
     settle_body(mut parts.sheet, profile)
-    collect_rules(page, mut parts.sheet)
-    collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
-    let height = page.geometry.height
+    let height = if parts.sheet.vertical { page.geometry.width } else { page.geometry.height }
+    if !parts.sheet.vertical {
+        collect_rules(page, mut parts.sheet)
+        collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
+    }
     let header = Reading {}
     let footer = Reading {}
     let rest = take_margins(parts.sheet, parts.members, height, profile, index, mut header, mut footer)
-    let free = collect_frames(page, mut parts.sheet, rest)
+    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
     let reading = Reading {}
     read_in_order(parts.sheet, free.view_of(), 0, mut reading)
     move_notes(parts.sheet, mut reading)
