@@ -213,6 +213,38 @@ def second_process(first: int, worked: float) -> int | None:
     return None
 
 
+def records_of(out: bytes, killed: str) -> list[dict]:
+    """The records in JSON output of a run whose reading process was killed on the file `killed`.
+
+    A process killed while a page goes through the pipe leaves the first part of that page written, and the error of the
+    file is put right behind it. That one line is no JSON; docs/robustness.md says so. Whether a kill falls into that
+    moment is chance, so the line is taken for the error in it, but only one, only of that file, and only if it is just that:
+    the beginning of the file's output with the whole error behind it. Anything else fails here."""
+    records, broken = [], 0
+    name = json.dumps(killed)
+    for line in out.decode().splitlines():
+        try:
+            records.append(json.loads(line))
+            continue
+        except ValueError:
+            broken += 1
+        page, whole = f'{{"file":{name},"page":', f'{{"file":{name},"pages":['
+        at = line.rfind(page + "null,")
+        if at > 0:
+            # --jsonl: part of the record of a page, then the record of the error
+            begun, record = line[:at], json.loads(line[at:])
+            check("a broken line begins as a page of the killed file", begun.startswith(page) or page.startswith(begun), line[:200])
+        else:
+            # --json: the list of pages, cut, then its end
+            at = line.rfind('],"error":')
+            check("a broken line begins as the killed file", at > 0 and line.startswith(whole), line[:200])
+            record = {"file": killed, **json.loads("{" + line[at + 2 :])}
+        check("a broken line ends with the error", record["file"] == killed and record["error"]["code"] == "internal_error", line[-300:])
+        records.append(record)
+    check("one broken line at most", broken <= 1, broken)
+    return records
+
+
 def faults() -> None:
     """A process that dies while it reads takes nothing of the other files with it, and what is out is not written twice."""
     crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(120_000)) + b"ET"), b"/Filter /FlateDecode ")
@@ -251,11 +283,11 @@ def faults() -> None:
                     check(f"a file that kills is given up {form} {jobs}", p.returncode == 7 and err.count(b"internal_error") == 1, (p.returncode, err))
                     check(f"the others are whole {form} {jobs}", b"first" in out and b"last" in out and out.count(b"before") <= 1, out[:300])
                     if form == ["--jsonl"]:
-                        records = [json.loads(line) for line in out.splitlines()]
+                        records = records_of(out, slow)
                         pages = [(r["file"], r["page"]) for r in records]
                         check(f"each page once {jobs}", len(set(pages)) == len(pages) and [r["file"] for r in records if r["error"]] == [slow], pages)
                     if form == ["--json"]:
-                        check(f"valid JSON {jobs}", [json.loads(line)["file"] for line in out.splitlines()] == [first, slow, last], out[:300])
+                        check(f"valid JSON {jobs}", [r["file"] for r in records_of(out, slow)] == [first, slow, last], out[:300])
     # when the first process is gone nobody waits for the second
     p = subprocess.Popen([BIN, "text", slow], stdout=subprocess.DEVNULL, env=env)
     pid = second_process(p.pid, 0.05)
