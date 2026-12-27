@@ -48,7 +48,7 @@ def main() -> None:
     check("chosen page", code == 0 and "first page" not in out and "<!-- page 2 -->" in out, out)
 
     # a long file: outline, then pages up to the limit, then commands that give exactly the rest
-    long = write("read long's.pdf", document([tall(title_of(i).encode(), 30, b"alpha%d" % i) for i in range(1, 61)]))
+    long = write("read long's.pdf", document([tall(title_of(i).encode(), 34, b"alpha%d" % i) for i in range(1, 61)]))
     code, out, err = run("read", long)
     check("limit kept", code == 0 and len(out.encode()) <= LIMIT, (code, len(out)))
     check("outline", f"60: {title_of(60)}" in out and out.index(f"60: {title_of(60)}") < out.index("<!-- page 1 -->"), out[:1500])
@@ -82,11 +82,11 @@ def main() -> None:
     check("the limit is repeated", rest[rest.index("--max-bytes") + 1] == "8000", rest)
     check("no limit", code == 0 and next_commands(out) == [], out[-300:])
 
-    # one page larger than the limit is cut at a line, said, and the command given returns all of it
+    # one page larger than the limit, however short the path of the file, is cut at a line, said, and the command given returns all of it
     code, out, _ = run("read", long, "--pages", "5", "--max-bytes", "1000")
-    check("cut page", len(out.encode()) <= 1000 and title_of(5) in out and "line 29" not in out and "cut" in out, out)
+    check("cut page", len(out.encode()) <= 1000 and title_of(5) in out and "line 33" not in out and "cut" in out, out)
     whole = follow(next_commands(out)[0])[1]
-    check("the whole page", "line 29" in whole and next_commands(whole) == [], whole)
+    check("the whole page", "line 33" in whole and next_commands(whole) == [], whole)
 
     # searching
     code, out, _ = run("read", long, "--find", "ALPHA37 line 4 ")

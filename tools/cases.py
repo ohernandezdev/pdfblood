@@ -323,6 +323,13 @@ def annotation_cases() -> None:
     text("N14-too-long", "Page.\n012345678 next", "Page.")
     code, out, err = run("N14-too-long", "text")
     check("N14 is said", code == 0 and "7 characters of form fields or notes lie outside their box" in err, err)
+    # values in columns, and in a table without rules, stand where the page shows them
+    _, out, _ = run("N15-columns", "text")
+    check("N15 columns", "say\nTenant: Ada Lovelace\nline to" in out and "say\nLandlord: Charles Babbage\nline to" in out and out.index("Landlord") > out.rindex("Tenant") + 200, out)
+    rows = [["Room", "Rent", "Paid"], ["Kitchen", "120", "yes"], ["Attic", "75", "no"], ["Cellar", "40", "yes"]]
+    check("N15 table", page("N15-columns", "tables").get("tables") == [rows], page("N15-columns", "tables"))
+    _, out, _ = run("N15-columns", "markdown")
+    check("N15 markdown", "| Kitchen | 120 | yes |" in out and "Tenant: Ada Lovelace line to" in out, out)
     check("N13 a picture in a stamp", got.get("images") == 1 and got.get("ocr_areas") == [], got)
 
 
@@ -483,9 +490,10 @@ def found_table_cases() -> None:
     found("A17-side-bar")
     found("A18-framed-list")
     found("M17-beside-lines")
-    # a drawing far beyond any page, where tenths of a point are lost; from the fuzzer
-    code, _, err = run("A19-far-out", "tables", "--json")
-    check("A19 no trap", code in (0, 6), (code, err[-300:]))
+    # from the fuzzer: a drawing far beyond any page, where tenths of a point are lost, and headings over rows that go
+    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells"):
+        code, _, err = run(name, "tables", "--json")
+        check(f"{name} no trap", code in (0, 6), (code, err[-300:]))
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)

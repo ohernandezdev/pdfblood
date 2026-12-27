@@ -127,6 +127,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `gap` | the gap that splits words follows the size and letter spacing of each line, not a fixed 3 pt; beside Chinese and Japanese characters it is wider, and labels set half a size apart stay whole |
 | `columns` | `text` reads columns one after another |
 | `direction` | rotated, upside-down and mirrored text reads in its own direction |
+| `right-to-left` | Hebrew and Arabic words are given in reading order, whichever way the file draws them |
 | `baseline` | subscripts and superscripts join their line; a superscript over a subscript stays apart; a footnote mark is a word of its own |
 | `fake-bold` | glyphs drawn twice almost in place count once |
 | `empty-glyph` | glyphs without text make no empty words |
@@ -134,7 +135,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `char-spacing`, `quote-line`, `form-state`, `vertical-metrics`, `string-escapes`, `odd-hex`, `fill-F`, `cmap4` | as ISO 32000 and OpenType say (`Tc` after every glyph, `"` moves to the next line, forms inherit the text state, ...) |
 | `base14-widths`, `symbol-encoding`, `missing-widths`, `missing-font`, `embedded-cmap`, `winansi-bullet`, `cid-fallback` | widths and characters from the file (or a stated estimate) where pdfplumber ignores them or has none |
 | `page-origin`, `box-order` | the top left corner of the page is (0, 0), whatever the MediaBox |
-| `crop-box` | text outside the CropBox is kept and said on standard error |
+| `crop-box` | `text`, `words` and `markdown` leave out what lies outside the CropBox and say so on standard error; `chars` keeps it |
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
 | `auto-tables` | tables are found from rules, shading and the alignment of the text together (see [tables](#tables)); off, only ruled cells are, which is pdfplumber's `lines` |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
@@ -177,8 +178,8 @@ what its columns and rows are:
 - A heading over several columns fills the first of them; the others are `null` in JSON and empty in CSV. Rows with
   only a label are kept as rows.
 - A currency sign goes with its amount, and the dots that lead from a label to its figure are left out.
-- Paragraphs in columns, lists of contents, charts, frames around text and grids of one column are not tables. Blank
-  rows and columns of a drawn form are not all kept.
+- Paragraphs in columns, lists of contents, numbered lists set in columns, charts, frames around text and grids of one
+  column are not tables. Blank rows and columns of a drawn form are not all kept.
 - Tables on a page whose text runs up or down are read as the page is meant to be held.
 - A table that goes on from the last one of the page before is a table of its own that says so: `(continues page 1
   table 1)` in plain output, `"continues_page"` in JSON, a note on standard error with `--csv`. Nothing is joined.
@@ -277,7 +278,8 @@ under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. The cryptog
 unaudited.
 
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
-damages bytes of good files and lists every run that loses text without saying so.
+damages bytes of good files and lists every run that loses text without saying so. `fuzz.py --drawn` makes pages crowded
+with rules, shades and words, and `fuzz.py --pictures` damages pictures.
 
 Not implemented: rendering, OCR, writing PDFs, the structure tree, certificate encryption.
 
