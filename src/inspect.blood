@@ -38,6 +38,8 @@ const FULL_LAYER: u64 = 50
 /// Letters in annotations from which leaving them out loses something.
 const FEW_NOTE_LETTERS: u64 = 20
 const MAX_ANNOTATIONS: u64 = 5000
+/// Bytes of the drawings of annotations that are read on a page.
+const MAX_APPEARANCES: u64 = 4_000_000
 const MAX_LISTED: u64 = 64
 
 /// A large picture: the share of the page it covers, the readable characters over it, and what it
@@ -212,43 +214,75 @@ priv fn add_area(mut areas: Vec<OcrArea>, reason: u8, box: Box4) {
     }
 }
 
+/// About how many letters the strings of a content stream hold.
+priv fn letters_shown(d: [u8]) -> u64 {
+    let n: u64 = 0
+    let digits: u64 = 0
+    let depth: u64 = 0
+    let hex = false
+    loop (i: u64 = 0) {
+        if i >= d.len() {
+            break
+        }
+        let c = d[i]
+        if depth > 0 {
+            if c == 92 {
+                n += 1
+                continue(i + 2)
+            }
+            if c == '(' {
+                depth += 1
+            } else if c == ')' {
+                depth -= 1
+            } else if c > 32 {
+                n += 1
+            }
+        } else if c == '(' {
+            depth = 1
+        } else if c == '<' {
+            hex = i + 1 < d.len() && d[i + 1] != '<'
+            if !hex {
+                continue(i + 2)
+            }
+        } else if c == '>' {
+            hex = false
+        } else if hex {
+            digits += 1
+        }
+        continue(i + 1)
+    }
+    // written in hexadecimal, a letter usually takes two bytes
+    n + digits / 4
+}
+
 /// Finds text that is shown by annotations and form fields, which the page's text leaves out.
 priv fn annotation_text(mut doc: Document, page: PageContent, dict: u32, mut areas: Vec<OcrArea>) {
     let list = doc.get(dict, "Annots")
     let count = doc.objs.array_len(list)
     let found: Vec<Box4> = []
     let letters: u64 = 0
+    let left = MAX_APPEARANCES
+    let broken = doc.broken_hits
     let g = page.geometry
     for i in 0..(if count > MAX_ANNOTATIONS { MAX_ANNOTATIONS } else { count }) {
         let note = doc.item(list, i)
         let flags = doc.get_int(note, "F") ?? 0
-        // hidden, not for the screen, or without an appearance to show
-        if flags < 0 || flags & 34 != 0 || doc.objs.dict_of(doc.get(note, "AP")) == 0 {
+        // hidden, or not for the screen
+        if flags < 0 || flags & 34 != 0 {
             continue
         }
-        let subtype = doc.get(note, "Subtype")
-        let shown: u32 = 0
-        if doc.objs.is_name(subtype, "FreeText") {
-            shown = doc.get(note, "Contents")
-        } else if doc.objs.is_name(subtype, "Widget") {
-            // a field and its box on the page are one dictionary, or the box names its field
-            let field = note
-            let kind = doc.get(field, "FT")
-            if doc.objs.is_null(kind) {
-                field = doc.get(note, "Parent")
-                kind = doc.get(field, "FT")
-            }
-            if doc.objs.is_name(kind, "Tx") || doc.objs.is_name(kind, "Ch") {
-                shown = doc.get(field, "V")
-            }
-        }
-        if doc.objs.kind(shown) != .Text {
+        let shown = doc.get(doc.get(note, "AP"), "N")
+        // a choice of appearances belongs to a check box; a popup shows only when asked for
+        if doc.objs.kind(shown) != .Stream || doc.objs.is_name(doc.get(note, "Subtype"), "Popup") {
             continue
         }
-        let words = text_string(doc.objs.bytes(shown).to_vec().view_of())
-        for c in words.chars() {
-            letters += if c > 32 { 1 } else { 0 }
+        let drawn = doc.decode_stream(shown, left).data
+        left -= drawn.len()
+        let n = letters_shown(drawn.view_of())
+        if n == 0 {
+            continue
         }
+        letters += n
         let rect = doc.get(note, "Rect")
         if doc.objs.array_len(rect) != 4 {
             continue
@@ -265,6 +299,8 @@ priv fn annotation_text(mut doc: Document, page: PageContent, dict: u32, mut are
         let by = m.b * v[2] + m.d * v[3] + m.f
         found.push(g.output(std.f64.min(ax, bx), std.f64.min(ay, by), std.f64.max(ax, bx), std.f64.max(ay, by)))
     }
+    // only looked at: the page's text does not miss it
+    doc.broken_hits = broken
     // a word or a date is no real part of a page
     if letters >= FEW_NOTE_LETTERS {
         for b in found {
