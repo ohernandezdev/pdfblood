@@ -61,6 +61,12 @@ def main() -> None:
     check("more than one round", rounds > 1, rounds)
     check("no outline for chosen pages", "Outline" not in out, out[:300])
 
+    # a running title and page numbers do not hide what the pages are about
+    plain = [stream(b"BT /F1 4 Tf 10 190 Td (The Annual Book page %d) Tj 0 -12 Td (Topic %s starts) Tj 0 -12 Td %s ET" % (i, b"abcdefghij"[i % 10 : i % 10 + 1] * 3, b"(more words in this line) Tj 0 -5 Td " * 33)) for i in range(1, 61)]
+    code, out, _ = run("read", write("read-running.pdf", document(plain)))
+    outline = out[: out.index("<!-- page 1 -->")]
+    check("running title once", outline.count("Annual Book") == 1 and "12: Topic ccc starts" in outline, outline[:1500])
+
     # a choice of pages that does not fit goes on with what is left of that choice
     code, out, _ = run("read", long, "--pages", "3,10-40,50", "--max-bytes", "8000")
     rest = next_commands(out)[0]

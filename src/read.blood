@@ -152,6 +152,8 @@ priv fn safe_text(raw: [u8]) -> Vec<u8> {
             for c in std.bytes.of_str("&lt;") {
                 out.push(c)
             }
+        } else if b == 0 {
+            // some fonts give NUL for a glyph without a character: there is nothing to show
         } else if (b < 32 && b != '\n' && b != '\t') || b == 127 || (b == 0xc2 && i + 1 < raw.len() && raw[i + 1] < 0xa0) {
             let code = b
             if b == 0xc2 {
@@ -302,8 +304,53 @@ priv fn short_title(text: [u8]) -> str {
     title
 }
 
-/// Adds a page's headings, or its first words, and its count of tables.
-priv fn outline_page(text: [u8], page: u64, mut entries: Vec<OutlineEntry>, mut last: str) {
+/// What the last pages had: running titles repeat, on every page or on every other one.
+priv struct Running {
+    /// Headings as they are, by page.
+    titles: Vec<Vec<str>> = [[], []]
+    /// The first lines of text without digits and punctuation, so that a page number does not count.
+    lines: Vec<Vec<str>> = [[], []]
+}
+
+/// Running titles stand in the first lines of a page.
+const RUNNING_LINES: u64 = 3
+
+/// A line without ASCII digits, spaces and punctuation, nor dashes: what a running title keeps from
+/// page to page.
+priv fn letters_of(line: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line[i]
+        // U+2010 to U+201F: dashes and quotes
+        if b == 0xe2 && i + 2 < line.len() && line[i + 1] == 0x80 && line[i + 2] >= 0x90 && line[i + 2] <= 0x9f {
+            i += 3
+            continue
+        }
+        if b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+            out.push(b)
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn seen_in(pages: Vec<Vec<str>>, what: str) -> bool {
+    for list in pages {
+        for s in list {
+            if s == what {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Adds a page's headings, or its first words, and its count of tables. Running titles are left out
+/// after their first page.
+priv fn outline_page(text: [u8], page: u64, mut entries: Vec<OutlineEntry>, mut running: Running) {
+    let titles: Vec<str> = []
+    let firsts: Vec<str> = []
     let before = entries.len()
     let words: str = ""
     let tables: u64 = 0
@@ -326,15 +373,22 @@ priv fn outline_page(text: [u8], page: u64, mut entries: Vec<OutlineEntry>, mut 
         let level = if fenced { 0u64 } else { hashes(line) }
         if level > 0 {
             let title = short_title(line[level + 1..])
-            // a running title repeats on every page
-            if title != last {
-                last = title.clone()
-                entries.push(OutlineEntry { page, level, text: title, tables: 0 })
+            if !seen_in(running.titles, title) && !titles.contains(title) {
+                entries.push(OutlineEntry { page, level, text: title.clone(), tables: 0 })
             }
-        } else if words.len() == 0 && line.len() > 0 && !starts(line, "|") {
-            words = short_title(line)
+            titles.push(title)
+        } else if (words.len() == 0 || firsts.len() < RUNNING_LINES) && line.len() > 0 && !starts(line, "|") {
+            let letters = letters_of(line)
+            if words.len() == 0 && letters.len() > 0 && !seen_in(running.lines, letters) {
+                words = short_title(line)
+            }
+            if firsts.len() < RUNNING_LINES {
+                firsts.push(letters)
+            }
         }
     }
+    running.titles = [running.titles[1].clone(), titles]
+    running.lines = [running.lines[1].clone(), firsts]
     if entries.len() == before {
         entries.push(OutlineEntry { page, level: 7, text: words, tables })
     } else {
@@ -663,7 +717,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     let whole_file = o.pages.len() == 0
     let blocks: Vec<PageBlock> = []
     let entries: Vec<OutlineEntry> = []
-    let title: str = ""
+    let running = Running {}
     let held: u64 = 0
     let complete = true
     let hits: Vec<u8> = []
@@ -698,7 +752,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
             continue
         }
         if whole_file && entries.len() < MAX_OUTLINE_ENTRIES {
-            outline_page(page.text.view_of(), number, mut entries, mut title)
+            outline_page(page.text.view_of(), number, mut entries, mut running)
         }
         if !complete {
             continue
