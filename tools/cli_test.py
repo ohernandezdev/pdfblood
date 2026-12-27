@@ -1,0 +1,237 @@
+"""End-to-end tests of the command line on small PDFs built here: output, errors, exit statuses."""
+
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BIN = str(ROOT / "pdfblood")
+WORK = ROOT / "build" / "cli"
+
+
+def pdf(objects: list[bytes], trailer: bytes = b"") -> bytes:
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R %s>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, trailer, start)
+    return bytes(out)
+
+
+def stream(data: bytes, filters: bytes = b"") -> bytes:
+    return b"<< /Length %d %s>>\nstream\n%s\nendstream" % (len(data), filters, data)
+
+
+def document(contents: list[bytes], trailer: bytes = b"") -> bytes:
+    """One page per content stream object body, all with Helvetica as F1."""
+    n = len(contents)
+    kids = b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(n))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 200 200] >>" % (kids, n),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, content in enumerate(contents):
+        objects.append(b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Resources << /Font << /F1 3 0 R >> >> >>" % (5 + 2 * i))
+        objects.append(content)
+    return pdf(objects, trailer)
+
+
+def text_page(words: bytes) -> bytes:
+    return stream(b"BT /F1 10 Tf 20 100 Td (%s) Tj ET" % words)
+
+
+GRID = stream(
+    b"20 20 m 180 20 l S 20 60 m 180 60 l S 20 100 m 180 100 l S "
+    b"20 20 m 20 100 l S 100 20 m 100 100 l S 180 20 m 180 100 l S "
+    b'BT /F1 10 Tf 25 75 Td (a, "b") Tj 80 0 Td (c) Tj -80 -40 Td (d) Tj ET'
+)
+
+passed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed
+    if not condition:
+        sys.exit(f"cli test failed: {name}: {detail!r}")
+    passed += 1
+
+
+def rc4(key: bytes, data: bytes) -> bytes:
+    s, j, out = list(range(256)), 0, bytearray()
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) % 256
+        s[i], s[j] = s[j], s[i]
+    a = b = 0
+    for c in data:
+        a = (a + 1) % 256
+        b = (b + s[a]) % 256
+        s[a], s[b] = s[b], s[a]
+        out.append(c ^ s[(s[a] + s[b]) % 256])
+    return bytes(out)
+
+
+def locked_document(password: bytes) -> bytes:
+    """One page encrypted with the 40-bit standard handler (revision 2), `password` as user password."""
+    pad = bytes.fromhex("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a")
+    file_id, owner, p = b"0123456789abcdef", bytes(32), -4
+    key = hashlib.md5((password + pad)[:32] + owner + (p & 0xFFFFFFFF).to_bytes(4, "little") + file_id).digest()[:5]
+    content = b"BT /F1 10 Tf 20 100 Td (opened) Tj ET"
+    object_key = hashlib.md5(key + (5).to_bytes(3, "little") + (0).to_bytes(2, "little")).digest()[:10]
+    encrypt = b"<< /Filter /Standard /V 1 /R 2 /P %d /O <%s> /U <%s> >>" % (p, owner.hex().encode(), rc4(key, pad).hex().encode())
+    return pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            stream(rc4(object_key, content)),
+            encrypt,
+        ],
+        b"/Encrypt 6 0 R /ID [<%s> <%s>] " % (file_id.hex().encode(), file_id.hex().encode()),
+    )
+
+
+def run(*args: str, password: str | None = None) -> tuple[int, str, str]:
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    if password is not None:
+        env["PDFBLOOD_PASSWORD"] = password
+    p = subprocess.run([BIN, *args], capture_output=True, timeout=30, env=env)
+    return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+
+def write(name: str, data: bytes) -> str:
+    path = WORK / name
+    path.write_bytes(data)
+    return str(path)
+
+
+def main() -> None:
+    WORK.mkdir(parents=True, exist_ok=True)
+    two = write("two.pdf", document([text_page(b"first page"), text_page(b"second page")]))
+
+    check("text", run("text", two) == (0, "first page\n\x0csecond page\n", ""), run("text", two))
+    code, out, _ = run("text", two, "--pages", "2", "--json")
+    check("text json", code == 0 and json.loads(out) == {"pages": [{"page": 2, "text": "second page"}]}, out)
+    code, out, _ = run("words", two, "--pages=1", "--json")
+    words = json.loads(out)["pages"][0]["words"]
+    check("words json", [w["text"] for w in words] == ["first", "page"] and words[0]["x0"] == 20.0, words)
+    code, out, _ = run("words", two, "--pages", "1")
+    check("words tsv", code == 0 and out.startswith("1\t20.0\t") and out.splitlines()[0].endswith("\tfirst"), out)
+    code, out, _ = run("info", two, "--json")
+    info = json.loads(out)
+    check("info", info["page_count"] == 2 and info["pages"][0] == {"page": 1, "width": 200.0, "height": 200.0, "rotation": 0, "has_text": True}, info)
+
+    grid = write("grid.pdf", document([GRID]))
+    code, out, _ = run("tables", grid, "--json")
+    check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
+    code, out, _ = run("tables", grid, "--csv")
+    check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
+    code, out, _ = run("tables", grid)
+    check("tables plain", out == '# page 1 table 1\na, "b" | c\nd | \n', out)
+    code, out, _ = run("tables", grid, "--strategy", "text", "--json")
+    check("tables text strategy", code == 0 and "tables" in json.loads(out)["pages"][0], out)
+
+    # settings and crop, under pdfplumber's names
+    code, out, _ = run("words", two, "--pages", "1", "--set", "x_tolerance=10", "--json")
+    check("x_tolerance", [w["text"] for w in json.loads(out)["pages"][0]["words"]] == ["first", "page"], out)
+    code, out, _ = run("words", two, "--pages", "1", "--set", "keep_blank_chars=true", "--json")
+    check("keep_blank_chars", [w["text"] for w in json.loads(out)["pages"][0]["words"]] == ["first page"], out)
+    code, out, _ = run("text", two, "--pages", "1", "--layout")
+    check("layout", code == 0 and len(out.splitlines()) == 14 and out.splitlines()[7].strip() == "first page", out)
+    code, out, _ = run("text", two, "--pages", "1", "--crop", "0,0,200,50")
+    check("crop away", (code, out) == (0, "\n"), (code, out))
+    code, out, err = run("text", two, "--crop", "0,0,900,900", "--json")
+    check("crop outside", code == 6 and json.loads(out)["pages"][0]["error"]["code"] == "bad_crop", (code, out, err))
+    code, out, _ = run("tables", grid, "--set", "vertical_strategy=explicit", "--set", "explicit_vertical_lines=20,180", "--json")
+    check("explicit lines", json.loads(out)["pages"][0]["tables"] == [[['a, "b" c'], ["d"]]], out)
+    for args in (["--set", "nonsense=1"], ["--set", "snap_tolerance=-1"], ["--set", "snap_tolerance"], ["--set", "vertical_strategy=explicit"], ["--crop", "1,2,3"]):
+        code, out, err = run("tables", grid, *args)
+        check(f"usage {args}", code == 2 and out == "" and "error[usage]" in err, (code, err))
+
+    code, _, err = run()
+    check("no arguments", code == 2, code)
+    code, out, _ = run("--help")
+    check("help", code == 0 and "usage:" in out, out)
+    code, out, _ = run("--licenses")
+    for needed in ("MIT", "Jeremy Singer-Vine", "Yusuke Shinyama", "Core 14", "MODIFIED", "BSD", "Redistributions in binary form", "Unicode License"):
+        check(f"licences name {needed}", code == 0 and needed in out, out[:200])
+    for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["text", two, two]):
+        code, out, err = run(*args)
+        check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
+    code, _, err = run("text", two, "--pages", "9")
+    check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
+    code, _, err = run("text", str(WORK / "missing.pdf"))
+    check("missing file", code == 3 and "error[io_error]" in err, (code, err))
+    code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
+    check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
+    code, out, err = run("text", write("empty.pdf", b""))
+    check("empty file", code == 4 and "error[invalid_pdf]" in err, (code, err))
+
+    locked = write("locked.pdf", document([text_page(b"x")], b"/Encrypt << /Filter /Standard >> "))
+    code, out, err = run("text", locked)
+    check("encrypted", code == 5 and out == "" and "error[encrypted]" in err, (code, out, err))
+    code, out, _ = run("info", locked, "--json")
+    check("encrypted info", code == 0 and json.loads(out)["encrypted"] is True, out)
+
+    secret = write("password.pdf", locked_document(b"open sesame"))
+    code, out, err = run("text", secret)
+    check("password needed", code == 5 and out == "" and "PDFBLOOD_PASSWORD" in err, (code, out, err))
+    code, out, err = run("text", secret, password="wrong")
+    check("wrong password", code == 5 and "does not open" in err, (code, out, err))
+    check("right password", run("text", secret, password="open sesame") == (0, "opened\n", ""), run("text", secret, password="open sesame"))
+    code, out, _ = run("info", secret, "--json", password="open sesame")
+    check("decrypted info", code == 0 and json.loads(out)["encrypted"] is True and json.loads(out)["page_count"] == 1, out)
+    empty = write("empty-password.pdf", locked_document(b""))
+    check("empty password", run("text", empty) == (0, "opened\n", ""), run("text", empty))
+
+    # a broken page is reported and the other pages are still printed
+    bad = write("bad-page.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode "), stream(b"x", b"/Filter /Bogus ")]))
+    code, out, err = run("text", bad, "--json")
+    pages = json.loads(out)["pages"]
+    check("bad page status", code == 6 and "page 2" in err and "page 3" in err, (code, err))
+    check("bad page fields", pages[0] == {"page": 1, "text": "fine"} and pages[1]["error"]["code"] == "damaged_stream" and pages[2]["error"]["code"] == "unsupported_feature" and "text" not in pages[2], pages)
+
+    font = b"<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /NoSuchCollection-H /DescendantFonts [<< /Subtype /CIDFontType0 /BaseFont /A >>] >>"
+    missing = write("cmap.pdf", pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", stream(zlib.compress(b"BT /F1 9 Tf (abc) Tj ET"), b"/Filter /FlateDecode "), font]))
+    code, out, err = run("text", missing, "--json")
+    check("missing CMap is reported", code == 6 and json.loads(out)["pages"][0]["error"]["code"] == "unsupported_feature", (code, out, err))
+
+    # what cannot be read is said, not left out quietly
+    whole = zlib.compress(b"BT /F1 9 Tf 20 100 Td (partial text here) Tj ET" * 40)
+    cut = write("truncated-stream.pdf", document([stream(whole[: len(whole) // 2], b"/Filter /FlateDecode ")]))
+    code, out, err = run("text", cut, "--json")
+    check("truncated stream", code == 6 and json.loads(out)["pages"][0]["error"]["code"] == "damaged_stream", (code, out, err))
+
+    catalog = b"<< /Type /Catalog /Pages 2 0 R >>"
+    page = b"<< /Type /Page /Contents 9 0 R >>"
+    gone = write("missing-content.pdf", pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page]))
+    code, out, err = run("text", gone, "--json")
+    check("missing content", code == 6 and json.loads(out)["pages"][0]["error"]["code"] == "damaged_stream", (code, out, err))
+
+    lost = write("lost-page.pdf", pdf([catalog, b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>", b"<< /Type /Page >>"]))
+    code, out, err = run("text", lost, "--json")
+    check("lost page", code == 6 and "page tree" in err and len(json.loads(out)["pages"]) == 1, (code, out, err))
+
+    none = write("no-pages.pdf", pdf([catalog, b"<< /Type /Pages /Kids [] /Count 0 >>"]))
+    code, out, err = run("text", none)
+    check("no pages", code == 4 and out == "" and "no readable pages" in err, (code, out, err))
+
+    data = document([text_page(b"still here")])
+    broken = write("broken-xref.pdf", data[: data.rindex(b"startxref")] + b"startxref\n3\n%%EOF\n")
+    code, out, err = run("text", broken)
+    check("rebuilt xref warns", (code, out) == (0, "still here\n") and "warning" in err, (code, out, err))
+
+    print(f"cli tests: {passed} passed")
+
+
+if __name__ == "__main__":
+    main()
