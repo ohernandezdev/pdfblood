@@ -999,3 +999,90 @@ pub fn find_tables(page: PageContent, settings: TableSettings, box: Box4, rules:
     }
     found
 }
+
+// ---- Tables over several pages ----
+
+/// The last table of a page, when nothing but a footer follows it: where its columns are.
+pub struct TailTable {
+    page: u64
+    number: u64
+    lefts: Vec<f64>
+    right: f64
+    /// The first lines of the page, by their letters.
+    header: Vec<Vec<u8>>
+}
+
+/// The letters of each line between two heights of a page, top to bottom, up to `most` lines.
+/// Figures and signs are left out, so that a page number does not make two headers differ.
+priv fn letters_between(page: PageContent, y0: f64, y1: f64, most: u64) -> Vec<Vec<u8>> {
+    let order: Vec<(f64, f64, u32)> = []
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let y = (c.top + c.bottom) * 0.5
+        if c.direction == 0 && y >= y0 && y < y1 {
+            order.push((y, c.x0, i.to_u32()))
+        }
+    }
+    order.sort_by { a, b => if a.0 != b.0 { order_of(a.0, b.0) } else { order_of(a.1, b.1) } }
+    let out: Vec<Vec<u8>> = []
+    let last: f64 = -1000000.0
+    for o in order {
+        let c = page.chars[o.2.to_u64()]
+        if o.0 - last > 0.4 * (c.bottom - c.top) {
+            if out.len() >= most {
+                return out
+            }
+            out.push([])
+            last = o.0
+        }
+        for i in c.at.to_u64()..c.at.to_u64() + c.len.to_u64() {
+            let b = page.text[i]
+            if is_letter(b) || b >= 0x80 {
+                out[out.len() - 1].push(b | 0x20)
+            }
+        }
+    }
+    out
+}
+
+/// The table that may go on over the page: the last one, with at most two lines (a footer) below.
+pub fn tail_table(page: PageContent, found: Tables, number: u64) -> Option<TailTable> {
+    let n = found.tables.len()
+    if n == 0 || letters_between(page, found.tables[n - 1].box.y1, page.geometry.box.y1, 3).len() > 2 {
+        return .None
+    }
+    .Some(TailTable { page: number, number: n, lefts: found.tables[n - 1].lefts.clone(), right: found.tables[n - 1].box.x1, header: letters_between(page, page.geometry.box.y0, page.geometry.box.y1, 12) })
+}
+
+/// Whether the first table of a page goes on from the table that ended the page before: its columns
+/// lie in the same places, and what stands above it stood at the top of that page too or says
+/// `continued`. A title of its own makes it another table.
+pub fn continues_table(page: PageContent, found: Tables, tail: TailTable, number: u64) -> bool {
+    if found.tables.len() == 0 || number != tail.page + 1 {
+        return false
+    }
+    let first = found.tables[0].box
+    let lefts: [f64] = found.tables[0].lefts.view_of()
+    if lefts.len() < 2 || lefts.len() != tail.lefts.len() {
+        return false
+    }
+    let above = letters_between(page, page.geometry.box.y0, first.y0, 12)
+    let said = false
+    for l in above {
+        let t: str = try { std.text.from_utf8_slice(l.view_of())? } catch { std.Malformed { .. } => "" }
+        said = said || t.contains("contin") || t.ends_with("cont") || t.ends_with("contd")
+    }
+    for l in above {
+        if !said && l.len() > 0 && !tail.header.contains(l) {
+            return false
+        }
+    }
+    // columns found from the text shift with it: a tenth of the width is the same place
+    let slack = 0.1 * (tail.right - tail.lefts[0])
+    for i in 0..lefts.len() {
+        if std.f64.abs(lefts[i] - tail.lefts[i]) > slack {
+            return false
+        }
+    }
+    true
+}
