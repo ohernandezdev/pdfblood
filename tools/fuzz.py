@@ -828,7 +828,7 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
         data = data[:20_000_000]
     if rng.random() < 0.1:
         data = damage_binary(data, rng)
-    if rng.random() < 0.03:
+    if data and rng.random() < 0.03:
         data = data[: rng.randrange(len(data))]
     return data
 
@@ -905,7 +905,8 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         files.append(str(path))
     base = [*command, "--jsonl"]
     fails = []
-    out = home / "out"
+    # on the disk: a page listed thousands of times gives a lot of output
+    out = pathlib.Path(keep) / f"out-{os.getpid()}"
     jobs = str(threads) if threads else rng.choice(["1", "1", "3"])
     result = run(binary, [*base, "--jobs", jobs, *files], 120 if asan else 40, asan, out)
     slowest, most = result[1], result[2] if jobs == "1" else 0
@@ -923,7 +924,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         if not found:
             fails.append((start, " ".join([*base, "--jobs", jobs]), "only as a batch: " + str(problem(result, files, asan)), ""))
     codes[result[0]] += 1
-    for path in files:
+    for path in [*files, out, out.with_suffix(".err")]:
         os.unlink(path)
     return count, fails, slowest, most, codes
 
