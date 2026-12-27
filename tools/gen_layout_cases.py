@@ -319,9 +319,26 @@ def numbered_notes():
     return [p]
 
 
+def tiers():
+    """Text that runs down in three tiers; a picture takes the end of the first and the start of the second."""
+    p = Page()
+    down(3, p, 500, 120, 0)
+    down(2, p, 449, 270, 3)
+    down(3, p, 500, 420, 5)
+    return [p]
+
+
+def shadow():
+    p = Page()
+    p.text(56, 81.5, "Spring Newsletter", 24, "F2")
+    p.text(54, 80, "Spring Newsletter", 24, "F2")
+    p.lines(54, 110, prose("Once", 4, 100))
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
-         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes}
+         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

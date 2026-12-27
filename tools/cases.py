@@ -321,6 +321,10 @@ def layout_model_cases() -> None:
                                     "The cost of a loan is likely to weigh on what people spend this year.", "3.4.2 Who can apply"], heads)
     check("M12 a telephone number is no item", not any(b.startswith("- (617)") for b in out), out)
     in_order("M13", [b.lstrip("# ") for b in blocks("M13-named-sections")], ["7.1 ", "Text1 ", "Photo A", "7.2 ", "Text2 ", "Photo B", "7.3 ", "Text3 ", "Photo C"])
+    out = "".join(blocks("M15-tiers"))
+    check("M15 order", "".join(c for c in out if c in "一二三四五六七八") == "一二三四五六七八", out)
+    in_order("M16", blocks("M16-shadow"), ["# Spring Newsletter", "Once "])
+    check("M16 once", "".join(blocks("M16-shadow")).count("Newsletter") == 1, "")
     in_order("M14", blocks("M14-numbered-notes"), [f"{n} Note{n} " for n in range(1, 16)])
     kept_whole()
 

@@ -1502,12 +1502,80 @@ priv fn move_tail(sheet: Sheet, mut side: Vec<u32>, mut below: Vec<u32>, beside:
     side = kept
 }
 
+/// The tiers of text that runs down the page: bands that a gutter parts over the whole width, each read to its end
+/// before the next. A picture can take a part of a tier, so the lines of two tiers need not stand side by side.
+priv fn tiers_of(sheet: Sheet, members: [u32]) -> Vec<Vec<u32>> {
+    let em = sheet.body_size
+    // the page lies on its side: a tier is a range of x
+    let words: Vec<u32> = []
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
+        // a stop or a comma can hang below the last line of the grid
+        let hung = p.len == 3 && sheet.text[p.at] == 0xe3 && sheet.text[p.at + 1] == 0x80 && (sheet.text[p.at + 2] == 0x81 || sheet.text[p.at + 2] == 0x82)
+        if p.stands == STANDS_WORD && !hung {
+            words.push(m)
+        }
+    }
+    words.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].x0, sheet.pieces[b.to_u64()].x0) }
+    // where a tier starts
+    let starts: Vec<f64> = []
+    let reach: f64 = -1000000000.0
+    for m in words {
+        let p = sheet.pieces[m.to_u64()]
+        if starts.len() == 0 || p.x0 - reach > 0.5 * em {
+            starts.push(p.x0)
+        }
+        reach = std.f64.max(reach, p.x1)
+    }
+    if starts.len() < 2 {
+        return []
+    }
+    let out: Vec<Vec<u32>> = []
+    for _ in starts {
+        out.push([])
+    }
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
+        let k = starts.len() - 1
+        while k > 0 && starts[k] > (p.x0 + p.x1) * 0.5 {
+            k -= 1
+        }
+        out[k].push(m)
+    }
+    for tier in out {
+        // blanks at one height in a line or two are no gutter, nor is that after the marks of questions
+        let order: Vec<u32> = []
+        let from: f64 = 1000000000.0
+        let to: f64 = -1000000000.0
+        for m in tier {
+            from = std.f64.min(from, sheet.pieces[m.to_u64()].x0)
+            to = std.f64.max(to, sheet.pieces[m.to_u64()].x1)
+        }
+        if to - from < 5.0 * em || rows_of(sheet, tier.view_of(), mut order).len() < 2 {
+            return []
+        }
+    }
+    out
+}
+
 /// Appends the rows of `members` in reading order.
 pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading) {
     if members.len() == 0 {
         return
     }
     let em = sheet.body_size
+    if sheet.vertical && depth < 24 {
+        let tiers = tiers_of(sheet, members)
+        if tiers.len() > 1 {
+            for tier in tiers {
+                out.cuts += 1
+                out.breaks.push(out.rows.len())
+                read_in_order(sheet, tier.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+            }
+            return
+        }
+    }
     let local: Vec<u32> = []
     let rows = rows_of(sheet, members, mut local)
     let cut: Option<Cut> = .None
