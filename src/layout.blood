@@ -32,6 +32,9 @@ pub struct Fragment {
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
+    /// Of several words given as one piece: their number less one, and the widest gap between them.
+    joints: u32 = 0
+    inner: f64 = 0.0
 }
 
 /// A row of pieces: `count` entries of the order list from `first`.
@@ -294,6 +297,18 @@ priv struct RowSpan {
     mono: bool = false
 }
 
+/// How much text there is, in letters of an alphabet: a Chinese or Japanese character says about as much
+/// as two of them, and is as wide.
+pub fn count_letters(t: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in t {
+        if c < 0x80 || c >= 0xc0 {
+            n += if c >= 0xe3 && c <= 0xe9 { 2 } else { 1 }
+        }
+    }
+    n
+}
+
 pub fn count_digits(t: [u8]) -> u64 {
     let n: u64 = 0
     for c in t {
@@ -369,11 +384,18 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
     for r in 0..rows.len() {
         let row = rows[r]
         gaps.clear()
-        let reach = sheet.pieces[order[row.first].to_u64()].x1
-        for k in row.first + 1..row.first + row.count {
+        let reach: f64 = 0.0
+        for k in row.first..row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            gaps.push(p.x0 - reach)
-            reach = std.f64.max(reach, p.x1)
+            if k > row.first {
+                gaps.push(p.x0 - reach)
+                reach = std.f64.max(reach, p.x1)
+            } else {
+                reach = p.x1
+            }
+            for _ in 0..p.joints {
+                gaps.push(p.inner)
+            }
         }
         let usual: f64 = 0.0
         if gaps.len() >= 4 {
@@ -387,7 +409,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -433,7 +455,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
                 span.top = std.f64.min(span.top, q.top)
                 span.bottom = std.f64.max(span.bottom, q.bottom)
                 span.low = std.f64.min(span.low, q.bottom)
-                span.letters += q.len
+                span.letters += count_letters(sheet.text.view_of()[q.at..q.at + q.len])
                 span.digits += count_digits(sheet.text.view_of()[q.at..q.at + q.len])
                 last = q
                 k += 1
@@ -475,7 +497,7 @@ priv struct Flank {
 
 priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.strips += 1
-    if span.letters >= 20 && span.digits * 2 < span.letters {
+    if span.letters >= 20 && span.digits * 2 < span.letters && !span.label {
         s.long += 1
         s.long_letters += span.letters
     }
@@ -515,7 +537,7 @@ priv fn Flank.stretches(s: Flank) -> u64 {
 /// Whether its lines are long enough to be running text; figures do not count.
 priv fn Flank.is_prose(s: Flank) -> bool {
     // the pieces of formulas between the lines of a paper do not make it a table
-    s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters
+    s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters && s.long * 4 >= s.strips
 }
 
 /// The usual distance between the tops of consecutive lines.
@@ -670,7 +692,8 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     }
     // lines out of step were not set as rows
     // but the head of a table has cells of a word or two on several lines
-    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r {
+    // and the labels of a form stand by what is filled in, if a little higher or lower
+    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r && left.labels * 2 < l && right.labels * 2 < r {
         return true
     }
     // two blocks such as addresses: close-set lines, more on one side than on the other, far apart
@@ -685,7 +708,10 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let close = left.is_close() && right.is_close()
     // lines made of several cells are rows
     let whole = left.stretches() == l && right.stretches() == r
-    whole && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
+    // and so are many lines, or labels of a letter or two, that all stand level with the other side
+    let short = if l <= r { left } else { right }
+    let rows = level * 10 >= few * 9 && (few >= 6 || short.letters < 5 * few)
+    whole && !rows && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
 /// Whether `s` is the short last line of the passage that `above` belongs to, set off from what
@@ -912,6 +938,16 @@ priv fn is_figure_column(run: [RowSpan], x: f64, prose: bool) -> bool {
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
 priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> Option<Cut> {
+    // most places have text on one side only
+    let lefts: u64 = 0
+    for s in run {
+        if (s.x0 + s.x1) * 0.5 <= x {
+            lefts += 1
+        }
+    }
+    if lefts == 0 || lefts == run.len() {
+        return .None
+    }
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column

@@ -139,6 +139,11 @@ priv fn text_of(pool: [u8], c: Char) -> [u8] from { pool } {
 
 // ---- Which characters take part ----
 
+/// Zero width space, word joiner and byte order mark: they show nothing and separate nothing.
+priv fn is_invisible(t: [u8]) -> bool {
+    (t[0] == 0xe2 && ((t[1] == 0x80 && t[2] == 0x8b) || (t[1] == 0x81 && t[2] == 0xa0))) || (t[0] == 0xef && t[1] == 0xbb && t[2] == 0xbf)
+}
+
 priv fn text_hash(t: [u8], font: u32) -> u64 {
     let h: u64 = 1469598103934665603
     for b in t {
@@ -461,44 +466,57 @@ const TOUCHING: f64 = 0.05
 priv fn survey(run: [Placed]) -> Survey {
     let out = Survey {}
     let n = run.len()
-    let from: u64 = 0
-    while from < n {
-        let head = run[from]
-        let seen = Seen { from, to: from + 1, base: head.base, large: head.em, first: if head.blank { 0.0 } else { head.em }, visible: if head.blank { 0 } else { 1 }, plain: true }
-        let a = head
-        let i = from + 1
-        while i < n && run[i].group == head.group {
-            let b = run[i]
-            let under = a.u1 - b.u0
-            if under > 0.0 && under > 0.4 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
-                out.over = true
-                seen.plain = false
+    let i: u64 = 0
+    while i < n {
+        let from = i
+        let group = run[i].group
+        let base = run[i].base
+        let u0 = run[i].u0
+        let u1 = run[i].u1
+        let em = run[i].em
+        let blank = run[i].blank
+        let large = em
+        let first = if blank { 0.0 } else { em }
+        let visible: u64 = if blank { 0 } else { 1 }
+        let plain = !(run[i].script || run[i].mark)
+        i += 1
+        while i < n && run[i].group == group {
+            let b0 = run[i].u0
+            let b1 = run[i].u1
+            let empty = run[i].blank
+            let under = u1 - b0
+            if under > 0.0 {
+                if under > 0.4 * std.f64.min(u1 - u0, b1 - b0) {
+                    out.over = true
+                    plain = false
+                }
+            } else if !empty && !blank && 0.0 - under > TOUCHING * em {
+                plain = false
             }
-            if b.em != a.em {
-                seen.plain = false
-                seen.large = std.f64.max(seen.large, b.em)
-                if b.em > 1.5 * a.em || a.em > 1.5 * b.em {
+            if run[i].em != em {
+                let next = run[i].em
+                plain = false
+                large = std.f64.max(large, next)
+                if next > 1.5 * em || em > 1.5 * next {
                     out.jumps = true
                 }
+                em = next
             }
-            if !b.blank {
-                seen.visible += 1
-                if seen.first == 0.0 {
-                    seen.first = b.em
-                }
-                if !a.blank && 0.0 - under > TOUCHING * a.em {
-                    seen.plain = false
+            if !empty {
+                visible += 1
+                if first == 0.0 {
+                    first = em
                 }
             }
-            if b.script || b.mark || b.u0 < a.u0 {
-                seen.plain = false
+            if b0 < u0 || run[i].script || run[i].mark {
+                plain = false
             }
-            a = b
+            u0 = b0
+            u1 = b1
+            blank = empty
             i += 1
         }
-        seen.to = i
-        out.lines.push(seen)
-        from = i
+        out.lines.push(Seen { from, to: i, base, large, first, visible, plain })
     }
     out
 }
@@ -600,42 +618,135 @@ const LINE_MOST: f64 = 3.0
 const SMALL_SHARE: f64 = 0.12
 const SMALL: f64 = 0.85
 
-/// Groups placed characters into lines by their baselines. Leaves the slice ordered by line, then
-/// along it.
-priv fn group_baselines(mut run: Vec<Placed>, fixed: Option<f64>, vertical: bool) {
-    // the same line drawn in pieces differs by rounding, which is no reason to sort
-    let sorted = for i in 1..run.len() {
-        if run[i].base < run[i - 1].base - 0.001 {
-            break false
-        }
+/// Characters drawn one after another on one baseline, to the right and in one size: `from..to` of a run.
+@derive(Copy)
+priv struct Drawn {
+    from: u64
+    to: u64
+    base: f64
+    em: f64
+    u0: f64
+    /// Where its last character starts.
+    last: f64
+}
+
+/// Whether stretch `b`, the next one down, is on the line of `a`.
+priv fn same_line(a: Drawn, b: Drawn, fixed: Option<f64>) -> bool {
+    let step = b.base - a.base
+    if step <= 0.01 {
+        return true
+    }
+    let small = std.f64.min(a.em, b.em)
+    let large = std.f64.max(a.em, b.em)
+    let most = if fixed is .Some(tolerance) {
+        tolerance + SAME
+    } else if small < SMALL * large {
+        std.f64.min(LINE_MOST, SMALL_SHARE * large)
     } else {
-        true
+        std.f64.min(LINE_MOST, LINE_SHARE * small)
+    }
+    step <= most
+}
+
+/// Gives the characters of a page drawn in reading order their lines, where nothing has to move; false
+/// where something has.
+priv fn number_in_place(mut run: Vec<Placed>, chunks: Vec<Drawn>, fixed: Option<f64>) -> bool {
+    let group: u32 = 0
+    for k in 0..chunks.len() {
+        if k > 0 {
+            if !same_line(chunks[k - 1], chunks[k], fixed) {
+                group += 1
+            } else if chunks[k].u0 <= chunks[k - 1].last {
+                return false
+            }
+        }
+        for m in chunks[k].from..chunks[k].to {
+            run[m].group = group
+        }
+    }
+    true
+}
+
+/// Groups placed characters into lines by their baselines, and orders them by line, then along it.
+/// Text is drawn in long stretches that are in order already, so stretches are sorted, and the
+/// characters of a line only where its stretches overlap.
+priv fn group_baselines(mut run: Vec<Placed>, fixed: Option<f64>, vertical: bool) {
+    let chunks: Vec<Drawn> = []
+    let sorted = true
+    let i: u64 = 0
+    let n = run.len()
+    while i < n {
+        let head = run[i]
+        let last = head.u0
+        let k = i + 1
+        while k < n {
+            let u = run[k].u0
+            // the same line drawn in pieces differs by rounding
+            if u < last || run[k].em != head.em || std.f64.abs(run[k].base - head.base) > 0.001 {
+                break
+            }
+            last = u
+            k += 1
+        }
+        if chunks.len() > 0 && head.base < chunks[chunks.len() - 1].base {
+            sorted = false
+        }
+        chunks.push(Drawn { from: i, to: k, base: head.base, em: head.em, u0: head.u0, last })
+        i = k
     }
     if !sorted {
-        run.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.index.cmp(b.index) } }
+        chunks.sort_by { a, b => if a.base != b.base { compare_f64(a.base, b.base) } else { a.from.cmp(b.from) } }
     }
+    if sorted && !vertical && number_in_place(mut run, chunks, fixed) {
+        return
+    }
+    let out: Vec<Placed> = Vec.with_capacity(n)
     let group: u32 = 0
-    for i in 1..run.len() {
-        let a = run[i - 1]
-        let b = run[i]
-        let step = b.base - a.base
-        if step > 0.01 {
-            let small = std.f64.min(a.em, b.em)
-            let large = std.f64.max(a.em, b.em)
-            let most = if fixed is .Some(tolerance) {
-                tolerance + SAME
-            } else if small < SMALL * large {
-                std.f64.min(LINE_MOST, SMALL_SHARE * large)
-            } else {
-                std.f64.min(LINE_MOST, LINE_SHARE * small)
+    let first: u64 = 0
+    while first < chunks.len() {
+        let end = first + 1
+        while end < chunks.len() {
+            let a = chunks[end - 1]
+            let b = chunks[end]
+            if !same_line(a, b, fixed) {
+                break
             }
-            if step > most {
-                group += 1
+            end += 1
+        }
+        // the stretches of the line, from the left
+        let many = end - first > 64
+        for k in first + 1..(if many { first + 1 } else { end }) {
+            let c = chunks[k]
+            let at = k
+            while at > first && (chunks[at - 1].u0 > c.u0 || (chunks[at - 1].u0 == c.u0 && chunks[at - 1].from > c.from)) {
+                chunks[at] = chunks[at - 1]
+                at -= 1
+            }
+            chunks[at] = c
+        }
+        let start = out.len()
+        let tangled = many
+        for k in first..end {
+            if k > first && chunks[k].u0 <= chunks[k - 1].last {
+                tangled = true
+            }
+            for m in chunks[k].from..chunks[k].to {
+                let p = run[m]
+                p.group = group
+                out.push(p)
             }
         }
-        run[i].group = group
+        if tangled || vertical {
+            let line: Vec<Placed> = out.view_of()[start..out.len()].to_vec()
+            order_lines(mut line, vertical)
+            for m in 0..line.len() {
+                out[start + m] = line[m]
+            }
+        }
+        group += 1
+        first = end
     }
-    order_lines(mut run, vertical)
+    run = move out
 }
 
 /// Whether two glyphs lie on each other: at least half of the narrower is covered.
@@ -792,7 +903,7 @@ priv fn rejoin_strays(mut run: Vec<Placed>, lines: Vec<Seen>) -> bool {
         let l = lines[i]
         // closer to a line beside it than lines of text are
         let near = (i > 0 && l.base - lines[i - 1].base < 0.9 * lines[i - 1].large) || (i + 1 < lines.len() && lines[i + 1].base - l.base < 0.9 * lines[i + 1].large)
-        if near && l.to - l.from <= 12 {
+        if near && l.to - l.from <= 64 {
             few.push((l.from, l.to))
         }
     }
@@ -802,6 +913,23 @@ priv fn rejoin_strays(mut run: Vec<Placed>, lines: Vec<Seen>) -> bool {
     let at = positions(run)
     let moved = false
     for f in few {
+        // a string set a little higher or lower, right where the one drawn before it ends, goes on
+        // with its line
+        let head = run[f.0]
+        let whole = run[f.1 - 1].index == head.index + (f.1 - f.0 - 1).to_u32()
+        if whole && head.index > 0 && at[head.index.to_u64() - 1] > 0 {
+            let a = run[at[head.index.to_u64() - 1].to_u64() - 1]
+            if a.group != head.group && a.em < 1.1 * head.em && head.em < 1.1 * a.em && std.f64.abs(head.base - a.base) < 0.5 * a.em && std.f64.abs(head.u0 - a.u1) < 0.35 * a.em {
+                for i in f.0..f.1 {
+                    run[i].group = a.group
+                }
+                moved = true
+                continue
+            }
+        }
+        if f.1 - f.0 > 12 {
+            continue
+        }
         for i in f.0..f.1 {
             let p = run[i]
             let index = p.index.to_u64()
@@ -814,6 +942,56 @@ priv fn rejoin_strays(mut run: Vec<Placed>, lines: Vec<Seen>) -> bool {
             if level && p.em > SMALL * a.em && std.f64.abs(p.base - a.base) < 0.9 * a.em && p.u0 >= a.u1 - 0.1 * a.em && p.u1 <= b.u0 + 0.1 * a.em && b.u0 - a.u1 < (p.u1 - p.u0) + 1.2 * a.em {
                 run[i].group = a.group
                 moved = true
+            }
+        }
+    }
+    if moved {
+        order_lines(mut run, false)
+    }
+    moved
+}
+
+/// Puts small signs (the bullet of a list, set in a smaller size) on the line at whose middle they stand,
+/// apart from its letters: by their own baseline they are on none.
+priv fn seat_small_signs(mut run: Vec<Placed>, lines: Vec<Seen>, chars: [Char], pool: [u8]) -> bool {
+    let moved = false
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.visible == 0 || l.visible > 2 || l.to - l.from > 6 {
+            continue
+        }
+        let at = l.from
+        while run[at].blank {
+            at += 1
+        }
+        let p = run[at]
+        let t = text_of(pool, chars[p.index.to_u64()])
+        if is_letter(t[0]) || is_digit(t[0]) || t[0] == '*' || (t[0] >= 0xc3 && t[0] <= 0xdf) || is_east_asian(t) {
+            continue
+        }
+        let middle = (p.v0 + p.v1) * 0.5
+        for k in (if i > 1 { i - 2 } else { 0 })..std.num.min(i + 3, lines.len()) {
+            let o = lines[k]
+            // between the baseline and the height of small letters, about half the size
+            if k == i || o.visible < 3 || l.large >= SMALL * o.large || middle > o.base || middle < o.base - 0.6 * o.large {
+                continue
+            }
+            let free = for m in o.from..o.to {
+                let b = run[m]
+                if !b.blank && b.u0 < p.u1 + 0.3 * o.large && b.u1 > p.u0 - 0.3 * o.large {
+                    break false
+                }
+            } else {
+                true
+            }
+            // the text begins not far from it
+            let near = run[o.from].u0 - p.u1 < 4.0 * o.large && p.u0 < run[o.to - 1].u1 + 4.0 * o.large
+            if free && near {
+                for m in l.from..l.to {
+                    run[m].group = run[o.from].group
+                }
+                moved = true
+                break
             }
         }
     }
@@ -1221,7 +1399,8 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
             // grid that happen to lie along a label follow nothing.
             let t = text_of(pool, c)
             let figure = t.len() > 0 && is_digit(t[0])
-            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || (figure && std.f64.abs(b.u0 - s.u1) < (if k == opening { 1.6 } else { 0.2 }) * tall)
+            // a note may follow a blank, and so may anything drawn right after its base
+            let beside = std.f64.abs(s.u0 - b.u1) < (if figure || s.index > b.index && s.index <= b.index + 2 { 0.35 } else { 0.2 }) * tall || (figure && std.f64.abs(b.u0 - s.u1) < (if k == opening { 1.6 } else { 0.2 }) * tall)
             if beside && overlap >= 0.4 * height {
                 found = true
             }
@@ -1330,9 +1509,22 @@ priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
             }
             let t = text_of(pool, chars[near])
             let away = std.f64.abs(p.u0 + p.u1 - run[k - 1].u0 - run[k - 1].u1)
-            if mark_of(t) == 0 && t.len() > 1 && away < nearest {
+            // over a capital the accents of old fonts are lifted too
+            let beside = near + 1 == index || near == index + 1
+            if mark_of(t) == 0 && (t.len() > 1 || beside && is_letter(t[0])) && away < nearest {
                 nearest = away
                 best = .Some(k - 1)
+            }
+        }
+        // a combining character follows its letter, and starts where that ends or before
+        let own = text_of(pool, chars[index])[0]
+        if (own == 0xcc || own == 0xcd) && index > 0 && at[index - 1] > 0 {
+            let k = at[index - 1].to_u64() - 1
+            let b = run[k]
+            let t = text_of(pool, chars[index - 1])
+            if b.group == p.group && !b.blank && mark_of(t) == 0 && (t[0] >= 0xc3 || is_letter(t[0])) && p.u0 > b.u0 - 0.1 * b.em && p.u0 < b.u1 + 0.1 * b.em {
+                best = .Some(k)
+                nearest = -1.0
             }
         }
         let low = if i > 6 { i - 6 } else { 0 }
@@ -1354,8 +1546,9 @@ priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
             // several marks on a letter keep the order they were drawn in
             run[i].group = run[k].group
             run[i].key = run[k].u0 + 0.0001 + 0.0000001 * (p.index % 512).to_f64()
-            run[i].u0 = std.f64.max(p.u0, run[k].u0)
-            run[i].u1 = std.f64.max(std.f64.min(p.u1, run[k].u1), run[i].u0)
+            run[i].u0 = std.f64.min(std.f64.max(p.u0, run[k].u0), run[k].u1)
+            // one that moves the pen on its own keeps its width
+            run[i].u1 = std.f64.max(if nearest < 0.0 { p.u1 } else { std.f64.min(p.u1, run[k].u1) }, run[i].u0)
             run[i].mark = true
             moved = true
         }
@@ -1661,7 +1854,8 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
     let skip: Vec<bool> = Vec.filled(n, false)
     if rules.has(RULE_EMPTY_GLYPH) {
         for i in 0..n {
-            if chars[i].len == 0 {
+            let c = chars[i]
+            if c.len == 0 || c.len == 3 && is_invisible(text_of(pool, c)) {
                 skip[i] = true
             }
         }
@@ -1749,6 +1943,9 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                     seen = survey(run.view_of())
                 }
                 if rejoin_strays(mut run, seen.lines) {
+                    seen = survey(run.view_of())
+                }
+                if seat_small_signs(mut run, seen.lines, chars, pool) {
                     seen = survey(run.view_of())
                 }
                 if raise_drop_capitals(mut run, seen, chars, pool) {
