@@ -31,6 +31,8 @@ pub struct TextBlock {
     bold: bool
     /// All of it is set in a colour.
     tinted: bool = false
+    /// All of it is set in another font than the page's text.
+    foreign: bool = false
     level: u64 = 0
     /// The length of an item's mark, and whether it is a number.
     mark: u64 = 0
@@ -73,6 +75,7 @@ priv struct Face {
     bold: bool
     italic: bool
     tinted: bool
+    foreign: bool
     letters: u64
 }
 
@@ -518,7 +521,7 @@ priv fn starts_small(t: [u8]) -> bool {
 }
 
 /// How the measures of `join_score` weigh, in their order. Fitted to the paragraphs that publishers marked in the tags of
-/// their own files (tools/fit_joins.py).
+/// their own files (tools/fit_weights.py).
 const JOIN_WEIGHTS: [f64; 16] = [0.48, -1.91, -1.49, -0.49, -1.85, -1.45, -0.78, -0.87, -1.15, -1.90, -0.68, -0.57, -2.87, 1.98, -0.86, 2.35]
 
 /// Whether two rows are set alike and as titles are: larger than the text, or bold where that is not.
@@ -707,9 +710,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             last.len = out.text.len() - last.at
             last.bold = last.bold && row.bold
             last.tinted = last.tinted && row.tinted
+            last.foreign = last.foreign && row.foreign
             out.list[n - 1] = last
         } else {
-            let block = TextBlock { kind: BLOCK_PARAGRAPH, first: i, count: 1, at: out.text.len(), len: line.len(), size: row.size, bold: row.bold, tinted: row.tinted, indent: row.x0, set_off, apart }
+            let block = TextBlock { kind: BLOCK_PARAGRAPH, first: i, count: 1, at: out.text.len(), len: line.len(), size: row.size, bold: row.bold, tinted: row.tinted, foreign: row.foreign, indent: row.x0, set_off, apart }
             if marker is .Some(m) {
                 block.kind = BLOCK_ITEM
                 block.mark = m.0
@@ -763,13 +767,13 @@ priv fn nest_items(mut blocks: Blocks, body: f64) {
 // ---- Headings ----
 
 /// How the measures of a title weigh, in the order of `title_measures`. Fitted on pages with their headings marked by
-/// hand and on the tags of public files, split by publisher (tools/fit_titles.py): none is set by hand.
-const TITLE_WEIGHTS: [f64; 24] = [-2.57, -2.99, 1.50, 1.47, 1.13, -1.54, -0.49, -0.67, -1.35, -1.21, -1.77, -1.72, -2.07, -1.68, 1.72, 0.14, 1.48, 0.43, 0.89, -0.23, -1.38, 1.60, 0.93, -0.93]
+/// hand and on the tags of public files, split by publisher (tools/fit_weights.py): none is set by hand.
+const TITLE_WEIGHTS: [f64; 26] = [-2.65, -2.98, 1.60, 1.29, 1.24, -1.45, -0.19, -0.49, -1.30, -1.30, -1.79, -1.79, -1.99, -1.81, 1.76, 0.22, 1.59, 0.40, 0.56, -0.27, 0.29, 0.42, -1.28, 1.25, 0.70, -1.46]
 /// How much the block itself says, and how much the blocks of its style in the whole document.
-const OWN_WEIGHT: f64 = 0.66
-const STYLE_WEIGHT: f64 = 0.60
+const OWN_WEIGHT: f64 = 0.55
+const STYLE_WEIGHT: f64 = 0.71
 /// Where the most titles are right for the fewest wrong ones.
-const TITLE_LIMIT: f64 = -0.76
+const TITLE_LIMIT: f64 = -0.80
 
 /// Titles of one rank look alike all over a document. What the blocks of one look have in common.
 @derive(Copy)
@@ -778,6 +782,7 @@ priv struct TitleStyle {
     bold: bool
     italic: bool
     tinted: bool
+    foreign: bool
     capitals: bool
     /// Of its section number, where the size says nothing.
     depth: u64
@@ -841,14 +846,14 @@ priv fn is_over_text(blocks: Blocks, i: u64) -> bool {
 priv fn style_of(sheet: Sheet, reading: Reading, blocks: Blocks, b: TextBlock) -> TitleStyle {
     let text = blocks.text.view_of()[b.at..b.at + b.len]
     let (capitals, small) = cases(text)
-    TitleStyle { size: std.f64.round(b.size * 2.0) * 0.5, bold: b.bold, italic: reading.rows[b.first].italic, tinted: b.tinted, capitals: capitals >= 4 && small * 9 <= capitals, depth: if b.size < 1.08 * sheet.body_size { std.num.min(section_depth(text), 3) } else { 0 } }
+    TitleStyle { size: std.f64.round(b.size * 2.0) * 0.5, bold: b.bold, italic: reading.rows[b.first].italic, tinted: b.tinted, foreign: b.foreign, capitals: capitals >= 4 && small * 9 <= capitals, depth: if b.size < 1.08 * sheet.body_size { std.num.min(section_depth(text), 3) } else { 0 } }
 }
 
 /// The place of a style in the list, or its length.
 priv fn find_style(styles: Vec<TitleStyle>, s: TitleStyle) -> u64 {
     for i in 0..styles.len() {
         let t = styles[i]
-        if t.size == s.size && t.bold == s.bold && t.italic == s.italic && t.tinted == s.tinted && t.capitals == s.capitals && t.depth == s.depth {
+        if t.size == s.size && t.bold == s.bold && t.italic == s.italic && t.tinted == s.tinted && t.foreign == s.foreign && t.capitals == s.capitals && t.depth == s.depth {
             return i
         }
     }
@@ -914,7 +919,7 @@ priv fn title_score(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, look
     let stops = if style.blocks == 0 { as_measure(is_stop(last)) } else { style.stops.to_f64() / uses }
     let sentence = (last == '.' || last == '!' || last == '?' || last == ';' || ends_in_stop(text)) && !(section_depth(text) > 0 && long < 60)
     let wide = std.f64.max(look.x1 - look.x0, 1.0)
-    let measures: [f64; 24] = [
+    let measures: [f64; 26] = [
         1.0,
         // smaller than the text; larger than what follows; the largest of its page
         std.f64.min(std.f64.max(0.97 - ratio, 0.0), 0.3) * 3.0,
@@ -938,6 +943,9 @@ priv fn title_score(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, look
         as_measure(ended),
         as_measure(bolder),
         as_measure(bolder && is_over_text(blocks, i)),
+        // in another font than the text, which can be a bold one that does not say so
+        as_measure(b.foreign),
+        as_measure(b.foreign && i + 1 < blocks.list.len() && !blocks.list[i + 1].foreign),
         // its style: the share of the document set in that type, and what its blocks do
         std.f64.min(profile.share_of(style), 0.5) * 2.0,
         over,
@@ -945,7 +953,7 @@ priv fn title_score(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, look
         stops,
     ]
     let sum: f64 = 0.0
-    for k in 0..24 {
+    for k in 0..26 {
         sum += TITLE_WEIGHTS[k] * measures[k]
     }
     1.0 / (1.0 + std.f64.exp(0.0 - sum))
@@ -985,7 +993,7 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, look: P
 /// The share of the document's letters that are set in the type of a style.
 priv fn Profile.share_of(profile: Profile, s: TitleStyle) -> f64 {
     for f in profile.faces {
-        if f.size == s.size && f.bold == s.bold && f.italic == s.italic && f.tinted == s.tinted {
+        if f.size == s.size && f.bold == s.bold && f.italic == s.italic && f.tinted == s.tinted && f.foreign == s.foreign {
             return f.letters.to_f64() / std.num.max(profile.letters, 1).to_f64()
         }
     }
@@ -1262,7 +1270,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
             profile.mono_letters += p.len
         }
         let size = std.f64.round(p.size * 2.0) * 0.5
-        profile.count_face(Face { size, bold: p.bold, italic: p.italic, tinted: p.tinted, letters: p.len })
+        profile.count_face(Face { size, bold: p.bold, italic: p.italic, tinted: p.tinted, foreign: p.foreign, letters: p.len })
         count_size(mut profile.sizes, size, p.len)
         if p.bold {
             count_size(mut profile.bold_sizes, size, p.len)
@@ -1317,7 +1325,7 @@ pub fn Profile.settle(mut profile: Profile) {
 priv fn Profile.count_face(mut profile: Profile, face: Face) {
     for i in 0..profile.faces.len() {
         let f = profile.faces[i]
-        if f.size == face.size && f.bold == face.bold && f.italic == face.italic && f.tinted == face.tinted {
+        if f.size == face.size && f.bold == face.bold && f.italic == face.italic && f.tinted == face.tinted && f.foreign == face.foreign {
             f.letters += face.letters
             profile.faces[i] = f
             return

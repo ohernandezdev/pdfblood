@@ -33,6 +33,9 @@ pub struct Fragment {
     italic: bool = false
     /// Set in a colour.
     tinted: bool = false
+    /// A key to the name of its font, and whether that is another one than most of the page's text is set in.
+    face: u64 = 0
+    foreign: bool = false
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
@@ -58,6 +61,7 @@ pub struct Row {
     mono: bool
     italic: bool = false
     tinted: bool = false
+    foreign: bool = false
     letters: u64
     stands: u8
     /// The table or frame it stands for.
@@ -80,8 +84,6 @@ pub struct Sheet {
     edges: Vec<Edge> = []
     /// Vertical rules between blocks of text, likewise.
     walls: Vec<Edge> = []
-    /// Those of `walls` known to part lists that have nothing to do with each other.
-    parting: Vec<Edge> = []
     /// Framed or tinted boxes around text.
     frames: Vec<Box4> = []
     /// The pieces inside each frame.
@@ -378,6 +380,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let mono: u64 = 0
     let italic: u64 = 0
     let tinted: u64 = 0
+    let foreign: u64 = 0
     // the size of most letters, found by majority vote
     let votes: i64 = 0
     for m in line {
@@ -403,6 +406,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             if p.tinted {
                 tinted += p.len
             }
+            if p.foreign {
+                foreign += p.len
+            }
         }
         let weight = p.len.to_i64()
         if std.f64.abs(p.size - row.size) < 0.3 {
@@ -419,6 +425,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
     row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
     row.tinted = row.letters > 0 && tinted * 10 >= row.letters * 8
+    row.foreign = row.letters > 0 && foreign * 10 >= row.letters * 8
     row
 }
 
@@ -567,12 +574,14 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
             usual = ordered[ordered.len() / 2]
         }
         let em = std.f64.max(row.size, 0.5 * sheet.body_size)
-        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence
-        let least = if row.mono { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
+        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence; the text layer of a scan can name such a
+        // face for words set in another
+        let typed = row.mono && (gaps.len() < 4 || usual >= 0.45 * em)
+        let least = if typed { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: typed }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -646,8 +655,7 @@ priv struct Cut {
 /// One side of a possible boundary, line by line.
 priv struct Flank {
     lines: Vec<RowSpan> = []
-    /// Stretches as long as a line of text, and their letters.
-    long: u64 = 0
+    /// The letters in stretches as long as a line of text.
     long_letters: u64 = 0
     /// The stretches its lines are made of: the cells, if it is part of a table.
     strips: u64 = 0
@@ -661,7 +669,6 @@ priv struct Flank {
 priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.strips += 1
     if span.letters >= 20 && span.digits * 2 < span.letters && !span.label {
-        s.long += 1
         s.long_letters += span.letters
     }
     s.letters += span.letters
@@ -780,8 +787,8 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
 }
 
 /// How the measures of `column_score` weigh, in their order. Fitted to the reading order that publishers gave in the
-/// tags of their own files (tools/fit_columns.py), so none of them is set by hand.
-const COLUMN_WEIGHTS: [f64; 17] = [-1.7, 0.14, 1.86, -1.69, -2.07, 0.61, -0.71, -2.71, 1.31, 1.49, -0.91, 2.2, 2.11, 1.67, 3.7, -1.82, -2.24]
+/// tags of their own files (tools/fit_weights.py), so none of them is set by hand.
+const COLUMN_WEIGHTS: [f64; 17] = [-1.83, 0.07, 1.63, -1.77, -2.17, 0.59, -0.79, -2.85, 1.33, 1.55, -0.78, 2.24, 2.63, 1.27, 3.42, -1.89, -2.47]
 
 /// Whether the two sides of a boundary are read one after the other (above 0) or across, row by row, and how sure that is.
 priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f64, bridged: bool) -> f64 {
@@ -813,8 +820,9 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
     let digits = std.f64.max(left.digits.to_f64() / std.num.max(left.letters, 1).to_f64(), right.digits.to_f64() / std.num.max(right.letters, 1).to_f64())
     let (lp, rp) = (left.pitch(), right.pitch())
     let (met, steps) = steps_met(left, right, lp, rp, em)
-    // stretches as long as a line of text
-    let long = std.f64.min(left.long.to_f64() / left.strips.to_f64(), right.long.to_f64() / right.strips.to_f64())
+    // the share of the letters in stretches as long as a line of text: a table or a chart between passages has many
+    // stretches and few letters
+    let long = std.f64.min(left.long_letters.to_f64() / std.num.max(left.letters, 1).to_f64(), right.long_letters.to_f64() / std.num.max(right.letters, 1).to_f64())
     let lines = std.num.min(std.num.min(l, r), 6).to_f64() / 6.0
     let loose = std.f64.max(lp / left.height(), rp / right.height())
     let (end, start) = gutter_of(left, right)
@@ -1155,61 +1163,6 @@ priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
         }
     }
     (left, right)
-}
-
-/// Finds the vertical rules between lists side by side. On one grid their lines stand level as those of a table do, but
-/// each list leaves lines of its own blank, where of two cells of a table one at most has more lines than the
-/// other. Rules as high as one of them part lists too.
-pub fn find_lists(mut sheet: Sheet, members: Vec<u32>) {
-    let em = sheet.body_size
-    if sheet.walls.len() == 0 || sheet.walls.len() > 40 {
-        return
-    }
-    let order: Vec<u32> = []
-    let rows = rows_of(sheet, members.view_of(), mut order)
-    let spans = spans_of(sheet, order.view_of(), rows.view_of())
-    let found: Vec<Edge> = []
-    for w in sheet.walls {
-        let beside: Vec<RowSpan> = []
-        let through = false
-        // as far as the next rule on either side
-        let from: f64 = -1000000000.0
-        let to: f64 = 1000000000.0
-        for v in sheet.walls {
-            if v.start < w.end && v.end > w.start && v.pos < w.pos - em {
-                from = std.f64.max(from, v.pos)
-            }
-            if v.start < w.end && v.end > w.start && v.pos > w.pos + em {
-                to = std.f64.min(to, v.pos)
-            }
-        }
-        for s in spans {
-            let middle = (s.top + s.bottom) * 0.5
-            let center = (s.x0 + s.x1) * 0.5
-            if middle > w.start && middle < w.end && center > from && center < to {
-                through = through || s.x0 < w.pos - 1.0 && s.x1 > w.pos + 1.0
-                beside.push(s)
-            }
-        }
-        let (left, right) = sides_of(beside.view_of(), w.pos)
-        let l = left.lines.len()
-        let r = right.lines.len()
-        if through || l < 8 || r < 8 || left.solid + right.solid > 0 || right.digits * 2 > right.letters || left.digits * 2 > left.letters {
-            continue
-        }
-        let level = level_lines(left, right, em)
-        if (l - std.num.min(l, level)) * 7 >= l && (r - std.num.min(r, level)) * 7 >= r {
-            found.push(w)
-        }
-    }
-    for w in sheet.walls {
-        for f in found {
-            if std.f64.abs(f.start - w.start) < em && std.f64.abs(f.end - w.end) < em {
-                sheet.parting.push(w)
-                break
-            }
-        }
-    }
 }
 
 /// The height that text on both sides of `x` can share at most: 0 where one side is empty, as at most places. What is
