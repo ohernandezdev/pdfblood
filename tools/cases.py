@@ -193,7 +193,7 @@ def layout_cases() -> None:
 
 def review_fix_cases() -> None:
     # a byte that cannot continue a code is read again, not dropped with the bytes before it
-    text("V1-resync-utf8", "ABC\nAB")
+    text("V1-resync-utf8", "ABC\nAB", "ABC\nB")
     text("V2-resync-embedded", "AB\nCD")
     # whatever a page uses and cannot be read: what there is comes out, and the loss is said
     for name, kept in (

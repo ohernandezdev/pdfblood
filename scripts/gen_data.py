@@ -89,14 +89,19 @@ def byte_const(name: str, data: bytes) -> str:
 
 
 def accessor(prefix: str, names: list[str]) -> str:
-    """Functions to read several constants by index."""
-    lines = [f"pub fn {prefix}_copy(k: u64, from: u64, to: u64, mut out: std.bytes.Bytes) {{"]
+    """Functions to read several constants by index, where they lie: a byte, or a big-endian u32."""
+    lines = [f"pub fn {prefix}_byte(k: u64, at: u64) -> u8 {{"]
     for i, name in enumerate(names):
         lines.append(f"    if k == {i} {{")
-        lines.append(f"        if from <= to && to <= {name}.len() {{ out.push_bytes({name}[from..to]) }}")
-        lines.append("        return")
+        lines.append(f"        return if at < {name}.len() {{ {name}[at] }} else {{ 0 }}")
         lines.append("    }")
-    lines.append("}")
+    lines += ["    0", "}", "", f"pub fn {prefix}_word(k: u64, at: u64) -> u32 {{"]
+    for i, name in enumerate(names):
+        lines.append(f"    if k == {i} {{")
+        lines.append(f"        if at + 4 > {name}.len() {{ return 0 }}")
+        lines.append(f"        return ({name}[at].to_u32() << 24) | ({name}[at + 1].to_u32() << 16) | ({name}[at + 2].to_u32() << 8) | {name}[at + 3].to_u32()")
+        lines.append("    }")
+    lines += ["    0", "}"]
     return "\n".join(lines) + "\n"
 
 
@@ -113,7 +118,7 @@ pub fn {fn}_byte(i: u64) -> u8 {{ if i < {len(data)} {{ {const}[i] }} else {{ 0 
 
 
 def chunked(path: str, fn: str, blobs: list[bytes]) -> list[tuple[int, int, int]]:
-    """Packs compressed blobs into constants; returns (constant, offset, length) for each."""
+    """Packs tables into constants; returns (constant, offset, length) for each."""
     chunks, places, current = [], [], bytearray()
     for blob in blobs:
         if len(current) + len(blob) > CHUNK:
@@ -128,11 +133,6 @@ def chunked(path: str, fn: str, blobs: list[bytes]) -> list[tuple[int, int, int]
     text += "\n" + accessor(fn, names)
     (OUT / path).write_text(text)
     return places
-
-
-def deflate(data: bytes) -> bytes:
-    c = zlib.compressobj(9, zlib.DEFLATED, -15)
-    return c.compress(data) + c.flush()
 
 
 # ---- Glyph lists ----
@@ -435,19 +435,26 @@ def cmaps(files: dict[str, bytes]) -> None:
     blobs, meta = [], []
     for name in names:
         parent, wmode, ranges = parsed[name.decode()]
-        flat = flatten(ranges)
-        raw = bytearray()
-        for length, low, high, cid in flat:
-            raw += struct.pack(">BIII", length, low, high, cid)
-        blobs.append(deflate(bytes(raw)))
-        meta.append((name, parent or b"", wmode, len(raw)))
+        counts, records_of = [0, 0, 0, 0], bytearray()
+        # sorted by length then code: four tables of 8-byte records (low, span, CID) one after another
+        for length, low, high, cid in flatten(ranges):
+            while low <= high:
+                span = min(high - low, 0xFFFF)
+                if cid + span > 0xFFFF:
+                    sys.exit(f"{name!r}: a CID does not fit 16 bits")
+                records_of += struct.pack(">IHH", low, span, cid)
+                counts[length - 1] += 1
+                low += span + 1
+                cid += span + 1
+        blobs.append(struct.pack(">4I", *counts) + bytes(records_of))
+        meta.append((name, parent or b"", wmode))
     places = chunked("cmap_blobs.blood", "cmap_blob", blobs)
     index = bytearray(struct.pack(">I", len(names)))
     records, offsets = bytearray(), []
-    for (name, parent, wmode, raw_len), (chunk, offset, length) in zip(meta, places):
+    for (name, parent, wmode), (chunk, offset, length) in zip(meta, places):
         offsets.append(len(records))
         records += bytes([len(name)]) + name + bytes([len(parent)]) + parent
-        records += struct.pack(">BBIII", wmode, chunk, offset, length, raw_len)
+        records += struct.pack(">BBII", wmode, chunk, offset, length)
     base = 4 + 4 * len(names)
     index += b"".join(struct.pack(">I", base + o) for o in offsets) + records
     single("cmap_index.blood", "CMAP_INDEX", "cmap_index", bytes(index))
@@ -551,23 +558,21 @@ def cid_table(table) -> bytes:
 
 
 def cid_maps(cmap_files: dict[str, bytes]) -> None:
-    blobs, sizes = [], []
+    blobs = []
     for ordering, directory, columns, how, others in COLLECTIONS:
         text = cmap_files[f"{directory}/cid2code.txt"].decode()
         for table in collection_maps(text, columns, how, others):
             if not table:
                 sys.exit(f"no entries for {ordering}")
-            raw = cid_table(table)
-            blobs.append(deflate(raw))
-            sizes.append(len(raw))
+            blobs.append(cid_table(table))
     places = chunked("cid_blobs.blood", "cid_blob", blobs)
     text = HEADER + "namespace pdfblood\n\n"
     text += "/// Where a CID to Unicode map lies: two per collection (horizontal, vertical), in the order\n"
     text += "/// GB1, CNS1, Japan1, Korea1.\n"
-    text += "pub fn cid_map_place(map: u64) -> (u64, u64, u64, u64) {\n"
-    for i, ((chunk, offset, length), size) in enumerate(zip(places, sizes)):
-        text += f"    if map == {i} {{ return ({chunk}, {offset}, {length}, {size}) }}\n"
-    text += "    (0, 0, 0, 0)\n}\n"
+    text += "pub fn cid_map_place(map: u64) -> (u64, u64, u64) {\n"
+    for i, (chunk, offset, length) in enumerate(places):
+        text += f"    if map == {i} {{ return ({chunk}, {offset}, {length}) }}\n"
+    text += "    (0, 0, 0)\n}\n"
     (OUT / "cid_index.blood").write_text(text)
 
 

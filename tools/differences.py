@@ -21,7 +21,7 @@ RULES = (
     "scan-trailer offset-recovery stream-length untyped-page string-escapes odd-hex form-state page-origin box-order "
     "crop-box base14-widths missing-widths missing-font embedded-cmap char-spacing vertical-metrics symbol-encoding "
     "empty-glyph fake-bold direction gap baseline columns exact-gap layout-rows fill-F slanted-lines thin-rects "
-    "invisible-shapes prose-tables open-border cmap4 quote-line cid-fallback winansi-bullet"
+    "invisible-shapes prose-tables open-border cmap4 quote-line cid-fallback winansi-bullet cmap-resync"
 ).split()
 MODES = ("text", "words", "tables")
 TOLERANCE = 0.01

@@ -69,7 +69,8 @@ pub struct Font {
     cid_text: u8 = 4
     unicode: UnicodeMap = UnicodeMap.new()
     glyphs: Vec<GlyphChar> = []
-    collection: Vec<u8> = []
+    /// The CID to Unicode table of the collection: its constant, offset and length.
+    collection: [u64; 3] = [0u64, 0, 0]
     fallbacks: bool = true
     ranges: Vec<WidthRange> = []
     default_width: f64 = 1.0
@@ -236,24 +237,28 @@ pub fn Font.push_text(f: Font, cid: u32, mut out: Vec<u8>) {
             }
         }
     } else if f.cid_text == CID_COLLECTION {
-        if push_collection(f.collection.view_of(), cid, f.fallbacks, mut out) {
+        if push_collection(f.collection, cid, f.fallbacks, mut out) {
             return
         }
     }
     push_cid(mut out, cid)
 }
 
-/// A collection's CID to Unicode table: a count, one u16 per CID, then the longer entries.
-priv fn push_collection(d: [u8], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
-    if d.len() < 8 {
+/// A collection's CID to Unicode table, read where it lies: a count, one u16 per CID, then the
+/// longer entries.
+priv fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
+    let chunk = table[0]
+    let from = table[1]
+    let size = table[2]
+    if size < 8 {
         return false
     }
-    let count = (d[0].to_u64() << 24) | (d[1].to_u64() << 16) | (d[2].to_u64() << 8) | d[3].to_u64()
-    if cid.to_u64() >= count || 4 + 2 * count + 4 > d.len() {
+    let count = cid_blob_word(chunk, from).to_u64()
+    if cid.to_u64() >= count || 4 + 2 * count + 4 > size {
         return false
     }
-    let at = 4 + 2 * cid.to_u64()
-    let unit = (d[at].to_u32() << 8) | d[at + 1].to_u32()
+    let at = from + 4 + 2 * cid.to_u64()
+    let unit = (cid_blob_byte(chunk, at).to_u32() << 8) | cid_blob_byte(chunk, at + 1).to_u32()
     if unit == 0 {
         return false
     }
@@ -263,20 +268,25 @@ priv fn push_collection(d: [u8], cid: u32, fallbacks: bool, mut out: Vec<u8>) ->
     }
     let p = 4 + 2 * count + 4
     loop (i: u64 = p) {
-        if i + 3 > d.len() {
+        if i + 3 > size {
             return false
         }
-        let entry = (d[i].to_u32() << 8) | d[i + 1].to_u32()
-        let n = (d[i + 2] & 127).to_u64()
-        if i + 3 + 2 * n > d.len() {
+        let entry = (cid_blob_byte(chunk, from + i).to_u32() << 8) | cid_blob_byte(chunk, from + i + 1).to_u32()
+        let flags = cid_blob_byte(chunk, from + i + 2)
+        let n = (flags & 127).to_u64()
+        if i + 3 + 2 * n > size {
             return false
         }
         if entry == cid {
             // what pdfplumber's tables lack
-            if d[i + 2] >= 128 && !fallbacks {
+            if flags >= 128 && !fallbacks {
                 return false
             }
-            utf16be_text(d[i + 3..i + 3 + 2 * n], mut out)
+            let units: Vec<u8> = []
+            for k in 0..2 * n {
+                units.push(cid_blob_byte(chunk, from + i + 3 + k))
+            }
+            utf16be_text(units.view_of(), mut out)
             return true
         }
         continue(i + 3 + 2 * n)
@@ -799,7 +809,8 @@ priv fn Font.load_cmap(mut f: Font, mut doc: Document, encoding: u32, name: [u8]
         let data = stream_bytes(mut doc, encoding, MAX_STREAM)
         let map = CMap {}
         parse_embedded_cmap(data.view_of(), mut map)
-        let mapped = map.layers.len() > 0 && (map.layers[0].len() > 0 || map.layers.len() > 1)
+        map.reread = doc.rules.has(RULE_CMAP_RESYNC)
+        let mapped = map.layers.len() > 0 && (map.layers[0].ranges.len() > 0 || map.layers.len() > 1)
         if mapped {
             let mode = doc.get_int(encoding, "WMode")
             f.vertical = map.vertical || mode is .Some(1) || f.vertical
@@ -809,6 +820,9 @@ priv fn Font.load_cmap(mut f: Font, mut doc: Document, encoding: u32, name: [u8]
     }
     let map = CMap {}
     if load_predefined(name, mut map) {
+        // pdfplumber's copy of this map predates the one code that starts with E0
+        map.without_e0 = !doc.rules.has(RULE_CMAP_RESYNC) && (same_bytes(name, "UniJIS-UTF8-H") || same_bytes(name, "UniJIS-UTF8-V"))
+        map.reread = doc.rules.has(RULE_CMAP_RESYNC)
         f.cmap = map
         return
     }
@@ -900,9 +914,7 @@ priv fn Font.load_composite(mut f: Font, mut doc: Document, dict: u32, descendan
     }
     if which is .Some(k) {
         let place = cid_map_place(2 * k + if f.vertical { 1 } else { 0 })
-        let blob = std.bytes.Bytes.new()
-        cid_blob_copy(place.0, place.1, place.1 + place.2, mut blob)
-        f.collection = inflate_table(blob.view_of(), place.3)
+        f.collection = [place.0, place.1, place.2]
         f.fallbacks = doc.rules.has(RULE_CID_FALLBACK)
         f.cid_text = CID_COLLECTION
     }
