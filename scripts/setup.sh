@@ -21,4 +21,5 @@ while read -r digest name; do
   curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 3 --output "$target" "$base/$name"
 done < tools/corpus.sha256
 (cd corpus && sha256sum --check --quiet ../tools/corpus.sha256)
+python3 -I benchmark/files.py  # the public files of the README's examples and of the benchmark
 echo "setup done: $(wc -l < tools/corpus.sha256) test files in corpus/"
