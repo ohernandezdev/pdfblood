@@ -336,8 +336,8 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
-        // up or down the page, or a stamp across it
-        if w.direction == 1 || w.direction == 3 || w.direction == 4 {
+        // up or down the page, a stamp across it, or nowhere
+        if w.direction == 1 || w.direction == 3 || w.direction == 4 || !is_placed(Box4 { x0: w.x0, y0: w.top, x1: w.x1, y1: w.bottom }) {
             // text that runs another way than the page's is set apart
             aside.push(number)
             continue
@@ -794,6 +794,13 @@ priv fn collect_down(page: PageContent, fonts: FontStore, beside: Vec<bool>, mut
         if skip[i] || is_blank_text(t) || t.len() == 0 || c.shade & (CHAR_UNSEEN | CHAR_TINY) == CHAR_UNSEEN {
             continue
         }
+        if !is_placed(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }) {
+            // nowhere on the page: kept at its corner
+            c.x0 = 0.0
+            c.x1 = 0.0
+            c.top = 0.0
+            c.bottom = 0.0
+        }
         // what the crop box hides is said on standard error
         if page.visible is .Some(v) && (c.x1 < v.x0 || c.x0 > v.x1 || c.bottom < v.y0 || c.top > v.y1) {
             continue
@@ -888,7 +895,7 @@ priv fn take_apart(mut page: PageContent, fonts: FontStore, o: Options, box: Box
     }
     let out: Vec<PageLayer> = []
     if down is .Some(d) {
-        let side = PageLayer { page: d, found: Tables {}, sheet: Sheet { vertical: true }, members: [] }
+        let side = PageLayer { page: d, found: Tables {}, sheet: Sheet { vertical: true, plain: page.unordered }, members: [] }
         side.sheet.height = side.page.geometry.height
         collect_down(side.page, fonts, beside, mut side.sheet)
         finish_layer(mut side, [])
@@ -920,7 +927,7 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
             kept.push(i)
         }
     }
-    let sheet = Sheet {}
+    let sheet = Sheet { plain: page.unordered }
     sheet.height = page.geometry.height
     let turned: Vec<u8> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
@@ -1130,6 +1137,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
         let index = k * n / count
         let said = doc.warnings.len()
         let page = read_page(mut doc, mut store, pages[index])
+        weigh_page(mut doc, mut page)
         if page.failed is .Some(_) || page.chars.len() > 60_000 {
             continue
         }

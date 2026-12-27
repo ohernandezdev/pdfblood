@@ -908,6 +908,7 @@ def picture_doc(rng: random.Random) -> Doc:
 UPRIGHT = b"1 0 0 1 "
 DRAWN = False
 WORDS = b"the of page rate and total next to amount from Lee March bridge (2) 1. 2. a) - $ % 12 1,200 3.5 (40) 2024 -- .... see 7.1.2".split()
+ODD = [b"0", b"-1", b"0.0001", b"1" + b"0" * 9, b"-" + b"9" * 12, b"1" + b"0" * 40, b"-1" + b"0" * 160, b"9" * 300, b"0." + b"0" * 60 + b"1", b"32768", b"14400"]
 WIDE_MAP = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <3040> <309f> <3040> endbfrange 1 beginbfrange <4e00> <4eff> <4e00> endbfrange endcmap"
 
 
@@ -919,7 +920,7 @@ def drawn_part(rng: random.Random, out: list[bytes]) -> None:
     rows, cols = rng.choice([1, 2, 3, 5, 12, 40]), rng.choice([1, 2, 3, 4, 7, 15])
     pitch = rng.choice([15, 40, 70, 120, 250])
     off = rng.choice([0, 0, 0.3, 2, 9])
-    kind = rng.randrange(9)
+    kind = rng.randrange(11)
 
     def shift() -> float:
         return rng.uniform(-off, off)
@@ -960,6 +961,20 @@ def drawn_part(rng: random.Random, out: list[bytes]) -> None:
         matrix = rng.choice([b"0 1 -1 0 ", b"0 -1 1 0 ", b"-1 0 0 -1 ", b"0.7 0.7 -0.7 0.7 "])
         for r in range(rows):
             show(x + r * step + shift(), y - 100, b" ".join(rng.choice(WORDS) for _ in range(4)), matrix)
+    elif kind == 9:
+        # words anywhere, near and far, some at places that are no numbers once the matrices are multiplied
+        out.append(b"q")
+        for _ in range(rows * cols):
+            if rng.random() < 0.1:
+                out.append(b" ".join(rng.choice(ODD) for _ in range(6)) + b" cm")
+            spot = [rng.choice(ODD) if rng.random() < 0.15 else b"%.2f" % rng.uniform(-100, 900) for _ in range(6)]
+            straight = b"1 0 0 1 " + b" ".join(spot[4:]) if rng.random() < 0.7 else b" ".join(spot)
+            out.append(b"BT /F1 %s Tf %s Tm %s Tc %s Tw (%s) Tj ET" % (rng.choice([b"9", b"9", b"12", rng.choice(ODD)]), straight, rng.choice([b"0", b"0", rng.choice(ODD)]), rng.choice([b"0", b"0", rng.choice(ODD)]), b"some words in odd places"[: rng.randrange(3, 24)]))
+        out.append(b"Q")
+    elif kind == 10:
+        # a crowd: thousands of words with no order
+        for _ in range(rng.choice([300, 1500, 6000]) if rng.random() < 0.3 else 60):
+            show(rng.uniform(0, 600), rng.uniform(0, 790), rng.choice(WORDS))
     else:
         for c in range(cols):
             for r in range(rows):

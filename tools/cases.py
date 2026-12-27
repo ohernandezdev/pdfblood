@@ -494,6 +494,10 @@ def found_table_cases() -> None:
     for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells"):
         code, _, err = run(name, "tables", "--json")
         check(f"{name} no trap", code in (0, 6), (code, err[-300:]))
+    # text at places that are no numbers once took all the memory there was
+    for command in ("text", "markdown", "tables"):
+        code, _, err = run("A22-no-place", command)
+        check(f"A22 {command}", code in (0, 6), (code, err[-300:]))
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)
