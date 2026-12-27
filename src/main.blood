@@ -12,6 +12,19 @@ priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } {
     }
 }
 
+/// The exit status when the output could not all be written.
+priv fn ended(state: u8) -> Option<u8> needs { std.sys.Stdio } {
+    if state == WRITE_FAILED {
+        std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
+        return .Some(1)
+    }
+    // a reader that closed the pipe has what it wanted
+    if state == WRITE_CLOSED {
+        return .Some(0)
+    }
+    .None
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args_bytes()
     if args.len() == 0 {
@@ -28,12 +41,28 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if first == "--licenses" {
         return print_line(licence_text())
     }
+    for a in args {
+        let word: [u8] = a.view_of()
+        if same_bytes(word, "--") {
+            break
+        }
+        if same_bytes(word, "--help") {
+            return print_line(USAGE)
+        }
+    }
+    // a launcher says how it was started, so that the commands offered work as they are
+    let program: str = "pdfblood"
+    if std.sys.Env.var("PDFBLOOD_COMMAND") is .Some(name) && name.len() > 0 {
+        program = printable_text(name)
+    }
     let o = Options { rules: Rules.better() }
     let parsed = try parse_options(args)
     match parsed {
         .Ok(value) => o = value.clone()
         .Err(e) => {
             std.sys.Stdio.eprintln("pdfblood: error[${code_name(e.code)}]: ${printable_text(e.message)}")
+            let step: str = if e.next.len() > 0 { e.next.clone() } else if e.code == .BadPageRange { "pdfblood $first FILE --pages 1-3,8" } else { "pdfblood --help" }
+            std.sys.Stdio.eprintln(next_line(printable_text(step), program))
             return exit_status(e.code)
         }
     }
@@ -47,6 +76,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln("pdfblood: warning: $w")
     }
     let state: u8 = WRITE_OK
+    if o.command == COMMAND_READ {
+        if inputs.named {
+            let folder = shell_word(std.path.OsPath.view_of(o.files[0]))
+            std.sys.Stdio.eprintln("pdfblood: error[usage]: read takes one file, not a directory")
+            std.sys.Stdio.eprintln(next_line("pdfblood inspect $folder", program))
+            return 2
+        }
+        let status = run_read(inputs.list[0], o, password, program, mut state)
+        return ended(state) ?? status
+    }
     let summary = Summary {}
     provide { std.tasks.PoolTasks } {
         let jobs = o.jobs
@@ -61,13 +100,5 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             summary = run_in_turn(inputs, o, password, mut state)
         }
     }
-    if state == WRITE_FAILED {
-        std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
-        return 1
-    }
-    // a reader that closed the pipe has what it wanted
-    if state == WRITE_CLOSED {
-        return 0
-    }
-    summary.status()
+    ended(state) ?? summary.status()
 }
