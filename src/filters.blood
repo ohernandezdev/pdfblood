@@ -68,6 +68,12 @@ priv fn adler32(d: [u8]) -> u32 {
     ((b << 16) | a).to_u32()
 }
 
+/// Whether deflated data ends in an empty stored block, which a flush leaves on a byte boundary (RFC 1951 §3.2.4).
+priv fn ends_flushed(d: [u8]) -> bool {
+    let n = d.len()
+    n >= 6 && d[n - 4] == 0 && d[n - 3] == 0 && d[n - 2] == 255 && d[n - 1] == 255
+}
+
 /// Appends the zlib stream's data to `out`. A truncated stream gives what decompressed, a broken
 /// one nothing. A wrong Adler-32 keeps the data and says it is damaged: bytes changed on the way
 /// often still decompress, and the checksum is then the only sign.
@@ -112,7 +118,10 @@ pub fn flate_decode(input: [u8], max_out: u64, mut out: Vec<u8>) -> u32 {
                 }
             }
             .PrefixReached { .. } => status = DECODE_LIMIT
-            .NeedInput { .. } => status = DECODE_DAMAGED
+            // some programs write out all they have without closing the stream: it then ends in the mark of a flush
+            .NeedInput { .. } => if !ends_flushed(input) {
+                status = DECODE_DAMAGED
+            }
         }
         .Err(_) => status = DECODE_DAMAGED
     }

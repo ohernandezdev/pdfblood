@@ -45,6 +45,8 @@ pub const PAINT_FILL_CLEAR: u8 = 16
 pub const PAINT_STROKE_CLEAR: u8 = 32
 /// What is painted darkens what lies under it instead of hiding it: overprinted inks, `Multiply`.
 pub const PAINT_DARKEN: u8 = 64
+/// Drawn by an annotation: the border of a field is no rule of a table.
+pub const PAINT_NOTE: u8 = 128
 
 /// A painted subpath. `first` and `count` locate a curve's points.
 @derive(Copy)
@@ -111,6 +113,10 @@ pub struct PageContent {
     estimated_font: str = ""
     /// Characters that lie wholly outside the CropBox.
     outside_crop: u64 = 0
+    /// Values of fields, and notes, that had no appearance and were laid out.
+    unshown_values: u64 = 0
+    /// Characters of annotations that lie outside the box that shows them, and were left out.
+    outside_box: u64 = 0
 }
 
 pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
@@ -130,7 +136,7 @@ pub fn FontStore.new() -> FontStore {
 /// Everything `q` saves: the CTM, the text parameters and the text position, and what paint looks
 /// like.
 @derive(Copy)
-priv struct State {
+pub struct State {
     ctm: Matrix
     line: Matrix
     lx: f64
@@ -182,7 +188,7 @@ const OPERAND_OTHER: u8 = 4
 
 /// An operand: a number, or `len` bytes or items from `at`.
 @derive(Copy)
-priv struct Operand {
+pub struct Operand {
     kind: u8
     at: u32
     len: u32
@@ -190,14 +196,14 @@ priv struct Operand {
 }
 
 @derive(Copy)
-priv struct Segment {
+pub struct Segment {
     op: u8
     x: f64
     y: f64
 }
 
 /// A content stream being read: the page's, or a form's.
-priv struct Frame {
+pub struct Frame {
     data: u64
     pos: u64
     resources: u32
@@ -207,7 +213,7 @@ priv struct Frame {
     form: u32
 }
 
-priv struct Interpreter {
+pub struct Interpreter {
     state: State
     states: Vec<State> = []
     operands: Vec<Operand> = []
@@ -647,7 +653,7 @@ priv fn Interpreter.narrow_to_text(mut it: Interpreter, page: PageContent) {
     })
 }
 
-priv fn Interpreter.clear_path(mut it: Interpreter) {
+pub fn Interpreter.clear_path(mut it: Interpreter) {
     if it.clip_next {
         it.narrow_clip()
     }
@@ -858,7 +864,7 @@ priv fn Interpreter.drop_operands(mut it: Interpreter, n: u64, floor: u64) {
     it.release()
 }
 
-priv fn Interpreter.clear_stack(mut it: Interpreter, floor: u64) {
+pub fn Interpreter.clear_stack(mut it: Interpreter, floor: u64) {
     it.operands.truncate(floor)
     it.release()
 }
@@ -1034,7 +1040,7 @@ priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules
     (.None, pos)
 }
 
-priv fn Number.value_of(n: Number) -> f64 {
+pub fn Number.value_of(n: Number) -> f64 {
     if n.real { n.value } else { n.int.to_f64() }
 }
 
@@ -1188,7 +1194,7 @@ priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dic
 }
 
 /// The matrix of a `[a b c d e f]` array.
-priv fn Document.matrix(mut doc: Document, h: u32) -> Option<Matrix> {
+pub fn Document.matrix(mut doc: Document, h: u32) -> Option<Matrix> {
     if doc.objs.array_len(h) != 6 {
         return .None
     }
@@ -1266,6 +1272,11 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         page.damaged = true
         return
     }
+    it.enter(mut doc, object, resources, mut frames, mut active, mut page)
+}
+
+/// Starts on a form's own stream; `resources` serve one that has none.
+pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, resources: u32, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     if active.contains(object) {
         return
     }
@@ -1327,10 +1338,15 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     }
     if page.failed is .None {
         it.streams.push(move main)
-        it.run(mut doc, mut store, info.resources, mut active, mut page)
+        let frames: Vec<Frame> = []
+        frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, states: 0, operands: 0, form: 0 })
+        it.run(mut doc, mut store, mut frames, mut active, mut page)
         // every text object is closed, unless the content was cut short
         if it.garbled || (it.in_text && !it.stop) {
             page.damaged = true
+        }
+        if rules.has(RULE_ANNOTATIONS) && page.failed is .None && !it.stop {
+            it.annotations(mut doc, mut store, info, mut active, mut page)
         }
         if it.crowded {
             page.limit = true
@@ -1371,9 +1387,7 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     }
 }
 
-priv fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, mut active: Vec<u32>, mut page: PageContent) {
-    let frames: Vec<Frame> = []
-    frames.push(Frame { data: 0, pos: 0, resources, saved: it.state, states: 0, operands: 0, form: 0 })
+pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontStore, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     while frames.len() > 0 && !it.stop {
         let top = frames.len() - 1
         let index = frames[top].data

@@ -420,10 +420,36 @@ BI /W 4 /H 4 /BPC 8 /CS /G /F /AHx ID 00112233> EI BT /F1 10 Tf 72 72 Td (after)
         48: {b"Type": N("FontDescriptor"), b"FontFile2": Ref(49), b"Descent": -200},
         49: Stream({b"Length1": 900}, table_font({b"cmap": cmap_table(), b"head": bytes(54)}), flate),
     }
+    # what a filled form shows: an appearance, states, values without one, a choice, a turned stamp, a shared parent
+    appearance = {b"Type": N("XObject"), b"Subtype": N("Form"), b"BBox": [0, 0, 200, 20], b"Resources": {b"Font": {b"Helv": Ref(10)}}}
+    says = lambda words, **more: Stream({**clone(appearance), **{k.encode(): v for k, v in more.items()}}, b"/Tx BMC q BT /Helv 12 Tf 0 g 2 6 Td (%s) Tj ET Q EMC" % words, flate)
+    widget = lambda x, y, **more: {b"Type": N("Annot"), b"Subtype": N("Widget"), b"Rect": [x, y, x + 200, y + 20], b"F": 4, **{k.encode(): v for k, v in more.items()}}
+    objects |= {
+        60: widget(300, 700, FT=N("Tx"), T=b"name", V=b"filled value", AP={b"N": Ref(70)}, DA=b"/Helv 12 Tf 0 g"),
+        61: widget(300, 670, FT=N("Btn"), AS=N("Yes"), AP={b"N": {b"Yes": Ref(71), b"Off": Ref(72)}}),
+        62: widget(300, 640, Parent=Ref(66), DA=b"/Helv 0 Tf 0 g", MK={b"R": 90}, Q=1),
+        63: {b"Type": N("Annot"), b"Subtype": N("FreeText"), b"Rect": [300, 500, 500, 630], b"Contents": b"\xfe\xff" + "a note\nof two lines \u05d0\u05d1".encode("utf-16-be"), b"DA": b"/Helv 9 Tf"},
+        64: widget(300, 470, FT=N("Ch"), V=[b"b", b"c"], Opt=[[b"a", b"first"], [b"b", b"second"], [b"c", b"third"]], Ff=2097152),
+        65: {b"Type": N("Annot"), b"Subtype": N("Stamp"), b"Rect": [100, 100, 300, 200], b"AP": {b"N": Ref(73)}, b"F": 4},
+        66: {b"FT": N("Tx"), b"Ff": 4096, b"V": Ref(74), b"T": b"parent", b"Kids": [Ref(62)]},
+        67: {b"Fields": [Ref(60), Ref(61), Ref(66), Ref(64)], b"DR": {b"Font": {b"Helv": Ref(10)}}, b"DA": b"/Helv 10 Tf 0 g"},
+        70: says(b"filled value"),
+        71: says(b"on", BBox=[0, 0, 40, 40]),
+        72: says(b"off"),
+        73: says(b"APPROVED", Matrix=[0.7, 0.7, -0.7, 0.7, 0, 0], BBox=[0, 0, 100, 20]),
+        74: Stream({}, b"a long value kept in a stream " * 6, flate),
+    }
+    objects[3][b"Annots"] = [Ref(k) for k in range(60, 66)]
+    objects[1][b"AcroForm"] = Ref(67)
     first = Doc(objects)
     # the composite font without its ToUnicode map reads the font program instead
     second = Doc(clone(objects))
     del second.objects[11][b"ToUnicode"]
+    # and shows what its annotations hold on every page
+    second.objects[2][b"Annots"] = [Ref(k) for k in range(60, 66)]
+    for k in (20, 22):
+        second.objects[k][b"Annots"] = Ref(75)
+    second.objects[75] = [Ref(k) for k in range(60, 66)]
     second.objects[5].filters, second.objects[5].parms = ["FlateDecode"], {b"Predictor": 12, b"Columns": 20}
     return [first, second]
 
@@ -538,8 +564,8 @@ def load_real(data: bytes) -> Doc | None:
 INTS = [0, 1, -1, 2, 3, 7, 8, 9, 15, 16, 17, 32, 63, 64, 65, 127, 128, 255, 256, 257, 1000, 4095, 4096, 4097, 32767, 32768, 65535, 65536, 0x10FFFF, 0x110000, 16777216, 2**31 - 1, 2**31, 2**32 - 1, 2**32, 2**53, 2**63 - 1, 2**63, 2**64 - 1, 2**64, 10**18, 10**18 + 1, 10**30]
 INTS += [-x for x in INTS]
 ODD = [b"9" * 60 + b".", b"-" + b"9" * 60 + b".0", b"9" * 300 + b".5", b"9" * 500 + b".", b"." + b"0" * 400 + b"1", b"1e400", b"--5", b"+-1", b"-", b".", b"0x10", b"1.2.3", b"99999999999999999999 0 R", b"0 0 R", b"1 99999999999 R", b"nul", b"()", b"<", b"(", b"]", b">>", b"endobj", b"[[[[[[[[[[" * 7 + b"]", b"<<" * 70, b"/", b"/#00", b"/#", b"%\n", b"\0" * 9, b"\xff"]
-KEYS = [b"Type", b"Subtype", b"Kids", b"Count", b"Parent", b"Contents", b"Resources", b"MediaBox", b"CropBox", b"Rotate", b"Font", b"XObject", b"Filter", b"DecodeParms", b"F", b"DP", b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange", b"FirstChar", b"Widths", b"W", b"W2", b"DW", b"DW2", b"FontMatrix", b"FontBBox", b"Encoding", b"Differences", b"BaseEncoding", b"ToUnicode", b"DescendantFonts", b"FontDescriptor", b"MissingWidth", b"Descent", b"FontFile", b"FontFile2", b"Length1", b"CIDSystemInfo", b"Ordering", b"BaseFont", b"BBox", b"Matrix", b"N", b"First", b"Size", b"Index", b"Prev", b"XRefStm", b"Length", b"UseCMap", b"WMode", b"CMapName", b"ColorSpace", b"ExtGState"]
-NAMES = [b"Page", b"Pages", b"Catalog", b"Form", b"Image", b"PS", b"Type0", b"Type1", b"Type3", b"TrueType", b"CIDFontType0", b"CIDFontType2", b"Helvetica", b"Symbol", b"ZapfDingbats", b"Courier", b"Identity-H", b"Identity-V", b"UniGB-UTF16-V", b"UniJIS-UTF8-H", b"GBK-EUC-H", b"90ms-RKSJ-H", b"UniKS-UTF32-H", b"OneByteIdentityH", b"WinAnsiEncoding", b"MacRomanEncoding", b"MacExpertEncoding", b"FlateDecode", b"LZWDecode", b"ASCII85Decode", b"DCTDecode", b"Crypt", b"ObjStm", b"XRef", b"CMap", b"", b"\0", b"a" * 5000]
+KEYS = [b"Type", b"Subtype", b"Kids", b"Count", b"Parent", b"Contents", b"Resources", b"MediaBox", b"CropBox", b"Rotate", b"Font", b"XObject", b"Filter", b"DecodeParms", b"F", b"DP", b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange", b"FirstChar", b"Widths", b"W", b"W2", b"DW", b"DW2", b"FontMatrix", b"FontBBox", b"Encoding", b"Differences", b"BaseEncoding", b"ToUnicode", b"DescendantFonts", b"FontDescriptor", b"MissingWidth", b"Descent", b"FontFile", b"FontFile2", b"Length1", b"CIDSystemInfo", b"Ordering", b"BaseFont", b"BBox", b"Matrix", b"N", b"First", b"Size", b"Index", b"Prev", b"XRefStm", b"Length", b"UseCMap", b"WMode", b"CMapName", b"ColorSpace", b"ExtGState", b"Annots", b"AP", b"AS", b"V", b"FT", b"Ff", b"DA", b"DR", b"Q", b"MK", b"R", b"Opt", b"Rect", b"AcroForm"]
+NAMES = [b"Widget", b"FreeText", b"Stamp", b"Popup", b"Tx", b"Btn", b"Ch", b"Off", b"Page", b"Pages", b"Catalog", b"Form", b"Image", b"PS", b"Type0", b"Type1", b"Type3", b"TrueType", b"CIDFontType0", b"CIDFontType2", b"Helvetica", b"Symbol", b"ZapfDingbats", b"Courier", b"Identity-H", b"Identity-V", b"UniGB-UTF16-V", b"UniJIS-UTF8-H", b"GBK-EUC-H", b"90ms-RKSJ-H", b"UniKS-UTF32-H", b"OneByteIdentityH", b"WinAnsiEncoding", b"MacRomanEncoding", b"MacExpertEncoding", b"FlateDecode", b"LZWDecode", b"ASCII85Decode", b"DCTDecode", b"Crypt", b"ObjStm", b"XRef", b"CMap", b"", b"\0", b"a" * 5000]
 OPERATORS = b"b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1 Do DP EI EMC ET EX f F f* G g gs h i ID j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y ' \"".split()
 
 

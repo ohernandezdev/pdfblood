@@ -248,7 +248,52 @@ def look_cases() -> None:
         got = page("S8-drawn-text", "inspect", *option)
         check("S8 drawn text", got.get("kind") == "scan" and reasons(got) == ["drawn_text"], got)
         got = page("S9-annotation-text", "inspect", *option)
-        check("S9 annotation text", reasons(got) == ["annotation_text"] and got["ocr_areas"][0]["box"] == [72.0, 192.0, 472.0, 292.0], got)
+        check("S9 read, so nothing to send", reasons(got) == [] and got.get("characters", 0) > 30, got)
+        got = page("S9-annotation-text", "inspect", "--compat", "annotations", *option)
+        check("S9 not read, so said", reasons(got) == ["annotation_text"] and got["ocr_areas"][0]["box"] == [72.0, 192.0, 472.0, 292.0], got)
+
+
+def annotation_cases() -> None:
+    """Text that annotations and form fields show (tools/gen_annotation_cases.py)."""
+    text("N1-filled-form", "Name: Ada Lovelace\nCity: London\nSigned below.", "Name:\nCity:\nSigned below.")
+    off = page("N1-filled-form", "text", "--compat", "annotations")
+    check("N1 one rule turns it off", off.get("text") == "Name:\nCity:\nSigned below.", off)
+    words = [w["text"] for w in page("N1-filled-form", "words").get("words", [])]
+    check("N1 words", words == ["Name:", "Ada", "Lovelace", "City:", "London", "Signed", "below."], words)
+    code, out, err = run("N1-filled-form", "markdown")
+    check("N1 markdown", code == 0 and "Ada Lovelace" in out and out.count("London") == 1, (code, out, err))
+    text("N2-flags", "Page.\nprinted\nknown", "Page.")
+    text("N3-states", "Page.\nchosen\nnot chosen", "Page.")
+    got = page("N4-matrix", "chars").get("chars", [])
+    boxes = {c["text"]: [round(c[k], 1) for k in ("x0", "top", "x1", "bottom")] for c in got}
+    # twice 10 points: U starts 20 above the foot of the rectangle and goes up
+    check("N4 a quarter turn", boxes.get("U", [0] * 4)[3] == 372.0 and boxes["U"][0] >= 300 and boxes["U"][2] <= 340 and boxes["P"][3] < boxes["U"][3], boxes)
+    check("N4 moved box", boxes.get("m", [0])[0] == 82.0, boxes)
+    text("N5-nested", "Page.\nSigned by Grace", "Page.")
+    check("N6 compat", page("N6-no-appearance", "text", *COMPAT).get("text") == "One:\nTwo:\nThree:\nFour:", "")
+    got = page("N6-no-appearance", "text").get("text", "")
+    check("N6 values stand beside their labels", got.startswith("One: typed\nTwo: inherited\nThree: Great Britain\n"), got)
+    check("N6 lines, other letters and notes", all(got.split("\n").count(row) == 1 for row in ("second line", "Z\u00fcrich", "a free note")) and "first line" in got, got)
+    check("N6 passwords and hidden values stay out", "secret" not in got and "hidden" not in got, got)
+    code, out, err = run("N6-no-appearance", "text")
+    check("N6 is said", code == 0 and "6 form values or notes without text in their appearance" in err, (code, err))
+    text("N7-repeats", "Name: only once\nflattened", "Name:\nflattened")
+    text("N8-rotated-page", "Label: sideways", "Label:")
+    tables("N9-table", [[["apples", "12"], ["pears", "34"]]], [[["apples", ""], ["pears", ""]]])
+    text("N10-damaged", "Name: kept\nAfter.", status=6, error="damaged_stream")
+    text("N11-odd-boxes", "Page.\nno box\nonce", status=6, error="damaged_stream")
+    got = page("N11-odd-boxes", "text", *COMPAT)
+    check("N11 compat does not look", got.get("text") == "Page.", got)
+    text("N12-marks", "Marked words\nand a link.", "Marked words\nand a link.")
+    tables("N12-marks", [], [])
+    text("N13-stamp", "Page.\nAPPROVED", "Page.")
+    code, out, err = run("N13-stamp", "markdown")
+    check("N13 white letters on their ground", "APPROVED" in out, out)
+    got = page("N13-stamp", "inspect")
+    text("N14-too-long", "Page.\n012345678 next", "Page.")
+    code, out, err = run("N14-too-long", "text")
+    check("N14 is said", code == 0 and "7 characters of form fields or notes lie outside their box" in err, err)
+    check("N13 a picture in a stamp", got.get("images") == 1 and got.get("ocr_areas") == [], got)
 
 
 def markdown_cases() -> None:
@@ -274,7 +319,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, markdown_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

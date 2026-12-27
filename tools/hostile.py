@@ -10,7 +10,7 @@ which must stay under 1 GB together and give the same output as one job.
 
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
-  hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, cuts
+  hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, cuts
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
@@ -172,6 +172,40 @@ def bombs() -> dict[str, bytes]:
     return out
 
 
+def annotation_bombs(rng: random.Random, each: int) -> dict[str, bytes]:
+    """The annotation cases with changed bytes, and pages whose annotations ask for far too much."""
+    out = {}
+    for path in sorted((ROOT / "tests" / "cases").glob("N*.pdf")):
+        data = path.read_bytes()
+        for i in range(each):
+            damaged = bytearray(data)
+            for _ in range(rng.choice([1, 2, 5, 20])):
+                damaged[rng.randrange(len(data))] = rng.choice([0, 32, 47, 60, 62, 91, 93, 255, rng.randrange(256)])
+            out[f"{path.stem}:{i}"] = bytes(damaged)
+
+    def noted(annots: bytes, more: list[bytes]) -> bytes:
+        page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots %s >>" % annots
+        return pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET"), *more])
+
+    def shared(annots: bytes, more: list[bytes]) -> bytes:
+        page = b"<< /Type /Page /Contents 3 0 R /Annots %s >>" % annots
+        return pages_with(300, page, [stream(b" "), *more])
+
+    form = b"/Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /F1 4 0 R >> >>"
+    note = b"<< /Subtype /Widget /FT /Tx /Rect [72 %d 172 %d] /V (value %d) %s >>"
+    heavy = stream(b"BT /F1 1 Tf (0123456789012345678901234567890123456789) Tj ET " * 20000, form)
+    out["a thousand boxes with one long appearance"] = noted(b"[" + b" ".join(note % (i % 700, i % 700 + 20, i, b"/AP << /N 6 0 R >>") for i in range(1000)) + b"]", [heavy])
+    out["fifty thousand values in one place"] = noted(b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]", [])
+    out["a value of a million letters"] = noted(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 6 0 R >>]", [stream(b"word " * 200000)])
+    out["300 pages with a hundred thousand links"] = shared(b"4 0 R", [b"[" + b"<< /Subtype /Link /AP 0 >> " * 100_000 + b"]"])
+    out["300 pages with fifty thousand values"] = shared(b"4 0 R", [b"[" + b" ".join(note % (600, 620, i, b"/DA (/F1 0 Tf)") for i in range(50000)) + b"]"])
+    out["300 pages with a value of a million letters"] = shared(b"[<< /Subtype /Widget /FT /Tx /Ff 4096 /DA (/F1 0 Tf) /Rect [72 72 100 100] /V 4 0 R >>]", [stream(b"word " * 200000)])
+    out["300 pages with choices of many"] = shared(b"5 0 R", [b"[" + b"[(a) (b)] " * 10000 + b"]", b"[" + b"<< /Subtype /Widget /FT /Ch /Rect [72 72 172 92] /V (z) /Opt 4 0 R >> " * 3000 + b"]"])
+    out["parents in a ring"] = noted(b"[<< /Subtype /Widget /Rect [72 72 172 92] /Parent 6 0 R >>]", [b"<< /Parent 7 0 R >>", b"<< /Parent 6 0 R >>"])
+    out["a choice of many"] = noted(b"[" + b"<< /Subtype /Widget /FT /Ch /Rect [72 72 172 92] /V (z) /Opt 6 0 R >> " * 3000 + b"]", [b"[" + b"[(a) (b)] " * 10000 + b"]"])
+    return out
+
+
 def pages_with(count: int, page: bytes, more: list[bytes]) -> bytes:
     """`count` pages, all the same dictionary; `more` are the objects from 3 on."""
     first = 3 + len(more)
@@ -251,10 +285,19 @@ def said_losses() -> dict[str, bytes]:
         return one_page(content, fonts, [font, stream(unicode, flate=flate)])
 
     good = document()
-    plain = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>", stream(text, flate=False)])
+    helvetica = b"/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+    plain = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R %s >>" % helvetica, stream(text, flate=False)])
+    form = stream(b"BT /F1 12 Tf (value) Tj ET", b" /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", flate=False)
+    noted = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [6 0 R] %s >>" % helvetica, stream(text, flate=False), form, b"<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [72 600 172 620] /AP << /N 5 0 R >> >>"])
     out = {
         "good": good,
+        "good with a form": noted,
+        "good and plain": plain,
         "contents-key": plain.replace(b"/Contents", b"/Contemts"),
+        "annotations-key": noted.replace(b"/Annots", b"/Annott"),
+        "appearance-cut": noted.replace(b"(value) Tj ET", b"(value  Tj ET"),
+        "appearance-lost": noted.replace(b"/N 5 0 R", b"/N 9 0 R"),
+        "annotation-lost": noted.replace(b"[6 0 R]", b"[8 0 R]"),
         "contents-key-non-ascii": plain.replace(b"/Contents", b"/Conten\xe9s"),
         "count-above-pages": plain.replace(b"/Count 1", b"/Count 2"),
         "font-key": document(font=wide.replace(b"/ToUnicode", b"/ToUnicodf")),
@@ -279,7 +322,9 @@ def said_losses() -> dict[str, bytes]:
     # without a cross-reference table, so that the file is scanned
     objects = plain[: plain.index(b"xref\n")]
     tail = b"trailer\n<< /Root 1 0 R >>\n"
+    out["good, scanned"] = objects + tail
     newer = objects + objects[objects.index(b"4 0 obj") :].replace(b"kept", b"new ")
+    out["good, newer object, scanned"] = newer + tail
     out["object-header-lost"] = (newer[: newer.rindex(b"4 0 obj")] + b"\0" * 7 + newer[newer.rindex(b"4 0 obj") + 7 :]) + tail
     out["file-ends-in-an-object"] = objects + b"9 0 obj\n<< /Type /Font /Widths [ 1 2"
     out["update-cut"] = plain + b"4 0 obj\n<< /Length 9 >>\nstream\nBT"
@@ -519,7 +564,7 @@ def main() -> None:
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
-    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "cuts"], help="only this part")
+    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "cuts"], help="only this part")
     args = parser.parse_args()
 
     corpus = pathlib.Path(args.corpus)
@@ -580,7 +625,7 @@ def main() -> None:
             for command in SAY_COMMANDS:
                 code, _, _, err = run(args.binary, command, str(scratch))
                 count += 1
-                if code != (0 if name == "good" else 6):
+                if code != (0 if name.startswith("good") else 6):
                     fails.append(f"loss:{name} [{' '.join(command)}]: exit {code}: {err[:200]!r}")
         for name, data in encrypt_fuzz().items():
             scratch.write_bytes(data)
@@ -613,6 +658,12 @@ def main() -> None:
             if together[1] > TOGETHER_KB or together[0] != alone[0] or together[2] != alone[2]:
                 fails.append(f"pictures with {jobs} jobs: {together[1] >> 10} MB, same output: {together[2] == alone[2]}")
         print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)
+
+    if wanted("annotations"):
+        for name, data in annotation_bombs(random.Random(args.seed), 5 * args.mutants).items():
+            scratch.write_bytes(data)
+            check(f"annotations:{name}", scratch, [["text"], ["markdown"], ["inspect", "--json"], ["read"]])
+        print(f"annotations done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
     if args.files and args.files < len(chosen):

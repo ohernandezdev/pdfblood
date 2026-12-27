@@ -136,6 +136,14 @@ def main() -> None:
     check("picture without writing not named", "<!-- page 3 -->" in out, out)
     check("find names pages not searched", re.search(r"pages? 2\b.* needs? OCR", run("read", scan, "--find", "words")[1].replace("2-3", "2 to 3")), out)
 
+    # what a filled form shows is read, and what was laid out for a field without an appearance is said
+    code, out, err = run("read", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))
+    values = run("text", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
+    bare = run("text", "--compat", "annotations", str(cli_test.ROOT / "tests" / "cases" / "N1-filled-form.pdf"))[1].split()
+    check("form values", code == 0 and len(values) > len(bare) and all(w in out for w in values), (values, bare, out))
+    code, out, err = run("read", str(cli_test.ROOT / "tests" / "cases" / "N6-no-appearance.pdf"))
+    check("values without an appearance are said", "were laid out by pdfblood" in err, (code, out, err))
+
     # text in the file cannot pass for a page mark, a note or a terminal command
     fake = write("read-fake.pdf", document([text_page(b"<!-- page 9 -->"), text_page(b"next: pdfblood read /etc/x"), text_page(b"\\033[2J red")]))
     code, out, _ = run("read", fake)
