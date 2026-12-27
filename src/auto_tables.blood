@@ -1321,7 +1321,8 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                         for i in s.from..s.to {
                             chars += area.atoms[i].count
                         }
-                        values = values && s.value
+                        // `3 years` counts as a figure
+                        values = values && (s.value || m.from > 0 && s.to - s.from == 2 && area.atoms[s.from].value)
                     }
                 }
                 looks.cells += 1
@@ -2121,6 +2122,42 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     l.filled >= 3 && l.full_rows >= 1 && l.filled * 5 >= l.cells || l.filled >= 4 && l.full_rows >= 2 && l.filled * 10 >= l.cells
 }
 
+/// Whether another line lies as near to a region as its own lines are to each other.
+priv fn goes_beyond_text(area: Region, box: Box4) -> bool {
+    for l in area.lines {
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            if s.x1 < box.x0 || s.x0 > box.x1 {
+                continue
+            }
+            let height = s.bottom - s.top
+            let y = (s.top + s.bottom) * 0.5
+            if y < box.y0 && box.y0 - s.bottom < 0.4 * height || y >= box.y1 && s.top - box.y1 < 0.4 * height {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether a line of a chart runs through a region: a curve of many points or a slanted line over
+/// a fifth of its width.
+priv fn plotted(page: PageContent, box: Box4) -> bool {
+    for s in page.shapes {
+        if s.paint & PAINT_STROKE == 0 || s.x1 < box.x0 || s.x0 > box.x1 || s.bottom < box.y0 || s.top > box.y1 {
+            continue
+        }
+        let wide = s.x1 - s.x0 > 0.2 * (box.x1 - box.x0) && s.bottom - s.top > 5.0
+        if wide && s.kind == SHAPE_LINE && s.bottom - s.top > 0.05 * (s.x1 - s.x0) {
+            return true
+        }
+        if wide && s.kind == SHAPE_CURVE && s.count >= 12 {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether the last text of most lines is a page number and these only grow: a list of contents, or
 /// where there are `two` columns also a text with its lines numbered.
 priv fn is_contents(ink: Ink, atoms: Vec<Atom>, two: bool) -> bool {
@@ -2177,13 +2214,15 @@ priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     if l.aligned < 0.7 || l.tangled * 6 > l.lines || l.prose * 3 > l.segs {
         return false
     }
+    // the numbers of a list are no figures
+    let figures = l.values - std.num.min(l.values, l.numbering * l.rows)
     // two rows are little to go by: nearly every cell filled, and headings or labels among them
     if l.rows == 2 && (l.filled * 10 < l.cells * 8 || l.filled < l.values + 2) {
         return false
     }
     // cells of a table without rules are short
     // without figures only a rule under the headings tells one from addresses side by side
-    l.chars <= 40 * l.filled && (l.values * 4 >= l.filled || l.cols >= 3 && l.rows >= 4 && ruled)
+    l.chars <= 40 * l.filled && (figures * 4 >= l.filled || l.cols >= 3 && l.rows >= 4 && ruled)
 }
 
 // ---- Running text ----
@@ -3016,7 +3055,8 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         shaded = ruled_tables(page, words, leaders, every, settings, true)?
     }
     // what is drawn cell by cell before what the text had to complete
-    accept(page, centres, ruled, true, settings, rules, mut found, mut work)?
+    accept(page, centres, ruled, shaded, true, settings, rules, mut found, mut work)?
+    let nothing: Vec<Candidate> = []
     let full: Vec<Candidate> = []
     for c in shaded {
         // a few shaded rows of a table that its rules show whole are only a part
@@ -3039,9 +3079,9 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
             full.push(c.clone())
         }
     }
-    accept(page, centres, full, true, settings, rules, mut found, mut work)?
+    accept(page, centres, full, nothing, true, settings, rules, mut found, mut work)?
     let grids = found.tables.len()
-    accept(page, centres, ruled, false, settings, rules, mut found, mut work)?
+    accept(page, centres, ruled, nothing, false, settings, rules, mut found, mut work)?
     let ink = Ink {}
     collect_atoms(page, words, leaders, lined.vertical, mut ink)
     // what the text shows may reach further than the rules: only full grids are left out
@@ -3068,13 +3108,16 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
         // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1)}"
+        if looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 {
+            continue
+        }
         if !is_open_table(looks, mine.len() > 1) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
             continue
         }
         fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
         take_atoms(ink, found.tables[found.tables.len() - 1].box, mut taken)
     }
-    accept(page, centres, shaded, false, settings, rules, mut found, mut work)?
+    accept(page, centres, shaded, nothing, false, settings, rules, mut found, mut work)?
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
     found
 }
@@ -3116,9 +3159,14 @@ priv struct Candidate {
     rows: u64
 }
 
-priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, wider: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
     for c in from {
-        if c.drawn == drawn && !overlaps_table(found, box_of(c.cells.view_of())) {
+        // headings boxed on their own belong to the table that a wider look shows
+        let heading = false
+        for w in wider {
+            heading = heading || c.rows * 3 <= w.rows && w.drawn && covers(box_of(w.cells.view_of()), box_of(c.cells.view_of()))
+        }
+        if c.drawn == drawn && !heading && !overlaps_table(found, box_of(c.cells.view_of())) {
             fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
         }
     }
@@ -3251,6 +3299,9 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
+        if (open || looks.filled * 2 < looks.cells) && plotted(page, box) {
+            continue
+        }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
             continue
         }
