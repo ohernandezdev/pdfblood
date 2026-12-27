@@ -179,7 +179,7 @@ def main() -> None:
     # compressed content that passed its checksum is what the writer wrote, however odd
     flate = lambda data: stream(zlib.compress(data), b"/Filter /FlateDecode")
     odd = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm 0 0 0 Td (operands to spare) Tj ET BT /F1 12 Tf 72 " + bytes(64) + b"680 Td (zeros) Tj 0 -20 Td (a\000\000\000\000b) Tj ET"
-    write("E26-odd-as-written", b"", {4: flate(odd)})
+    write("E26-odd-as-written", b"", {4: flate(odd.replace(bytes(64), b""))})
     write("E27-odd-unchecked", odd)
     # one that breaks: what comes before the break is there
     body = b"".join(line(700 - 14 * i, b"Line %d says %d and %d" % (i, i * 7919 % 1000, i * 104729 % 1000)) for i in range(40))

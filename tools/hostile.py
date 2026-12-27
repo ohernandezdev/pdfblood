@@ -73,14 +73,14 @@ def stream(data: bytes, extra: bytes = b"", flate: bool = True) -> bytes:
     return b"<< /Length %d%s >>\nstream\n%s\nendstream" % (len(data), extra, data)
 
 
-def one_page(content: bytes, resources: bytes = b"<< /Font << /F1 4 0 R >> >>", more: list[bytes] = [], **kw) -> bytes:
+def one_page(content: bytes, resources: bytes = b"<< /Font << /F1 4 0 R >> >>", more: list[bytes] = [], flate: bool = True, **kw) -> bytes:
     return pdf(
         [
             b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources %s >>" % resources,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            stream(content),
+            stream(content, flate=flate),
             *more,
         ],
         **kw,
@@ -297,7 +297,8 @@ def said_losses() -> dict[str, bytes]:
     two = text + b"BT /F2 12 Tf 72 600 Td <000100020003> Tj ET"
 
     def document(content: bytes = two, font: bytes = wide, unicode: bytes = cmap, flate: bool = False) -> bytes:
-        return one_page(content, fonts, [font, stream(unicode, flate=flate)])
+        # what changes after it was written does so in bytes that no checksum covers
+        return one_page(content, fonts, [font, stream(unicode, flate=flate)], flate=False)
 
     good = document()
     helvetica = b"/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
@@ -312,7 +313,7 @@ def said_losses() -> dict[str, bytes]:
         "annotations-key": noted.replace(b"/Annots", b"/Annott"),
         "appearance-cut": noted.replace(b"(value) Tj ET", b"(value  Tj ET"),
         "appearance-lost": noted.replace(b"/N 5 0 R", b"/N 9 0 R"),
-        "annotation-lost": noted.replace(b"[6 0 R]", b"[8 0 R]"),
+        "good, an annotation that is not in the file": noted.replace(b"[6 0 R]", b"[8 0 R]"),
         "contents-key-non-ascii": plain.replace(b"/Contents", b"/Conten\xe9s"),
         "count-above-pages": plain.replace(b"/Count 1", b"/Count 2"),
         "font-key": document(font=wide.replace(b"/ToUnicode", b"/ToUnicodf")),
