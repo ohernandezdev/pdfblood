@@ -661,6 +661,34 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
     n
 }
 
+/// Whether a line starts a block: the first, or one after a blank of half a line or more.
+priv fn starts_block(lines: [RowSpan], i: u64) -> bool {
+    i == 0 || lines[i].top - lines[i - 1].bottom > 0.5 * (lines[i].bottom - lines[i].top)
+}
+
+/// Whether `a` holds two blocks or more that start level with the start of one in `b`, and none level
+/// with a line of `b` that goes on from the one before: a heading with nothing beside it does not count.
+priv fn starts_level(a: Flank, b: Flank, em: f64) -> bool {
+    let blocks: u64 = 0
+    for i in 0..a.lines.len() {
+        if !starts_block(a.lines.view_of(), i) {
+            continue
+        }
+        let l = a.lines[i]
+        let slack = std.f64.max(0.15 * em, 0.12 * (l.bottom - l.top))
+        for k in 0..b.lines.len() {
+            if std.f64.abs(b.lines[k].top - l.top) <= slack {
+                if !starts_block(b.lines.view_of(), k) {
+                    return false
+                }
+                blocks += 1
+                break
+            }
+        }
+    }
+    blocks >= 2
+}
+
 /// The letters of a line of prose on average, short last lines included: three words.
 const PROSE: u64 = 16
 
@@ -712,9 +740,10 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     // labels beside what they name: nearly every line stands level with one on the other side, and one
     // side is much narrower. Read across, as rows
     let (lw, rw) = (left.width(), right.width())
-    // labels are short; the lines of a narrow column of prose fill it
-    let narrow = if lw < rw { left } else { right }
-    let labels_beside = level * 10 >= few * 9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && narrow.fill() < 0.75
+    // labels are short, or else each of them, set apart by a blank line, starts where what it names
+    // starts; the lines of a narrow column of prose fill it, and its paragraphs start anywhere
+    let short = if lw < rw { left.fill() < 0.75 || starts_level(left, right, em) } else { right.fill() < 0.75 || starts_level(right, left, em) }
+    let labels_beside = level * 10 >= few * 9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && short
     if prose && l >= 3 && r >= 3 && !labels_beside {
         return true
     }
@@ -881,6 +910,11 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
                 while through && from < sorted.len() && sorted[from].row == sorted[i].row {
                     from += 1
                 }
+                // a line that crosses the boundary yet ends far short of the rest of its row bridges
+                // no gutter: the boundary runs through its words, and its row is no part of columns
+                if through && i + 1 < sorted.len() && sorted[i + 1].row == sorted[i].row && sorted[i + 1].x0 - sorted[i].x1 > 2.0 * em {
+                    mates = from
+                }
                 if through && from + 1 < sorted.len() && is_last_line(sorted[i], sorted[from], sorted[from + 1], em) {
                     from += 1
                     mates = from
@@ -1034,6 +1068,33 @@ priv fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
     (top, bottom)
 }
 
+/// Moves to `below` the lines at the end of `side` that start after a blank line, lower than the
+/// other side, which ends at `beside`: they open the block below, as a heading over the text
+/// that follows it does, and are read after both sides. The first line always stays.
+priv fn move_tail(sheet: Sheet, mut side: Vec<u32>, mut below: Vec<u32>, beside: f64, near: f64) {
+    let sorted: Vec<u32> = side.view_of().to_vec()
+    sorted.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].top, sheet.pieces[b.to_u64()].top) }
+    let reach = sheet.pieces[sorted[0].to_u64()].bottom
+    let from: f64 = 1000000000.0
+    for m in sorted {
+        let p = sheet.pieces[m.to_u64()]
+        if p.top > beside && p.top - reach > near {
+            from = p.top
+            break
+        }
+        reach = std.f64.max(reach, p.bottom)
+    }
+    let kept: Vec<u32> = []
+    for m in side {
+        if sheet.pieces[m.to_u64()].top >= from {
+            below.push(m)
+        } else {
+            kept.push(m)
+        }
+    }
+    side = kept
+}
+
 /// Appends the rows of `members` in reading order.
 pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading) {
     if members.len() == 0 {
@@ -1069,11 +1130,24 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
             out.cuts += 1
             read_in_order(sheet, above.view_of(), depth + 1, mut out)
             out.breaks.push(out.rows.len())
+            // a side that ends just above the text below, within a line's gap, runs on into it: lines
+            // of it set apart from the rest by a blank line belong to that text. A side that reaches
+            // further down sits beside that text and keeps its lines.
+            let near = 0.8 * em
+            if below.len() > 0 {
+                let next = extent(sheet, below).0
+                let left_gap = next - extent(sheet, left).1
+                let right_gap = next - extent(sheet, right).1
+                if left_gap < near && left_gap > -0.5 * near {
+                    move_tail(sheet, mut left, mut below, extent(sheet, right).1, near)
+                } else if right_gap < near && right_gap > -0.5 * near {
+                    move_tail(sheet, mut right, mut below, extent(sheet, left).1, near)
+                }
+            }
             let (left_top, left_bottom) = extent(sheet, left)
             let (right_top, right_bottom) = extent(sheet, right)
             let next = extent(sheet, below).0
             // text beside a picture's caption that runs on below it: the caption must not cut it in two
-            let near = 0.8 * em
             if below.len() > 0 && next - left_bottom < near && next - right_bottom > 2.0 * em && left_top < right_bottom {
                 read_in_order(sheet, right.view_of(), depth + 1, mut out)
                 out.breaks.push(out.rows.len())
