@@ -100,8 +100,10 @@ def accessor(prefix: str, names: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def single(path: str, const: str, fn: str, data: bytes) -> None:
-    text = HEADER + "namespace pdfblood\n\n" + byte_const(const, data)
+def single(path: str, const: str, fn: str, data: bytes, note: str = "") -> None:
+    """One constant with its accessors; `note` is a notice the file itself has to carry."""
+    comment = "".join(f"// {line}".rstrip() + "\n" for line in note.splitlines())
+    text = HEADER + comment + "namespace pdfblood\n\n" + byte_const(const, data)
     text += f"""
 pub fn {fn}_len() -> u64 {{ {len(data)} }}
 
@@ -648,7 +650,22 @@ def main() -> None:
     encodings(agl)
 
     afm = zipfile.ZipFile(io.BytesIO(fetch(args.cache, "afm.zip", AFM_URL)))
-    single("afm.blood", "AFM", "afm", afm_tables(afm))
+    must_read = afm.read("MustRead.html").decode("latin-1")
+    paragraph = re.sub(r"<[^>]+>", "", re.search(r'<td width="300">(.*?)</td>', must_read, re.S)[1])
+    paragraph = paragraph.replace("AFM files. Col", "AFM files.").strip()
+    notices = sorted({
+        m.decode("latin-1")
+        for name in AFM_FONTS
+        for m in re.findall(rb"^Comment (Copyright[^\r\n]*)", afm.read(name + ".afm"), re.M)
+    })
+    # the licence asks for modifications to be prominently noted in the modified files
+    changed = (
+        "MODIFIED FILE. This is not Adobe's Core 14 AFM files as published: of each of the 14 files only the\n"
+        "font bounding box, the character codes, widths and glyph names are kept, all other fields are removed,\n"
+        "and the result is converted to one binary table.\n\n"
+        + "\n".join(notices) + "\n\nFrom MustRead.html:\n\n" + paragraph
+    )
+    single("afm.blood", "AFM", "afm", afm_tables(afm), changed)
 
     cmap_files = tarball(args.cache, CMAPS)
     cmaps(cmap_files)
@@ -658,18 +675,19 @@ def main() -> None:
     exclusions = fetch(args.cache, "CompositionExclusions.txt", UCD + "CompositionExclusions.txt").decode()
     single("nfkc.blood", "NFKC", "nfkc", normalisation(ucd, exclusions))
 
-    must_read = afm.read("MustRead.html").decode("latin-1")
-    paragraph = re.sub(r"<[^>]+>", "", re.search(r'<td width="300">(.*?)</td>', must_read, re.S)[1])
-    paragraph = paragraph.replace("AFM files. Col", "AFM files.").strip()
-    notices = sorted({
-        m.decode("latin-1")
-        for name in AFM_FONTS
-        for m in re.findall(rb"^Comment (Copyright[^\r\n]*)", afm.read(name + ".afm"), re.M)
+    # the data files carry the copyright line, the repository's licence file does not
+    agl_copyright = sorted({
+        line.lstrip("# ").strip()
+        for name in ("glyphlist.txt", "zapfdingbats.txt")
+        for line in agl_files[name].decode().splitlines()
+        if line.startswith("# Copyright ")
     })
+    if not agl_copyright:
+        sys.exit("the glyph lists carry no copyright line")
     unicode_license = fetch(args.cache, "unicode-license.txt", UNICODE_LICENSE).decode()
     licences([
         ("pdfblood", (ROOT / "LICENSE").read_text()),
-        ("Adobe Glyph List (agl-aglfn)", agl_files["LICENSE.md"].decode()),
+        ("Adobe Glyph List (agl-aglfn)", "\n".join(agl_copyright) + "\n\n" + agl_files["LICENSE.md"].decode()),
         ("Adobe CMap resources (cmap-resources)", cmap_files["LICENSE.md"].decode()),
         (
             "Adobe Core 14 font metrics (MODIFIED: only the font box, character codes, widths and glyph\n"

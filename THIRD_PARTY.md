@@ -5,6 +5,8 @@ Data compiled into pdfblood and the parts of the Blood standard library linked i
 ## Adobe Glyph List (agl-aglfn)
 
 ```text
+Copyright 2002-2019 Adobe (http://www.adobe.com/).
+
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
 met:
