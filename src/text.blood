@@ -311,11 +311,7 @@ priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, firs
 /// Takes the words that stand in the cells of ruled tables out of `members` (which count from
 /// `first` in the order of the lines) and puts a stand-in for each table in their place: a table is read
 /// row by row, and where cells have several lines, cell by cell.
-priv fn take_tables(page: PageContent, rules: Rules, line_of: Vec<u32>, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
-    let ruled = ruled_cells(page, rules)
-    if ruled.len() == 0 {
-        return members.clone()
-    }
+priv fn take_tables(ruled: Vec<RuledCells>, line_of: Vec<u32>, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
     let taken: Vec<bool> = Vec.filled(sheet.pieces.len(), false)
     for table in ruled {
         let n = table.cells.len()
@@ -472,6 +468,10 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
     let opening = lines.lines[from].from
     let tables: Vec<Cells> = []
     let turned: u64 = 0
+    let upright = words.words[lines.order[opening].to_u64()].direction == 0
+    let ruled: Vec<RuledCells> = if upright { ruled_cells(page, rules) } else { [] }
+    // words closer than any gutter go as one piece, unless a rule could part them
+    let joined = ruled.len() == 0
     for k in from..to {
         let line = lines.lines[k]
         let start = line.from
@@ -480,6 +480,11 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
         }
         // texts drawn over each other stay whole, or the page model would thread their words together
         let whole = overlaid(words, lines, k, from, to)
+        // the piece so far, the widest gap in it, and the last word with the box its baseline gives
+        let before = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        let inner: f64 = 0.0
+        let last = words.words[lines.order[start].to_u64()]
+        let level = before
         let box = upright_box(words.words[lines.order[start].to_u64()])
         for i in line.from + 1..line.to + 1 {
             let next = if i < line.to { upright_box(words.words[lines.order[i].to_u64()]) } else { box }
@@ -487,9 +492,30 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
                 box = Box4 { x0: std.f64.min(box.x0, next.x0), y0: std.f64.min(box.y0, next.y0), x1: std.f64.max(box.x1, next.x1), y1: std.f64.max(box.y1, next.y1) }
                 continue
             }
-            let w = words.words[lines.order[start].to_u64()]
-            if i == start + 1 && w.direction == 0 {
-                box = set_on_baseline(page, words, w, box)
+            let w = words.words[lines.order[i - 1].to_u64()]
+            if !whole && w.direction == 0 {
+                // words of one font come out alike: only the first is worth a look at its letters
+                if i > line.from + 1 && w.top == last.top && w.bottom == last.bottom {
+                    box.y0 = level.y0
+                    box.y1 = level.y1
+                } else {
+                    box = set_on_baseline(page, words, w, box)
+                    level = box
+                }
+                last = w
+            }
+            if i > start + 1 && !whole {
+                box = Box4 { x0: std.f64.min(before.x0, box.x0), y0: before.y0, x1: std.f64.max(before.x1, box.x1), y1: before.y1 }
+            }
+            if joined && !whole && i < line.to {
+                let gap = std.f64.max(next.x0 - box.x1, box.x0 - next.x1)
+                let height = next.y1 - next.y0
+                if gap < 0.9 * NARROW * em && height > 0.7 * (w.bottom - w.top) && height < 1.4 * (w.bottom - w.top) {
+                    inner = std.f64.max(inner, gap)
+                    before = box
+                    box = next
+                    continue
+                }
             }
             let at = sheet.text.len()
             let rtl = false
@@ -503,8 +529,9 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
             if rtl {
                 turned += 1
             }
-            sheet.pieces.push(Fragment { x0: box.x0, x1: box.x1, top: box.y0, bottom: box.y1, size: box.y1 - box.y0, bold: false, mono: false, at, len: sheet.text.len() - at, rtl })
+            sheet.pieces.push(Fragment { x0: box.x0, x1: box.x1, top: box.y0, bottom: box.y1, size: box.y1 - box.y0, bold: false, mono: false, at, len: sheet.text.len() - at, rtl, joints: if whole { 0 } else { (i - start - 1).to_u32() }, inner })
             segments.push(Together { from: start, to: i })
+            inner = 0.0
             start = i
             box = next
         }
@@ -515,12 +542,12 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
         members.push(i.to_u32())
     }
     mark_tall(mut sheet)
-    if words.words[lines.order[lines.lines[from].from].to_u64()].direction == 0 {
+    if upright {
         collect_rules(page, mut sheet)
         collect_walls(page, em, mut sheet.walls)
         // only while each piece is one word
-        if segments.len() == line_of.len() {
-            members = take_tables(page, rules, line_of, opening, mut sheet, members, mut tables)
+        if ruled.len() > 0 && segments.len() == line_of.len() {
+            members = take_tables(ruled, line_of, opening, mut sheet, members, mut tables)
         }
         members = collect_frames(page, mut sheet, members)
     }
