@@ -282,6 +282,19 @@ def found_table_cases() -> None:
     code, out, _ = run("A8-two-pages", "tables", "--jsonl", *COMPAT)
     check("A8 compat says nothing", "continues" not in out, out)
     found("A9-separate", [["Lugo", "10", "12"], ["Soria", "14", "9"], ["Teruel", "3", "5"]], [["Lugo", "11", "13"], ["Soria", "15", "8"], ["Teruel", "4", "6"]])
+    found("A10-one-column")
+    found("A11-boxed-headings", [
+        ["Income", "Number of children", None, None, None], [None, "0", "1", "2", "3"], ["$100", "85", "442", "731", "823"],
+        ["$200", "81", "443", "732", "824"], ["$300", "78", "444", "733", "825"], ["$400", "74", "445", "734", "826"],
+    ])
+    found("A12-pairs", [
+        ["Model", "First", None, "Second", None], ["", "MSE", "MAE", "MSE", "MAE"], ["24", ".09", ".24", ".10", ".25"],
+        ["48", ".15", ".31", ".16", ".32"], ["96", ".18", ".34", ".20", ".37"],
+    ])
+    found("A13-parts", [
+        ["", "2024", "2023"], ["Sales", "98", "91"], ["Services", "22", "19"], ["Gross margin", "40", "38"], ["Expenses:", "", ""],
+        ["Research", "7", "6"], ["Rent", "6", "5"], ["Total", "13", "11"],
+    ])
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)

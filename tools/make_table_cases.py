@@ -217,5 +217,76 @@ def separate() -> None:
     write("A9-separate", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate):
+def one_column() -> None:
+    """Several texts on a line of a region with one column; this once read past its only column."""
+    p = Page()
+    p.text(192, 704, "question:  Rents are low.  true, false, or both?")
+    p.text(192, 692, "answer:")
+    p.rule(72, 687, 540, 687)
+    p.text(72, 674, "Target completion")
+    p.text(192, 674, "false")
+    write("A10-one-column", p)
+
+
+def boxed_headings() -> None:
+    """A ruled heading with a line of its own for each column, and a corner that no rule closes."""
+    p = Page()
+    p.rule(172, 720, 412, 720)
+    p.rule(172, 720, 172, 600)
+    p.rule(412, 720, 412, 600)
+    p.text(82, 704, "Income")
+    p.text(222, 708, "Number of children")
+    for i, n in enumerate(("0", "1", "2", "3")):
+        p.text(199 + 60 * i, 692, n)
+    p.rule(72, 684, 412, 684)
+    p.rule(72, 684, 72, 600)
+    for i, row in enumerate((("$100", "85", "442", "731", "823"), ("$200", "81", "443", "732", "824"), ("$300", "78", "444", "733", "825"), ("$400", "74", "445", "734", "826"))):
+        y = 670 - 18 * i
+        p.text(82, y, row[0])
+        for k, v in enumerate(row[1:]):
+            p.right(214 + 60 * k, y, v)
+    p.rule(72, 600, 412, 600)
+    write("A11-boxed-headings", p)
+
+
+def pairs() -> None:
+    """Two headings a space apart, each over its own column of figures."""
+    p = Page()
+    p.rule(72, 716, 420, 716)
+    p.text(76, 704, "Model")
+    p.text(200, 704, "First")
+    p.text(320, 704, "Second")
+    p.text(191, 690, "MSE MAE")
+    p.text(311, 690, "MSE MAE")
+    p.rule(72, 685, 420, 685)
+    for i, row in enumerate((("24", ".09", ".24", ".10", ".25"), ("48", ".15", ".31", ".16", ".32"), ("96", ".18", ".34", ".20", ".37"))):
+        y = 672 - 14 * i
+        for x, v in zip((76, 191, 215, 311, 335), row):
+            p.text(x, y, v)
+    p.rule(72, 638, 420, 638)
+    write("A12-pairs", p)
+
+
+def parts() -> None:
+    """A statement ruled in two parts, cut at the title of its second group."""
+    p = Page()
+    y = 700
+    for part in ((("", "2024", "2023"), ("Sales", "98", "91"), ("Services", "22", "19"), ("Gross margin", "40", "38")), "Expenses:", (("Research", "7", "6"), ("Rent", "6", "5"), ("Total", "13", "11"))):
+        if isinstance(part, str):
+            p.text(76, y - 12, part)
+            y -= 16
+            continue
+        for x in (72, 200, 260, 320):
+            p.rule(x, y, x, y - 16 * len(part))
+        for i in range(len(part) + 1):
+            p.rule(72, y - 16 * i, 320, y - 16 * i)
+        for a, b, c in part:
+            p.text(76, y - 12, a)
+            p.right(250, y - 12, b)
+            p.right(310, y - 12, c)
+            y -= 16
+    write("A13-parts", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts):
     case()

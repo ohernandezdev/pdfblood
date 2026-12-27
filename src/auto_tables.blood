@@ -1130,7 +1130,7 @@ priv fn fill_corners(area: Region, vertical: Vec<Edge>, mut members: Vec<Member>
     unique(mut ys)
     let cols = xs.len() - 1
     let rows = ys.len() - 1
-    if members.len() < 4 || cols * rows > MAX_CELLS {
+    if members.len() < 3 || cols * rows > MAX_CELLS {
         return
     }
     let used: Vec<bool> = Vec.filled(cols * rows, false)
@@ -2668,6 +2668,21 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
     false
 }
 
+/// Whether a region lies over the border of two frames around charts, one above the other, each
+/// twice as tall as it: the caption of one and the scale of the other.
+priv fn between_frames(frames: Vec<Member>, box: Box4) -> bool {
+    let above = false
+    let below = false
+    for m in frames {
+        if m.x1 <= box.x0 || m.x0 >= box.x1 || m.bottom - m.top < 2.0 * (box.y1 - box.y0) {
+            continue
+        }
+        above = above || m.top < box.y0 && m.bottom > box.y0 + 3.0 && m.bottom < box.y1 - 3.0
+        below = below || m.bottom > box.y1 && m.top < box.y1 - 3.0 && m.top > box.y0 + 3.0
+    }
+    above && below
+}
+
 /// Whether a region without a grid lies over a drawing: six upright strokes or outlined boxes in it.
 priv fn drawn_over(page: PageContent, box: Box4) -> bool {
     let strokes: u64 = 0
@@ -3876,11 +3891,12 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     let found = Tables {}
     // rules first; shaded areas where there are none, for their sides are often mere padding
     let lined = page_edges(page, settings, rules, EDGES_RULES)?
-    let ruled = ruled_tables(page, words, leaders, lined, settings, false)?
+    let frames: Vec<Member> = []
+    let ruled = ruled_tables(page, words, leaders, lined, settings, false, mut frames)?
     let every = page_edges(page, settings, rules, EDGES_ALL)?
     let shaded: Vec<Candidate> = []
     if every.vertical.len() + every.horizontal.len() > lined.vertical.len() + lined.horizontal.len() {
-        shaded = ruled_tables(page, words, leaders, every, settings, true)?
+        shaded = ruled_tables(page, words, leaders, every, settings, true, mut frames)?
     }
     let ink = Ink {}
     collect_atoms(page, words, leaders, lined.vertical, mut ink)
@@ -3967,7 +3983,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
         // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box))}"
-        if in_figure(page, box, looks) || looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
+        if between_frames(frames, box) || in_figure(page, box, looks) || looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
             continue
         }
         if !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
@@ -4250,7 +4266,7 @@ priv fn fill_table(page: PageContent, centres: Vec<Centre>, cells: [Member], cha
 
 /// The tables that the given edges enclose. `shaded` tells that they include the sides of filled
 /// areas.
-priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edges: Edges, settings: TableSettings, shaded: bool) -> Vec<Candidate> fails { PdfError } {
+priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edges: Edges, settings: TableSettings, shaded: bool, mut frames: Vec<Member>) -> Vec<Candidate> fails { PdfError } {
     let out: Vec<Candidate> = []
     if edges.horizontal.len() < 2 {
         return out
@@ -4303,6 +4319,13 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
         if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
+            for m in trimmed {
+                frames.push(m)
+            }
+            continue
+        }
+        // most of its squares hold nothing from side to side: the grid behind a chart
+        if trimmed.len() >= 2 * looks.cells && looks.filled * 10 < looks.cells * 4 {
             continue
         }
         if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 {
