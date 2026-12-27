@@ -117,8 +117,8 @@ pub struct Document {
     /// Set when a limit left something out.
     limit_hits: u64 = 0
     too_many_objects: bool = false
-    /// The file ends inside an update that was being added to it.
-    cut_update: bool = false
+    /// The file ends inside an object, or inside an update that was being added to it.
+    cut_end: bool = false
     /// A scan met an object that lost its beginning, or a stream that lost its end.
     headless: bool = false
     /// Decoded content streams asked for more than once, so they are inflated no more than twice.
@@ -938,7 +938,7 @@ priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32>
 priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
     let .Some(newest) = find_startxref(doc.data.view_of()) else { return false }
     if update_begins(doc.data.view_of()) {
-        doc.cut_update = true
+        doc.cut_end = true
         return false
     }
     let seen: Vec<u64> = []
@@ -1065,6 +1065,9 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
                     // stream bytes are not read as object headers
                     let end = doc.find_endstream(j + 6)
                     open = true
+                    if end >= size && ahead >= size {
+                        doc.cut_end = true
+                    }
                     if ahead < end && !ends_as_said(doc.data.view_of(), scratch.int(scratch.lookup(value, "Length")), j + 6) {
                         // another object begins before the next `endstream`: the one of this stream is lost
                         doc.headless = true
@@ -1074,6 +1077,9 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
                     continue
                 }
                 // another object may follow `endobj` on the same line
+                if p.cut && ahead >= size {
+                    doc.cut_end = true
+                }
                 open = p.cut || !keyword_at(d, j, "endobj")
                 i = if open { line_end(d, i) } else { j + 6 }
                 continue
