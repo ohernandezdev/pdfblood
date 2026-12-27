@@ -717,6 +717,8 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
         let from: u64 = 0
+        // the same, with what is left of the row that ended the stretch before
+        let mates: u64 = 0
         let i: u64 = 0
         while i <= sorted.len() {
             let ends = i == sorted.len()
@@ -731,17 +733,25 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
                 while through && to > from && sorted[to - 1].row == sorted[i].row {
                     to -= 1
                 }
+                let found: Option<Cut> = .None
                 if to >= from + 2 {
-                    if try_cut(sheet, sorted.view_of()[from..to], x, em) is .Some(cut) {
-                        let better = match best {
-                            .Some(b) => cut.score > b.score
-                            .None => true
-                        }
-                        if better {
-                            best = .Some(cut)
-                        }
+                    found = try_cut(sheet, sorted.view_of()[from..to], x, em, false)
+                }
+                if found is .None && i >= mates + 2 && (to < i || mates < from) {
+                    // in running text a line may bridge a narrow gutter, and the rest of its row
+                    // is still part of the columns
+                    found = try_cut(sheet, sorted.view_of()[mates..i], x, em, true)
+                }
+                if found is .Some(cut) {
+                    let better = match best {
+                        .Some(b) => cut.score > b.score
+                        .None => true
+                    }
+                    if better {
+                        best = .Some(cut)
                     }
                 }
+                mates = if through { i + 1 } else { i }
                 // a span on the boundary is left out; after a rule the span starts the next stretch
                 from = i
                 while through && from < sorted.len() && sorted[from].row == sorted[i].row {
@@ -829,7 +839,7 @@ priv fn is_figure_column(run: [Strip], x: f64, prose: bool) -> bool {
 }
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64) -> Option<Cut> {
+priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64, prose: bool) -> Option<Cut> {
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column
@@ -849,6 +859,9 @@ priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64) -> Option<Cut> {
         }
     }
     let (left, right) = sides_of(run[from..to], x)
+    if prose && !(left.is_prose() && right.is_prose()) {
+        return .None
+    }
     if !are_columns(sheet, left, right, em) || is_figure_column(run[from..to], x, left.is_prose() && right.is_prose()) {
         return .None
     }
