@@ -82,137 +82,25 @@ priv fn real_table(t: Table) -> bool {
     columns >= 2 && rows >= 2 && !(longest > 600 && filled < 8) && filled * 5 >= t.rows * t.cols
 }
 
-/// The bytes that are not blanks.
+/// The bytes that say something: no blanks, and no dots that lead the eye to the next column, which a
+/// table does not repeat.
 priv fn inked(t: [u8]) -> u64 {
     let n: u64 = 0
+    let dots: u64 = 0
     for c in t {
-        if c != ' ' && c != '\n' {
-            n += 1
+        if c == '.' {
+            dots += 1
+        } else if c != ' ' && c != '\n' {
+            n += 1 + (if dots < 3 { dots } else { 0 })
+            dots = 0
         }
     }
-    n
+    // a word that is all dots is part of such a line
+    if n == 0 { 0 } else { n + (if dots < 3 { dots } else { 0 }) }
 }
 
-/// The text lines of a ruled row, one vector of cell texts each, when the row is in fact a list:
-/// several cells with several lines, lying side by side. Empty when it is one row.
-priv fn listed_lines(found: Tables, index: u64, r: u64, used: Vec<u64>, words: WordList) -> Vec<Vec<Vec<u8>>> {
-    let cols = found.tables[index].cols
-    let long: u64 = 0
-    for c in used {
-        let cell = found.tables[index].cells[r * cols + c]
-        if !cell.present {
-            continue
-        }
-        let n: u64 = 1
-        for i in cell.at..cell.at + cell.len {
-            if found.text[i] == '\n' {
-                n += 1
-            }
-        }
-        if n >= 3 {
-            long += 1
-        }
-    }
-    if long < 1 {
-        return []
-    }
-    let top = found.tables[index].tops[r]
-    let bottom = if r + 1 < found.tables[index].rows { found.tables[index].tops[r + 1] } else { found.tables[index].box.y1 }
-    let box = found.tables[index].box
-    let inside: Vec<u64> = []
-    for i in 0..words.words.len() {
-        let w = words.words[i]
-        let cx = (w.x0 + w.x1) * 0.5
-        let cy = (w.top + w.bottom) * 0.5
-        if cx >= box.x0 && cx < box.x1 && cy >= top && cy < bottom {
-            inside.push(i)
-        }
-    }
-    inside.sort_by { a, b => order_of_values(words.words[a].top + words.words[a].bottom, words.words[b].top + words.words[b].bottom) }
-    let out: Vec<Vec<Vec<u8>>> = []
-    let side_by_side: u64 = 0
-    let i: u64 = 0
-    while i < inside.len() {
-        let head = words.words[inside[i]]
-        let low = head.bottom
-        let j = i + 1
-        while j < inside.len() && (words.words[inside[j]].top + words.words[inside[j]].bottom) * 0.5 <= low {
-            low = std.f64.max(low, words.words[inside[j]].bottom)
-            j += 1
-        }
-        let line: Vec<u64> = []
-        for k in i..j {
-            line.push(inside[k])
-        }
-        line.sort_by { a, b => order_of_values(words.words[a].x0, words.words[b].x0) }
-        let cells: Vec<Vec<u8>> = []
-        for _ in used {
-            cells.push([])
-        }
-        // cells count as side by side only when a clear gap divides them
-        let apart = false
-        let previous_place: u64 = 0
-        let previous_end: f64 = -1000000000.0
-        for k in line {
-            let w = words.words[k]
-            let cx = (w.x0 + w.x1) * 0.5
-            // the last used column that starts at or before the word
-            let place: u64 = 0
-            for u in 0..used.len() {
-                if found.tables[index].lefts[used[u]] <= cx {
-                    place = u
-                }
-            }
-            if place != previous_place && previous_end > -999999999.0 && w.x0 - previous_end >= 0.9 * (w.bottom - w.top) {
-                apart = true
-            }
-            previous_place = place
-            previous_end = w.x1
-            if cells[place].len() > 0 {
-                cells[place].push(' ')
-            }
-            for b in w.at..w.at + w.len {
-                cells[place].push(words.text[b])
-            }
-        }
-        let filled: u64 = 0
-        for c in cells {
-            if c.len() > 0 {
-                filled += 1
-            }
-        }
-        if filled >= 2 && apart {
-            side_by_side += 1
-        }
-        out.push(move cells)
-        i = j
-    }
-    if out.len() < 3 || side_by_side * 2 < out.len() {
-        return []
-    }
-    // the lines hold what the cells do, or a cell reaches over several rows and would be said again
-    let listed: u64 = 0
-    for line in out {
-        for cell in line {
-            listed += inked(cell.view_of())
-        }
-    }
-    let held: u64 = 0
-    for c in used {
-        let cell = found.tables[index].cells[r * cols + c]
-        if cell.present {
-            held += inked(found.text.view_of()[cell.at..cell.at + cell.len])
-        }
-    }
-    if listed != held {
-        return []
-    }
-    out
-}
-
-/// Columns that are empty in every row are left out. A row that is really a list, ruled only around,
-/// is written line by line.
-priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
+/// Columns that are empty in every row are left out.
+priv fn write_table(found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
     let rows = found.tables[index].rows
     let cols = found.tables[index].cols
@@ -238,35 +126,27 @@ priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
         if !any {
             continue
         }
-        let lines: Vec<Vec<Vec<u8>>> = if written > 0 { listed_lines(found, index, r, used, words) } else { [] }
-        let count = if lines.len() > 0 { lines.len() } else { 1 }
-        for k in 0..count {
-            if written > 0 {
-                w.out.push_byte('\n')
-            }
-            w.out.push_byte('|')
-            for u in 0..used.len() {
-                let cell = found.tables[index].cells[r * cols + used[u]]
-                w.out.push_byte(' ')
-                if lines.len() > 0 {
-                    let text: Vec<u8> = []
-                    logical_cell(lines[k][u].view_of(), mut text)
-                    table_cell(mut w.out, text.view_of())
-                } else if cell.present {
-                    let text: Vec<u8> = []
-                    logical_cell(found.text.view_of()[cell.at..cell.at + cell.len], mut text)
-                    table_cell(mut w.out, text.view_of())
-                }
-                w.out.push_str(" |")
-            }
-            if written == 0 {
-                w.out.push_str("\n|")
-                for _ in used {
-                    w.out.push_str(" --- |")
-                }
-            }
-            written += 1
+        if written > 0 {
+            w.out.push_byte('\n')
         }
+        w.out.push_byte('|')
+        for u in 0..used.len() {
+            let cell = found.tables[index].cells[r * cols + used[u]]
+            w.out.push_byte(' ')
+            if cell.present {
+                let text: Vec<u8> = []
+                logical_cell(found.text.view_of()[cell.at..cell.at + cell.len], mut text)
+                table_cell(mut w.out, text.view_of())
+            }
+            w.out.push_str(" |")
+        }
+        if written == 0 {
+            w.out.push_str("\n|")
+            for _ in used {
+                w.out.push_str(" --- |")
+            }
+        }
+        written += 1
     }
 }
 
@@ -674,12 +554,24 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
         if cx < box.x0 || cx >= box.x1 || cy < box.y0 || cy >= box.y1 || w.len == 0 {
             continue
         }
-        all += w.len
+        let said = inked(words.text.view_of()[w.at..w.at + w.len])
+        if said == 0 {
+            continue
+        }
+        all += said
         let word: Vec<u8> = []
         for i in w.at..w.at + w.len {
             if words.text[i] != ' ' {
                 word.push(words.text[i])
             }
+        }
+        // without the dots that lead to the next column
+        let bare = word.len()
+        while bare > 0 && word[bare - 1] == '.' {
+            bare -= 1
+        }
+        if word.len() - bare >= 3 {
+            word.truncate(bare)
         }
         let n = counts.get(word) ?? 0
         if n > 0 {
@@ -692,7 +584,7 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
             continue
         }
         lost.push(i)
-        letters += w.len
+        letters += said
     }
     if letters * 3 > all {
         return false
@@ -924,7 +816,7 @@ priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Part
         let from = if b.kind == BLOCK_TABLE { 0u64 } else { b.at }
         let text = blocks.text.view_of()[from..from + b.len]
         if b.kind == BLOCK_TABLE {
-            write_table(parts.found, b.at, parts.words, mut w)
+            write_table(parts.found, b.at, mut w)
         } else if b.kind == BLOCK_HEADING {
             w.separate(false)
             for _ in 0..b.level {
