@@ -4,9 +4,10 @@
 //
 //   - White letters need something behind them that is not paper or white paint. Every kind of paint counts: fills, outlines,
 //     pictures, shadings, patterns and larger letters, from the page, its forms and its annotations. What is painted later
-//     counts too, and a white area over a dark one does not take it away, for then nobody can be sure.
+//     counts too, and a white area over a dark one does not take it away, for then nobody can be sure. Curves count anywhere
+//     in the box of a letter, not only behind its middle: they can be its outline.
 //   - Letters without paint are kept where the page may show the same words in another way: over a picture, over a shading or
-//     a pattern, which are not looked into, and over curves, which can be letters drawn as shapes.
+//     a pattern, which are not looked into, and over curves of any colour, which can be letters drawn as shapes.
 //   - Letters under a point high are kept on a page whose text is not much larger.
 namespace pdfblood
 
@@ -95,11 +96,13 @@ priv fn Ground.line(mut g: Ground, a: Point, b: Point, width: f64) {
     }
 }
 
-priv fn Ground.shape(mut g: Ground, page: PageContent, s: Shape) {
-    if s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 {
+/// Adds a shape, one in white only `with_white`.
+priv fn Ground.shape(mut g: Ground, page: PageContent, s: Shape, with_white: bool) {
+    let (no_fill, no_stroke) = if with_white { (PAINT_FILL_CLEAR, PAINT_STROKE_CLEAR) } else { (PAINT_FILL_WHITE | PAINT_FILL_CLEAR, PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) }
+    if s.paint & PAINT_FILL != 0 && s.paint & no_fill == 0 {
         g.area(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
     }
-    if s.paint & PAINT_STROKE == 0 || s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) != 0 {
+    if s.paint & PAINT_STROKE == 0 || s.paint & no_stroke != 0 {
         return
     }
     let width = s.width.to_f64()
@@ -142,25 +145,38 @@ priv fn Ground.settle(mut g: Ground) {
     }
 }
 
-/// Adds everything on the page that is not white; `curves` for only what may hold letters.
-priv fn Ground.page(mut g: Ground, page: PageContent, curves: bool) {
-    // what was left out for want of room may be what counts
-    g.all = page.limit
+/// Adds everything on the page that is not white.
+priv fn Ground.add_all(mut g: Ground, page: PageContent) {
     for s in page.shapes {
-        if !curves || s.kind == SHAPE_CURVE {
-            g.shape(page, s)
+        g.shape(page, s, false)
+    }
+    g.add_unknown(page)
+    for b in page.bulges {
+        g.area(b)
+    }
+    g.settle()
+}
+
+/// Adds what may be letters drawn as shapes, in white too when asked for.
+priv fn Ground.add_curves(mut g: Ground, page: PageContent, with_white: bool) {
+    for s in page.shapes {
+        if s.kind == SHAPE_CURVE {
+            g.shape(page, s, with_white)
         }
     }
+    for b in page.bulges {
+        g.area(b)
+    }
+}
+
+/// Adds pictures, shadings and patterns.
+priv fn Ground.add_unknown(mut g: Ground, page: PageContent) {
     for p in page.images {
         g.area(p.area)
     }
     for w in page.washes {
         g.area(w)
     }
-    for b in page.bulges {
-        g.area(b)
-    }
-    g.settle()
 }
 
 /// Adds the letters in a colour: the squares and discs of symbol fonts, and drawings that are glyphs.
@@ -188,17 +204,51 @@ priv fn Ground.add_letters(mut g: Ground, page: PageContent) {
     }
 }
 
-/// Whether there is something behind the middle of a character.
+/// Whether there is something behind the middle of a character. Fonts can say that their letters hang far below the line, so
+/// the place just above the line counts too.
 priv fn Ground.holds(g: Ground, page: PageContent, c: Char) -> bool {
     let x = (c.x0 + c.x1) * 0.5
     let y = (c.top + c.bottom) * 0.5
+    let up = 0.3 * (if c.direction == 1 || c.direction == 3 { c.x1 - c.x0 } else { c.bottom - c.top })
+    let above = if c.direction == 0 {
+        Point { x, y: c.base - up }
+    } else if c.direction == 1 {
+        Point { x: c.base - up, y }
+    } else if c.direction == 2 {
+        Point { x, y: c.base + up }
+    } else if c.direction == 3 {
+        Point { x: c.base + up, y }
+    } else {
+        Point { x, y }
+    }
+    g.holds_at(page, c, Point { x, y }) || g.holds_at(page, c, above)
+}
+
+priv fn Ground.holds_at(g: Ground, page: PageContent, c: Char, p: Point) -> bool {
     // nobody can tell what is beyond the edge of the paper
-    let .Some(at) = g.squares(Box4 { x0: x, y0: y, x1: x, y1: y }) else { return true }
+    let .Some(at) = g.squares(Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }) else { return true }
     if g.all || g.covers[at.1 * (g.columns + 1) + at.0] > 0 {
         return true
     }
     let under = g.letters[at.1 * g.columns + at.0]
     under > 0 && is_larger(page.chars[(under - 1).to_u64()], c, LARGER)
+}
+
+/// Whether there is anything in the box of a character.
+priv fn Ground.touches(mut g: Ground, c: Char) -> bool {
+    let .Some(s) = g.squares(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }) else { return true }
+    g.steps += (s.2 - s.0 + 1) * (s.3 - s.1 + 1)
+    if g.all || g.steps > MOST_GROUND_STEPS {
+        return true
+    }
+    for y in s.1..s.3 + 1 {
+        for x in s.0..s.2 + 1 {
+            if g.covers[y * (g.columns + 1) + x] > 0 {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// Whether `a` is that much larger than `b` both ways.
@@ -240,20 +290,29 @@ pub fn take_unseen(mut page: PageContent) {
     }
     let (white, unpainted, small) = (any[IN_WHITE.to_u64()], any[UNPAINTED.to_u64()], any[TOO_SMALL.to_u64()])
     if white || unpainted || small {
-        let behind = Ground.new(if white { page.geometry.width } else { 0.0 }, page.geometry.height)
+        // what was left out for want of room may be what counts, so then all of the page does
+        let (wide, high) = (page.geometry.width, page.geometry.height)
+        let behind = Ground.new(if white { wide } else { 0.0 }, high)
+        let outlines = Ground.new(if white { wide } else { 0.0 }, high)
+        let shown = Ground.new(if unpainted { wide } else { 0.0 }, high)
+        behind.all = page.limit
+        shown.all = page.limit
         if white {
-            behind.page(page, false)
+            behind.add_all(page)
             behind.add_letters(page)
+            outlines.add_curves(page, false)
+            outlines.settle()
         }
-        let shown = Ground.new(if unpainted { page.geometry.width } else { 0.0 }, page.geometry.height)
         if unpainted {
-            shown.page(page, true)
+            shown.add_curves(page, true)
+            shown.add_unknown(page)
+            shown.settle()
         }
         let usual = if small { usual_height(page) } else { 0.0 }
         let hidden: Vec<bool> = Vec.with_capacity(page.chars.len())
         for c in page.chars {
             let way = if c.shade & CHAR_CROPPED == 0 { way_hidden(page, c) } else { NO_WAY }
-            hidden.push(way == IN_WHITE && !behind.holds(page, c) || way == UNPAINTED && !shown.holds(page, c) || way == TOO_SMALL && c.size < READABLE_SHARE * usual)
+            hidden.push(way == IN_WHITE && !behind.holds(page, c) && !outlines.touches(c) || way == UNPAINTED && !shown.touches(c) || way == TOO_SMALL && c.size < READABLE_SHARE * usual)
         }
         page.drop_hidden(hidden)
     }

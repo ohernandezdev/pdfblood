@@ -57,6 +57,9 @@ SEEN = [
     (b"Later", b"", b"0 0.2 0.1 rg 80 90 100 30 re f\n" + word(b"Later")),
     # over the first letters only
     (b"Partly", b"0 g 80 90 40 30 re f\n"),
+    # white letters with an outline that is drawn, and letters drawn in white
+    (b"Outlined", b"", word(b"Outlined") + b"0 0 1 RG 0.4 w " + b"".join(b"%g 99.5 m %g 108 l %g 108 %g 104 %g 99.5 c S " % tuple(5.6 * k + x for x in (100, 101, 103, 104.5, 105)) for k in range(8))),
+    (b"Whitened", b"0 0.2 0.1 rg 80 90 100 30 re f\n", word(b"Whitened", b"3 Tr") + b"1 g " + b"".join(b"%g 99.5 m %g 108 l %g 108 %g 104 %g 99.5 c f " % tuple(5.6 * k + x for x in (100, 101, 103, 104.5, 105)) for k in range(8))),
     (b"Digit", word(b"n", b"0 0.2 0.1 rg", 96, 92, 60, b"Zd")),
     (b"Letterform", word(b"A", b"1 g", 96, 92, 10, b"T3")),
     # the difference to white paint is black

@@ -443,7 +443,7 @@ def table_cases() -> None:
 
 def hidden_cases() -> None:
     """What can be seen stays, and what nobody can see is left out and said (tools/gen_hidden_cases.py)."""
-    seen = ["Fill", "Shading", "Stroke", "Slanted", "Thick", "Hatch", "Pattern", "Tiling", "Form", "Picture", "Half", "Softly", "In", "Later", "Partly", "Digit", "A", "Inverted", "Clipped", "Scanned",
+    seen = ["Fill", "Shading", "Stroke", "Slanted", "Thick", "Hatch", "Pattern", "Tiling", "Form", "Picture", "Half", "Softly", "In", "Later", "Partly", "Outlined", "Whitened", "Digit", "A", "Inverted", "Clipped", "Scanned",
             "Mini", "Note"]
     code, out, err = run("H1-seen", "markdown", "--jsonl")
     pages = [json.loads(line)["result"] for line in out.splitlines()]
@@ -451,7 +451,7 @@ def hidden_cases() -> None:
     for word, text in zip(seen, pages):
         check(f"H1 {word}", word in text.replace("#", " ").split(), text)
     # a word larger than its glyph, whose own letters are white on paper
-    check("H1 says no more than it must", [line for line in err.splitlines() if "cannot be seen" in line and "page 17: 10 characters" not in line] == [], err)
+    check("H1 says no more than it must", [line for line in err.splitlines() if "cannot be seen" in line and "page 19: 10 characters" not in line] == [], err)
     hidden = ["White", "Framed", "Panel", "Crossed", "Unpainted", "Transparent", "Hole", "Tiny", "Under", "Clearfill", "Offlayer", "Aside"]
     code, out, err = run("H2-hidden", "markdown", "--jsonl")
     pages = [json.loads(line)["result"] for line in out.splitlines()]
