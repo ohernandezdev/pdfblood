@@ -632,7 +632,7 @@ def licences(texts: list[tuple[str, str]]) -> None:
     (OUT / "licences.blood").write_text(out)
 
     # The same notices for readers of the repository; pdfblood's own licence is in LICENSE.
-    notices = "# Third-party notices\n\nData compiled into pdfblood and the parts of the Blood standard library linked into it. "
+    notices = "# Third-party notices\n\nData compiled into pdfblood and the libraries linked into it. "
     notices += "`pdfblood --licenses` prints the same texts. The tables are written by `scripts/gen_data.py` from the "
     notices += "publishers' files, at the pinned versions it names.\n"
     for title, body in texts[1:]:
@@ -701,6 +701,7 @@ def main() -> None:
         ),
         ("Unicode data: normalisation tables, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("Blood standard library", (ROOT / "third_party" / "blood.txt").read_text()),
+        ("musl, linked into the static Linux binaries", (ROOT / "third_party" / "musl.txt").read_text()),
     ])
     print("wrote", ", ".join(sorted(p.name for p in OUT.glob("*.blood"))))
 
