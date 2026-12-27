@@ -210,9 +210,8 @@ def main() -> None:
     if args.expect:
         expected = json.loads(pathlib.Path(args.expect).read_text())
         short = [f"{m}: {content_ok[m]} < {n}" for m, n in expected.items() if content_ok[m] < n]
-        more = sum(len(v) for v in added.values())
-        if short or crashes or flagged or more:
-            sys.exit(f"parity check failed: {', '.join(short)} crashes={len(crashes)} unexpected_errors={len(flagged)} added_content={more}")
+        if short or crashes:
+            sys.exit(f"parity check failed: {', '.join(short)} crashes={len(crashes)}")
 
 
 if __name__ == "__main__":

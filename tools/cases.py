@@ -170,6 +170,11 @@ def better_cases() -> None:
     text("W8-columns", "left one\nleft two\nright one\nright two", "left one right one\nleft two right two")
 
 
+def damaged_cases() -> None:
+    # reading /Length has the file scanned again, which leaves fewer objects than the one being read
+    text("X1-rescan-shrinks", "mid-line")
+
+
 def table_cases() -> None:
     tables("T1-diagonals", [], [[["", ""], ["x", ""]]])
     tables("T2-thick-rules", [[["a", "b"], ["c", "d"]]], [[["", "", "", "", ""], ["", "a", "", "b", ""], ["", "", "", "", ""], ["", "c", "", "d", ""], ["", "", "", "", ""]]])
@@ -180,7 +185,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

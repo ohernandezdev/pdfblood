@@ -146,7 +146,9 @@ def main() -> None:
     code, out, _ = run("words", two, "--pages", "1", "--set", "keep_blank_chars=true", "--json")
     check("keep_blank_chars", [w["text"] for w in json.loads(out)["pages"][0]["words"]] == ["first page"], out)
     code, out, _ = run("text", two, "--pages", "1", "--layout")
-    check("layout", code == 0 and len(out.splitlines()) == 14 and out.splitlines()[7].strip() == "first page", out)
+    check("layout", code == 0 and len(out.splitlines()) == 15 and out.splitlines()[7].strip() == "first page", out)
+    code, out, _ = run("text", two, "--pages", "1", "--layout", "--compat", "pdfplumber")
+    check("layout compat", code == 0 and len(out.splitlines()) == 14, out)
     code, out, _ = run("text", two, "--pages", "1", "--crop", "0,0,200,50")
     check("crop away", (code, out) == (0, "\n"), (code, out))
     code, out, err = run("text", two, "--crop", "0,0,900,900", "--json")
@@ -162,9 +164,9 @@ def main() -> None:
     code, out, _ = run("--help")
     check("help", code == 0 and "usage:" in out, out)
     code, out, _ = run("--licenses")
-    for needed in ("MIT", "Jeremy Singer-Vine", "Yusuke Shinyama", "Core 14", "MODIFIED", "BSD", "Redistributions in binary form", "Unicode License"):
+    for needed in ("MIT", "Adobe", "Core 14", "MODIFIED", "Redistributions in binary form", "Unicode License", "Victor Zverovich"):
         check(f"licences name {needed}", code == 0 and needed in out, out[:200])
-    for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["text", two, two]):
+    for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
         code, out, err = run(*args)
         check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
     code, _, err = run("text", two, "--pages", "9")
@@ -229,6 +231,44 @@ def main() -> None:
     broken = write("broken-xref.pdf", data[: data.rindex(b"startxref")] + b"startxref\n3\n%%EOF\n")
     code, out, err = run("text", broken)
     check("rebuilt xref warns", (code, out) == (0, "still here\n") and "warning" in err, (code, out, err))
+
+    # several inputs: output in input order whatever the number of jobs, one bad file among them
+    folder = WORK / "folder"
+    folder.mkdir(exist_ok=True)
+    for i in range(12):
+        (folder / f"{i:02d}.pdf").write_bytes(document([text_page(b"file %d" % i)] * (1 + i % 3)))
+    (folder / "99-bad.pdf").write_bytes(b"not a PDF at all, only a line of text\n")
+    (folder / "notes.txt").write_bytes(b"not listed")
+    one = run("text", str(folder), "--jsonl", "--jobs", "1")
+    many = run("text", str(folder), "--jsonl", "--jobs", "8")
+    check("jobs do not change the output", one == many, (one[1][:300], many[1][:300]))
+    records = [json.loads(line) for line in one[1].splitlines()]
+    check("jsonl order", [r["file"][-6:] for r in records][:3] == ["00.pdf", "01.pdf", "01.pdf"], records[:3])
+    check("jsonl fields", set(records[0]) == {"file", "page", "result", "error"} and records[0]["result"] == "file 0", records[0])
+    check("bad file record", records[-1]["page"] is None and records[-1]["error"]["code"] == "invalid_pdf", records[-1])
+    check("mixed status", one[0] == 6, one[0])
+    check("all failed status", run("text", str(folder / "99-bad.pdf"), str(WORK / "missing.pdf"))[0] == 4, "status")
+
+    data = document([text_page(b"from a pipe")])
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    p = subprocess.run([BIN, "text", "-"], input=data, capture_output=True, timeout=30, env=env)
+    check("standard input", (p.returncode, p.stdout) == (0, b"from a pipe\n"), p)
+
+    # a closed pipe ends quietly; output that cannot be written is an error
+    big = write("big.pdf", document([text_page(b"line")] * 3000))
+    reader = subprocess.Popen([BIN, "text", big], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    reader.stdout.read(10)
+    reader.stdout.close()
+    check("closed pipe", (reader.wait(timeout=30), reader.stderr.read()) == (0, b""), "pipe")
+    with open("/dev/full", "wb") as full:
+        p = subprocess.run([BIN, "text", two], stdout=full, stderr=subprocess.PIPE, timeout=30, env=env)
+    check("full disk", p.returncode == 1 and b"error[io_error]" in p.stderr, p)
+
+    code, out, _ = run("inspect", two, "--json")
+    found = json.loads(out)
+    check("inspect", found["page_count"] == 2 and found["pages"][0]["kind"] == "text" and found["pages"][0]["needs_ocr"] is False, found)
+    code, out, _ = run("markdown", two)
+    check("markdown", code == 0 and "first page" in out and "<!-- page 2 -->" in out, out)
 
     print(f"cli tests: {passed} passed")
 

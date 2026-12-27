@@ -1,11 +1,12 @@
 """Feeds damaged and hostile files to the binary.
 
 A run passes when every command ends with a documented exit status (never a trap or a signal),
-within 10 s and 1 GB of peak memory. Inputs: pdfplumber's `from-oss-fuzz` files, seeded
+within 10 s and 1 GB of peak memory. Inputs: the `from-oss-fuzz` files of the corpus, seeded
 truncations and mutations of the corpus, and hand-built bombs.
 
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
+  hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
 import argparse
@@ -212,6 +213,7 @@ def main() -> None:
     parser.add_argument("--work", default=str(ROOT / "build" / "hostile"))
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
     args = parser.parse_args()
 
     corpus = pathlib.Path(args.corpus)
@@ -236,7 +238,7 @@ def main() -> None:
                 keep = work / f"fail-{len(fails)}.pdf"
                 keep.write_bytes(path.read_bytes())
 
-    for p in sorted((corpus / "from-oss-fuzz").rglob("*.pdf")):
+    for p in sorted(p for p in corpus.rglob("*.pdf") if "from-oss-fuzz" in p.parts):
         check(str(p.relative_to(corpus)), p)
     print(f"oss-fuzz done: {count} runs, {len(fails)} failures", flush=True)
 
@@ -246,7 +248,10 @@ def main() -> None:
         check(f"bomb:{name}", scratch)
     print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
 
-    for p in sorted(corpus.rglob("*.pdf")):
+    chosen = sorted(corpus.rglob("*.pdf"))
+    if args.files and args.files < len(chosen):
+        chosen = sorted(random.Random(args.seed).sample(chosen, args.files))
+    for p in chosen:
         data = p.read_bytes()
         rng = random.Random(f"{args.seed}:{p.name}")
         rel = str(p.relative_to(corpus))
