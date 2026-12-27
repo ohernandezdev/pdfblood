@@ -217,7 +217,7 @@ def main() -> None:
     picture = b"\xff\xd8\xff\xfe" + (len(comment) + 2).to_bytes(2, "big") + comment + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x12\xff\x00 EI ( \x90\xff\xd9"
     write("E38-inline-jpeg", before + inline(b"/W 8 /H 8 /BPC 8 /CS /G /F /DCT", picture) + after)
     # a filter without a checksum proves nothing
-    write("E39-odd-in-hex", b"", {4: stream(odd.hex().encode() + b">", b"/Filter /ASCIIHexDecode")})
+    write("E39-odd-in-hex", b"", {4: stream(odd.replace(bytes(64), b"").hex().encode() + b">", b"/Filter /ASCIIHexDecode")})
     # more ways to say which layers show
     names = {b"AnyOff": b"<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AnyOff >>", b"NoneOff": b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOff >>",
              b"AllOff": b"<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AllOff >>", b"BothOff": b"<< /Type /OCMD /OCGs [6 0 R 8 0 R] /P /AllOff >>",

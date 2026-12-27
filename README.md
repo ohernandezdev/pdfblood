@@ -92,6 +92,11 @@ file ends in or whose checksum does not match, objects, character maps or conten
 fewer pages than the file says it has, and a file cut in the middle of an object or an update. A change that leaves the
 file well formed, such as a letter lost inside a string, cannot be told from the original.
 
+What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
+the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
+spare are only damage where no checksum says that they were written so. Notes that a reader should know, such as text on
+layers that are switched off, go to standard error and leave the status at 0.
+
 | Status | Meaning |
 |---|---|
 | 0 | ok (a closed output pipe also ends quietly with 0) |
@@ -131,6 +136,11 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
+| `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
+| `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
+| `broken-flate` | of a page whose compressed content breaks off, the part before the break is read; it is still reported |
+| `state-font` | a font set through a graphics state (`gs`) counts |
+| `layers` | what is on a layer that is switched off when the file is opened is left out, and standard error says how much |
 
 ### Form fields and annotations
 
@@ -142,8 +152,11 @@ already reads in the same place, as in a flattened form, is not repeated.
 - A field or note with a value and no text in its appearance (none at all, an empty one, or a picture) is laid out in
   Helvetica where a viewer would put it, and standard error says so. Values of password fields are left out.
 - Characters that lie wholly outside the box of their annotation are hidden by it; they are left out, which is said.
-- Where the appearance and the stored value differ (`1.460.289` for `1460289`), the appearance counts.
-- Text on two layers, such as a signature over a line of the page, is read line by line, both together.
+- Where the appearance and the stored value differ (`1.460.289` for `1460289`), the appearance counts, and standard error
+  says so when more than the way of writing differs. If the file asks viewers to draw its values anew (`/NeedAppearances`),
+  the value is laid out and counts.
+- A stamp, a note or a signature that lies over text of the page is read after that text, not mixed into its lines. A field,
+  or a note in a gap, is part of the line it stands in.
 
 ### Known differences under `--compat pdfplumber`
 
@@ -268,6 +281,10 @@ unaudited.
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
 damages bytes of good files and lists every run that loses text without saying so. `fuzz.py --drawn` makes pages crowded
 with rules, shades and words, and `fuzz.py --pictures` damages pictures.
+
+The picture decoders are tested sample by sample: `tests/pictures` holds small pictures in every codec beside the samples
+they must give, which are the picture that went in or what libjpeg-turbo and OpenJPEG make of the file.
+`tools/gen_decoder_cases.py` writes them, and with `--check` compares them with pdfium.
 
 Not implemented: rendering, OCR, writing PDFs, the structure tree, certificate encryption.
 
