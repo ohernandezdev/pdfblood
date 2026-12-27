@@ -232,10 +232,14 @@ priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
 
 /// A share of the font size: word spaces are wider, kerning is narrower.
 const WORD_GAP: f64 = 0.17
+/// The same where the gaps between letters are all alike, so that kerning cannot be taken for a space,
+/// and the line has no blanks: narrow newspaper columns squeeze their spaces this far.
+const EVEN_WORD_GAP: f64 = 0.1
 
 /// Chinese and Japanese are written without word spaces and justified between characters, so beside
 /// them only a wider gap ends a word.
 const EAST_ASIAN_GAP: f64 = 0.3
+const EAST_ASIAN_SOLID_GAP: f64 = 0.2
 /// Between two of them, labels are often set half a size apart: where the whole stretch is, or where
 /// it is too short to tell.
 const EAST_ASIAN_LABEL_GAP: f64 = 0.6
@@ -274,10 +278,11 @@ priv fn stretch_end(run: [Placed], from: u64) -> u64 {
 /// of the size. The spacing is the lower quartile of the gaps between neighbours; in a stretch with
 /// few gaps it counts only if they are all alike and small. Also says whether the letters are
 /// clearly set apart.
-priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, bool) {
+priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], mut gaps: Vec<f64>) -> (f64, bool, f64) {
     gaps.clear()
     let size: f64 = 0.0
     let touching: u64 = 0
+    let blanks = false
     // how far the glyphs before reach: a mark drawn over a letter ends inside it
     let reach: f64 = run[from].u1
     for i in from + 1..to {
@@ -289,6 +294,7 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
         let before = reach
         reach = if b.u0 < reach { std.f64.max(reach, b.u1) } else { b.u1 }
         if a.blank || b.blank {
+            blanks = true
             continue
         }
         let gap = b.u0 - before
@@ -305,36 +311,42 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
     }
     // most glyphs touch: the lower quartile is nothing, with no need to sort
     if gaps.len() < 2 || touching > (gaps.len() - 1) / 4 {
-        return (if touching * 4 > gaps.len() * 3 { tight_spacing(gaps, size) } else { 0.0 }, false)
+        let even = even_spacing(gaps, size)
+        return match even {
+            .Some(spacing) => (spacing, false, if blanks { WORD_GAP } else { EVEN_WORD_GAP })
+            .None => (0.0, false, WORD_GAP)
+        }
     }
     gaps.sort_by { a, b => compare_f64(a, b) }
     let spacing = gaps[(gaps.len() - 1) / 4]
     if spacing >= 1000000000.0 || (gaps.len() < 4 && (gaps[gaps.len() - 1] - spacing > 0.05 * size || spacing > 0.25 * size)) {
-        return (0.0, false)
+        return (0.0, false, WORD_GAP)
     }
-    (std.f64.max(spacing, 0.0), spacing > 0.2 * size)
+    (std.f64.max(spacing, 0.0), spacing > 0.2 * size, WORD_GAP)
 }
 
-/// The spacing of a line whose letters are set closer than their widths: the gap that three quarters
-/// of its letters share, or 0 when they do not agree (kerning differs from pair to pair).
-priv fn tight_spacing(gaps: Vec<f64>, size: f64) -> f64 {
+/// The gap that nearly three quarters of the letters of a line share, nothing or less, if there is one:
+/// kerning differs from pair to pair.
+priv fn even_spacing(gaps: Vec<f64>, size: f64) -> Option<f64> {
     if gaps.len() < 8 {
-        return 0.0
+        return .None
     }
-    let guess = gaps[gaps.len() / 2]
-    if guess > -0.01 * size {
-        guess = gaps[gaps.len() / 3]
-    }
-    if guess > -0.01 * size {
-        return 0.0
-    }
-    let alike: u64 = 0
-    for g in gaps {
-        if std.f64.abs(g - guess) < 0.005 * size {
-            alike += 1
+    // the middle one, or one a little further down where spaces are many
+    for guess in [gaps[gaps.len() / 2], gaps[gaps.len() / 3], gaps[gaps.len() * 2 / 3], gaps[1]] {
+        if guess > 0.000001 {
+            continue
+        }
+        let alike: u64 = 0
+        for g in gaps {
+            if std.f64.abs(g - guess) < 0.005 * size {
+                alike += 1
+            }
+        }
+        if alike * 10 >= gaps.len() * 7 {
+            return .Some(if guess < -0.01 * size { guess } else { 0.0 })
         }
     }
-    if alike * 4 >= gaps.len() * 3 { guess } else { 0.0 }
+    .None
 }
 
 // ---- Footnote markers ----
@@ -1677,7 +1689,7 @@ priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars
         return line
     }
     let previous: Placed = run[0]
-    let spacing: (f64, bool) = (0.0, false)
+    let spacing: (f64, bool, f64) = (0.0, false, WORD_GAP)
     let stretch: u64 = 0
     let begun: u64 = 0
     for i in 0..run.len() {
@@ -1710,13 +1722,15 @@ priv fn cut_words(mut list: WordList, run: [Placed], frame: u8, line: u32, chars
                 gap = ratio * last.size
             } else if proportional && !non_upright {
                 let em = previous.em
-                gap = spacing.0 + WORD_GAP * em
+                gap = spacing.0 + spacing.2 * em
                 let before = is_east_asian(text_of(pool, last))
                 let after = is_east_asian(t)
                 if before && after && (spacing.1 || stretch - begun <= 3) {
                     gap = std.f64.max(gap, EAST_ASIAN_LABEL_GAP * em)
                 } else if before || after {
-                    gap = std.f64.max(gap, EAST_ASIAN_GAP * em)
+                    // set solid, any gap is meant; beside a Latin letter a quarter of an em is usual
+                    let solid = before && after && spacing.2 == EVEN_WORD_GAP
+                    gap = std.f64.max(gap, (if solid { EAST_ASIAN_SOLID_GAP } else { EAST_ASIAN_GAP }) * em)
                 }
             }
             // lines made by baselines are lines already
