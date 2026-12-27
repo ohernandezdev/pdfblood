@@ -182,29 +182,45 @@ def ceiling() -> None:
         check(f"ceiling {size}", code == 0 and out.strip() == "first", (code, out))
 
 
-def second_process(first: int, seconds: float) -> int | None:
-    """The process that reads for `first`, once it has had `seconds` of the processor."""
-    until = time.monotonic() + 20
-    while time.monotonic() < until:
-        try:
-            for pid in pathlib.Path(f"/proc/{first}/task/{first}/children").read_text().split():
-                used = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                if (int(used[11]) + int(used[12])) / os.sysconf("SC_CLK_TCK") >= seconds:
-                    return int(pid)
-        except (OSError, IndexError):
+def processes() -> dict[int, tuple[int, bool, float]]:
+    """Of each process its parent, whether it runs still, and the seconds of work it has done."""
+    out = {}
+    if os.path.exists("/proc/self/stat"):
+        for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
+            try:
+                part = path.read_text().rsplit(")", 1)[1].split()
+            except OSError:
+                continue
+            out[int(path.parent.name)] = (int(part[1]), part[0] != "Z", (int(part[11]) + int(part[12])) / os.sysconf("SC_CLK_TCK"))
+        return out
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,time="], capture_output=True, text=True).stdout.splitlines():
+        pid, parent, state, used = line.split()
+        parts = [float(x) for x in used.replace(",", ".").split(":")]
+        out[int(pid)] = (int(parent), "Z" not in state, sum(x * 60**i for i, x in enumerate(reversed(parts))))
+    return out
+
+
+def second_process(first: int, worked: float) -> int | None:
+    """The process that reads for `first`, once it has worked for so many seconds."""
+    for _ in range(4000):
+        now = processes()
+        if first not in now or not now[first][1]:
             return None
+        for pid, (parent, runs, used) in now.items():
+            if parent == first and runs and used >= worked:
+                return pid
         time.sleep(0.002)
     return None
 
 
 def faults() -> None:
     """A process that dies while it reads takes nothing of the other files with it, and what is out is not written twice."""
-    if not pathlib.Path("/proc/self/task").exists():
-        return
     crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(120_000)) + b"ET"), b"/Filter /FlateDecode ")
     slow = write("slow.pdf", document([text_page(b"before")] + [crowd] * 6 + [text_page(b"after")]))
     first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
     env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    # macOS keeps a report of every process that ends by a fault
+    other = signal.SIGUSR1 if sys.platform == "darwin" else signal.SIGSEGV
     for form in (["--jsonl"], ["--json"], []):
         for jobs in ("1", "4"):
             command = [BIN, "text", *form, "--jobs", jobs, first, slow, last]
@@ -220,11 +236,11 @@ def faults() -> None:
                         if pid is None:
                             break
                         try:
-                            os.kill(pid, signal.SIGSEGV if killed % 2 else signal.SIGKILL)
+                            os.kill(pid, other if killed % 2 else signal.SIGKILL)
                         except ProcessLookupError:
                             break
                         killed += 1
-                        while os.path.exists(f"/proc/{pid}/task") and p.poll() is None and str(pid) in open(f"/proc/{p.pid}/task/{p.pid}/children").read():
+                        while processes().get(pid, (0, False, 0))[:2] == (p.pid, True) and p.poll() is None:
                             time.sleep(0.001)
                     out, err = got.result()
                 check(f"killed {form} {jobs} {times}", killed >= 1, killed)
@@ -246,7 +262,7 @@ def faults() -> None:
     p.kill()
     p.wait()
     for _ in range(200):
-        if not os.path.exists(f"/proc/{pid}") or pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+        if not processes().get(pid, (0, False, 0))[1]:
             break
         time.sleep(0.005)
     else:
