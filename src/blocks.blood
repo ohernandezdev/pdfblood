@@ -247,6 +247,10 @@ pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
         while k < n && k < 5 && (is_digit(t[k]) || t[k] >= 'a' && t[k] <= 'z') {
             k += 1
         }
+        // one capital: `(A)`
+        if k == 1 && n > 4 && t[1] >= 'A' && t[1] <= 'Z' && t[2] == ')' && (t[3] == ' ' || t[3] == '(') {
+            return .Some((3, true))
+        }
         let word = k > 2 && !is_digit(t[1]) && !is_roman(t[1..k])
         if k > 1 && k + 1 < n && t[k] == ')' && t[k + 1] == ' ' && !word {
             return .Some((k + 1, true))
@@ -256,7 +260,7 @@ pub fn list_marker(t: [u8]) -> Option<(u64, bool)> {
     while i < n && i < 3 && is_digit(t[i]) {
         i += 1
     }
-    if i > 0 && i < n && (t[i] == '.' || t[i] == ')') && (i + 1 == n || t[i + 1] == ' ') {
+    if i > 0 && i < n && (t[i] == '.' || t[i] == ')') && (i + 1 == n || t[i + 1] == ' ' || i + 2 < n && t[i + 1] >= 'A' && t[i + 1] <= 'Z' && t[i + 2] >= 'a' && t[i + 2] <= 'z') {
         return .Some((i + 1, true))
     }
     // `a)` and `a.`; a capital with a period is mostly an initial
@@ -564,7 +568,9 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             // centred lines, as in an address or a list of authors, end where they were meant to
             let centred = std.f64.abs(row.x0 + row.x1 - p.x0 - p.x1) < body && std.f64.abs(row.x0 - p.x0) > body
             let comma = before.len() > 0 && before[before.len() - 1] == ','
-            let ended = room && (centred || !(small && open || comma))
+            // a line that stops halfway is not filled text, as in the steps of an algorithm
+            let halfway = p.x1 < end - 0.45 * (end - margin) && end - margin > 20.0 * body
+            let ended = room && (centred || halfway || !(small && open || comma))
             // the longest line of an address has no room left, but its neighbours show what it is
             let verse = !room && ended_before && !small && open && end - margin < 32.0 * body && row.x1 < end - 0.2 * (end - margin)
             if verse && i + 1 < rows.len() && rows[i + 1].top - row.bottom <= allowed && !reading.breaks.contains(i + 1) {
@@ -595,7 +601,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else if block.kind == BLOCK_ITEM {
                 let further = row.x0 > block.indent + 0.4 * body
                 // a numbered paragraph can be indented in its first line only
-                let back = !ended && open && row.x0 < block.indent && (block.count == 1 && row.x0 < margin + 0.6 * body || std.f64.abs(row.x0 - p.x0) < 0.4 * body)
+                let back = !ended && open && row.x0 < block.indent && (block.count == 1 && row.x0 > block.indent - 4.0 * body || std.f64.abs(row.x0 - p.x0) < 0.4 * body)
                 joins = further && !(ended && row.x0 < p.x0 - 0.5 * body) || !ended && std.f64.abs(row.x0 - block.indent) <= 0.4 * body && open || back
             } else if hanging {
                 joins = row.x0 > margin + 0.8 * body
@@ -710,11 +716,15 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     if last == '.' && figures == 0 && !(b.bold && over) && section_depth(text) == 0 {
         return false
     }
-    if ratio >= 1.12 && ratio < 1.5 && !b.bold && b.count >= 3 && b.len > 160 {
+    if ratio >= 1.1 && ratio < 1.5 && !b.bold && b.count >= 3 && b.len > 160 {
         // the summary under the title of an article
         return false
     }
-    if ratio >= 1.12 {
+    if ratio >= 1.1 && ratio < 1.15 && !b.bold && !over {
+        // so little larger that only a text under it makes it a title
+        return false
+    }
+    if ratio >= 1.1 {
         // a size that sets much of the page is text, however small the rest may be, unless it sets the
         // first lines only
         let alone = for k in 0..blocks.list.len() {

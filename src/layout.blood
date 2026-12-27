@@ -402,6 +402,10 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
                 if gap >= least && !mark {
                     break
                 }
+                // a note in the margin, smaller than the line it stands beside
+                if gap >= 0.65 * em && last.stands == STANDS_WORD && q.size < 0.85 * last.size && q.len >= 3 && !mark {
+                    break
+                }
                 let middle = (row.top + row.bottom) * 0.5
                 let walled = for w in sheet.walls {
                     if w.pos > span.x1 - 0.5 && w.pos < q.x0 + 0.5 && w.start < middle && w.end > middle {
@@ -540,10 +544,15 @@ priv fn Flank.is_close(s: Flank) -> bool {
 /// of prose the wider gaps between paragraphs fall where they may.
 priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
     let starts: [Vec<f64>; 2] = [[], []]
+    let text = a.long >= 6 && b.long >= 6
     for side in 0u64..2 {
         let lines = if side == 0 { a.lines.view_of() } else { b.lines.view_of() }
         let pitch = if side == 0 { a.pitch() } else { b.pitch() }
         for i in 1..lines.len() {
+            // between two columns of text only text counts: charts beside each other are in step
+            if text && lines[i].letters < 20 {
+                continue
+            }
             if lines[i].top - lines[i - 1].top > 1.25 * pitch {
                 starts[side].push(lines[i].top)
             }
@@ -560,6 +569,11 @@ priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
     }
     let most = std.num.max(starts[0].len(), starts[1].len())
     // three rows at least, and nearly all of them
+    // columns of text can start a few things side by side, such as the captions of two figures; the
+    // entries of a table are five lines long at most on average
+    if text && most * 5 < std.num.min(a.long, b.long) {
+        return false
+    }
     if met >= 2 && met * 10 >= most * 7 {
         return true
     }
@@ -767,7 +781,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
         }
     }
     // a page of very many pieces is not worth as many tries
-    let tries: u64 = if sorted.len() > 20_000 { 8 } else { 48 }
+    let tries: u64 = if sorted.len() > 20_000 { 8 } else if sorted.len() > 2_000 { 48 } else { 120 }
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
         let from: u64 = 0
