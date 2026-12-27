@@ -951,6 +951,56 @@ priv fn rejoin_strays(mut run: Vec<Placed>, lines: Vec<Seen>) -> bool {
     moved
 }
 
+/// Puts small signs (the bullet of a list, set in a smaller size) on the line at whose middle they stand,
+/// apart from its letters: by their own baseline they are on none.
+priv fn seat_small_signs(mut run: Vec<Placed>, lines: Vec<Seen>, chars: [Char], pool: [u8]) -> bool {
+    let moved = false
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.visible == 0 || l.visible > 2 || l.to - l.from > 6 {
+            continue
+        }
+        let at = l.from
+        while run[at].blank {
+            at += 1
+        }
+        let p = run[at]
+        let t = text_of(pool, chars[p.index.to_u64()])
+        if is_letter(t[0]) || is_digit(t[0]) || t[0] == '*' || (t[0] >= 0xc3 && t[0] <= 0xdf) || is_east_asian(t) {
+            continue
+        }
+        let middle = (p.v0 + p.v1) * 0.5
+        for k in (if i > 1 { i - 2 } else { 0 })..std.num.min(i + 3, lines.len()) {
+            let o = lines[k]
+            // between the baseline and the height of small letters, about half the size
+            if k == i || o.visible < 3 || l.large >= SMALL * o.large || middle > o.base || middle < o.base - 0.6 * o.large {
+                continue
+            }
+            let free = for m in o.from..o.to {
+                let b = run[m]
+                if !b.blank && b.u0 < p.u1 + 0.3 * o.large && b.u1 > p.u0 - 0.3 * o.large {
+                    break false
+                }
+            } else {
+                true
+            }
+            // the text begins not far from it
+            let near = run[o.from].u0 - p.u1 < 4.0 * o.large && p.u0 < run[o.to - 1].u1 + 4.0 * o.large
+            if free && near {
+                for m in l.from..l.to {
+                    run[m].group = run[o.from].group
+                }
+                moved = true
+                break
+            }
+        }
+    }
+    if moved {
+        order_lines(mut run, false)
+    }
+    moved
+}
+
 /// A piece of a line as it was drawn: glyphs that follow each other, `from..to` of the drawing order.
 @derive(Copy)
 priv struct Phrase {
@@ -1459,7 +1509,9 @@ priv fn settle_marks(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
             }
             let t = text_of(pool, chars[near])
             let away = std.f64.abs(p.u0 + p.u1 - run[k - 1].u0 - run[k - 1].u1)
-            if mark_of(t) == 0 && t.len() > 1 && away < nearest {
+            // over a capital the accents of old fonts are lifted too
+            let beside = near + 1 == index || near == index + 1
+            if mark_of(t) == 0 && (t.len() > 1 || beside && is_letter(t[0])) && away < nearest {
                 nearest = away
                 best = .Some(k - 1)
             }
@@ -1891,6 +1943,9 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                     seen = survey(run.view_of())
                 }
                 if rejoin_strays(mut run, seen.lines) {
+                    seen = survey(run.view_of())
+                }
+                if seat_small_signs(mut run, seen.lines, chars, pool) {
                     seen = survey(run.view_of())
                 }
                 if raise_drop_capitals(mut run, seen, chars, pool) {
