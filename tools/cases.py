@@ -208,6 +208,14 @@ def review_fix_cases() -> None:
     ):
         text(name, kept, status=6, error="damaged_stream")
     text("V7-checksum-good", "checked")
+    # a superscript over a subscript stays on two lines
+    text("V12-stacked-scripts", "A = w(k-1) + 1\n2m-2k")
+    # a footnote marker is a word of its own; an exponent and a subscript are not
+    text("V13-footnote-markers", "mus\u00e9e 387 here\nnear 12\nm2\nH2O")
+    # marks of a chart's grid are not scripts of the label they run along
+    text("V14-grid-marks", "RATE\nI I I")
+    # two Japanese characters half a size apart are one label; a whole size apart they are two
+    text("V15-cjk-label", "\u7dcf\u6570\n\u7dcf\u6570\n\u7dcf \u6570")
 
 
 def table_cases() -> None:

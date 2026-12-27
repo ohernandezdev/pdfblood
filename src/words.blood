@@ -212,6 +212,8 @@ const WORD_GAP: f64 = 0.17
 /// Chinese and Japanese are written without word spaces and justified between characters, so beside
 /// them only a wider gap ends a word.
 const EAST_ASIAN_GAP: f64 = 0.3
+/// Between two of them, labels are often set half a size apart.
+const EAST_ASIAN_LABEL_GAP: f64 = 0.6
 
 /// Whether the text starts with a Chinese or Japanese character or full-width form. Korean is left
 /// out: it has word spaces.
@@ -290,6 +292,61 @@ priv fn line_gap(run: [Placed], from: u64, to: u64, chars: [Char], pool: [u8], m
     } else {
         (0.0, WORD_GAP)
     }
+}
+
+// ---- Footnote markers ----
+
+/// Whether the text starts like a footnote marker: a figure, an asterisk, a dagger.
+priv fn is_marker(t: [u8]) -> bool {
+    if t.len() == 0 {
+        return false
+    }
+    is_digit(t[0]) || t[0] == '*' || (t.len() == 3 && t[0] == 0xe2 && t[1] == 0x80 && (t[2] == 0xa0 || t[2] == 0xa1))
+}
+
+/// A Latin letter, with or without accent, or anything written East Asian.
+priv fn is_prose_letter(t: [u8]) -> bool {
+    t.len() > 0 && (is_letter(t[0]) || t[0] == 0xc3 || t[0] >= 0xe3)
+}
+
+/// A closing quotation mark.
+priv fn is_quote(t: [u8]) -> bool {
+    (t.len() == 1 && t[0] == '"') || (t.len() == 3 && t[0] == 0xe2 && t[1] == 0x80 && (t[2] == 0x99 || t[2] == 0x9d))
+}
+
+/// Whether a raised figure after this word is a note and not an exponent: the word ends in a
+/// quotation mark, in punctuation after text, in a bracketed word, or in four letters that are not
+/// Greek or mathematical.
+priv fn takes_note(chars: [Char], pool: [u8], members: [u32], first: u64) -> bool {
+    let n = members.len()
+    if n <= first {
+        return false
+    }
+    let end = text_of(pool, chars[members[n - 1].to_u64()])
+    if is_quote(end) {
+        return true
+    }
+    // how many characters before the last one must be letters
+    let stop = end.len() == 1 && (end[0] == '.' || end[0] == ',' || end[0] == ';' || end[0] == ':')
+    if stop {
+        if n - first < 2 {
+            return false
+        }
+        let before = text_of(pool, chars[members[n - 2].to_u64()])
+        return is_prose_letter(before) || is_quote(before) || (before.len() == 1 && before[0] == ')')
+    }
+    let bracket = end.len() == 1 && end[0] == ')'
+    let to = if bracket { n - 1 } else { n }
+    let need: u64 = if bracket { 3 } else { 4 }
+    if to < first + need {
+        return false
+    }
+    for k in to - need..to {
+        if !is_prose_letter(text_of(pool, chars[members[k].to_u64()])) {
+            return false
+        }
+    }
+    true
 }
 
 // ---- Words ----
@@ -401,8 +458,23 @@ priv fn order_lines(mut run: Vec<Placed>, vertical: bool) {
     }
 }
 
-/// Moves a line of small glyphs that touch larger ones above or below (subscripts, superscripts)
-/// into that line. `run` is ordered by line, then along it.
+/// A stretch of small glyphs that could hang from a line beside it: entries `from..to` of the run.
+@derive(Copy)
+priv struct Hung {
+    from: u64
+    to: u64
+    /// Its own line, and the first entry of the line it would join.
+    line: u64
+    base: u64
+    u0: f64
+    u1: f64
+    /// Another hangs from the same line at the same place: a superscript over a subscript.
+    stacked: bool
+}
+
+/// Moves small glyphs that touch larger ones above or below (subscripts, superscripts) into that
+/// line. A superscript stacked over a subscript stays apart: in one line their characters would
+/// interleave. `run` is ordered by line, then along it.
 priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
     let starts: Vec<u64> = []
     for i in 0..run.len() {
@@ -415,7 +487,7 @@ priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         return
     }
     let lines = starts.len() - 1
-    let moved = false
+    let hung: Vec<Hung> = []
     for line in 0..lines {
         let from = starts[line]
         let to = starts[line + 1]
@@ -424,19 +496,53 @@ priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
         }
         let targets: [u64; 2] = [line + 1, if line == 0 { lines } else { line - 1 }]
         for t in targets {
-            if t >= lines || run[starts[t]].group == run[from].group || starts[t + 1] - starts[t] > 100_000 {
+            if t >= lines || starts[t + 1] - starts[t] > 100_000 {
                 continue
             }
             if attaches(run.view_of(), from, to, starts[t], starts[t + 1], chars, pool) {
-                let group = run[starts[t]].group
-                for i in from..to {
-                    run[i].group = group
-                    run[i].script = true
+                // one entry per stretch: a line can hold several, far apart
+                let first = from
+                let end = run[from].u1
+                for i in from + 1..to + 1 {
+                    if i == to || run[i].u0 - end >= 0.3 * (run[i].v1 - run[i].v0) {
+                        if hung.len() < 4000 {
+                            hung.push(Hung { from: first, to: i, line, base: starts[t], u0: run[first].u0, u1: end, stacked: false })
+                        }
+                        if i < to {
+                            first = i
+                            end = run[i].u1
+                        }
+                    } else {
+                        end = std.f64.max(end, run[i].u1)
+                    }
                 }
-                moved = true
                 break
             }
         }
+    }
+    for i in 0..hung.len() {
+        for j in i + 1..hung.len() {
+            let a = hung[i]
+            let b = hung[j]
+            // one glyph over another can only swap places with it; two or more on each side
+            // would interleave
+            if a.base == b.base && a.line != b.line && a.to - a.from > 1 && b.to - b.from > 1 && std.f64.min(a.u1, b.u1) - std.f64.max(a.u0, b.u0) > 0.1 * std.f64.min(a.u1 - a.u0, b.u1 - b.u0) {
+                hung[i].stacked = true
+                hung[j].stacked = true
+            }
+        }
+    }
+    let moved = false
+    for h in hung {
+        if h.stacked {
+            continue
+        }
+        let group = run[h.base].group
+        for i in h.from..h.to {
+            run[i].group = group
+            run[i].script = true
+        }
+        moved = true
     }
     if moved {
         order_lines(mut run, false)
@@ -449,6 +555,8 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
     let any = false
     let last_end: f64 = 0.0
     let chained = false
+    // glyphs that sit on a small glyph already in the line
+    let crowded: u64 = 0
     for i in from..to {
         let s = run[i]
         let c = chars[s.index.to_u64()]
@@ -458,10 +566,6 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
         let height = s.v1 - s.v0
         if height <= 0.0 {
             return false
-        }
-        if chained && s.u0 - last_end < 0.3 * height && s.u0 >= last_end - height {
-            last_end = s.u1
-            continue
         }
         // bases are ordered along the line: look around the script's position
         let low = base_from
@@ -475,27 +579,44 @@ priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64
             }
         }
         let found = false
-        let covers = false
+        let follows = chained && s.u0 - last_end < 0.3 * height && s.u0 >= last_end - height
+        if !follows {
+            crowded = 0
+        }
         let first = if low > base_from + 4 { low - 4 } else { base_from }
         let last = if low + 4 < base_to { low + 4 } else { base_to }
         for k in first..last {
             let b = run[k]
-            let tall = b.v1 - b.v0
-            if height < 0.85 * tall && std.f64.min(s.u1, b.u1) - std.f64.max(s.u0, b.u0) > 0.6 * (s.u1 - s.u0) && !is_blank(text_of(pool, chars[b.index.to_u64()])) {
-                covers = true
-                break
+            if is_blank(text_of(pool, chars[b.index.to_u64()])) {
+                continue
             }
-            // a script is smaller than its base, but not tiny: a tall bracket is no base
-            if height >= 0.85 * tall || height < 0.4 * tall || is_blank(text_of(pool, chars[b.index.to_u64()])) {
+            let tall = b.v1 - b.v0
+            // a script sits beside the letters of the line, never on one; over or under one small
+            // glyph is how a prime and a subscript stack
+            if std.f64.min(s.u1, b.u1) - std.f64.max(s.u0, b.u0) > 0.35 * (s.u1 - s.u0) {
+                if height < 0.85 * tall {
+                    return false
+                }
+                crowded += 1
+                if crowded > 1 {
+                    return false
+                }
+            }
+            // smaller than its base, but not tiny: a tall bracket is no base
+            if height >= 0.85 * tall || height < 0.4 * tall {
                 continue
             }
             let overlap = std.f64.min(s.v1, b.v1) - std.f64.max(s.v0, b.v0)
-            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || std.f64.abs(b.u0 - s.u1) < 0.2 * tall
+            // after its base; before it only for a figure, as in an isotope. Marks of a chart's
+            // grid that happen to lie along a label follow nothing.
+            let t = text_of(pool, c)
+            let figure = t.len() > 0 && is_digit(t[0])
+            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || (figure && std.f64.abs(b.u0 - s.u1) < 0.2 * tall)
             if beside && overlap >= 0.4 * height {
                 found = true
             }
         }
-        if !found || covers {
+        if !found && !follows {
             return false
         }
         any = true
@@ -609,7 +730,11 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                 } else if proportional && !non_upright {
                     let em = previous.v1 - previous.v0
                     gap = spacing.0 + spacing.1 * em
-                    if is_east_asian(text_of(pool, last)) || is_east_asian(t) {
+                    let before = is_east_asian(text_of(pool, last))
+                    let after = is_east_asian(t)
+                    if before && after {
+                        gap = std.f64.max(gap, EAST_ASIAN_LABEL_GAP * em)
+                    } else if before || after {
                         gap = std.f64.max(gap, EAST_ASIAN_GAP * em)
                     }
                 }
@@ -620,7 +745,13 @@ pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: R
                     p.u0 < previous.u0 - slack || p.u0 > previous.u1 + gap + slack || new_line
                 }
                 let next_line = !settings.use_text_flow && p.group != previous.group
-                if split || alone || next_line || apart {
+                // a small raised figure after a word: a footnote marker, a word of its own
+                let base = previous.v1 - previous.v0
+                let note = rules.has(RULE_BASELINE) && (frame == 0 || frame == 4) && p.v1 - p.v0 < 0.85 * base && p.v1 < previous.v1 - 0.2 * base && is_marker(t) && takes_note(chars, pool, list.members.view_of(), first)
+                // a wide gap ends the stretch, but half a size between two East Asian characters
+                // is still a label
+                let label = apart && is_east_asian(text_of(pool, last)) && is_east_asian(t)
+                if split || alone || next_line || (apart && !label) || note {
                     list.close(chars, pool, first, settings.expand_ligatures)
                     first = list.members.len()
                 }
