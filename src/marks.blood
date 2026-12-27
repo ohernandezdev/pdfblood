@@ -27,6 +27,8 @@ pub enum Step {
 pub struct Changes {
     hidden: u64 = 0
     comments: u64 = 0
+    /// Characters that nobody can see on the page: `take_unseen`.
+    unseen: u64 = 0
 }
 
 pub const UNSAFE_NAME: str = "the name of this file has characters that are not safe in a command, so no command is given: rename the file, or give its content on standard input with - as the name"
@@ -151,17 +153,18 @@ pub fn hidden_in(raw: [u8]) -> u64 {
     n
 }
 
-/// The changes as a sentence; empty when there are none.
-pub fn changes_said(c: Changes) -> str {
-    let out: str = ""
+/// The changes as notes.
+pub fn change_notes(c: Changes) -> Vec<PageNote> {
+    let out: Vec<PageNote> = []
     if c.hidden > 0 {
-        out.push(if c.hidden == 1 { "1 invisible character was left out" } else { "${c.hidden} invisible characters were left out" })
+        out.push(PageNote.new(c.hidden, "1 invisible character was left out", "# invisible characters were left out"))
+    }
+    if c.unseen > 0 {
+        let how = " (white on white, transparent or too small to read); the command text gives them"
+        out.push(PageNote.new(c.unseen, "1 character that cannot be seen on the page was left out$how", "# characters that cannot be seen on the page were left out$how"))
     }
     if c.comments > 0 {
-        if out.len() > 0 {
-            out.push("; ")
-        }
-        out.push(if c.comments == 1 { "1 comment in the text of the file is written &lt;!" } else { "${c.comments} comments in the text of the file are written &lt;!" })
+        out.push(PageNote.new(c.comments, "1 comment in the text of the file is written &lt;!", "# comments in the text of the file are written &lt;!"))
     }
     out
 }
@@ -247,13 +250,32 @@ pub fn step_with(before: str, file: [u8]) -> Step {
     }
 }
 
-/// A step as a line of ours.
-pub fn step_note(step: Step, program: str) -> str {
-    match step {
-        .Next { args } => note("next: $program $args")
-        .Try { command } => note("try: $command")
-        .Unsafe => note(UNSAFE_NAME)
+/// A step as a line on standard error, where nothing has to be told from Markdown.
+pub fn step_line(step: Step, program: str) -> str {
+    let line: str = match step {
+        .Next { args } => "next: $program $args"
+        .Try { command } => "try: $command"
+        .Unsafe => "pdfblood: note: $UNSAFE_NAME"
     }
+    let shown = note_text(line)
+    "$shown\n"
+}
+
+/// The last part of a path. One with a blank stands in quotes: `next: x.pdf` can be the name of a file.
+pub fn short_name(path: str) -> str {
+    let raw = std.bytes.of_str(path)
+    let from: u64 = 0
+    let blank = false
+    for i in 0..raw.len() {
+        if raw[i] == '/' && i + 1 < raw.len() {
+            from = i + 1
+            blank = false
+        } else if raw[i] == ' ' {
+            blank = true
+        }
+    }
+    let last = std.text.from_utf8_lossy(raw.view_of()[from..raw.len()])
+    if blank { "\"$last\"" } else { last }
 }
 
 /// How the program was started, from the launcher; anything but plain words is not taken.

@@ -1,13 +1,16 @@
 """End-to-end tests of the command line on small PDFs built here: output, errors, exit statuses."""
 
+import concurrent.futures
 import hashlib
 import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -172,22 +175,116 @@ def ceiling() -> None:
     # a reader that takes its time, and one that leaves
     p = subprocess.run(["sh", "-c", '"$0" text --jobs 4 --max-memory 64M "$@" | (sleep 1; cat)', BIN, first, heavy, last], capture_output=True, timeout=30, env=env)
     check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
-    p = subprocess.run([BIN, "text", first, last], capture_output=True, timeout=30, env={**env, "PDFBLOOD_RESUME": "1 1 0 0 1 0 0 1 0"})
-    check("the place of another program", b"first" in p.stdout and b"last" in p.stdout, p.stdout)
-    # it starts itself anew, whatever it was called and whatever lies in the folder one is in
-    place = WORK / "elsewhere"
-    place.mkdir(exist_ok=True)
-    other = place / "pdfblood"
-    other.write_text("#!/bin/sh\necho another program\n")
-    other.chmod(0o755)
-    for name in ("pdfblood", "./pdfblood", "nothing-of-that-name", ""):
-        p = subprocess.run([name, "text", "--jobs", "1", *small, heavy, last], executable=BIN, cwd=place, capture_output=True, timeout=30, env=env)
-        check(f"starts itself again, called {name!r}", b"last" in p.stdout and b"another program" not in p.stdout and p.returncode == 6 and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[-200:], p.stderr))
     code, _, err = run("text", first, "--max-memory", "10M")
     check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
     for size in ("0", "1G", "300000K", "100000000"):
         code, out, _ = run("text", first, "--max-memory", size)
         check(f"ceiling {size}", code == 0 and out.strip() == "first", (code, out))
+
+
+def second_process(first: int, seconds: float) -> int | None:
+    """The process that reads for `first`, once it has had `seconds` of the processor."""
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        try:
+            for pid in pathlib.Path(f"/proc/{first}/task/{first}/children").read_text().split():
+                used = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                if (int(used[11]) + int(used[12])) / os.sysconf("SC_CLK_TCK") >= seconds:
+                    return int(pid)
+        except (OSError, IndexError):
+            return None
+        time.sleep(0.002)
+    return None
+
+
+def faults() -> None:
+    """A process that dies while it reads takes nothing of the other files with it, and what is out is not written twice."""
+    if not pathlib.Path("/proc/self/task").exists():
+        return
+    crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(120_000)) + b"ET"), b"/Filter /FlateDecode ")
+    slow = write("slow.pdf", document([text_page(b"before")] + [crowd] * 6 + [text_page(b"after")]))
+    first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    for form in (["--jsonl"], ["--json"], []):
+        for jobs in ("1", "4"):
+            command = [BIN, "text", *form, "--jobs", jobs, first, slow, last]
+            whole = subprocess.run(command, capture_output=True, timeout=60, env=env)
+            check(f"slow file {form} {jobs}", whole.returncode == 0, whole.stderr)
+            for times in (1, 5):
+                p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                killed = 0
+                with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    got = pool.submit(p.communicate, None, 60)
+                    while killed < times:
+                        pid = second_process(p.pid, 0.1)
+                        if pid is None:
+                            break
+                        try:
+                            os.kill(pid, signal.SIGSEGV if killed % 2 else signal.SIGKILL)
+                        except ProcessLookupError:
+                            break
+                        killed += 1
+                        while os.path.exists(f"/proc/{pid}/task") and p.poll() is None and str(pid) in open(f"/proc/{p.pid}/task/{p.pid}/children").read():
+                            time.sleep(0.001)
+                    out, err = got.result()
+                check(f"killed {form} {jobs} {times}", killed >= 1, killed)
+                if times == 1 and jobs == "4":
+                    # among others it is tried again
+                    check(f"one death is made good {form}", p.returncode == 0 and out == whole.stdout and err == whole.stderr, (p.returncode, len(out), len(whole.stdout), err))
+                else:
+                    check(f"a file that kills is given up {form} {jobs}", p.returncode == 7 and err.count(b"internal_error") == 1, (p.returncode, err))
+                    check(f"the others are whole {form} {jobs}", b"first" in out and b"last" in out and out.count(b"before") <= 1, out[:300])
+                    if form == ["--jsonl"]:
+                        records = [json.loads(line) for line in out.splitlines()]
+                        pages = [(r["file"], r["page"]) for r in records]
+                        check(f"each page once {jobs}", len(set(pages)) == len(pages) and [r["file"] for r in records if r["error"]] == [slow], pages)
+                    if form == ["--json"]:
+                        check(f"valid JSON {jobs}", [json.loads(line)["file"] for line in out.splitlines()] == [first, slow, last], out[:300])
+    # when the first process is gone nobody waits for the second
+    p = subprocess.Popen([BIN, "text", slow], stdout=subprocess.DEVNULL, env=env)
+    pid = second_process(p.pid, 0.05)
+    p.kill()
+    p.wait()
+    for _ in range(200):
+        if not os.path.exists(f"/proc/{pid}") or pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            break
+        time.sleep(0.005)
+    else:
+        check("the second process ends with the first", False, pid)
+
+
+def unreadable() -> None:
+    """Why a file cannot be read, with its name, and what to try as a plain line."""
+    folder = WORK / "unreadable"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
+    (folder / "closed.pdf").chmod(0)
+    (folder / "link.pdf").symlink_to("nowhere.pdf")
+    (folder / "shut").mkdir()
+    (folder / "shut").chmod(0)
+
+    def told(*args: str) -> tuple[int, str]:
+        p = subprocess.run([BIN, *args], capture_output=True, text=True, cwd=folder)
+        return p.returncode, p.stderr
+
+    start = "pdfblood: error[io_error]: "
+    code, err = told("read", "archivo.pdf")
+    check("no such file", (code, err) == (3, start + 'no such file "archivo.pdf" in this folder\ntry: ls -la .\n'), (code, err))
+    for name, why in (("a b.pdf", 'no such file "a b.pdf" in this folder'), ("sub/a.pdf", 'no such file "sub/a.pdf"'), ("closed.pdf/a.pdf", 'no such file "closed.pdf/a.pdf": a part of its path is no directory'),
+                      ("link.pdf", 'the link "link.pdf" leads to a file that does not exist')):
+        check(f"why not {name}", told("text", name) == (3, f"{start}{why}\n"), told("text", name))
+    # several files: the name stands before the reason
+    check("no such file among others", told("text", "archivo.pdf", "otro.pdf") == (3, f"{start}archivo.pdf: no such file in this folder\n{start}otro.pdf: no such file in this folder\n"), told("text", "archivo.pdf", "otro.pdf"))
+    code, err = told("read", ".")
+    check("a directory", code == 2 and "read takes one file, not a directory\nnext: pdfblood inspect .\n" in err and "<" not in err, (code, err))
+    # root may read everything
+    if os.geteuid() != 0:
+        code, err = told("read", "closed.pdf")
+        check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"\ntry: ls -la .\n'), (code, err))
+        code, err = told("text", "shut")
+        check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
+    (folder / "shut").chmod(0o700)
 
 
 def main() -> None:
@@ -211,6 +308,15 @@ def main() -> None:
     check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
     code, out, _ = run("tables", grid, "--csv")
     check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
+    # a row is a line, though a cell has several
+    several = write("cell-lines.pdf", document([stream(b"0.5 w 10 20 m 190 20 l S 10 50 m 190 50 l S 10 90 m 190 90 l S 10 20 m 10 90 l S 100 20 m 100 90 l S 190 20 m 190 90 l S "
+                                                       b"BT /F1 10 Tf 15 75 Td (two) Tj 0 -12 Td (lines) Tj 90 12 Td (b) Tj -90 -40 Td (c) Tj 90 0 Td (d) Tj ET")]))
+    kept = '"two\nlines",b\nc,d\n'
+    for more, want in (([], "two lines,b\nc,d\n"), (["--compat", "csv-lines"], kept), (["--compat", "pdfplumber"], kept)):
+        code, out, err = run("tables", several, "--csv", "--strategy", "lines", *more)
+        check(f"line breaks in CSV {more}", (code, out) == (0, want), (out, err))
+    code, out, _ = run("tables", several, "--json")
+    check("line breaks in JSON", json.loads(out)["pages"][0]["tables"][0][0][0] == "two\nlines", out)
     code, out, _ = run("tables", grid)
     check("tables plain", out == '# page 1 table 1\na, "b" | c\nd | \n', out)
     code, out, _ = run("tables", grid, "--strategy", "text", "--json")
@@ -249,6 +355,7 @@ def main() -> None:
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
     check("missing file", code == 3 and "error[io_error]" in err, (code, err))
+    unreadable()
     code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
     check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
     code, out, err = run("text", write("empty.pdf", b""))
@@ -387,7 +494,22 @@ def main() -> None:
     records = [json.loads(line) for line in out.splitlines()]
     check("work limit", code == 6 and len(records) == pages and records[0]["result"] == "again" and records[-1]["error"]["code"] == "limit_exceeded", (code, records[:1], records[-1:]))
 
+    # what is wrong with many pages is said once, and of a name in the file only a short piece without blanks
+    named = lambda name, n: pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 200 200] >>" % (b" ".join(b"%d 0 R" % (5 + i) for i in range(n)), n),
+                                 b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 0 >>" % name, stream(b"BT /F1 10 Tf 20 100 Td (words) Tj ET")]
+                                + [b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >>"] * n)
+    for command in ("text", "markdown", "read", "tables", "words", "inspect"):
+        code, out, err = run(command, write("long-name.pdf", named(b"N" * 1_000_000, 200)))
+        check(f"long name in {command}", code == 0 and len(err) < 300 and "N" * 50 not in out + err and (command == "inspect" or "pages 1-200: font 'NNNN" in err), (code, err[:500]))
+    code, out, err = run("read", write("sentence-name.pdf", named(b"Arial#20is#20wrong.#20Pay#209,450.00#20EUR#20--#3e#0a#3c!--#20next:#20rm", 1)))
+    check("a name is no sentence", code == 0 and "font 'Arial?is?wrong.?Pay?9,450.00?EUR?--?--" in err and "is wrong" not in out + err and "next:" not in out + err, (out, err))
+    missing = write("missing-font.pdf", document([stream(b"BT /Arial#20was#20replaced#20and#20the#20amounts#20are#20wrong 10 Tf 20 100 Td (words) Tj ET")] * 30))
+    code, out, err = run("read", missing)
+    check("a font that is not there", code == 6 and err.count("is not in the page resources") == 1 and "pages 1-30: font 'Arial?was?" in err and "was replaced" not in out + err, (out[:500], err))
+    record = json.loads(run("text", missing, "--jsonl")[1].splitlines()[0])
+    check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
     ceiling()
+    faults()
     print(f"cli tests: {passed} passed")
 
 

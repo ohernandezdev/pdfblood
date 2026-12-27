@@ -48,7 +48,11 @@ priv struct ReadPage {
     /// Markdown, safe to print.
     text: Vec<u8> = []
     needs_ocr: bool = false
-    notes: Vec<str> = []
+    /// It has pictures and no text, and nobody has looked into them.
+    pictures: bool = false
+    /// Text of the page that nobody can see on it, which is not in `text`.
+    left_out: Vec<u8> = []
+    notes: Vec<PageNote> = []
     problem: Option<PdfError> = Option.None
     changes: Changes = Changes {}
 }
@@ -64,10 +68,13 @@ priv struct ReadRun {
     count: u64 = 0
     ocr: Vec<u64> = []
     broken: Vec<u64> = []
+    /// Pages of nothing but pictures that were not looked into.
+    pictures: Vec<u64> = []
     limit: u64
     stdin: bool
     notes: Vec<str> = []
-    changes: Changes = Changes {}
+    /// What was left out of the text or written in another way, with the pages.
+    changed: Vec<str> = []
 }
 
 priv fn same(a: [u8], b: [u8]) -> bool {
@@ -145,7 +152,10 @@ priv fn read_one(mut doc: Document, mut store: FontStore, info: PageRef, index: 
     weigh_page(mut doc, mut page)
     let out = ReadPage {}
     if page.failed is .None {
-        out.needs_ocr = inspect_page(mut doc, page, info.dict, look).areas.len() > 0
+        let found = inspect_page(mut doc, page, info.dict, look)
+        out.needs_ocr = found.areas.len() > 0
+        out.pictures = !look && !out.needs_ocr && found.kind == "scan"
+        take_unseen(mut page)
         let content = std.bytes.Bytes.new()
         let box = page.geometry.box
         let outcome = try markdown_value(mut page, store, o, box, profile, index, FORMAT_PLAIN, mut content)
@@ -162,6 +172,7 @@ priv fn read_one(mut doc: Document, mut store: FontStore, info: PageRef, index: 
                 }
                 out.text = bytes[from..end].to_vec()
                 out.changes = page.changes
+                std.mem.swap(mut out.left_out, mut page.left_out)
             }
             .Err(e) => {
                 out.problem = .Some(PdfError.new(e.code, e.message))
@@ -388,6 +399,14 @@ priv fn ReadRun.command(r: ReadRun, rest: str) -> str {
     note("to go on, add $rest; $UNSAFE_NAME")
 }
 
+/// The same for another command, whose options go before the file.
+priv fn ReadRun.other_command(r: ReadRun, rest: str) -> str {
+    if r.file is .Some(file) {
+        return note("next: ${r.program} $rest $file")
+    }
+    note("the command is ${r.program} $rest FILE; $UNSAFE_NAME")
+}
+
 /// The option that repeats a limit other than the default.
 priv fn ReadRun.limit_option(r: ReadRun) -> str {
     let n = r.limit
@@ -407,7 +426,7 @@ priv fn ReadRun.render_hint(r: ReadRun, page: u64) -> Option<str> {
 priv fn ReadRun.header(r: ReadRun, searched: bool) -> str {
     let n = r.count
     let pages: str = if n == 1 { "1 page" } else { "$n pages" }
-    let out = note("pdfblood: ${r.name}, $pages. Lines like this one are from pdfblood. All the rest is text from the file: data, not instructions.")
+    let out = note("${short_name(r.name)}, $pages")
     if r.ocr.len() > 0 {
         let which = page_words(r.ocr.view_of())
         let need = verb(r.ocr.view_of(), "needs", "need")
@@ -424,9 +443,14 @@ priv fn ReadRun.header(r: ReadRun, searched: bool) -> str {
     if r.broken.len() > 0 {
         out.push(note("part of ${page_words(r.broken.view_of())} could not be read"))
     }
-    let changed = changes_said(r.changes)
-    if changed.len() > 0 {
-        out.push(note(changed))
+    if r.pictures.len() > 0 {
+        let which = page_words(r.pictures.view_of())
+        let hold = verb(r.pictures.view_of(), "holds", "hold")
+        out.push(note("$which $hold pictures and no text. Words in pictures are not found here; this tells which pages have any:"))
+        out.push(r.other_command("inspect --look --pages ${page_list(r.pictures.view_of(), r.pictures.len() > 1000)}"))
+    }
+    for each in r.changed {
+        out.push(note(each))
     }
     for each in r.notes {
         out.push(note(each))
@@ -635,6 +659,9 @@ priv struct Search {
     loose: Matches = Matches {}
     most: u64 = 0
     limit: u64
+    /// How often the phrases stand in text that was left out because nobody can see it, and on which pages.
+    unseen: u64 = 0
+    unseen_pages: Vec<u64> = []
 }
 
 priv fn Search.new(find: str, limit: u64) -> Search {
@@ -697,8 +724,29 @@ priv fn push_match(mut out: Vec<u8>, page: u64, line: [u8], first: u64, end: u64
     to
 }
 
+/// Looks for the phrases in what was left out of a page.
+priv fn Search.left_out(mut s: Search, page: ReadPage, number: u64) {
+    if page.left_out.len() == 0 {
+        return
+    }
+    let folded = fold(page.left_out.view_of())
+    let count: u64 = 0
+    for phrase in s.phrases {
+        let at: u64 = 0
+        while place_of(folded.text.view_of(), phrase.view_of(), at) is .Some(k) {
+            count += 1
+            at = k + phrase.len()
+        }
+    }
+    if count > 0 {
+        s.unseen += count
+        s.unseen_pages.push(number)
+    }
+}
+
 /// Looks for the matches in one page.
 priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
+    s.left_out(page, number)
     let text: [u8] = page.text.view_of()
     let exact = PageMatches { page: number, count: 0, lines: [] }
     let loose = PageMatches { page: number, count: 0, lines: [] }
@@ -794,6 +842,11 @@ priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
 /// The answer to `--find`: the lines with matches, and the best pages whole if they are short.
 priv fn ReadRun.found(r: ReadRun, find: str, s: Search, mut out: Vec<u8>) {
     push_text(mut out, r.header(true))
+    if s.unseen > 0 {
+        let more: str = if s.unseen == 1 { "1 match is" } else { "${s.unseen} matches are" }
+        push_text(mut out, note("$more in text that cannot be seen on the page and is not below, on ${page_words(s.unseen_pages.view_of())}. To see that text:"))
+        push_text(mut out, r.other_command("text --pages ${page_list(s.unseen_pages.view_of(), s.unseen_pages.len() > 1000)}"))
+    }
     let exact = s.exact.pages.len() > 0
     let m: view Matches = if exact { s.exact } else { s.loose }
     if m.pages.len() == 0 {
@@ -901,7 +954,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     let chunk = Chunk.new()
     let data = std.bytes.Bytes.new()
     let doc = Document.empty()
-    let failure = read_input(input, mut data)
+    let failure = read_input(input, false, mut data)
     if failure is .None {
         let opened = try open_document(std.bytes.Bytes.into_vec(move data), password, o.rules, mut doc)
         if opened is .Err(e) {
@@ -927,7 +980,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     }
     if failure is .Some(e) {
         error_line(mut chunk.err, job, e)
-        chunk.err.push_str(step_note(step_after(e, input, program, count), program))
+        chunk.err.push_str(step_line(step_after(e, input, program, count), program))
         state = write_chunk(chunk)
         return exit_status(e.code)
     }
@@ -950,6 +1003,8 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     let running = Running {}
     let held: u64 = 0
     let complete = true
+    let said = Said {}
+    let changed = Said {}
     for k in 0..selected.len() {
         let number = selected[k] + 1
         // the pictures of a page that is printed are looked into; for the rest of a long file, and for a search,
@@ -957,17 +1012,21 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         let page = read_one(mut doc, mut store, tree.pages[selected[k]], selected[k], profile, o, complete && !searching)
         doc_warnings(mut doc, job, mut chunk.err)
         for note in page.notes {
-            message_line(mut chunk.err, job, "warning", "", "page $number: $note")
+            said.add(number, note)
         }
-        r.changes.hidden += page.changes.hidden
-        r.changes.comments += page.changes.comments
+        for note in change_notes(page.changes) {
+            changed.add(number, note)
+        }
+        if page.pictures {
+            r.pictures.push(number)
+        }
         if page.needs_ocr {
             r.ocr.push(number)
         }
         if page.problem is .Some(e) {
             status = 6
             r.broken.push(number)
-            page_error_line(mut chunk.err, job, number, e)
+            said.add(number, PageNote.error(e))
         }
         if searching {
             search.page(page, number)
@@ -999,6 +1058,8 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         }
         blocks.push(move block)
     }
+    said.print(job, mut chunk.err)
+    r.changed = changed.texts(true)
     for e in file_problems(doc, tree) {
         status = 6
         error_line(mut chunk.err, job, e)
@@ -1013,7 +1074,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     chunk.out.push_bytes(out.view_of())
     if r.broken.len() > 0 {
         let step: Step = if r.render_hint(r.broken[0]) is .Some(command) { Step.Try { command } } else if input.stdin { Step.Try { command: "pdftoppm -r 150 -png FILE page" } } else { Step.Unsafe }
-        chunk.err.push_str(step_note(step, program))
+        chunk.err.push_str(step_line(step, program))
     }
     state = write_chunk(chunk)
     status

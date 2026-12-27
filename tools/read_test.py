@@ -11,6 +11,7 @@ import cli_test
 from cli_test import BIN, GRID, WORK, check, document, locked_document, pdf, run, stream, text_page, write
 
 LIMIT = 25_000
+CASES = pathlib.Path(__file__).resolve().parent.parent / "tests" / "cases"
 
 
 def tall(title: bytes, lines: int, word: bytes = b"filler") -> bytes:
@@ -185,15 +186,39 @@ def main() -> None:
     ]
     for status, args, hint in failures:
         code, out, err = run(*args)
-        steps = [line for line in err.splitlines() if re.match("<!-- (next|try): .* -->$", line)]
+        steps = [line for line in err.splitlines() if re.match("(next|try): ", line)]
         check(f"error of {args}", code == status and out == "" and len(steps) == 1 and hint in steps[0], (code, out, err))
     code, out, err = run("read", secret, password="open sesame")
     check("password", code == 0 and "opened" in out, (code, out, err))
 
+    # words that nobody can see: how many and where is said once, and a search says that they match, without showing them
+    hidden = str(CASES / "H2-hidden.pdf")
+    code, out, err = run("read", hidden)
+    check("left out text is said", code == 0 and re.search(r"^<!-- \d+ characters that cannot be seen on the page were left out .*, on pages 1-12 -->$", out, re.M), out[:900])
+    check("and once on standard error", len(err.splitlines()) == 1 and "cannot be seen" in err, err)
+    code, out, _ = run("read", hidden, "--find", "UNPAINTED")
+    check("a match in left out text", "1 match is in text that cannot be seen on the page and is not below, on page 5." in out and "Unpainted" not in out and "no match" in out, out)
+    command = next_commands(out)[0]
+    check("how to see it", command[:4] == ["pdfblood", "text", "--pages", "5"] and "Unpainted" in follow(command)[1], command)
+    code, out, _ = run("read", hidden, "--find", "white|paper")
+    check("matches of both kinds", "1 match is in text that cannot be seen" in out and "Paper" in out, out)
+
+    # pages of nothing but pictures in colour: a search cannot tell whether they hold the words
+    picture = b"<< /Type /XObject /Subtype /Image /Width 60 /Height 40 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Length 7200 >>\nstream\n" + bytes(range(240)) * 30 + b"\nendstream"
+    show = lambda n: b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /I 4 0 R >> >> >>" % n
+    colour = write("read-colour.pdf", pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 /MediaBox [0 0 200 200] >>",
+                                           b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", picture, show(8), show(9), show(9), text_page(b"words here"), stream(b"q 150 0 0 100 20 50 cm /I Do Q")]))
+    check("the pictures need no OCR by their looks", "needs_ocr" not in run("inspect", colour)[1], run("inspect", colour)[1])
+    code, out, _ = run("read", colour, "--find", "zebra")
+    check("find names pages of pictures", code == 0 and "pages 2-3 hold pictures and no text" in out, out)
+    command = next_commands(out)[0]
+    check("and how to look into them", command[1:5] == ["inspect", "--look", "--pages", "2-3"] and follow(command)[0] == 0, command)
+    check("pages looked into are not named", "hold pictures" not in run("read", colour)[1], run("read", colour)[1])
+
     # a damaged page is said in the output too, and the others are still there
     bad = write("read-bad.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode ")]))
     code, out, err = run("read", bad)
-    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and "<!-- try: " in err, (code, out, err))
+    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and re.search("^try: ", err, re.M) and "<!--" not in err, (code, out, err))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
 
     data = pathlib.Path(long).read_bytes()

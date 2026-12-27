@@ -74,15 +74,16 @@ outline by page, the first pages, and the exact command that prints the followin
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
 them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
-given, the closest lines are shown and said to be that.
+given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
-as by `inspect` alone.
+as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
-What pdfblood says itself is always a whole line `<!-- ... -->`, on standard error too when it is a command. Those that
-start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the same in sh, dash, bash
-and zsh. After an error there is one, or a suggestion that starts with `try:`. For a file whose name cannot be quoted safely
+What pdfblood says itself in Markdown is always a whole line `<!-- ... -->`; the first one of `read` names the file and its
+number of pages. Those that start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the
+same in sh, dash, bash and zsh. After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
+`try: ...`. For a file whose name cannot be quoted safely
 in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
 said.
 
@@ -98,7 +99,8 @@ that cannot be read gives a record with `"page": null` and does not stop the oth
 
 In the plain forms, the lines that pdfblood adds (`==> FILE <==` between the texts of several files, `# page 1 table 1` over
 a table) cannot come from the file either: a line of the file that starts so gets a backslash in front, and control
-characters are written `\xHH`. The JSON forms and CSV give the text as it is.
+characters are written `\xHH`. The JSON forms give the text as it is, and so does CSV but for line breaks inside cells, which
+become spaces (`--compat csv-lines` keeps them).
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
 That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the
@@ -109,7 +111,8 @@ file well formed, such as a letter lost inside a string, cannot be told from the
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
 spare are only damage where no checksum says that they were written so. Notes that a reader should know, such as text on
-layers that are switched off, go to standard error and leave the status at 0.
+layers that are switched off, go to standard error and leave the status at 0. Each kind of note is said once for a file,
+with its pages and how often. A name from the file, such as that of a font, stands in quotes there, short and without blanks.
 
 | Status | Meaning |
 |---|---|
@@ -120,6 +123,7 @@ layers that are switched off, go to standard error and leave the status at 0.
 | 4 | not a readable PDF, or too big |
 | 5 | encrypted and not opened |
 | 6 | the run finished but something is missing |
+| 7 | pdfblood itself failed on a file: a fault to report; the other files were read |
 
 With several files the status is 0 if all went well, 6 if something failed but something was produced, and the first
 failure's status if nothing was.
@@ -146,6 +150,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
 | `auto-tables` | tables are found from rules, shading and the alignment of the text together (see [tables](#tables)); off, only ruled cells are, which is pdfplumber's `lines` |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
+| `csv-lines` | with `--csv` a line break inside a cell is written as a space, so each row is one line; JSON keeps the breaks |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
@@ -265,8 +270,13 @@ reads the same alone and with the others. Footnotes go to the end of the page, a
 in a typewriter face that is not prose is a code block. Right-to-left scripts, vertical writing and pages printed sideways
 are read as written. Running headers and footers are kept, at the start and the end of the page.
 
-No word of the page is left out, except text that cannot be seen (the text layer of a scan is kept), a word drawn again as
-its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
+No word of the page is left out, except text that nobody can see, a word drawn again as its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
+
+Files hide words in white on paper, without any paint, or too small to read. Such text is left out only when that is
+certain, and how much is said. White letters are kept wherever anything but paper or white paint was put on their place, by a
+fill, an outline, a gradient, a pattern, a picture or a larger letter; letters without paint over pictures (the text layer
+of a scan), gradients, patterns and curves; and small letters on a page whose text is small. So now and then hidden words
+come through. `text`, `words`, `chars` and `tables` give all of them.
 
 A page can hold text that runs across and text that runs down, as Japanese newsletters do: each is read by itself, whether
 or not the font says it is for vertical writing, and the parts of one are put in their place among the other.
@@ -296,8 +306,10 @@ use it up has the rest of them judged by their size.
 Memory: what is kept of one file is bounded by its size, 128 MB for a small one; the check fails if a hostile input takes
 400 MB beyond the file itself. Should that ever not hold, the program has a ceiling of its own: 2 GB (more for files over
 340 MB, never over three quarters of the machine's memory), or what `--max-memory` says. The file that reaches it ends
-with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual;
-to have the memory back the program replaces itself by a new process. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
+with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual.
+
+The files are read by a second process whose output goes through the first. So a fault of pdfblood that ends it (status 7)
+costs the file that caused it and no other, and no line is lost or written twice. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
 more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
 under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. On macOS, whose memory functions give less back to
 the system, one takes up to 700 MB and all together 1.3 GB. The cryptography used to open encrypted files is
@@ -305,7 +317,8 @@ unaudited.
 
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
 damages bytes of good files and lists every run that loses text without saying so. `fuzz.py --drawn` makes pages crowded
-with rules, shades and words, and `fuzz.py --pictures` damages pictures.
+with rules, shades and words, `fuzz.py --numbers` puts numbers of any size into content, matrices, boxes and fonts, and
+`fuzz.py --pictures` damages pictures.
 
 The picture decoders are tested sample by sample: `tests/pictures` holds small pictures in every codec beside the samples
 they must give, which are the picture that went in or what libjpeg-turbo and OpenJPEG make of the file.

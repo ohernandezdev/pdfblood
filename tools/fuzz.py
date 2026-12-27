@@ -14,6 +14,9 @@ over them.
 With `--drawn` every case is a page full of rules, shaded areas, curves and words set in columns, paragraphs, lists and
 lines that run down, all a little out of place, for the searches for tables and for the order of reading.
 
+With `--numbers` every case is a crowded page or a real one in which numbers of the content, the matrices, the boxes and the
+fonts are replaced by others of any size, for what they do to places and to conversions.
+
 A case fails on a trap, a signal, an exit status that is not documented, output that is not one valid JSON record per
 line, a file without a record, more than 20 s or more than 512 MB beyond the file. Cases go through the program in batches; a batch
 that fails is run again file by file. A case is found again from its seed: `--seed S --only N`.
@@ -23,6 +26,7 @@ that fails is run again file by file. A case is found again from its seed: `--se
   fuzz.py --corpus DIR                       real files to start from, besides the built ones
   fuzz.py --pictures --cases 60000           pictures only
   fuzz.py --drawn --cases 30000              crowded pages only
+  fuzz.py --numbers --cases 30000            numbers of any size only
   fuzz.py --seconds 50                       stop starting batches after that long
 """
 
@@ -909,6 +913,7 @@ def picture_doc(rng: random.Random) -> Doc:
 
 UPRIGHT = b"1 0 0 1 "
 DRAWN = False
+NUMBERS = False
 WORDS = b"the of page rate and total next to amount from Lee March bridge (2) 1. 2. a) - $ % 12 1,200 3.5 (40) 2024 -- .... see 7.1.2".split()
 ODD = [b"0", b"-1", b"0.0001", b"1" + b"0" * 9, b"-" + b"9" * 12, b"1" + b"0" * 40, b"-1" + b"0" * 160, b"9" * 300, b"0." + b"0" * 60 + b"1", b"32768", b"14400"]
 WIDE_MAP = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <3040> <309f> <3040> endbfrange 1 beginbfrange <4e00> <4eff> <4e00> endbfrange endcmap"
@@ -1007,6 +1012,58 @@ def drawn_doc(rng: random.Random) -> Doc:
         kids.append(Ref(10 + 2 * i))
     objects[2] = {b"Type": N("Pages"), b"Kids": kids, b"Count": len(kids)}
     return Doc(objects)
+
+
+PLAIN_NUMBER = re.compile(rb"(?<![\w./(<#-])-?\d+\.?\d*(?=[\s\]])")
+
+
+def any_number(rng: random.Random) -> bytes:
+    """An edge, or any size at all: the thresholds of the code lie between."""
+    if rng.random() < 0.35:
+        return rng.choice(ODD)
+    v = 10 ** rng.uniform(0.5, 11) * rng.choice([1, 1, -1])
+    return b"%d" % v if rng.random() < 0.8 else b"%.5f" % (1 / v)
+
+
+def number_doc(docs: list[Doc], rng: random.Random) -> Doc:
+    """A page whose fonts say everything they can, or a real file, with some of its numbers replaced."""
+    if rng.random() < 0.7:
+        doc = drawn_doc(rng)
+        doc.objects[3] |= {b"FirstChar": 32, b"LastChar": 126, b"Widths": [500] * 95, b"FontDescriptor": Ref(7)}
+        doc.objects[5] |= {b"W": [0x3042, [900, 1000], 0x4E00, 0x4E10, 1000], b"DW2": [880, -1000], b"FontDescriptor": Ref(7)}
+        doc.objects[7] = {b"Type": N("FontDescriptor"), b"Ascent": 750, b"Descent": -250, b"CapHeight": 700, b"ItalicAngle": 0, b"MissingWidth": 500, b"FontBBox": [0, -250, 1000, 750]}
+        if rng.random() < 0.3:
+            doc.objects[3] = {b"Type": N("Font"), b"Subtype": N("Type3"), b"FontBBox": [0, 0, 10, 10], b"FontMatrix": [0.1, 0, 0, 0.1, 0, 0], b"CharProcs": {b"a": Ref(8), b"e": Ref(8)},
+                              b"Encoding": {b"Differences": [97, N("a"), 101, N("e")]}, b"FirstChar": 97, b"LastChar": 101, b"Widths": [8, 8, 8, 8, 8]}
+            doc.objects[8] = Stream({}, b"8 0 d0 0 0 7 7 re f")
+    else:
+        source = rng.choice(docs)
+        doc = Doc(clone(source.objects), source.root)
+    lists = [c for c in containers(doc) for k in [0] if any(isinstance(v, (int, float)) and not isinstance(v, (bool, Ref)) for v in (c.values() if isinstance(c, dict) else c))]
+    for _ in range(rng.choice([0, 1, 1, 2, 5])):
+        if not lists:
+            break
+        c = rng.choice(lists)
+        keys = [k for k in (c if isinstance(c, dict) else range(len(c))) if isinstance(c[k], (int, float)) and not isinstance(c[k], (bool, Ref)) and k not in (b"Length", b"Count", b"Length1", b"Predictor", b"Columns")]
+        for k in rng.sample(keys, min(len(keys), rng.choice([1, 1, 4, 100]))):
+            c[k] = Raw(any_number(rng))
+    streams = [v for v in doc.objects.values() if isinstance(v, Stream) and re.search(rb"\bT[jJ]\b|\bre\b|\bcm\b", v.data) and len(v.data) < 300_000]
+    for s in streams:
+        places = [m.span() for m in PLAIN_NUMBER.finditer(s.data)]
+        if not places or rng.random() < 0.2:
+            continue
+        values = [any_number(rng) for _ in range(rng.choice([1, 2, 30]))]
+        out, last = [], 0
+        for a, b in sorted(rng.sample(places, min(len(places), rng.choice([1, 1, 2, 5, 20, len(places) // 10 + 1])))):
+            out += [s.data[last:a], rng.choice(values)]
+            last = b
+        s.data = b"".join([*out, s.data[last:]])
+        if rng.random() < 0.4:
+            # one letter or box of any size whose middle is anywhere on the page
+            z, x, y = int(10 ** rng.uniform(1.5, 10)), rng.randint(-50, 600), rng.randint(-50, 850)
+            s.data += rng.choice([b" BT /F1 %d Tf %d %d Td (A) Tj ET" % (z, x, y - round(0.293 * z)), b" BT /F1 %d Tf %d %d Td (word word) Tj ET" % (z, x - z // 4, y - round(0.293 * z)),
+                                  b" %d %d %d %d re S" % (-z, y - z, 2 * z, 2 * z), b" 1 g BT /F1 1 Tf 10 0 0 %d 0 %d Tm (A b) Tj ET" % (z, y - round(0.293 * z))])
+    return doc
 
 
 # ---- Writing ----
@@ -1143,6 +1200,8 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
         return write_doc(picture_doc(rng), rng)
     if DRAWN:
         return write_doc(drawn_doc(rng), rng)
+    if NUMBERS:
+        return write_doc(number_doc(docs, rng), rng)
     # half from the built documents, which hold every feature
     doc = docs[rng.randrange(2)] if rng.random() < 0.5 or len(docs) == 2 else rng.choice(docs)
     doc = Doc(clone(doc.objects), doc.root)
@@ -1239,7 +1298,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         return 0, [], 0.0, 0, collections.Counter()
     docs = DOCS
     rng = random.Random(f"{seed}:command:{start}")
-    command = rng.choice(PICTURE_COMMANDS if PICTURES else DRAWN_COMMANDS if DRAWN else COMMANDS)
+    command = rng.choice(PICTURE_COMMANDS if PICTURES else DRAWN_COMMANDS if DRAWN or NUMBERS else COMMANDS)
     home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else "/tmp") / f"pdfblood-fuzz-{os.getpid()}"
     home.mkdir(exist_ok=True)
     files = []
@@ -1305,12 +1364,13 @@ def main() -> None:
     parser.add_argument("--asan", action="store_true", help="the binary is instrumented: more time, no memory limit")
     parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
     parser.add_argument("--drawn", action="store_true", help="crowded pages")
+    parser.add_argument("--numbers", action="store_true", help="numbers of any size")
     parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
     parser.add_argument("--only", type=int, help="write this case to --keep and stop")
     args = parser.parse_args()
 
-    global DRAWN
-    DRAWN = args.drawn
+    global DRAWN, NUMBERS
+    DRAWN, NUMBERS = args.drawn, args.numbers
     DOCS.extend(feature_docs(random.Random(0)))
     # small files for inline images, maps, layers, annotations and fields
     for p in sorted([*(ROOT / "tests" / "cases").glob("E*.pdf"), *(ROOT / "tests" / "cases").glob("N*.pdf")]):

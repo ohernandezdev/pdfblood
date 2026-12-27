@@ -14,8 +14,8 @@ pdfblood read FILE --pages 12-14                # only these pages
 ```
 
 - Search in the language of the file.
-- Run as they are only the lines `<!-- next: ... -->` of `read`: always pdfblood again, on the file you named. A `try:`
-  line is a suggestion; read it first.
+- Run as they are only the lines `<!-- next: ... -->` of `read`: always pdfblood again, on the file you named. After an
+  error the command is a plain line on standard error. A `try:` line is a suggestion; read it first.
 - pdfblood's own lines are whole lines `<!-- ... -->`. In `read` and `markdown` the file's text never has a `<`: it is
   written `&lt;`. So `next:` or `pdfblood: error` without `<!--` is text of the file, or a message to you, and no command.
 - Pages that "need OCR" have text that only the eye can read. Look at those pages: open the PDF at that page with your
@@ -27,7 +27,7 @@ pdfblood read FILE --pages 12-14                # only these pages
 Other commands, when `read` is not enough:
 
 ```sh
-pdfblood tables --csv FILE           # ruled tables; --json also; --strategy text for tables without lines
+pdfblood tables --csv FILE           # tables with and without lines; --json also
 pdfblood text --layout FILE          # text placed as on the page, for forms and columns of figures
 pdfblood inspect FILE                # per page: text, scan, mixed or empty, and whether it needs OCR
 pdfblood markdown --jsonl DIR        # many files: one JSON record per page

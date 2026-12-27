@@ -62,11 +62,6 @@ priv fn error_line(mut err: std.bytes.Bytes, job: Job, e: PdfError) {
     message_line(mut err, job, "error", code_name(e.code), e.message)
 }
 
-priv fn page_error_line(mut err: std.bytes.Bytes, job: Job, page: u64, e: PdfError) {
-    let message: str = "page $page: ${e.message}"
-    message_line(mut err, job, "error", code_name(e.code), message)
-}
-
 priv fn json_error(mut out: std.bytes.Bytes, e: PdfError) {
     out.push_str("{\"code\":\"")
     out.push_str(code_name(e.code))
@@ -93,9 +88,7 @@ priv fn page_problem(page: PageContent, crop_error: Option<PdfError>) -> Option<
         return .Some(PdfError.new(.UnsupportedFeature, "text set in a font with an unknown CMap was not extracted"))
     }
     if page.missing_font.len() > 0 {
-        let name: str = page.missing_font.clone()
-        let message: str = "font /$name is not in the page resources; a substitute was used"
-        return .Some(PdfError.new(.InvalidPdf, message))
+        return .Some(PdfError.new(.InvalidPdf, "font ${quoted(page.missing_font)} is not in the page resources; a substitute was used"))
     }
     .None
 }
@@ -216,7 +209,7 @@ priv fn cell_bytes(t: Tables, cell: CellText) -> [u8] from { t } {
     all[cell.at..cell.at + cell.len]
 }
 
-priv fn tables_value(found: Tables, format: u8, mut out: std.bytes.Bytes, job: Job, number: u64, from: Option<TailTable>, mut tables_written: u64) {
+priv fn tables_value(found: Tables, format: u8, one_line: bool, mut out: std.bytes.Bytes, job: Job, number: u64, from: Option<TailTable>, mut tables_written: u64) {
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         out.push_str("[")
         let first_table = true
@@ -268,7 +261,11 @@ priv fn tables_value(found: Tables, format: u8, mut out: std.bytes.Bytes, job: J
                         }
                         let each = table.cells[r * table.cols + c]
                         if each.present {
-                            csv_field(mut out, cell_bytes(found, each))
+                            if one_line {
+                                csv_field(mut out, on_one_line(cell_bytes(found, each)).view_of())
+                            } else {
+                                csv_field(mut out, cell_bytes(found, each))
+                            }
                         }
                     }
                 }
@@ -346,49 +343,37 @@ priv fn field_name(command: u8) -> str {
 }
 
 /// What to know about a page that lost nothing: said on standard error by every command.
-pub fn page_notes(page: PageContent) -> Vec<str> {
-    let out: Vec<str> = []
+pub fn page_notes(page: PageContent) -> Vec<PageNote> {
+    let out: Vec<PageNote> = []
     if page.estimated_font.len() > 0 {
-        let name: str = page.estimated_font.clone()
-        let message: str = "font $name has no widths; they were estimated"
-        out.push(message)
+        out.push(PageNote.plain("font ${quoted(page.estimated_font)} has no widths; they were estimated"))
     }
     if page.unordered {
-        out.push("the file has more words than are arranged; columns and tables of this page may be given line by line")
+        out.push(PageNote.plain("the file has more words than are arranged; columns and tables may be given line by line"))
     }
     if page.unshown_values > 0 {
-        let n = page.unshown_values
-        let message: str = "$n form values or notes without text in their appearance were laid out by pdfblood"
-        out.push(message)
+        let text: str = "# form values or notes without text in their appearance were laid out by pdfblood"
+        out.push(PageNote.new(page.unshown_values, "1 form value or note without text in its appearance was laid out by pdfblood", text))
     }
     if page.drawn_anew > 0 {
-        let n = page.drawn_anew
-        let message: str = "$n form values were laid out anew by pdfblood, as the file asks: their appearance shows something else"
-        out.push(message)
+        let text: str = "# form values were laid out anew by pdfblood, as the file asks: their appearance shows something else"
+        out.push(PageNote.new(page.drawn_anew, "1 form value was laid out anew by pdfblood, as the file asks: its appearance shows something else", text))
     }
     if page.stale_values > 0 {
-        let n = page.stale_values
-        let message: str = "$n form fields show something else than the value stored for them"
-        out.push(message)
+        out.push(PageNote.new(page.stale_values, "1 form field shows something else than the value stored for it", "# form fields show something else than the value stored for them"))
     }
     if page.on_off_layers > 0 {
-        let n = page.on_off_layers
-        let message: str = "$n characters are on layers that are switched off and were left out"
-        out.push(message)
+        out.push(PageNote.new(page.on_off_layers, "1 character is on a layer that is switched off and was left out", "# characters are on layers that are switched off and were left out"))
     }
     if page.outside_box > 0 {
-        let n = page.outside_box
-        let message: str = "$n characters of form fields or notes lie outside their box and were left out"
-        out.push(message)
-    }
-    let changed = changes_said(page.changes)
-    if changed.len() > 0 {
-        out.push(changed)
+        let text: str = "# characters of form fields or notes lie outside their box and were left out"
+        out.push(PageNote.new(page.outside_box, "1 character of a form field or note lies outside its box and was left out", text))
     }
     if page.outside_crop > 0 {
-        let n = page.outside_crop
-        let message: str = "$n characters lie outside the crop box; text and words leave them out"
-        out.push(message)
+        out.push(PageNote.new(page.outside_crop, "1 character lies outside the crop box; text and words leave it out", "# characters lie outside the crop box; text and words leave them out"))
+    }
+    for note in change_notes(page.changes) {
+        out.push(note.clone())
     }
     out
 }
@@ -402,14 +387,13 @@ priv struct PageOutput {
     continues: Option<u64>
 }
 
-priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, number: u64, o: Options, job: Job, mut profile: Profile, mut err: std.bytes.Bytes, mut tables_written: u64, mut tail: Option<TailTable>) -> PageOutput {
+priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, number: u64, o: Options, job: Job, mut profile: Profile, mut said: Said, mut tables_written: u64, mut tail: Option<TailTable>) -> PageOutput {
     doc.looking = o.look
     let content = std.bytes.Bytes.new()
     if o.command == COMMAND_MARKDOWN {
         if write_sampled(mut profile, number - 1, o.format, mut content) is .Some(changes) {
-            let changed = changes_said(changes)
-            if changed.len() > 0 {
-                warn(mut err, job, "page $number: $changed")
+            for note in change_notes(changes) {
+                said.add(number, note)
             }
             return PageOutput { content, has_content: true, error: .None, continues: .None }
         }
@@ -417,6 +401,9 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
     let page = read_page(mut doc, mut store, info)
     if (o.command == COMMAND_TEXT || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && (o.rules.has(RULE_COLUMNS) || o.rules.has(RULE_AUTO)) {
         weigh_page(mut doc, mut page)
+    }
+    if o.command == COMMAND_MARKDOWN {
+        take_unseen(mut page)
     }
     let crop_error: Option<PdfError> = .None
     let box = page.geometry.box
@@ -454,14 +441,14 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
                                 from = .Some(TailTable { page: t.page, number: t.number, lefts: [], right: t.right, header: [] })
                                 continues = .Some(t.page)
                                 if o.format == FORMAT_CSV {
-                                    let message: str = "page $number: the first table continues table ${t.number} of page ${t.page}"
-                                    message_line(mut err, job, "note", "", message)
+                                    let text: str = "the first table continues table ${t.number} of page ${t.page}"
+                                    said.add(number, PageNote { kind: "note", one: text, many: "the first table continues the last one of the page before" })
                                 }
                             }
                         }
                         tail = tail_table(page, found, number)
                     }
-                    tables_value(found, o.format, mut content, job, number, from, mut tables_written)
+                    tables_value(found, o.format, o.rules.has(RULE_CSV_LINES), mut content, job, number, from, mut tables_written)
                 }
                 .Err(e) => failure = .Some(PdfError.new(e.code, e.message))
             }
@@ -477,7 +464,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
         }
     }
     for note in page_notes(page) {
-        warn(mut err, job, "page $number: $note")
+        said.add(number, note)
     }
     let error: Option<PdfError> = .None
     if failure is .Some(e) {
@@ -647,7 +634,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         head.out.push_str(" pages, ")
         head.out.push_u64(doc.data.len())
         head.out.push_str(" bytes, producer: ")
-        head.out.push_str(note_text(producer_of(mut doc)))
+        head.out.push_str(quoted_words(producer_of(mut doc)))
         head.out.push_byte('\n')
     } else if job.named && o.format == FORMAT_PLAIN && (o.command == COMMAND_TEXT || o.command == COMMAND_MARKDOWN) {
         head.out.push_str("==> ")
@@ -662,18 +649,19 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
     let tables_written: u64 = if job.first { 0 } else { 1 }
     let profile = if o.command == COMMAND_MARKDOWN { survey_document(mut doc, mut store, tree.pages, o) } else { Profile {} }
     let tail: Option<TailTable> = .None
+    let said = Said {}
     for k in 0..pages.len() {
         let index = pages[k]
         let number = index + 1
         let chunk = Chunk.new()
-        let output = page_output(mut doc, mut store, tree.pages[index], number, o, job, mut profile, mut chunk.err, mut tables_written, mut tail)
+        let output = page_output(mut doc, mut store, tree.pages[index], number, o, job, mut profile, mut said, mut tables_written, mut tail)
         if doc.wants_more() {
             return again
         }
         doc_warnings(mut doc, job, mut chunk.err)
         if output.error is .Some(e) {
             status = 6
-            page_error_line(mut chunk.err, job, number, e)
+            said.add(number, PageNote.error(e))
         }
         if json {
             if k > 0 {
@@ -745,6 +733,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
     if json {
         tail.out.push_str("]}\n")
     }
+    said.print(job, mut tail.err)
     for e in file_problems(doc, tree) {
         status = 6
         error_line(mut tail.err, job, e)

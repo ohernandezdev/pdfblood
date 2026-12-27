@@ -389,6 +389,7 @@ def layout_model_cases() -> None:
                                            "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
     in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
+    in_order("M18", blocks("M18-turned-long"), ["| Ward | Type | Effective date | Key conduct regulations |\n| --- | --- | --- | --- |\n| Chiyoda | 1 + 2 | June 15, 2018 | Prior notification to neighbors |"])
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
     in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
     in_order("M9", blocks("M9-drawn-letters"), ["Plain ", "Drawn"])
@@ -439,6 +440,28 @@ def table_cases() -> None:
     tables("T4-prose-text-strategy", [], [[["The quick", "brown"], ["Another lin", "e of o"], ["A third line", "ends"]]], "--strategy", "text")
     tables("T5-no-outer-border", [[["a", "b"], ["c", "d"]]], [])
     tables("T6-merged-cell", [[["title across", None], ["c", "d"]]], [[["title across", None], ["c", "d"]]])
+
+
+def hidden_cases() -> None:
+    """What can be seen stays, and what nobody can see is left out and said (tools/gen_hidden_cases.py)."""
+    seen = ["Fill", "Shading", "Stroke", "Slanted", "Thick", "Hatch", "Pattern", "Tiling", "Form", "Picture", "Half", "Softly", "In", "Later", "Partly", "Outlined", "Whitened", "Digit", "A", "Inverted", "Clipped", "Scanned",
+            "Mini", "Note"]
+    code, out, err = run("H1-seen", "markdown", "--jsonl")
+    pages = [json.loads(line)["result"] for line in out.splitlines()]
+    check("H1 pages", code == 0 and len(pages) == len(seen), (code, len(pages), err))
+    for word, text in zip(seen, pages):
+        check(f"H1 {word}", word in text.replace("#", " ").split(), text)
+    # a word larger than its glyph, whose own letters are white on paper
+    check("H1 says no more than it must", [line for line in err.splitlines() if "cannot be seen" in line and "page 19: 10 characters" not in line] == [], err)
+    hidden = ["White", "Framed", "Panel", "Crossed", "Unpainted", "Transparent", "Hole", "Tiny", "Under", "Clearfill", "Offlayer", "Aside"]
+    code, out, err = run("H2-hidden", "markdown", "--jsonl")
+    pages = [json.loads(line)["result"] for line in out.splitlines()]
+    for n, (word, text) in enumerate(zip(hidden, pages), 1):
+        check(f"H2 {word}", text.split() == ["Paper"] * (2 if word == "Under" else 1), text)
+        check(f"H2 {word} is said", f"page {n}: {len(word)} characters that cannot be seen on the page were left out" in run("H2-hidden", "markdown", "--pages", str(n))[2], (n, word))
+    check("H2 all in one line", len(err.splitlines()) == 1 and f"pages 1-12: {sum(map(len, hidden))} characters" in err, err)
+    code, out, _ = run("H2-hidden", "text")
+    check("H2 text has all", all(word in out for word in hidden if word != "Under"), out)
 
 
 def found_table_cases() -> None:
@@ -501,7 +524,7 @@ def found_table_cases() -> None:
     found("A18-framed-list")
     found("M17-beside-lines")
     # from the fuzzer: a drawing far beyond any page, where tenths of a point are lost, and headings over rows that go
-    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells"):
+    for name in ("A19-far-out", "A20-empty-rows", "A21-many-cells", "A23-huge-letter"):
         code, _, err = run(name, "tables", "--json")
         check(f"{name} no trap", code in (0, 6), (code, err[-300:]))
     # text at places that are no numbers once took all the memory there was
@@ -600,9 +623,9 @@ def engine_cases() -> None:
 
     # values that are not the ones shown
     text("E22-asked-anew", "Amount: 250.00", "Amount:")
-    said("E22-asked-anew", "1 form values were laid out anew by pdfblood")
+    said("E22-asked-anew", "1 form value was laid out anew by pdfblood")
     text("E23-stale", "Amount: 100.00", "Amount:")
-    said("E23-stale", "1 form fields show something else than the value stored for them")
+    said("E23-stale", "1 form field shows something else than the value stored for it")
     text("E24-formatted", "Amount: 100.00", "Amount:")
     quiet("E24-formatted")
 
@@ -651,7 +674,7 @@ def engine_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, table_cases, found_table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, engine_cases, markdown_cases, hidden_cases, table_cases, found_table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)
