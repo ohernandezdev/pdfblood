@@ -498,59 +498,6 @@ priv fn is_stretched(sheet: Sheet, order: [u32], row: Row, margin: f64, end: f64
     least > 0.6 * widest_row_gap(sheet, order, row)
 }
 
-/// Where the lines end in passages narrower than the rest of their column, as beside a picture; 0 elsewhere. Such a passage
-/// has four lines or more that start at one place, a third of them in the middle of a sentence.
-priv fn local_measures(sheet: Sheet, reading: Reading) -> Vec<f64> {
-    let rows = reading.rows.view_of()
-    let out: Vec<f64> = Vec.filled(rows.len(), 0.0)
-    if sheet.rtl || sheet.vertical {
-        return out
-    }
-    let i: u64 = 0
-    let next: u64 = 0
-    while i < rows.len() {
-        let from = i
-        let small: u64 = 0
-        let letters: u64 = 0
-        let end: f64 = 0.0
-        while i < rows.len() {
-            let r = rows[i]
-            while next < reading.breaks.len() && reading.breaks[next] < i {
-                next += 1
-            }
-            let broke = i > from && next < reading.breaks.len() && reading.breaks[next] == i
-            if broke || r.stands != STANDS_WORD || i > from && (std.f64.abs(r.x0 - rows[from].x0) > 0.3 * r.size || std.f64.abs(r.size - rows[from].size) > 0.3 || r.top - rows[i - 1].bottom > 1.2 * r.size) {
-                break
-            }
-            let c = sheet.text[sheet.pieces[reading.order[r.first].to_u64()].at]
-            if c >= 'a' && c <= 'z' {
-                small += 1
-            }
-            letters += r.letters
-            end = std.f64.max(end, r.x1)
-            i += 1
-        }
-        let n = i - from
-        if n >= 4 && small * 3 >= n && letters >= 20 * n {
-            for k in from..i {
-                out[k] = end
-            }
-        }
-        if i == from {
-            i += 1
-        }
-    }
-    out
-}
-
-/// Whether the row starts with a short mark or number and its text at `x`.
-priv fn hangs_from_mark(sheet: Sheet, order: [u32], row: Row, x: f64) -> bool {
-    let mark = sheet.pieces[order[row.first].to_u64()]
-    let text = sheet.pieces[order[row.first + 1].to_u64()]
-    let t = sheet.text.view_of()[mark.at..mark.at + mark.len]
-    mark.len <= 5 && (count_digits(t) > 0 || !is_letter(t[0])) && std.f64.abs(text.x0 - x) < 0.3 * row.size
-}
-
 /// Where the text of a row ends. In vertical writing a stop or a comma can hang below the last line
 /// of the grid.
 priv fn text_end(sheet: Sheet, order: [u32], row: Row) -> f64 {
@@ -562,6 +509,61 @@ priv fn text_end(sheet: Sheet, order: [u32], row: Row) -> f64 {
         }
     }
     row.x1
+}
+
+/// How the measures of `join_score` weigh, in their order. Fitted to the paragraphs that publishers marked in the tags of
+/// their own files (tools/fit_joins.py).
+const JOIN_WEIGHTS: [f64; 16] = [0.45, -2.09, -1.27, -0.53, -1.83, -1.45, -0.78, -0.84, -1.27, -1.50, -0.69, -0.63, -2.79, 1.99, -0.85, 2.36]
+
+/// Whether row `i` goes on in the paragraph of the row before it: likely above 0. `range` is the stretch of rows it is
+/// in, `edges` where that starts and ends, `texts` the two lines and `word` how wide its first word is.
+priv fn join_score(sheet: Sheet, rows: [Row], range: (u64, u64), i: u64, edges: (f64, f64), spacing: f64, texts: ([u8], [u8]), word: f64) -> f64 {
+    let a = rows[i - 1]
+    let b = rows[i]
+    let em = sheet.body_size
+    let gap = b.top - a.bottom
+    let wide = (gap - spacing * std.f64.max(b.size / em, 1.0)) / em
+    // against the gap above: the lines of a paragraph are evenly set
+    let grown = if i >= range.0 + 2 && rows[i - 2].stands == STANDS_WORD { std.f64.min(std.f64.max((gap - a.top + rows[i - 2].bottom) / em, -1.0), 1.0) } else { 0.0 }
+    // where the lines around end: beside a picture they are shorter than the column is wide
+    let end = std.f64.max(a.x1, b.x1)
+    for k in (if i >= range.0 + 4 { i - 4 } else { range.0 })..std.num.min(range.1, i + 4) {
+        let r = rows[k]
+        if r.stands == STANDS_WORD && std.f64.abs(r.size - b.size) < 0.15 * em && r.top - a.bottom < 8.0 * em && a.top - r.bottom < 8.0 * em {
+            end = std.f64.max(end, r.x1)
+        }
+    }
+    let further = (b.x0 - a.x0) / em
+    let room = word + 0.3 * b.size
+    let (before, line) = texts
+    let stop = ends_sentence(before)
+    let small = line[0] >= 'a' && line[0] <= 'z' || line[0] == 0xc3 && line.len() > 1 && line[1] >= 0xa0
+    let measures: [f64; 16] = [
+        1.0,
+        std.f64.min(std.f64.max(wide, -1.0), 1.0),
+        std.f64.min(std.f64.max(wide - 0.3, 0.0), 1.5),
+        grown,
+        // the size of a line can be that of its last word: a label in larger type starts it
+        std.f64.min(std.f64.min(std.f64.abs(b.size - a.size), std.f64.abs(b.size - a.tail)) / em, 0.5) * 2.0,
+        as_measure(a.bold != b.bold),
+        as_measure(a.bold && b.bold),
+        as_measure(further < -0.8),
+        // the first word would have had room on the line before: that was ended on purpose
+        as_measure(end - a.x1 > room),
+        as_measure(edges.1 - a.x1 > room),
+        as_measure(stop),
+        as_measure(is_digit(line[0])),
+        as_measure(list_marker(line) is .Some(_)),
+        (a.x1 - a.x0) / std.f64.max(edges.1 - edges.0, 1.0),
+        // centred lines, as in an address, end where they were meant to
+        as_measure(std.f64.abs(b.x0 + b.x1 - a.x0 - a.x1) < em && std.f64.abs(further) > 1.0),
+        as_measure(!stop && small),
+    ]
+    let sum: f64 = 0.0
+    for k in 0..16 {
+        sum += JOIN_WEIGHTS[k] * measures[k]
+    }
+    sum
 }
 
 /// Groups the rows of a page into blocks.
@@ -587,23 +589,22 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
     let hanging = false
     let next_break: u64 = 0
     let apart_before = false
-    let ended_before = false
     // in a paragraph set in a typewriter face
     let typed = false
-    let measures = local_measures(sheet, reading)
-    let page_end = end
+    // the rows of the stretch
+    let from: u64 = 0
+    let to: u64 = 0
     for i in 0..rows.len() {
         let row = rows[i]
         while next_break < reading.breaks.len() && reading.breaks[next_break] < i {
             next_break += 1
         }
         let broke = i == 0 || next_break < reading.breaks.len() && reading.breaks[next_break] == i
-        end = page_end
         let column_end = end
         let column_start = margin
         if broke {
             // the edges of the stretch that starts here
-            let to = i + 1
+            from = i
             let b = next_break
             while b < reading.breaks.len() && reading.breaks[b] <= i {
                 b += 1
@@ -617,11 +618,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
                     end = std.f64.max(end, text_end(sheet, order, rows[k]))
                 }
             }
-            page_end = end
             hanging = hangs(rows[i..to], margin, end, body)
-        }
-        if measures[i] > 0.0 {
-            end = measures[i]
         }
         if row.stands != STANDS_WORD {
             let kind = if row.stands == STANDS_ISLAND { BLOCK_ISLAND } else { BLOCK_TABLE }
@@ -650,75 +647,20 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         }
         let n = out.list.len()
         let joins = false
-        let same = false
         if n > 0 && !broke && rows[i - 1].stands == STANDS_WORD {
             let block = out.list[n - 1]
             let p = rows[i - 1]
-            let large = std.f64.max(row.size / body, 1.0)
-            let gap = row.top - p.bottom
-            let allowed = (spacing + std.f64.max(0.35 * body, 0.3 * spacing)) * large
-            let titles = row.size > 1.12 * body || row.bold && p.bold && !profile.bold_body
-            // the lines of a title stand up to half a line apart, whatever the text does
-            let near = gap <= (if titles { std.f64.max(allowed, 0.6 * row.size) } else { allowed }) && gap > -0.8 * row.size
-            same = near && std.f64.min(std.f64.abs(row.size - p.size), std.f64.abs(row.size - p.tail)) <= 0.1 * row.size + 0.2
-            // the first word would have had room on the line before: the line was ended on purpose
-            // two lines that end at the same place reach the edge of their text, wherever the page's is:
-            // beside a picture lines are shorter
-            let edged = std.f64.abs(p.x1 - row.x1) < 0.1 * body || i > 1 && !reading.breaks.contains(i - 1) && std.f64.abs(p.x1 - rows[i - 2].x1) < 0.1 * body
-            let room = !edged && p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
-            let small = line[0] >= 'a' && line[0] <= 'z'
-            let open = !ends_sentence(before.view_of())
-            // centred lines, as in an address or a list of authors, end where they were meant to
-            // the text of a note goes on under its first word, not under its number
-            let hung = p.count > 1 && hangs_from_mark(sheet, order, p, row.x0)
-            let centred = !hung && std.f64.abs(row.x0 + row.x1 - p.x0 - p.x1) < body && std.f64.abs(row.x0 - p.x0) > body
-            let comma = before.len() > 0 && before[before.len() - 1] == ','
-            // a line that stops halfway is not filled text, as in the steps of an algorithm
-            let halfway = p.x1 < end - 0.45 * (end - margin) && end - margin > 20.0 * body
-            let ended = room && (centred || halfway || !(small && open || comma))
-            // the longest line of an address has no room left, but its neighbours show what it is
-            let verse = !room && ended_before && !small && open && end - margin < 32.0 * body && row.x1 < end - 0.2 * (end - margin)
-            if verse && i + 1 < rows.len() && rows[i + 1].top - row.bottom <= allowed && !reading.breaks.contains(i + 1) {
-                ended = true
-            }
-            ended_before = ended
-            let short = p.x1 < end - 0.1 * (end - margin)
-            // bold lines next to plain ones are titles or labels
-            // bold that goes on into the line belongs to a run-in title
-            if p.bold != row.bold && (p.bold && short && !head.bold || row.bold && ended) {
-                same = false
-            }
-            // a title in colour ends where the text starts; a link in colour goes on in it
-            if block.tinted && !row.tinted && !head.tinted && !small && open && !comma {
-                same = false
-            }
             if row.mono && p.mono && !profile.mono_body && block.kind != BLOCK_ITEM {
                 // lines filled to the edge are prose in a typewriter face; those of code end where they end
-                let filled = !ended && std.f64.abs(row.x0 - p.x0) < 0.3 * body && !apart
+                let filled = std.f64.abs(row.x0 - p.x0) < 0.3 * body && !apart && p.x1 + 0.3 * row.size + (head.x1 - head.x0) >= end - 0.5 * body
+                let near = row.top - p.bottom <= spacing + 0.35 * body && std.f64.abs(row.size - p.size) < 0.1 * row.size
                 typed = block.kind != BLOCK_CODE && (filled || typed && block.count > 1)
-                joins = if typed { same && filled } else { same || near }
-            } else if row.mono != p.mono && !profile.mono_body && (p.mono && short || row.mono && ended) {
+                joins = if typed { near && filled } else { row.top - p.bottom <= spacing + 0.6 * body }
+            } else if apart || apart_before || marker is .Some(m) && !m.1 || set_off || hanging && row.x0 <= margin + 0.8 * body {
+                // a row of cells, a bullet, a section number, or an entry whose further lines are set in
                 joins = false
-            } else if !same || apart || apart_before {
-                joins = false
-            } else if marker is .Some(m) {
-                // a number at the start of a line can be the end of a sentence; a bullet cannot
-                joins = m.1 && open && !room && std.f64.abs(row.x0 - p.x0) < 0.3 * body && block.kind != BLOCK_ITEM
-            } else if titles {
-                // a page number or a date in the same type is no part of the title
-                joins = !set_off && (has_words(line.view_of()) || line[0] >= 'a' && line[0] <= 'z') && has_words(before.view_of())
-            } else if block.kind == BLOCK_ITEM {
-                let further = row.x0 > block.indent + 0.4 * body
-                // a numbered paragraph can be indented in its first line only
-                let back = !ended && open && row.x0 < block.indent && (block.count == 1 && row.x0 > block.indent - 4.0 * body || std.f64.abs(row.x0 - p.x0) < 0.4 * body)
-                joins = further && !(ended && row.x0 < p.x0 - 0.5 * body) || !ended && std.f64.abs(row.x0 - block.indent) <= 0.4 * body && open || back
-            } else if hanging {
-                joins = row.x0 > margin + 0.8 * body
             } else {
-                let indented = row.x0 > p.x0 + 0.8 * body
-                let outdented = row.x0 < p.x0 - 0.8 * body && block.count > 1
-                // after a full line that ends no sentence an indented one goes on: the indent hangs
-                joins = !ended && !outdented && (!indented || hung || open && (small || !room && before.len() >= 30 && p.x1 > end - 0.1 * (end - margin)))
+                joins = join_score(sheet, rows, (from, to), i, (margin, end), spacing, (before.view_of(), line.view_of()), head.x1 - head.x0) > 0.2
             }
         }
         if broke && n > 0 && marker is .None && !apart && !apart_before && line[0] >= 'a' && line[0] <= 'z' {
