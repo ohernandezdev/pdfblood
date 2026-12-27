@@ -272,8 +272,9 @@ priv fn Jpeg.wanted(j: Jpeg, k: u64) -> bool {
 /// Decodes the brightness of a JPEG file. `least` is the width that is enough: the result is the
 /// smallest size at least that wide. With four components `ink` says that the samples are amounts of
 /// ink, as PDF takes them, and not of light, as Adobe writes them. Nothing for files it cannot read;
-/// a cut one gives what is there. `most` bounds its samples, whatever the PDF says of its size, and `left` the work.
-pub fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut left: u64) -> Option<Grey> {
+/// a cut one gives what is there. `most` bounds its samples, whatever the PDF says of its size (`cramped` says it has more), and
+/// `left` the work.
+priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, mut left: u64) -> Option<Grey> {
     let j = Jpeg {}
     for _ in 0u64..4 {
         j.tables.push([1i32; 64])
@@ -316,12 +317,13 @@ pub fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut left: u64) -> Op
             j.adobe = true
             j.transform = body[11]
         } else if marker == 0xc0 || marker == 0xc1 || marker == 0xc2 {
-            if j.parts.len() > 0 || !j.read_frame(body) || j.width * j.height > most {
+            if j.parts.len() > 0 || !j.read_frame(body) {
                 return .None
             }
             j.progressive = marker == 0xc2
             // the first passes over all coefficients are kept until the end, in two bytes each
-            if j.progressive && j.width * j.height > most / 3 {
+            if j.width * j.height > (if j.progressive { most / 3 } else { most }) {
+                cramped = true
                 return .None
             }
             while size > 1 && (j.width * (size / 2) >= least * 8 || j.width * size * j.height * size > MAX_GREY_SAMPLES * 64) {

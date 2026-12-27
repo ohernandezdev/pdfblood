@@ -196,6 +196,16 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
 /// The brightness of a picture object, at least `least` samples wide when it has them. Nothing when
 /// its codec is not read here (some kinds of JPEG 2000 and JBIG2) or its data is unusable.
 priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey> {
+    let cramped = false
+    let grey = grey_of(mut doc, object, least, mut cramped)
+    if cramped {
+        doc.needs_room()
+    }
+    grey
+}
+
+/// The same; `cramped` is set when it takes more room than `Limits.picture`.
+priv fn grey_of(mut doc: Document, object: u32, least: u64, mut cramped: bool) -> Option<Grey> {
     let width = (doc.get_int(object, "Width") ?? doc.get_int(object, "W") ?? 0)
     let height = (doc.get_int(object, "Height") ?? doc.get_int(object, "H") ?? 0)
     if width < 1 || height < 1 || width > 65535 || height > 65535 {
@@ -205,7 +215,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey>
     let h = height.to_u64()
     let most = doc.limits.picture
     if w * h > most {
-        doc.needs_room()
+        cramped = true
         return .None
     }
     let filter = doc.get(object, "Filter")
@@ -227,6 +237,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey>
         factor += 1
     }
     let stream = doc.look_stream(object, most)
+    cramped = stream.status & DECODE_LIMIT != 0
     if stream.data.len() == 0 || stream.status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
         return .None
     }
@@ -236,13 +247,13 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey>
         if doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Indexed") {
             return .None
         }
-        return jpeg2000_grey(stream.data.view_of(), least, most, mut doc.looks_left)
+        return jpeg2000_grey(stream.data.view_of(), least, most, mut cramped, mut doc.looks_left)
     }
     let mask = doc.get(object, "ImageMask")
     let stencil = doc.objs.boolean(mask) ?? false
     if same_bytes(c, "DCTDecode") || same_bytes(c, "DCT") {
         let space = doc.get(object, "ColorSpace")
-        let grey = jpeg_grey(stream.data.view_of(), least, !inverted, most, mut doc.looks_left)
+        let grey = jpeg_grey(stream.data.view_of(), least, !inverted, most, mut cramped, mut doc.looks_left)
         // a single part can still be an amount of ink
         let ink = doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Separation")
         let four = false
@@ -262,7 +273,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey>
         let shared = doc.get(parameters, "JBIG2Globals")
         let globals: Vec<u8> = if doc.objs.kind(shared) == .Stream { doc.look_stream(shared, most).data } else { [] }
         let s = Shrink.new(w, factor)
-        if !jbig2_rows(stream.data.view_of(), globals.view_of(), w, h, most, mut doc.looks_left, mut s) {
+        if !jbig2_rows(stream.data.view_of(), globals.view_of(), w, h, most, mut cramped, mut doc.looks_left, mut s) {
             return .None
         }
         let .Some(grey) = Shrink.finish(move s) else { return .None }
@@ -281,7 +292,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey>
         let across = columns.to_u64()
         // the line's length is said apart from the picture's
         if across * h > most {
-            doc.needs_room()
+            cramped = true
             return .None
         }
         let s = Shrink.new(across, if across / least > factor { across / least } else { factor })

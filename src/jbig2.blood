@@ -21,6 +21,8 @@ priv struct Jbig2 {
     dictionaries: Vec<(u64, Vec<Bitmap>)> = []
     /// Samples its bitmaps may still have, all together.
     left: u64 = 0
+    /// Set when they would have more.
+    cramped: bool = false
     /// Work that may still go into them.
     work: u64 = 0
 }
@@ -207,7 +209,11 @@ priv fn Bitmap.join(mut page: Bitmap, b: Bitmap, x: i64, y: i64, how: u8) {
 
 priv fn Jbig2.spend(mut j: Jbig2, width: u64, height: u64) -> bool {
     // a bitmap without samples takes room and time too
-    if width > 100_000 || height > 100_000 || width * height + BITMAP_ROOM > j.left {
+    if width > 100_000 || height > 100_000 {
+        return false
+    }
+    if width * height + BITMAP_ROOM > j.left {
+        j.cramped = true
         return false
     }
     j.left -= width * height + BITMAP_ROOM
@@ -503,14 +509,16 @@ priv fn Jbig2.text(mut j: Jbig2, refers: Vec<u64>, body: [u8], w: u64, h: u64) -
 }
 
 /// Decodes a JBIG2 picture as PDF embeds it: `globals` holds segments shared between pictures.
-/// Rows go to `out`, black as 0. `most` bounds the samples of all its bitmaps, and `left` the work.
-pub fn jbig2_rows(d: [u8], globals: [u8], width: u64, height: u64, most: u64, mut left: u64, mut out: Shrink) -> bool {
+/// Rows go to `out`, black as 0. `most` bounds the samples of all its bitmaps (`cramped` says they have more), and
+/// `left` the work.
+pub fn jbig2_rows(d: [u8], globals: [u8], width: u64, height: u64, most: u64, mut cramped: bool, mut left: u64, mut out: Shrink) -> bool {
     let j = Jbig2 { page: Bitmap { width: 0, height: 0, data: [] }, left: most, work: left }
     if globals.len() > 0 {
         let _ = j.segments(globals, width, height)
     }
     let good = j.segments(d, width, height)
     left = j.work
+    cramped = j.cramped
     if !good || !take_work(mut left, width * height) {
         return false
     }

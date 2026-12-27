@@ -318,14 +318,14 @@ def near_the_limit(work: pathlib.Path) -> list[tuple[str, pathlib.Path, int]]:
     return [("under-1-gib", under, 6), ("over-1-gib", over, 4)]
 
 
-def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.Path) -> tuple[int, int, bytes]:
+def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.Path, command: tuple[str, ...] = ("text",)) -> tuple[int, int, bytes]:
     """Status, peak memory and a digest of what one run over many files gives."""
     pid = os.fork()
     if pid == 0:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.dup2(fd, 1)
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-        os.execv(binary, [binary, "text", "--jsonl", "--jobs", str(jobs), *map(str, paths)])
+        os.execv(binary, [binary, *command, "--jsonl", "--jobs", str(jobs), *map(str, paths)])
     _, status, usage = os.wait4(pid, 0)
     with out.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").digest()
@@ -356,6 +356,17 @@ def picture_fuzz(rng: random.Random, each: int) -> dict[str, bytes]:
     out["a picture of 120 million samples"] = one_page(place, use, [stream(bytes(15_000_000), image % (1, 12000, 10000))])
     many = b" ".join(b"/I%d %d 0 R" % (k, 6 + k) for k in range(300))
     out["many large pictures"] = one_page(b" ".join(b"q 612 0 0 792 0 0 cm /I%d Do Q" % k for k in range(300)), b"<< /XObject << %s >> >>" % many, [stream(bytes(4_000_000), image % (1, 8000, 4000))] * 300)
+    return out
+
+
+def large_pictures() -> dict[str, bytes]:
+    """Rows of dots the size of letters, in pictures of 9 to 100 million samples: every codec that can say it shortly."""
+    out = {}
+    for width, height in ((2600, 3500), (5000, 7000), (8600, 11600)):
+        row = b"\xff" * (width // 80) + (b"\x00\x00\xff" * (width // 24))[: width // 8 - 2 * (width // 80)] + b"\xff" * (width // 80)
+        data = b"".join((row if y % (height // 50) < height // 110 and 5 < y // (height // 50) < 45 else b"\xff" * len(row)) for y in range(height))
+        entries = b" /Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 1 /Width %d /Height %d" % (8 * len(row), height)
+        out[f"dots-{width}"] = one_page(b"q 612 0 0 792 0 0 cm /I Do Q", b"<< /XObject << /I 6 0 R >> >>", [stream(data, entries)])
     return out
 
 
@@ -588,6 +599,19 @@ def main() -> None:
         for name, data in {**picture_fuzz(random.Random(args.seed), 5 * args.mutants), **picture_bombs()}.items():
             scratch.write_bytes(data)
             check(f"picture:{name}", scratch, [["inspect", "--look", "--json"], ["read"]])
+        # pictures too large for a share of the memory: one job or several, the answer is the same
+        paths = sorted((ROOT / "tests" / "cases").glob("S*.pdf"))
+        for name, data in large_pictures().items():
+            paths.append(work / f"{name}.pdf")
+            paths[-1].write_bytes(data)
+        look = ("inspect", "--look")
+        alone = all_at_once(args.binary, paths * 3, 1, work / "one-job.out", look)
+        for jobs in (8, 16):
+            together = all_at_once(args.binary, paths * 3, jobs, work / "jobs.out", look)
+            count += 1
+            print(f"pictures with {jobs} jobs: {together[1] >> 10} MB")
+            if together[1] > TOGETHER_KB or together[0] != alone[0] or together[2] != alone[2]:
+                fails.append(f"pictures with {jobs} jobs: {together[1] >> 10} MB, same output: {together[2] == alone[2]}")
         print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
