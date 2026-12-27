@@ -52,6 +52,8 @@ pub struct Row {
     bottom: f64
     /// The size and weight that set most of its letters.
     size: f64
+    /// The size of its last word: a label in larger type can start a line of text.
+    tail: f64
     bold: bool
     mono: bool
     italic: bool = false
@@ -273,6 +275,35 @@ pub fn mark_tall(mut sheet: Sheet) {
     }
 }
 
+/// Sets apart words four times as large as the text that lie under several of its words, such as a
+/// name printed across the page behind it, and returns them.
+pub fn take_backdrops(mut sheet: Sheet, mut aside: Vec<u8>) {
+    for i in 0..sheet.pieces.len() {
+        let t = sheet.pieces[i]
+        if t.stands != STANDS_WORD || t.len == 0 || t.bottom - t.top < 4.0 * sheet.body_size {
+            continue
+        }
+        let under: u64 = 0
+        for p in sheet.pieces {
+            let x = (p.x0 + p.x1) * 0.5
+            let y = (p.top + p.bottom) * 0.5
+            if p.stands == STANDS_WORD && p.size < 0.3 * t.size && x > t.x0 && x < t.x1 && y > t.top && y < t.bottom {
+                under += 1
+            }
+        }
+        // a word or two can stand in the bowl of a large letter
+        if under >= 4 {
+            if aside.len() > 0 {
+                aside.push(' ')
+            }
+            for k in t.at..t.at + t.len {
+                aside.push(sheet.text[k])
+            }
+            sheet.pieces[i].len = 0
+        }
+    }
+}
+
 priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
     let sorted: Vec<u32> = members.to_vec()
     sorted.sort_by { a, b =>
@@ -342,7 +373,7 @@ priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row
 priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let first = order.len()
     let head = sheet.pieces[line[0].to_u64()]
-    let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
+    let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, tail: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
     let bold: u64 = 0
     let mono: u64 = 0
     let italic: u64 = 0
@@ -357,6 +388,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
         row.bottom = std.f64.max(row.bottom, p.bottom)
         if p.stands == STANDS_WORD {
             row.letters += p.len
+            if count_letters(sheet.text.view_of()[p.at..p.at + p.len]) >= 2 {
+                row.tail = p.size
+            }
             if p.bold {
                 bold += p.len
             }
@@ -1357,6 +1391,37 @@ priv fn sections_of(sheet: Sheet, left: Vec<u32>, right: Vec<u32>) -> Vec<Vec<u3
     out
 }
 
+/// Whether the text of `side` goes on below in the middle of a sentence and passes by `other`, which is no part of
+/// it: set smaller, as the caption of a picture is.
+priv fn runs_past(sheet: Sheet, side: Vec<u32>, other: Vec<u32>, below: Vec<u32>) -> bool {
+    let largest: f64 = 0.0
+    for m in other {
+        largest = std.f64.max(largest, sheet.pieces[m.to_u64()].size)
+    }
+    let last = outer_word(sheet, side, true)
+    let next = outer_word(sheet, below, false)
+    if largest > 0.93 * last.size || last.len == 0 || next.len == 0 {
+        return false
+    }
+    let end = sheet.text[last.at + last.len - 1]
+    let start = sheet.text[next.at]
+    end != '.' && end != ':' && end != '!' && end != '?' && start >= 'a' && start <= 'z'
+}
+
+/// The last word of the lowest line, or the first of the highest.
+priv fn outer_word(sheet: Sheet, members: Vec<u32>, last: bool) -> Fragment {
+    let found = sheet.pieces[members[0].to_u64()]
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
+        let middle = (p.top + p.bottom) * 0.5
+        let level = middle > found.top && middle < found.bottom
+        if last && (p.top >= found.bottom - 0.3 * found.size || level && p.x0 > found.x0) || !last && (p.bottom <= found.top + 0.3 * found.size || level && p.x0 < found.x0) {
+            found = p
+        }
+    }
+    found
+}
+
 /// Moves to `below` the lines at the end of `side` that start after a blank line, lower than the
 /// other side, which ends at `beside`: they open the block below, as a heading over the text
 /// that follows it does, and are read after both sides. The first line always stays.
@@ -1446,7 +1511,8 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
             let (right_top, right_bottom) = extent(sheet, right)
             let next = extent(sheet, below).0
             // text beside a picture's caption that runs on below it: the caption must not cut it in two
-            if below.len() > 0 && next - left_bottom < near && next - right_bottom > 2.0 * em && left_top < right_bottom {
+            let caption = below.len() > 0 && next - left_bottom < near && left_top < right_bottom && runs_past(sheet, left, right, below)
+            if caption || below.len() > 0 && next - left_bottom < near && next - right_bottom > 2.0 * em && left_top < right_bottom {
                 read_in_order(sheet, right.view_of(), depth + 1, mut out)
                 out.breaks.push(out.rows.len())
                 for m in below {
@@ -1569,11 +1635,11 @@ pub fn move_notes(sheet: Sheet, mut reading: Reading) {
 
 // ---- What stands apart ----
 
-/// The vertical rules that divide blocks of text: as high as three lines at least. A page full of
+/// The vertical rules that divide blocks of text: as high as three lines at least, and thin, or bars as high as ten. A page full of
 /// them is a form or a drawing.
 pub fn collect_walls(page: PageContent, em: f64, mut out: Vec<Edge>) {
     for s in page.shapes {
-        if s.kind == SHAPE_CURVE || s.bottom - s.top < 3.0 * em || s.x1 - s.x0 > 0.4 * em {
+        if s.kind == SHAPE_CURVE || s.bottom - s.top < 3.0 * em || s.x1 - s.x0 > (if s.bottom - s.top > 10.0 * em { 1.0 } else { 0.4 }) * em {
             continue
         }
         let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0

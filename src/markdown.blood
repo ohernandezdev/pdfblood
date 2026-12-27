@@ -628,6 +628,38 @@ priv fn is_layout_grid(found: Tables, k: u64, edges: Vec<Edge>) -> bool {
     ruled * 2 + 1 < found.tables[k].rows
 }
 
+/// Whether the edges of the columns run through words: the lines of a drawing over text are no table. `cells` is what its
+/// cells hold, without blanks.
+priv fn cuts_words(table: Table, words: WordList, cells: [u8]) -> bool {
+    let all: u64 = 0
+    let crossed: u64 = 0
+    let cut: u64 = 0
+    for w in words.words {
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if w.len < 3 || cx < table.box.x0 || cx >= table.box.x1 || cy < table.box.y0 || cy >= table.box.y1 {
+            continue
+        }
+        all += 1
+        let crosses = for x in table.lefts {
+            if x > w.x0 + 1.0 && x < w.x1 - 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if crosses {
+            crossed += 1
+            // in a cell across several columns it is whole
+            if crossed <= 400 && !holds_bytes(cells, words.text.view_of()[w.at..w.at + w.len]) {
+                cut += 1
+            }
+        }
+    }
+    // a sixth of the words: a table can hold one or two that stick out of a cell
+    cut >= 3 && cut * 6 > all
+}
+
 /// Looks for the words inside table `k` in its cells and marks those that no cell holds, such as
 /// the ones beyond the last vertical rule: they are written as text. A table without a third of its
 /// words is not one to show.
@@ -663,6 +695,9 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
         if cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 {
             ink += inked(words.text.view_of()[w.at..w.at + w.len])
         }
+    }
+    if cuts_words(table, words, cells.view_of()) {
+        return false
     }
     if inked(cells.view_of()) >= ink {
         return true
@@ -905,6 +940,7 @@ priv fn across_layer(mut page: PageContent, fonts: FontStore, o: Options, mut fo
 /// What is left to do once the pieces are there: `kept` are the tables among them.
 priv fn finish_layer(mut layer: PageLayer, kept: Vec<u64>) {
     layer.sheet.body_size = body_size(layer.sheet.pieces)
+    take_backdrops(mut layer.sheet, mut layer.turned)
     join_initials(mut layer.sheet)
     mark_tall(mut layer.sheet)
     let rtl: u64 = 0
