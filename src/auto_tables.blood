@@ -94,8 +94,47 @@ priv fn is_value(t: [u8]) -> bool {
     digits > 0 && letters * 2 <= digits || digits == 0 && letters == 0 && dashes > 0 && t.len() <= 3
 }
 
+/// The characters of dot leaders, which guide the eye from a label to its figure and are no text:
+/// four dots or more in a row, set apart or not.
+priv fn leader_dots(page: PageContent, words: WordList) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(page.chars.len(), false)
+    let run: Vec<u32> = []
+    let bottom: f64 = 0.0
+    let right: f64 = 0.0
+    for w in words.words {
+        for m in w.first..w.first + w.count {
+            let i = words.members[m]
+            let c = page.chars[i.to_u64()]
+            let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+            let dot = t.len() == 1 && t[0] == '.' || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x80 && t[2] == 0xa6
+            let near = run.len() > 0 && std.f64.abs(c.bottom - bottom) < 1.0 && c.x0 >= right - 1.0 && c.x0 - right < 1.5 * (c.bottom - c.top)
+            if dot && (near || run.len() == 0) {
+                run.push(i)
+            } else {
+                mark_leader(run, mut out)
+                run.clear()
+                if dot {
+                    run.push(i)
+                }
+            }
+            bottom = c.bottom
+            right = c.x1
+        }
+    }
+    mark_leader(run, mut out)
+    out
+}
+
+priv fn mark_leader(run: Vec<u32>, mut out: Vec<bool>) {
+    if run.len() >= 4 {
+        for i in run {
+            out[i.to_u64()] = true
+        }
+    }
+}
+
 /// The words that run left to right, cut where a vertical rule passes between two characters.
-priv fn collect_atoms(page: PageContent, words: WordList, vertical: Vec<Edge>, mut ink: Ink) {
+priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, vertical: Vec<Edge>, mut ink: Ink) {
     for w in words.words {
         if w.direction != 0 || !w.upright || w.len == 0 || is_blank(words.text.view_of()[w.at..w.at + w.len]) {
             continue
@@ -112,7 +151,11 @@ priv fn collect_atoms(page: PageContent, words: WordList, vertical: Vec<Edge>, m
                 high = mid
             }
         }
+        // a word with leaders is taken apart like one with a rule through it
         let cut = false
+        for m in w.first..w.first + w.count {
+            cut = cut || leaders[words.members[m].to_u64()]
+        }
         let k = low
         while k < vertical.len() && vertical[k].pos < w.x1 - 1.0 && k - low < 200 {
             if vertical[k].start < middle && vertical[k].end > middle {
@@ -135,7 +178,21 @@ priv fn collect_atoms(page: PageContent, words: WordList, vertical: Vec<Edge>, m
         let count: u64 = 0
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
+            if leaders[words.members[m].to_u64()] {
+                if count > 0 {
+                    push_atom(mut ink, at, x0, x1, w.top, w.bottom, count)
+                }
+                at = ink.text.len()
+                x0 = c.x1
+                x1 = c.x1
+                count = 0
+                continue
+            }
             let centre = (c.x0 + c.x1) * 0.5
+            if count == 0 {
+                x0 = c.x0
+                x1 = c.x0
+            }
             let rule = false
             if count > 0 {
                 let before = (x0 + x1) * 0.5
@@ -196,6 +253,19 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
     false
 }
 
+/// Whether the gap before atom `i` is one of the word spaces of a justified line: as wide as the one
+/// beside it, and not wider than three characters.
+priv fn stretched(line: Vec<Atom>, i: u64) -> bool {
+    let gap = line[i].x0 - line[i - 1].x1
+    let step = std.f64.max(line[i].advance, 0.4 * (line[i].bottom - line[i].top))
+    if gap > 3.0 * step || line[i].value || line[i - 1].value {
+        return false
+    }
+    let before = i >= 2 && !line[i - 2].value && std.f64.abs((line[i - 1].x0 - line[i - 2].x1) - gap) < 0.08 * gap
+    let after = i + 1 < line.len() && !line[i + 1].value && std.f64.abs((line[i + 1].x0 - line[i].x1) - gap) < 0.08 * gap
+    before || after
+}
+
 /// Whether a vertical rule passes between two atoms of a line.
 priv fn ruled_between(vertical: Vec<Edge>, a: Atom, b: Atom) -> bool {
     let y = (std.f64.max(a.top, b.top) + std.f64.min(a.bottom, b.bottom)) * 0.5
@@ -248,7 +318,7 @@ priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Re
             let a = line[i]
             let at = out.atoms.len()
             out.atoms.push(a)
-            let joins = i > 0 && !apart(ink, line[i - 1], a) && !ruled_between(vertical, line[i - 1], a)
+            let joins = i > 0 && (!apart(ink, line[i - 1], a) || stretched(line, i)) && !ruled_between(vertical, line[i - 1], a)
             if joins {
                 let s = out.segs.len() - 1
                 out.segs[s].x1 = std.f64.max(out.segs[s].x1, a.x1)
@@ -343,7 +413,38 @@ priv fn text_columns(segs: [Seg]) -> Vec<Strip> {
     out
 }
 
-/// `$` before an amount or `%` after one is part of it, not a column.
+/// A mark that opens an item of a list, but not a dash alone, which may stand for no value.
+priv fn is_bullet(t: [u8]) -> bool {
+    if t.len() == 2 {
+        return t[0] == 0xc2 && t[1] == 0xb7
+    }
+    if t.len() != 3 {
+        return t.len() == 1 && t[0] == '*'
+    }
+    // bullets, squares, circles, arrows, check marks and the private codes of symbol fonts
+    t[0] == 0xe2 && (t[1] == 0x80 && (t[2] == 0xa2 || t[2] == 0xa3) || t[1] == 0x81 && t[2] == 0x83 || t[1] >= 0x96 && t[1] <= 0x9f || t[1] == 0x86) || t[0] == 0xef && (t[1] == 0x82 || t[1] == 0x83)
+}
+
+/// `1.`, `(2)`, `a)`, `iv.`, `[12]`: what numbers the items of a list.
+priv fn is_enumerator(t: [u8]) -> bool {
+    if t.len() < 2 || t.len() > 6 {
+        return false
+    }
+    let last = t[t.len() - 1]
+    if last != '.' && last != ')' && last != ']' {
+        return false
+    }
+    for i in 0..t.len() - 1 {
+        let c = t[i]
+        let plain = is_digit(c) || (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && t.len() <= 4
+        if !plain && !(i == 0 && (c == '(' || c == '[')) && !(c == '.' && i > 0) {
+            return false
+        }
+    }
+    true
+}
+
+/// `$` before an amount or `%` after one is part of it, not a column, and so is a bullet before a text.
 priv fn join_symbol_columns(ink: Ink, area: Region, segs: [Seg], mut columns: Vec<Strip>) {
     let c: u64 = 0
     while c < columns.len() {
@@ -359,7 +460,7 @@ priv fn join_symbol_columns(ink: Ink, area: Region, segs: [Seg], mut columns: Ve
             let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
             let single = s.to - s.from == 1
             let money = single && (t.len() == 1 && t[0] == '$' || t.len() == 2 && t[0] == 0xc2 && (t[1] == 0xa3 || t[1] == 0xa5) || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x82 && t[2] == 0xac)
-            before = before && money
+            before = before && (money || single && is_bullet(t))
             after = after && single && (t.len() == 1 && (t[0] == '%' || t[0] == ')' || t[0] == '*') || t.len() == 2 && t[0] == ')' && t[1] == '%' || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x82 && t[2] == 0xac)
         }
         if any && before && c + 1 < columns.len() {
@@ -450,8 +551,15 @@ priv struct Looks {
     lines: u64
     /// Share of the box that cells cover.
     covered: f64
-    /// Rows holding one line of text each.
-    height: f64
+    /// Share of the columns whose text keeps to one edge or one middle.
+    aligned: f64
+    /// Columns that hold nothing but the numbers of list items.
+    numbering: u64
+    /// Lines that reach well into the one above: formulas and scattered labels.
+    tangled: u64
+    /// Segments that are lines of paragraphs, and all of them.
+    prose: u64
+    segs: u64
 }
 
 priv fn unique(mut values: Vec<f64>) {
@@ -549,7 +657,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     let box = Box4 { x0: xs[0], y0: ys[0], x1: xs[xs.len() - 1], y1: ys[ys.len() - 1] }
     let area = build_region(ink, vertical, atoms_inside(ink, box, taken))
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), height }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len() }
     let same: Vec<Member> = []
     for m in members {
         same.push(m)
@@ -703,6 +811,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
         spots.push(Spot { seg: i, block: owners[i].to_u64(), from, to })
     }
+    judge_columns(ink, area, spots, columns, height, mut looks)
     // rows
     let row_cuts: Vec<f64> = []
     let first_row: Vec<u64> = []
@@ -1189,8 +1298,72 @@ priv fn heading_layers(lines: Vec<BandLine>, spots: Vec<Spot>, n: u64) -> Vec<u6
 
 // ---- What is a table ----
 
-/// Whether a ruled region is a table and not a frame, a chart or a page of prose.
-priv fn is_ruled_table(l: Looks, open: bool) -> bool {
+/// The share of `values` within `slack` of the most common one.
+priv fn agreement(mut values: Vec<f64>, slack: f64) -> f64 {
+    values.sort_by { a, b => order_of(a, b) }
+    let best: u64 = 0
+    let from: u64 = 0
+    for to in 0..values.len() {
+        while values[to] - values[from] > slack {
+            from += 1
+        }
+        best = std.num.max(best, to + 1 - from)
+    }
+    best.to_f64() / values.len().to_f64()
+}
+
+/// How well the text keeps to its columns, and what else tells a table from other things.
+priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, height: f64, mut looks: Looks) {
+    let good: u64 = 0
+    let judged: u64 = 0
+    for c in 0..columns {
+        let lefts: Vec<f64> = []
+        let rights: Vec<f64> = []
+        let middles: Vec<f64> = []
+        let numbers = true
+        for p in spots {
+            if p.from != c || p.to != c {
+                continue
+            }
+            let s = area.segs[p.seg]
+            lefts.push(s.x0)
+            rights.push(s.x1)
+            middles.push((s.x0 + s.x1) * 0.5)
+            let a = area.atoms[s.from]
+            numbers = numbers && s.to - s.from == 1 && is_enumerator(ink.text.view_of()[a.at..a.at + a.len])
+        }
+        if lefts.len() < 2 {
+            continue
+        }
+        if numbers {
+            looks.numbering += 1
+        }
+        judged += 1
+        let slack = 0.5 * height
+        let share = std.f64.max(agreement(mut lefts, slack), std.f64.max(agreement(mut rights, slack), agreement(mut middles, slack)))
+        // half the cells on one line is what indented labels and headings over figures leave
+        if share >= 0.5 {
+            good += 1
+        }
+    }
+    looks.aligned = if judged == 0 { 0.0 } else { good.to_f64() / judged.to_f64() }
+    for i in 1..area.lines.len() {
+        let above = area.segs[area.lines[i - 1].0]
+        let below = area.segs[area.lines[i].0]
+        if above.bottom - below.top > 0.35 * std.f64.min(above.bottom - above.top, below.bottom - below.top) {
+            looks.tangled += 1
+        }
+    }
+    for p in mark_prose(area) {
+        if p {
+            looks.prose += 1
+        }
+    }
+}
+
+/// Whether a ruled region is a table and not a frame, a chart or a page of prose. `shaded` tells
+/// that only the sides of filled areas enclose it.
+priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     if l.rows < 2 || l.cols < 2 {
         return false
     }
@@ -1203,7 +1376,13 @@ priv fn is_ruled_table(l: Looks, open: bool) -> bool {
         return false
     }
     if open {
-        return l.filled >= 4 && l.full_rows * 2 >= l.rows && (l.filled * 10 >= l.cells * 4)
+        if l.cols - l.numbering < 2 || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.rows < 4 {
+            return false
+        }
+        return l.filled >= 4 && l.full_rows * 2 >= l.rows && l.filled * 10 >= l.cells * 4 && l.aligned >= 0.6
+    }
+    if shaded && l.filled * 2 < l.cells {
+        return false
     }
     // a form may be blank under its headings; the boxes of a diagram hold next to nothing
     l.filled >= 3 && l.full_rows >= 1 && l.filled * 5 >= l.cells || l.filled >= 4 && l.full_rows >= 2 && l.filled * 10 >= l.cells
@@ -1211,10 +1390,13 @@ priv fn is_ruled_table(l: Looks, open: bool) -> bool {
 
 /// Whether rows found by their alignment alone are a table. Stricter: nothing drawn vouches for it.
 priv fn is_open_table(l: Looks) -> bool {
-    if l.rows < 2 || l.cols < 2 || l.rows * l.cols < 6 {
+    if l.rows < 2 || l.cols < 2 || l.rows * l.cols < 6 || l.cols - l.numbering < 2 {
         return false
     }
     if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * 6 {
+        return false
+    }
+    if l.aligned < 0.7 || l.tangled * 6 > l.lines || l.prose * 3 > l.segs {
         return false
     }
     // cells of a table without rules are short
@@ -1222,6 +1404,12 @@ priv fn is_open_table(l: Looks) -> bool {
 }
 
 // ---- Running text ----
+
+/// Whether a segment can be a line of a paragraph: it is no figure and no figure follows it.
+priv fn runs_on(area: Region, i: u64) -> bool {
+    let s = area.segs[i]
+    !s.value && (i + 1 >= area.lines[s.line].1 || !area.segs[i + 1].value)
+}
 
 /// Marks the segments that are lines of paragraphs: three or more, one under the other, each broken
 /// where the next word would not have fitted.
@@ -1233,6 +1421,10 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
     for i in 0..n {
         let s = area.segs[i]
         let height = s.bottom - s.top
+        // a figure, or the label of one on the same line, is no running text
+        if !runs_on(area, i) {
+            continue
+        }
         let l = s.line + 1
         while l < area.lines.len() && below[i] == n {
             if area.segs[area.lines[l].0].top - s.top > 2.6 * height {
@@ -1243,7 +1435,7 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
                 if o.x0 > s.x0 + 2.5 * height {
                     break
                 }
-                if !has_above[k] && o.x0 >= s.x0 - 2.5 * height && o.top > s.top + 0.5 * height && std.f64.abs((o.bottom - o.top) - height) < 0.25 * height {
+                if !has_above[k] && runs_on(area, k) && o.x0 >= s.x0 - 2.5 * height && o.top > s.top + 0.5 * height && std.f64.abs((o.bottom - o.top) - height) < 0.25 * height {
                     below[i] = k
                     has_above[k] = true
                     break
@@ -1262,43 +1454,39 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
             chain.push(k)
             k = below[k]
         }
-        // stretches of the chain in which nearly every line is full
-        let from: u64 = 0
-        while from + 2 < chain.len() {
+        // a line is full when the word that starts the next one would have run past the widest of
+        // the lines around it
+        let full: Vec<bool> = []
+        for j in 0..chain.len() {
+            let s = area.segs[chain[j]]
             let width: f64 = 0.0
-            let words: u64 = 0
-            let full: u64 = 0
-            let to = from
-            let good_to = from
-            while to + 1 < chain.len() {
-                let s = area.segs[chain[to]]
-                let next = area.segs[chain[to + 1]]
-                let first = area.atoms[next.from]
-                if s.x1 - s.x0 > width {
-                    width = s.x1 - s.x0
-                }
-                words += s.to - s.from
-                // the word that starts the next line would have run past the widest line
-                if (s.x1 - s.x0) + (first.x1 - first.x0) + 0.3 * (s.bottom - s.top) > width {
-                    full += 1
-                }
-                to += 1
-                let count = to - from
-                if full * 10 < count * 6 {
-                    break
-                }
-                if count >= 2 && full * 10 >= count * 7 && words >= 4 * count {
-                    good_to = to
-                }
+            let k: u64 = if j >= 3 { j - 3 } else { 0 }
+            while k < chain.len() && k <= j + 3 {
+                width = std.f64.max(width, area.segs[chain[k]].x1 - area.segs[chain[k]].x0)
+                k += 1
             }
-            if good_to > from {
-                for j in from..=good_to {
+            let fills = false
+            if j + 1 < chain.len() {
+                let first = area.atoms[area.segs[chain[j + 1]].from]
+                fills = (s.x1 - s.x0) + (first.x1 - first.x0) + 0.3 * (s.bottom - s.top) > width
+            }
+            full.push(fills)
+        }
+        // two full lines and the one after them make a paragraph; three words a line at least
+        let from: u64 = 0
+        while from < chain.len() {
+            let to = from
+            let words: u64 = 0
+            while to < chain.len() && full[to] {
+                words += area.segs[chain[to]].to - area.segs[chain[to]].from
+                to += 1
+            }
+            if to - from >= 2 && words >= 3 * (to - from) {
+                for j in from..=to {
                     prose[chain[j]] = true
                 }
-                from = good_to + 1
-            } else {
-                from += 1
             }
+            from = to + 1
         }
     }
     prose
@@ -1543,6 +1731,7 @@ priv fn open_regions(area: Region, prose: Vec<bool>) -> Vec<Box4> {
     let i: u64 = 0
     while i < pieces.len() {
         let first = pieces[i]
+        // DBG "piece lane ${first.lane} y ${first.top} parts ${first.to - first.from} prose ${first.prose}"
         if first.prose || first.to - first.from < 2 {
             i += 1
             continue
@@ -1577,6 +1766,7 @@ priv fn open_regions(area: Region, prose: Vec<bool>) -> Vec<Box4> {
                 tried.push(area.segs[k])
             }
             let columns = text_columns(tried.view_of()).len()
+            // DBG "  try y ${p.top} parts ${p.to - p.from} columns $columns best $best"
             if columns < 2 || columns * 10 < best * 6 {
                 break
             }
@@ -1626,7 +1816,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, height: 0.0 }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0 }
 }
 
 /// The page's drawn edges, snapped and joined as the settings say.
@@ -1669,8 +1859,12 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
     if words.words.len() > MAX_STRATEGY_WORDS {
         fail too_large()
     }
+    let leaders = leader_dots(page, words)
     let centres: Vec<Centre> = Vec.with_capacity(page.chars.len())
     for i in 0..page.chars.len() {
+        if leaders[i] {
+            continue
+        }
         let c = page.chars[i]
         centres.push(Centre { x: (c.x0 + c.x1) * 0.5, y: (c.top + c.bottom) * 0.5, index: i.to_u32() })
     }
@@ -1679,13 +1873,13 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
     let found = Tables {}
     // rules first; shaded areas where there are none, for their sides are often mere padding
     let lined = page_edges(page, settings, rules, EDGES_RULES)?
-    ruled_tables(page, words, centres, mut lined, settings, rules, mut found, mut work)?
+    ruled_tables(page, words, leaders, centres, mut lined, settings, rules, false, mut found, mut work)?
     let every = page_edges(page, settings, rules, EDGES_ALL)?
     if every.vertical.len() + every.horizontal.len() > lined.vertical.len() + lined.horizontal.len() {
-        ruled_tables(page, words, centres, mut every, settings, rules, mut found, mut work)?
+        ruled_tables(page, words, leaders, centres, mut every, settings, rules, true, mut found, mut work)?
     }
     let ink = Ink {}
-    collect_atoms(page, words, lined.vertical, mut ink)
+    collect_atoms(page, words, leaders, lined.vertical, mut ink)
     let taken: Vec<bool> = Vec.filled(ink.atoms.len(), false)
     for t in found.tables {
         take_atoms(ink, t.box, mut taken)
@@ -1702,6 +1896,7 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
         let mine = banded(box, lined.horizontal)
         let looks = no_looks()
         let made = refine(ink, taken, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks)
+        // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks)}"
         if !is_open_table(looks) {
             continue
         }
@@ -1714,12 +1909,12 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
 
 /// Adds the tables that the given edges enclose, but for those over a table already found. The
 /// ends of rules are closed with further vertical edges only while it looks.
-priv fn ruled_tables(page: PageContent, words: WordList, centres: Vec<Centre>, mut edges: Edges, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, centres: Vec<Centre>, mut edges: Edges, settings: TableSettings, rules: Rules, shaded: bool, mut found: Tables, mut work: u64) fails { PdfError } {
     if edges.horizontal.len() < 2 {
         return
     }
     let ink = Ink {}
-    collect_atoms(page, words, edges.vertical, mut ink)
+    collect_atoms(page, words, leaders, edges.vertical, mut ink)
     let all: Vec<Atom> = []
     for a in ink.atoms {
         all.push(a)
@@ -1746,11 +1941,51 @@ priv fn ruled_tables(page: PageContent, words: WordList, centres: Vec<Centre>, m
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks)
-        if !is_ruled_table(looks, open) || overlaps_table(found, box_of(made.view_of())) {
+        // DBG "ruled ${box_of(made.view_of()).x0} ${box_of(made.view_of()).y0} ${box_of(made.view_of()).x1} ${box_of(made.view_of()).y1} open $open rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box_of(made.view_of()))}"
+        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box_of(made.view_of())) || overlaps_table(found, box_of(made.view_of())) {
             continue
         }
         extract_table(page, centres, made.view_of(), settings, rules, mut found, mut work)?
     }
+}
+
+/// Whether the rows of an open region go on beyond its sides: rules under some of the columns of a
+/// table (years, sums) enclose only those. Another table at its side has rules at the same height.
+priv fn is_part(area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4) -> bool {
+    let lines: u64 = 0
+    let more: u64 = 0
+    for l in area.lines {
+        let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
+        if y < box.y0 || y >= box.y1 {
+            continue
+        }
+        let inside = false
+        let outside = false
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let x = (s.x0 + s.x1) * 0.5
+            if x >= box.x0 && x < box.x1 {
+                inside = true
+            } else if !prose[k] {
+                outside = true
+            }
+        }
+        if inside {
+            lines += 1
+        }
+        if inside && outside {
+            more += 1
+        }
+    }
+    if more * 2 < lines {
+        return false
+    }
+    for h in horizontal {
+        if h.end - h.start >= 60.0 && (h.end < box.x0 || h.start > box.x1) && (std.f64.abs(h.pos - box.y0) < 3.0 || std.f64.abs(h.pos - box.y1) < 3.0) {
+            return false
+        }
+    }
+    true
 }
 
 priv fn box_of(members: [Member]) -> Box4 {
