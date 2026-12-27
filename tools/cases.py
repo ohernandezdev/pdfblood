@@ -295,6 +295,13 @@ def found_table_cases() -> None:
         ["", "2024", "2023"], ["Sales", "98", "91"], ["Services", "22", "19"], ["Gross margin", "40", "38"], ["Expenses:", "", ""],
         ["Research", "7", "6"], ["Rent", "6", "5"], ["Total", "13", "11"],
     ])
+    found("A14-tariff", [
+        ["Service", "Fee"], ["1. Statements", ""], ["Up to six months", "0.02 for each entry,\n7.50 at least"],
+        ["Up to one year", "0.02 for each entry,\n10.00 at least"], ["Older ones", "0.03 for each entry,\n15.00 at least"], ["2. Cards", "20.00"],
+    ])
+    found("A15-repeated", [["Markets", "Last year", "This year"], ["Friday", "50.00", "52.00"], ["Saturday", "57.00", "59.00"]],
+        [["Gardens", "Last year", "This year"], ["Key", "23.30", "24.50"], ["Water", "17.00", "17.90"]])
+    found("A16-order-form", [["Item", "Quantity", "Price"]])
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)

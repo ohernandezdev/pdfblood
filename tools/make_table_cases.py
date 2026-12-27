@@ -288,5 +288,61 @@ def parts() -> None:
     write("A13-parts", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts):
+def tariff() -> None:
+    """Items set apart inside one ruled cell, their prices of several lines at mid-height."""
+    p = Page()
+    for x in (72, 320, 520):
+        p.rule(x, 720, x, 560)
+    for y in (720, 700, 580, 560):
+        p.rule(72, y, 520, y)
+    p.text(80, 706, "Service")
+    p.text(330, 706, "Fee")
+    p.text(80, 686, "1. Statements")
+    p.text(92, 662, "Up to six months")
+    p.text(330, 668, "0.02 for each entry,")
+    p.text(330, 656, "7.50 at least")
+    p.text(92, 630, "Up to one year")
+    p.text(330, 636, "0.02 for each entry,")
+    p.text(330, 624, "10.00 at least")
+    p.text(92, 598, "Older ones")
+    p.text(330, 604, "0.03 for each entry,")
+    p.text(330, 592, "15.00 at least")
+    p.text(80, 566, "2. Cards")
+    p.text(330, 566, "20.00")
+    write("A14-tariff", p)
+
+
+def repeated() -> None:
+    """The headings come again under the title of another part: two tables."""
+    p = Page()
+    y = 700
+    for title, rows in (("Markets", (("Friday", "50.00", "52.00"), ("Saturday", "57.00", "59.00"))), ("Gardens", (("Key", "23.30", "24.50"), ("Water", "17.00", "17.90")))):
+        for x, t in zip((72, 250, 350), (title, "Last year", "This year")):
+            p.text(x, y, t)
+        for a, b, c in rows:
+            y -= 14
+            p.text(72, y, a)
+            p.text(250, y, b)
+            p.text(350, y, c)
+            p.rule(72, y - 4, 420, y - 4)
+        y -= 14
+    write("A15-repeated", p)
+
+
+def order_form() -> None:
+    """A blank form, and a table beyond the edge of the page that nobody sees."""
+    p = Page()
+    for i in range(4):
+        p.rule(72, 700 - 20 * i, 372, 700 - 20 * i)
+    for x in (72, 172, 272, 372):
+        p.rule(x, 700, x, 640)
+    for x, t in ((76, "Item"), (176, "Quantity"), (276, "Price")):
+        p.text(x, 686, t)
+    for i, row in enumerate((("Hidden", "1", "2"), ("Rows", "3", "4"), ("Here", "5", "6"))):
+        for x, t in zip((72, 200, 300), row):
+            p.text(x, -100 - 14 * i, t)
+    write("A16-order-form", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form):
     case()
