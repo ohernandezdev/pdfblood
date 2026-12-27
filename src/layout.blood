@@ -789,8 +789,6 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
     let l = left.lines.len()
     let r = right.lines.len()
     let (lw, rw) = (left.width(), right.width())
-    let level = level_lines(left, right, em).to_f64() / std.num.min(l, r).to_f64()
-    let (met, steps) = steps_met(left, right, em)
     let labels = std.f64.max(left.labels.to_f64() / l.to_f64(), right.labels.to_f64() / r.to_f64())
     // code and the comments beside it
     if (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
@@ -803,6 +801,7 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
     if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
         return -1.0
     }
+    let level = level_lines(left, right, em).to_f64() / std.num.min(l, r).to_f64()
     // the boxes of a form, a rule under each
     if level >= 0.5 && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
         return -1.0
@@ -812,13 +811,16 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
         return -1.0
     }
     let digits = std.f64.max(left.digits.to_f64() / std.num.max(left.letters, 1).to_f64(), right.digits.to_f64() / std.num.max(right.letters, 1).to_f64())
+    let (lp, rp) = (left.pitch(), right.pitch())
+    let (met, steps) = steps_met(left, right, lp, rp, em)
     // stretches as long as a line of text
     let long = std.f64.min(left.long.to_f64() / left.strips.to_f64(), right.long.to_f64() / right.strips.to_f64())
     let lines = std.num.min(std.num.min(l, r), 6).to_f64() / 6.0
-    let loose = std.f64.max(left.pitch() / left.height(), right.pitch() / right.height())
+    let loose = std.f64.max(lp / left.height(), rp / right.height())
     let (end, start) = gutter_of(left, right)
+    let (top, bottom) = (std.f64.max(left.reach().0, right.reach().0), std.f64.min(left.reach().1, right.reach().1))
     let walled = for w in sheet.walls {
-        if w.pos > end - 1.0 && w.pos < start + 1.0 && std.f64.min(left.reach().1, right.reach().1) > w.start && std.f64.max(left.reach().0, right.reach().0) < w.end {
+        if w.pos > end - 1.0 && w.pos < start + 1.0 && bottom > w.start && top < w.end {
             break true
         }
     } else {
@@ -875,11 +877,11 @@ priv fn gutter_of(left: Flank, right: Flank) -> (f64, f64) {
 
 /// How many of the wider gaps between the lines of one side have one of the other side level with them, as the rows of a
 /// table do, and how many there are. In columns of text the gaps between paragraphs fall where they may.
-priv fn steps_met(a: Flank, b: Flank, em: f64) -> (u64, u64) {
+priv fn steps_met(a: Flank, b: Flank, ap: f64, bp: f64, em: f64) -> (u64, u64) {
     let starts: [Vec<f64>; 2] = [[], []]
     for side in 0u64..2 {
         let lines = if side == 0 { a.lines.view_of() } else { b.lines.view_of() }
-        let pitch = if side == 0 { a.pitch() } else { b.pitch() }
+        let pitch = if side == 0 { ap } else { bp }
         for i in 1..lines.len() {
             if lines[i].top - lines[i - 1].top > 1.25 * pitch {
                 starts[side].push(lines[i].top)
@@ -994,8 +996,13 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let best: Option<Cut> = .None
     // a page of very many pieces is not worth as many tries
     let tries: u64 = if sorted.len() > 20_000 { 8 } else if sorted.len() > 2_000 { 48 } else { 120 }
+    let tried: Map<u64, bool> = []
     for c in 0..std.num.min(common.len(), tries) {
         let x = common[c].0
+        let least = if best is .Some(b) { b.score } else { 0.0 }
+        if most_shared(sorted.view_of(), x) <= least {
+            continue
+        }
         let narrow = narrow_rows(sorted.view_of(), x, em)
         let from: u64 = 0
         // the same, with what is left of the row that ended the stretch before
@@ -1016,12 +1023,12 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
                 }
                 let found: Option<Cut> = .None
                 if to >= from + 2 {
-                    found = try_cut(sheet, sorted.view_of()[from..to], x, em, false)
+                    found = try_cut(sheet, sorted.view_of(), (from, to), x, false, if best is .Some(b) { b.score } else { 0.0 }, mut tried)
                 }
                 if found is .None && i >= mates + 2 && (to < i || mates < from) {
                     // in running text a line may bridge a narrow gutter, and the rest of its row
                     // is still part of the columns
-                    found = try_cut(sheet, sorted.view_of()[mates..i], x, em, true)
+                    found = try_cut(sheet, sorted.view_of(), (mates, i), x, true, if best is .Some(b) { b.score } else { 0.0 }, mut tried)
                 }
                 if found is .Some(cut) {
                     let better = match best {
@@ -1205,18 +1212,39 @@ pub fn find_lists(mut sheet: Sheet, members: Vec<u32>) {
     }
 }
 
-/// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> Option<Cut> {
-    // most places have text on one side only
-    let lefts: u64 = 0
+/// The height that text on both sides of `x` can share at most: 0 where one side is empty, as at most places. What is
+/// found is as good as the height its sides share, so a place with less than the best so far needs no closer look.
+priv fn most_shared(run: [RowSpan], x: f64) -> f64 {
+    let left = (1000000000.0f64, -1000000000.0f64)
+    let right = left
     for s in run {
         if (s.x0 + s.x1) * 0.5 <= x {
-            lefts += 1
+            left = (std.f64.min(left.0, s.top), std.f64.max(left.1, s.bottom))
+        } else {
+            right = (std.f64.min(right.0, s.top), std.f64.max(right.1, s.bottom))
         }
     }
-    if lefts == 0 || lefts == run.len() {
+    std.f64.max(std.f64.min(left.1, right.1) - std.f64.max(left.0, right.0), 0.0)
+}
+
+/// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
+priv fn try_cut(sheet: Sheet, all: [RowSpan], range: (u64, u64), x: f64, prose: bool, least: f64, mut tried: Map<u64, bool>) -> Option<Cut> {
+    let em = sheet.body_size
+    let run = all[range.0..range.1]
+    if most_shared(run, x) <= least {
         return .None
     }
+    // the two edges of a gutter, and the places in between, divide the same text in the same way
+    let key = (range.0 * 1_000_003 + range.1) * 2 + (if prose { 1 } else { 0 })
+    for i in 0..run.len() {
+        if (run[i].x0 + run[i].x1) * 0.5 <= x {
+            key = (key ^ i).wrapping_mul(1099511628211)
+        }
+    }
+    if tried.contains(key) {
+        return .None
+    }
+    tried.insert(key, true)
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column
