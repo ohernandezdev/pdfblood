@@ -948,6 +948,33 @@ priv fn trailing_empty(cells: Vec<Member>, filled: Vec<bool>, top: f64) -> bool 
     any
 }
 
+/// Whether the row that ends at `bottom` is made of empty cells of its own.
+priv fn leading_empty(cells: Vec<Member>, filled: Vec<bool>, bottom: f64) -> bool {
+    let any = false
+    for i in 0..cells.len() {
+        if cells[i].top < bottom {
+            if filled[i] || cells[i].bottom > bottom {
+                return false
+            }
+            any = true
+        }
+    }
+    any
+}
+
+priv fn drop_first(mut cells: Vec<Member>, mut filled: Vec<bool>, bottom: f64) {
+    let kept: u64 = 0
+    for i in 0..cells.len() {
+        if cells[i].top >= bottom {
+            cells[kept] = cells[i]
+            filled[kept] = filled[i]
+            kept += 1
+        }
+    }
+    cells.truncate(kept)
+    filled.truncate(kept)
+}
+
 priv fn drop_row(mut cells: Vec<Member>, mut filled: Vec<bool>, top: f64) {
     let kept: u64 = 0
     for i in 0..cells.len() {
@@ -1375,7 +1402,13 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         drop_row(mut out, mut filled, row_cuts[row_cuts.len() - 2])
         row_cuts.truncate(row_cuts.len() - 1)
     }
-    if open && heading_rows > 1 {
+    // nor does an empty strip under the rule of the page's header begin a table
+    let first_cut: u64 = 0
+    while first_cut + 2 < row_cuts.len() && leading_empty(out, filled, row_cuts[first_cut + 1]) {
+        drop_first(mut out, mut filled, row_cuts[first_cut + 1])
+        first_cut += 1
+    }
+    if open && heading_rows > 1 && first_cut == 0 {
         out = join_heading_cells(out, filled, row_cuts, heading_rows, mut chars_of)
     }
     if out.len() == 0 {
@@ -3149,6 +3182,27 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     if every.vertical.len() + every.horizontal.len() > lined.vertical.len() + lined.horizontal.len() {
         shaded = ruled_tables(page, words, leaders, every, settings, true)?
     }
+    let ink = Ink {}
+    collect_atoms(page, words, leaders, lined.vertical, mut ink)
+    // the tables that the text alone shows, to tell shaded rows from shaded tables
+    let shown: Vec<(Box4, u64)> = []
+    if shaded.len() > 1 {
+        let atoms: Vec<Atom> = []
+        for a in ink.atoms {
+            atoms.push(a)
+        }
+        let area = build_region(ink, lined.vertical, move atoms)
+        let none: Vec<bool> = []
+        for box in open_regions(ink, area, mark_prose(area)) {
+            let looks = no_looks()
+            let chars_of: Vec<(u32, u32)> = []
+            let mine = banded(box, lined.horizontal)
+            let made = refine(ink, none, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
+            if is_open_table(looks, mine.len() > 1) {
+                shown.push((box_of(made.view_of()), looks.rows))
+            }
+        }
+    }
     // what is drawn cell by cell before what the text had to complete
     accept(page, centres, ruled, shaded, true, settings, rules, mut found, mut work)?
     let nothing: Vec<Candidate> = []
@@ -3170,6 +3224,18 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
             }
             part = part || r.rows >= 2 * rows
         }
+        // two pieces of one table that the text shows whole
+        for t in shown {
+            let pieces: u64 = 0
+            let rows: u64 = 0
+            for other in shaded {
+                if covers(t.0, box_of(other.cells.view_of())) {
+                    pieces += 1
+                    rows += other.rows
+                }
+            }
+            part = part || pieces >= 2 && covers(t.0, b) && t.1 > rows
+        }
         if !part {
             full.push(c.clone())
         }
@@ -3177,8 +3243,6 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
     accept(page, centres, full, nothing, true, settings, rules, mut found, mut work)?
     let grids = found.tables.len()
     accept(page, centres, ruled, nothing, false, settings, rules, mut found, mut work)?
-    let ink = Ink {}
-    collect_atoms(page, words, leaders, lined.vertical, mut ink)
     // what the text shows may reach further than the rules: only full grids are left out
     let taken: Vec<bool> = Vec.filled(ink.atoms.len(), false)
     for i in 0..found.tables.len() {
