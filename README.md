@@ -125,14 +125,21 @@ taken to be worse than a false alarm. Text in colour pictures smaller than the p
 
 ## markdown
 
-Headings come from size and weight (page numbers, telephone numbers and captions are not titles), paragraphs from line
-spacing and indents, columns from gutters that several rows leave free, and tables from ruled lines. Right-to-left
-scripts are put in reading order, and text that cannot be seen on the page is left out, except the text layer of a scan.
-A form of many small boxes is given as laid-out text in a code block rather than read column by column.
+The page is taken apart into columns, framed boxes, tables, running headers and footers, and notes, and read in that
+order: a boundary between columns is a place that text on both sides leaves free, or a vertical rule. Headings are told by
+size, weight, italics, capitals or a section number against the text around them. Their levels come from the whole
+document, of which up to 24 pages are looked at first, so a page reads the same alone and with the others. Footnotes go to
+the end of the page, a paragraph goes on across columns, and text in a typewriter face that is not prose is a code block.
+Right-to-left scripts, vertical writing and pages printed sideways are read as written. Running headers and footers are
+kept, at the start and the end of the page.
 
-It works best on papers, reports and articles. Where it falls short: formulas are linearised; rules-free tables are
-plain rows; tables ruled only around groups can keep several rows in one cell; labels of charts are listed; numbered and
-run-in subheadings are not headings; side boxes may land apart from where they belong.
+No word of the page is left out, except text that cannot be seen (the text layer of a scan is kept), text outside the crop
+box, which is said on standard error, and the dots that lead across a table.
+
+Where it falls short: formulas are linearised, and the labels of charts and drawings are listed as they lie; the parts of a
+dense form can come in another order than a person would fill it in; names over addresses can be taken for headings;
+vertical writing drawn with a horizontal font is read across; lists and contents set in several columns between vertical
+rules can be taken for one table.
 
 ## Robustness
 
