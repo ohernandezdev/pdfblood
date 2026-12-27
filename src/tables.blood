@@ -886,6 +886,50 @@ priv fn has_content(t: Table) -> bool {
     columns >= 2 && rows >= 2
 }
 
+/// The cells of a ruled table, by row and then from the left.
+pub struct RuledCells {
+    box: Box4
+    cells: Vec<Box4> = []
+}
+
+/// Where the ruled tables of a page have their cells, without their text: what is needed to read the
+/// page in order. None when the drawing is too large to search.
+pub fn ruled_cells(page: PageContent, rules: Rules) -> Vec<RuledCells> {
+    let edges = Edges {}
+    drawn_edges(page, rules, false, mut edges)
+    if edges.vertical.len() < 2 || edges.horizontal.len() < 2 || edges.vertical.len() + edges.horizontal.len() > MAX_EDGES {
+        return []
+    }
+    let near = TableSettings {}
+    snap(mut edges.vertical, near.snap_x_tolerance)
+    snap(mut edges.horizontal, near.snap_y_tolerance)
+    join(mut edges.vertical, near.join_y_tolerance, near.edge_min_length)
+    join(mut edges.horizontal, near.join_x_tolerance, near.edge_min_length)
+    if rules.has(RULE_OPEN_BORDER) {
+        close_open_borders(mut edges.vertical, edges.horizontal, near.intersection_x_tolerance)
+        edges.vertical.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
+    }
+    let grid = Grid {}
+    let crossed = try intersections(edges.vertical, edges.horizontal, near.intersection_x_tolerance, near.intersection_y_tolerance, mut grid)
+    if crossed is .Err(_) || grid.points.len() < 4 {
+        return []
+    }
+    let .Ok(cells) = try find_cells(grid) else { return [] }
+    let grouped = group_cells(grid, cells)
+    let out: Vec<RuledCells> = []
+    for span in grouped.1 {
+        let first = grouped.0[span.from]
+        let table = RuledCells { box: Box4 { x0: first.x0, y0: first.top, x1: first.x1, y1: first.bottom } }
+        for i in span.from..span.to {
+            let m = grouped.0[i]
+            table.box = Box4 { x0: std.f64.min(table.box.x0, m.x0), y0: std.f64.min(table.box.y0, m.top), x1: std.f64.max(table.box.x1, m.x1), y1: std.f64.max(table.box.y1, m.bottom) }
+            table.cells.push(Box4 { x0: m.x0, y0: m.top, x1: m.x1, y1: m.bottom })
+        }
+        out.push(move table)
+    }
+    out
+}
+
 /// The tables of a page or of its crop `box`.
 pub fn find_tables(page: PageContent, settings: TableSettings, box: Box4, rules: Rules) -> Tables fails { PdfError } {
     let vs = settings.vertical_strategy

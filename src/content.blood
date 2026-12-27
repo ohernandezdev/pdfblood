@@ -21,7 +21,7 @@ pub struct Char {
     /// The origin's position across the writing direction, in output coordinates.
     base: f64
     upright: bool
-    /// Writing direction on screen: 0 right, 1 up, 2 left, 3 down, 4 slanted or vertical writing.
+    /// Writing direction on screen: 0 right, 1 up, 2 left, 3 down, 4 slanted, 5 vertical writing.
     direction: u8
     font: u32
     /// `CHAR_UNSEEN` and `CHAR_WHITE`: ways a reader of the page does not see it.
@@ -32,6 +32,14 @@ pub struct Char {
 pub const CHAR_UNSEEN: u8 = 1
 /// Filled in white: seen only on something darker.
 pub const CHAR_WHITE: u8 = 2
+/// Wholly outside the CropBox: not on the page that viewers show and printers print.
+pub const CHAR_CROPPED: u8 = 16
+/// Unseen only because its font says it is under a point high.
+pub const CHAR_TINY: u8 = 4
+/// Filled and outlined in one go, as programs do to make a bold face they do not have.
+pub const CHAR_STROKED: u8 = 8
+/// Shown by an annotation or a form field.
+pub const CHAR_NOTE: u8 = 32
 
 pub const SHAPE_LINE: u8 = 0
 pub const SHAPE_RECT: u8 = 1
@@ -117,6 +125,8 @@ pub struct PageContent {
     unshown_values: u64 = 0
     /// Characters of annotations that lie outside the box that shows them, and were left out.
     outside_box: u64 = 0
+    /// What the CropBox shows, in output coordinates.
+    visible: Option<Box4> = Option.None
 }
 
 pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
@@ -340,8 +350,10 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
     let high_y = low_y + s.size
     let upright = m.a * m.d * th > 0.0 && m.b * m.c <= 0.0
     // The writing direction on screen follows the baseline's direction.
-    let along_x = m.a * th
-    let along_y = m.b * th
+    // A negative size turns the glyphs and the way they advance.
+    let sense = if s.size < 0.0 { -1.0f64 } else { 1.0f64 }
+    let along_x = m.a * th * sense
+    let along_y = m.b * th * sense
     // Only axis-aligned text has a direction of its own; slanted text is read as laid out.
     let direction: u8 = if std.f64.abs(along_y) <= 0.1 * std.f64.abs(along_x) {
         if along_x >= 0.0 { 0 } else { 2 }
@@ -412,13 +424,14 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
         let y_low = min4(ay, by, cy, dy)
         let y_high = max4(ay, by, cy, dy)
         let box = g.output(x_low, y_low, x_high, y_high)
-        let base = if direction == 1 || direction == 3 { e + g.x_shift } else { (g.height - f) + g.y_shift }
+        // where the glyph sits, its rise included
+        let base = if direction == 1 || direction == 3 { e + m.c * s.rise + g.x_shift } else { (g.height - f - m.d * s.rise) + g.y_shift }
         let text_at = page.text.len()
         font.push_text(glyph.cid, mut page.text)
         let size = if font.vertical { x_high - x_low } else { y_high - y_low }
         let filled = s.render == 0 || s.render == 2 || s.render == 4 || s.render == 6
-        let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0) || size < 1.0
-        let shade = (if unseen { CHAR_UNSEEN } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 })
+        let unseen = s.render == 3 || s.render == 7 || (filled && s.render != 2 && s.render != 6 && s.paint & PAINT_FILL_CLEAR != 0)
+        let shade = (if unseen { CHAR_UNSEEN } else if size < 1.0 { CHAR_UNSEEN | CHAR_TINY } else { 0 }) | (if (s.render == 0 || s.render == 4) && s.paint & PAINT_FILL_WHITE != 0 { CHAR_WHITE } else { 0 }) | (if s.render == 2 { CHAR_STROKED } else { 0 })
         page.chars.push(Char {
             shade,
             at: text_at.to_u32(),
@@ -430,7 +443,7 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
             size,
             base,
             upright,
-            direction: if font.vertical { 4 } else { direction },
+            direction: if font.vertical { 5 } else { direction },
             font: s.font,
         })
         if font.vertical {
@@ -1367,7 +1380,8 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     page
 }
 
-/// Counts the characters that the CropBox hides; they are kept, and said.
+/// Marks and counts the characters that the CropBox hides. Text and words leave them out, and say so;
+/// a box that hides everything is taken for a mistake.
 priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     let g = page.geometry
     let m = g.matrix
@@ -1380,9 +1394,38 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
     let bx = m.a * x1 + m.c * y1 + m.e
     let by = m.b * x1 + m.d * y1 + m.f
     let visible = g.output(std.f64.min(ax, bx), std.f64.min(ay, by), std.f64.max(ax, bx), std.f64.max(ay, by))
-    for c in page.chars {
-        if c.x1 < visible.x0 || c.x0 > visible.x1 || c.bottom < visible.y0 || c.top > visible.y1 {
-            page.outside_crop += 1
+    page.visible = .Some(visible)
+    // a string that begins or ends on the page is kept whole: cutting it would cut words
+    let from: u64 = 0
+    let n = page.chars.len()
+    while from < n {
+        let to = from
+        let inside = false
+        while to < n {
+            let c = page.chars[to]
+            if to > from {
+                let p = page.chars[to - 1]
+                let near = std.f64.max(c.x0 - p.x1, p.x0 - c.x1) < 2.0 * c.size && std.f64.max(c.top - p.bottom, p.top - c.bottom) < 0.0
+                if std.f64.abs(c.base - p.base) > 0.5 || !near {
+                    break
+                }
+            }
+            if !(c.x1 < visible.x0 || c.x0 > visible.x1 || c.bottom < visible.y0 || c.top > visible.y1) {
+                inside = true
+            }
+            to += 1
+        }
+        if !inside {
+            page.outside_crop += to - from
+            for i in from..to {
+                page.chars[i].shade = page.chars[i].shade | CHAR_CROPPED
+            }
+        }
+        from = to
+    }
+    if page.outside_crop == page.chars.len() {
+        for i in 0..page.chars.len() {
+            page.chars[i].shade = page.chars[i].shade & ~CHAR_CROPPED
         }
     }
 }

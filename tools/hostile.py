@@ -33,6 +33,7 @@ RSS_KB = 400 << 10
 TOGETHER_KB = 1 << 20
 COMMANDS = [
     ["text"],
+    ["markdown"],
     ["words", "--json"],
     ["tables", "--json"],
     ["tables", "--strategy", "text", "--json"],
@@ -677,7 +678,7 @@ def main() -> None:
             check(f"cut:{rel}:{cut}", scratch, [["words", "--json"], ["tables", "--json"]])
         for i in range(args.mutants):
             scratch.write_bytes(mutate(data, rng))
-            check(f"mutant:{rel}:{i}", scratch, [["words", "--json"], ["tables", "--json"]])
+            check(f"mutant:{rel}:{i}", scratch, [["markdown"], ["words", "--json"], ["tables", "--json"]])
 
     print(f"{count} runs, {len(fails)} failures")
     print(f"worst time {worst_time[0]:.2f} s ({worst_time[1]})")

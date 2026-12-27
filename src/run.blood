@@ -198,7 +198,7 @@ priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, mut out
         let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
         layout_text(words, o.words, box, o.rules, mut text)?
     } else {
-        plain_text(page.chars.view_of(), page.text.view_of(), o.words, o.rules, mut text)
+        plain_text(page, o.words, o.rules, mut text)
     }
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         json_string(mut out, text.view_of())
@@ -348,7 +348,7 @@ pub fn page_notes(page: PageContent) -> Vec<str> {
     }
     if page.outside_crop > 0 {
         let n = page.outside_crop
-        let message: str = "$n characters lie outside the crop box"
+        let message: str = "$n characters lie outside the crop box; text and words leave them out"
         out.push(message)
     }
     out
@@ -361,7 +361,7 @@ priv struct PageOutput {
     error: Option<PdfError>
 }
 
-priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, number: u64, o: Options, job: Job, mut err: std.bytes.Bytes, mut tables_written: u64) -> PageOutput {
+priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, number: u64, o: Options, job: Job, profile: Profile, mut err: std.bytes.Bytes, mut tables_written: u64) -> PageOutput {
     doc.looking = o.look
     let page = read_page(mut doc, mut store, info)
     let content = std.bytes.Bytes.new()
@@ -400,7 +400,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
         } else if o.command == COMMAND_INSPECT {
             inspect_value(mut doc, page, info.dict, o.look, o.format, mut content, job, number)
         } else {
-            let outcome = try markdown_value(page, store, o, box, o.format, mut content)
+            let outcome = try markdown_value(mut page, store, o, box, profile, number - 1, o.format, mut content)
             if outcome is .Err(e) {
                 failure = .Some(PdfError.new(e.code, e.message))
             }
@@ -569,11 +569,12 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         return FileResult { status, produced: true }
     }
     let tables_written: u64 = if job.first { 0 } else { 1 }
+    let profile = if o.command == COMMAND_MARKDOWN { survey_document(mut doc, mut store, tree.pages, o) } else { Profile {} }
     for k in 0..pages.len() {
         let index = pages[k]
         let number = index + 1
         let chunk = Chunk.new()
-        let output = page_output(mut doc, mut store, tree.pages[index], number, o, job, mut chunk.err, mut tables_written)
+        let output = page_output(mut doc, mut store, tree.pages[index], number, o, job, profile, mut chunk.err, mut tables_written)
         if doc.wants_more() {
             return again
         }

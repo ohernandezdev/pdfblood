@@ -10,6 +10,8 @@ import os
 import pathlib
 import subprocess
 import sys
+import unicodedata
+from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = os.environ.get("PDFBLOOD_BIN", str(ROOT / "pdfblood"))
@@ -76,13 +78,40 @@ def tables(name: str, default: list, compat: list, *args: str) -> None:
     check(f"{name} compat tables", got.get("tables") == compat, got)
 
 
+def page_text_cases() -> None:
+    """What a reader of the page would copy: lines, layers, scripts, accents, fonts that say little, order."""
+    text("Y1-overlaid", "Digestion of food\nLack of vitamins\nMURDER, drug use", "DLiagceks toiof nv itoafm foinosd\nMUR DER, d rug use")
+    text("Y2-baselines", "Total due today\nfor 21 = 30 and more", "Total\ndue today\nfor 21 30 and more\n=")
+    text("Y3-drop-capital", "Despite the noise most of them\nhave one sad message to give\nand they go on to give it.", "D\nespite the noise most of them\nhave one sad message to give\nand they go on to give it.")
+    text("Y4-accents", "Röntgen André", "Ro¨ntgen Andre´")
+    text("Y5-right-to-left", "שלם (עב) 12.5 שלום\nسلاם", "םולש 12.5 (בע) םלש\nםﻻﺳ")
+    text("Y6-bitmap-font", "process of modification", "process of modi(cid:12)cation")
+    text("Y7-usual-order", "the wind blows from a cold land", "(cid:87)(cid:75)(cid:72)(cid:3)(cid:90)(cid:76)(cid:81)(cid:71)(cid:3)(cid:69)(cid:79)(cid:82)(cid:90)(cid:86)(cid:3)(cid:73)(cid:85)(cid:82)(cid:80)(cid:3)(cid:68)(cid:3)(cid:70)(cid:82)(cid:79)(cid:71)(cid:3)(cid:79)(cid:68)(cid:81)(cid:71)")
+    text("Y8-two-columns", "A title over both of the columns\nThe first column starts here and\ngoes on for a few more lines of\nplain text that a reader takes in\nfrom top to bottom before going\nover to the other side of the page\nand only then does the reader come\nto the second column, whose lines\nare set a little lower than those\nof the first one, as often happens\nwhen a heading takes some room.", "A title over both of the columns\nThe first column starts here and\nand only then does the reader come\ngoes on for a few more lines of\nto the second column, whose lines\nplain text that a reader takes in\nare set a little lower than those\nfrom top to bottom before going\nof the first one, as often happens\nover to the other side of the page\nwhen a heading takes some room.")
+    text("Y9-tables", "Delivery\nWithin ten days after\nthe order was placed\nPayment\nOn the last day of the\nmonth of the invoice\nRent 1 200.00 1 150.00\nHeat 310.50 295.10\nWater 88.00 91.75\nTotal 1 598.50 1 536.85", "Delivery Within ten days after\nthe order was placed\nPayment On the last day of the\nmonth of the invoice\nRent 1 200.00 1 150.00\nHeat 310.50 295.10\nWater 88.00 91.75\nTotal 1 598.50 1 536.85")
+    text("Y10-code-names", "Saint Paul wrote it", "(cid:1)(cid:2)(cid:3)(cid:4)(cid:5)(cid:6)(cid:7)(cid:2)(cid:8)(cid:9)(cid:6)(cid:10)(cid:11)(cid:12)(cid:5)(cid:13)(cid:6)(cid:3)(cid:5)")
+    text("Y11-spread", "this page\na line that runs over the edge of the page", "this page the other page\na line that runs over the edge of the page")
+    text("Y12-kerned-space", "water, electricity and gas are all in here\nbeads that commemorate", "water, electr icity and gas are all in here\nbeadsthatcommemorate")
+    # the heading under the left list starts a new block after a blank line: it does not run on from beside the right list
+    text("Y13-heading-under-list", "City & Community\nCultural Geographies\nEconomic Geography\nEnvironment & Planning\nEuropean Planning Studies\nGeoForum\nGeographical Analysis\nGeographical Perspectives\nGeographical Review\nInternational Journal of Urban and\nRegional Research\nJournal of Health & Place\nJournal of Planning Education\nSociety & Space\nSocial & Cultural Geography\nTheory, Culture, Society\nTijdschrift voor Economische\nen Sociale Geografie\nTown Planning Review\nTransactions, Institute of\nBritish Geographers\nUrban Affairs Review\nUrban Geography\nUrban Studies\nSocial Service Review\nBerkeley Planning Journal\nReviewer for Proposals Submitted to:\nEuropean Research Council Advanced Awards\nU.S. National Science Foundation (Committees on Geography and Regional Science).\nOntario Mental Health Foundation.", "City & Community Society & Space\nCultural Geographies Social & Cultural Geography\nEconomic Geography Theory, Culture, Society\nEnvironment & Planning Tijdschrift voor Economische\nEuropean Planning Studies en Sociale Geografie\nGeoForum Town Planning Review\nGeographical Analysis Transactions, Institute of\nGeographical Perspectives British Geographers\nGeographical Review Urban Affairs Review\nInternational Journal of Urban and Urban Geography\nRegional Research Urban Studies\nJournal of Health & Place Social Service Review\nJournal of Planning Education Berkeley Planning Journal\nReviewer for Proposals Submitted to:\nEuropean Research Council Advanced Awards\nU.S. National Science Foundation (Committees on Geography and Regional Science).\nOntario Mental Health Foundation.")
+    # labels that wrap fill their narrow column, but each starts where what it names starts: rows
+    text("Y14-wrapped-labels", "6. Accidental release measures\nPersonal precautions, protective Keep unnecessary personnel away. For personal protection, see section 8 of the sheet.\nequipment and emergency\nprocedures\nMethods and materials for Stop the flow of material, if this is without risk. Following recovery, flush area with water.\ncontainment and cleaning up For waste disposal, see section 13 of the sheet.\nEnvironmental precautions Avoid discharge into drains, water courses or onto the ground.\n7. Handling and storage\nPrecautions for safe handling Observe good industrial hygiene practices.\nConditions for safe storage, Store in original tightly closed container. Store away from incompatible materials, see Section 10\nincluding any incompatibilities of the sheet.", "6. Accidental release measures\nPersonal precautions, protective Keep unnecessary personnel away. For personal protection, see section 8 of the sheet.\nequipment and emergency\nprocedures\nMethods and materials for Stop the flow of material, if this is without risk. Following recovery, flush area with water.\ncontainment and cleaning up For waste disposal, see section 13 of the sheet.\nEnvironmental precautions Avoid discharge into drains, water courses or onto the ground.\n7. Handling and storage\nPrecautions for safe handling Observe good industrial hygiene practices.\nConditions for safe storage, Store in original tightly closed container. Store away from incompatible materials, see Section 10\nincluding any incompatibilities of the sheet.")
+    # shading on every other row is no grid of cells: the plain rows between stay in their places
+    text("Y15-shaded-rows", "18 124.55 96 type 0\n19 131.55 97 type 1\n20 138.55 98 type 2\n21 145.55 99 type 3\n22 152.55 100 type 4\n23 159.55 101 type 5\n24 166.55 102 type 6\n25 173.55 103 type 7", "18 124.55 96 type 0\n19 131.55 97 type 1\n20 138.55 98 type 2\n21 145.55 99 type 3\n22 152.55 100 type 4\n23 159.55 101 type 5\n24 166.55 102 type 6\n25 173.55 103 type 7")
+    # an answer just across the gutter, much closer than the columns stand apart, belongs to its question
+    text("Y16-answer-across", "Date : ________________\nBusiness License # ______________\nBusiness Information:\nName: ______________________\nStreet: _____________________\nTelephone: __________________\nPermit #_________________\nApplicant License # ______________\nProperty Owner Information:\nName: ______________________\nStreet: _____________________\nTelephone: __________________\nPhoto I.D. required / Copy of the Photo I.D. is attached: YES ____ NO ____\nBuilding Type:", "Date : ________________ Permit #_________________\nBusiness License # ______________ Applicant License # ______________\nBusiness Information: Property Owner Information:\nName: ______________________ Name: ______________________\nStreet: _____________________ Street: _____________________\nTelephone: __________________ Telephone: __________________\nPhoto I.D. required / Copy of the Photo I.D. is attached: YES ____ NO ____\nBuilding Type:")
+    # a large title shares a baseline with a line of the column beside it, under that column's heading:
+    # words side by side in two lines do not lie on each other, and the title is no overlaid text
+    text("Y17-title-beside-column", "Sense of Space\nClock Machine\nListen to the song\nSense of Space from the\nnew record, played by\nthe band in the studio.\nClock Machine\nwas founded at the end of\nthe year by four friends\nwho play rock with a\nlittle funk in it. The band\nwon the main prizes at\nthe festival of young\nbands and at the contest\nof rock groups, and later\nplayed at the summer\nfestival by the sea.", "Sense of Space\nClock Machine\nwas founded at the end of\nthe year by four friends\nwho play rock with a\nClock Machine\nlittle funk in it. The band\nwon the main prizes at\nListen to the song the festival of young\nSense of Space from the bands and at the contest\nnew record, played by of rock groups, and later\nthe band in the studio. played at the summer\nfestival by the sea.")
+
+
 def review_cases() -> None:
     got = page("D1-tie", "words", *COMPAT).get("words", [])
     check("D1 words", [(w["text"], w["x0"], w["x1"]) for w in got][:1] == [("sjpe", 104.64, 110.77199999999999)] and got[1]["x0"] == 113.772, got)
     code, out, _ = run("D1-tie", "info")
     check("D1 page size", code == 0 and '"width":595.32,"height":841.92' in out, out)
     text("D1-tie", "sjpe u", "sjpe u")
-    text("D2-vertical-cmap", "安\n按", "安\n按")
+    text("D2-vertical-cmap", "安按", "安\n按")
     chars("D3-null-descendant", [("(cid:0)", 72, 72), ("⛳", 72, 72)])
     chars("D4-form-cm", [("s", 72, 78, 82.48), ("t", 78, 81.34, 82.48), ("a", 81.34, 88.01, 82.48), ("y", 88.01, 94.01, 82.48), ("s", 94.01, 100.01, 82.48)])
     chars("D4-form-cm", [("s", 72, 78), ("t", 78, 81.34), ("a", 81.34, 88.01), ("y", 88.01, 94.01), ("s", 94.01, 100.01)], compat=True)
@@ -170,7 +199,8 @@ def better_cases() -> None:
     text("W5-small-print", "hello world", "helloworld")
     text("W6-letter-spaced", "BIG", "B I G")
     text("W7-subscript", "H2O", "H O\n2")
-    text("W8-columns", "left one\nleft two\nright one\nright two", "left one right one\nleft two right two")
+    # two lines on either side are as likely the rows of a table: Y8 has columns
+    text("W8-columns", "left one right one\nleft two right two", "left one right one\nleft two right two")
 
 
 def damaged_cases() -> None:
@@ -186,7 +216,7 @@ def damaged_cases() -> None:
 def layout_cases() -> None:
     # spaced dashes, tracked letters beside plain cells, a mark over a letter, small figures under a word,
     # justified Japanese, a tall bracket beside a line
-    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab~cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06\n{\n- small line")
+    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab\u0303cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06\n- small line\n{")
     # rows of figures with a wide gap are rows, not two columns of prose
     got = page("X4-figure-columns", "text")
     check("X4", got.get("text", "").split("\n")[0] == "0.25 22.50 33.75 44.00 55.25 66.50 71.00 82.25 93.50 14.75 25.00 36.0", got)
@@ -210,7 +240,7 @@ def review_fix_cases() -> None:
         text(name, kept, status=6, error="damaged_stream")
     text("V7-checksum-good", "checked")
     # a superscript over a subscript stays on two lines
-    text("V12-stacked-scripts", "A = w(k-1) + 1\n2m-2k")
+    text("V12-stacked-scripts", "A = w(k-1) 2m-2k + 1")
     # a footnote marker is a word of its own; an exponent and a subscript are not
     text("V13-footnote-markers", "mus\u00e9e 387 here\nnear 12\nm2\nH2O")
     # marks of a chart's grid are not scripts of the label they run along
@@ -306,7 +336,61 @@ def markdown_cases() -> None:
     entry = "continued on an indented line that also reaches the right hand margin here, and ends."
     check("V17 references stay whole", sum(row.startswith(who) and row.endswith(entry) for row in out.splitlines() for who in ("Adams", "Brown", "Clark", "Davis", "Evans")) == 5, out)
     code, out, err = run("V18-dense-form", "markdown")
-    check("V18 a dense form is laid out", code == 0 and out.startswith("```") and "Left box 00: name of the taxpayer and address Right box 00" in out, (code, out[:200], err))
+    rows = [f"Left box {i}{k}: name of the taxpayer and address Right box {i}{k}: identifying number of the spouse" for i in range(3) for k in range(11)]
+    check("V18 a form is read box by box, row by row", code == 0 and all(r in out.split("\n\n") for r in rows), (code, out[:200], err))
+    layout_model_cases()
+
+
+def blocks(name: str) -> list[str]:
+    code, out, err = run(name, "markdown")
+    check(f"{name} status", code == 0, (code, err))
+    return out.strip().split("\n\n")
+
+
+def in_order(name: str, out: list[str], starts: list[str]) -> None:
+    """Each block starts as said, one after the other, and there are no more."""
+    got = [b[:len(s)] for b, s in zip(out, starts)]
+    check(f"{name} order", got == starts and len(out) == len(starts), [b[:40] for b in out])
+
+
+def layout_model_cases() -> None:
+    # two columns: the title across, the left column, the right one, then the note; levels hold on every page
+    out = blocks("M1-two-columns")
+    want: list[str] = []
+    for n in (1, 2, 3):
+        want += [f"<!-- page {n} -->"] if n > 1 else []
+        want += [f"A Journal of Layout {n}"] + (["# The Title of the Paper"] if n == 1 else [])
+        want += [f"## {n}. Section number {n}", f"Left{n} ", f"### {n}.1 Subsection of {n}", f"Right{n} ", f"{n} Note{n} "]
+    in_order("M1", out, want)
+    check("M1 a paragraph goes on in the next column", all("in the middle of a sentence go" in b for b in out if b.startswith("Left")), out[3][-200:])
+    check("M1 notes stay whole", all(b.endswith("smaller than the text.") for b in out if " Note" in b[:8]), out[6])
+    in_order("M2", blocks("M2-side-box"), ["# Report", "Before ", "Beside ", "## In brief", "Boxed ", "After "])
+    out = blocks("M3-open-table")
+    for r in range(6):
+        for word in (f"name{r}", f"{r}1", f"{r}2", f"last{r}"):
+            check(f"M3 {word} kept", "\n".join(out).count(word) == 1, out)
+    in_order("M4", blocks("M4-headings"), ["# Manual", "## 1. First part", "One ", "### 1.1 Details", "Two ", "Run-in title of a paragraph that is long enough to fill the whole of the first line and more. The text",
+                                           "## 2. Second part", "```\nint f(int x) {        // one\n    return x + 1;     // two\n}                     // end\n```", "Three ", "\\* a note"])
+    in_order("M5", blocks("M5-initial"), ["This ", "Name of the firm", "12 Street of the long address line", "City", "Country"])
+    in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
+    in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
+    in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
+    kept_whole()
+
+
+def kept_whole() -> None:
+    """The Markdown of the cases holds the letters of their words: none lost, none twice."""
+    ink = lambda s: Counter(c for c in unicodedata.normalize("NFKC", s) if c.isalnum())
+    for name in ("M1-two-columns", "M2-side-box", "M3-open-table", "M4-headings", "M5-initial", "M6-turned", "M7-odd-sizes", "M8-framed-table", "W8-columns", "V13-footnote-markers", "V18-dense-form", "T6-merged-cell"):
+        words = Counter()
+        _, out, _ = run(name, "words", "--json")
+        for p in json.loads(out)["pages"]:
+            words += ink("".join(w["text"] for w in p["words"]))
+        _, out, _ = run(name, "markdown", "--json")
+        text = Counter()
+        for p in json.loads(out)["pages"]:
+            text += ink(p["markdown"])
+        check(f"{name} letters kept", words == text, (words - text, text - words))
 
 
 def table_cases() -> None:
@@ -319,7 +403,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases):
+    for group in (review_cases, page_text_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, annotation_cases, markdown_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)

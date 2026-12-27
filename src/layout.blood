@@ -1,0 +1,1563 @@
+// The page as a reader takes it in: what stands apart (tables, framed boxes, running headers and
+// footers), and the order in which the rest is read.
+//
+// The page is a set of pieces: words, and stand-ins for tables and boxes. A set of pieces is cut
+// at the best column boundary, a place that text on both sides leaves free over some height; what
+// lies above is read first, then the left side, the right side and what lies below, each cut
+// again in the same way. What cannot be cut is read row by row. Lengths are in em of the page's
+// main text size, so a threshold means the same on a poster and on a data sheet.
+namespace pdfblood
+
+pub const STANDS_WORD: u8 = 0
+/// `at` is the index of the table.
+pub const STANDS_TABLE: u8 = 1
+/// `at` is the index of the frame.
+pub const STANDS_FRAME: u8 = 2
+
+/// A word, or the stand-in for something read as a whole.
+@derive(Copy)
+pub struct Fragment {
+    x0: f64
+    x1: f64
+    top: f64
+    bottom: f64
+    size: f64
+    bold: bool
+    mono: bool
+    at: u64
+    len: u64
+    /// Written right to left.
+    rtl: bool
+    italic: bool = false
+    /// From an annotation or a form field.
+    note: bool = false
+    stands: u8 = 0
+    /// Stands beside two or more lines of smaller text.
+    tall: bool = false
+    /// Of several words given as one piece: their number less one, and the widest gap between them.
+    joints: u32 = 0
+    inner: f64 = 0.0
+}
+
+/// A row of pieces: `count` entries of the order list from `first`.
+@derive(Copy)
+pub struct Row {
+    first: u64
+    count: u64
+    x0: f64
+    x1: f64
+    top: f64
+    bottom: f64
+    /// The size and weight that set most of its letters.
+    size: f64
+    bold: bool
+    mono: bool
+    italic: bool = false
+    /// Mostly from annotations or form fields.
+    note: bool = false
+    letters: u64
+    stands: u8
+    /// The table or frame it stands for.
+    index: u64
+}
+
+pub struct Sheet {
+    pieces: Vec<Fragment> = []
+    text: Vec<u8> = []
+    body_size: f64 = 10.0
+    /// How high the page is.
+    height: f64 = 792.0
+    /// The page is mostly in a right to left script.
+    rtl: bool = false
+    /// Set in vertical writing: the pieces are single characters, and the page lies on its side.
+    vertical: bool = false
+    /// Horizontal rules: position, start and end.
+    rules: Vec<Edge> = []
+    /// These and the lower edges of boxes one line high.
+    edges: Vec<Edge> = []
+    /// Vertical rules between blocks of text, likewise.
+    walls: Vec<Edge> = []
+    /// Framed or tinted boxes around text.
+    frames: Vec<Box4> = []
+    /// The pieces inside each frame.
+    inside: Vec<Vec<u32>> = []
+}
+
+/// The rows of the page in reading order. `breaks` are the rows at which a new stretch starts: a
+/// column, a box, or what follows one.
+pub struct Reading {
+    order: Vec<u32> = []
+    rows: Vec<Row> = []
+    breaks: Vec<u64> = []
+    /// How many column boundaries were found.
+    cuts: u64 = 0
+}
+
+pub fn order_of_values(a: f64, b: f64) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+// ---- Rows ----
+
+/// Groups `members` into rows from the top: a piece joins a row when it overlaps it by half, as
+/// long as the row does not grow much taller than its tallest piece. Lines of neighbouring columns
+/// that are set out of step would otherwise chain into one.
+pub fn rows_of(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
+    let tall: Vec<u32> = []
+    let plain: Vec<u32> = []
+    for m in members {
+        if sheet.pieces[m.to_u64()].tall {
+            tall.push(m)
+        } else {
+            plain.push(m)
+        }
+    }
+    let rows = level_rows(sheet, plain.view_of(), mut order)
+    if tall.len() > 0 {
+        // an icon or a large word would tie the lines beside it into one
+        for row in level_rows(sheet, tall.view_of(), mut order) {
+            rows.push(row)
+        }
+        rows.sort_by { a, b =>
+            let x = order_of_values(a.top, b.top)
+            if x == std.Ordering.Equal { order_of_values(a.x0, b.x0) } else { x }
+        }
+    }
+    rows
+}
+
+/// Finds the pieces that stand beside several lines of smaller text.
+pub fn mark_tall(mut sheet: Sheet) {
+    let marked: u64 = 0
+    for i in 0..sheet.pieces.len() {
+        let t = sheet.pieces[i]
+        let height = t.bottom - t.top
+        if t.stands != STANDS_WORD || height < 1.8 * sheet.body_size || marked >= 200 {
+            continue
+        }
+        let high = t.bottom
+        let low = t.top
+        for p in sheet.pieces {
+            let middle = (p.top + p.bottom) * 0.5
+            if p.stands == STANDS_WORD && p.len > 0 && middle > t.top && middle < t.bottom && p.bottom - p.top < 0.6 * height {
+                high = std.f64.min(high, p.bottom)
+                low = std.f64.max(low, p.top)
+            }
+        }
+        // the highest of them ends before the lowest starts: two lines
+        if high <= low {
+            sheet.pieces[i].tall = true
+            marked += 1
+        }
+    }
+}
+
+priv fn level_rows(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
+    let sorted: Vec<u32> = members.to_vec()
+    sorted.sort_by { a, b =>
+        let p = sheet.pieces[a.to_u64()]
+        let q = sheet.pieces[b.to_u64()]
+        // a stand-in is placed by its top: it is read from there
+        let pm = if p.stands == STANDS_WORD { p.top + p.bottom } else { 2.0 * p.top }
+        let qm = if q.stands == STANDS_WORD { q.top + q.bottom } else { 2.0 * q.top }
+        let x = order_of_values(pm, qm)
+        if x == std.Ordering.Equal { order_of_values(p.x0, q.x0) } else { x }
+    }
+    let rows: Vec<Row> = []
+    let line: Vec<u32> = []
+    let i: u64 = 0
+    while i < sorted.len() {
+        let head = sheet.pieces[sorted[i].to_u64()]
+        let top = head.top
+        let bottom = head.bottom
+        let tallest = bottom - top
+        let j = i + 1
+        while j < sorted.len() && head.stands == STANDS_WORD {
+            let p = sheet.pieces[sorted[j].to_u64()]
+            if p.stands != STANDS_WORD {
+                break
+            }
+            let height = p.bottom - p.top
+            let overlap = std.f64.min(bottom, p.bottom) - std.f64.max(top, p.top)
+            if overlap < 0.5 * std.f64.min(bottom - top, height) {
+                break
+            }
+            // a large word beside two lines of small ones would tie them together: what stands under a
+            // word already in the row, further down than a lowered mark, starts the next
+            let under = for k in (if j - i < 200 { i } else { j })..j {
+                let q = sheet.pieces[sorted[k].to_u64()]
+                if std.f64.min(p.x1, q.x1) - std.f64.max(p.x0, q.x0) > 0.3 * std.f64.min(p.x1 - p.x0, q.x1 - q.x0) && p.top - q.top > 0.6 * std.f64.min(height, q.bottom - q.top) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if under {
+                break
+            }
+            let taller = std.f64.max(tallest, height)
+            let grown = std.f64.max(bottom, p.bottom) - std.f64.min(top, p.top)
+            // a raised or lowered mark adds a third of the height at most
+            if grown > 1.4 * taller {
+                break
+            }
+            top = std.f64.min(top, p.top)
+            bottom = std.f64.max(bottom, p.bottom)
+            tallest = taller
+            j += 1
+        }
+        line.clear()
+        for k in i..j {
+            line.push(sorted[k])
+        }
+        line.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].x0, sheet.pieces[b.to_u64()].x0) }
+        rows.push(make_row(sheet, line.view_of(), mut order))
+        i = j
+    }
+    rows
+}
+
+/// Appends the pieces as one row.
+priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
+    let first = order.len()
+    let head = sheet.pieces[line[0].to_u64()]
+    let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
+    let bold: u64 = 0
+    let mono: u64 = 0
+    let italic: u64 = 0
+    let note: u64 = 0
+    // the size of most letters, found by majority vote
+    let votes: i64 = 0
+    for m in line {
+        let p = sheet.pieces[m.to_u64()]
+        row.x0 = std.f64.min(row.x0, p.x0)
+        row.x1 = std.f64.max(row.x1, p.x1)
+        row.top = std.f64.min(row.top, p.top)
+        row.bottom = std.f64.max(row.bottom, p.bottom)
+        if p.stands == STANDS_WORD {
+            row.letters += p.len
+            if p.bold {
+                bold += p.len
+            }
+            if p.mono {
+                mono += p.len
+            }
+            if p.italic {
+                italic += p.len
+            }
+            if p.note {
+                note += p.len
+            }
+        }
+        let weight = p.len.to_i64()
+        if std.f64.abs(p.size - row.size) < 0.3 {
+            votes += weight
+        } else if votes >= weight {
+            votes -= weight
+        } else {
+            row.size = p.size
+            votes = weight - votes
+        }
+        order.push(m)
+    }
+    row.bold = row.letters > 0 && bold * 10 >= row.letters * 8
+    row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
+    row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
+    row.note = note * 2 > row.letters
+    row
+}
+
+pub fn widest_row_gap(sheet: Sheet, order: [u32], row: Row) -> f64 {
+    let widest: f64 = 0.0
+    let reach = sheet.pieces[order[row.first].to_u64()].x1
+    for k in row.first + 1..row.first + row.count {
+        let p = sheet.pieces[order[k].to_u64()]
+        widest = std.f64.max(widest, p.x0 - reach)
+        reach = std.f64.max(reach, p.x1)
+    }
+    widest
+}
+
+// ---- Spans ----
+
+/// A stretch of a row without a gap that could be a column boundary.
+@derive(Copy)
+priv struct RowSpan {
+    x0: f64
+    x1: f64
+    top: f64
+    bottom: f64
+    /// The highest bottom of what was joined into it, and how many stretches that was.
+    low: f64
+    cells: u64 = 1
+    letters: u64
+    digits: u64
+    row: u64
+    solid: bool
+    /// Ends in a colon, as the label of a field does.
+    label: bool
+    /// Set in a typewriter face.
+    mono: bool = false
+}
+
+/// How much text there is, in letters of an alphabet: a Chinese or Japanese character says about as much
+/// as two of them, and is as wide.
+pub fn count_letters(t: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in t {
+        if c < 0x80 || c >= 0xc0 {
+            n += if c >= 0xe3 && c <= 0xe9 { 2 } else { 1 }
+        }
+    }
+    n
+}
+
+pub fn count_digits(t: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in t {
+        if is_digit(c) {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Whether the text is the mark or number of a list item: it belongs to what follows, however far
+/// that is set.
+priv fn is_mark(t: [u8]) -> bool {
+    if t.len() == 0 || t.len() > 7 {
+        return false
+    }
+    if t.len() <= 3 && !is_letter(t[0]) && !is_digit(t[0]) {
+        return true
+    }
+    let last = t[t.len() - 1]
+    last == '.' || last == ')' || last == ']'
+}
+
+/// The places at which many rows have a word start, as the lines of a right-hand column do.
+///
+/// In running text words start anywhere: a line has one every five em or so, so by chance about one
+/// row in ten has one within a tenth of an em of a given place. A quarter of the rows, and six of
+/// them, is no chance.
+priv fn common_edges(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<f64> {
+    let em = sheet.body_size
+    let starts: Vec<f64> = []
+    for row in rows {
+        // words set in cells of one width line up anywhere
+        if row.mono {
+            continue
+        }
+        let reach = sheet.pieces[order[row.first].to_u64()].x1
+        for k in row.first + 1..row.first + row.count {
+            let p = sheet.pieces[order[k].to_u64()]
+            if p.x0 - reach >= NARROW * em && starts.len() < 200_000 {
+                starts.push(p.x0)
+            }
+            reach = std.f64.max(reach, p.x1)
+        }
+    }
+    starts.sort_by { a, b => order_of_values(a, b) }
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i < starts.len() {
+        let j = i
+        while j < starts.len() && starts[j] - starts[i] <= 0.1 * em {
+            j += 1
+        }
+        if j - i >= 6 && (j - i) * 4 >= rows.len() {
+            out.push(starts[(i + j) / 2])
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// The narrowest gap between two columns: a word space is a quarter of an em.
+pub const NARROW: f64 = 0.42
+
+/// Cuts the rows at gaps wider than their word spaces, and at narrower ones before a common edge. Where the letters of a line are spaced to
+/// fill it, its usual gap is wide too, so a boundary has to exceed twice that.
+priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
+    let spans: Vec<RowSpan> = []
+    let gaps: Vec<f64> = []
+    let edges = common_edges(sheet, order, rows)
+    for r in 0..rows.len() {
+        let row = rows[r]
+        gaps.clear()
+        let reach: f64 = 0.0
+        for k in row.first..row.first + row.count {
+            let p = sheet.pieces[order[k].to_u64()]
+            if k > row.first {
+                gaps.push(p.x0 - reach)
+                reach = std.f64.max(reach, p.x1)
+            } else {
+                reach = p.x1
+            }
+            for _ in 0..p.joints {
+                gaps.push(p.inner)
+            }
+        }
+        let usual: f64 = 0.0
+        if gaps.len() >= 4 {
+            let ordered = gaps.clone()
+            ordered.sort_by { a, b => order_of_values(a, b) }
+            usual = ordered[ordered.len() / 2]
+        }
+        let em = std.f64.max(row.size, 0.5 * sheet.body_size)
+        // a blank of a typewriter face is 0.6 em wide, and two follow a sentence
+        let least = if row.mono { 1.6 * em } else { std.f64.min(std.f64.max(0.65 * em, 2.2 * usual), 1.8 * em) }
+        let k = row.first
+        while k < row.first + row.count {
+            let p = sheet.pieces[order[k].to_u64()]
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: if p.stands == STANDS_WORD { count_letters(sheet.text.view_of()[p.at..p.at + p.len]) } else { 0 }, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let last = p
+            if !span.solid {
+                span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
+            }
+            let from = k
+            k += 1
+            while k < row.first + row.count && !span.solid {
+                let q = sheet.pieces[order[k].to_u64()]
+                let gap = q.x0 - span.x1
+                // `(37)` at the end of a line is the number of a formula, not the mark of what follows
+                let mark = k == from + 1 && gap < (if from == row.first { 4.0 } else { 2.0 }) * em && is_mark(sheet.text.view_of()[p.at..p.at + p.len])
+                if gap >= least && !mark {
+                    break
+                }
+                let middle = (row.top + row.bottom) * 0.5
+                let walled = for w in sheet.walls {
+                    if w.pos > span.x1 - 0.5 && w.pos < q.x0 + 0.5 && w.start < middle && w.end > middle {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if walled {
+                    break
+                }
+                if gap >= NARROW * sheet.body_size && !mark {
+                    let on_edge = for e in edges {
+                        if std.f64.abs(q.x0 - e) <= 0.12 * sheet.body_size {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if on_edge {
+                        break
+                    }
+                }
+                span.x1 = std.f64.max(span.x1, q.x1)
+                span.top = std.f64.min(span.top, q.top)
+                span.bottom = std.f64.max(span.bottom, q.bottom)
+                span.low = std.f64.min(span.low, q.bottom)
+                span.letters += count_letters(sheet.text.view_of()[q.at..q.at + q.len])
+                span.digits += count_digits(sheet.text.view_of()[q.at..q.at + q.len])
+                last = q
+                k += 1
+            }
+            if !span.solid && last.len > 0 {
+                span.label = sheet.text[last.at + last.len - 1] == ':'
+            }
+            spans.push(span)
+        }
+    }
+    spans
+}
+
+// ---- Column boundaries ----
+
+/// A boundary at `x` between the heights `top` and `bottom`.
+@derive(Copy)
+priv struct Cut {
+    x: f64
+    top: f64
+    bottom: f64
+    score: f64
+}
+
+/// One side of a possible boundary, line by line.
+priv struct Flank {
+    lines: Vec<RowSpan> = []
+    /// Stretches as long as a line of text, and their letters.
+    long: u64 = 0
+    long_letters: u64 = 0
+    /// The stretches its lines are made of: the cells, if it is part of a table.
+    strips: u64 = 0
+    letters: u64 = 0
+    digits: u64 = 0
+    labels: u64 = 0
+    solid: u64 = 0
+    mono: u64 = 0
+}
+
+priv fn Flank.add(mut s: Flank, span: RowSpan) {
+    s.strips += 1
+    if span.letters >= 20 && span.digits * 2 < span.letters && !span.label {
+        s.long += 1
+        s.long_letters += span.letters
+    }
+    s.letters += span.letters
+    s.digits += span.digits
+    if span.label {
+        s.labels += 1
+    }
+    if span.solid {
+        s.solid += 1
+    }
+    if span.mono {
+        s.mono += span.letters
+    }
+    let n = s.lines.len()
+    if n > 0 && s.lines[n - 1].row == span.row && !span.solid {
+        let l = s.lines[n - 1]
+        l.x0 = std.f64.min(l.x0, span.x0)
+        l.x1 = std.f64.max(l.x1, span.x1)
+        l.top = std.f64.min(l.top, span.top)
+        l.bottom = std.f64.max(l.bottom, span.bottom)
+        l.low = std.f64.min(l.low, span.low)
+        l.cells += 1
+        l.letters += span.letters
+        l.digits += span.digits
+        s.lines[n - 1] = l
+    } else {
+        s.lines.push(span)
+    }
+}
+
+/// What to measure the length of its lines by: the lines, or where most are made of several, those.
+priv fn Flank.stretches(s: Flank) -> u64 {
+    if s.strips * 2 > s.lines.len() * 3 { s.strips } else { s.lines.len() }
+}
+
+/// Whether its lines are long enough to be running text; figures do not count.
+priv fn Flank.is_prose(s: Flank) -> bool {
+    // the pieces of formulas between the lines of a paper do not make it a table
+    s.letters - s.digits >= PROSE * s.stretches() || s.long >= 3 && s.long_letters * 2 >= s.letters && s.long * 4 >= s.strips
+}
+
+/// Whether its lines follow each other as in a block of text, not scattered down the page.
+priv fn Flank.is_block(s: Flank) -> bool {
+    let height: f64 = 0.0
+    for l in s.lines {
+        height += l.bottom - l.top
+    }
+    s.pitch() < 2.5 * height / s.lines.len().to_f64()
+}
+
+/// How much of its width its lines fill, on average.
+priv fn Flank.fill(s: Flank) -> f64 {
+    let width = s.width()
+    if width <= 0.0 {
+        return 1.0
+    }
+    let sum: f64 = 0.0
+    for l in s.lines {
+        sum += l.x1 - l.x0
+    }
+    sum / (s.lines.len().to_f64() * width)
+}
+
+/// How wide its lines reach, from the leftmost start to the rightmost end.
+priv fn Flank.width(s: Flank) -> f64 {
+    let x0 = s.lines[0].x0
+    let x1 = s.lines[0].x1
+    for l in s.lines {
+        x0 = std.f64.min(x0, l.x0)
+        x1 = std.f64.max(x1, l.x1)
+    }
+    x1 - x0
+}
+
+/// The usual distance between the tops of consecutive lines.
+priv fn Flank.pitch(s: Flank) -> f64 {
+    let steps: Vec<f64> = []
+    for i in 1..s.lines.len() {
+        steps.push(s.lines[i].top - s.lines[i - 1].top)
+    }
+    if steps.len() == 0 {
+        return 0.0
+    }
+    steps.sort_by { a, b => order_of_values(a, b) }
+    steps[steps.len() / 2]
+}
+
+/// Whether the lines are set as closely as those of a paragraph.
+priv fn Flank.is_close(s: Flank) -> bool {
+    let height: f64 = 0.0
+    for l in s.lines {
+        height += l.bottom - l.top
+    }
+    s.pitch() < 1.6 * height / s.lines.len().to_f64()
+}
+
+/// Whether both sides start a new entry at the same heights, as the rows of a table do. In columns
+/// of prose the wider gaps between paragraphs fall where they may.
+priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
+    let starts: [Vec<f64>; 2] = [[], []]
+    for side in 0u64..2 {
+        let lines = if side == 0 { a.lines.view_of() } else { b.lines.view_of() }
+        let pitch = if side == 0 { a.pitch() } else { b.pitch() }
+        for i in 1..lines.len() {
+            if lines[i].top - lines[i - 1].top > 1.25 * pitch {
+                starts[side].push(lines[i].top)
+            }
+        }
+    }
+    let met: u64 = 0
+    for s in starts[0] {
+        for t in starts[1] {
+            if std.f64.abs(s - t) < 0.3 * em {
+                met += 1
+                break
+            }
+        }
+    }
+    let most = std.num.max(starts[0].len(), starts[1].len())
+    // three rows at least, and nearly all of them
+    if met >= 2 && met * 10 >= most * 7 {
+        return true
+    }
+    // titles in the margin, each beside the start of its paragraph, which can have others of its own
+    let titles = if a.lines.len() < b.lines.len() { 0u64 } else { 1u64 }
+    let side = if titles == 0 { a.is_prose() } else { b.is_prose() }
+    let level = std.f64.abs(a.lines[0].bottom - b.lines[0].bottom) < 0.3 * em
+    !side && level && met >= 2 && met * 10 >= starts[titles].len() * 8
+}
+
+/// How many lines have a rule under them: the boxes of a form, or the rows of a table.
+priv fn ruled_lines(sheet: Sheet, s: Flank) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.lines.len() {
+        let a = s.lines[i]
+        let low = if i + 1 < s.lines.len() { (s.lines[i + 1].top + s.lines[i + 1].bottom) * 0.5 } else { a.bottom + (a.bottom - a.top) }
+        for r in sheet.edges {
+            // longer than the line, or it is an underline
+            if r.pos > (a.top + a.bottom) * 0.5 && r.pos < low && r.start < a.x1 && r.end > a.x0 && r.end - r.start > 1.1 * (a.x1 - a.x0) {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
+/// How many lines of the shorter side stand level with a line of the other.
+priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
+    let (few, many) = if a.lines.len() <= b.lines.len() { (a.lines.view_of(), b.lines.view_of()) } else { (b.lines.view_of(), a.lines.view_of()) }
+    let n: u64 = 0
+    let k: u64 = 0
+    for l in few {
+        // a line set larger than the page's text may stand a little lower or higher
+        let slack = std.f64.max(0.15 * em, 0.12 * (l.bottom - l.top))
+        while k < many.len() && many[k].bottom < l.bottom - slack {
+            k += 1
+        }
+        // the words of a row may differ a little among themselves
+        if k < many.len() && many[k].low <= l.bottom + slack {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Whether a line starts a block: the first, or one after a blank of half a line or more.
+priv fn starts_block(lines: [RowSpan], i: u64) -> bool {
+    i == 0 || lines[i].top - lines[i - 1].bottom > 0.5 * (lines[i].bottom - lines[i].top)
+}
+
+/// Whether `a` holds two blocks or more that start level with the start of one in `b`, and none level
+/// with a line of `b` that goes on from the one before: a heading with nothing beside it does not count.
+priv fn starts_level(a: Flank, b: Flank, em: f64) -> bool {
+    let blocks: u64 = 0
+    for i in 0..a.lines.len() {
+        if !starts_block(a.lines.view_of(), i) {
+            continue
+        }
+        let l = a.lines[i]
+        let slack = std.f64.max(0.15 * em, 0.12 * (l.bottom - l.top))
+        for k in 0..b.lines.len() {
+            if std.f64.abs(b.lines[k].top - l.top) <= slack {
+                if !starts_block(b.lines.view_of(), k) {
+                    return false
+                }
+                blocks += 1
+                break
+            }
+        }
+    }
+    blocks >= 2
+}
+
+/// The letters of a line of prose on average, short last lines included: three words.
+const PROSE: u64 = 16
+
+/// Whether two sides are read one after the other, and not across.
+priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
+    let l = left.lines.len()
+    let r = right.lines.len()
+    if l == 0 || r == 0 {
+        return false
+    }
+    // a table or a box beside a block of text or beside another one
+    if left.solid > 0 || right.solid > 0 {
+        return (left.solid > 0 || l >= 2) && (right.solid > 0 || r >= 2)
+    }
+    // a title or a note in the margin, beside running text
+    // figures do not count: rows of numbers are no prose
+    let (ll, rl) = (left.letters - left.digits, right.letters - right.digits)
+    // it stands beside the first line of the text, not further down, where it is a field read across
+    if l == 1 && r >= 4 && rl >= PROSE * r && !left.lines[0].label && left.digits < ll && left.lines[0].top < right.lines[0].bottom || r == 1 && l >= 4 && ll >= PROSE * l && rl >= 10 && right.digits < rl && right.lines[0].top < left.lines[0].bottom {
+        // but the first cell of a row is no title: it stands beside others
+        let (one, many) = if l == 1 { (left.lines[0].row, right.lines.view_of()) } else { (right.lines[0].row, left.lines.view_of()) }
+        return for line in many {
+            if line.row == one && line.cells >= 2 {
+                break false
+            }
+        } else {
+            true
+        }
+    }
+    if l < 2 || r < 2 {
+        return false
+    }
+    // figures belong to the row they stand in
+    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
+        return false
+    }
+    let level = level_lines(left, right, em)
+    let few = std.num.min(l, r)
+    let apart = level * 2 < few
+    // code and the comments beside it
+    if !apart && (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
+        return false
+    }
+    // the cells of a row are short, however long the row
+    let prose = left.is_prose() && right.is_prose()
+    if in_step(left, right, em) || !apart && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
+        return false
+    }
+    // labels beside what they name: nearly every line stands level with one on the other side, and one
+    // side is much narrower. Read across, as rows
+    let (lw, rw) = (left.width(), right.width())
+    // labels are short, or else each of them, set apart by a blank line, starts where what it names
+    // starts; the lines of a narrow column of prose fill it, and its paragraphs start anywhere
+    let short = if lw < rw { left.fill() < 0.75 || starts_level(left, right, em) } else { right.fill() < 0.75 || starts_level(right, left, em) }
+    let labels_beside = level * 10 >= few * 9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && short
+    if prose && l >= 3 && r >= 3 && !labels_beside {
+        return true
+    }
+    // lines out of step were not set as rows
+    // but the head of a table has cells of a word or two on several lines
+    // and the labels of a form stand by what is filled in, if a little higher or lower
+    // and the lines of a column are set close together, not scattered over the page
+    if apart && l >= 3 && r >= 3 && ll >= 8 * l && rl >= 8 * r && left.labels * 2 < l && right.labels * 2 < r && left.is_block() && right.is_block() {
+        return true
+    }
+    // two blocks such as addresses: close-set lines, more on one side than on the other, far apart
+    let edge = left.lines[0].x1
+    for x in left.lines {
+        edge = std.f64.max(edge, x.x1)
+    }
+    let start = right.lines[0].x0
+    for x in right.lines {
+        start = std.f64.min(start, x.x0)
+    }
+    let close = left.is_close() && right.is_close()
+    // lines made of several cells are rows
+    let whole = left.stretches() == l && right.stretches() == r
+    // and so are many lines that all stand level with the other side; when unsure, rows: read
+    // across, nothing is put out of its place
+    let rows = level * 10 >= few * 9
+    whole && !rows && close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
+}
+
+/// Whether `s` is the short last line of the passage that `above` belongs to, set off from what
+/// comes `next`: it does not start a column.
+priv fn is_last_line(above: RowSpan, s: RowSpan, next: RowSpan, em: f64) -> bool {
+    let gap = s.top - above.bottom
+    let height = above.bottom - above.top
+    std.f64.abs(s.x0 - above.x0) < 0.5 * em && gap < 0.6 * height && std.f64.abs(s.bottom - s.top - height) < 0.15 * height && next.top - s.bottom > gap + 0.4 * em
+}
+
+/// The best boundary of a set of spans.
+priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
+    let em = sheet.body_size
+    // where rows have gaps, near the text on either side: columns share an edge
+    let places: Vec<f64> = []
+    for i in 1..spans.len() {
+        if places.len() > 60_000 {
+            break
+        }
+        let a = spans[i - 1]
+        let b = spans[i]
+        if a.row == b.row && !a.solid && !b.solid {
+            places.push(b.x0 - 0.3 * em)
+            places.push(a.x1 + 0.3 * em)
+        } else {
+            places.push(b.x0 - 0.3 * em)
+        }
+        if a.solid {
+            places.push(a.x1 + 0.3 * em)
+            places.push(a.x0 - 0.3 * em)
+        }
+    }
+    places.sort_by { a, b => order_of_values(a, b) }
+    let common: Vec<(f64, u64)> = []
+    let i: u64 = 0
+    while i < places.len() {
+        let j = i
+        while j < places.len() && places[j] - places[i] < 1.5 {
+            j += 1
+        }
+        common.push((places[i], j - i))
+        i = j
+    }
+    common.sort_by { a, b => if a.1 > b.1 { std.Ordering.Less } else if a.1 < b.1 { std.Ordering.Greater } else { order_of_values(a.0, b.0) } }
+    let sorted = spans.clone()
+    sorted.sort_by { a, b =>
+        let x = order_of_values(a.top + a.bottom, b.top + b.bottom)
+        if x == std.Ordering.Equal { order_of_values(a.x0, b.x0) } else { x }
+    }
+    // the rules that lie between each span and the one before it; both lists run down the page
+    let ruled: Vec<(u64, u64)> = []
+    let passed: u64 = 0
+    for i in 0..sorted.len() {
+        let middle = (sorted[i].top + sorted[i].bottom) * 0.5
+        let first = passed
+        while passed < sheet.rules.len() && sheet.rules[passed].pos < middle {
+            passed += 1
+        }
+        ruled.push((first, passed))
+    }
+    let best: Option<Cut> = .None
+    for w in sheet.walls {
+        let beside: Vec<RowSpan> = []
+        for s in sorted {
+            let middle = (s.top + s.bottom) * 0.5
+            if middle > w.start && middle < w.end {
+                beside.push(s)
+            }
+        }
+        let run = beside.view_of()
+        let through = for s in run {
+            if s.x0 < w.pos - 1.0 && s.x1 > w.pos + 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if through || run.len() < 3 {
+            continue
+        }
+        let (left, right) = sides_of(run, w.pos)
+        if are_walled(sheet, left, right, em) {
+            let (lt, lb) = left.reach()
+            let (rt, rb) = right.reach()
+            let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
+            let better = match best {
+                .Some(b) => shared > b.score
+                .None => shared > 0.0
+            }
+            if better {
+                best = .Some(Cut { x: w.pos, top: std.f64.min(lt, rt), bottom: std.f64.max(lb, rb), score: shared })
+            }
+        }
+    }
+    // a page of very many pieces is not worth as many tries
+    let tries: u64 = if sorted.len() > 20_000 { 8 } else { 48 }
+    for c in 0..std.num.min(common.len(), tries) {
+        let x = common[c].0
+        let narrow = narrow_rows(sorted.view_of(), x, em)
+        let from: u64 = 0
+        // the same, with what is left of the row that ended the stretch before
+        let mates: u64 = 0
+        let i: u64 = 0
+        while i <= sorted.len() {
+            let ends = i == sorted.len()
+            if !ends {
+                let s = sorted[i]
+                ends = s.x0 < x && s.x1 > x || narrow[i] || i > from && rule_across(sheet, x, em, ruled[i])
+            }
+            if ends {
+                let through = i < sorted.len() && (sorted[i].x0 < x && sorted[i].x1 > x || narrow[i])
+                // what else stands in the row that runs across is not part of a column either
+                let to = i
+                while through && to > from && sorted[to - 1].row == sorted[i].row {
+                    to -= 1
+                }
+                let found: Option<Cut> = .None
+                if to >= from + 2 {
+                    found = try_cut(sheet, sorted.view_of()[from..to], x, em, false)
+                }
+                if found is .None && i >= mates + 2 && (to < i || mates < from) {
+                    // in running text a line may bridge a narrow gutter, and the rest of its row
+                    // is still part of the columns
+                    found = try_cut(sheet, sorted.view_of()[mates..i], x, em, true)
+                }
+                if found is .Some(cut) {
+                    let better = match best {
+                        .Some(b) => cut.score > b.score
+                        .None => true
+                    }
+                    if better {
+                        best = .Some(cut)
+                    }
+                }
+                mates = if through { i + 1 } else { i }
+                // a span on the boundary is left out; after a rule the span starts the next stretch
+                from = i
+                while through && from < sorted.len() && sorted[from].row == sorted[i].row {
+                    from += 1
+                }
+                // a line that crosses the boundary yet ends far short of the rest of its row bridges
+                // no gutter: the boundary runs through its words, and its row is no part of columns
+                if through && i + 1 < sorted.len() && sorted[i + 1].row == sorted[i].row && sorted[i + 1].x0 - sorted[i].x1 > 2.0 * em {
+                    mates = from
+                }
+                if through && from + 1 < sorted.len() && is_last_line(sorted[i], sorted[from], sorted[from + 1], em) {
+                    from += 1
+                    mates = from
+                }
+                if from > i {
+                    i = from - 1
+                }
+            }
+            i += 1
+        }
+    }
+    best
+}
+
+/// The labels that end just before `x` with the rest of their row just after it, much closer than the
+/// rows around them are set apart there: a question and its answer, one line across the boundary.
+/// Half the gap of the rows that come closest, as full lines of a column do (short lines stand further
+/// off and say nothing of the gutter), and less than a gutter is ever made of.
+priv fn narrow_rows(sorted: [RowSpan], x: f64, em: f64) -> Vec<bool> {
+    let marks: Vec<bool> = Vec.filled(sorted.len(), false)
+    let gaps: Vec<f64> = []
+    for i in 1..sorted.len() {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if a.row == b.row && a.x1 <= x && b.x0 > x {
+            gaps.push(b.x0 - a.x1)
+        }
+    }
+    if gaps.len() < 3 {
+        return marks
+    }
+    let ordered = gaps.clone()
+    ordered.sort_by { a, b => order_of_values(a, b) }
+    let usual = ordered[ordered.len() / 4]
+    for i in 1..sorted.len() {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if a.label && a.row == b.row && a.x1 <= x && b.x0 > x && b.x0 - a.x1 < 0.5 * usual && b.x0 - a.x1 < 1.5 * em {
+            marks[i - 1] = true
+        }
+    }
+    marks
+}
+
+/// Whether one of the rules `range` runs across `x`: what is above it is read before what is below.
+priv fn rule_across(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
+    for k in range.0..range.1 {
+        if sheet.rules[k].start < x - 2.0 * em && sheet.rules[k].end > x + 2.0 * em {
+            return true
+        }
+    }
+    false
+}
+
+priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
+    let left = Flank {}
+    let right = Flank {}
+    for s in run {
+        if (s.x0 + s.x1) * 0.5 <= x {
+            left.add(s)
+        } else {
+            right.add(s)
+        }
+    }
+    (left, right)
+}
+
+/// Whether the blocks on the two sides of a vertical rule are read one after the other: the rule says
+/// so, unless the lines stand level as the cells of a table do.
+priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
+    let l = left.lines.len()
+    let r = right.lines.len()
+    if l == 0 || r == 0 || l + r < 3 || left.solid + right.solid > 0 {
+        return false
+    }
+    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
+        return false
+    }
+    are_columns(sheet, left, right, em) || level_lines(left, right, em) * 2 <= std.num.min(l, r)
+}
+
+/// Whether what follows the boundary in most rows that cross it is a figure: a column of a table, even
+/// when another block of text stands further right.
+priv fn is_figure_column(run: [RowSpan], x: f64, prose: bool) -> bool {
+    let rows: u64 = 0
+    let figures: u64 = 0
+    // strips come by height, those of one row close together
+    for i in 0..run.len() {
+        let s = run[i]
+        if s.x0 < x {
+            continue
+        }
+        let crosses = false
+        let nearest = true
+        let from = if i > 12 { i - 12 } else { 0 }
+        for k in from..std.num.min(run.len(), i + 13) {
+            if k != i && run[k].row == s.row {
+                if run[k].x0 < x {
+                    crosses = true
+                } else if run[k].x0 < s.x0 {
+                    nearest = false
+                }
+            }
+        }
+        if crosses && nearest {
+            rows += 1
+            if s.digits > 0 && s.digits * 10 >= s.letters * 6 {
+                figures += 1
+            }
+        }
+    }
+    // the head of a table has a single row of figures under it
+    if prose { figures >= 2 && figures * 2 >= rows } else { figures > 0 && figures * 8 >= rows }
+}
+
+/// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
+priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> Option<Cut> {
+    // most places have text on one side only
+    let lefts: u64 = 0
+    for s in run {
+        if (s.x0 + s.x1) * 0.5 <= x {
+            lefts += 1
+        }
+    }
+    if lefts == 0 || lefts == run.len() {
+        return .None
+    }
+    let from: u64 = 0
+    let to = run.len()
+    // one or two lines set well apart at an end belong to the page, not to a column
+    let k: u64 = 0
+    while k + 1 < to && k < 3 {
+        if run[k + 1].top - run[k].bottom > 2.5 * em && !run[k].solid {
+            from = k + 1
+        }
+        k += 1
+    }
+    k = to
+    while k > from + 1 && to - k < 3 {
+        k -= 1
+        if run[k].top - run[k - 1].bottom > 2.5 * em && !run[k].solid {
+            to = k
+            break
+        }
+    }
+    let (left, right) = sides_of(run[from..to], x)
+    if prose && !(left.is_prose() && right.is_prose()) {
+        return .None
+    }
+    if !are_columns(sheet, left, right, em) || is_figure_column(run[from..to], x, left.is_prose() && right.is_prose()) {
+        return .None
+    }
+    let (lt, lb) = left.reach()
+    let (rt, rb) = right.reach()
+    let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
+    if shared <= 0.0 {
+        return .None
+    }
+    .Some(Cut { x, top: std.f64.min(lt, rt), bottom: std.f64.max(lb, rb), score: shared })
+}
+
+priv fn Flank.reach(s: Flank) -> (f64, f64) {
+    let top = s.lines[0].top
+    let bottom = s.lines[0].bottom
+    for l in s.lines {
+        top = std.f64.min(top, l.top)
+        bottom = std.f64.max(bottom, l.bottom)
+    }
+    (top, bottom)
+}
+
+// ---- Order ----
+
+priv fn extent(sheet: Sheet, members: Vec<u32>) -> (f64, f64) {
+    let top: f64 = 1000000000.0
+    let bottom: f64 = -1000000000.0
+    for m in members {
+        top = std.f64.min(top, sheet.pieces[m.to_u64()].top)
+        bottom = std.f64.max(bottom, sheet.pieces[m.to_u64()].bottom)
+    }
+    (top, bottom)
+}
+
+/// Moves to `below` the lines at the end of `side` that start after a blank line, lower than the
+/// other side, which ends at `beside`: they open the block below, as a heading over the text
+/// that follows it does, and are read after both sides. The first line always stays.
+priv fn move_tail(sheet: Sheet, mut side: Vec<u32>, mut below: Vec<u32>, beside: f64, near: f64) {
+    let sorted: Vec<u32> = side.view_of().to_vec()
+    sorted.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].top, sheet.pieces[b.to_u64()].top) }
+    let reach = sheet.pieces[sorted[0].to_u64()].bottom
+    let from: f64 = 1000000000.0
+    for m in sorted {
+        let p = sheet.pieces[m.to_u64()]
+        if p.top > beside && p.top - reach > near {
+            from = p.top
+            break
+        }
+        reach = std.f64.max(reach, p.bottom)
+    }
+    let kept: Vec<u32> = []
+    for m in side {
+        if sheet.pieces[m.to_u64()].top >= from {
+            below.push(m)
+        } else {
+            kept.push(m)
+        }
+    }
+    side = kept
+}
+
+/// Appends the rows of `members` in reading order.
+pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading) {
+    if members.len() == 0 {
+        return
+    }
+    let em = sheet.body_size
+    let local: Vec<u32> = []
+    let rows = rows_of(sheet, members, mut local)
+    let cut: Option<Cut> = .None
+    // pages nest a handful of times; the limit bounds hostile ones
+    if depth < 24 && rows.len() > 1 {
+        cut = find_cut(sheet, spans_of(sheet, local.view_of(), rows.view_of()))
+    }
+    if cut is .Some(c) {
+        let above: Vec<u32> = []
+        let left: Vec<u32> = []
+        let right: Vec<u32> = []
+        let below: Vec<u32> = []
+        for m in members {
+            let p = sheet.pieces[m.to_u64()]
+            let middle = (p.top + p.bottom) * 0.5
+            if middle < c.top {
+                above.push(m)
+            } else if middle > c.bottom {
+                below.push(m)
+            } else if (p.x0 + p.x1) * 0.5 <= c.x {
+                left.push(m)
+            } else {
+                right.push(m)
+            }
+        }
+        if left.len() > 0 && right.len() > 0 {
+            out.cuts += 1
+            read_in_order(sheet, above.view_of(), depth + 1, mut out)
+            out.breaks.push(out.rows.len())
+            // a side that ends just above the text below, within a line's gap, runs on into it: lines
+            // of it set apart from the rest by a blank line belong to that text. A side that reaches
+            // further down sits beside that text and keeps its lines.
+            let near = 0.8 * em
+            if below.len() > 0 {
+                let next = extent(sheet, below).0
+                let left_gap = next - extent(sheet, left).1
+                let right_gap = next - extent(sheet, right).1
+                if left_gap < near && left_gap > -0.5 * near {
+                    move_tail(sheet, mut left, mut below, extent(sheet, right).1, near)
+                } else if right_gap < near && right_gap > -0.5 * near {
+                    move_tail(sheet, mut right, mut below, extent(sheet, left).1, near)
+                }
+            }
+            let (left_top, left_bottom) = extent(sheet, left)
+            let (right_top, right_bottom) = extent(sheet, right)
+            let next = extent(sheet, below).0
+            // text beside a picture's caption that runs on below it: the caption must not cut it in two
+            if below.len() > 0 && next - left_bottom < near && next - right_bottom > 2.0 * em && left_top < right_bottom {
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                for m in below {
+                    left.push(m)
+                }
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+                return
+            }
+            if below.len() > 0 && next - right_bottom < near && next - left_bottom > 2.0 * em && right_top < left_bottom {
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                for m in below {
+                    right.push(m)
+                }
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+                return
+            }
+            if sheet.rtl {
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+            } else {
+                read_in_order(sheet, left.view_of(), depth + 1, mut out)
+                out.breaks.push(out.rows.len())
+                read_in_order(sheet, right.view_of(), depth + 1, mut out)
+            }
+            out.breaks.push(out.rows.len())
+            read_in_order(sheet, below.view_of(), depth + 1, mut out)
+            return
+        }
+    }
+    for r in rows {
+        if r.stands == STANDS_FRAME {
+            out.breaks.push(out.rows.len())
+            read_in_order(sheet, sheet.inside[r.index].view_of(), depth + 1, mut out)
+            out.breaks.push(out.rows.len())
+            continue
+        }
+        let moved = r
+        moved.first = out.order.len()
+        for m in r.first..r.first + r.count {
+            out.order.push(local[m])
+        }
+        out.rows.push(moved)
+    }
+}
+
+/// Moves the notes at the foot of a column behind the rest of the page: the text of the column
+/// goes on in the next one. They are smaller than the text, and a rule or their mark shows where
+/// they start.
+pub fn move_notes(sheet: Sheet, mut reading: Reading) {
+    let em = sheet.body_size
+    let n = reading.rows.len()
+    let edges: Vec<u64> = [0]
+    for b in reading.breaks {
+        if b > edges[edges.len() - 1] && b < n {
+            edges.push(b)
+        }
+    }
+    edges.push(n)
+    // (first, end) of each group of notes
+    let notes: Vec<(u64, u64)> = []
+    for e in 0..edges.len() - 1 {
+        let from = edges[e]
+        let to = edges[e + 1]
+        let k = to
+        while k > from && reading.rows[k - 1].stands == STANDS_WORD && reading.rows[k - 1].size <= 0.93 * em {
+            k -= 1
+        }
+        if k == to || k == from || to == n || reading.rows[k - 1].stands != STANDS_WORD || std.f64.abs(reading.rows[k - 1].size - em) > 0.07 * em {
+            continue
+        }
+        // only when the text goes on higher up, in another column
+        if reading.rows[to].top > reading.rows[k].top {
+            continue
+        }
+        let head = reading.rows[k]
+        let above = reading.rows[k - 1].bottom
+        let ruled = for r in sheet.rules {
+            if r.pos >= above - 0.2 * em && r.pos <= head.top + 0.5 * em && r.start < head.x1 && r.end > head.x0 {
+                break true
+            }
+        } else {
+            false
+        }
+        let first = sheet.pieces[reading.order[head.first].to_u64()]
+        let c = sheet.text[first.at]
+        let marked = (is_digit(c) || c == '*' || c == 0xe2 && first.len == 3) && head.top - above > 0.4 * em
+        if ruled || marked {
+            notes.push((k, to))
+        }
+    }
+    if notes.len() == 0 {
+        return
+    }
+    let rows: Vec<Row> = []
+    let breaks: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..n {
+        while next < notes.len() && i >= notes[next].1 {
+            next += 1
+        }
+        if edges.contains(i) {
+            breaks.push(rows.len())
+        }
+        if next < notes.len() && i >= notes[next].0 {
+            continue
+        }
+        rows.push(reading.rows[i])
+    }
+    for group in notes {
+        breaks.push(rows.len())
+        for i in group.0..group.1 {
+            rows.push(reading.rows[i])
+        }
+    }
+    reading.rows = move rows
+    reading.breaks = move breaks
+}
+
+// ---- What stands apart ----
+
+/// The vertical rules that divide blocks of text: as high as three lines at least. A page full of
+/// them is a form or a drawing.
+pub fn collect_walls(page: PageContent, em: f64, mut out: Vec<Edge>) {
+    for s in page.shapes {
+        if s.kind == SHAPE_CURVE || s.bottom - s.top < 3.0 * em || s.x1 - s.x0 > 0.4 * em {
+            continue
+        }
+        let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
+        let stroked = s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if filled || stroked {
+            if out.len() >= 40 {
+                out.clear()
+                return
+            }
+            out.push(Edge { pos: (s.x0 + s.x1) * 0.5, start: s.top, end: s.bottom })
+        }
+    }
+}
+
+/// Puts a large initial back on its word. The lines that run beside it are taken to start where it
+/// does, or they would look indented.
+pub fn join_initials(mut sheet: Sheet) {
+    let n = sheet.pieces.len()
+    let em = sheet.body_size
+    let joined: u64 = 0
+    for i in 0..n {
+        let cap = sheet.pieces[i]
+        // one letter, as high as two lines
+        let first = if cap.len > 0 { sheet.text[cap.at] } else { 0 }
+        // with no text of its own it is the ghost of an initial that already is part of its word
+        let ghost = cap.len == 0
+        let one = ghost || cap.len == 1 && is_letter(first) || cap.len == 2 && first >= 0xc3 && first < 0xe0
+        if cap.stands != STANDS_WORD || !one || cap.size < 1.8 * em || cap.size > 8.0 * em || joined >= 20 {
+            continue
+        }
+        let best: Option<u64> = .None
+        let beside: Vec<u64> = []
+        for k in 0..n {
+            let p = sheet.pieces[k]
+            let middle = (p.top + p.bottom) * 0.5
+            if k == i || p.stands != STANDS_WORD || p.size > 0.7 * cap.size || p.x0 < cap.x1 - 0.5 * em || p.x0 > cap.x1 + 1.2 * em || middle < cap.top || middle > cap.bottom {
+                continue
+            }
+            // only what starts its line: further down the text runs under the initial
+            let inner = for j in 0..n {
+                let q = sheet.pieces[j]
+                if j != i && j != k && q.len > 0 && q.x1 <= p.x0 + 0.5 && q.x0 > cap.x0 - 0.5 * em && std.f64.abs(q.bottom - p.bottom) < 0.3 * em {
+                    break true
+                }
+            } else {
+                false
+            }
+            if inner {
+                continue
+            }
+            beside.push(k)
+            let higher = match best {
+                .Some(b) => p.top < sheet.pieces[b].top
+                .None => true
+            }
+            if higher {
+                best = .Some(k)
+            }
+        }
+        if ghost {
+            for k in beside {
+                sheet.pieces[k].x0 = cap.x0
+            }
+            continue
+        }
+        if best is .Some(b) && beside.len() >= 2 {
+            let p = sheet.pieces[b]
+            if !is_letter(sheet.text[p.at]) && sheet.text[p.at] < 0x80 {
+                continue
+            }
+            let at = sheet.text.len()
+            for c in cap.at..cap.at + cap.len {
+                sheet.text.push(sheet.text[c])
+            }
+            for c in p.at..p.at + p.len {
+                sheet.text.push(sheet.text[c])
+            }
+            sheet.pieces[b].at = at
+            sheet.pieces[b].len = p.len + cap.len
+            for k in beside {
+                sheet.pieces[k].x0 = cap.x0
+            }
+            sheet.pieces[i].len = 0
+            joined += 1
+        }
+    }
+}
+
+/// The horizontal rules of the page, thin rectangles included.
+pub fn collect_rules(page: PageContent, mut sheet: Sheet) {
+    let em = sheet.body_size
+    long_edges(page, em, 0.4 * em, mut sheet.rules)
+    long_edges(page, em, 3.5 * em, mut sheet.edges)
+}
+
+/// The lower edges of the shapes no higher than `high`, down the page.
+pub fn long_edges(page: PageContent, em: f64, high: f64, mut out: Vec<Edge>) {
+    for s in page.shapes {
+        if s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > high {
+            continue
+        }
+        let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
+        let stroked = s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if filled || stroked {
+            // more rules than lines of text fit on a page are a drawing
+            if out.len() >= 400 {
+                out.clear()
+                return
+            }
+            out.push(Edge { pos: if s.bottom - s.top > 0.4 * em { s.bottom } else { (s.top + s.bottom) * 0.5 }, start: s.x0, end: s.x1 })
+        }
+    }
+    out.sort_by { a, b => order_of_values(a.pos, b.pos) }
+}
+
+priv fn holds(outer: Box4, inner: Box4) -> bool {
+    inner.x0 >= outer.x0 - 1.0 && inner.x1 <= outer.x1 + 1.0 && inner.y0 >= outer.y0 - 1.0 && inner.y1 <= outer.y1 + 1.0
+}
+
+/// Finds the frames and tinted panels that hold text of their own, and puts a stand-in for each
+/// among the pieces. Returns the pieces of the page outside them.
+pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) -> Vec<u32> {
+    let em = sheet.body_size
+    let sheet_area = page.geometry.width * page.geometry.height
+    let boxes: Vec<Box4> = []
+    for s in page.shapes {
+        let w = s.x1 - s.x0
+        let h = s.bottom - s.top
+        // wide enough for a few words and high enough for two lines; most of the page is no box
+        if s.kind == SHAPE_LINE || w < 8.0 * em || h < 2.5 * em || w * h > 0.7 * sheet_area {
+            continue
+        }
+        let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
+        let stroked = s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if !filled && !stroked {
+            continue
+        }
+        let box = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
+        let known = for b in boxes {
+            if holds(b, box) && holds(box, b) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            boxes.push(box)
+        }
+        // a form or a drawing, whose boxes are not things to read one by one
+        if boxes.len() > 40 {
+            return members.clone()
+        }
+    }
+    // the largest first, so that a box comes before those inside it
+    boxes.sort_by { a, b => order_of_values((b.x1 - b.x0) * (b.y1 - b.y0), (a.x1 - a.x0) * (a.y1 - a.y0)) }
+    let kept: Vec<Box4> = []
+    for b in boxes {
+        let letters: u64 = 0
+        let digits: u64 = 0
+        let cut = false
+        let top = b.y1
+        let bottom = b.y0
+        let outside = false
+        for m in members {
+            let p = sheet.pieces[m.to_u64()]
+            let cx = (p.x0 + p.x1) * 0.5
+            let cy = (p.top + p.bottom) * 0.5
+            let within = cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1
+            if within {
+                letters += p.len
+                if p.stands == STANDS_WORD {
+                    // a table's stand-in has no text of its own
+                    digits += count_digits(sheet.text.view_of()[p.at..p.at + p.len])
+                }
+                top = std.f64.min(top, p.top)
+                bottom = std.f64.max(bottom, p.bottom)
+                if p.x0 < b.x0 - 1.0 || p.x1 > b.x1 + 1.0 {
+                    cut = true
+                }
+            } else {
+                outside = true
+                // a word that starts outside runs through the edge
+                if cy > b.y0 && cy < b.y1 && p.x0 < b.x1 - em && p.x1 > b.x0 + em {
+                    cut = true
+                }
+            }
+        }
+        // a tinted column of a table holds figures that belong to the rows it crosses
+        if letters >= 20 && digits * 2 <= letters && !cut && outside && bottom - top > 1.8 * em {
+            let crosses = for k in kept {
+                let apart = b.x0 >= k.x1 - 1.0 || b.x1 <= k.x0 + 1.0 || b.y0 >= k.y1 - 1.0 || b.y1 <= k.y0 + 1.0
+                if !apart && !holds(k, b) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !crosses {
+                kept.push(b)
+            }
+        }
+    }
+    if kept.len() == 0 {
+        return members.clone()
+    }
+    // each piece goes to the smallest box around it, which comes last; each box to the one around it
+    let free: Vec<u32> = []
+    for _ in kept {
+        sheet.inside.push([])
+    }
+    for m in members {
+        let p = sheet.pieces[m.to_u64()]
+        let cx = (p.x0 + p.x1) * 0.5
+        let cy = (p.top + p.bottom) * 0.5
+        let home = kept.len()
+        for k in 0..kept.len() {
+            let b = kept[k]
+            if cx > b.x0 && cx < b.x1 && cy > b.y0 && cy < b.y1 {
+                home = k
+            }
+        }
+        if home < kept.len() {
+            sheet.inside[home].push(m)
+        } else {
+            free.push(m)
+        }
+    }
+    for k in 0..kept.len() {
+        let b = kept[k]
+        let at = sheet.pieces.len().to_u32()
+        sheet.pieces.push(Fragment { x0: b.x0, x1: b.x1, top: b.y0, bottom: b.y1, size: em, bold: false, mono: false, at: k, len: 0, rtl: false, stands: STANDS_FRAME })
+        let home = kept.len()
+        for o in 0..k {
+            if holds(kept[o], b) {
+                home = o
+            }
+        }
+        if home < kept.len() {
+            sheet.inside[home].push(at)
+        } else {
+            free.push(at)
+        }
+    }
+    sheet.frames = move kept
+    free
+}

@@ -1,343 +1,18 @@
-// A page as Markdown: headings, paragraphs, lists and tables in reading order.
+// A page as Markdown: headings, paragraphs, lists, code and tables in reading order.
 //
-// Words are grouped into rows by their vertical position. Columns are found by looking for a gutter
-// that a run of rows leaves empty; each column is read down before the next. Tables are the ruled
-// ones; their words leave the flow. Sizes are compared with the size most of the page is set in.
+// `layout.blood` finds the order and `blocks.blood` the paragraphs and headings; here the pieces are
+// collected from the page's words and the blocks are written out. Tables are those of `tables.blood`;
+// their words leave the flow. No word of the page is left out, except those that cannot be seen.
 namespace pdfblood
 
-/// A word with what Markdown needs to know about it.
-@derive(Copy)
-priv struct Fragment {
-    x0: f64
-    x1: f64
-    top: f64
-    bottom: f64
-    size: f64
-    bold: bool
-    mono: bool
-    at: u64
-    len: u64
-    /// Written right to left.
-    rtl: bool
-}
-
-/// A row of pieces: `count` entries of the order list from `first`.
-@derive(Copy)
-priv struct Row {
-    first: u64
-    count: u64
-    x0: f64
-    x1: f64
-    top: f64
-    bottom: f64
-    size: f64
-    bold: bool
-}
-
-/// A block of the output, placed by its position in reading order.
-priv struct Sheet {
-    pieces: Vec<Fragment> = []
-    text: Vec<u8> = []
-    body_size: f64 = 10.0
-    /// The share of the page's characters set in each size.
-    sizes: Vec<(f64, f64)> = []
-}
-
-priv fn order_of_values(a: f64, b: f64) -> std.Ordering {
-    if a < b {
-        std.Ordering.Less
-    } else if a > b {
-        std.Ordering.Greater
-    } else {
-        std.Ordering.Equal
-    }
-}
-
-/// Groups `members` into rows from the top: a piece joins a row when its middle lies inside it.
-priv fn rows_of(sheet: Sheet, members: [u32], mut order: Vec<u32>) -> Vec<Row> {
-    let sorted: Vec<u32> = members.to_vec()
-    sorted.sort_by { a, b =>
-        let p = sheet.pieces[a.to_u64()]
-        let q = sheet.pieces[b.to_u64()]
-        let x = order_of_values(p.top + p.bottom, q.top + q.bottom)
-        if x == std.Ordering.Equal { order_of_values(p.x0, q.x0) } else { x }
-    }
-    let rows: Vec<Row> = []
-    let i: u64 = 0
-    while i < sorted.len() {
-        let head = sheet.pieces[sorted[i].to_u64()]
-        let top = head.top
-        let bottom = head.bottom
-        let j = i + 1
-        while j < sorted.len() {
-            let p = sheet.pieces[sorted[j].to_u64()]
-            // on the same row when at least half of the lower of the two overlaps
-            let overlap = std.f64.min(bottom, p.bottom) - std.f64.max(top, p.top)
-            if overlap < 0.5 * std.f64.min(bottom - top, p.bottom - p.top) {
-                break
-            }
-            top = std.f64.min(top, p.top)
-            bottom = std.f64.max(bottom, p.bottom)
-            j += 1
-        }
-        let line: Vec<u32> = []
-        for k in i..j {
-            line.push(sorted[k])
-        }
-        line.sort_by { a, b => order_of_values(sheet.pieces[a.to_u64()].x0, sheet.pieces[b.to_u64()].x0) }
-        let first = order.len()
-        let x0 = sheet.pieces[line[0].to_u64()].x0
-        let x1 = sheet.pieces[line[0].to_u64()].x1
-        let size: f64 = 0.0
-        let bold: u64 = 0
-        let letters: u64 = 0
-        for m in line {
-            let p = sheet.pieces[m.to_u64()]
-            x0 = std.f64.min(x0, p.x0)
-            x1 = std.f64.max(x1, p.x1)
-            size = std.f64.max(size, p.size)
-            letters += p.len
-            if p.bold {
-                bold += p.len
-            }
-            order.push(m)
-        }
-        rows.push(Row { first, count: line.len(), x0, x1, top, bottom, size, bold: bold * 10 >= letters * 8 })
-        i = j
-    }
-    rows
-}
-
-/// The widest gap inside a row, if at least `least`.
-priv fn row_gaps(sheet: Sheet, order: [u32], row: Row, least: f64, mut out: Vec<(f64, f64)>) {
-    let reach = sheet.pieces[order[row.first].to_u64()].x1
-    for k in row.first + 1..row.first + row.count {
-        let p = sheet.pieces[order[k].to_u64()]
-        if p.x0 - reach >= least {
-            out.push((reach, p.x0))
-        }
-        reach = std.f64.max(reach, p.x1)
-    }
-}
-
-/// Whether nothing of the row lies on `x`.
-priv fn clear_at(sheet: Sheet, order: [u32], row: Row, x: f64) -> bool {
-    for k in row.first..row.first + row.count {
-        let p = sheet.pieces[order[k].to_u64()]
-        if p.x0 < x && p.x1 > x {
-            return false
-        }
-    }
-    true
-}
-
-@derive(Copy)
-priv struct Gutter {
-    x: f64
-    from: u64
-    to: u64
-    score: u64
-}
-
-/// The best column boundary of a block: a place that a long run of rows leaves empty, with several
-/// rows on each side of it.
-priv fn find_gutter(sheet: Sheet, order: [u32], rows: [Row], em: f64) -> Option<Gutter> {
-    let candidates: Vec<(f64, f64)> = []
-    for r in rows {
-        if candidates.len() > 2000 {
-            break
-        }
-        row_gaps(sheet, order, r, 1.0 * em, mut candidates)
-    }
-    let xs: Vec<f64> = []
-    for c in candidates {
-        xs.push((c.0 + c.1) * 0.5)
-    }
-    xs.sort_by { a, b => order_of_values(a, b) }
-    let low = 1000000000.0f64
-    let high = -1000000000.0f64
-    for r in rows {
-        low = std.f64.min(low, r.x0)
-        high = std.f64.max(high, r.x1)
-    }
-    let best: Option<Gutter> = .None
-    let previous = -1000000000.0f64
-    let tried: u64 = 0
-    for x in xs {
-        if x - previous < 2.0 || tried >= 60 {
-            continue
-        }
-        // a column takes a fair share of the width
-        if x - low < 0.2 * (high - low) || high - x < 0.2 * (high - low) {
-            continue
-        }
-        previous = x
-        tried += 1
-        let from: u64 = 0
-        let i: u64 = 0
-        while i <= rows.len() {
-            if i == rows.len() || !clear_at(sheet, order, rows[i], x) {
-                if i > from {
-                    let left: u64 = 0
-                    let right: u64 = 0
-                    let both: u64 = 0
-                    let left_letters: u64 = 0
-                    let right_letters: u64 = 0
-                    for k in from..i {
-                        let r = rows[k]
-                        let l: u64 = 0
-                        let t: u64 = 0
-                        for m in r.first..r.first + r.count {
-                            let p = sheet.pieces[order[m].to_u64()]
-                            if p.x1 <= x {
-                                l += p.len
-                            } else {
-                                t += p.len
-                            }
-                        }
-                        if l > 0 {
-                            left += 1
-                            left_letters += l
-                        }
-                        if t > 0 {
-                            right += 1
-                            right_letters += t
-                        }
-                        if l > 0 && t > 0 {
-                            both += 1
-                        }
-                    }
-                    // prose on both sides: enough rows, and rows that are not single labels
-                    if left >= 4 && right >= 4 && left_letters >= 18 * left && right_letters >= 18 * right {
-                        let score = left + right
-                        let better = match best {
-                            .Some(b) => score > b.score
-                            .None => true
-                        }
-                        if better {
-                            best = .Some(Gutter { x, from, to: i, score })
-                        }
-                    }
-                }
-                from = i + 1
-            }
-            i += 1
-        }
-    }
-    best
-}
-
-/// Appends the rows of `members` in reading order, column by column.
-priv fn reading_order(sheet: Sheet, members: [u32], depth: u64, mut order: Vec<u32>, mut out: Vec<Row>, mut breaks: Vec<u64>) {
-    if members.len() == 0 {
-        return
-    }
-    let local: Vec<u32> = []
-    let rows = rows_of(sheet, members, mut local)
-    let gutter: Option<Gutter> = .None
-    if depth < 3 {
-        gutter = find_gutter(sheet, local.view_of(), rows.view_of(), sheet.body_size)
-    }
-    if gutter is .Some(g) {
-        let above: Vec<u32> = []
-        let left: Vec<u32> = []
-        let right: Vec<u32> = []
-        let below: Vec<u32> = []
-        for k in 0..rows.len() {
-            let r = rows[k]
-            for m in r.first..r.first + r.count {
-                let index = local[m]
-                if k < g.from {
-                    above.push(index)
-                } else if k >= g.to {
-                    below.push(index)
-                } else if sheet.pieces[index.to_u64()].x1 <= g.x {
-                    left.push(index)
-                } else {
-                    right.push(index)
-                }
-            }
-        }
-        reading_order(sheet, above.view_of(), depth, mut order, mut out, mut breaks)
-        breaks.push(out.len())
-        reading_order(sheet, left.view_of(), depth + 1, mut order, mut out, mut breaks)
-        breaks.push(out.len())
-        reading_order(sheet, right.view_of(), depth + 1, mut order, mut out, mut breaks)
-        breaks.push(out.len())
-        reading_order(sheet, below.view_of(), depth, mut order, mut out, mut breaks)
-        return
-    }
-    for r in rows {
-        let first = order.len()
-        for m in r.first..r.first + r.count {
-            order.push(local[m])
-        }
-        let moved = r
-        moved.first = first
-        out.push(moved)
-    }
-}
-
-/// How much of the page is set in (about) this size.
-priv fn share_of(sizes: Vec<(f64, f64)>, size: f64) -> f64 {
-    let share: f64 = 0.0
-    for s in sizes {
-        if std.f64.abs(s.0 - size) <= 0.3 {
-            share += s.1
-        }
-    }
-    share
-}
-
-priv fn size_shares(pieces: Vec<Fragment>) -> Vec<(f64, f64)> {
-    let out: Vec<(f64, f64)> = []
-    let total: u64 = 0
-    for p in pieces {
-        total += p.len
-    }
-    for p in pieces {
-        let s = std.f64.round(p.size * 2.0) * 0.5
-        let share = p.len.to_f64() / total.to_f64()
-        let found = for i in 0..out.len() {
-            if out[i].0 == s {
-                out[i] = (s, out[i].1 + share)
-                break true
-            }
-        } else {
-            false
-        }
-        if !found && out.len() < 256 {
-            out.push((s, share))
-        }
-    }
-    out
-}
-
-/// The size most characters are set in.
+/// The size of the page's text.
 priv fn body_size(pieces: Vec<Fragment>) -> f64 {
     let sizes: Vec<(f64, u64)> = []
     for p in pieces {
-        let s = std.f64.round(p.size * 2.0) * 0.5
-        sizes.push((s, p.len))
+        let size = std.f64.round(p.size * 2.0) * 0.5
+        count_size(mut sizes, size, p.len)
     }
-    if sizes.len() == 0 {
-        return 10.0
-    }
-    sizes.sort_by { a, b => order_of_values(a.0, b.0) }
-    let best = sizes[0].0
-    let most: u64 = 0
-    let run: u64 = 0
-    for i in 0..sizes.len() {
-        run += sizes[i].1
-        if i + 1 == sizes.len() || sizes[i + 1].0 != sizes[i].0 {
-            if run > most {
-                most = run
-                best = sizes[i].0
-            }
-            run = 0
-        }
-    }
-    if best > 1.0 { best } else { 10.0 }
+    main_size(sizes)
 }
 
 /// Escapes what Markdown would read as structure at the start of a line.
@@ -347,281 +22,16 @@ priv fn push_line_start(mut out: std.bytes.Bytes, t: [u8]) {
     }
 }
 
-/// The length of the list marker a line starts with, and whether it is numbered.
-priv fn list_marker(t: [u8]) -> Option<(u64, bool)> {
-    let n = t.len()
-    if n == 0 {
-        return .None
-    }
-    // bullet characters: • ◦ ▪ ‣ ● ○ ■ □ ➢ ►, the private-use bullets of symbol fonts, and - * ·
-    if t[0] == 0xe2 && n >= 3 {
-        if (t[1] == 0x80 && (t[2] == 0xa2 || t[2] == 0xa3)) || (t[1] == 0x97 && (t[2] == 0xa6 || t[2] == 0x8f || t[2] == 0x8b)) || (t[1] == 0x96 && (t[2] == 0xaa || t[2] == 0xa0 || t[2] == 0xa1 || t[2] == 0xba)) || (t[1] == 0x9e && t[2] == 0xa2) {
-            return .Some((3, false))
-        }
-    }
-    if t[0] == 0xef && n >= 3 && (t[1] == 0x82 || t[1] == 0x83) {
-        return .Some((3, false))
-    }
-    if n >= 2 && t[0] == 0xc2 && t[1] == 0xb7 {
-        return .Some((2, false))
-    }
-    if (t[0] == '-' || t[0] == '*') && (n == 1 || t[1] == ' ') {
-        // `* * *` divides sections
-        for c in t {
-            if c != '*' && c != '-' && c != ' ' {
-                return .Some((1, false))
-            }
-        }
-        return .None
-    }
-    // `[12]`, as reference lists number their entries
-    if t[0] == '[' {
-        let k: u64 = 1
-        while k < n && k < 5 && is_digit(t[k]) {
-            k += 1
-        }
-        if k > 1 && k < n && t[k] == ']' && (k + 1 == n || t[k + 1] == ' ') {
-            return .Some((k + 1, true))
-        }
-    }
-    let i: u64 = 0
-    while i < n && i < 3 && is_digit(t[i]) {
-        i += 1
-    }
-    if i > 0 && i < n && (t[i] == '.' || t[i] == ')') && (i + 1 == n || t[i + 1] == ' ') {
-        return .Some((i + 1, true))
-    }
-    .None
-}
-
-priv fn widest_row_gap(sheet: Sheet, order: [u32], row: Row) -> f64 {
-    let widest: f64 = 0.0
-    let reach = sheet.pieces[order[row.first].to_u64()].x1
-    for k in row.first + 1..row.first + row.count {
-        let p = sheet.pieces[order[k].to_u64()]
-        widest = std.f64.max(widest, p.x0 - reach)
-        reach = std.f64.max(reach, p.x1)
-    }
-    widest
-}
-
-priv fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>) {
-    if out.len() > 0 {
-        out.push(' ')
-    }
-    for i in p.at..p.at + p.len {
-        out.push(sheet.text[i])
-    }
-}
-
-/// The row's words; a row mostly in a right to left script reads from the right, its other words
-/// keeping their order among themselves.
-priv fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
-    let rtl: u64 = 0
-    for k in row.first..row.first + row.count {
-        if sheet.pieces[order[k].to_u64()].rtl {
-            rtl += 1
-        }
-    }
-    if rtl * 2 <= row.count {
-        for k in row.first..row.first + row.count {
-            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
-        }
-        return
-    }
-    let k = row.first + row.count
-    while k > row.first {
-        k -= 1
-        if sheet.pieces[order[k].to_u64()].rtl {
-            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
-            continue
-        }
-        let from = k
-        while from > row.first && !sheet.pieces[order[from - 1].to_u64()].rtl {
-            from -= 1
-        }
-        for i in from..k + 1 {
-            push_fragment(sheet, sheet.pieces[order[i].to_u64()], mut out)
-        }
-        k = from
-    }
-}
-
-/// Whether the line could be a title: words, not a page or telephone number, and not the caption
-/// of a figure or table.
-priv fn title_like(line: [u8]) -> bool {
-    let letters: u64 = 0
-    let figures: u64 = 0
-    for i in 0..line.len() {
-        let c = line[i]
-        // the lead byte of a letter of any script; 0xe2 starts punctuation and symbols, and from
-        // U+2E80 the radicals of Chinese
-        if is_letter(c) || (c >= 0xc3 && c < 0xf5 && (c != 0xe2 || (i + 1 < line.len() && line[i + 1] >= 0xba))) {
-            letters += 1
-        } else if is_digit(c) {
-            figures += 1
-        }
-    }
-    letters >= 2 && letters >= figures && !is_caption(line)
-}
-
-/// `Figure 3`, `Table 2.1` and their like in a few languages.
-priv fn is_caption(line: [u8]) -> bool {
-    let words: [str; 14] = ["Figure", "FIGURE", "Fig.", "Table", "TABLE", "Tabelle", "Abbildung", "Tableau", "Figura", "Tabla", "Cuadro", "\u{420}\u{438}\u{441}.", "\u{56fe}", "\u{56f3}"]
-    for word in words {
-        let n = word.len()
-        if line.len() > n && same_bytes(line[0..n], word) {
-            // a number follows within a few bytes
-            let end = if line.len() < n + 5 { line.len() } else { n + 5 }
-            for i in n..end {
-                if is_digit(line[i]) {
-                    return true
-                }
-            }
-        }
-    }
-    false
-}
-
-priv fn heading_level(row: Row, body: f64, letters: u64, share: f64) -> u64 {
-    // a size that sets much of the page is text, however small the rest may be
-    if letters == 0 || letters > 140 || share > 0.3 {
-        return 0
-    }
-    if row.size >= body * 1.7 {
-        1
-    } else if row.size >= body * 1.35 {
-        2
-    } else if row.size >= body * 1.15 {
-        3
-    } else if row.bold && row.size >= body * 0.98 && letters <= 80 {
-        4
-    } else {
-        0
-    }
-}
-
-/// How many neighbouring rows, this one included, are set in the size of row `i`.
-priv fn same_size_run(rows: Vec<Row>, i: u64) -> u64 {
-    let size = rows[i].size
-    let from = i
-    while from > 0 && i - from < 3 && std.f64.abs(rows[from - 1].size - size) < 0.3 {
-        from -= 1
-    }
-    let to = i + 1
-    while to < rows.len() && to - i < 4 && std.f64.abs(rows[to].size - size) < 0.3 {
-        to += 1
-    }
-    to - from
-}
-
-/// Whether the stretch of rows from `from` is set with hanging indents: its indented rows follow
-/// full rows, where the first-line indent of prose follows the short end of a paragraph.
-priv fn hangs(rows: Vec<Row>, breaks: Vec<u64>, from: u64, margin: f64, end: f64, body: f64) -> bool {
-    let after_full: u64 = 0
-    let after_short: u64 = 0
-    let at_margin: u64 = 0
-    let i = from + 1
-    while i < rows.len() && !breaks.contains(i) && i - from < 200 {
-        let p = rows[i - 1]
-        let row = rows[i]
-        if row.x0 > margin + 1.2 * body && row.x0 < margin + 6.0 * body && p.x0 < row.x0 + 0.5 * body {
-            if p.x0 < margin + 0.6 * body {
-                if p.x1 < end - 0.25 * (end - margin) {
-                    after_short += 1
-                } else {
-                    after_full += 1
-                }
-            }
-        } else if row.x0 < margin + 0.6 * body {
-            at_margin += 1
-        }
-        i += 1
-    }
-    after_full >= 3 && after_full > 2 * after_short && at_margin >= 3
-}
-
-/// The usual gap between the lines of this page's text.
-priv fn line_spacing(rows: Vec<Row>, breaks: Vec<u64>, body: f64) -> f64 {
-    let gaps: Vec<f64> = []
-    for i in 1..rows.len() {
-        let gap = rows[i].top - rows[i - 1].bottom
-        if !breaks.contains(i) && gap > -0.5 * body && gap < 2.0 * body && std.f64.abs(rows[i].size - body) < 0.15 * body && std.f64.abs(rows[i - 1].size - body) < 0.15 * body {
-            gaps.push(gap)
-        }
-        if gaps.len() >= 400 {
-            break
-        }
-    }
-    if gaps.len() < 3 {
-        return 0.4 * body
-    }
-    gaps.sort_by { a, b => order_of_values(a, b) }
-    // the lower third: gaps between lines, not between paragraphs
-    std.f64.max(gaps[gaps.len() / 3], 0.0)
-}
-
 priv struct Writer {
     out: std.bytes.Bytes
-    /// The block being collected.
-    block: Vec<u8> = []
-    kind: u64 = 0
     wrote: bool = false
 }
-
-priv const BLOCK_NONE: u64 = 0
-priv const BLOCK_PARAGRAPH: u64 = 1
-priv const BLOCK_ITEM: u64 = 2
-priv const BLOCK_HEADING: u64 = 3
 
 priv fn Writer.separate(mut w: Writer, tight: bool) {
     if w.wrote {
         w.out.push_str(if tight { "\n" } else { "\n\n" })
     }
     w.wrote = true
-}
-
-priv fn Writer.flush(mut w: Writer) {
-    if w.block.len() > 0 {
-        if w.kind == BLOCK_PARAGRAPH {
-            push_line_start(mut w.out, w.block.view_of())
-        }
-        w.out.push_bytes(w.block.view_of())
-    }
-    w.block.clear()
-    w.kind = BLOCK_NONE
-}
-
-priv fn Writer.start(mut w: Writer, kind: u64, tight: bool) {
-    w.flush()
-    w.separate(tight)
-    w.kind = kind
-}
-
-/// Appends a line to the block, undoing a hyphenated word break.
-priv fn Writer.add(mut w: Writer, line: [u8]) {
-    let n = w.block.len()
-    // `to-German` after `English-` shows that the hyphen belongs to a compound
-    let word = std.bytes.find_byte(line, 0, line.len(), ' ')
-    let compound = std.bytes.find_byte(line, 0, word, '-') < word
-    if n >= 2 && w.block[n - 1] == '-' && is_letter(w.block[n - 2]) && line.len() > 0 && line[0] >= 'a' && line[0] <= 'z' && !compound {
-        w.block.truncate(n - 1)
-    } else if n > 0 && line.len() > 0 && !(w.block[n - 1] == '-' && compound) && !(cjk_end(w.block.view_of()) && cjk_start(line)) {
-        w.block.push(' ')
-    }
-    for c in line {
-        w.block.push(c)
-    }
-}
-
-/// Whether the text ends, or starts, with an ideograph or kana: those join without a space.
-priv fn cjk_start(t: [u8]) -> bool {
-    t.len() >= 3 && t[0] >= 0xe3 && t[0] <= 0xe9
-}
-
-priv fn cjk_end(t: [u8]) -> bool {
-    let n = t.len()
-    n >= 3 && t[n - 3] >= 0xe3 && t[n - 3] <= 0xe9
 }
 
 priv fn table_cell(mut out: std.bytes.Bytes, t: [u8]) {
@@ -672,110 +82,25 @@ priv fn real_table(t: Table) -> bool {
     columns >= 2 && rows >= 2 && !(longest > 600 && filled < 8) && filled * 5 >= t.rows * t.cols
 }
 
-/// The text lines of a ruled row, one vector of cell texts each, when the row is in fact a list:
-/// several cells with several lines, lying side by side. Empty when it is one row.
-priv fn listed_lines(found: Tables, index: u64, r: u64, used: Vec<u64>, words: WordList) -> Vec<Vec<Vec<u8>>> {
-    let cols = found.tables[index].cols
-    let long: u64 = 0
-    for c in used {
-        let cell = found.tables[index].cells[r * cols + c]
-        if !cell.present {
-            continue
-        }
-        let n: u64 = 1
-        for i in cell.at..cell.at + cell.len {
-            if found.text[i] == '\n' {
-                n += 1
-            }
-        }
-        if n >= 3 {
-            long += 1
+/// The bytes that say something: no blanks, and no dots that lead the eye to the next column, which a
+/// table does not repeat.
+priv fn inked(t: [u8]) -> u64 {
+    let n: u64 = 0
+    let dots: u64 = 0
+    for c in t {
+        if c == '.' {
+            dots += 1
+        } else if c != ' ' && c != '\n' {
+            n += 1 + (if dots < 3 { dots } else { 0 })
+            dots = 0
         }
     }
-    if long < 1 {
-        return []
-    }
-    let top = found.tables[index].tops[r]
-    let bottom = if r + 1 < found.tables[index].rows { found.tables[index].tops[r + 1] } else { found.tables[index].box.y1 }
-    let box = found.tables[index].box
-    let inside: Vec<u64> = []
-    for i in 0..words.words.len() {
-        let w = words.words[i]
-        let cx = (w.x0 + w.x1) * 0.5
-        let cy = (w.top + w.bottom) * 0.5
-        if cx >= box.x0 && cx < box.x1 && cy >= top && cy < bottom {
-            inside.push(i)
-        }
-    }
-    inside.sort_by { a, b => order_of_values(words.words[a].top + words.words[a].bottom, words.words[b].top + words.words[b].bottom) }
-    let out: Vec<Vec<Vec<u8>>> = []
-    let side_by_side: u64 = 0
-    let i: u64 = 0
-    while i < inside.len() {
-        let head = words.words[inside[i]]
-        let low = head.bottom
-        let j = i + 1
-        while j < inside.len() && (words.words[inside[j]].top + words.words[inside[j]].bottom) * 0.5 <= low {
-            low = std.f64.max(low, words.words[inside[j]].bottom)
-            j += 1
-        }
-        let line: Vec<u64> = []
-        for k in i..j {
-            line.push(inside[k])
-        }
-        line.sort_by { a, b => order_of_values(words.words[a].x0, words.words[b].x0) }
-        let cells: Vec<Vec<u8>> = []
-        for _ in used {
-            cells.push([])
-        }
-        // cells count as side by side only when a clear gap divides them
-        let apart = false
-        let previous_place: u64 = 0
-        let previous_end: f64 = -1000000000.0
-        for k in line {
-            let w = words.words[k]
-            let cx = (w.x0 + w.x1) * 0.5
-            // the last used column that starts at or before the word
-            let place: u64 = 0
-            for u in 0..used.len() {
-                if found.tables[index].lefts[used[u]] <= cx {
-                    place = u
-                }
-            }
-            if place != previous_place && previous_end > -999999999.0 && w.x0 - previous_end >= 0.9 * (w.bottom - w.top) {
-                apart = true
-            }
-            previous_place = place
-            previous_end = w.x1
-            if cells[place].len() > 0 {
-                cells[place].push(' ')
-            }
-            for b in w.at..w.at + w.len {
-                cells[place].push(words.text[b])
-            }
-        }
-        let filled: u64 = 0
-        for c in cells {
-            if c.len() > 0 {
-                filled += 1
-            }
-        }
-        if filled >= 2 && apart {
-            side_by_side += 1
-        }
-        out.push(move cells)
-        i = j
-    }
-    if out.len() < 3 || side_by_side * 2 < out.len() {
-        return []
-    }
-    out
+    // a word that is all dots is part of such a line
+    if n == 0 { 0 } else { n + (if dots < 3 { dots } else { 0 }) }
 }
 
-/// Columns that are empty in every row are left out. A row that is really a list, ruled only around,
-/// is written line by line.
-priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
-    w.flush()
+/// Columns that are empty in every row are left out.
+priv fn write_table(found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
     let rows = found.tables[index].rows
     let cols = found.tables[index].cols
@@ -801,163 +126,43 @@ priv fn write_table(found: Tables, index: u64, words: WordList, mut w: Writer) {
         if !any {
             continue
         }
-        let lines: Vec<Vec<Vec<u8>>> = if written > 0 { listed_lines(found, index, r, used, words) } else { [] }
-        let count = if lines.len() > 0 { lines.len() } else { 1 }
-        for k in 0..count {
-            if written > 0 {
-                w.out.push_byte('\n')
-            }
-            w.out.push_byte('|')
-            for u in 0..used.len() {
-                let cell = found.tables[index].cells[r * cols + used[u]]
-                w.out.push_byte(' ')
-                if lines.len() > 0 {
-                    let text: Vec<u8> = []
-                    logical_cell(lines[k][u].view_of(), mut text)
-                    table_cell(mut w.out, text.view_of())
-                } else if cell.present {
-                    let text: Vec<u8> = []
-                    logical_cell(found.text.view_of()[cell.at..cell.at + cell.len], mut text)
-                    table_cell(mut w.out, text.view_of())
-                }
-                w.out.push_str(" |")
-            }
-            if written == 0 {
-                w.out.push_str("\n|")
-                for _ in used {
-                    w.out.push_str(" --- |")
-                }
-            }
-            written += 1
+        if written > 0 {
+            w.out.push_byte('\n')
         }
+        w.out.push_byte('|')
+        for u in 0..used.len() {
+            let cell = found.tables[index].cells[r * cols + used[u]]
+            w.out.push_byte(' ')
+            if cell.present {
+                let text: Vec<u8> = []
+                push_all(mut text, found.text.view_of()[cell.at..cell.at + cell.len])
+                table_cell(mut w.out, text.view_of())
+            }
+            w.out.push_str(" |")
+        }
+        if written == 0 {
+            w.out.push_str("\n|")
+            for _ in used {
+                w.out.push_str(" --- |")
+            }
+        }
+        written += 1
     }
 }
 
 // ---- Right to left ----
 
-priv fn is_rtl(c: u32) -> bool {
-    (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefc)
-}
-
-/// Appends a word; one in Arabic or Hebrew, which the page holds as drawn from left to right, is
-/// turned to reading order, its presentation forms replaced by the letters.
+/// Appends a word, which is in reading order already; says whether it is written right to left.
 priv fn push_logical(word: [u8], mut out: Vec<u8>) -> bool {
-    let .Ok(text) = try std.text.from_utf8_slice(word) else {
-        for c in word {
-            out.push(c)
-        }
-        return false
-    }
-    let points: Vec<u32> = []
     let turned = false
-    for c in text.chars() {
-        let c: u32 = c
-        if is_rtl(c) {
-            turned = true
-        }
-        points.push(c)
-    }
-    if !turned {
-        for c in word {
-            out.push(c)
-        }
-        return false
-    }
-    let n = points.len()
-    let k = n
-    while k > 0 {
-        k -= 1
-        let c = points[k]
-        if c >= '0' && c <= '9' {
-            // digits keep their own order
-            let from = k
-            while from > 0 && points[from - 1] >= '0' && points[from - 1] <= '9' {
-                from -= 1
-            }
-            for i in from..k + 1 {
-                push_utf8(mut out, points[i])
-            }
-            k = from
-        } else if c >= 0xfb50 {
-            let one: Vec<u32> = []
-            one.push(c)
-            for part in nfkc(one.view_of()) {
-                push_utf8(mut out, part)
-            }
-        } else if c == '(' {
-            out.push(')')
-        } else if c == ')' {
-            out.push('(')
-        } else if c == '[' {
-            out.push(']')
-        } else if c == ']' {
-            out.push('[')
-        } else {
-            push_utf8(mut out, c)
+    for i in 0..word.len() {
+        let c = word[i]
+        out.push(c)
+        if !turned && c >= 0xd6 && (word.len() - i >= 2) && (i == 0 || c >= 0xc0) {
+            turned = is_rtl_text(word[i..std.num.min(word.len(), i + (if c < 0xe0 { 2u64 } else { 3u64 }))])
         }
     }
-    true
-}
-
-/// The text of a table cell in reading order, line by line.
-priv fn logical_cell(text: [u8], mut out: Vec<u8>) {
-    loop (from: u64 = 0) {
-        let to = std.bytes.find_byte(text, from, text.len(), '\n')
-        let words: Vec<Vec<u8>> = []
-        let turned: Vec<bool> = []
-        let rtl: u64 = 0
-        loop (at: u64 = from) {
-            let end = std.bytes.find_byte(text, at, to, ' ')
-            let word: Vec<u8> = []
-            let is = push_logical(text[at..end], mut word)
-            if is {
-                rtl += 1
-            }
-            words.push(move word)
-            turned.push(is)
-            if end >= to {
-                break
-            }
-            continue(end + 1)
-        }
-        let n = words.len()
-        let order: Vec<u64> = []
-        if rtl * 2 <= n {
-            for k in 0..n {
-                order.push(k)
-            }
-        } else {
-            let k = n
-            while k > 0 {
-                k -= 1
-                if turned[k] {
-                    order.push(k)
-                    continue
-                }
-                let first = k
-                while first > 0 && !turned[first - 1] {
-                    first -= 1
-                }
-                for i in first..k + 1 {
-                    order.push(i)
-                }
-                k = first
-            }
-        }
-        for i in 0..order.len() {
-            if i > 0 {
-                out.push(' ')
-            }
-            for c in words[order[i]] {
-                out.push(c)
-            }
-        }
-        if to >= text.len() {
-            break
-        }
-        out.push('\n')
-        continue(to + 1)
-    }
+    turned
 }
 
 /// Whether something darker than white lies under the point: a filled shape or an image.
@@ -987,8 +192,11 @@ priv fn is_hidden(page: PageContent, words: WordList, w: Word) -> bool {
     let unseen: u64 = 0
     let white: u64 = 0
     for m in w.first..w.first + w.count {
-        let shade = page.chars[words.members[m].to_u64()].shade
-        if shade & CHAR_UNSEEN != 0 {
+        let c = page.chars[words.members[m].to_u64()]
+        let shade = c.shade
+        // a bitmap font can call itself a point high and draw letters of any size: their width tells
+        let tiny = shade & CHAR_TINY != 0 && c.x1 - c.x0 < 1.0
+        if shade & CHAR_UNSEEN != 0 && (tiny || shade & CHAR_TINY == 0) {
             unseen += 1
         } else if shade & CHAR_WHITE != 0 {
             white += 1
@@ -1008,12 +216,68 @@ priv fn is_hidden(page: PageContent, words: WordList, w: Word) -> bool {
     (unseen + white) * 2 > w.count && !backed(page, x, y)
 }
 
+/// Whether all characters of the font are equally wide, as those of a typewriter face are. A few
+/// characters can be so by chance.
+priv fn has_one_width(f: Font) -> bool {
+    let n: u64 = 0
+    let width: f64 = 0.0
+    for w in f.widths {
+        if w > 0.0 {
+            if n > 0 && std.f64.abs(w - width) > 0.002 {
+                return false
+            }
+            width = w
+            n += 1
+        }
+    }
+    n >= 12
+}
+
+/// The text italics of TeX.
+priv fn names_italic(name: str) -> bool {
+    name.contains("CMTI") || name.contains("SFTI") || name.contains("-Ital") || name.contains("CMSL")
+}
+
+/// Bold faces that do not say so in the font's flags or by the word: Computer Modern, the free
+/// clones of Times and Helvetica, and the usual names of weights.
+priv fn names_bold(name: str) -> bool {
+    let marks: [str; 12] = ["CMBX", "CMSSBX", "SFBX", "SFSX", "-Medi", "-Demi", "-Semibold", "-SemiBold", "-Sb", "LMBX", "-Bd", "MSBM-Bold"]
+    for m in marks {
+        if name.contains(m) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn starts_letter(pool: [u8], c: Char) -> bool {
+    let b = if c.len > 0 { pool[c.at.to_u64()] } else { 0 }
+    is_letter(b) || b >= 0xc3 && b < 0xe0
+}
+
 /// The words of the page as pieces, leaving out those inside the kept tables.
-priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, mut sheet: Sheet, mut turned: Vec<u8>) {
-    for w in words.words {
+priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
+    let bold_fonts: Vec<bool> = []
+    let mono_fonts: Vec<bool> = []
+    for f in fonts.fonts {
+        bold_fonts.push(f.bold || names_bold(f.name))
+        mono_fonts.push(f.monospace || has_one_width(f))
+    }
+    // where glyphs are drawn a second time to look bold
+    let aside: Vec<u64> = []
+    let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
+    mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
+    let doubled: Map<u64, bool> = []
+    for i in 0..skip.len() {
+        if skip[i] {
+            doubled.insert(double_key(page.chars[i].x0, page.chars[i].top), true)
+        }
+    }
+    for number in 0..words.words.len() {
+        let w = words.words[number]
         let cx = (w.x0 + w.x1) * 0.5
         let cy = (w.top + w.bottom) * 0.5
-        let inside = for k in kept {
+        let inside = !missing[number] && for k in kept {
             let box = found.tables[k].box
             if cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 {
                 break true
@@ -1021,247 +285,745 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         } else {
             false
         }
-        if inside || is_hidden(page, words, w) {
+        // what the crop box hides is said on standard error
+        let cropped = page.visible is .Some(v) && (w.x1 < v.x0 || w.x0 > v.x1 || w.bottom < v.y0 || w.top > v.y1)
+        if inside || cropped || is_hidden(page, words, w) {
             continue
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
-        if w.direction == 1 || w.direction == 3 || !w.upright && w.direction == 4 {
-            // text running up or down the page is set apart
-            if turned.len() > 0 {
-                turned.push(' ')
-            }
-            for i in w.at..w.at + w.len {
-                turned.push(words.text[i])
-            }
+        // a stamp across the page, but not vertical writing
+        let slanted = w.direction == 4 && w.count > 0 && !stands_vertical(page, fonts, words.members[w.first])
+        if w.direction == 1 || w.direction == 3 || slanted {
+            // text that runs another way than the page's is set apart
+            aside.push(number)
             continue
         }
         let size: f64 = 0.0
         let bold: u64 = 0
         let mono: u64 = 0
+        let italic: u64 = 0
+        let note: u64 = 0
+        let base: f64 = 0.0
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
+            if c.size >= size {
+                base = c.base
+            }
             size = std.f64.max(size, c.size)
+            note += if c.shade & CHAR_NOTE != 0 { 1 } else { 0 }
             let f = c.font.to_u64()
             if f < fonts.fonts.len() {
-                if fonts.fonts[f].bold {
+                if bold_fonts[f] || c.shade & CHAR_STROKED != 0 || doubled.contains(double_key(c.x0, c.top)) || doubled.len() > 0 && near_double(doubled, c) {
                     bold += 1
                 }
-                if fonts.fonts[f].monospace {
+                if fonts.fonts[f].italic || names_italic(fonts.fonts[f].name) {
+                    italic += 1
+                }
+                if mono_fonts[f] {
                     mono += 1
                 }
             }
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top: w.top, bottom: w.bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+        let (top, bottom) = (w.top, w.bottom)
+        if w.count >= 2 && w.direction == 0 {
+            // a large initial that was taken as part of its word: the word is as large as the rest
+            let cap = page.chars[words.members[w.first].to_u64()]
+            let rest: f64 = 0.0
+            for m in w.first + 1..w.first + w.count {
+                let c = page.chars[words.members[m].to_u64()]
+                if c.size > rest {
+                    rest = c.size
+                    base = c.base
+                }
+            }
+            let second = page.chars[words.members[w.first + 1].to_u64()]
+            // a letter before letters, not a sign with a small number
+            let spelled = starts_letter(page.text.view_of(), cap) && starts_letter(page.text.view_of(), second)
+            if spelled && rest > 0.0 && cap.size >= 1.8 * rest {
+                size = rest
+                top = base - 0.78 * size
+                bottom = base + 0.22 * size
+                // capitals are about 0.72 of the size high and stand on the baseline
+                sheet.pieces.push(Fragment { x0: cap.x0, x1: cap.x1, top: cap.base - 0.72 * cap.size, bottom: cap.base, size: cap.size, bold: false, mono: false, at, len: 0, rtl: false })
+            } else {
+                base = if cap.size >= rest { cap.base } else { base }
+            }
+        }
+        if size < 1.0 && w.count > 0 {
+            // the same fonts: a letter is about half as wide as its size
+            size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
+            top = std.f64.min(top, bottom - 0.7 * size)
+        }
+        if w.direction == 0 && size >= 1.0 && base > top - 2.0 * size && base < bottom + 2.0 * size {
+            // symbol fonts state boxes that say little about where their glyphs stand; the baseline does
+            top = base - 0.78 * size
+            bottom = base + 0.22 * size
+        }
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, italic: italic * 2 > w.count, note: note * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+    }
+    // in the order it was drawn: a stamp across the page has a letter on each line
+    aside.sort_by { a, b => order_of_values(words.members[words.words[a].first].to_f64(), words.members[words.words[b].first].to_f64()) }
+    let last: Option<Char> = .None
+    for number in aside {
+        let w = words.words[number]
+        if last is .Some(p) {
+            let c = page.chars[words.members[w.first].to_u64()]
+            let across = (c.x0 + c.x1 - p.x0 - p.x1) * 0.5
+            let down = (c.top + c.bottom - p.top - p.bottom) * 0.5
+            let reach = 1.2 * std.f64.max(c.bottom - c.top, c.x1 - c.x0)
+            if w.direction != 4 || across * across + down * down > reach * reach {
+                turned.push(' ')
+            }
+        }
+        for i in w.at..w.at + w.len {
+            turned.push(words.text[i])
+        }
+        last = .Some(page.chars[words.members[w.first + w.count - 1].to_u64()])
     }
 }
 
-/// A form of many small boxes: heavily ruled, and cut into columns more than once. Reading it
-/// column by column interleaves the labels of different boxes.
-priv fn is_dense_form(page: PageContent, breaks: Vec<u64>) -> bool {
-    if breaks.len() < 6 {
+priv fn holds_bytes(hay: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    let i: u64 = 0
+    while i + n <= hay.len() {
+        if hay[i] == needle[0] && std.bytes.eq(hay[i..i + n], needle) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// The rows in which a column of a table is running text that goes on from cell to cell: three or
+/// more, each a line long, most of them starting in the middle of a sentence.
+priv fn flowing_rows(found: Tables, k: u64, c: u64) -> Option<(u64, u64)> {
+    let rows = found.tables[k].rows
+    let cols = found.tables[k].cols
+    let from: u64 = 0
+    let going: u64 = 0
+    let r: u64 = 0
+    while r <= rows {
+        let line = false
+        if r < rows {
+            let cell = found.tables[k].cells[r * cols + c]
+            if cell.present && cell.len >= 25 {
+                let text = found.text.view_of()[cell.at..cell.at + cell.len]
+                // one line, of words
+                line = std.bytes.find_byte(text, 0, text.len(), '\n') == text.len() && count_digits(text) * 4 < text.len()
+                if line && r > from && text[0] >= 'a' && text[0] <= 'z' {
+                    going += 1
+                }
+            }
+        }
+        if !line {
+            if r >= from + 3 && going * 2 >= r - from - 1 {
+                return .Some((from, r))
+            }
+            from = r + 1
+            going = 0
+        }
+        r += 1
+    }
+    .None
+}
+
+/// Whether the last cell of a column is a line of text that goes on right under the table.
+priv fn runs_on_below(found: Tables, k: u64, c: u64, words: WordList) -> bool {
+    let rows = found.tables[k].rows
+    let cell = found.tables[k].cells[(rows - 1) * found.tables[k].cols + c]
+    if !cell.present || cell.len < 25 {
         return false
     }
-    let ruled: u64 = 0
-    for shape in page.shapes {
-        if shape.kind != SHAPE_CURVE && shape.paint & (PAINT_FILL_CLEAR | PAINT_STROKE_CLEAR | PAINT_NOTE) == 0 {
-            ruled += 1
-        }
+    let text = found.text.view_of()[cell.at..cell.at + cell.len]
+    let last = text[text.len() - 1]
+    if !(is_letter(last) || last == ',' || last == '-') || count_digits(text) * 4 > text.len() {
+        return false
     }
-    ruled >= 60
-}
-
-/// The page as it is laid out, in a code block, without the blanks at the ends of lines.
-priv fn write_laid_out(page: PageContent, words: WordList, settings: WordSettings, box: Box4, rules: Rules, mut out: std.bytes.Bytes) fails { PdfError } {
-    let shown = WordList { text: words.text.clone() }
+    let bottom = found.tables[k].box.y1
+    let left = found.tables[k].lefts[c]
+    let right = if c + 1 < found.tables[k].cols { found.tables[k].lefts[c + 1] } else { found.tables[k].box.x1 }
+    // the word that starts the line under the column
+    let below: Option<Word> = .None
     for w in words.words {
-        if !is_hidden(page, words, w) {
-            shown.words.push(w.clone())
+        let height = w.bottom - w.top
+        if w.x0 < left - 0.5 * height || w.x0 > right || (w.top + w.bottom) * 0.5 < bottom || w.top > bottom + 0.8 * height {
+            continue
+        }
+        let nearer = match below {
+            .Some(b) => w.x0 < b.x0
+            .None => true
+        }
+        if nearer {
+            below = .Some(w.clone())
         }
     }
-    let grid: Vec<u8> = []
-    layout_text(shown, settings, box, rules, mut grid)?
-    out.push_str("```\n")
-    let blank: u64 = 0
-    let written = false
-    loop (from: u64 = 0) {
-        if from >= grid.len() {
-            break
-        }
-        let to = std.bytes.find_byte(grid.view_of(), from, grid.len(), '\n')
-        let end = to
-        while end > from && grid[end - 1] == ' ' {
-            end -= 1
-        }
-        if end == from {
-            blank += 1
-        } else {
-            // at most one blank line, and none at the start
-            if blank > 0 && written {
-                out.push_byte('\n')
-            }
-            blank = 0
-            written = true
-            out.push_bytes(grid.view_of()[from..end])
-            out.push_byte('\n')
-        }
-        continue(to + 1)
+    if below is .Some(w) {
+        let start = words.text[w.at]
+        return w.len > 0 && start >= 'a' && start <= 'z' && w.x0 < left + 1.5 * (w.bottom - w.top)
     }
-    out.push_str("```")
+    false
 }
 
-pub fn markdown_value(page: PageContent, fonts: FontStore, o: Options, box: Box4, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
+/// Looks again for the tables that took text of the columns beside or above them for cells, in the
+/// part of the page that is left without it.
+priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut found: Tables, mut dropped: Vec<bool>) {
+    let first = found.tables.len()
+    let areas: Vec<Box4> = []
+    for k in 0..first {
+        let cols = found.tables[k].cols
+        let box = found.tables[k].box
+        let flows: Vec<(u64, u64, u64)> = []
+        for c in 0..cols {
+            if flowing_rows(found, k, c) is .Some(run) {
+                flows.push((c, run.0, run.1))
+            } else if runs_on_below(found, k, c, words) {
+                flows.push((c, 0, found.tables[k].rows))
+            }
+        }
+        if flows.len() == 0 || areas.len() >= 8 {
+            continue
+        }
+        dropped[k] = true
+        if flows.len() == 1 && flows[0].0 == 0 && cols > 2 {
+            areas.push(Box4 { x0: found.tables[k].lefts[1], y0: box.y0, x1: box.x1, y1: box.y1 })
+        } else if flows.len() == 1 && flows[0].0 + 1 == cols && cols > 2 {
+            areas.push(Box4 { x0: box.x0, y0: box.y0, x1: found.tables[k].lefts[cols - 1], y1: box.y1 })
+        } else if flows.len() >= 2 {
+            if flows[0].1 >= 2 {
+                areas.push(Box4 { x0: box.x0, y0: box.y0, x1: box.x1, y1: found.tables[k].tops[flows[0].1] })
+            }
+            if flows[0].2 + 2 <= found.tables[k].rows {
+                areas.push(Box4 { x0: box.x0, y0: found.tables[k].tops[flows[0].2], x1: box.x1, y1: box.y1 })
+            }
+        }
+    }
+    for area in areas {
+        let part = page.clone()
+        crop_page(mut part, area)
+        let again = try find_tables(part, o.tables, area, o.rules)
+        if again is .Ok(more) {
+            let base = found.text.len()
+            for b in more.text {
+                found.text.push(b)
+            }
+            for table in more.tables {
+                let moved = table.clone()
+                for i in 0..moved.cells.len() {
+                    moved.cells[i].at += base
+                }
+                found.tables.push(move moved)
+                dropped.push(false)
+            }
+        }
+    }
+}
+
+/// Two columns, the first of nothing but numbers of sections or marks of items: titles or a list.
+priv fn is_numbered_list(found: Tables, k: u64) -> bool {
+    let cols = found.tables[k].cols
+    for r in 0..found.tables[k].rows {
+        // the cells with text: the mark and the title
+        let filled: Vec<CellText> = []
+        for c in 0..cols {
+            let cell = found.tables[k].cells[r * cols + c]
+            if cell.present && cell.len > 0 {
+                filled.push(cell)
+            }
+        }
+        if filled.len() == 0 {
+            continue
+        }
+        if filled.len() != 2 {
+            return false
+        }
+        let mark = filled[0]
+        let text: Vec<u8> = found.text.view_of()[mark.at..mark.at + mark.len].to_vec()
+        text.push(' ')
+        text.push('A')
+        if section_depth(text.view_of()) == 0 && !(list_marker(text.view_of()) is .Some(_)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a table is a numbered list, or columns of running text side by side: long cells in two of its columns, and no
+/// rules between its rows. Sixty letters are a line and a half of a column.
+priv fn is_layout_grid(found: Tables, k: u64, edges: Vec<Edge>) -> bool {
+    let long: u64 = 0
+    for c in 0..found.tables[k].cols {
+        let ink: u64 = 0
+        let filled: u64 = 0
+        for r in 0..found.tables[k].rows {
+            let cell = found.tables[k].cells[r * found.tables[k].cols + c]
+            if cell.present && cell.len > 0 {
+                ink += cell.len
+                filled += 1
+            }
+        }
+        if filled >= 2 && ink >= 60 * filled {
+            long += 1
+        }
+    }
+    if long < 2 && !is_numbered_list(found, k) {
+        return false
+    }
+    let box = found.tables[k].box
+    let ruled: u64 = 0
+    // edges come from the top; those of cells side by side are one rule
+    let last = box.y0
+    for e in edges {
+        if e.pos > last + 4.0 && e.pos < box.y1 - 4.0 && e.start < box.x1 && e.end > box.x0 {
+            ruled += 1
+            last = e.pos
+        }
+    }
+    // a ruled table has a rule between any two rows
+    ruled * 2 + 1 < found.tables[k].rows
+}
+
+/// Looks for the words inside table `k` in its cells and marks those that no cell holds, such as
+/// the ones beyond the last vertical rule: they are written as text. A table without a third of its
+/// words is not one to show.
+priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<bool>) -> bool {
+    let table = found.tables[k]
+    // the cells' text without blanks, one after the other
+    let cells: Vec<u8> = []
+    let counts: Map<Vec<u8>, u64> = []
+    for cell in table.cells {
+        if !cell.present {
+            continue
+        }
+        let word: Vec<u8> = []
+        for i in cell.at..cell.at + cell.len + 1 {
+            let c = if i < cell.at + cell.len { found.text[i] } else { ' ' }
+            if c != ' ' && c != '\n' {
+                word.push(c)
+                cells.push(c)
+            } else if word.len() > 0 {
+                let n = counts.get(word) ?? 0
+                counts.insert(word.clone(), n + 1)
+                word.clear()
+            }
+        }
+        cells.push(' ')
+    }
+    let box = table.box
+    // cells and words can divide the text in other places; as much ink in the cells is all of it
+    let ink: u64 = 0
+    for w in words.words {
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 {
+            ink += inked(words.text.view_of()[w.at..w.at + w.len])
+        }
+    }
+    if inked(cells.view_of()) >= ink {
+        return true
+    }
+    let all: u64 = 0
+    let lost: Vec<u64> = []
+    let letters: u64 = 0
+    let searched: u64 = 0
+    for i in 0..words.words.len() {
+        let w = words.words[i]
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if cx < box.x0 || cx >= box.x1 || cy < box.y0 || cy >= box.y1 || w.len == 0 {
+            continue
+        }
+        let said = inked(words.text.view_of()[w.at..w.at + w.len])
+        if said == 0 {
+            continue
+        }
+        all += said
+        let word: Vec<u8> = []
+        for i in w.at..w.at + w.len {
+            if words.text[i] != ' ' {
+                word.push(words.text[i])
+            }
+        }
+        // without the dots that lead to the next column
+        let bare = word.len()
+        while bare > 0 && word[bare - 1] == '.' {
+            bare -= 1
+        }
+        if word.len() - bare >= 3 {
+            word.truncate(bare)
+        }
+        let n = counts.get(word) ?? 0
+        if n > 0 {
+            counts.insert(move word, n - 1)
+            continue
+        }
+        // a cell can join or split words in its own way
+        searched += cells.len()
+        if searched < 50_000_000 && word.len() > 2 && holds_bytes(cells.view_of(), word.view_of()) {
+            continue
+        }
+        lost.push(i)
+        letters += said
+    }
+    if letters * 3 > all {
+        return false
+    }
+    for i in lost {
+        missing[i] = true
+    }
+    true
+}
+
+/// A place on the page, to two points.
+priv fn double_key(x: f64, y: f64) -> u64 {
+    cell(2.0 * x) * 1_000_003 + cell(2.0 * y)
+}
+
+/// The two glyphs of a double lie up to a point apart, perhaps on either side of a boundary.
+priv fn near_double(doubled: Map<u64, bool>, c: Char) -> bool {
+    for dx in [-1.0f64, 1.0] {
+        for dy in [-1.0f64, 1.0] {
+            if doubled.contains(double_key(c.x0 + dx, c.top + dy)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn stands_vertical(page: PageContent, fonts: FontStore, member: u32) -> bool {
+    let f = page.chars[member.to_u64()].font.to_u64()
+    f < fonts.fonts.len() && fonts.fonts[f].vertical
+}
+
+/// Whether the page is set in vertical writing, as Japanese and Chinese books are.
+priv fn is_vertical(page: PageContent, fonts: FontStore) -> bool {
+    let down: u64 = 0
+    for c in page.chars {
+        let f = c.font.to_u64()
+        if f < fonts.fonts.len() && fonts.fonts[f].vertical && c.direction == 5 {
+            down += 1
+        }
+    }
+    down * 2 > page.chars.len()
+}
+
+/// The characters of a page in vertical writing as pieces, turned a quarter so that its columns are
+/// lines: they run down the page and follow each other from the right to the left.
+priv fn collect_vertical(page: PageContent, width: f64, mut sheet: Sheet) {
+    for c in page.chars {
+        let at = sheet.text.len()
+        let t: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+        if is_blank(t) || t.len() == 0 || c.shade & (CHAR_UNSEEN | CHAR_TINY) == CHAR_UNSEEN {
+            continue
+        }
+        for b in t {
+            sheet.text.push(b)
+        }
+        sheet.pieces.push(Fragment { x0: c.top, x1: c.bottom, top: width - c.x1, bottom: width - c.x0, size: c.x1 - c.x0, bold: false, mono: false, at, len: t.len(), rtl: false })
+    }
+}
+
+/// A page taken apart: its words, its tables, and the pieces of the running text.
+priv struct Parts {
+    words: WordList
+    found: Tables
+    sheet: Sheet
+    members: Vec<u32>
+    /// Text that runs up or down the page.
+    turned: Vec<u8>
+}
+
+priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -> Parts fails { PdfError } {
     let found = find_tables(page, o.tables, box, o.rules)?
     let kept: Vec<u64> = []
-    for i in 0..found.tables.len() {
-        if real_table(found.tables[i]) {
+    let dropped: Vec<bool> = Vec.filled(found.tables.len(), false)
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
+    part_from_prose(page, o, words, mut found, mut dropped)
+    let vertical = is_vertical(page, fonts)
+    for i in 0..(if vertical { 0 } else { found.tables.len() }) {
+        if !dropped[i] && real_table(found.tables[i]) {
             kept.push(i)
         }
     }
-    let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
     let sheet = Sheet {}
+    sheet.vertical = vertical
+    sheet.height = reading_height(page, sheet)
     let turned: Vec<u8> = []
-    collect_pieces(page, words, fonts, found, kept, mut sheet, mut turned)
-    sheet.body_size = body_size(sheet.pieces)
-    sheet.sizes = size_shares(sheet.pieces)
-    let members: Vec<u32> = []
-    for i in 0..sheet.pieces.len() {
-        members.push(i.to_u32())
-    }
-    let order: Vec<u32> = []
-    let rows: Vec<Row> = []
-    let breaks: Vec<u64> = []
-    reading_order(sheet, members.view_of(), 0, mut order, mut rows, mut breaks)
-    if is_dense_form(page, breaks) {
-        let laid = std.bytes.Bytes.new()
-        write_laid_out(page, words, o.words, box, o.rules, mut laid)?
-        if format == FORMAT_JSON || format == FORMAT_JSONL {
-            json_string(mut out, laid.view_of())
+    let missing: Vec<bool> = Vec.filled(words.words.len(), false)
+    let edges: Vec<Edge> = []
+    long_edges(page, sheet.body_size, 3.5 * sheet.body_size, mut edges)
+    let whole: Vec<u64> = []
+    for k in kept {
+        // a table inside a cell of another one is written with that cell
+        let b = found.tables[k].box
+        let nested = for o in kept {
+            let a = found.tables[o].box
+            let larger = (a.x1 - a.x0) * (a.y1 - a.y0) > (b.x1 - b.x0) * (b.y1 - b.y0)
+            if o != k && larger && (b.x0 + b.x1) * 0.5 > a.x0 && (b.x0 + b.x1) * 0.5 < a.x1 && (b.y0 + b.y1) * 0.5 > a.y0 && (b.y0 + b.y1) * 0.5 < a.y1 {
+                break true
+            }
         } else {
-            out.push_bytes(laid.view_of())
-            out.push_byte('\n')
+            false
         }
-        return
-    }
-    let md = std.bytes.Bytes.new()
-    let w = Writer { out: md }
-    let body = sheet.body_size
-    let spacing = line_spacing(rows, breaks, body)
-    let placed: Vec<bool> = Vec.filled(found.tables.len(), false)
-    let line: Vec<u8> = []
-    let previous: Option<Row> = .None
-    let indent: f64 = 0.0
-    let margin: f64 = 0.0
-    let width_end: f64 = 0.0
-    let hanging = false
-    for i in 0..rows.len() {
-        let row = rows[i]
-        let broke = breaks.contains(i)
-        if broke || i == 0 {
-            // the left and right edges of the block that starts here
-            margin = row.x0
-            width_end = row.x1
-            let k = i
-            while k < rows.len() && (k == i || !breaks.contains(k)) && k - i < 200 {
-                margin = std.f64.min(margin, rows[k].x0)
-                width_end = std.f64.max(width_end, rows[k].x1)
-                k += 1
-            }
-            hanging = hangs(rows, breaks, i, margin, width_end, body)
-        }
-        // tables that lie above this row in the same stretch of the page
-        for k in kept {
-            let t = found.tables[k].box
-            if !placed[k] && t.y0 <= row.top && t.x0 < row.x1 + 4.0 * body && t.x1 > row.x0 - 4.0 * body {
-                placed[k] = true
-                write_table(found, k, words, mut w)
-                previous = .None
-            }
-        }
-        line.clear()
-        row_text(sheet, order.view_of(), row, mut line)
-        if line.len() == 0 {
+        if nested || is_layout_grid(found, k, edges) {
             continue
         }
-        let letters = line.len()
-        let level = heading_level(row, body, letters, share_of(sheet.sizes, row.size))
-        // three or more lines in one size are a passage, not a title
-        if level > 0 && level < 4 && same_size_run(rows, i) >= 3 {
-            level = 0
+        if holds_words(found, k, words, mut missing) {
+            whole.push(k)
         }
-        if level > 0 && !title_like(line.view_of()) {
-            level = 0
+    }
+    kept = move whole
+    if vertical {
+        collect_vertical(page, page.geometry.width, mut sheet)
+    } else {
+        collect_pieces(page, words, fonts, found, kept, missing, mut sheet, mut turned)
+    }
+    sheet.body_size = body_size(sheet.pieces)
+    join_initials(mut sheet)
+    mark_tall(mut sheet)
+    let rtl: u64 = 0
+    for p in sheet.pieces {
+        if p.rtl {
+            rtl += 1
         }
-        let marker = list_marker(line.view_of())
-        let gap: f64 = 0.0
-        let same_block = false
-        let short_before = false
-        if previous is .Some(p) {
-            gap = row.top - p.bottom
-            same_block = !broke && gap <= spacing + std.f64.max(0.35 * body, 0.3 * spacing) && gap > -0.8 * body && std.f64.abs(row.size - p.size) < 0.15 * body
-            short_before = p.x1 < width_end - 0.25 * (width_end - margin)
+    }
+    sheet.rtl = rtl * 2 > sheet.pieces.len()
+    for k in kept {
+        let b = found.tables[k].box
+        sheet.pieces.push(Fragment { x0: b.x0, x1: b.x1, top: b.y0, bottom: b.y1, size: sheet.body_size, bold: false, mono: false, at: k, len: 0, rtl: false, stands: STANDS_TABLE })
+    }
+    let members: Vec<u32> = []
+    for i in 0..sheet.pieces.len() {
+        // an initial that went to its word is empty
+        if sheet.pieces[i].len > 0 || sheet.pieces[i].stands != STANDS_WORD {
+            members.push(i.to_u32())
         }
-        // a row with wide gaps is part of a layout or a table without rules: it stays on its own
-        let apart = widest_row_gap(sheet, order.view_of(), row) >= 2.5 * body
-        if level > 0 && marker is .None && !apart {
-            if w.kind == BLOCK_HEADING && same_block && level == indent.to_u64() && w.block.len() + letters <= 160 {
-                w.add(line.view_of())
-            } else {
-                w.start(BLOCK_HEADING, false)
-                for _ in 0..level {
-                    w.block.push('#')
-                }
-                w.block.push(' ')
-                for c in line {
-                    w.block.push(c)
-                }
-                indent = level.to_f64()
+    }
+    Parts { words, found, sheet, members, turned }
+}
+
+/// How high the page is as its text is read.
+priv fn reading_height(page: PageContent, sheet: Sheet) -> f64 {
+    if sheet.vertical { page.geometry.width } else { page.geometry.height }
+}
+
+/// The size the page's text is measured against: the document's, when the page uses it.
+priv fn settle_body(mut sheet: Sheet, profile: Profile) {
+    if profile.body == 0.0 {
+        return
+    }
+    let all: u64 = 0
+    let same: u64 = 0
+    for p in sheet.pieces {
+        all += p.len
+        if std.f64.abs(p.size - profile.body) <= 0.5 {
+            same += p.len
+        }
+    }
+    // a page with a fifth of its text in the document's size is an ordinary page of it
+    if same * 5 >= all {
+        sheet.body_size = profile.body
+    }
+}
+
+/// The rows of a page in the order to write them.
+priv struct Arranged {
+    header: Reading
+    reading: Reading
+    footer: Reading
+}
+
+priv fn arrange(mut parts: Parts, page: PageContent, profile: Profile, index: u64) -> Arranged {
+    settle_body(mut parts.sheet, profile)
+    if !parts.sheet.vertical {
+        collect_rules(page, mut parts.sheet)
+        collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
+    }
+    let header = Reading {}
+    let footer = Reading {}
+    let rest = take_margins(parts.sheet, parts.members, reading_height(page, parts.sheet), profile, index, mut header, mut footer)
+    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
+    let reading = Reading {}
+    read_in_order(parts.sheet, free.view_of(), 0, mut reading)
+    move_notes(parts.sheet, mut reading)
+    Arranged { header, reading, footer }
+}
+
+/// How many pages of a document are looked at before it is written. Enough to tell what repeats
+/// from what does not; a long document is not read twice.
+const SAMPLE: u64 = 24
+
+/// What the document has in common, from pages spread evenly over it.
+pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageRef>, o: Options) -> Profile {
+    let profile = Profile {}
+    let n = pages.len()
+    if n == 0 {
+        return profile
+    }
+    // looking does not use up what the file may still have interpreted, and says nothing twice
+    let work = doc.work_left
+    let warnings = doc.warnings.clone()
+    let count = std.num.min(n, SAMPLE)
+    let kept: Vec<(u64, Parts)> = []
+    let drawings: Vec<PageContent> = []
+    for k in 0..count {
+        let index = k * n / count
+        let page = read_page(mut doc, mut store, pages[index])
+        if page.failed is .Some(_) || page.chars.len() > 60_000 {
+            continue
+        }
+        let turn = main_turn(page)
+        let box = page.geometry.box
+        if turn != 0 {
+            turn_page(mut page, turn)
+            box = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+        }
+        let parts = try take_apart(page, store, o, box)
+        if parts is .Ok(got) {
+            profile.survey(got.sheet, got.members, reading_height(page, got.sheet), index)
+            // the drawing is needed again, the characters are not
+            page.chars = []
+            page.text = []
+            kept.push((index, move got))
+            drawings.push(move page)
+        }
+    }
+    profile.settle()
+    for k in 0..kept.len() {
+        let index = kept[k].0
+        let arranged = arrange(mut kept[k].1, drawings[k], profile, index)
+        let blocks = blocks_of(kept[k].1.sheet, arranged.reading, profile)
+        profile.note_titles(kept[k].1.sheet, arranged.reading, blocks, index)
+    }
+    doc.work_left = work
+    doc.warnings = move warnings
+    profile
+}
+
+/// Whether the item before or after this one starts with an asterisk too.
+priv fn starred(blocks: Blocks, i: u64) -> bool {
+    for k in [i.wrapping_sub(1), i + 1] {
+        if k < blocks.list.len() && blocks.list[k].kind == BLOCK_ITEM && blocks.text[blocks.list[k].at] == '*' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Parts, mut w: Writer) {
+    let widths: Vec<u64> = []
+    let before: u8 = 0
+    for i in 0..blocks.list.len() {
+        let b = blocks.list[i]
+        let from = if b.kind == BLOCK_TABLE { 0u64 } else { b.at }
+        let text = blocks.text.view_of()[from..from + b.len]
+        if b.kind == BLOCK_TABLE {
+            write_table(parts.found, b.at, mut w)
+        } else if b.kind == BLOCK_HEADING {
+            w.separate(false)
+            for _ in 0..b.level {
+                w.out.push_byte('#')
             }
-        } else if marker is .Some(m) {
-            w.start(BLOCK_ITEM, w.kind == BLOCK_ITEM)
-            if m.1 {
-                for k in 0..m.0 {
-                    w.block.push(line[k])
-                }
-            } else {
-                w.block.push('-')
+            w.out.push_byte(' ')
+            w.out.push_bytes(text)
+        } else if b.kind == BLOCK_CODE {
+            w.separate(false)
+            write_code(sheet, reading, b, mut w)
+        } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
+            // one asterisk alone marks a note, not a list
+            w.separate(false)
+            w.out.push_byte('\\')
+            w.out.push_bytes(text)
+        } else if b.kind == BLOCK_ITEM {
+            // references in brackets are entries of their own, not Markdown items
+            let bracket = text[0] == '['
+            w.separate(before == BLOCK_ITEM && !bracket)
+            while widths.len() > b.depth {
+                widths.truncate(widths.len() - 1)
             }
-            w.block.push(' ')
-            let from = m.0
-            while from < line.len() && line[from] == ' ' {
+            for n in widths {
+                for _ in 0..n {
+                    w.out.push_byte(' ')
+                }
+            }
+            let mark = text[0..b.mark]
+            let plain = b.numbered && is_digit(text[0])
+            if bracket {
+                w.out.push_bytes(mark)
+            } else if plain {
+                w.out.push_bytes(mark)
+            } else if b.numbered {
+                w.out.push_str("- ")
+                w.out.push_bytes(mark)
+            } else {
+                w.out.push_byte('-')
+            }
+            widths.push(if plain { b.mark + 1 } else { 2 })
+            let from = b.mark
+            while from < text.len() && text[from] == ' ' {
                 from += 1
             }
-            for k in from..line.len() {
-                w.block.push(line[k])
+            if from < text.len() {
+                w.out.push_byte(' ')
+                w.out.push_bytes(text[from..text.len()])
             }
-            indent = row.x0
-        } else if w.kind == BLOCK_ITEM && same_block && row.x0 > indent + 0.5 * body {
-            w.add(line.view_of())
         } else {
-            let apart_before = i > 0 && widest_row_gap(sheet, order.view_of(), rows[i - 1]) >= 2.5 * body
-            let first_line_indent = row.x0 > margin + 1.2 * body && previous is .Some(_) && (previous ?? row).x0 < margin + 0.6 * body
-            // with hanging indents an indented row goes on and a row at the margin starts anew
-            let goes_on = if hanging { same_block && row.x0 > margin + 1.2 * body } else { same_block && !short_before && !first_line_indent }
-            if w.kind == BLOCK_PARAGRAPH && goes_on && !apart && !apart_before {
-                w.add(line.view_of())
-            } else {
-                w.start(BLOCK_PARAGRAPH, false)
-                for c in line {
-                    w.block.push(c)
-                }
-            }
+            w.separate(false)
+            push_line_start(mut w.out, text)
+            w.out.push_bytes(text)
         }
-        previous = .Some(row)
+        before = b.kind
     }
-    for k in kept {
-        if !placed[k] {
-            write_table(found, k, words, mut w)
+}
+
+priv fn write_code(sheet: Sheet, reading: Reading, b: TextBlock, mut w: Writer) {
+    let left = reading.rows[b.first].x0
+    for i in b.first..b.first + b.count {
+        left = std.f64.min(left, reading.rows[i].x0)
+    }
+    w.out.push_str("```\n")
+    let line: Vec<u8> = []
+    for i in b.first..b.first + b.count {
+        line.clear()
+        code_text(sheet, reading.order.view_of(), reading.rows[i], left, mut line)
+        w.out.push_bytes(line.view_of())
+        w.out.push_byte('\n')
+    }
+    w.out.push_str("```")
+}
+
+priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
+    let line: Vec<u8> = []
+    for row in margin.rows {
+        line.clear()
+        row_text(sheet, margin.order.view_of(), row, mut line)
+        if line.len() > 0 {
+            w.separate(false)
+            push_line_start(mut w.out, line.view_of())
+            w.out.push_bytes(line.view_of())
         }
     }
-    w.flush()
-    if turned.len() > 0 {
+}
+
+pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
+    let turn = main_turn(page)
+    let area = box
+    if turn != 0 {
+        turn_page(mut page, turn)
+        area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
+    }
+    let parts = take_apart(page, fonts, o, area)?
+    let arranged = arrange(mut parts, page, profile, index)
+    let blocks = blocks_of(parts.sheet, arranged.reading, profile)
+    mark_headings(parts.sheet, arranged.reading, mut blocks, profile)
+    let w = Writer { out: std.bytes.Bytes.new() }
+    write_margin(parts.sheet, arranged.header, mut w)
+    write_blocks(parts.sheet, arranged.reading, blocks, parts, mut w)
+    write_margin(parts.sheet, arranged.footer, mut w)
+    if parts.turned.len() > 0 {
         w.separate(false)
-        w.out.push_bytes(turned.view_of())
+        w.out.push_bytes(parts.turned.view_of())
     }
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         json_string(mut out, w.out.view_of())
