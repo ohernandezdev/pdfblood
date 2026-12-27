@@ -98,9 +98,21 @@ priv fn Document.is_page(mut doc: Document, h: u32) -> bool {
     doc.objs.is_name(doc.get(dict, "Type"), "Page")
 }
 
-/// Whether a page without `/Contents`, which would be blank, has its content under a key that says nothing: a stream, or
-/// a list of streams, that no other key of a page holds.
-priv fn Document.lost_contents(mut doc: Document, dict: u32) -> bool {
+/// The keys of a page (ISO 32000-2, table 31).
+const PAGE_KEYS: str = "Type Parent LastModified Resources MediaBox CropBox BleedBox TrimBox ArtBox BoxColorInfo Contents Rotate Group Thumb B Dur Trans Annots AA Metadata PieceInfo StructParents ID PZ SeparationInfo Tabs TemplateInstantiated PresSteps UserUnit VP AF OutputIntents DPart"
+
+priv fn is_page_key(key: [u8]) -> bool {
+    for known in PAGE_KEYS.split(" ") {
+        if same_bytes(key, known) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a page without `/Contents`, which would be blank, had some: a stream, or a list of streams, is under a key
+/// that says nothing, or the box every page has is gone too and an unknown key is what is left of the two.
+priv fn Document.lost_contents(mut doc: Document, dict: u32, media: u32) -> bool {
     if doc.objs.lookup(dict, "Contents") != 0 {
         return false
     }
@@ -119,7 +131,7 @@ priv fn Document.lost_contents(mut doc: Document, dict: u32) -> bool {
             value = doc.item(value, 0)
         }
         doc.broken_hits = broken
-        if doc.objs.kind(value) == .Stream {
+        if doc.objs.kind(value) == .Stream || (media == 0 && !is_page_key(doc.objs.dict_key(dict, i))) {
             return true
         }
     }
@@ -184,7 +196,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         if is_page {
             let inherited = doc.inherit(dict, pending.inherited)
             let page = doc.page_of(dict, inherited)
-            page.damaged = doc.broken_hits != broken || doc.lost_contents(dict)
+            page.damaged = doc.broken_hits != broken || doc.lost_contents(dict, inherited.media)
             pages.push(page)
         } else if is_pages {
             if pending.depth >= MAX_TREE_DEPTH {
@@ -214,7 +226,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
         for num in 0..doc.xref.len() {
             let broken = doc.broken_hits
             let h = doc.load(num)
-            let damaged = doc.broken_hits != broken || doc.lost_contents(h)
+            let damaged = doc.broken_hits != broken || doc.lost_contents(h, doc.objs.lookup(h, "MediaBox"))
             if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Page") {
                 if pages.len() >= MAX_PAGES {
                     doc.limit_hits += 1

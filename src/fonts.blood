@@ -65,6 +65,8 @@ pub struct Font {
     pool: Vec<u8> = []
     codes: Vec<Piece> = []
     widths: Vec<f64> = []
+    /// Type 3 only: the codes for which there is no glyph to draw.
+    undefined: Vec<bool> = []
     // composite fonts
     cmap: CMap = CMap {}
     identity: u8 = 0
@@ -542,6 +544,12 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
     }
     if doc.objs.kind(encoding) == .Dict {
         let differences = doc.get(encoding, "Differences")
+        if type3 && doc.objs.is_null(base) {
+            // its glyphs have the names given here and no others
+            for code in 0u64..256 {
+                names[code] = []
+            }
+        }
         f.differences(mut doc, differences, mut names, zapf)
     }
     if !has_encoding && standard is .None {
@@ -582,6 +590,23 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
         }
         // the table of codes has what is needed of it
         f.unicode = UnicodeMap.new()
+    }
+    if type3 {
+        let procedures = doc.get(dict, "CharProcs")
+        for code in 0u64..256 {
+            let known = false
+            for i in 0..std.num.min(doc.objs.dict_len(procedures), 4096) {
+                if names[code].len() > 0 && std.bytes.eq(doc.objs.dict_key(procedures, i), names[code].view_of()) {
+                    known = true
+                    break
+                }
+            }
+            f.undefined.push(!known)
+        }
+        if doc.objs.kind(doc.get(dict, "Widths")) != .Array {
+            // every one of them has widths
+            doc.broken_hits += 1
+        }
     }
     if standard is .Some(index) {
         f.standard_widths(mut doc, descriptor_owner, index, names)

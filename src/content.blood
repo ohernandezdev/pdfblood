@@ -430,10 +430,22 @@ priv fn max4(a: f64, b: f64, c: f64, d: f64) -> f64 {
     if y > x { y } else { x }
 }
 
-/// Four zero codes in a row, in a font of one byte per code, are an overwritten block and not text.
-priv fn Interpreter.check_zeros(mut it: Interpreter, font: Font, data: [u8]) {
+/// Notes codes that cannot be what was written. Four zero codes in a row, in a font of one byte per code, are an overwritten block and not text.
+priv fn Interpreter.check_codes(mut it: Interpreter, font: Font, data: [u8]) {
     if font.composite {
+        // codes of two bytes, and half of one is missing
+        if font.identity == 2 && data.len() % 2 == 1 {
+            it.garbled = true
+        }
         return
+    }
+    if font.undefined.len() == 256 {
+        for b in data {
+            // a space has nothing to draw, so writers leave its procedure out
+            if b != 32 && font.undefined[b.to_u64()] {
+                it.garbled = true
+            }
+        }
     }
     let run: u64 = 0
     for b in data {
@@ -472,7 +484,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
         let from = operand.at.to_u64()
         let bytes: [u8] = it.bytes.view_of()[from..from + operand.len.to_u64()]
         let data: Vec<u8> = bytes.to_vec()
-        it.check_zeros(store.fonts[index], data.view_of())
+        it.check_codes(store.fonts[index], data.view_of())
         it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
         return
     }
@@ -492,7 +504,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
             let at = item.at.to_u64()
             let bytes: [u8] = it.bytes.view_of()[at..at + item.len.to_u64()]
             let data: Vec<u8> = bytes.to_vec()
-            it.check_zeros(store.fonts[index], data.view_of())
+            it.check_codes(store.fonts[index], data.view_of())
             it.glyphs(store.fonts[index], m, data.view_of(), mut need_spacing, mut page, rules, limits)
             if it.stop {
                 break
@@ -756,11 +768,12 @@ priv fn Interpreter.clear_stack(mut it: Interpreter, floor: u64) {
 }
 
 /// Reads the top `n` operands as numbers into `out`; false if one is not a number.
-priv fn Interpreter.numbers(it: Interpreter, n: u64, mut out: [f64; 6]) -> bool {
+priv fn Interpreter.numbers(mut it: Interpreter, n: u64, mut out: [f64; 6]) -> bool {
     let base = it.operands.len() - n
     for k in 0..n {
         let v = it.operands[base + k]
         if v.kind != OPERAND_NUMBER {
+            it.garbled = true
             return false
         }
         out[k] = v.value
@@ -887,6 +900,10 @@ priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules
         if !n.ok {
             return (.None, pos + 1)
         }
+        // a second dot: two numbers ran into each other
+        if n.real && at(d, n.end) == '.' {
+            it.garbled = true
+        }
         return (.Some(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: n.value_of() }), n.end)
     }
     if c == '/' {
@@ -933,7 +950,7 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
     while pos < d.len() {
         let c = d[pos]
         if is_content_space(c) {
-            if c == 0 && zero_run(d, pos) {
+            if c == 0 && (zero_run(d, pos) || splits(d, pos)) {
                 it.garbled = true
             }
             pos += 1
@@ -1334,6 +1351,16 @@ priv fn zero_run(d: [u8], pos: u64) -> bool {
     false
 }
 
+/// Whether the NUL at `pos` stands inside a token: between two bytes that are neither white space nor brackets.
+priv fn splits(d: [u8], pos: u64) -> bool {
+    if pos == 0 || pos + 1 >= d.len() {
+        return false
+    }
+    let before = d[pos - 1]
+    let after = d[pos + 1]
+    !is_content_space(before) && !is_delimiter(before) && !is_content_space(after) && !is_delimiter(after)
+}
+
 /// Runs operators from `from`. Returns where it stopped and whether a `Do` is waiting.
 priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64, states: u64, mut doc: Document, mut store: FontStore, resources: u32, mut page: PageContent) -> (u64, bool) {
     let rules = doc.rules
@@ -1342,7 +1369,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
     while pos < d.len() {
         let c = d[pos]
         if c == 32 || c == 10 || c == 13 || c == 9 || c == 0 || c == 12 || c == 11 {
-            if c == 0 && zero_run(d, pos) {
+            if c == 0 && (zero_run(d, pos) || splits(d, pos)) {
                 it.garbled = true
             }
             pos += 1
@@ -1408,6 +1435,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         if n == 1 {
             if c == 'm' || c == 'l' {
                 if have < 2 {
+                    it.garbled = true
                     it.clear_stack(floor)
                     continue
                 }
@@ -1417,6 +1445,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.drop_operands(2, floor)
             } else if c == 'c' {
                 if have < 6 {
+                    it.garbled = true
                     it.clear_stack(floor)
                     continue
                 }
@@ -1426,6 +1455,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.drop_operands(6, floor)
             } else if c == 'v' || c == 'y' {
                 if have < 4 {
+                    it.garbled = true
                     it.clear_stack(floor)
                     continue
                 }
@@ -1541,6 +1571,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.drop_operands(1, floor)
                 } else if second == 'd' || second == 'D' {
                     if have < 2 {
+                        it.garbled = true
                         it.clear_stack(floor)
                         continue
                     }
@@ -1553,6 +1584,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.drop_operands(2, floor)
                 } else if second == 'm' {
                     if have < 6 {
+                        it.garbled = true
                         it.clear_stack(floor)
                         continue
                     }
@@ -1566,6 +1598,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.next_line(0.0, 0.0 - it.state.leading)
                 } else if second == 'f' {
                     if have < 2 {
+                        it.garbled = true
                         it.clear_stack(floor)
                         continue
                     }
@@ -1584,6 +1617,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.drop_operands(2, floor)
                 } else if second == 'c' || second == 'w' || second == 'z' || second == 'L' || second == 's' || second == 'r' {
                     if have < 1 {
+                        it.garbled = true
                         it.clear_stack(floor)
                         continue
                     }
@@ -1606,6 +1640,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 }
             } else if c == 'c' && second == 'm' {
                 if have < 6 {
+                    it.garbled = true
                     it.clear_stack(floor)
                     continue
                 }
@@ -1616,6 +1651,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.drop_operands(6, floor)
             } else if c == 'r' && second == 'e' {
                 if have < 4 {
+                    it.garbled = true
                     it.clear_stack(floor)
                     continue
                 }
