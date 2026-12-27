@@ -266,9 +266,10 @@ priv struct Cells {
     words: Vec<Vec<u64>> = []
 }
 
-/// Whether the grid is only the shading of one column of a larger table: most of its rows have one cell
-/// with text, and that text stands level with words outside.
-priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, first: u64, members: Vec<u32>, inside: Vec<u32>) -> bool {
+/// Whether the grid is only a part of larger rows, which are read across: the shading of one column of a
+/// table, with one cell with text in most of its rows, or the boxes to fill in beside the labels of a
+/// form. Its text stands level with words outside.
+priv fn is_part_of_rows(sheet: Sheet, table: RuledCells, cells: Cells, line_of: Vec<u32>, first: u64, members: Vec<u32>, inside: Vec<u32>) -> bool {
     let rows: u64 = 0
     let single: u64 = 0
     let here: u64 = 0
@@ -286,9 +287,6 @@ priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, firs
             }
         }
     }
-    if single * 2 <= rows {
-        return false
-    }
     // lines with words inside (1), and those of them with words outside too (2)
     let base = line_of[0]
     let held: Vec<u8> = Vec.filled((line_of[line_of.len() - 1] - base).to_u64() + 1, 0u8)
@@ -297,15 +295,24 @@ priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, firs
         held[(line_of[m.to_u64()] - base).to_u64()] = 1
         own[m.to_u64()] = true
     }
+    let filled: u64 = 0
+    for h in held {
+        filled += h.to_u64()
+    }
     let shared: u64 = 0
+    let letters: u64 = 0
     for m in members {
         let k = m.to_u64()
-        if k < line_of.len() && !own[k] && held[(line_of[k] - base).to_u64()] == 1 {
-            held[(line_of[k] - base).to_u64()] = 2
-            shared += 1
+        if k < line_of.len() && !own[k] && held[(line_of[k] - base).to_u64()] > 0 {
+            if held[(line_of[k] - base).to_u64()] == 1 {
+                held[(line_of[k] - base).to_u64()] = 2
+                shared += 1
+            }
+            letters += sheet.pieces[k].len
         }
     }
-    shared * 2 > rows
+    // labels are short; a column of text beside the table has thirty letters to a line and more
+    single * 2 > rows && shared * 2 > rows || shared * 10 >= filled * 7 && letters < 30 * shared
 }
 
 /// Takes the words that stand in the cells of ruled tables out of `members` (which count from
@@ -376,7 +383,7 @@ priv fn take_tables(ruled: Vec<RuledCells>, line_of: Vec<u32>, first: u64, mut s
                 held += 1
             }
         }
-        if cut || filled < 3 || held < 4 || shades_a_column(table, cells, line_of, first, members, inside) {
+        if cut || filled < 3 || held < 4 || is_part_of_rows(sheet, table, cells, line_of, first, members, inside) {
             continue
         }
         for m in inside {
