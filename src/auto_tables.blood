@@ -20,6 +20,8 @@ priv struct Atom {
     count: u64
     advance: f64
     value: bool
+    /// Its characters: `count` entries of `Ink.members` from here.
+    first: u64
 }
 
 /// Atoms of one line that belong together: `from..to` of the atoms.
@@ -33,11 +35,14 @@ priv struct Seg {
     from: u64
     to: u64
     value: bool
+    /// Where the text begins, after a currency sign or a bullet set apart from it.
+    core: f64
 }
 
 priv struct Ink {
     atoms: Vec<Atom> = []
     text: Vec<u8> = []
+    members: Vec<u32> = []
 }
 
 /// The atoms of a region in reading order and cut into segments.
@@ -169,20 +174,26 @@ priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, ve
             for i in w.at..w.at + w.len {
                 ink.text.push(words.text[i])
             }
-            push_atom(mut ink, at, w.x0, w.x1, w.top, w.bottom, w.count)
+            let first = ink.members.len()
+            for m in w.first..w.first + w.count {
+                ink.members.push(words.members[m])
+            }
+            push_atom(mut ink, at, w.x0, w.x1, w.top, w.bottom, first)
             continue
         }
         let at = ink.text.len()
         let x0 = w.x0
         let x1 = w.x0
         let count: u64 = 0
+        let first = ink.members.len()
         for m in w.first..w.first + w.count {
             let c = page.chars[words.members[m].to_u64()]
             if leaders[words.members[m].to_u64()] {
                 if count > 0 {
-                    push_atom(mut ink, at, x0, x1, w.top, w.bottom, count)
+                    push_atom(mut ink, at, x0, x1, w.top, w.bottom, first)
                 }
                 at = ink.text.len()
+                first = ink.members.len()
                 x0 = c.x1
                 x1 = c.x1
                 count = 0
@@ -207,8 +218,9 @@ priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, ve
                 }
             }
             if rule {
-                push_atom(mut ink, at, x0, x1, w.top, w.bottom, count)
+                push_atom(mut ink, at, x0, x1, w.top, w.bottom, first)
                 at = ink.text.len()
+                first = ink.members.len()
                 x0 = c.x0
                 x1 = c.x0
                 count = 0
@@ -218,19 +230,21 @@ priv fn collect_atoms(page: PageContent, words: WordList, leaders: Vec<bool>, ve
             }
             x1 = std.f64.max(x1, c.x1)
             count += 1
+            ink.members.push(words.members[m])
         }
-        push_atom(mut ink, at, x0, x1, w.top, w.bottom, count)
+        push_atom(mut ink, at, x0, x1, w.top, w.bottom, first)
     }
 }
 
-priv fn push_atom(mut ink: Ink, at: u64, x0: f64, x1: f64, top: f64, bottom: f64, count: u64) {
+/// Adds the text from `at` and the characters from `first` as an atom, unless they are blank.
+priv fn push_atom(mut ink: Ink, at: u64, x0: f64, x1: f64, top: f64, bottom: f64, first: u64) {
     let len = ink.text.len() - at
-    if len == 0 || is_blank(ink.text.view_of()[at..at + len]) {
+    let count = ink.members.len() - first
+    if len == 0 || count == 0 || is_blank(ink.text.view_of()[at..at + len]) {
         return
     }
-    let n = if count == 0 { 1u64 } else { count }
     let value = is_value(ink.text.view_of()[at..at + len])
-    ink.atoms.push(Atom { x0, x1, top, bottom, at, len, count: n, advance: (x1 - x0) / n.to_f64(), value })
+    ink.atoms.push(Atom { x0, x1, top, bottom, at, len, count, advance: (x1 - x0) / count.to_f64(), value, first })
 }
 
 // ---- Lines and segments ----
@@ -255,6 +269,24 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
         return !grouped
     }
     false
+}
+
+priv fn is_currency(t: [u8]) -> bool {
+    t.len() == 1 && t[0] == '$' || t.len() == 2 && t[0] == 0xc2 && (t[1] == 0xa3 || t[1] == 0xa5) || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x82
+}
+
+/// Whether `a` is a sign that belongs to what follows it, however far: a currency before a figure
+/// (set at the left of its column) or a bullet before a text.
+priv fn leads_text(ink: Ink, a: Atom, b: Atom) -> bool {
+    let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
+    let far = b.x0 - a.x1 > 8.0 * (a.bottom - a.top)
+    !far && (is_currency(t) && b.value || is_bullet(t) && !b.value)
+}
+
+/// Whether `b` is the end of the figure `a`: a percent sign or a closing bracket set apart from it.
+priv fn closes_value(ink: Ink, a: Atom, b: Atom) -> bool {
+    let t: [u8] = ink.text.view_of()[b.at..b.at + b.len]
+    a.value && b.x0 - a.x1 < 1.5 * (a.bottom - a.top) && (t.len() == 1 && (t[0] == '%' || t[0] == ')') || t.len() == 2 && t[0] == ')' && t[1] == '%')
 }
 
 /// Whether the gap before atom `i` is one of the word spaces of a justified line: as wide as the one
@@ -322,16 +354,22 @@ priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Re
             let a = line[i]
             let at = out.atoms.len()
             out.atoms.push(a)
-            let joins = i > 0 && (!apart(ink, line[i - 1], a) || stretched(line, i)) && !ruled_between(vertical, line[i - 1], a)
+            let leads = i > 0 && leads_text(ink, line[i - 1], a) && out.segs[out.segs.len() - 1].to - out.segs[out.segs.len() - 1].from == 1
+            let joins = i > 0 && (leads || !apart(ink, line[i - 1], a) || stretched(line, i) || closes_value(ink, line[i - 1], a)) && !ruled_between(vertical, line[i - 1], a)
             if joins {
                 let s = out.segs.len() - 1
                 out.segs[s].x1 = std.f64.max(out.segs[s].x1, a.x1)
                 out.segs[s].top = std.f64.min(out.segs[s].top, a.top)
                 out.segs[s].bottom = std.f64.max(out.segs[s].bottom, a.bottom)
                 out.segs[s].to = at + 1
-                out.segs[s].value = out.segs[s].value && a.value
+                if leads {
+                    out.segs[s].value = a.value
+                    out.segs[s].core = a.x0
+                } else {
+                    out.segs[s].value = out.segs[s].value && (a.value || closes_value(ink, line[i - 1], a))
+                }
             } else {
-                out.segs.push(Seg { line: out.lines.len(), x0: a.x0, x1: a.x1, top: a.top, bottom: a.bottom, from: at, to: at + 1, value: a.value })
+                out.segs.push(Seg { line: out.lines.len(), x0: a.x0, x1: a.x1, top: a.top, bottom: a.bottom, from: at, to: at + 1, value: a.value, core: a.x0 })
             }
         }
         out.lines.push((start, out.segs.len()))
@@ -385,11 +423,11 @@ priv fn text_columns(segs: [Seg]) -> Vec<Strip> {
             let n: u64 = 0
             for k in l.0..l.1 {
                 let o = segs[k]
-                if o.x0 >= s.x1 {
+                if o.core >= s.x1 {
                     break
                 }
                 // touching by a hair is not covering
-                if o.x1 > s.x0 && std.f64.min(o.x1, s.x1) - std.f64.max(o.x0, s.x0) > 0.1 * std.f64.min(o.x1 - o.x0, s.x1 - s.x0) {
+                if o.x1 > s.core && std.f64.min(o.x1, s.x1) - std.f64.max(o.core, s.core) > 0.1 * std.f64.min(o.x1 - o.core, s.x1 - s.core) {
                     n += 1
                 }
             }
@@ -402,7 +440,7 @@ priv fn text_columns(segs: [Seg]) -> Vec<Strip> {
         }
         // one stray gap in a long text must not make its neighbours look like headings
         if covers == 0 || covers.to_f64() < 0.4 * meets.to_f64() {
-            kept.push(Strip { x0: s.x0, x1: s.x1 })
+            kept.push(Strip { x0: s.core, x1: s.x1 })
         }
     }
     kept.sort_by { a, b => if a.x0 != b.x0 { order_of(a.x0, b.x0) } else { order_of(a.x1, b.x1) } }
@@ -448,37 +486,6 @@ priv fn is_enumerator(t: [u8]) -> bool {
     true
 }
 
-/// `$` before an amount or `%` after one is part of it, not a column, and so is a bullet before a text.
-priv fn join_symbol_columns(ink: Ink, area: Region, segs: [Seg], mut columns: Vec<Strip>) {
-    let c: u64 = 0
-    while c < columns.len() {
-        let before = true
-        let after = true
-        let any = false
-        for s in segs {
-            if s.x0 < columns[c].x0 - 0.5 || s.x1 > columns[c].x1 + 0.5 {
-                continue
-            }
-            any = true
-            let a = area.atoms[s.from]
-            let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
-            let single = s.to - s.from == 1
-            let money = single && (t.len() == 1 && t[0] == '$' || t.len() == 2 && t[0] == 0xc2 && (t[1] == 0xa3 || t[1] == 0xa5) || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x82 && t[2] == 0xac)
-            before = before && (money || single && is_bullet(t))
-            after = after && single && (t.len() == 1 && (t[0] == '%' || t[0] == ')' || t[0] == '*') || t.len() == 2 && t[0] == ')' && t[1] == '%' || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x82 && t[2] == 0xac)
-        }
-        if any && before && c + 1 < columns.len() {
-            columns[c + 1].x0 = columns[c].x0
-            drop_strip(mut columns, c)
-        } else if any && after && c > 0 {
-            columns[c - 1].x1 = columns[c].x1
-            drop_strip(mut columns, c)
-        } else {
-            c += 1
-        }
-    }
-}
-
 /// A heading set beside the figures it heads, not over them, makes a column of its own; the two
 /// belong together when one stands wholly above the other and nothing else is as near.
 priv fn join_headings_beside(segs: [Seg], height: f64, mut strips: Vec<Strip>) {
@@ -516,7 +523,7 @@ priv fn line_range(segs: [Seg], strip: Strip) -> (u64, u64) {
     let last: u64 = 0
     let any = false
     for s in segs {
-        if s.x0 >= strip.x0 - 0.5 && s.x1 <= strip.x1 + 0.5 {
+        if s.core >= strip.x0 - 0.5 && s.x1 <= strip.x1 + 0.5 {
             if !any {
                 first = s.line
                 any = true
@@ -691,9 +698,49 @@ priv struct Spot {
     to: u64
 }
 
-/// Refines the cells of one table. `open` tells that its rows and columns are not all ruled, so
+/// Headings set so tight that their line has no wide gap, over columns further apart below: the line
+/// is cut where two column boundaries or more fall between its words and none falls inside one.
+priv fn cut_line_of_headings(area: Region, cuts: Vec<f64>, s: Seg) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    let inside: u64 = 0
+    let at: Vec<u64> = []
+    for c in cuts {
+        if c <= s.core + 0.5 || c >= s.x1 - 0.5 {
+            continue
+        }
+        inside += 1
+        for k in s.from + 1..s.to {
+            if area.atoms[k - 1].x1 <= c + 0.5 && area.atoms[k].x0 >= c - 0.5 {
+                at.push(k)
+                break
+            }
+        }
+    }
+    if inside < 2 || at.len() != inside {
+        out.push(s)
+        return out
+    }
+    at.push(s.to)
+    let from = s.from
+    for end in at {
+        if end <= from {
+            continue
+        }
+        let part = Seg { line: s.line, x0: area.atoms[from].x0, x1: area.atoms[from].x1, top: s.top, bottom: s.bottom, from, to: end, value: true, core: area.atoms[from].x0 }
+        for k in from..end {
+            part.x1 = std.f64.max(part.x1, area.atoms[k].x1)
+            part.value = part.value && area.atoms[k].value
+        }
+        out.push(part)
+        from = end
+    }
+    out
+}
+
+/// Refines the cells of one table, numbering them in `group`; `chars_of` gets the characters of each
+/// text with the number of its cell. `open` tells that its rows and columns are not all ruled, so
 /// that the text alone may cut them.
-priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<Edge>, members: [Member], open: bool, mut looks: Looks) -> Vec<Member> {
+priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<Edge>, members: [Member], open: bool, mut looks: Looks, mut chars_of: Vec<(u32, u32)>) -> Vec<Member> {
     let xs: Vec<f64> = []
     let ys: Vec<f64> = []
     let covered: f64 = 0.0
@@ -725,7 +772,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len() }
     let same: Vec<Member> = []
     for m in members {
-        same.push(m)
+        same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
     }
     if area.segs.len() == 0 || area.segs.len() * area.lines.len() > MAX_REGION_WORK || xs.len() * ys.len() > MAX_CELLS {
         return same
@@ -809,7 +856,6 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
         }
         let strips = text_columns(mine.view_of())
-        join_symbol_columns(ink, area, mine.view_of(), mut strips)
         join_headings_beside(mine.view_of(), height, mut strips)
         let in_lines: u64 = 0
         for i in 0..mine.len() {
@@ -863,24 +909,44 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         extents.push(Strip { x0: cuts[c + 1], x1: cuts[c] })
     }
     let spots: Vec<Spot> = []
-    for i in 0..area.segs.len() {
-        let s = area.segs[i]
+    let segs = area.segs.len()
+    for i in 0..segs {
         if owners[i] == 0xffffffffu32 {
             continue
         }
-        let from = interval_of(cuts, s.x0 + 0.5) ?? 0
-        let to = interval_of(cuts, s.x1 - 0.5) ?? (columns - 1)
-        if from > to {
-            to = from
-        }
         let b = blocks[owners[i].to_u64()]
-        from = std.num.max(from, first_new[b.c0])
-        to = std.num.max(from, std.num.min(to, first_new[b.c1] - 1))
-        if from == to {
-            widest[from] = std.f64.max(widest[from], s.x1 - s.x0)
-            extents[from] = Strip { x0: std.f64.min(extents[from].x0, s.x0), x1: std.f64.max(extents[from].x1, s.x1) }
+        for s in cut_line_of_headings(area, cuts, area.segs[i]) {
+            let at = i
+            if s.to - s.from != area.segs[i].to - area.segs[i].from {
+                at = area.segs.len()
+                area.segs.push(s)
+            }
+            let from = interval_of(cuts, s.core + 0.5) ?? 0
+            let to = interval_of(cuts, s.x1 - 0.5) ?? (columns - 1)
+            // a text that only leans into the next column is not over it
+            while from < to {
+                let first = std.f64.min(s.x1, cuts[from + 1]) - s.core
+                let last = s.x1 - std.f64.max(s.core, cuts[to])
+                let least = 0.2 * (s.x1 - s.core)
+                if first < least && first <= last {
+                    from += 1
+                } else if last < least {
+                    to -= 1
+                } else {
+                    break
+                }
+            }
+            if from > to {
+                to = from
+            }
+            from = std.num.max(from, first_new[b.c0])
+            to = std.num.max(from, std.num.min(to, first_new[b.c1] - 1))
+            if from == to {
+                widest[from] = std.f64.max(widest[from], s.x1 - s.x0)
+                extents[from] = Strip { x0: std.f64.min(extents[from].x0, s.core), x1: std.f64.max(extents[from].x1, s.x1) }
+            }
+            spots.push(Spot { seg: at, block: owners[i].to_u64(), from, to })
         }
-        spots.push(Spot { seg: i, block: owners[i].to_u64(), from, to })
     }
     judge_columns(ink, area, spots, columns, height, mut looks)
     // rows
@@ -969,6 +1035,12 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                 let values = true
                 for m in mine {
                     if m.from >= c && m.from < c_end {
+                        for i in area.segs[m.seg].from..area.segs[m.seg].to {
+                            let a = area.atoms[i]
+                            for j in a.first..a.first + a.count {
+                                chars_of.push((ink.members[j], out.len().to_u32()))
+                            }
+                        }
                         let s = area.segs[m.seg]
                         for i in s.from..s.to {
                             chars += area.atoms[i].count
@@ -986,7 +1058,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                         looks.values += 1
                     }
                 }
-                out.push(Member { group: 0, x0: cuts[c], top, x1: cuts[c_end], bottom })
+                out.push(Member { group: out.len().to_u32(), x0: cuts[c], top, x1: cuts[c_end], bottom })
                 filled.push(chars > 0)
                 c = c_end
             }
@@ -1431,9 +1503,9 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
                 continue
             }
             let s = area.segs[p.seg]
-            lefts.push(s.x0)
+            lefts.push(s.core)
             rights.push(s.x1)
-            middles.push((s.x0 + s.x1) * 0.5)
+            middles.push((s.core + s.x1) * 0.5)
             let a = area.atoms[s.from]
             numbers = numbers && s.to - s.from == 1 && is_enumerator(ink.text.view_of()[a.at..a.at + a.len])
         }
@@ -2036,13 +2108,14 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
     for box in open_regions(ink, area, prose) {
         let mine = banded(box, lined.horizontal)
         let looks = no_looks()
-        let made = refine(ink, taken, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks)
+        let chars_of: Vec<(u32, u32)> = []
+        let made = refine(ink, taken, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
         // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks)}"
         if !is_open_table(looks) {
             continue
         }
-        extract_table(page, centres, made.view_of(), settings, rules, mut found, mut work)?
-        take_atoms(ink, box, mut taken)
+        fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
+        take_atoms(ink, found.tables[found.tables.len() - 1].box, mut taken)
     }
     accept(page, centres, shaded, false, settings, rules, mut found, mut work)?
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
@@ -2052,6 +2125,7 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
 /// A table found from rules, before it is taken.
 priv struct Candidate {
     cells: Vec<Member>
+    chars_of: Vec<(u32, u32)>
     /// Nearly all of its cells are drawn, not derived from the text.
     drawn: bool
 }
@@ -2059,9 +2133,95 @@ priv struct Candidate {
 priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
     for c in from {
         if c.drawn == drawn && !overlaps_table(found, box_of(c.cells.view_of())) {
-            extract_table(page, centres, c.cells.view_of(), settings, rules, mut found, mut work)?
+            fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
         }
     }
+}
+
+/// Adds a table with the given cells. Its text goes where `chars_of` says; what that does not name
+/// (blanks, rotated text) goes to the cell it lies in, and text between the cells to the nearest.
+priv fn fill_table(page: PageContent, centres: Vec<Centre>, cells: [Member], chars_of: Vec<(u32, u32)>, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+    let lefts: Vec<f64> = []
+    let tops: Vec<f64> = []
+    let cell_count: u64 = 0
+    for m in cells {
+        lefts.push(m.x0)
+        tops.push(m.top)
+        cell_count = std.num.max(cell_count, m.group.to_u64() + 1)
+    }
+    unique(mut lefts)
+    unique(mut tops)
+    let cols = lefts.len()
+    if tops.len() * cols > MAX_CELLS {
+        fail too_large()
+    }
+    let held: Vec<Vec<u32>> = []
+    for _ in 0..cell_count {
+        held.push([])
+    }
+    let known: Vec<bool> = Vec.filled(page.chars.len(), false)
+    for c in chars_of {
+        held[c.1.to_u64()].push(c.0)
+        known[c.0.to_u64()] = true
+    }
+    let box = box_of(cells)
+    let low: u64 = 0
+    let high = centres.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if centres[mid].y < box.y0 {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    let k = low
+    while k < centres.len() && centres[k].y < box.y1 {
+        let p = centres[k]
+        k += 1
+        if known[p.index.to_u64()] || p.x < box.x0 || p.x >= box.x1 {
+            continue
+        }
+        work += cells.len()
+        if work > MAX_TABLE_WORK {
+            fail too_large()
+        }
+        let best: u64 = 0
+        let distance: f64 = 1000000000.0
+        for i in 0..cells.len() {
+            let m = cells[i]
+            let dx = std.f64.max(0.0, std.f64.max(m.x0 - p.x, p.x - m.x1))
+            let dy = std.f64.max(0.0, std.f64.max(m.top - p.y, p.y - m.bottom))
+            if dx + dy < distance {
+                distance = dx + dy
+                best = i
+                if distance == 0.0 {
+                    break
+                }
+            }
+        }
+        held[cells[best].group.to_u64()].push(p.index)
+    }
+    let out: Vec<CellText> = Vec.filled(tops.len() * cols, CellText { present: false, at: 0, len: 0 })
+    let chars: Vec<Char> = []
+    for m in cells {
+        let at = found.text.len()
+        let mine: Vec<u32> = held[m.group.to_u64()].clone()
+        mine.sort()
+        chars.clear()
+        for i in mine {
+            chars.push(page.chars[i.to_u64()])
+        }
+        if chars.len() > 0 {
+            let cell_box = Box4 { x0: m.x0, y0: m.top, x1: m.x1, y1: m.bottom }
+            cell_text(chars.view_of(), page.text.view_of(), settings.text, rules, cell_box, mut found.text)?
+        }
+        if found.text.len() > 200_000_000 {
+            fail too_large()
+        }
+        out[index_of(tops.view_of(), m.top) * cols + index_of(lefts.view_of(), m.x0)] = CellText { present: true, at, len: found.text.len() - at }
+    }
+    found.tables.push(Table { rows: tops.len(), cols, cells: out, box, lefts, tops })
 }
 
 /// The tables that the given edges enclose. `shaded` tells that they include the sides of filled
@@ -2098,14 +2258,15 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let trimmed = drop_captions(whole, members[span.from..span.to])
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
-        let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks)
+        let chars_of: Vec<(u32, u32)> = []
+        let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
             continue
         }
         let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
-        out.push(Candidate { cells: move made, drawn })
+        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn })
     }
     out
 }
