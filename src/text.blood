@@ -397,33 +397,110 @@ priv fn take_tables(ruled: Vec<RuledCells>, line_of: Vec<u32>, first: u64, mut s
     free
 }
 
+/// Whether the cells `from..to`, which stand side by side, hold several rows of a table that has rules
+/// between its columns only: their lines are level and short, or figures.
+priv fn holds_rows(words: WordList, lines: Lines, cells: Cells, from: u64, to: u64, line_of: Vec<u32>, first: u64) -> bool {
+    // the line and the cell of each word, and how many cells each line touches
+    let base = line_of[0]
+    let touched: Vec<u32> = Vec.filled((line_of[line_of.len() - 1] - base).to_u64() + 1, 0u32)
+    let filled: u64 = 0
+    let brief: u64 = 0
+    let tall: u64 = 0
+    for c in from..to {
+        let n = cells.words[c].len()
+        if n == 0 {
+            continue
+        }
+        filled += 1
+        let letters: u64 = 0
+        let digits: u64 = 0
+        let count: u64 = 0
+        for i in 0..n {
+            let place = cells.words[c][i]
+            let w = words.words[lines.order[place].to_u64()]
+            letters += w.len
+            for b in w.at..w.at + w.len {
+                if is_digit(words.text[b]) {
+                    digits += 1
+                }
+            }
+            if i == 0 || line_of[place - first] != line_of[cells.words[c][i - 1] - first] {
+                count += 1
+                touched[(line_of[place - first] - base).to_u64()] += 1
+            }
+        }
+        tall = std.num.max(tall, count)
+        // a word or two on each line, or mostly figures
+        if letters < 12 * count || digits * 2 > letters {
+            brief += 1
+        }
+    }
+    let held: u64 = 0
+    let shared: u64 = 0
+    for t in touched {
+        if t > 0 {
+            held += 1
+        }
+        if t > 1 {
+            shared += 1
+        }
+    }
+    // the first column can hold long names
+    tall >= 4 && filled >= 2 && brief + 1 >= filled && shared * 10 >= held * 6
+}
+
 /// Appends the lines of a table. `line_of` tells the line of each place.
-priv fn append_table(lines: Lines, cells: Cells, line_of: Vec<u32>, first: u64, mut out: Lines) {
+priv fn append_table(words: WordList, lines: Lines, cells: Cells, line_of: Vec<u32>, first: u64, mut out: Lines) {
     let n = cells.boxes.len()
     let row: Vec<u32> = []
     let top: f64 = -1000000000.0
+    // the cells before this one are written already
+    let across: u64 = 0
     for c in 0..n {
         // the cells of a row share its upper rule
         if cells.boxes[c].y0 > top + 1.0 {
             append_line(mut out, row.view_of())
             row.clear()
             top = cells.boxes[c].y0
+            let end = c + 1
+            while end < n && cells.boxes[end].y0 <= top + 1.0 {
+                end += 1
+            }
+            across = if holds_rows(words, lines, cells, c, end, line_of, first) { end } else { 0 }
+            if across > 0 {
+                let places: Vec<u64> = []
+                for k in c..end {
+                    for place in cells.words[k] {
+                        places.push(place)
+                    }
+                }
+                places.sort()
+                for i in 0..places.len() {
+                    if i > 0 && line_of[places[i] - first] != line_of[places[i - 1] - first] {
+                        append_line(mut out, row.view_of())
+                        row.clear()
+                    }
+                    row.push(lines.order[places[i]])
+                }
+                append_line(mut out, row.view_of())
+                row.clear()
+            }
         }
-        let words = cells.words[c].view_of()
-        if words.len() == 0 {
+        let held = cells.words[c].view_of()
+        if held.len() == 0 || c < across {
             continue
         }
-        let single = line_of[words[0] - first] == line_of[words[words.len() - 1] - first]
+        let single = line_of[held[0] - first] == line_of[held[held.len() - 1] - first]
         if !single {
             append_line(mut out, row.view_of())
             row.clear()
         }
-        for i in 0..words.len() {
-            if i > 0 && line_of[words[i] - first] != line_of[words[i - 1] - first] {
+        for i in 0..held.len() {
+            if i > 0 && line_of[held[i] - first] != line_of[held[i - 1] - first] {
                 append_line(mut out, row.view_of())
                 row.clear()
             }
-            row.push(lines.order[words[i]])
+            row.push(lines.order[held[i]])
         }
         if !single {
             append_line(mut out, row.view_of())
@@ -568,7 +645,7 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
     for r in reading.rows {
         row.clear()
         if r.stands == STANDS_TABLE {
-            append_table(lines, tables[r.index], line_of, opening, mut out)
+            append_table(words, lines, tables[r.index], line_of, opening, mut out)
             continue
         }
         for k in 0..r.count {
