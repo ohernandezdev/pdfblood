@@ -373,7 +373,17 @@ priv fn ruled_between(vertical: Vec<Edge>, a: Atom, b: Atom) -> bool {
 
 /// Puts atoms into lines, top to bottom and left to right, and cuts the lines into segments.
 priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Region {
-    atoms.sort_by { a, b => if a.top + a.bottom != b.top + b.bottom { order_of(a.top + a.bottom, b.top + b.bottom) } else { order_of(a.x0, b.x0) } }
+    let sorted = for i in 1..std.num.max(atoms.len(), 1) {
+        let (a, b) = (atoms[i - 1], atoms[i])
+        if !(a.top + a.bottom < b.top + b.bottom || a.top + a.bottom == b.top + b.bottom && a.x0 <= b.x0) {
+            break false
+        }
+    } else {
+        true
+    }
+    if !sorted {
+        atoms.sort_by { a, b => if a.top + a.bottom != b.top + b.bottom { order_of(a.top + a.bottom, b.top + b.bottom) } else { order_of(a.x0, b.x0) } }
+    }
     let out = Region {}
     let from: u64 = 0
     while from < atoms.len() {
@@ -396,7 +406,16 @@ priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Re
         for i in from..to {
             line.push(atoms[i])
         }
-        line.sort_by { a, b => if a.x0 != b.x0 { order_of(a.x0, b.x0) } else { order_of(a.x1, b.x1) } }
+        let ordered = for i in 1..line.len() {
+            if !(line[i - 1].x0 < line[i].x0) {
+                break false
+            }
+        } else {
+            true
+        }
+        if !ordered {
+            line.sort_by { a, b => if a.x0 != b.x0 { order_of(a.x0, b.x0) } else { order_of(a.x1, b.x1) } }
+        }
         let start = out.segs.len()
         for i in 0..line.len() {
             let a = line[i]
@@ -459,33 +478,75 @@ priv struct Blank {
 /// The stretches of the width where the lines with text on both sides and none here outnumber
 /// those with text here.
 priv fn find_gutters(segs: [Seg]) -> Vec<Blank> {
-    // at each x: how many lines gain or lose a gap, and how many texts begin or end
-    let events: Vec<(f64, i64, i64)> = []
+    let events: Vec<Turn> = []
+    collect_turns(segs, mut events)
+    gutters_between(events)
+}
+
+/// A place where the lines that have a gap, or the texts, become more or fewer.
+@derive(Copy)
+priv struct Turn {
+    x: f64
+    gaps: i64
+    cover: i64
+    line: u64
+}
+
+/// Where the gaps and texts of whole lines begin and end, from the left.
+priv fn collect_turns(segs: [Seg], mut out: Vec<Turn>) {
     for i in 0..segs.len() {
-        events.push((segs[i].core, 0i64, 1i64))
-        events.push((segs[i].x1, 0i64, -1i64))
-        if i + 1 < segs.len() && segs[i + 1].line == segs[i].line && segs[i + 1].core > segs[i].x1 {
-            events.push((segs[i].x1, 1i64, 0i64))
-            events.push((segs[i + 1].core, -1i64, 0i64))
+        let line = segs[i].line
+        out.push(Turn { x: segs[i].core, gaps: 0, cover: 1, line })
+        out.push(Turn { x: segs[i].x1, gaps: 0, cover: -1, line })
+        if i + 1 < segs.len() && segs[i + 1].line == line && segs[i + 1].core > segs[i].x1 {
+            out.push(Turn { x: segs[i].x1, gaps: 1, cover: 0, line })
+            out.push(Turn { x: segs[i + 1].core, gaps: -1, cover: 0, line })
         }
     }
-    events.sort_by { a, b => order_of(a.0, b.0) }
+    out.sort_by { a, b => order_of(a.x, b.x) }
+}
+
+/// The turns of a run once the lines before `first` have left it and `more` has come: sorting all of them again for each
+/// line took an eighth of the search.
+priv fn follow_turns(old: Vec<Turn>, first: u64, more: [Seg]) -> Vec<Turn> {
+    let fresh: Vec<Turn> = []
+    collect_turns(more, mut fresh)
+    let out: Vec<Turn> = Vec.with_capacity(old.len() + fresh.len())
+    let k: u64 = 0
+    for t in old {
+        if t.line < first {
+            continue
+        }
+        while k < fresh.len() && fresh[k].x < t.x {
+            out.push(fresh[k])
+            k += 1
+        }
+        out.push(t)
+    }
+    while k < fresh.len() {
+        out.push(fresh[k])
+        k += 1
+    }
+    out
+}
+
+priv fn gutters_between(events: Vec<Turn>) -> Vec<Blank> {
     let out: Vec<Blank> = []
     let gaps: i64 = 0
     let cover: i64 = 0
     let open = false
     let i: u64 = 0
     while i < events.len() {
-        let x = events[i].0
-        while i < events.len() && events[i].0 <= x + 0.01 {
-            gaps += events[i].1
-            cover += events[i].2
+        let x = events[i].x
+        while i < events.len() && events[i].x <= x + 0.01 {
+            gaps += events[i].gaps
+            cover += events[i].cover
             i += 1
         }
         if i == events.len() {
             break
         }
-        let next = events[i].0
+        let next = events[i].x
         if gaps > cover {
             let n = out.len()
             let room = next - x
@@ -510,11 +571,14 @@ priv fn find_gutters(segs: [Seg]) -> Vec<Blank> {
 /// The horizontal extents of the columns that a set of segments forms, left to right. A text that
 /// reaches over a gutter (a heading over columns, a title) does not count.
 priv fn text_columns(segs: [Seg]) -> Vec<Strip> {
+    columns_between(segs, find_gutters(segs))
+}
+
+priv fn columns_between(segs: [Seg], gutters: Vec<Blank>) -> Vec<Strip> {
     let out: Vec<Strip> = []
     if segs.len() == 0 {
         return out
     }
-    let gutters = find_gutters(segs)
     // which segments count, and where the columns part
     let counts: Vec<bool> = Vec.filled(segs.len(), true)
     let cuts: Vec<f64> = []
@@ -4155,6 +4219,8 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
         // the run so far, its last accepted piece, and the most columns it has shown
         let run: Vec<Seg> = []
         let known = RunColumns {}
+        let turns: Vec<Turn> = []
+        collect_turns(area.segs.view_of()[first.from..first.to], mut turns)
         for k in first.from..first.to {
             run.push(area.segs[k])
         }
@@ -4211,7 +4277,8 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             for k in p.from..p.to {
                 tried.push(area.segs[k])
             }
-            let columns = text_columns(tried.view_of()).len()
+            turns = follow_turns(turns, tried[0].line, area.segs.view_of()[p.from..p.to])
+            let columns = columns_between(tried.view_of(), gutters_between(turns)).len()
             if columns < 2 || columns * 10 < best * 6 {
                 break
             }
@@ -4493,24 +4560,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         }
     }
     let leaders = leader_dots(page, words)
-    let centres: Vec<Centre> = Vec.with_capacity(page.chars.len())
-    let heights: Vec<f64> = []
-    for c in page.chars {
-        heights.push(c.bottom - c.top)
-    }
-    heights.sort_by { a, b => order_of(a, b) }
-    for i in 0..page.chars.len() {
-        if leaders[i] {
-            continue
-        }
-        let c = page.chars[i]
-        // the letters of a mark across the page, slanted and large, are no part of a cell
-        if c.direction == 4 && c.bottom - c.top > 2.5 * heights[heights.len() / 2] {
-            continue
-        }
-        centres.push(Centre { x: (c.x0 + c.x1) * 0.5, y: (c.top + c.bottom) * 0.5, index: i.to_u32() })
-    }
-    centres.sort_by { a, b => if a.y != b.y { order_of(a.y, b.y) } else { a.index.cmp(b.index) } }
+    let centres = Centres {}
     let work: u64 = 0
     let found = Tables {}
     // rules first; shaded areas where there are none, for their sides are often mere padding
@@ -4544,7 +4594,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         }
     }
     // what is drawn cell by cell before what the text had to complete
-    accept(page, centres, ruled, shaded, true, settings, rules, mut found, mut work)?
+    accept(page, leaders, mut centres, ruled, shaded, true, settings, rules, mut found, mut work)?
     let nothing: Vec<Candidate> = []
     let full: Vec<Candidate> = []
     for c in shaded {
@@ -4580,7 +4630,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
             full.push(c.clone())
         }
     }
-    accept(page, centres, full, nothing, true, settings, rules, mut found, mut work)?
+    accept(page, leaders, mut centres, full, nothing, true, settings, rules, mut found, mut work)?
     let grids = found.tables.len()
     // full shaded grids tell better than wider rules around them where the tables end
     let outer: Vec<Candidate> = []
@@ -4605,11 +4655,11 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
             within = within || o.x0 < b.x1 && o.x1 > b.x0 && o.y0 < b.y1 && o.y1 > b.y0
         }
         if c.full && !c.drawn && !within && !overlaps_table(found, b) {
-            fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
+            fill_table(page, leaders, mut centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
         }
     }
     grids = found.tables.len()
-    accept(page, centres, outer, shaded, false, settings, rules, mut found, mut work)?
+    accept(page, leaders, mut centres, outer, shaded, false, settings, rules, mut found, mut work)?
     // what the text shows may reach further than the rules: only full grids are left out
     let taken: Vec<bool> = Vec.filled(ink.atoms.len(), false)
     for i in 0..found.tables.len() {
@@ -4641,10 +4691,10 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         if is_form(ink, area, box) || is_equation(ink, area, box) || !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
             continue
         }
-        fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
+        fill_table(page, leaders, mut centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
         take_atoms(ink, found.tables[found.tables.len() - 1].box, mut taken)
     }
-    accept(page, centres, shaded, nothing, false, settings, rules, mut found, mut work)?
+    accept(page, leaders, mut centres, shaded, nothing, false, settings, rules, mut found, mut work)?
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
     join_parts(ink, mut found)
     part_at_repeats(mut found)
@@ -4946,7 +4996,46 @@ priv struct Candidate {
     full: bool
 }
 
-priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, wider: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+/// The middles of the page's characters from the top, for the cells to pick theirs: most pages have no table.
+priv struct Centres {
+    list: Vec<Centre> = []
+    ready: bool = false
+}
+
+priv fn Centres.prepare(mut m: Centres, page: PageContent, leaders: Vec<bool>) {
+    if m.ready {
+        return
+    }
+    m.ready = true
+    let slanted = for c in page.chars {
+        if c.direction == 4 {
+            break true
+        }
+    } else {
+        false
+    }
+    let heights: Vec<f64> = []
+    if slanted {
+        for c in page.chars {
+            heights.push(c.bottom - c.top)
+        }
+        heights.sort_by { a, b => order_of(a, b) }
+    }
+    for i in 0..page.chars.len() {
+        if leaders[i] {
+            continue
+        }
+        let c = page.chars[i]
+        // the letters of a mark across the page, slanted and large, are no part of a cell
+        if c.direction == 4 && c.bottom - c.top > 2.5 * heights[heights.len() / 2] {
+            continue
+        }
+        m.list.push(Centre { x: (c.x0 + c.x1) * 0.5, y: (c.top + c.bottom) * 0.5, index: i.to_u32() })
+    }
+    m.list.sort_by { a, b => if a.y != b.y { order_of(a.y, b.y) } else { a.index.cmp(b.index) } }
+}
+
+priv fn accept(page: PageContent, leaders: Vec<bool>, mut centres: Centres, from: Vec<Candidate>, wider: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
     for c in from {
         // headings boxed on their own belong to the table that a wider look shows
         let heading = false
@@ -4958,14 +5047,14 @@ priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, wi
             heading = heading || w.full && w.drawn && (w.rows * 10 >= c.rows * 12 || c.open && w.rows > c.rows) && w.cols >= c.cols && covers(o, b) && o.y1 - o.y0 > 1.05 * (b.y1 - b.y0)
         }
         if c.drawn == drawn && !heading && !overlaps_table(found, box_of(c.cells.view_of())) {
-            fill_table(page, centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
+            fill_table(page, leaders, mut centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
         }
     }
 }
 
 /// Adds a table with the given cells. Its text goes where `chars_of` says; what that does not name
 /// (blanks, rotated text) goes to the cell it lies in, and text between the cells to the nearest.
-priv fn fill_table(page: PageContent, centres: Vec<Centre>, cells: [Member], chars_of: Vec<(u32, u32)>, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+priv fn fill_table(page: PageContent, leaders: Vec<bool>, mut centres: Centres, cells: [Member], chars_of: Vec<(u32, u32)>, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
     let lefts: Vec<f64> = []
     let tops: Vec<f64> = []
     let cell_count: u64 = 0
@@ -4990,19 +5079,20 @@ priv fn fill_table(page: PageContent, centres: Vec<Centre>, cells: [Member], cha
         known[c.0.to_u64()] = true
     }
     let box = box_of(cells)
+    centres.prepare(page, leaders)
     let low: u64 = 0
-    let high = centres.len()
+    let high = centres.list.len()
     while low < high {
         let mid = (low + high) / 2
-        if centres[mid].y < box.y0 {
+        if centres.list[mid].y < box.y0 {
             low = mid + 1
         } else {
             high = mid
         }
     }
     let k = low
-    while k < centres.len() && centres[k].y < box.y1 {
-        let p = centres[k]
+    while k < centres.list.len() && centres.list[k].y < box.y1 {
+        let p = centres.list[k]
         k += 1
         if known[p.index.to_u64()] || p.x < box.x0 || p.x >= box.x1 {
             continue
