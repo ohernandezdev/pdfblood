@@ -336,9 +336,20 @@ def shadow():
     return [p]
 
 
+def beside_lines():
+    """A title that runs down in the margin, one character beside each of the lines of a text between two rules."""
+    p = Page()
+    p.rule(50, 90, 400, 90)
+    p.cjk(60, 111, KANA[:9], 14, "J1", 15)
+    for i in range(9):
+        p.cjk(90, 110 + 15 * i, KANA[(5 * i) % 30:(5 * i) % 30 + 12 + 3 * (i % 3)], 10)
+    p.rule(50, 250, 400, 250)
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
          "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters,
-         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow}
+         "M10-running-down": running_down, "M11-set-under": set_under, "M12-titles": titles, "M13-named-sections": named_sections, "M14-numbered-notes": numbered_notes, "M15-tiers": tiers, "M16-shadow": shadow, "M17-beside-lines": beside_lines}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")

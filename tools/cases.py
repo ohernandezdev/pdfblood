@@ -479,6 +479,10 @@ def found_table_cases() -> None:
     found("A15-repeated", [["Markets", "Last year", "This year"], ["Friday", "50.00", "52.00"], ["Saturday", "57.00", "59.00"]],
         [["Gardens", "Last year", "This year"], ["Key", "23.30", "24.50"], ["Water", "17.00", "17.90"]])
     found("A16-order-form", [["Item", "Quantity", "Price"]])
+    # prose and lists in frames, and a title that runs down beside lines
+    found("A17-side-bar")
+    found("A18-framed-list")
+    found("M17-beside-lines")
     # `lines` still finds only what is ruled, and turning the rule off gives it
     code, out, _ = run("A1-statement", "tables", "--json", "--strategy", "lines")
     check("A1 lines", json.loads(out)["pages"][0]["tables"] == [], out)
