@@ -47,6 +47,8 @@ pub struct Blocks {
 priv struct Mark {
     page: u64
     text: u64
+    /// The number it shows, if any.
+    number: u64
     y: f64
     size: f64
     clear: bool
@@ -293,7 +295,22 @@ priv fn letters_and_figures(line: [u8]) -> (u64, u64) {
 /// Whether the line could be a title: words, not a page or telephone number, and not the caption
 /// of a figure or table.
 priv fn title_like(line: [u8]) -> bool {
-    has_words(line) && !is_caption(line)
+    let (letters, figures) = letters_and_figures(line)
+    // a word, not a sum of money or the unit on the axis of a chart; an ideograph is half a word
+    let run: u64 = 0
+    let word = for c in line {
+        if is_letter(c) || c >= 0x80 {
+            run += 1
+            if run >= 3 {
+                break true
+            }
+        } else {
+            run = 0
+        }
+    } else {
+        false
+    }
+    word && (letters >= 8 && letters >= figures || letters >= 2 && letters * 2 > figures * 3) && !is_caption(line)
 }
 
 priv fn has_words(line: [u8]) -> bool {
@@ -451,7 +468,16 @@ priv fn is_stretched(sheet: Sheet, order: [u32], row: Row, margin: f64, end: f64
 /// Groups the rows of a page into blocks.
 pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
     let out = Blocks {}
-    let rows = reading.rows.view_of()
+    // where lines run to the left, indents and short ends are on the other side
+    let facing = reading.rows.clone()
+    if sheet.rtl {
+        for i in 0..facing.len() {
+            let r = facing[i]
+            facing[i].x0 = 0.0 - r.x1
+            facing[i].x1 = 0.0 - r.x0
+        }
+    }
+    let rows = facing.view_of()
     let order = reading.order.view_of()
     let body = sheet.body_size
     let spacing = line_spacing(reading.rows, reading.breaks, body)
@@ -463,6 +489,8 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
     let next_break: u64 = 0
     let apart_before = false
     let ended_before = false
+    // in a paragraph set in a typewriter face
+    let typed = false
     for i in 0..rows.len() {
         let row = rows[i]
         while next_break < reading.breaks.len() && reading.breaks[next_break] < i {
@@ -499,7 +527,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         if line.len() == 0 {
             continue
         }
-        let head = sheet.pieces[order[row.first].to_u64()]
+        let head = sheet.pieces[order[if sheet.rtl { row.first + row.count - 1 } else { row.first }].to_u64()]
         let gap_from = row
         // the gap after the mark of an item or the number of a section does not count
         if row.count > 1 && (list_marker(line.view_of()) is .Some(_) || section_depth(line.view_of()) > 0) {
@@ -509,6 +537,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         let set_off = section_depth(line.view_of()) > 0 && row.count > 1 && sheet.pieces[order[row.first + 1].to_u64()].x0 - head.x1 > body
         let apart = widest_row_gap(sheet, order, gap_from) >= 2.5 * body && !is_stretched(sheet, order, gap_from, margin, end, body) || has_leader(line.view_of())
         let marker = list_marker(line.view_of())
+        if marker is .None && line.len() > 8 && line[0] == 'o' && line[1] == ' ' && row.count > 1 && sheet.pieces[order[row.first + 1].to_u64()].x0 - head.x1 > 0.6 * body {
+            // the letter stands for a hollow bullet when it is set off
+            marker = .Some((1, false))
+        }
         let n = out.list.len()
         let joins = false
         let same = false
@@ -523,12 +555,16 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             let near = gap <= (if titles { std.f64.max(allowed, 0.6 * row.size) } else { allowed }) && gap > -0.8 * row.size
             same = near && std.f64.abs(row.size - p.size) <= 0.1 * row.size + 0.2
             // the first word would have had room on the line before: the line was ended on purpose
-            let room = p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
+            // two lines that end at the same place reach the edge of their text, wherever the page's is:
+            // beside a picture lines are shorter
+            let edged = std.f64.abs(p.x1 - row.x1) < 0.1 * body || i > 1 && !reading.breaks.contains(i - 1) && std.f64.abs(p.x1 - rows[i - 2].x1) < 0.1 * body
+            let room = !edged && p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
             let small = line[0] >= 'a' && line[0] <= 'z'
             let open = !ends_sentence(before.view_of())
             // centred lines, as in an address or a list of authors, end where they were meant to
             let centred = std.f64.abs(row.x0 + row.x1 - p.x0 - p.x1) < body && std.f64.abs(row.x0 - p.x0) > body
-            let ended = room && (centred || !(small && open))
+            let comma = before.len() > 0 && before[before.len() - 1] == ','
+            let ended = room && (centred || !(small && open || comma))
             // the longest line of an address has no room left, but its neighbours show what it is
             let verse = !room && ended_before && !small && open && end - margin < 32.0 * body && row.x1 < end - 0.2 * (end - margin)
             if verse && i + 1 < rows.len() && rows[i + 1].top - row.bottom <= allowed && !reading.breaks.contains(i + 1) {
@@ -542,7 +578,10 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
                 same = false
             }
             if row.mono && p.mono && !profile.mono_body && block.kind != BLOCK_ITEM {
-                joins = same || near
+                // lines filled to the edge are prose in a typewriter face; those of code end where they end
+                let filled = !ended && std.f64.abs(row.x0 - p.x0) < 0.3 * body && !apart
+                typed = block.kind != BLOCK_CODE && (filled || typed && block.count > 1)
+                joins = if typed { same && filled } else { same || near }
             } else if row.mono != p.mono && !profile.mono_body && (p.mono && short || row.mono && ended) {
                 joins = false
             } else if !same || apart || apart_before {
@@ -555,7 +594,9 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
                 joins = !set_off && has_words(line.view_of()) && has_words(before.view_of())
             } else if block.kind == BLOCK_ITEM {
                 let further = row.x0 > block.indent + 0.4 * body
-                joins = further && !(ended && row.x0 < p.x0 - 0.5 * body) || !ended && std.f64.abs(row.x0 - block.indent) <= 0.4 * body && open
+                // a numbered paragraph can be indented in its first line only
+                let back = !ended && open && row.x0 < block.indent && (block.count == 1 && row.x0 < margin + 0.6 * body || std.f64.abs(row.x0 - p.x0) < 0.4 * body)
+                joins = further && !(ended && row.x0 < p.x0 - 0.5 * body) || !ended && std.f64.abs(row.x0 - block.indent) <= 0.4 * body && open || back
             } else if hanging {
                 joins = row.x0 > margin + 0.8 * body
             } else {
@@ -573,7 +614,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         }
         if joins {
             let last = out.list[n - 1]
-            if last.kind != BLOCK_CODE && !(row.mono && !profile.mono_body && last.kind != BLOCK_ITEM && rows[last.first].mono) {
+            if last.kind != BLOCK_CODE && (typed || !(row.mono && !profile.mono_body && last.kind != BLOCK_ITEM && rows[last.first].mono)) {
                 add_line(mut out.text, last.at, line.view_of())
             } else {
                 last.kind = BLOCK_CODE
@@ -667,6 +708,10 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     // a sentence, unless it carries a number, as `Article 3. Scope.` does, or is the bold title of a text
     let over = next < blocks.list.len() && blocks.list[next].kind == BLOCK_PARAGRAPH && blocks.list[next].len >= 40
     if last == '.' && figures == 0 && !(b.bold && over) && section_depth(text) == 0 {
+        return false
+    }
+    if ratio >= 1.12 && ratio < 1.5 && !b.bold && b.count >= 3 && b.len > 160 {
+        // the summary under the title of an article
         return false
     }
     if ratio >= 1.12 {
@@ -788,6 +833,21 @@ priv fn text_key(t: [u8]) -> u64 {
     h
 }
 
+/// The first number in the text, or 0.
+priv fn number_in(t: [u8]) -> u64 {
+    let n: u64 = 0
+    let seen: u64 = 0
+    for c in t {
+        if is_digit(c) && seen < 9 {
+            n = n * 10 + (c - '0').to_u64()
+            seen += 1
+        } else if seen > 0 {
+            break
+        }
+    }
+    n
+}
+
 /// `12`, `- 12 -`, `xii`, `Page 3 of 10`.
 priv fn is_page_number(t: [u8]) -> bool {
     let (letters, figures) = letters_and_figures(t)
@@ -849,12 +909,16 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         line.clear()
         row_text(sheet, order.view_of(), rows[i], mut line)
         let key = text_key(line.view_of())
+        let number = number_in(line.view_of())
         let clear = is_clear(rows, i, height, sheet.body_size)
         let twins: u64 = 0
         let alike: u64 = 0
         for m in profile.marks {
             if m.page != page && std.f64.abs(m.y - rows[i].top) < 3.0 {
-                if m.text == key {
+                // a number that differs has to follow the page: `Article 76.` and `Article 82.` at the
+                // top of two pages are no header
+                let steady = m.number == number || m.number + page == number + m.page
+                if m.text == key && steady {
                     twins += 1
                 }
                 if m.clear && std.f64.abs(m.size - rows[i].size) < 0.3 {
@@ -938,7 +1002,7 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
     for i in margin_rows(rows, height) {
         line.clear()
         row_text(sheet, order.view_of(), rows[i], mut line)
-        profile.marks.push(Mark { page, text: text_key(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
+        profile.marks.push(Mark { page, text: text_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size) })
     }
 }
 
