@@ -781,7 +781,7 @@ priv fn level_lines(a: Flank, b: Flank, em: f64) -> u64 {
 
 /// How the measures of `column_score` weigh, in their order. Fitted to the reading order that publishers gave in the
 /// tags of their own files (tools/fit_columns.py), so none of them is set by hand.
-const COLUMN_WEIGHTS: [f64; 18] = [-1.35, 1.05, 0.13, -0.53, -2.72, 0.76, -0.94, -2.17, 0.68, 1.2, -2.28, 2.25, 2.06, 0.8, 4.11, -1.87, -1.33, 0.19]
+const COLUMN_WEIGHTS: [f64; 17] = [-1.7, 0.14, 1.86, -1.69, -2.07, 0.61, -0.71, -2.71, 1.31, 1.49, -0.91, 2.2, 2.11, 1.67, 3.7, -1.82, -2.24]
 
 /// Whether the two sides of a boundary are read one after the other (above 0) or across, row by row, and how sure that is.
 priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f64, bridged: bool) -> f64 {
@@ -792,9 +792,26 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
     let level = level_lines(left, right, em).to_f64() / std.num.min(l, r).to_f64()
     let (met, steps) = steps_met(left, right, em)
     let labels = std.f64.max(left.labels.to_f64() / l.to_f64(), right.labels.to_f64() / r.to_f64())
+    // code and the comments beside it
+    if (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
+        return -1.0
+    }
+    // one line beside another is a row; figures belong to the row they stand in
+    if l + r < 3 {
+        return -1.0
+    }
+    if right.digits * 2 > right.letters || left.digits * 2 > left.letters {
+        return -1.0
+    }
+    // the boxes of a form, a rule under each
+    if level >= 0.5 && ruled_lines(sheet, left) * 2 >= l && ruled_lines(sheet, right) * 2 >= r {
+        return -1.0
+    }
+    // each block of a narrow side starts where one of the other does: it names what it stands beside
+    if level >= 0.9 && std.f64.min(lw, rw) < 0.6 * std.f64.max(lw, rw) && (if lw < rw { starts_level(left, right, em) } else { starts_level(right, left, em) }) {
+        return -1.0
+    }
     let digits = std.f64.max(left.digits.to_f64() / std.num.max(left.letters, 1).to_f64(), right.digits.to_f64() / std.num.max(right.letters, 1).to_f64())
-    let small = if lw < rw { left } else { right }
-    let marks = (small.letters - small.digits).to_f64() / small.stretches().to_f64()
     // stretches as long as a line of text
     let long = std.f64.min(left.long.to_f64() / left.strips.to_f64(), right.long.to_f64() / right.strips.to_f64())
     let lines = std.num.min(std.num.min(l, r), 6).to_f64() / 6.0
@@ -807,7 +824,7 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
     } else {
         false
     }
-    let measures: [f64; 18] = [
+    let measures: [f64; 17] = [
         1.0,
         // height the sides share, lines of the shorter one
         std.f64.min(shared / em, 40.0) / 20.0,
@@ -830,12 +847,10 @@ priv fn column_score(sheet: Sheet, left: Flank, right: Flank, x: f64, shared: f6
         long * lines,
         // a line runs across the boundary
         as_measure(bridged),
-        // figures, and marks or numbers of a few letters, belong to the row they stand in
         std.f64.min(digits, 1.0),
-        if marks < 8.0 { level } else { 0.0 },
     ]
     let sum: f64 = 0.0
-    for i in 0..18 {
+    for i in 0..17 {
         sum += COLUMN_WEIGHTS[i] * measures[i]
     }
     sum
@@ -881,6 +896,38 @@ priv fn steps_met(a: Flank, b: Flank, em: f64) -> (u64, u64) {
         }
     }
     (met, std.num.max(starts[0].len(), starts[1].len()))
+}
+
+/// Whether a line starts a block: the first, or one after a blank of half a line or more.
+priv fn starts_block(lines: [RowSpan], i: u64) -> bool {
+    i == 0 || lines[i].top - lines[i - 1].bottom > 0.5 * (lines[i].bottom - lines[i].top)
+}
+
+/// Whether `a` holds two blocks or more that start level with the start of one in `b`, and none level
+/// with a line of `b` that goes on from the one before: a heading with nothing beside it does not count.
+priv fn starts_level(a: Flank, b: Flank, em: f64) -> bool {
+    let blocks: u64 = 0
+    for i in 0..a.lines.len() {
+        if !starts_block(a.lines.view_of(), i) {
+            continue
+        }
+        let l = a.lines[i]
+        let slack = std.f64.max(0.15 * em, 0.12 * (l.bottom - l.top))
+        for k in 0..b.lines.len() {
+            if std.f64.abs(b.lines[k].top - l.top) <= slack {
+                if !starts_block(b.lines.view_of(), k) {
+                    return false
+                }
+                blocks += 1
+                break
+            }
+            // beside the middle of two lines: the sides are not set to each other
+            if b.lines[k].top < l.top - slack && b.lines[k].bottom > l.top + slack {
+                return false
+            }
+        }
+    }
+    blocks >= 2
 }
 
 /// Whether `s` is the short last line of the passage that `above` belongs to, set off from what
