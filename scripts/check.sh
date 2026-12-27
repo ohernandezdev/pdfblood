@@ -14,6 +14,7 @@ $CAP blood build -o pdfblood
 $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
 $CAP python3 -I tools/read_test.py
+$CAP python3 -I tools/marks_test.py
 $CAP python3 -I tools/hostile.py --mutants 2
 $CAP python3 -I tools/fuzz.py --cases 8000
 $CAP .venv/bin/python -I tools/oracle.py --jobs 4 | { grep -v ' ok$' || true; }
