@@ -694,6 +694,29 @@ priv fn settle_body(mut sheet: Sheet, profile: Profile) {
     }
 }
 
+/// The rows of a page in the order to write them.
+priv struct Arranged {
+    header: Reading
+    reading: Reading
+    footer: Reading
+}
+
+priv fn arrange(mut parts: Parts, page: PageContent, profile: Profile, index: u64) -> Arranged {
+    settle_body(mut parts.sheet, profile)
+    if !parts.sheet.vertical {
+        collect_rules(page, mut parts.sheet)
+        collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
+    }
+    let header = Reading {}
+    let footer = Reading {}
+    let rest = take_margins(parts.sheet, parts.members, reading_height(page, parts.sheet), profile, index, mut header, mut footer)
+    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
+    let reading = Reading {}
+    read_in_order(parts.sheet, free.view_of(), 0, mut reading)
+    move_notes(parts.sheet, mut reading)
+    Arranged { header, reading, footer }
+}
+
 /// How many pages of a document are looked at before it is written. Enough to tell what repeats
 /// from what does not; a long document is not read twice.
 const SAMPLE: u64 = 24
@@ -709,7 +732,8 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
     let work = doc.work_left
     let warnings = doc.warnings.clone()
     let count = std.num.min(n, SAMPLE)
-    let kept: Vec<(u64, Parts, f64)> = []
+    let kept: Vec<(u64, Parts)> = []
+    let drawings: Vec<PageContent> = []
     for k in 0..count {
         let index = k * n / count
         let page = read_page(mut doc, mut store, pages[index])
@@ -724,24 +748,20 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
         }
         let parts = try take_apart(page, store, o, box)
         if parts is .Ok(got) {
-            let height = reading_height(page, got.sheet)
-            profile.survey(got.sheet, got.members, height, index)
-            if !got.sheet.vertical {
-                collect_rules(page, mut got.sheet)
-            }
-            kept.push((index, move got, height))
+            profile.survey(got.sheet, got.members, reading_height(page, got.sheet), index)
+            // the drawing is needed again, the characters are not
+            page.chars = []
+            page.text = []
+            kept.push((index, move got))
+            drawings.push(move page)
         }
     }
     profile.settle()
     for k in 0..kept.len() {
-        settle_body(mut kept[k].1.sheet, profile)
-        let header = Reading {}
-        let footer = Reading {}
-        let rest = take_margins(kept[k].1.sheet, kept[k].1.members, kept[k].2, profile, kept[k].0, mut header, mut footer)
-        let reading = Reading {}
-        read_in_order(kept[k].1.sheet, rest.view_of(), 0, mut reading)
-        let blocks = blocks_of(kept[k].1.sheet, reading, profile)
-        profile.note_titles(kept[k].1.sheet, reading, blocks, kept[k].0)
+        let index = kept[k].0
+        let arranged = arrange(mut kept[k].1, drawings[k], profile, index)
+        let blocks = blocks_of(kept[k].1.sheet, arranged.reading, profile)
+        profile.note_titles(kept[k].1.sheet, arranged.reading, blocks, index)
     }
     doc.work_left = work
     doc.warnings = move warnings
@@ -861,25 +881,13 @@ pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: 
         area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
     }
     let parts = take_apart(page, fonts, o, area)?
-    settle_body(mut parts.sheet, profile)
-    let height = reading_height(page, parts.sheet)
-    if !parts.sheet.vertical {
-        collect_rules(page, mut parts.sheet)
-        collect_walls(page, parts.sheet.body_size, mut parts.sheet.walls)
-    }
-    let header = Reading {}
-    let footer = Reading {}
-    let rest = take_margins(parts.sheet, parts.members, height, profile, index, mut header, mut footer)
-    let free = if parts.sheet.vertical { move rest } else { collect_frames(page, mut parts.sheet, rest) }
-    let reading = Reading {}
-    read_in_order(parts.sheet, free.view_of(), 0, mut reading)
-    move_notes(parts.sheet, mut reading)
-    let blocks = blocks_of(parts.sheet, reading, profile)
-    mark_headings(parts.sheet, reading, mut blocks, profile)
+    let arranged = arrange(mut parts, page, profile, index)
+    let blocks = blocks_of(parts.sheet, arranged.reading, profile)
+    mark_headings(parts.sheet, arranged.reading, mut blocks, profile)
     let w = Writer { out: std.bytes.Bytes.new() }
-    write_margin(parts.sheet, header, mut w)
-    write_blocks(parts.sheet, reading, blocks, parts, mut w)
-    write_margin(parts.sheet, footer, mut w)
+    write_margin(parts.sheet, arranged.header, mut w)
+    write_blocks(parts.sheet, arranged.reading, blocks, parts, mut w)
+    write_margin(parts.sheet, arranged.footer, mut w)
     if parts.turned.len() > 0 {
         w.separate(false)
         w.out.push_bytes(parts.turned.view_of())
