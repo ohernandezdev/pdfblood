@@ -10,6 +10,8 @@
 
 **Fast, light PDF reading for people, pipelines and AI agents.**
 
+![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](docs/example.png)
+
 Clean Markdown, real tables and plain text come out, and it tells you which pages are scans. One small native program,
 written in [Blood](https://github.com/anomalyco/blood).
 
@@ -41,9 +43,7 @@ To try it without installing: `npx -y pdfblood read report.pdf`. You can also [b
 
 ## What comes out
 
-![On the left, a page of a PDF: a report to the US Congress with a table of the energy that servers use, in three scenarios over five years. On the right, a terminal with the command "pdfblood markdown server-energy.pdf" and the same table as Markdown, number by number](docs/example.png)
-
-The page is from a public report to the US Congress. The output, as text:
+The page in the picture is from a public report to the US Congress. The output, as text:
 
 ```console
 $ pdfblood markdown server-energy.pdf
