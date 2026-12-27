@@ -116,6 +116,56 @@ def write(name: str, data: bytes) -> str:
     return str(path)
 
 
+def ceiling() -> None:
+    """The program's own ceiling on memory: the file that reaches it ends with an error, and the others come out whole."""
+    # 300,000 words take some 200 MB; the pages around them next to nothing
+    crowd = stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(300_000)) + b"ET"), b"/Filter /FlateDecode ")
+    heavy = write("heavy.pdf", document([text_page(b"before"), crowd, text_page(b"after")]))
+    first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
+    small = ("--max-memory", "64M")
+
+    code, out, _ = run("text", heavy)
+    check("enough memory", code == 0 and "before" in out and "after" in out, (code, out[:200]))
+    code, out, err = run("text", heavy, *small)
+    check("ceiling alone", code == 6 and out.startswith("before") and "after" not in out and "limit_exceeded" in err and "more than 64 MB" in err, (code, out[:200], err))
+    code, out, err = run("read", heavy, *small)
+    check("ceiling in read", code == 6 and "limit_exceeded" in err, (code, out[:200], err))
+
+    secret = write("password.pdf", locked_document(b"open sesame"))
+    odd = os.fsencode(WORK / "name-") + b"\xff.pdf"
+    shutil.copyfile(last, odd)
+    files = [first, heavy, last, heavy, secret, odd]
+    for form in ("--json", "--jsonl", "--csv", ""):
+        command = "tables" if form == "--csv" else "text"
+        got = set()
+        for jobs in ("1", "2", "4", "4", "8"):
+            code, out, err = run(command, *files, *small, "--jobs", jobs, *([form] if form else []), password="open sesame")
+            got.add((code, out, err))
+        check(f"ceiling, the same with any number of jobs {form}", len(got) == 1, [(c, o[:300], e) for c, o, e in got])
+        check(f"ceiling among others {form}", code == 6 and err.count("more than 64 MB") == 2, (code, err))
+        if form == "--json":
+            records = [json.loads(line) for line in out.splitlines()]
+            check("ceiling closes its JSON", [len(r["pages"]) for r in records] == [1, 1, 1, 1, 1, 1] and [r.get("error", {}).get("code") for r in records] == [None, "limit_exceeded"] * 2 + [None] * 2, records)
+            check("the password is kept", records[4]["pages"][0]["text"] == "opened", records[4])
+        if form == "--jsonl":
+            records = [json.loads(line) for line in out.splitlines()]
+            check("ceiling says so in a record", [r["result"] for r in records] == ["first", "before", None, "last", "before", None, "opened", "last"] and records[2]["error"]["code"] == "limit_exceeded", records)
+
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    with open(heavy, "rb") as f:
+        p = subprocess.run([BIN, "text", "--jsonl", "--jobs", "4", *small, first, "-", last], stdin=f, capture_output=True, timeout=30, env=env)
+    records = [json.loads(line) for line in p.stdout.splitlines()]
+    check("ceiling on standard input", p.returncode == 6 and [r["result"] for r in records] == ["first", "before", None, "last"], (p.returncode, records, p.stderr))
+    # a reader that takes its time, and one that leaves
+    p = subprocess.run(["sh", "-c", '"$0" text --jobs 4 --max-memory 64M "$@" | (sleep 1; cat)', BIN, first, heavy, last], capture_output=True, timeout=30, env=env)
+    check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
+    code, _, err = run("text", first, "--max-memory", "10M")
+    check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
+    for size in ("0", "1G", "300000K", "100000000"):
+        code, out, _ = run("text", first, "--max-memory", size)
+        check(f"ceiling {size}", code == 0 and out.strip() == "first", (code, out))
+
+
 def main() -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     two = write("two.pdf", document([text_page(b"first page"), text_page(b"second page")]))
@@ -310,6 +360,7 @@ def main() -> None:
     records = [json.loads(line) for line in out.splitlines()]
     check("work limit", code == 6 and len(records) == pages and records[0]["result"] == "again" and records[-1]["error"]["code"] == "limit_exceeded", (code, records[:1], records[-1:]))
 
+    ceiling()
     print(f"cli tests: {passed} passed")
 
 

@@ -78,6 +78,8 @@ pub struct Sheet {
     rtl: bool = false
     /// Set in vertical writing: the pieces are single characters, and the page lies on its side.
     vertical: bool = false
+    /// Nothing is cut into columns: the file has used up what may be arranged.
+    plain: bool = false
     /// Horizontal rules: position, start and end.
     rules: Vec<Edge> = []
     /// These and the lower edges of boxes one line high.
@@ -465,6 +467,17 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     row.note = note * 2 > row.letters
     row.tinted = row.letters > 0 && tinted * 10 >= row.letters * 8
     row
+}
+
+/// Whether a box lies somewhere on or near a page. Damaged matrices put text at places that are no numbers or beyond
+/// any paper; what compares places would never end, or say nothing.
+pub fn is_placed(b: Box4) -> bool {
+    let far = 10_000_000.0
+    b.x0 > -far && b.x0 < far && b.x1 > -far && b.x1 < far && b.y0 > -far && b.y0 < far && b.y1 > -far && b.y1 < far
+}
+
+priv fn has_place(s: Shape) -> bool {
+    is_placed(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
 }
 
 pub fn widest_row_gap(sheet: Sheet, order: [u32], row: Row) -> f64 {
@@ -1027,6 +1040,9 @@ priv fn is_last_line(above: RowSpan, s: RowSpan, next: RowSpan, em: f64) -> bool
 
 /// The best boundary of a set of spans.
 priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
+    if sheet.plain {
+        return .None
+    }
     let em = sheet.body_size
     // where rows have gaps, near the text on either side: columns share an edge
     let places: Vec<f64> = []
@@ -1051,7 +1067,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let common: Vec<(f64, u64)> = []
     let i: u64 = 0
     while i < places.len() {
-        let j = i
+        let j = i + 1
         while j < places.len() && places[j] - places[i] < 1.5 {
             j += 1
         }
@@ -1840,7 +1856,7 @@ pub fn move_notes(sheet: Sheet, mut reading: Reading) {
 /// them is a form or a drawing.
 pub fn collect_walls(page: PageContent, em: f64, mut out: Vec<Edge>) {
     for s in page.shapes {
-        if s.kind == SHAPE_CURVE || s.bottom - s.top < 3.0 * em || s.x1 - s.x0 > (if s.bottom - s.top > 10.0 * em { 1.0 } else { 0.4 }) * em {
+        if !has_place(s) || s.kind == SHAPE_CURVE || s.bottom - s.top < 3.0 * em || s.x1 - s.x0 > (if s.bottom - s.top > 10.0 * em { 1.0 } else { 0.4 }) * em {
             continue
         }
         let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
@@ -1939,7 +1955,7 @@ pub fn collect_rules(page: PageContent, mut sheet: Sheet) {
 /// The lower edges of the shapes no higher than `high`, down the page.
 pub fn long_edges(page: PageContent, em: f64, high: f64, mut out: Vec<Edge>) {
     for s in page.shapes {
-        if s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > high {
+        if !has_place(s) || s.kind == SHAPE_CURVE || s.x1 - s.x0 < 4.0 * em || s.bottom - s.top > high {
             continue
         }
         let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0
@@ -1970,7 +1986,7 @@ pub fn collect_frames(page: PageContent, mut sheet: Sheet, members: Vec<u32>) ->
         let w = s.x1 - s.x0
         let h = s.bottom - s.top
         // wide enough for a few words and high enough for two lines; most of the page is no box
-        if s.kind == SHAPE_LINE || w < 8.0 * em || h < 2.5 * em || w * h > 0.7 * sheet_area {
+        if !has_place(s) || s.kind == SHAPE_LINE || w < 8.0 * em || h < 2.5 * em || w * h > 0.7 * sheet_area {
             continue
         }
         let filled = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0

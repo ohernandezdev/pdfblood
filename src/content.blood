@@ -120,6 +120,8 @@ pub struct PageContent {
     failed: Option<PdfError> = Option.None
     damaged: bool = false
     limit: bool = false
+    /// The file has more words and shapes than are arranged: this page is given line by line.
+    unordered: bool = false
     unknown_cmap: bool = false
     missing_font: str = ""
     estimated_font: str = ""
@@ -136,6 +138,8 @@ pub struct PageContent {
     stale_values: u64 = 0
     /// What the CropBox shows, in output coordinates.
     visible: Option<Box4> = Option.None
+    /// What Markdown leaves out of the page's text or writes in another way.
+    changes: Changes = Changes {}
 }
 
 pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
@@ -1434,6 +1438,22 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
 }
 
 /// Reads a page: its characters, painted paths and images.
+/// Takes the page's words and shapes from what the file may have arranged.
+pub fn weigh_page(mut doc: Document, mut page: PageContent) {
+    // a word starts after a blank, or away from the character before it
+    let words: u64 = 0
+    let last = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for c in page.chars {
+        if c.len == 1 && page.text[c.at.to_u64()] == ' ' || !(std.f64.abs(c.x0 - last.x1) < 0.3 * c.size && std.f64.abs(c.top - last.y0) < c.size) {
+            words += 1
+        }
+        last = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+    }
+    let weight = words + page.shapes.len()
+    page.unordered = weight > doc.order_left
+    doc.order_left -= std.num.min(weight, doc.order_left)
+}
+
 pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> PageContent {
     let rules = doc.rules
     let geometry = page_geometry(info.media, info.rotate, rules)

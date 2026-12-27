@@ -908,6 +908,7 @@ def picture_doc(rng: random.Random) -> Doc:
 UPRIGHT = b"1 0 0 1 "
 DRAWN = False
 WORDS = b"the of page rate and total next to amount from Lee March bridge (2) 1. 2. a) - $ % 12 1,200 3.5 (40) 2024 -- .... see 7.1.2".split()
+ODD = [b"0", b"-1", b"0.0001", b"1" + b"0" * 9, b"-" + b"9" * 12, b"1" + b"0" * 40, b"-1" + b"0" * 160, b"9" * 300, b"0." + b"0" * 60 + b"1", b"32768", b"14400"]
 WIDE_MAP = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <3040> <309f> <3040> endbfrange 1 beginbfrange <4e00> <4eff> <4e00> endbfrange endcmap"
 
 
@@ -919,7 +920,7 @@ def drawn_part(rng: random.Random, out: list[bytes]) -> None:
     rows, cols = rng.choice([1, 2, 3, 5, 12, 40]), rng.choice([1, 2, 3, 4, 7, 15])
     pitch = rng.choice([15, 40, 70, 120, 250])
     off = rng.choice([0, 0, 0.3, 2, 9])
-    kind = rng.randrange(9)
+    kind = rng.randrange(11)
 
     def shift() -> float:
         return rng.uniform(-off, off)
@@ -960,6 +961,20 @@ def drawn_part(rng: random.Random, out: list[bytes]) -> None:
         matrix = rng.choice([b"0 1 -1 0 ", b"0 -1 1 0 ", b"-1 0 0 -1 ", b"0.7 0.7 -0.7 0.7 "])
         for r in range(rows):
             show(x + r * step + shift(), y - 100, b" ".join(rng.choice(WORDS) for _ in range(4)), matrix)
+    elif kind == 9:
+        # words anywhere, near and far, some at places that are no numbers once the matrices are multiplied
+        out.append(b"q")
+        for _ in range(rows * cols):
+            if rng.random() < 0.1:
+                out.append(b" ".join(rng.choice(ODD) for _ in range(6)) + b" cm")
+            spot = [rng.choice(ODD) if rng.random() < 0.15 else b"%.2f" % rng.uniform(-100, 900) for _ in range(6)]
+            straight = b"1 0 0 1 " + b" ".join(spot[4:]) if rng.random() < 0.7 else b" ".join(spot)
+            out.append(b"BT /F1 %s Tf %s Tm %s Tc %s Tw (%s) Tj ET" % (rng.choice([b"9", b"9", b"12", rng.choice(ODD)]), straight, rng.choice([b"0", b"0", rng.choice(ODD)]), rng.choice([b"0", b"0", rng.choice(ODD)]), b"some words in odd places"[: rng.randrange(3, 24)]))
+        out.append(b"Q")
+    elif kind == 10:
+        # a crowd: thousands of words with no order
+        for _ in range(rng.choice([300, 1500, 6000]) if rng.random() < 0.3 else 60):
+            show(rng.uniform(0, 600), rng.uniform(0, 790), rng.choice(WORDS))
     else:
         for c in range(cols):
             for r in range(rows):
@@ -1151,6 +1166,9 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
 
 def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: pathlib.Path) -> tuple[int, float, int, bytes, bytes]:
     """Exit status (negative for a signal), seconds, peak RSS in KiB, stdout and the start of stderr."""
+    if asan:
+        # an instrumented program needs far more, and addresses without end
+        args = [args[0], "--max-memory", "0", *args[1:]]
     err_path = out_path.with_suffix(".err")
     start = time.monotonic()
     pid = os.fork()
@@ -1162,8 +1180,8 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
                 resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
             signal.alarm(int(seconds) + 1)
             env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
-            env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1:quarantine_size_mb=32"
-            env["TSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1"
+            env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1:quarantine_size_mb=32:hard_rss_limit_mb=4000"
+            env["TSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1:hard_rss_limit_mb=4000"
             env["UBSAN_OPTIONS"] = "halt_on_error=1:abort_on_error=1"
             os.execve(binary, [binary, *args], env)
         finally:

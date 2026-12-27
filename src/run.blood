@@ -7,6 +7,9 @@ pub struct Chunk {
     err: std.bytes.Bytes
     /// The bytes of a file that needs more than its share of memory: whoever writes has to run it.
     file: Option<Vec<u8>> = Option.None
+    /// It opens the list of the file's pages; it is the last of the file.
+    head: bool = false
+    last: bool = false
 }
 
 pub fn Chunk.new() -> Chunk {
@@ -43,11 +46,11 @@ pub fn message_line(mut err: std.bytes.Bytes, job: Job, kind: str, code: str, me
     }
     err.push_str(": ")
     if job.named {
-        err.push_str(job.name)
+        err.push_str(note_text(job.name))
         err.push_str(": ")
     }
     // a message may quote names from inside the file
-    err.push_str(printable_text(message))
+    err.push_str(note_text(message))
     err.push_byte('\n')
 }
 
@@ -137,7 +140,7 @@ priv fn words_value(page: PageContent, o: Options, format: u8, mut out: std.byte
             out.push_byte('\t')
             json_number(mut out, w.bottom)
             out.push_byte('\t')
-            out.push_bytes(text)
+            push_field(mut out, text)
             out.push_byte('\n')
         }
         first = false
@@ -182,7 +185,7 @@ priv fn chars_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, job
             out.push_byte('\t')
             json_number(mut out, c.bottom)
             out.push_byte('\t')
-            out.push_bytes(text)
+            push_field(mut out, text)
             out.push_byte('\n')
         }
         first = false
@@ -192,7 +195,7 @@ priv fn chars_value(page: PageContent, format: u8, mut out: std.bytes.Bytes, job
     }
 }
 
-priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, mut out: std.bytes.Bytes) fails { PdfError } {
+priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, named: bool, mut out: std.bytes.Bytes) fails { PdfError } {
     let text: Vec<u8> = []
     if o.words.layout {
         let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
@@ -203,7 +206,7 @@ priv fn text_value(page: PageContent, o: Options, format: u8, box: Box4, mut out
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         json_string(mut out, text.view_of())
     } else {
-        out.push_bytes(text.view_of())
+        push_plain(mut out, text.view_of(), named, o.rules.bits == 0)
         out.push_byte('\n')
     }
 }
@@ -297,12 +300,19 @@ priv fn tables_value(found: Tables, format: u8, mut out: std.bytes.Bytes, job: J
                     }
                     let each = table.cells[r * table.cols + c]
                     if each.present {
-                        for b in cell_bytes(found, each) {
-                            if b == '\n' {
+                        let text = cell_bytes(found, each)
+                        // a row that looks like the header of a table
+                        if c == 0 && needs_guard(text, "#") {
+                            out.push_byte('\\')
+                        }
+                        let from: u64 = 0
+                        while from <= text.len() {
+                            let end = std.bytes.find_byte(text, from, text.len(), '\n')
+                            push_field(mut out, text[from..end])
+                            if end < text.len() {
                                 out.push_str("\\n")
-                            } else {
-                                out.push_byte(b)
                             }
+                            from = end + 1
                         }
                     }
                 }
@@ -343,6 +353,9 @@ pub fn page_notes(page: PageContent) -> Vec<str> {
         let message: str = "font $name has no widths; they were estimated"
         out.push(message)
     }
+    if page.unordered {
+        out.push("the file has more words than are arranged; columns and tables of this page may be given line by line")
+    }
     if page.unshown_values > 0 {
         let n = page.unshown_values
         let message: str = "$n form values or notes without text in their appearance were laid out by pdfblood"
@@ -368,6 +381,10 @@ pub fn page_notes(page: PageContent) -> Vec<str> {
         let message: str = "$n characters of form fields or notes lie outside their box and were left out"
         out.push(message)
     }
+    let changed = changes_said(page.changes)
+    if changed.len() > 0 {
+        out.push(changed)
+    }
     if page.outside_crop > 0 {
         let n = page.outside_crop
         let message: str = "$n characters lie outside the crop box; text and words leave them out"
@@ -388,10 +405,19 @@ priv struct PageOutput {
 priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, number: u64, o: Options, job: Job, mut profile: Profile, mut err: std.bytes.Bytes, mut tables_written: u64, mut tail: Option<TailTable>) -> PageOutput {
     doc.looking = o.look
     let content = std.bytes.Bytes.new()
-    if o.command == COMMAND_MARKDOWN && write_sampled(mut profile, number - 1, o.format, mut content) {
-        return PageOutput { content, has_content: true, error: .None, continues: .None }
+    if o.command == COMMAND_MARKDOWN {
+        if write_sampled(mut profile, number - 1, o.format, mut content) is .Some(changes) {
+            let changed = changes_said(changes)
+            if changed.len() > 0 {
+                warn(mut err, job, "page $number: $changed")
+            }
+            return PageOutput { content, has_content: true, error: .None, continues: .None }
+        }
     }
     let page = read_page(mut doc, mut store, info)
+    if (o.command == COMMAND_TEXT || o.command == COMMAND_TABLES || o.command == COMMAND_MARKDOWN) && (o.rules.has(RULE_COLUMNS) || o.rules.has(RULE_AUTO)) {
+        weigh_page(mut doc, mut page)
+    }
     let crop_error: Option<PdfError> = .None
     let box = page.geometry.box
     if o.crop is .Some(crop) {
@@ -409,7 +435,7 @@ priv fn page_output(mut doc: Document, mut store: FontStore, info: PageRef, numb
     let continues: Option<u64> = .None
     if produce {
         if o.command == COMMAND_TEXT {
-            let outcome = try text_value(page, o, o.format, box, mut content)
+            let outcome = try text_value(page, o, o.format, box, job.named, mut content)
             if outcome is .Err(e) {
                 failure = .Some(PdfError.new(e.code, e.message))
             }
@@ -512,8 +538,26 @@ pub fn refuse(job: Job, o: Options, e: PdfError, emit: (move Chunk) -> bool) -> 
         json_error(mut chunk.out, e)
         chunk.out.push_str("}\n")
     }
+    chunk.last = true
     let _ = emit(move chunk)
     FileResult { status: exit_status(e.code), produced: false }
+}
+
+/// What closes the output of a file that cannot be read on: `begun` when the list of its pages was opened.
+pub fn cut_short(job: Job, o: Options, begun: bool, e: PdfError) -> Chunk {
+    let out = Chunk.new()
+    if begun && o.format == FORMAT_JSON {
+        error_line(mut out.err, job, e)
+        out.out.push_str("],\"error\":")
+        json_error(mut out.out, e)
+        out.out.push_str("}\n")
+        return out
+    }
+    let _ = refuse(job, o, e) { move chunk =>
+        out = move chunk
+        true
+    }
+    out
 }
 
 /// Runs the command over the bytes of one file.
@@ -544,6 +588,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
                 chunk.out.push_str("{")
             }
             chunk.out.push_str("\"encrypted\":true,\"page_count\":null,\"pages\":null}\n")
+            chunk.last = true
             let _ = emit(move chunk)
             return FileResult { status: 0, produced: true }
         }
@@ -602,13 +647,15 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         head.out.push_str(" pages, ")
         head.out.push_u64(doc.data.len())
         head.out.push_str(" bytes, producer: ")
-        head.out.push_str(producer_of(mut doc))
+        head.out.push_str(note_text(producer_of(mut doc)))
         head.out.push_byte('\n')
     } else if job.named && o.format == FORMAT_PLAIN && (o.command == COMMAND_TEXT || o.command == COMMAND_MARKDOWN) {
         head.out.push_str("==> ")
-        head.out.push_str(job.name)
+        // in Markdown, what has a `<` is a mark of ours
+        head.out.push_str(if o.command == COMMAND_MARKDOWN { note_text(job.name) } else { job.name })
         head.out.push_str(" <==\n")
     }
+    head.head = true
     if !emit(move head) {
         return FileResult { status, produced: true }
     }
@@ -684,9 +731,9 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
                 chunk.out.push_byte(12)
             }
             if o.command == COMMAND_MARKDOWN && k > 0 {
-                chunk.out.push_str("\n<!-- page ")
-                chunk.out.push_u64(number)
-                chunk.out.push_str(" -->\n\n")
+                chunk.out.push_byte('\n')
+                chunk.out.push_str(note("page $number"))
+                chunk.out.push_byte('\n')
             }
             chunk.out.push_bytes(output.content.view_of())
         }
@@ -702,6 +749,7 @@ pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: O
         status = 6
         error_line(mut tail.err, job, e)
     }
+    tail.last = true
     let _ = emit(move tail)
     FileResult { status, produced: true }
 }

@@ -76,15 +76,27 @@ given, the closest lines are shown and said to be that.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
-as by `inspect` alone. Every error ends with a
-line `next: COMMAND` to try. What pdfblood itself says is always in an HTML comment, and a comment inside the PDF's text
-is written `&lt;!--`, so the file cannot pass its text for a note. Control characters are written `\xHH`.
+as by `inspect` alone.
+
+What pdfblood says itself is always a whole line `<!-- ... -->`, on standard error too when it is a command. Those that
+start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the same in sh, dash, bash
+and zsh. After an error there is one, or a suggestion that starts with `try:`. For a file whose name cannot be quoted safely
+in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
+said.
+
+Nothing from the file can pass for such a line: in `read` and `markdown` every `<` of the text is written `&lt;`, which
+Markdown shows as `<`. Characters that show nothing or change the direction of others are left out, other control characters
+are written `\xHH`, and what was left out is said.
 
 ## Output
 
 `--json` prints one object per file (`{"pages":[{"page":1,"text":"..."}]}`); with several files, one line each with a
 `file` field. `--jsonl` prints one record per page, `{"file", "page", "result", "error"}`, as soon as it is ready. A file
 that cannot be read gives a record with `"page": null` and does not stop the others.
+
+In the plain forms, the lines that pdfblood adds (`==> FILE <==` between the texts of several files, `# page 1 table 1` over
+a table) cannot come from the file either: a line of the file that starts so gets a backslash in front, and control
+characters are written `\xHH`. The JSON forms and CSV give the text as it is.
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
 That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the
@@ -268,12 +280,17 @@ includes tables. Some of these faults were mended afterwards, and the count was 
 Input is treated as hostile: time, memory and recursion are bounded, a limit that leaves content out is reported, and a
 file that changes while it is read gives a clean error. Files are read whole, up to 1 GiB. The work a file may take is
 counted (512 MiB of content, or 100 times the file if that is more; a character counts as 16 bytes): one that asks for more
-is read up to that point and each further page says it was not read. No hostile input in `tools/hostile.py` takes more than
+is read up to that point and each further page says it was not read. Putting text in the order of reading and looking for
+tables have a budget apart (3 million words and shapes, and one more for each byte of the file): beyond it pages are given
+line by line, which is said on standard error. No hostile input in `tools/hostile.py` takes more than
 some seconds. Looking into pictures has a budget of its own, so it never costs the file any text: a file whose pictures
 use it up has the rest of them judged by their size.
 
 Memory: what is kept of one file is bounded by its size, 128 MB for a small one; the check fails if a hostile input takes
-400 MB beyond the file itself. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
+400 MB beyond the file itself. Should that ever not hold, the program has a ceiling of its own: 2 GB (more for files over
+340 MB, never over three quarters of the machine's memory), or what `--max-memory` says. The file that reaches it ends
+with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual;
+to have the memory back the program replaces itself by a new process. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
 more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
 under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. The cryptography used to open encrypted files is
 unaudited.
