@@ -406,8 +406,11 @@ priv fn is_hidden(page: PageContent, words: WordList, w: Word) -> bool {
     let unseen: u64 = 0
     let white: u64 = 0
     for m in w.first..w.first + w.count {
-        let shade = page.chars[words.members[m].to_u64()].shade
-        if shade & CHAR_UNSEEN != 0 {
+        let c = page.chars[words.members[m].to_u64()]
+        let shade = c.shade
+        // a bitmap font can call itself a point high and draw letters of any size: their width tells
+        let tiny = shade & CHAR_TINY != 0 && c.x1 - c.x0 < 1.0
+        if shade & CHAR_UNSEEN != 0 && (tiny || shade & CHAR_TINY == 0) {
             unseen += 1
         } else if shade & CHAR_WHITE != 0 {
             white += 1
@@ -440,15 +443,16 @@ priv fn names_bold(name: str) -> bool {
 }
 
 /// The words of the page as pieces, leaving out those inside the kept tables.
-priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, mut sheet: Sheet, mut turned: Vec<u8>) {
+priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
     let bold_fonts: Vec<bool> = []
     for f in fonts.fonts {
         bold_fonts.push(f.bold || names_bold(f.name))
     }
-    for w in words.words {
+    for number in 0..words.words.len() {
+        let w = words.words[number]
         let cx = (w.x0 + w.x1) * 0.5
         let cy = (w.top + w.bottom) * 0.5
-        let inside = for k in kept {
+        let inside = !missing[number] && for k in kept {
             let box = found.tables[k].box
             if cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 {
                 break true
@@ -489,7 +493,13 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
                 }
             }
         }
-        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top: w.top, bottom: w.bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+        let (top, bottom) = (w.top, w.bottom)
+        if size < 1.0 && w.count > 0 {
+            // the same fonts: a letter is about half as wide as its size
+            size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
+            top = std.f64.min(top, bottom - 0.7 * size)
+        }
+        sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
     }
 }
 
@@ -551,6 +561,80 @@ priv fn write_laid_out(page: PageContent, words: WordList, settings: WordSetting
     out.push_str("```")
 }
 
+priv fn holds_bytes(hay: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    let i: u64 = 0
+    while i + n <= hay.len() {
+        if hay[i] == needle[0] && std.bytes.eq(hay[i..i + n], needle) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Looks for the words inside table `k` in its cells and marks those that no cell holds, such as
+/// the ones beyond the last vertical rule: they are written as text. A table without a third of its
+/// words is not one to show.
+priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<bool>) -> bool {
+    let table = found.tables[k]
+    // the cells' text without blanks, one after the other
+    let cells: Vec<u8> = []
+    let counts: Map<Vec<u8>, u64> = []
+    for cell in table.cells {
+        if !cell.present {
+            continue
+        }
+        let word: Vec<u8> = []
+        for i in cell.at..cell.at + cell.len + 1 {
+            let c = if i < cell.at + cell.len { found.text[i] } else { ' ' }
+            if c != ' ' && c != '\n' {
+                word.push(c)
+                cells.push(c)
+            } else if word.len() > 0 {
+                let n = counts.get(word) ?? 0
+                counts.insert(word.clone(), n + 1)
+                word.clear()
+            }
+        }
+        cells.push(' ')
+    }
+    let box = table.box
+    let all: u64 = 0
+    let lost: Vec<u64> = []
+    let letters: u64 = 0
+    let searched: u64 = 0
+    for i in 0..words.words.len() {
+        let w = words.words[i]
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if cx < box.x0 || cx >= box.x1 || cy < box.y0 || cy >= box.y1 || w.len == 0 {
+            continue
+        }
+        all += w.len
+        let word: Vec<u8> = words.text.view_of()[w.at..w.at + w.len].to_vec()
+        let n = counts.get(word) ?? 0
+        if n > 0 {
+            counts.insert(move word, n - 1)
+            continue
+        }
+        // a cell can join or split words in its own way
+        searched += cells.len()
+        if searched < 50_000_000 && w.len > 2 && holds_bytes(cells.view_of(), word.view_of()) {
+            continue
+        }
+        lost.push(i)
+        letters += w.len
+    }
+    if letters * 3 > all {
+        return false
+    }
+    for i in lost {
+        missing[i] = true
+    }
+    true
+}
+
 /// A page taken apart: its words, its tables, and the pieces of the running text.
 priv struct Parts {
     words: WordList
@@ -572,8 +656,17 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     let words = extract_words(page.chars.view_of(), page.text.view_of(), o.words, o.rules)
     let sheet = Sheet {}
     let turned: Vec<u8> = []
-    collect_pieces(page, words, fonts, found, kept, mut sheet, mut turned)
+    let missing: Vec<bool> = Vec.filled(words.words.len(), false)
+    let whole: Vec<u64> = []
+    for k in kept {
+        if holds_words(found, k, words, mut missing) {
+            whole.push(k)
+        }
+    }
+    kept = move whole
+    collect_pieces(page, words, fonts, found, kept, missing, mut sheet, mut turned)
     sheet.body_size = body_size(sheet.pieces)
+    join_initials(mut sheet)
     let rtl: u64 = 0
     for p in sheet.pieces {
         if p.rtl {
@@ -587,7 +680,10 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     }
     let members: Vec<u32> = []
     for i in 0..sheet.pieces.len() {
-        members.push(i.to_u32())
+        // an initial that went to its word is empty
+        if sheet.pieces[i].len > 0 || sheet.pieces[i].stands != STANDS_WORD {
+            members.push(i.to_u32())
+        }
     }
     Parts { words, found, sheet, members, turned }
 }
@@ -660,7 +756,8 @@ priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Part
     let widths: Vec<u64> = []
     let before: u8 = 0
     for b in blocks.list {
-        let text = blocks.text.view_of()[b.at..b.at + b.len * (if b.kind == BLOCK_TABLE { 0 } else { 1 })]
+        let from = if b.kind == BLOCK_TABLE { 0u64 } else { b.at }
+        let text = blocks.text.view_of()[from..from + b.len]
         if b.kind == BLOCK_TABLE {
             write_table(parts.found, b.at, parts.words, mut w)
         } else if b.kind == BLOCK_HEADING {

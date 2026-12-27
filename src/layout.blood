@@ -209,7 +209,7 @@ priv struct Strip {
     label: bool
 }
 
-priv fn count_digits(t: [u8]) -> u64 {
+pub fn count_digits(t: [u8]) -> u64 {
     let n: u64 = 0
     for c in t {
         if is_digit(c) {
@@ -397,6 +397,15 @@ priv fn Flank.pitch(s: Flank) -> f64 {
     steps[steps.len() / 2]
 }
 
+/// Whether the lines are set as closely as those of a paragraph.
+priv fn Flank.is_close(s: Flank) -> bool {
+    let height: f64 = 0.0
+    for l in s.lines {
+        height += l.bottom - l.top
+    }
+    s.pitch() < 1.6 * height / s.lines.len().to_f64()
+}
+
 /// Whether both sides start a new entry at the same heights, as the rows of a table do. In columns
 /// of prose the wider gaps between paragraphs fall where they may.
 priv fn in_step(a: Flank, b: Flank, em: f64) -> bool {
@@ -451,6 +460,11 @@ priv fn are_columns(left: Flank, right: Flank, em: f64) -> bool {
     if left.solid > 0 || right.solid > 0 {
         return (left.solid > 0 || l >= 2) && (right.solid > 0 || r >= 2)
     }
+    // a title or a note in the margin, beside running text
+    let (ll, rl) = (left.letters, right.letters)
+    if l == 1 && r >= 4 && rl >= 18 * r && !left.lines[0].label && left.digits * 2 < ll || r == 1 && l >= 4 && ll >= 18 * l && rl >= 10 && right.digits * 2 < rl {
+        return true
+    }
     if l < 2 || r < 2 {
         return false
     }
@@ -481,7 +495,7 @@ priv fn are_columns(left: Flank, right: Flank, em: f64) -> bool {
     for x in right.lines {
         start = std.f64.min(start, x.x0)
     }
-    let close = left.pitch() < 1.6 * em && right.pitch() < 1.6 * em
+    let close = left.is_close() && right.is_close()
     close && start - edge > 2.5 * em && left.labels * 2 < l && right.labels * 2 < r && (l != r || prose)
 }
 
@@ -697,6 +711,60 @@ pub fn read_in_order(sheet: Sheet, members: [u32], depth: u64, mut out: Reading)
 }
 
 // ---- What stands apart ----
+
+/// Puts a large initial back on its word. The lines that run beside it are taken to start where it
+/// does, or they would look indented.
+pub fn join_initials(mut sheet: Sheet) {
+    let n = sheet.pieces.len()
+    let em = sheet.body_size
+    let joined: u64 = 0
+    for i in 0..n {
+        let cap = sheet.pieces[i]
+        // one letter, as high as two lines
+        let first = if cap.len > 0 { sheet.text[cap.at] } else { 0 }
+        let one = cap.len == 1 && is_letter(first) || cap.len == 2 && first >= 0xc3 && first < 0xe0
+        if cap.stands != STANDS_WORD || !one || cap.size < 1.8 * em || cap.size > 8.0 * em || joined >= 20 {
+            continue
+        }
+        let best: Option<u64> = .None
+        let beside: Vec<u64> = []
+        for k in 0..n {
+            let p = sheet.pieces[k]
+            let middle = (p.top + p.bottom) * 0.5
+            if k == i || p.stands != STANDS_WORD || p.size > 0.7 * cap.size || p.x0 < cap.x1 - 0.5 * em || p.x0 > cap.x1 + 1.2 * em || middle < cap.top || middle > cap.bottom {
+                continue
+            }
+            beside.push(k)
+            let higher = match best {
+                .Some(b) => p.top < sheet.pieces[b].top
+                .None => true
+            }
+            if higher {
+                best = .Some(k)
+            }
+        }
+        if best is .Some(b) && beside.len() >= 2 {
+            let p = sheet.pieces[b]
+            if !is_letter(sheet.text[p.at]) && sheet.text[p.at] < 0x80 {
+                continue
+            }
+            let at = sheet.text.len()
+            for c in cap.at..cap.at + cap.len {
+                sheet.text.push(sheet.text[c])
+            }
+            for c in p.at..p.at + p.len {
+                sheet.text.push(sheet.text[c])
+            }
+            sheet.pieces[b].at = at
+            sheet.pieces[b].len = p.len + cap.len
+            for k in beside {
+                sheet.pieces[k].x0 = cap.x0
+            }
+            sheet.pieces[i].len = 0
+            joined += 1
+        }
+    }
+}
 
 /// The horizontal rules of the page, thin rectangles included.
 pub fn collect_rules(page: PageContent, em: f64, mut out: Vec<Edge>) {

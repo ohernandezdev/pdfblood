@@ -295,7 +295,7 @@ pub fn is_caption(line: [u8]) -> bool {
             // a number follows within a few bytes
             let end = std.num.min(line.len(), n + 5)
             for i in n..end {
-                if is_digit(line[i]) {
+                if is_digit(line[i]) || line[i] == ':' {
                     return true
                 }
             }
@@ -389,6 +389,8 @@ priv fn hangs(rows: [Row], margin: f64, end: f64, body: f64) -> bool {
     let after_full: u64 = 0
     let after_short: u64 = 0
     let at_margin: u64 = 0
+    // a full row at the margin that goes on at the margin: prose, not an entry
+    let flowing: u64 = 0
     for i in 1..rows.len() {
         let p = rows[i - 1]
         let row = rows[i]
@@ -402,9 +404,12 @@ priv fn hangs(rows: [Row], margin: f64, end: f64, body: f64) -> bool {
             }
         } else if row.x0 < margin + 0.6 * body {
             at_margin += 1
+            if p.x0 < margin + 0.6 * body && p.x1 > end - 0.1 * (end - margin) {
+                flowing += 1
+            }
         }
     }
-    after_full >= 3 && after_full > 2 * after_short && at_margin >= 3
+    after_full >= 3 && after_full > 2 * after_short && after_full > 2 * flowing && at_margin >= 3
 }
 
 /// Groups the rows of a page into blocks.
@@ -474,7 +479,9 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             let large = std.f64.max(row.size / body, 1.0)
             let gap = row.top - p.bottom
             let allowed = (spacing + std.f64.max(0.35 * body, 0.3 * spacing)) * large
-            let near = gap <= allowed && gap > -0.8 * row.size
+            let titles = row.size > 1.12 * body || row.bold && p.bold && !profile.bold_body
+            // the lines of a title stand up to half a line apart, whatever the text does
+            let near = gap <= (if titles { std.f64.max(allowed, 0.6 * row.size) } else { allowed }) && gap > -0.8 * row.size
             same = near && std.f64.abs(row.size - p.size) <= 0.1 * row.size + 0.2
             // the first word would have had room on the line before: the line was ended on purpose
             let room = p.x1 + 0.3 * row.size + (head.x1 - head.x0) < end - 0.5 * body
@@ -486,7 +493,6 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             if p.bold != row.bold && (p.bold && short || row.bold && ended) {
                 same = false
             }
-            let titles = row.size > 1.12 * body || row.bold && p.bold && !profile.bold_body
             if row.mono && p.mono && !profile.mono_body && block.kind != BLOCK_ITEM {
                 joins = same || near
             } else if row.mono != p.mono && !profile.mono_body && (p.mono && short || row.mono && ended) {
@@ -702,6 +708,20 @@ priv fn is_page_number(t: [u8]) -> bool {
     t.len() <= 6 && is_roman(t)
 }
 
+/// Whether the row starts or ends with a number of its own, as headers with a page number do.
+priv fn has_outer_number(sheet: Sheet, order: [u32], row: Row) -> bool {
+    if row.count < 2 || row.letters > 100 {
+        return false
+    }
+    for k in [row.first, row.first + row.count - 1] {
+        let p = sheet.pieces[order[k].to_u64()]
+        if p.len <= 4 && count_digits(sheet.text.view_of()[p.at..p.at + p.len]) == p.len {
+            return true
+        }
+    }
+    false
+}
+
 /// The first and last rows of a page that could be running headers and footers: in the outer
 /// eighth of the page.
 priv fn margin_rows(rows: Vec<Row>, height: f64) -> Vec<u64> {
@@ -755,7 +775,9 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
         }
         let outer = i == 0 || i + 1 == rows.len() || taken.contains(i - 1) || taken.contains(i + 1)
         // the same words at the same height on another page, or a line apart that most pages have there
-        let runs = twins >= 1 || clear && outer && (alike >= 2 && alike * 5 >= profile.pages * 2 || is_page_number(line.view_of()))
+        // `132 Name of the author`, no larger than the text
+        let numbered = clear && !rows[i].bold && rows[i].size <= 1.02 * sheet.body_size && has_outer_number(sheet, order.view_of(), rows[i])
+        let runs = twins >= 1 || outer && numbered || clear && outer && (alike >= 2 && alike * 5 >= profile.pages * 2 || is_page_number(line.view_of()))
         if runs {
             taken.push(i)
         }
