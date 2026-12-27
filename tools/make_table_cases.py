@@ -344,5 +344,36 @@ def order_form() -> None:
     write("A16-order-form", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form):
+def side_bar() -> None:
+    """A letter beside a shaded bar of names, on a page that is painted from edge to edge."""
+    p = Page()
+    p.shade(0, 0, 440, 792)
+    p.shade(440, 0, 172, 792)
+    y = 700
+    names = iter(("PRESIDENT", "ANN LEE", "", "TRUSTEES", "BOB HILL", "CYD MOON", "DAN FORD", "", "CLERK", "EVE KING", "", "Meetings are", "held the first", "Thursday of", "the month", "", "Office hours", "Monday to", "Friday"))
+    for part in range(5):
+        for k in range(4 + part % 2):
+            p.text(50, y, ("We are glad to tell you that the bridge will be open again in", "the spring, and that the works in the park went on all winter", "without a day of rest for those who had to do them in the snow")[k % 3])
+            name = next(names, "")
+            if name:
+                p.text(526 - 3 * len(name), y - 5, name)
+            y -= 13
+        y -= 13
+    write("A17-side-bar", p)
+
+
+def framed_list() -> None:
+    """The items of one list, set in two columns inside a frame."""
+    p = Page()
+    p.rule(60, 720, 480, 720)
+    p.rule(60, 520, 480, 520)
+    p.rule(60, 720, 60, 520)
+    p.rule(480, 720, 480, 520)
+    words = "Attempt Amphibian Aim Not To Scorch Nonsense Crocodiles Game Educated Wolf Mangers Tug Den Conger Negative Oath Gamble Own City Dish How Legal Traders Tongue Close Allow Scraps".split()
+    for i, w in enumerate(words):
+        p.text(70 + 210 * (i // 14), 704 - 13 * (i % 14), f"{i + 1}. {w}")
+    write("A18-framed-list", p)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list):
     case()
