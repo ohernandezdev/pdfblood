@@ -240,11 +240,8 @@ def faults() -> None:
         check("the second process ends with the first", False, pid)
 
 
-def unreadable() -> None:
+def unreadable(folder: pathlib.Path) -> None:
     """Why a file cannot be read, with its name, and what to try as a plain line."""
-    folder = WORK / "unreadable"
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir()
     (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
     (folder / "closed.pdf").chmod(0)
     (folder / "link.pdf").symlink_to("nowhere.pdf")
@@ -271,7 +268,6 @@ def unreadable() -> None:
         check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"\ntry: ls -la .\n'), (code, err))
         code, err = told("text", "shut")
         check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
-    (folder / "shut").chmod(0o700)
 
 
 def main() -> None:
@@ -342,7 +338,9 @@ def main() -> None:
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
     check("missing file", code == 3 and "error[io_error]" in err, (code, err))
-    unreadable()
+    # not below the repository: the compiler refuses a package with a link in it, so one left behind would stop every build
+    with tempfile.TemporaryDirectory(prefix="pdfblood-cli-") as folder:
+        unreadable(pathlib.Path(folder))
     code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
     check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
     code, out, err = run("text", write("empty.pdf", b""))
