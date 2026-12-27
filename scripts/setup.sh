@@ -18,7 +18,7 @@ while read -r digest name; do
     continue
   fi
   mkdir -p "$(dirname "$target")"
-  curl --fail --silent --show-error --location --output "$target" "$base/$name"
+  curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 3 --output "$target" "$base/$name"
 done < tools/corpus.sha256
 (cd corpus && sha256sum --check --quiet ../tools/corpus.sha256)
 echo "setup done: $(wc -l < tools/corpus.sha256) test files in corpus/"
