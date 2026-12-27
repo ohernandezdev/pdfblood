@@ -305,8 +305,8 @@ priv fn is_currency(t: [u8]) -> bool {
 /// (set at the left of its column) or a bullet before a text.
 priv fn leads_text(ink: Ink, a: Atom, b: Atom) -> bool {
     let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
-    let far = b.x0 - a.x1 > 8.0 * (a.bottom - a.top)
-    !far && (is_currency(t) && b.value || !b.value && is_bullet(t))
+    let gap = (b.x0 - a.x1) / (a.bottom - a.top)
+    gap < 14.0 && is_currency(t) && b.value || gap < 8.0 && !b.value && is_bullet(t)
 }
 
 /// `(a)`, `(1)` or `[2]`, which at the start of a line opens a note.
@@ -2410,7 +2410,14 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
                 }
             }
             let (least, each) = if beside * 2 > to - from { (3u64, 5u64) } else { (2u64, 4u64) }
-            if to - from >= least && words >= each * (to - from) {
+            let chars: u64 = 0
+            for j in from..to {
+                for k in area.segs[chain[j]].from..area.segs[chain[j]].to {
+                    chars += area.atoms[k].count
+                }
+            }
+            // nor is a line shorter than in the narrowest newspaper column
+            if to - from >= least && words >= each * (to - from) && chars >= 20 * (to - from) {
                 for j in from..=to {
                     if j < chain.len() {
                         prose[chain[j]] = true
@@ -2767,7 +2774,8 @@ priv fn run_after(area: Region, pieces: Vec<Stretch>, from: u64, to: u64) -> Vec
 
 /// Whether a part of a line is a long text across two columns or more: a line of a paragraph with a
 /// wide space in it.
-priv fn holds_sentence(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
+priv fn holds_sentence(area: Region, p: Stretch, run: Vec<Seg>) -> bool {
+    let columns = text_columns(run.view_of())
     let figures: u64 = 0
     for k in p.from..p.to {
         if area.segs[k].value {
@@ -2775,7 +2783,7 @@ priv fn holds_sentence(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
         }
     }
     // a long label with its figures
-    if figures >= 2 {
+    if figures >= 2 && same_edges(area, run, p) {
         return false
     }
     // text nearly from end to end where the table has figures
@@ -2785,7 +2793,7 @@ priv fn holds_sentence(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
         filled += area.segs[k].x1 - area.segs[k].x0
         words += area.segs[k].to - area.segs[k].from
     }
-    if columns.len() >= 2 && figures == 0 && words >= 6 && filled > 0.85 * (columns[columns.len() - 1].x1 - columns[0].x0) {
+    if columns.len() >= 2 && words >= 6 && figures * 4 <= words && filled > 0.85 * (std.f64.max(area.segs[p.to - 1].x1, columns[columns.len() - 1].x1) - std.f64.min(area.segs[p.from].x0, columns[0].x0)) {
         return true
     }
     for k in p.from..p.to {
@@ -2848,6 +2856,30 @@ priv fn same_text(ink: Ink, area: Region, a: Stretch, b: Stretch) -> bool {
     }
     // the same four figures are a heading too
     letters || end - area.segs[a.from].from >= 4
+}
+
+/// Whether the parts of a line head groups of the columns after the first: texts, each over them,
+/// and at most one for every two.
+priv fn head_groups(area: Region, p: Stretch, columns: Vec<Strip>) -> bool {
+    if (p.to - p.from) * 2 > columns.len() - 1 {
+        return false
+    }
+    for k in p.from..p.to {
+        let s = area.segs[k]
+        if s.value || s.x0 < columns[0].x1 || s.x1 > columns[columns.len() - 1].x1 + 2.0 * (s.bottom - s.top) {
+            return false
+        }
+    }
+    true
+}
+
+/// Where columns part, half-way between them, with the outer sides.
+priv fn middles_between(columns: Vec<Strip>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in 1..columns.len() {
+        out.push((columns[c - 1].x1 + columns[c].x0) * 0.5)
+    }
+    out
 }
 
 /// Whether a line begins as the caption of a table or a figure does.
@@ -2921,7 +2953,8 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             let p = pieces[j]
             let height = p.bottom - p.top
             let gap = p.top - pieces[j - 1].bottom
-            if gap > 2.0 * height && (gap > 3.5 * height || !same_edges(area, run, p)) {
+            let kept = same_edges(area, run, p) || p.to - p.from == 1 && run.len() > 8 && area.segs[p.from].x0 < run[0].x0 + 2.0 * height
+            if gap > 2.0 * height && (gap > 3.5 * height || !kept) {
                 break
             }
             if p.to - p.from < 2 {
@@ -2939,7 +2972,7 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             if j - i >= 3 && same_text(ink, area, first, p) {
                 break
             }
-            if holds_sentence(area, p, text_columns(run.view_of())) {
+            if holds_sentence(area, p, run) {
                 break
             }
             if is_aside(area, area.segs[p.from], run, p.top - pieces[last].bottom > 0.8 * height) {
@@ -2972,7 +3005,7 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             j += 1
         }
         // a first line that is one of a paragraph goes
-        while last > i && holds_sentence(area, pieces[i], text_columns(run_after(area, pieces, i + 1, last).view_of())) {
+        while last > i && holds_sentence(area, pieces[i], run_after(area, pieces, i + 1, last)) {
             i += 1
             while i < last && pieces[i].to - pieces[i].from < 2 {
                 i += 1
@@ -2998,18 +3031,37 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
         if last > i {
             // headings over several columns stand alone on their lines above the first row
             let start = i
-            while start > 0 && pieces[start - 1].lane == first.lane && i - start < 3 && !pieces[start - 1].prose {
-                let p = pieces[start - 1]
+            // one step further up while only a title of the first rows has been met
+            let at = i
+            while at > 0 && pieces[at - 1].lane == first.lane && i - at < 4 && !pieces[at - 1].prose {
+                let p = pieces[at - 1]
                 let s = area.segs[p.from]
                 let height = p.bottom - p.top
                 let columns = text_columns(run.view_of())
-                if opens_caption(ink, area.atoms[s.from]) || p.to - p.from != 1 || pieces[start].top - p.bottom > 2.5 * height || columns.len() < 2 {
+                if p.to - p.from > 1 && pieces[at].top - p.bottom < 1.5 * height && head_groups(area, p, columns) {
+                    at -= 1
+                    start = at
+                    continue
+                }
+                if opens_caption(ink, area.atoms[s.from]) || p.to - p.from != 1 || pieces[at].top - p.bottom > 2.5 * height || columns.len() < 2 {
                     break
                 }
-                if s.x0 < columns[0].x1 || !heads_columns(area, pieces[start], columns, s, pieces[start].top - p.bottom < 0.6 * height) {
+                at -= 1
+                let headings = cut_line_of_headings(area, middles_between(columns), s).len()
+                if headings >= 3 && headings * 2 >= columns.len() {
+                    start = at
                     break
                 }
-                start -= 1
+                if s.x0 < columns[0].x1 {
+                    if s.x1 < columns[1].x0 {
+                        continue
+                    }
+                    break
+                }
+                if !heads_columns(area, pieces[start], columns, s, pieces[start].top - p.bottom < 0.6 * height) {
+                    break
+                }
+                start = at
             }
             i = start
             let first = pieces[i]
