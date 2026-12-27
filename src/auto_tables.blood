@@ -887,6 +887,17 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
             continue
         }
         let lines: u64 = 0
+        let fresh: u64 = 0
+        let widest: f64 = 0.0
+        for s in area.segs {
+            let x = (s.x0 + s.x1) * 0.5
+            let y = (s.top + s.bottom) * 0.5
+            if x >= xs[b.c0] && x < xs[b.c1] && y >= ys[b.r0] && y < ys[b.r1] {
+                widest = std.f64.max(widest, s.x1 - s.x0)
+            }
+        }
+        // the length of the line above
+        let before: f64 = 0.0
         let crossed: Vec<bool> = Vec.filled(b.r1 - b.r0, false)
         for l in area.lines {
             let any = false
@@ -896,6 +907,13 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
                 let y = (s.top + s.bottom) * 0.5
                 if x < xs[b.c0] || x >= xs[b.c1] || y < ys[b.r0] || y >= ys[b.r1] {
                     continue
+                }
+                if !any {
+                    let first = area.atoms[s.from]
+                    if s.value || k + 1 < l.1 && area.segs[k + 1].value && area.segs[k + 1].x1 < xs[b.c1] || before + (first.x1 - first.x0) + 0.3 * (s.bottom - s.top) < widest {
+                        fresh += 1
+                    }
+                    before = s.x1 - s.x0
                 }
                 any = true
                 for r in b.r0 + 1..b.r1 {
@@ -908,7 +926,8 @@ priv fn cut_tall_blocks(area: Region, xs: Vec<f64>, ys: Vec<f64>, mut blocks: Ve
                 lines += 1
             }
         }
-        if lines < 5 || lines <= 2 * (b.r1 - b.r0) {
+        // the lines of one text, each filled as far as its words let it, are no list
+        if lines < 5 || lines <= 2 * (b.r1 - b.r0) || fresh * 10 < lines * 6 {
             continue
         }
         let from = b.r0
@@ -1718,14 +1737,15 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 far || shared >= 2 || if usual > 0.0 { b.top - a.top > 0.8 * usual } else { fresh > 0 }
             }
         } else {
-            apart_at[i] = breaks >= 2 && breaks >= holds || far && shared >= 2
+            // four columns and more do not all wrap at once
+            apart_at[i] = breaks >= 2 && breaks >= holds || far && shared >= 2 || holds == 0 && shared >= 4
             // a title over the first row of its group
             if !apart_at[i] && a.to - a.from == 1 && spots[a.from].from == 0 && b.to - b.from >= 2 && ends_open(ink, area, spots[a.from]) {
                 apart_at[i] = true
                 titles += 1
             }
         }
-        if breaks >= 2 || far && shared >= 2 {
+        if breaks >= 2 || far && shared >= 2 || holds == 0 && shared >= 4 {
             strong += 1
         }
     }
@@ -2184,6 +2204,10 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         if l.cols - l.numbering < 2 || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 {
             return false
         }
+        // the boxes of a diagram between two lines
+        if l.values == 0 && l.bands <= 2 && l.filled * 10 < l.cells * 7 {
+            return false
+        }
         return l.filled >= 4 && l.full_rows * 2 >= l.rows && l.filled * 10 >= l.cells * 4 && l.aligned >= 0.6
     }
     if shaded && (l.filled * 2 < l.cells || l.lumps > 0) {
@@ -2212,11 +2236,18 @@ priv fn goes_beyond_text(area: Region, box: Box4) -> bool {
 }
 
 /// Whether a line of a chart runs through a region: a curve of many points or a slanted line over
-/// a fifth of its width.
+/// a fifth of its width, or eight short ones.
 priv fn plotted(page: PageContent, box: Box4) -> bool {
+    let slanted: u64 = 0
     for s in page.shapes {
         if s.paint & PAINT_STROKE == 0 || s.x1 < box.x0 || s.x0 > box.x1 || s.bottom < box.y0 || s.top > box.y1 {
             continue
+        }
+        if s.kind == SHAPE_LINE && s.x1 - s.x0 > 1.0 && s.bottom - s.top > 1.0 {
+            slanted += 1
+            if slanted >= 8 {
+                return true
+            }
         }
         let wide = s.x1 - s.x0 > 0.2 * (box.x1 - box.x0) && s.bottom - s.top > 5.0
         if wide && s.kind == SHAPE_LINE && s.bottom - s.top > 0.05 * (s.x1 - s.x0) {
@@ -2227,6 +2258,21 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
         }
     }
     false
+}
+
+/// Whether a region without a grid lies over a drawing: six upright strokes or outlined boxes in it.
+priv fn drawn_over(page: PageContent, box: Box4) -> bool {
+    let strokes: u64 = 0
+    for s in page.shapes {
+        if s.paint & PAINT_STROKE == 0 || s.paint & (PAINT_STROKE_CLEAR | PAINT_STROKE_WHITE) != 0 || s.kind == SHAPE_CURVE {
+            continue
+        }
+        let inside = s.x0 > box.x0 + 3.0 && s.x1 < box.x1 - 3.0 && s.bottom > box.y0 && s.top < box.y1
+        if inside && s.bottom - s.top > 4.0 {
+            strokes += 1
+        }
+    }
+    strokes >= 6
 }
 
 /// Whether the last text of most lines is a page number and these only grow: a list of contents, or
@@ -2505,6 +2551,76 @@ priv fn close_rules(ink: Ink, area: Region, prose: Vec<bool>, mut vertical: Vec<
     }
 }
 
+/// Whether a line of text between two heights goes on through the upright rules in it, with no more
+/// than a word space at each: the rules are not those of columns.
+priv fn reads_across(area: Region, h: Edge, y0: f64, y1: f64) -> bool {
+    for l in area.lines {
+        for k in l.0 + 1..l.1 {
+            let a = area.segs[k - 1]
+            let b = area.segs[k]
+            let y = (b.top + b.bottom) * 0.5
+            if y > y0 && y < y1 && a.x0 >= h.start - 3.0 && b.x1 <= h.end + 3.0 && !a.value && !b.value && b.x0 - a.x1 < 0.4 * (b.bottom - b.top) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Closes columns that run on below the last rule across them, or above the first: a table that goes
+/// on over the page is often left open there.
+priv fn close_columns(area: Region, mut vertical: Vec<Edge>, mut horizontal: Vec<Edge>) {
+    if horizontal.len() > 4000 || vertical.len() > 4000 {
+        return
+    }
+    let rules: Vec<Edge> = []
+    let sides: Vec<Edge> = []
+    for h in horizontal {
+        if h.end - h.start < 60.0 {
+            continue
+        }
+        for down in [true, false] {
+            // the furthest end of the columns inside, if they start at this rule
+            let reach = h.pos
+            for v in vertical {
+                if v.pos > h.start + 5.0 && v.pos < h.end - 5.0 && v.start <= h.pos + 3.0 && v.end >= h.pos - 3.0 {
+                    reach = if down { std.f64.max(reach, v.end) } else { std.f64.min(reach, v.start) }
+                }
+            }
+            // two lines of text at least, and no other rule across on the way
+            if std.f64.abs(reach - h.pos) < 20.0 {
+                continue
+            }
+            let last = true
+            for o in horizontal {
+                let beyond = if down { o.pos > h.pos + 0.5 && o.pos <= reach + 3.0 } else { o.pos < h.pos - 0.5 && o.pos >= reach - 3.0 }
+                if beyond && std.f64.min(o.end, h.end) - std.f64.max(o.start, h.start) > 0.5 * (h.end - h.start) {
+                    last = false
+                    break
+                }
+            }
+            if last && !reads_across(area, h, std.f64.min(reach, h.pos), std.f64.max(reach, h.pos)) {
+                rules.push(Edge { pos: reach, start: h.start, end: h.end })
+                for x in [h.start, h.end] {
+                    sides.push(Edge { pos: x, start: std.f64.min(reach, h.pos), end: std.f64.max(reach, h.pos) })
+                }
+            }
+        }
+    }
+    for r in rules {
+        horizontal.push(r)
+    }
+    for s in sides {
+        let near = false
+        for v in vertical {
+            near = near || std.f64.abs(v.pos - s.pos) <= 5.0 && v.start <= s.start + 3.0 && v.end >= s.end - 3.0
+        }
+        if !near {
+            vertical.push(s)
+        }
+    }
+}
+
 /// Whether vertical rules close a band at both ends.
 priv fn is_closed(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
     let left = false
@@ -2729,15 +2845,20 @@ priv fn continues_cell(s: Seg, columns: Vec<Strip>) -> bool {
     false
 }
 
-/// Whether a line is a sentence between two tables: five words or more from the left side across a
-/// column, closed by a full stop or a colon.
+/// Whether a line is a sentence between two tables: five words or more from the left side over most
+/// of the width, closed by a full stop or a colon.
 priv fn is_sentence(ink: Ink, area: Region, s: Seg, columns: Vec<Strip>) -> bool {
     if s.to - s.from < 5 || columns.len() < 2 || s.x0 > columns[0].x1 || s.x1 < columns[1].x0 {
         return false
     }
+    // a title inside the table is shorter
+    if s.x1 - s.x0 < 0.6 * (columns[columns.len() - 1].x1 - columns[0].x0) {
+        return false
+    }
     let last = area.atoms[s.to - 1]
     let c = ink.text[last.at + last.len - 1]
-    c == '.' || c == ':'
+    // `Without the second loss:` heads rows, a longer one announces a table
+    c == '.' || c == ':' && s.to - s.from >= 8
 }
 
 /// Whether two figures or more of a line end exactly where figures of the last lines of a run do.
@@ -3319,7 +3440,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
         // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1)}"
-        if looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 {
+        if looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
             continue
         }
         if !is_open_table(looks, mine.len() > 1) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
@@ -3492,8 +3613,15 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
     }
     close_rules(ink, whole, prose, mut vertical, edges.horizontal)
     vertical.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
+    let horizontal: Vec<Edge> = []
+    for h in edges.horizontal {
+        horizontal.push(h)
+    }
+    close_columns(whole, mut vertical, mut horizontal)
+    vertical.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
+    horizontal.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
     let grid = Grid {}
-    intersections(vertical, edges.horizontal, settings.intersection_x_tolerance, settings.intersection_y_tolerance, mut grid)?
+    intersections(vertical, horizontal, settings.intersection_x_tolerance, settings.intersection_y_tolerance, mut grid)?
     if grid.points.len() < 4 {
         return out
     }
@@ -3509,7 +3637,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         }
     }
     for span in grouped.1 {
-        let trimmed = drop_captions(whole, members[span.from..span.to])
+        let trimmed = drop_captions(ink, whole, edges.vertical, members[span.from..span.to])
         extend_rows(ink, whole, prose, boxes, mut trimmed)
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
@@ -3517,7 +3645,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks, mut chars_of)
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
-        if (open || looks.filled * 2 < looks.cells) && plotted(page, box) {
+        if (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
             continue
         }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
@@ -3800,7 +3928,7 @@ priv fn keeps_columns(columns: Vec<Strip>, parts: Vec<Seg>) -> bool {
 
 /// Drops the cells at the top and the bottom that reach from side to side and hold several lines:
 /// the caption and the notes in the frame of a table.
-priv fn drop_captions(area: Region, members: [Member]) -> Vec<Member> {
+priv fn drop_captions(ink: Ink, area: Region, vertical: Vec<Edge>, members: [Member]) -> Vec<Member> {
     let out: Vec<Member> = []
     let left = members[0].x0
     let right = members[0].x1
@@ -3818,7 +3946,12 @@ priv fn drop_captions(area: Region, members: [Member]) -> Vec<Member> {
                 }
             }
             let m = out[k]
-            if m.x1 - m.x0 < 0.95 * (right - left) || !holds_passage(area, m) {
+            if m.x1 - m.x0 < 0.95 * (right - left) {
+                break
+            }
+            // a band that nothing drawn closes at its sides may also be the space around the table
+            let boxed = is_closed(vertical, Edge { pos: m.top, start: m.x0, end: m.x1 }, Edge { pos: m.bottom, start: m.x0, end: m.x1 })
+            if !holds_passage(area, m) && (boxed || !holds_remark(ink, area, m, at_end)) {
                 break
             }
             for i in k + 1..out.len() {
@@ -3828,6 +3961,48 @@ priv fn drop_captions(area: Region, members: [Member]) -> Vec<Member> {
         }
     }
     out
+}
+
+/// Whether a band outside the frame of a table holds what is said about it: a caption, or the title
+/// of a section, or far more space than its text; below, a line from the left without figures.
+priv fn holds_remark(ink: Ink, area: Region, m: Member, below: bool) -> bool {
+    let top = m.bottom
+    let bottom = m.top
+    let first: Option<Seg> = .None
+    let parts: u64 = 0
+    let lines: u64 = 0
+    for l in area.lines {
+        let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
+        if y < m.top || y >= m.bottom {
+            continue
+        }
+        let any = false
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let x = (s.x0 + s.x1) * 0.5
+            if x >= m.x0 && x < m.x1 {
+                if first is .None {
+                    first = .Some(s)
+                }
+                parts += 1
+                any = true
+                top = std.f64.min(top, s.top)
+                bottom = std.f64.max(bottom, s.bottom)
+            }
+        }
+        if any {
+            lines += 1
+        }
+    }
+    let .Some(s) = first else { return false }
+    let height = s.bottom - s.top
+    if below {
+        return parts == 1 && s.x0 < m.x0 + 3.0 * height && !s.value && s.to - s.from >= 3
+    }
+    let a = area.atoms[s.from]
+    // `6.6 Electrical characteristics`
+    let section = a.value && s.to - s.from >= 3 && s.x0 < m.x0 + 3.0 * height
+    parts <= 2 * lines && (opens_caption(ink, a) || section) || parts == lines && m.bottom - m.top > (bottom - top) + 4.0 * height
 }
 
 /// Whether a cell holds two lines or more, none of them in several parts.
