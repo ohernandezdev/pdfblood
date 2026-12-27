@@ -78,6 +78,8 @@ pub struct Sheet {
     edges: Vec<Edge> = []
     /// Vertical rules between blocks of text, likewise.
     walls: Vec<Edge> = []
+    /// Those of `walls` known to part lists that have nothing to do with each other.
+    parting: Vec<Edge> = []
     /// Framed or tinted boxes around text.
     frames: Vec<Box4> = []
     /// The pieces inside each frame.
@@ -924,7 +926,14 @@ priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
             continue
         }
         let (left, right) = sides_of(run, w.pos)
-        if are_walled(sheet, left, right, em) {
+        let known = for v in sheet.parting {
+            if v.pos == w.pos && v.start == w.start {
+                break left.lines.len() > 0 && right.lines.len() > 0
+            }
+        } else {
+            false
+        }
+        if known || are_walled(sheet, left, right, em) {
             let (lt, lb) = left.reach()
             let (rt, rb) = right.reach()
             let shared = std.f64.min(lb, rb) - std.f64.max(lt, rt)
@@ -1031,6 +1040,61 @@ priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
         return false
     }
     are_columns(sheet, left, right, em) || level_lines(left, right, em) * 2 <= std.num.min(l, r)
+}
+
+/// Finds the vertical rules between lists side by side. On one grid their lines stand level as those of a table do, but
+/// each list leaves lines of its own blank, where of two cells of a table one at most has more lines than the
+/// other. Rules as high as one of them part lists too.
+pub fn find_lists(mut sheet: Sheet, members: Vec<u32>) {
+    let em = sheet.body_size
+    if sheet.walls.len() == 0 || sheet.walls.len() > 40 {
+        return
+    }
+    let order: Vec<u32> = []
+    let rows = rows_of(sheet, members.view_of(), mut order)
+    let spans = spans_of(sheet, order.view_of(), rows.view_of())
+    let found: Vec<Edge> = []
+    for w in sheet.walls {
+        let beside: Vec<RowSpan> = []
+        let through = false
+        // as far as the next rule on either side
+        let from: f64 = -1000000000.0
+        let to: f64 = 1000000000.0
+        for v in sheet.walls {
+            if v.start < w.end && v.end > w.start && v.pos < w.pos - em {
+                from = std.f64.max(from, v.pos)
+            }
+            if v.start < w.end && v.end > w.start && v.pos > w.pos + em {
+                to = std.f64.min(to, v.pos)
+            }
+        }
+        for s in spans {
+            let middle = (s.top + s.bottom) * 0.5
+            let center = (s.x0 + s.x1) * 0.5
+            if middle > w.start && middle < w.end && center > from && center < to {
+                through = through || s.x0 < w.pos - 1.0 && s.x1 > w.pos + 1.0
+                beside.push(s)
+            }
+        }
+        let (left, right) = sides_of(beside.view_of(), w.pos)
+        let l = left.lines.len()
+        let r = right.lines.len()
+        if through || l < 8 || r < 8 || left.solid + right.solid > 0 || right.digits * 2 > right.letters || left.digits * 2 > left.letters {
+            continue
+        }
+        let level = level_lines(left, right, em)
+        if (l - std.num.min(l, level)) * 7 >= l && (r - std.num.min(r, level)) * 7 >= r {
+            found.push(w)
+        }
+    }
+    for w in sheet.walls {
+        for f in found {
+            if std.f64.abs(f.start - w.start) < em && std.f64.abs(f.end - w.end) < em {
+                sheet.parting.push(w)
+                break
+            }
+        }
+    }
 }
 
 /// Whether what follows the boundary in most rows that cross it is a figure: a column of a table, even
