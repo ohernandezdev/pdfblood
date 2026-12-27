@@ -293,6 +293,7 @@ def layout_model_cases() -> None:
     in_order("M6", blocks("M6-turned"), ["# Table on its side", "| r0c0 | r0c1 | r0c2 |\n| --- | --- | --- |\n| r1c0 ", "Under "])
     in_order("M7", blocks("M7-odd-sizes"), ["Bitmap letters are read", "Negative size reads forward", "Plain ", "STAMP"])
     in_order("M8", blocks("M8-framed-table"), ["Before ", "Panel with a table of its own", "| p0q0 | p0q1 |\n| --- | --- |\n| p1q0 | p1q1 |\n| p2q0 | p2q1 |", "After "])
+    in_order("M9", blocks("M9-drawn-letters"), ["Plain ", "Drawn"])
     kept_whole()
 
 

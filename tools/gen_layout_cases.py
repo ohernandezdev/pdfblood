@@ -195,8 +195,20 @@ def odd_sizes():
     return [p]
 
 
+def drawn_letters():
+    """Letters drawn as curves with invisible text over them are read; invisible text alone is not."""
+    p = Page()
+    p.lines(54, 60, prose("Plain", 6, 90))
+    p.ops.append("BT /F1 10 Tf 3 Tr 1 0 0 1 100 600 Tm (Drawn) Tj 0 Tr ET")
+    for i in range(5):
+        x, y = 101 + 6 * i, 601
+        p.ops.append(f"{x} {y} m {x} {y + 6} {x + 4} {y + 6} {x + 4} {y} c h f")
+    p.ops.append("BT /F1 10 Tf 3 Tr 1 0 0 1 100 500 Tm (Unseen) Tj 0 Tr ET")
+    return [p]
+
+
 CASES = {"M1-two-columns": two_columns, "M2-side-box": side_box, "M3-open-table": open_table, "M4-headings": headings,
-         "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table}
+         "M5-initial": initial, "M6-turned": turned, "M7-odd-sizes": odd_sizes, "M8-framed-table": framed_table, "M9-drawn-letters": drawn_letters}
 
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/cases")
