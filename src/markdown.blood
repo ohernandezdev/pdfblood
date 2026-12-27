@@ -1134,7 +1134,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
             continue
         }
         // a page about which there is something to say is read again when its turn comes
-        let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page_notes(page).len() == 0 && doc.warnings.len() == said
+        let clean = !page.damaged && !page.limit && !page.unknown_cmap && page.missing_font.len() == 0 && page_notes(page).len() == 0 && hidden_in(page.text.view_of()) == 0 && doc.warnings.len() == said
         let box = page.geometry.box
         let begun = try begin_draft(mut page, store, o, box, index)
         if begun is .Ok(draft) {
@@ -1305,25 +1305,28 @@ priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
 }
 
 pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
+    let hidden = hidden_in(page.text.view_of())
     let draft = begin_draft(mut page, fonts, o, box, index)?
     finish_draft(mut draft, profile)
-    write_draft(mut draft, profile, format, mut out)
+    page.changes = write_draft(mut draft, profile, format, mut out)
+    // words leave out some of these characters before they come here
+    page.changes.hidden = std.num.max(page.changes.hidden, hidden)
 }
 
-/// Writes the page if the sample has all of it, and lets it go.
-pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) -> bool {
+/// Writes the page if the sample has all of it, and lets it go. Returns what was written in another way.
+pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) -> Option<Changes> {
     for k in 0..profile.drafts.len() {
         if profile.drafts[k].index == index && profile.drafts[k].whole {
             let draft = PageDraft { index, layers: [] }
             std.mem.swap(mut draft, mut profile.drafts[k])
-            write_draft(mut draft, profile, format, mut out)
-            return true
+            return .Some(write_draft(mut draft, profile, format, mut out))
         }
     }
-    false
+    .None
 }
 
-priv fn write_draft(mut d: PageDraft, profile: Profile, format: u8, mut out: std.bytes.Bytes) {
+/// The one way out for a page: whatever is in it goes through `neutral`.
+priv fn write_draft(mut d: PageDraft, profile: Profile, format: u8, mut out: std.bytes.Bytes) -> Changes {
     mark_headings(d.layers[0].sheet, d.arranged.reading, mut d.blocks, profile)
     for i in 0..d.islands.len() {
         mark_headings(d.layers[1].sheet, d.arranged.islands[i], mut d.islands[i], profile)
@@ -1344,13 +1347,13 @@ priv fn write_draft(mut d: PageDraft, profile: Profile, format: u8, mut out: std
             w.out.push_bytes(layer.turned.view_of())
         }
     }
-    let safe = neutral(w.out.view_of(), mut page.changes)
-    // words leave out some of these characters before they come here
-    page.changes.hidden = std.num.max(page.changes.hidden, hidden_in(page.text.view_of()))
+    let changes = Changes {}
+    let safe = neutral(w.out.view_of(), mut changes)
     if format == FORMAT_JSON || format == FORMAT_JSONL {
         json_string(mut out, safe.view_of())
     } else {
         out.push_bytes(safe.view_of())
         out.push_byte('\n')
     }
+    changes
 }
