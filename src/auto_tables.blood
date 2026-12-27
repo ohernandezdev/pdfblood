@@ -1593,6 +1593,19 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 holds += 1
             }
         }
+        // more lines of one text while the rest of the row is empty: a description
+        if open && b.to - b.from == 1 && shared == 1 && spots[b.from].from > 0 && spots[b.from].from == spots[b.from].to && !area.segs[spots[b.from].seg].value {
+            let taken: u64 = 0
+            for c in last {
+                if c != none {
+                    taken += 1
+                }
+            }
+            if taken >= 3 {
+                breaks = 0
+                holds = 1
+            }
+        }
         let height = a.bottom - a.top
         let far = b.top - a.top > 1.5 * pitch && b.top - a.bottom > 0.3 * height
         if b.top - a.top < 0.6 * height && b.top > a.top && shared < (b.to - b.from) + (a.to - a.from) {
@@ -2075,11 +2088,13 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
 }
 
 /// Whether rows found by their alignment alone are a table. Stricter: nothing drawn vouches for it.
-priv fn is_open_table(l: Looks) -> bool {
+priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     if l.rows < 2 || l.cols < 2 || l.rows * l.cols < 6 || l.cols - l.numbering < 2 {
         return false
     }
-    if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * (if l.values * 3 >= l.filled { 5u64 } else { 6u64 }) {
+    // lines of a description and titles leave rows with one text
+    let least = if l.values * 3 >= l.filled { if l.full_rows >= 3 { 4u64 } else { 5u64 } } else { 6u64 }
+    if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * least {
         return false
     }
     if l.aligned < 0.7 || l.tangled * 6 > l.lines || l.prose * 3 > l.segs {
@@ -2090,7 +2105,8 @@ priv fn is_open_table(l: Looks) -> bool {
         return false
     }
     // cells of a table without rules are short
-    l.chars <= 40 * l.filled && (l.values * 4 >= l.filled || l.cols >= 3 && l.rows >= 4)
+    // without figures only a rule under the headings tells one from addresses side by side
+    l.chars <= 40 * l.filled && (l.values * 4 >= l.filled || l.cols >= 3 && l.rows >= 4 && ruled)
 }
 
 // ---- Running text ----
@@ -2173,7 +2189,22 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
                 words += area.segs[chain[to]].to - area.segs[chain[to]].from
                 to += 1
             }
-            if to - from >= 2 && words >= 4 * (to - from) {
+            // beside figures on the same line it takes more to tell a paragraph from a column of names
+            let beside: u64 = 0
+            for j in from..to {
+                let l = area.lines[area.segs[chain[j]].line].0
+                let figures: u64 = 0
+                for k in l..chain[j] {
+                    if area.segs[k].value {
+                        figures += 1
+                    }
+                }
+                if figures >= 2 {
+                    beside += 1
+                }
+            }
+            let (least, each) = if beside * 2 > to - from { (3u64, 5u64) } else { (2u64, 4u64) }
+            if to - from >= least && words >= each * (to - from) {
                 for j in from..=to {
                     prose[chain[j]] = true
                 }
@@ -2886,8 +2917,8 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         // a table found inside this one was a part of it
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
-        // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks)}"
-        if !is_open_table(looks) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
+        // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1)}"
+        if !is_open_table(looks, mine.len() > 1) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
             continue
         }
         fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
@@ -3230,6 +3261,7 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<M
         }
     }
     let columns = text_columns(inside.view_of())
+    // DBG "extend ${box.y0} ${box.y1} columns ${columns.len()}"
     let gaps: Vec<f64> = []
     for i in 1..inside.len() {
         if inside[i].line != inside[i - 1].line && inside[i].top > inside[i - 1].bottom {
@@ -3237,6 +3269,15 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<M
         }
     }
     gaps.sort_by { a, b => order_of(a, b) }
+    // the text may stick out of the rules
+    let low = box.x0
+    let high = box.x1
+    for s in inside {
+        low = std.f64.min(low, s.x0)
+        high = std.f64.max(high, s.x1)
+    }
+    low -= 3.0
+    high += 3.0
     let usual = if gaps.len() == 0 { 0.0 } else { 1.3 * gaps[gaps.len() / 2] }
     if columns.len() < 2 || area.segs.len() * members.len() > MAX_REGION_WORK {
         return
@@ -3254,7 +3295,7 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<M
             let running = false
             for k in l.0..l.1 {
                 let s = area.segs[k]
-                if s.x1 > box.x0 - 3.0 && s.x0 < box.x1 + 3.0 {
+                if s.x1 > low && s.x0 < high {
                     parts.push(s)
                     top = std.f64.min(top, s.top)
                     bottom = std.f64.max(bottom, s.bottom)
@@ -3267,7 +3308,8 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, mut members: Vec<M
             }
             let height = bottom - top
             let gap = if up { near - bottom } else { top - near }
-            if gap > std.f64.max(height, usual) || running || parts[0].x0 < box.x0 - 3.0 || parts[parts.len() - 1].x1 > box.x1 + 3.0 {
+            // DBG "  up $up y $top gap $gap usual $usual parts ${parts.len()} keeps ${keeps_columns(columns, parts)} running $running x ${parts[0].x0} ${parts[parts.len() - 1].x1} box ${box.x0} ${box.x1}"
+            if gap > std.f64.max(height, usual) || running || parts[0].x0 < low || parts[parts.len() - 1].x1 > high {
                 break
             }
             if parts.len() >= 2 && keeps_columns(columns, parts) && !opens_note(ink, area.atoms[parts[0].from]) {
