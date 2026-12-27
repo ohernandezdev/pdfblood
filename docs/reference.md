@@ -11,16 +11,17 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [inspect](#inspect)
 - [markdown](#markdown)
 
+What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
+
 ## Installing
 
-`npm install -g pdfblood`, or `npx -y pdfblood` to run it once. The package holds the binaries; no install script runs and
+`npx -y pdfblood read report.pdf` runs it without installing. `npm install -g pdfblood` keeps the command; where that asks for
+administrator rights, `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`. The package holds the binaries; no install script runs and
 nothing else is downloaded.
 
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. npm installs it
   as it is and it runs, but Gatekeeper stops a copy that was downloaded with a browser. So npm is the way to install it.
-
-What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
 
 ## Commands
 
@@ -262,7 +263,8 @@ come through. `text`, `words`, `chars` and `tables` give all of them.
 A page can hold text that runs across and text that runs down, as Japanese newsletters do: each is read by itself, whether
 or not the font says it is for vertical writing, and the parts of one are put in their place among the other.
 
-Where it falls short: formulas are linearised, and the labels of charts and drawings are listed as they lie. The parts of a
+Where it falls short: raised and lowered figures lose their place, so 10²⁰ comes out as `1020` (in `text` and `tables` too).
+Formulas are linearised, and the labels of charts and drawings are listed as they lie. The parts of a
 dense form, a poster or an advertisement can come in another order than a person would read them, and slanted text comes in
 the order it was drawn. Names and headings of letters in large or bold type can be taken for headings, and titles set like
 the text around them, or in capitals or bold in a document that is all bold, are missed.

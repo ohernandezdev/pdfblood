@@ -7,7 +7,7 @@ written in [Blood](https://github.com/anomalyco/blood).
 
 <!-- numbers: top -->
 - **More than twice as many pages with every table exact** as pdfplumber: 58 % against 25 % of business pages with tables.
-- **27 times faster and 12 times lighter** than the nearest tools that also write Markdown with tables: 364 pages in 1.18 s against 33 s (opendataloader), in 15 MB of memory against 188 MB (MarkItDown). First figures, see below.
+- **364 pages to Markdown in about half a second**, 17 times faster than the next tool measured, in 15 MB of memory, where the next lightest takes 192 MB.
 - **One 6.5 MB binary.** No Python, no Java, no models.
 <!-- end -->
 
@@ -20,7 +20,8 @@ Use pdfblood to read PDFs. Install it with: npx skills add ohernandezdev/pdfbloo
 Or install it yourself. It runs on Linux, x86-64 and arm64, and on macOS 15 or later on Apple silicon.
 
 ```sh
-npm install -g pdfblood          # or run it once: npx -y pdfblood read report.pdf
+npx -y pdfblood read report.pdf      # run it, nothing to install
+npm install -g pdfblood              # or keep the command
 ```
 
 ## What comes out
@@ -45,49 +46,43 @@ this page with what the program prints.
 
 ## Benchmark
 
-**Quality.** The best of each row is bold.
+**Tables**, on 97 pages from real business documents:
 
-<!-- numbers: quality -->
+<!-- numbers: exact-tables -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Every table of the page exact | **57 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
-| Whole page usable as it is | **76 %** | 65 % | 59 % | – |
-| Headings (F1) | 0.83 | **0.92** | – | – |
+| Pages with every table exact | **59 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
 <!-- end -->
 
-This is our own test, and its pages are not published. One AI examiner chose the reference answers and judged the
-pages, without seeing which tool had made them where whole pages were judged.
-<!-- numbers: quality-source -->
-Measured on 27 December 2026 with pdfblood at `f10ff1b`, default settings, against pdfplumber 0.11.11; opendataloader 2.7.0, local mode; PyMuPDF4LLM 2.3, default layout mode, OCR off. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
-<!-- end -->
+The quality test is our own: [how it was done, and the full comparison](docs/benchmark.md).
 
 **Speed, memory and size.** This one you can run yourself: `python3 benchmark/run.py`. The start-up time of the Python and
 Java tools is not counted; that of pdfblood is.
 
 <!-- numbers: chart -->
-![Time and peak memory to turn 364 pages into Markdown: pdfblood 1.18 s and 15 MB; opendataloader 33 s and 740 MB; MarkItDown 38 s and 188 MB; PyMuPDF4LLM 145 s and 428 MB](docs/speed.svg)
+![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.55 s and 15 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](docs/speed.svg)
 <!-- end -->
 
 <!-- numbers: speed -->
 | | | 364 pages | Peak memory | On disk |
 |---|---|---|---|---|
-| Plain text | pdfblood | **0.68 s** | **12 MB** | **6.5 MB** |
-|  | PyMuPDF | 1.04 s | 162 MB | 257 MB |
-|  | pdftotext | 1.61 s | 21 MB | part of Poppler |
-|  | pdfplumber | 26 s | 123 MB | 56 MB |
-| Tables | pdfblood | **0.84 s** | **12 MB** | **6.5 MB** |
-|  | pdfplumber | 29 s | 139 MB | 56 MB |
-| Markdown with tables | pdfblood | **1.18 s** | **15 MB** | **6.5 MB** |
-|  | opendataloader | 33 s | 740 MB | 25 MB and Java |
-|  | MarkItDown | 38 s | 188 MB | 192 MB |
-|  | PyMuPDF4LLM | 145 s | 428 MB | 257 MB |
+| Plain text | pdfblood | **0.33 s** | **12 MB** | **6.5 MB** |
+|  | PyMuPDF | 0.55 s | 64 MB | 257 MB |
+|  | pdftotext | 0.70 s | 22 MB | part of Poppler |
+|  | pdfplumber | 13 s | 124 MB | 56 MB |
+| Tables | pdfblood | **0.42 s** | **12 MB** | **6.5 MB** |
+|  | pdfplumber | 14 s | 140 MB | 56 MB |
+| Markdown with tables | pdfblood | **0.55 s** | **15 MB** | **6.5 MB** |
+|  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
+|  | MarkItDown | 15 s | 192 MB | 192 MB |
+|  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 1 to 5 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, pdfblood at `ea64f26`. **First figures, taken while the computer was busy with other work: they are to be measured again.**
+17 public PDFs, 364 pages, one process per file, medians of 3 to 7 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, pdfblood at `355973c`.
 <!-- end -->
 
-[How it was measured, with error margins and versions](docs/benchmark.md)
+[How it was measured, with versions](docs/benchmark.md#speed-memory-and-size)
 
 ## What it does
 
@@ -135,12 +130,10 @@ inbox/invoice.pdf	1	text	-
 
 ## Limits
 
-- Tables come out exact on more than half of the pages, not on all. Check the figures that matter.
-- Headings are its weak side: titles set like the text around them are missed.
-- It does no OCR. It names the pages that need it; on 121 such pages, `inspect --look` missed 17.
-- Raised and lowered figures lose their place: 10²⁰ comes out as `1020`. Formulas are written on one line.
-- It does not render, write or edit PDFs.
-- Version 0.1.0, and Blood itself is pre-alpha.
+- It does no OCR: it names the pages that need it.
+- It does not edit or write PDFs.
+- It runs on Linux (x86-64, arm64) and on macOS 15 or later on Apple silicon.
+- It is version 0.1.0, written in a language that is still pre-alpha.
 
 ## Commands
 
@@ -154,8 +147,8 @@ inbox/invoice.pdf	1	text	-
 | `pdfblood inspect FILE...` | text, scan, mixed or empty; what needs OCR |
 | `pdfblood info FILE...` | encryption, page count and sizes |
 
-`FILE` can be `-` for standard input, and `FILE...` also a folder. Everything else is in the [reference](docs/reference.md), and what
-happens with damaged and hostile files in [robustness](docs/robustness.md).
+`FILE` can be `-` for standard input, and `FILE...` also a folder. Everything else is in the
+[reference](docs/reference.md), and what happens with damaged and hostile files in [robustness](docs/robustness.md).
 
 ## Build
 

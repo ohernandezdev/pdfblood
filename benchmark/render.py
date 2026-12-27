@@ -36,10 +36,6 @@ def bold(text: str, yes: bool) -> str:
     return f"**{text}**" if yes else text
 
 
-def busy() -> bool:
-    return max(r["load"] for r in SPEED["results"]) > SPEED["machine"]["threads"] / 4
-
-
 def share(value: float, unit: str) -> str:
     return f"{value} {unit}" if unit else f"{value:.2f}"
 
@@ -51,46 +47,48 @@ def times(ratio: float) -> str:
 
 
 def top() -> str:
-    """The three points at the top. Each measure is held against the best of the others, whichever tool that is."""
+    """The three points at the top. Time and memory are each held against the best of the others, whichever tool that is."""
     ours = one("pdfblood", "markdown")
     others = [r for r in rows("markdown") if r["engine"] != "pdfblood" and not r["failed"]]
     fast, light = min(others, key=lambda r: r["seconds"]), min(others, key=lambda r: r["peak_mb"])
     tables = QUALITY["measures"][0]["values"]
     mine, theirs = tables["pdfblood"][0], tables["pdfplumber"][0]
     exact = times(mine / theirs)
+    took = "about half a second" if 0.45 <= ours["seconds"] <= 0.55 else seconds(ours["seconds"])
     return "\n".join([
         f"- **{exact[0].upper()}{exact[1:]} as many pages with every table exact** as pdfplumber: {mine} % against {theirs} % of business pages with tables.",
-        f"- **{times(fast['seconds'] / ours['seconds'])} faster and {times(light['peak_mb'] / ours['peak_mb'])} lighter** than the nearest tools that also write Markdown with tables: "
-        f"{ours['pages']} pages in {seconds(ours['seconds'])} against {seconds(fast['seconds'])} ({fast['engine']}), "
-        f"in {number(ours['peak_mb'])} MB of memory against {number(light['peak_mb'])} MB ({light['engine']})." + (" First figures, see below." if busy() else ""),
+        f"- **{ours['pages']} pages to Markdown in {took}**, {times(fast['seconds'] / ours['seconds'])} faster than the next tool measured, "
+        f"in {number(ours['peak_mb'])} MB of memory, where the next lightest takes {number(light['peak_mb'])} MB.",
         f"- **One {number(ours['installed_mb'])} MB binary.** No Python, no Java, no models.",
     ])
 
 
-def quality(intervals: bool) -> str:
+def exact_tables() -> str:
+    """Pages with every table exact, for the README. The first two measures are the same pages and the same question,
+    asked of two of our commands: our cell gives both figures, and that of pdfplumber says which one it stands against.
+    The spaces before % do not break."""
+    by_command, by_markdown = (m["values"] for m in QUALITY["measures"][:2])
+    cells = {name: f"{v[0]}\u00a0%" for name, v in by_markdown.items()}
+    cells["pdfblood"] = f"**{by_markdown['pdfblood'][0]}\u00a0%** (`tables`: **{by_command['pdfblood'][0]}\u00a0%**)"
+    cells["pdfplumber"] = f"{by_command['pdfplumber'][0]}\u00a0% (against `tables`)"
+    names = [e for e in ENGINES if e in cells]
+    return "\n".join(["| | " + " | ".join(names) + " |", "|---|" + "---|" * len(names), "| Pages with every table exact | " + " | ".join(cells[n] for n in names) + " |"])
+
+
+def quality() -> str:
+    """Every measure with its 95 % interval, also where another tool is ahead."""
     names = [e for e in ENGINES if any(e in m["values"] for m in QUALITY["measures"])]
     lines = ["| | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
-    measures = QUALITY["measures"]
-    if not intervals:
-        # The first two measures are the same pages and the same question, asked of two of our commands. In one row
-        # our cell gives both figures, and the cell of pdfplumber says which of them it stands against.
-        by_command, by_markdown = (m["values"] for m in measures[:2])
-        cells = {name: f"{v[0]} %" for name, v in by_markdown.items()}
-        cells["pdfblood"] = f"**{by_markdown['pdfblood'][0]} %** (`tables`: **{by_command['pdfblood'][0]} %**)"
-        cells["pdfplumber"] = f"{by_command['pdfplumber'][0]} % (against `tables`)"
-        lines.append("| Every table of the page exact | " + " | ".join(cells[name] for name in names) + " |")
-        measures = measures[2:]
-    for m in measures:
+    for m in QUALITY["measures"]:
         best = max(v[0] for v in m["values"].values())
         cells = []
         for name in names:
-            if name not in m["values"]:
+            if name in m["values"]:
+                value, low, high = m["values"][name]
+                cells.append(bold(share(value, m["unit"]), value == best) + f" ({low}–{high})")
+            else:
                 cells.append("–")
-                continue
-            value, low, high = m["values"][name]
-            cell = bold(share(value, m["unit"]), value == best)
-            cells.append(cell + (f" ({low}–{high})" if intervals else ""))
-        lines.append(f"| {m['name']}{f' ({m['pages']} pages)' if intervals else ''} | " + " | ".join(cells) + " |")
+        lines.append(f"| {m['name']} ({m['pages']} pages) | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -114,16 +112,13 @@ def conditions() -> str:
     m = SPEED["machine"]
     runs = {r["runs"] for r in SPEED["results"]}
     many = f"medians of {runs.pop()} runs" if len(runs) == 1 else f"medians of {min(runs)} to {max(runs)} runs"
-    text = f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {max(r['date'] for r in SPEED['results'])}, pdfblood at `{SPEED['commit']}`."
-    if busy():
-        text += " **First figures, taken while the computer was busy with other work: they are to be measured again.**"
-    return text
+    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {max(r['date'] for r in SPEED['results'])}, pdfblood at `{SPEED['commit']}`."
 
 
 def quality_source() -> str:
     versions = "; ".join(f"{name} {version}" for name, version in QUALITY["versions"].items())
     notes = " ".join(m["note"] for m in QUALITY["measures"] if m.get("note"))
-    return f"Measured on {QUALITY['date']} with pdfblood at `{QUALITY['build']}`, default settings, against {versions}. {notes}"
+    return f"Measured on {QUALITY['date']}, default settings, against {versions}. The tables of pdfblood are those of `{QUALITY['build']}`; the whole pages and their headings were read on `{QUALITY['pages_build']}`, an earlier build of the same day. {notes}"
 
 
 def chart_words() -> str:
@@ -162,8 +157,8 @@ def chart() -> str:
 
 BLOCKS = {
     "top": top,
-    "quality": lambda: quality(False),
-    "quality-full": lambda: quality(True),
+    "exact-tables": exact_tables,
+    "quality-full": quality,
     "quality-source": quality_source,
     "speed": lambda: speed(False),
     "speed-full": lambda: speed(True),
