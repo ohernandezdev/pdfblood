@@ -11,6 +11,9 @@ With `--pictures` every case is a page of pictures instead: valid ones of each c
 tests/cases/, with their headers, sizes, tables and segments changed one at a time, and `inspect --look` or `read`
 over them.
 
+With `--drawn` every case is a page full of rules, shaded areas, curves and words set in columns, paragraphs, lists and
+lines that run down, all a little out of place, for the searches for tables and for the order of reading.
+
 A case fails on a trap, a signal, an exit status that is not documented, output that is not one valid JSON record per
 line, a file without a record, more than 20 s or more than 512 MB beyond the file. Cases go through the program in batches; a batch
 that fails is run again file by file. A case is found again from its seed: `--seed S --only N`.
@@ -19,6 +22,7 @@ that fails is run again file by file. A case is found again from its seed: `--se
   fuzz.py --binary B --cases 20000 --asan    a binary from `blood build --asan` (no memory limit)
   fuzz.py --corpus DIR                       real files to start from, besides the built ones
   fuzz.py --pictures --cases 60000           pictures only
+  fuzz.py --drawn --cases 30000              crowded pages only
   fuzz.py --seconds 50                       stop starting batches after that long
 """
 
@@ -64,6 +68,17 @@ COMMANDS = [
     ["read", "--find", "word|line 3"],
 ]
 PICTURE_COMMANDS = [["inspect", "--look"], ["inspect", "--look"], ["inspect", "--look"], ["read"], ["inspect"]]
+DRAWN_COMMANDS = [
+    ["tables"], ["tables"], ["markdown"], ["markdown"], ["text"],
+    ["tables", "--strategy", "lines"],
+    ["tables", "--strategy", "text"],
+    ["tables", "--crop", "50,60,400,500"],
+    ["markdown", "--crop", "50,60,400,500"],
+    ["tables", "--set", "vertical_strategy=text", "--set", "horizontal_strategy=lines"],
+    ["tables", "--strategy", "explicit", "--set", "explicit_vertical_lines=50,200,300", "--set", "explicit_horizontal_lines=100,300,500"],
+    ["tables", "--compat", "pdfplumber"],
+    ["read"],
+]
 # what `read` may give: its own limit
 READ_BYTES = 25_000
 
@@ -890,6 +905,93 @@ def picture_doc(rng: random.Random) -> Doc:
     return Doc(objects)
 
 
+UPRIGHT = b"1 0 0 1 "
+DRAWN = False
+WORDS = b"the of page rate and total next to amount from Lee March bridge (2) 1. 2. a) - $ % 12 1,200 3.5 (40) 2024 -- .... see 7.1.2".split()
+WIDE_MAP = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <3040> <309f> <3040> endbfrange 1 beginbfrange <4e00> <4eff> <4e00> endbfrange endcmap"
+
+
+def drawn_part(rng: random.Random, out: list[bytes]) -> None:
+    """One thing somewhere on a page: a grid, bands, boxes, curves, or text in one of several arrangements."""
+    x, y = rng.choice([0, 36, 72, 200, 330]) + rng.random() * rng.choice([0, 0, 5]), rng.choice([780, 700, 560, 400, 150])
+    size = rng.choice([6, 8, 10, 10, 12, 24, 0.5])
+    step = size * rng.choice([1.1, 1.2, 1.2, 1.6, 3, 0.4])
+    rows, cols = rng.choice([1, 2, 3, 5, 12, 40]), rng.choice([1, 2, 3, 4, 7, 15])
+    pitch = rng.choice([15, 40, 70, 120, 250])
+    off = rng.choice([0, 0, 0.3, 2, 9])
+    kind = rng.randrange(9)
+
+    def shift() -> float:
+        return rng.uniform(-off, off)
+
+    def show(px: float, py: float, text: bytes, matrix: bytes = UPRIGHT) -> None:
+        out.append(b"BT /F1 %.2f Tf %s%.2f %.2f Tm (%s) Tj ET" % (size, matrix, px, py, text.replace(b"(", b"\\(").replace(b")", b"\\)")))
+
+    if kind == 0:
+        for r in range(rows + 1):
+            if rng.random() < 0.9:
+                out.append(b"%.2f %.2f m %.2f %.2f l S" % (x + shift(), y - r * step + shift(), x + cols * pitch + shift(), y - r * step + shift()))
+        for c in range(cols + 1):
+            if rng.random() < 0.9:
+                out.append(b"%.2f %.2f m %.2f %.2f l S" % (x + c * pitch + shift(), y + shift(), x + c * pitch + shift(), y - rows * step + shift()))
+    elif kind == 1:
+        for r in range(rows):
+            for c in range(rng.choice([1, 1, cols])):
+                if rng.random() < 0.7:
+                    out.append(b"%.1f %.1f 1 rg %.2f %.2f %.2f %.2f re %s 0 g" % (rng.random(), rng.random(), x + c * pitch + shift(), y - r * step + shift(), rng.choice([pitch, cols * pitch, -pitch, 0.5]), rng.choice([step, 0.5, -step, 0]), rng.choice([b"f", b"B", b"S", b"f*"])))
+    elif kind == 2:
+        for _ in range(rows * cols):
+            out.append(b"%.1f g %.1f %.1f %.1f %.1f re f 0 g" % (rng.random(), rng.uniform(-50, 650), rng.uniform(-50, 850), rng.choice([rng.uniform(0, 700), 1]), rng.choice([rng.uniform(0, 800), 1])))
+    elif kind == 3:
+        for _ in range(rows):
+            out.append(b" ".join(b"%.1f" % rng.uniform(0, 700) for _ in range(2)) + b" m " + b" ".join(b"%.1f" % rng.uniform(0, 700) for _ in range(6)) + rng.choice([b" c S", b" c f", b" c h B"]))
+    elif kind == 4 or kind == 5:
+        # a table, with holes and cells of several lines
+        for r in range(rows):
+            for c in range(cols):
+                if rng.random() < 0.85:
+                    for k in range(rng.choice([1, 1, 1, 2, 3])):
+                        show(x + c * pitch + shift(), y - r * step - k * size * 1.1 + shift(), b" ".join(rng.choice(WORDS) for _ in range(rng.choice([1, 1, 2, 4]))))
+    elif kind == 6:
+        for c in range(rng.choice([1, 2, 3])):
+            for r in range(rows):
+                show(x + c * rng.choice([180, 270]) + shift(), y - r * step + rng.choice([0, 0, shift()]), b" ".join(rng.choice(WORDS) for _ in range(rng.choice([5, 8, 12]))))
+    elif kind == 7:
+        matrix = rng.choice([b"0 1 -1 0 ", b"0 -1 1 0 ", b"-1 0 0 -1 ", b"0.7 0.7 -0.7 0.7 "])
+        for r in range(rows):
+            show(x + r * step + shift(), y - 100, b" ".join(rng.choice(WORDS) for _ in range(4)), matrix)
+    else:
+        for c in range(cols):
+            for r in range(rows):
+                out.append(b"BT /F2 %.2f Tf 1 0 0 1 %.2f %.2f Tm <%04x> Tj ET" % (size, x + c * size * 1.6 + shift(), y - r * step + shift(), rng.choice([0x3042, 0x3057, 0x4E00, 0x4E8C]) + rng.randrange(9)))
+
+
+def drawn_doc(rng: random.Random) -> Doc:
+    """A document of one page or several, each with the same crowd of things on it or one of its own."""
+    objects = {
+        1: {b"Type": N("Catalog"), b"Pages": Ref(2)},
+        3: {b"Type": N("Font"), b"Subtype": N("Type1"), b"BaseFont": rng.choice([N("Helvetica"), N("Courier-Bold")])},
+        4: {b"Type": N("Font"), b"Subtype": N("Type0"), b"BaseFont": N("Wide"), b"Encoding": N(rng.choice(["Identity-H", "Identity-H", "Identity-V"])), b"DescendantFonts": [Ref(5)], b"ToUnicode": Ref(6)},
+        5: {b"Type": N("Font"), b"Subtype": N("CIDFontType2"), b"BaseFont": N("Wide"), b"DW": 1000},
+        6: Stream({}, WIDE_MAP),
+    }
+    kids = []
+    for i in range(rng.choice([1, 1, 1, 2, 4])):
+        parts: list[bytes] = []
+        for _ in range(rng.choice([1, 2, 3, 5, 9, 25])):
+            drawn_part(rng, parts)
+        if rng.random() < 0.2:
+            rng.shuffle(parts)
+        if rng.random() < 0.03:
+            parts *= 20
+        box = rng.choice([[0, 0, 612, 792]] * 5 + [[0, 0, 300, 400], [-100, -100, 900, 900], [0, 0, 5, 5]])
+        objects[10 + 2 * i] = {b"Type": N("Page"), b"Parent": Ref(2), b"MediaBox": box, b"Rotate": rng.choice([0, 0, 0, 90]), b"Contents": Ref(11 + 2 * i), b"Resources": {b"Font": {b"F1": Ref(3), b"F2": Ref(4)}}}
+        objects[11 + 2 * i] = Stream({}, b"\n".join(parts), ["FlateDecode"])
+        kids.append(Ref(10 + 2 * i))
+    objects[2] = {b"Type": N("Pages"), b"Kids": kids, b"Count": len(kids)}
+    return Doc(objects)
+
+
 # ---- Writing ----
 
 
@@ -1022,6 +1124,8 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
     rng = random.Random(f"{seed}:{number}")
     if PICTURES:
         return write_doc(picture_doc(rng), rng)
+    if DRAWN:
+        return write_doc(drawn_doc(rng), rng)
     # half from the built documents, which hold every feature
     doc = docs[rng.randrange(2)] if rng.random() < 0.5 or len(docs) == 2 else rng.choice(docs)
     doc = Doc(clone(doc.objects), doc.root)
@@ -1110,7 +1214,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         return 0, [], 0.0, 0, collections.Counter()
     docs = DOCS
     rng = random.Random(f"{seed}:command:{start}")
-    command = rng.choice(PICTURE_COMMANDS if PICTURES else COMMANDS)
+    command = rng.choice(PICTURE_COMMANDS if PICTURES else DRAWN_COMMANDS if DRAWN else COMMANDS)
     home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else "/tmp") / f"pdfblood-fuzz-{os.getpid()}"
     home.mkdir(exist_ok=True)
     files = []
@@ -1175,10 +1279,13 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=1e9)
     parser.add_argument("--asan", action="store_true", help="the binary is instrumented: more time, no memory limit")
     parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
+    parser.add_argument("--drawn", action="store_true", help="crowded pages")
     parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
     parser.add_argument("--only", type=int, help="write this case to --keep and stop")
     args = parser.parse_args()
 
+    global DRAWN
+    DRAWN = args.drawn
     DOCS.extend(feature_docs(random.Random(0)))
     corpus = pathlib.Path(args.corpus)
     if corpus.is_dir():

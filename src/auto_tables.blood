@@ -4406,19 +4406,26 @@ priv fn no_looks() -> Looks {
     Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0 }
 }
 
+/// Further out than any page: the largest is 14,400 points wide. Beyond it a point more or less is lost in rounding.
+const FAR: f64 = 10_000_000.0
+
+priv fn within_reach(e: Edge) -> Edge {
+    Edge { pos: e.pos, start: std.f64.clamp(e.start, -FAR, FAR), end: std.f64.clamp(e.end, -FAR, FAR) }
+}
+
 /// The page's drawn edges, snapped and joined as the settings say.
 priv fn page_edges(page: PageContent, settings: TableSettings, rules: Rules, which: u8) -> Edges fails { PdfError } {
     let all = Edges {}
     drawn_edges(page, rules, which, mut all)
     let edges = Edges {}
     for e in all.vertical {
-        if e.end - e.start >= settings.edge_min_length_prefilter {
-            edges.vertical.push(e)
+        if e.end - e.start >= settings.edge_min_length_prefilter && std.f64.abs(e.pos) <= FAR {
+            edges.vertical.push(within_reach(e))
         }
     }
     for e in all.horizontal {
-        if e.end - e.start >= settings.edge_min_length_prefilter {
-            edges.horizontal.push(e)
+        if e.end - e.start >= settings.edge_min_length_prefilter && std.f64.abs(e.pos) <= FAR {
+            edges.horizontal.push(within_reach(e))
         }
     }
     if edges.vertical.len() + edges.horizontal.len() > MAX_EDGES {
@@ -4493,6 +4500,9 @@ priv fn turned_text(page: PageContent) -> u8 {
 /// read as it is meant to be held.
 pub fn auto_tables(page: PageContent, words: Option<WordList>, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     let b = page.geometry.box
+    if std.f64.max(std.f64.max(std.f64.abs(b.x0), std.f64.abs(b.x1)), std.f64.max(std.f64.abs(b.y0), std.f64.abs(b.y1))) > FAR {
+        fail too_large()
+    }
     for c in page.chars {
         if c.x1 < b.x0 || c.x0 > b.x1 || c.bottom < b.y0 || c.top > b.y1 {
             return tables_in_view(seen_part(page), .None, settings, rules)?
