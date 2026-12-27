@@ -1,21 +1,24 @@
 # pdfblood
 
-**Turns PDFs into clean Markdown, real tables and plain text, and tells you which pages are scans.** One small native
-binary, written in [Blood](https://github.com/anomalyco/blood).
+**Fast, light PDF reading for people, pipelines and AI agents.**
+
+Clean Markdown, real tables and plain text come out, and it tells you which pages are scans. One small native program,
+written in [Blood](https://github.com/anomalyco/blood).
 
 <!-- numbers: top -->
-- **Tables:** on 58 % of business pages with tables, every table comes out exact. pdfplumber: 25 %.
-- **Speed:** 364 pages to Markdown in 1.18 s, with 15 MB of memory.
-- **Size:** one binary of 6.5 MB. No Python, no Java, no model files.
+- **More than twice as many pages with every table exact** as pdfplumber: 58 % against 25 % of business pages with tables.
+- **27 times faster and 12 times lighter** than the nearest tools that also write Markdown with tables: 364 pages in 1.18 s against 33 s (opendataloader), in 15 MB of memory against 188 MB (MarkItDown). First figures, see below.
+- **One 6.5 MB binary.** No Python, no Java, no models.
 <!-- end -->
 
-Made for AI agents. Paste this to yours:
+Paste this to your agent:
 
 ```
 Use pdfblood to read PDFs. Install it with: npx skills add ohernandezdev/pdfblood
 ```
 
-Or install it yourself, on Linux (x86-64 or arm64):
+Or install it yourself. It runs on Linux, x86-64 and arm64.
+<!-- platforms: macOS on Apple silicon goes in the line above once its test is done -->
 
 ```sh
 npm install -g pdfblood          # or run it once: npx -y pdfblood read report.pdf
@@ -23,24 +26,23 @@ npm install -g pdfblood          # or run it once: npx -y pdfblood read report.p
 
 ## What comes out
 
-A page of a school survey. Its tables have no lines between the columns, and one heading stands over three of them:
+![Left, the top of a page of a report to the US Congress on the energy that servers use, with a table of three scenarios over five years. Right, the Markdown that pdfblood makes of it, rendered: the same title and the same table, cell by cell](docs/example.png)
+
+Left, the top of a page from a report to the US Congress. Right, what this command makes of it, rendered:
 
 ```console
-$ pdfblood read school-survey.pdf --pages 1
+$ pdfblood markdown --crop 0,0,595,424 server-energy.pdf
 [...]
-|  | Involvement of pupils in |  |  |
-| --- | --- | --- | --- |
-|  | Preperation and planing | Production of materials | Presentation and evaluation |
-| Knowledge and awareness of different cultures | 0,2885 | 0,3974 | 0,3904 |
-| Foreign language competence | 0,3057 | 0,4184 | 0,3899 |
-| Social skills and abilities | 0,3416 | 0,3369 | 0,4303 |
-| Acquaintance of special knowledge | 0,2569 | 0,2909 | 0,3557 |
-| Self competence | 0,3791 | 0,3320 | 0,4617 |
+| Improved operation scenario |  |  |  |  |  |
+| --- | --- | --- | --- | --- | --- |
+| Volume servers in: | 2007 | 2008 | 2009 | 2010 | 2011 |
+| Server closets | 1,505 | 1,580 | 1,643 | 1,673 | 1,689 |
+| Server rooms | 1,512 | 1,586 | 1,646 | 1,677 | 1,693 |
 [...]
 ```
 
-The spelling is the document's own. The files of all examples here are public: `python3 benchmark/files.py` downloads them,
-and a test compares every output on this page with what the program prints.
+The files of all examples here are public: `python3 benchmark/files.py` downloads them, and a test compares every output on
+this page with what the program prints.
 
 ## Benchmark
 
@@ -49,8 +51,7 @@ and a test compares every output on this page with what the program prints.
 <!-- numbers: quality -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact | **58 %** | – | – | 25 % |
-| Tables, Markdown: every table of the page exact | **57 %** | 41 % | 37 % | – |
+| Every table of the page exact | **57 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
 | Whole page usable as it is | **76 %** | 65 % | 59 % | – |
 | Headings (F1) | 0.83 | **0.92** | – | – |
 <!-- end -->

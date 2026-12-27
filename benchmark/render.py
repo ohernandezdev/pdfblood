@@ -44,20 +44,43 @@ def share(value: float, unit: str) -> str:
     return f"{value} {unit}" if unit else f"{value:.2f}"
 
 
+def times(ratio: float) -> str:
+    """A ratio in words, always rounded down."""
+    whole = int(ratio)
+    return "more than twice" if whole == 2 else f"{whole} times"
+
+
 def top() -> str:
+    """The three points at the top. Each measure is held against the best of the others, whichever tool that is."""
     ours = one("pdfblood", "markdown")
+    others = [r for r in rows("markdown") if r["engine"] != "pdfblood" and not r["failed"]]
+    fast, light = min(others, key=lambda r: r["seconds"]), min(others, key=lambda r: r["peak_mb"])
     tables = QUALITY["measures"][0]["values"]
+    mine, theirs = tables["pdfblood"][0], tables["pdfplumber"][0]
+    exact = times(mine / theirs)
     return "\n".join([
-        f"- **Tables:** on {tables['pdfblood'][0]} % of business pages with tables, every table comes out exact. pdfplumber: {tables['pdfplumber'][0]} %.",
-        f"- **Speed:** {ours['pages']} pages to Markdown in {seconds(ours['seconds'])}, with {number(ours['peak_mb'])} MB of memory.",
-        f"- **Size:** one binary of {number(ours['installed_mb'])} MB. No Python, no Java, no model files.",
+        f"- **{exact[0].upper()}{exact[1:]} as many pages with every table exact** as pdfplumber: {mine} % against {theirs} % of business pages with tables.",
+        f"- **{times(fast['seconds'] / ours['seconds'])} faster and {times(light['peak_mb'] / ours['peak_mb'])} lighter** than the nearest tools that also write Markdown with tables: "
+        f"{ours['pages']} pages in {seconds(ours['seconds'])} against {seconds(fast['seconds'])} ({fast['engine']}), "
+        f"in {number(ours['peak_mb'])} MB of memory against {number(light['peak_mb'])} MB ({light['engine']})." + (" First figures, see below." if busy() else ""),
+        f"- **One {number(ours['installed_mb'])} MB binary.** No Python, no Java, no models.",
     ])
 
 
 def quality(intervals: bool) -> str:
     names = [e for e in ENGINES if any(e in m["values"] for m in QUALITY["measures"])]
     lines = ["| | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
-    for m in QUALITY["measures"]:
+    measures = QUALITY["measures"]
+    if not intervals:
+        # The first two measures are the same pages and the same question, asked of two of our commands. In one row
+        # our cell gives both figures, and the cell of pdfplumber says which of them it stands against.
+        by_command, by_markdown = (m["values"] for m in measures[:2])
+        cells = {name: f"{v[0]} %" for name, v in by_markdown.items()}
+        cells["pdfblood"] = f"**{by_markdown['pdfblood'][0]} %** (`tables`: **{by_command['pdfblood'][0]} %**)"
+        cells["pdfplumber"] = f"{by_command['pdfplumber'][0]} % (against `tables`)"
+        lines.append("| Every table of the page exact | " + " | ".join(cells[name] for name in names) + " |")
+        measures = measures[2:]
+    for m in measures:
         best = max(v[0] for v in m["values"].values())
         cells = []
         for name in names:

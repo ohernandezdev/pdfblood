@@ -28,6 +28,7 @@ No measured number in the README is typed by hand. They come from two files:
 TARGETS=x64 scripts/package.sh   # the binary that users get
 python3 benchmark/run.py         # on a quiet computer; --engines pdfblood measures only ours again
 python3 benchmark/render.py
+uv run --no-project --with markdown-it-py --with pillow benchmark/picture.py   # docs/example.png, only if that output changed
 python3 tools/readme_test.py     # runs every example of the README and compares its output
 ```
 

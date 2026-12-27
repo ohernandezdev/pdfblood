@@ -259,7 +259,7 @@ the text around them, or in capitals or bold in a document that is all bold, are
 
 How often it is right depends on the page. With weights fitted to other documents, the headings of newsletters, manuals and
 reports from chosen publishers score 0.88 (F1), and those of pages drawn at random from the public web, with many forms,
-advertisements and slides, 0.74. Of 56 such random pages, read whole by one person against the page, 22 were right, 30 had a fault such as a
+advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI against the image of the page, 22 were right, 30 had a fault such as a
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
 
