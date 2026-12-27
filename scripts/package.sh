@@ -4,7 +4,7 @@
 # The Linux binaries are static (musl) and for any x86-64 or arm64 CPU, so they run on every
 # distribution. Needs, besides the pinned Blood: clang, lld, llvm-ar, curl, npm, and for arm64 the
 # libgcc of gcc-aarch64-linux-gnu. TARGETS="x64" leaves arm64 out. A macOS binary is built on a Mac
-# (scripts/build.sh there, with BLOOD_CPU=generic) and named by PDFBLOOD_DARWIN_ARM64.
+# (BLOOD_CPU=generic scripts/build.sh) and named by PDFBLOOD_DARWIN_ARM64.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"

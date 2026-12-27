@@ -31,8 +31,9 @@ RSS_UNIT = 1024 if sys.platform == "darwin" else 1
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
 SECONDS = 20.0
-RSS_KB = 400 << 10
-TOGETHER_KB = 1 << 20
+# the memory functions of macOS give less back to the system
+RSS_KB = (800 if sys.platform == "darwin" else 400) << 10
+TOGETHER_KB = (1536 << 10) if sys.platform == "darwin" else 1 << 20
 COMMANDS = [
     ["text"],
     ["markdown"],

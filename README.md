@@ -1,7 +1,7 @@
 # pdfblood
 
 One native command that inspects PDF files and extracts text, words and tables, made for pipelines and coding agents.
-Linux on x86-64 and arm64. Written in [Blood](https://github.com/anomalyco/blood); the only thing to install is one binary.
+Linux on x86-64 and arm64, and macOS 15 or later on Apple silicon. Written in [Blood](https://github.com/anomalyco/blood); the only thing to install is one binary.
 
 ```sh
 pdfblood read report.pdf                     # Markdown with tables, within an output limit: start here
@@ -22,7 +22,9 @@ npm install -g pdfblood                      # or install the command
 ```
 
 The package holds the binaries; no install script runs and nothing else is downloaded. The Linux binaries are static:
-they need no particular distribution or C library.
+they need no particular distribution or C library. The one for macOS uses
+nothing but the system library. It is not notarized: npm installs it as it is, but one downloaded with a browser would be
+stopped by Gatekeeper.
 
 For coding agents there is a skill that says when and how to use pdfblood, and how to install it:
 
@@ -297,7 +299,8 @@ Memory: what is kept of one file is bounded by its size, 128 MB for a small one;
 with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual;
 to have the memory back the program replaces itself by a new process. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
 more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
-under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. The cryptography used to open encrypted files is
+under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. On macOS, whose memory functions give less back to
+the system, one takes up to 700 MB and all together 1.3 GB. The cryptography used to open encrypted files is
 unaudited.
 
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
