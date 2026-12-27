@@ -246,6 +246,10 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
     if gap > 1.2 * step {
         return true
     }
+    // an amount with its currency before it starts anew
+    if a.value && b.value && ink.text[b.at] == '$' && gap > 0.3 * step {
+        return true
+    }
     if a.value && b.value && a.len > 1 && b.len > 1 && gap > 0.75 * step {
         let grouped = b.len >= 3 && is_digit(ink.text[b.at]) && is_digit(ink.text[b.at + 1]) && is_digit(ink.text[b.at + 2]) && (b.len == 3 || !is_digit(ink.text[b.at + 3]))
         return !grouped
@@ -1494,7 +1498,7 @@ priv fn is_open_table(l: Looks) -> bool {
     if l.rows < 2 || l.cols < 2 || l.rows * l.cols < 6 || l.cols - l.numbering < 2 {
         return false
     }
-    if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * 6 {
+    if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * (if l.values * 3 >= l.filled { 5u64 } else { 6u64 }) {
         return false
     }
     if l.aligned < 0.7 || l.tangled * 6 > l.lines || l.prose * 3 > l.segs {
@@ -1824,8 +1828,19 @@ priv fn lane_of(gutters: Vec<f64>, s: Seg) -> u64 {
     lane
 }
 
+/// Whether a line is a sentence between two tables: five words or more from the left side across a
+/// column, closed by a full stop or a colon.
+priv fn is_sentence(ink: Ink, area: Region, s: Seg, columns: Vec<Strip>) -> bool {
+    if s.to - s.from < 5 || columns.len() < 2 || s.x0 > columns[0].x1 || s.x1 < columns[1].x0 {
+        return false
+    }
+    let last = area.atoms[s.to - 1]
+    let c = ink.text[last.at + last.len - 1]
+    c == '.' || c == ':'
+}
+
 /// Runs of lines whose parts keep to the same columns, as boxes.
-priv fn open_regions(area: Region, prose: Vec<bool>) -> Vec<Box4> {
+priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
     let gutters = page_gutters(area, prose)
     let pieces = page_pieces(area, prose, gutters)
     let out: Vec<Box4> = []
@@ -1852,6 +1867,9 @@ priv fn open_regions(area: Region, prose: Vec<bool>) -> Vec<Box4> {
                 break
             }
             if p.to - p.from < 2 {
+                if is_sentence(ink, area, area.segs[p.from], text_columns(run.view_of())) {
+                    break
+                }
                 j += 1
                 continue
             }
@@ -1991,11 +2009,16 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
     let found = Tables {}
     // rules first; shaded areas where there are none, for their sides are often mere padding
     let lined = page_edges(page, settings, rules, EDGES_RULES)?
-    ruled_tables(page, words, leaders, centres, mut lined, settings, rules, false, mut found, mut work)?
+    let ruled = ruled_tables(page, words, leaders, lined, settings, false)?
     let every = page_edges(page, settings, rules, EDGES_ALL)?
+    let shaded: Vec<Candidate> = []
     if every.vertical.len() + every.horizontal.len() > lined.vertical.len() + lined.horizontal.len() {
-        ruled_tables(page, words, leaders, centres, mut every, settings, rules, true, mut found, mut work)?
+        shaded = ruled_tables(page, words, leaders, every, settings, true)?
     }
+    // what is drawn cell by cell before what the text had to complete
+    accept(page, centres, ruled, true, settings, rules, mut found, mut work)?
+    accept(page, centres, shaded, true, settings, rules, mut found, mut work)?
+    accept(page, centres, ruled, false, settings, rules, mut found, mut work)?
     let ink = Ink {}
     collect_atoms(page, words, leaders, lined.vertical, mut ink)
     let taken: Vec<bool> = Vec.filled(ink.atoms.len(), false)
@@ -2010,7 +2033,7 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
     }
     let area = build_region(ink, lined.vertical, move rest)
     let prose = mark_prose(area)
-    for box in open_regions(area, prose) {
+    for box in open_regions(ink, area, prose) {
         let mine = banded(box, lined.horizontal)
         let looks = no_looks()
         let made = refine(ink, taken, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks)
@@ -2021,15 +2044,32 @@ pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> 
         extract_table(page, centres, made.view_of(), settings, rules, mut found, mut work)?
         take_atoms(ink, box, mut taken)
     }
+    accept(page, centres, shaded, false, settings, rules, mut found, mut work)?
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
     found
 }
 
-/// Adds the tables that the given edges enclose, but for those over a table already found. The
-/// ends of rules are closed with further vertical edges only while it looks.
-priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, centres: Vec<Centre>, mut edges: Edges, settings: TableSettings, rules: Rules, shaded: bool, mut found: Tables, mut work: u64) fails { PdfError } {
+/// A table found from rules, before it is taken.
+priv struct Candidate {
+    cells: Vec<Member>
+    /// Nearly all of its cells are drawn, not derived from the text.
+    drawn: bool
+}
+
+priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
+    for c in from {
+        if c.drawn == drawn && !overlaps_table(found, box_of(c.cells.view_of())) {
+            extract_table(page, centres, c.cells.view_of(), settings, rules, mut found, mut work)?
+        }
+    }
+}
+
+/// The tables that the given edges enclose. `shaded` tells that they include the sides of filled
+/// areas.
+priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edges: Edges, settings: TableSettings, shaded: bool) -> Vec<Candidate> fails { PdfError } {
+    let out: Vec<Candidate> = []
     if edges.horizontal.len() < 2 {
-        return
+        return out
     }
     let ink = Ink {}
     collect_atoms(page, words, leaders, edges.vertical, mut ink)
@@ -2048,7 +2088,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, cen
     let grid = Grid {}
     intersections(vertical, edges.horizontal, settings.intersection_x_tolerance, settings.intersection_y_tolerance, mut grid)?
     if grid.points.len() < 4 {
-        return
+        return out
     }
     let cells = find_cells(grid)?
     let grouped = group_cells(grid, cells, 1)
@@ -2059,12 +2099,15 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, cen
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
         let made = refine(ink, none, edges.vertical, edges.horizontal, trimmed.view_of(), open, mut looks)
-        // DBG "ruled ${box_of(made.view_of()).x0} ${box_of(made.view_of()).y0} ${box_of(made.view_of()).x1} ${box_of(made.view_of()).y1} open $open rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box_of(made.view_of()))}"
-        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box_of(made.view_of())) || shaded && goes_beyond(whole, prose, box_of(made.view_of())) || overlaps_table(found, box_of(made.view_of())) {
+        let box = box_of(made.view_of())
+        // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
+        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
             continue
         }
-        extract_table(page, centres, made.view_of(), settings, rules, mut found, mut work)?
+        let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
+        out.push(Candidate { cells: move made, drawn })
     }
+    out
 }
 
 /// Whether the rows of an open region go on beyond one of its sides: rules under some of the
