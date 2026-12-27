@@ -2762,8 +2762,76 @@ priv fn overlaps_table(found: Tables, box: Box4) -> bool {
     false
 }
 
-/// Finds the tables of a page from its rules and its text.
+/// The page as seen after a quarter turn that sets text running up (`direction` 1) or down (3)
+/// upright.
+priv fn turned_page(page: PageContent, direction: u8) -> PageContent {
+    let box = page.geometry.box
+    let out = PageContent.empty(page.geometry)
+    out.text = page.text.clone()
+    let up = direction == 1
+    for c in page.chars {
+        let t = c
+        t.x0 = if up { box.y1 - c.bottom } else { c.top }
+        t.x1 = if up { box.y1 - c.top } else { c.bottom }
+        t.top = if up { c.x0 } else { box.x1 - c.x1 }
+        t.bottom = if up { c.x1 } else { box.x1 - c.x0 }
+        t.base = if up { c.base } else { box.x1 - c.base }
+        t.upright = c.direction == direction
+        t.direction = if c.direction < 4 { (c.direction + 4 - direction) % 4 } else { c.direction }
+        out.chars.push(t)
+    }
+    for s in page.shapes {
+        let t = s
+        t.x0 = if up { box.y1 - s.bottom } else { s.top }
+        t.x1 = if up { box.y1 - s.top } else { s.bottom }
+        t.top = if up { s.x0 } else { box.x1 - s.x1 }
+        t.bottom = if up { s.x1 } else { box.x1 - s.x0 }
+        t.height = t.bottom - t.top
+        out.shapes.push(t)
+    }
+    for p in page.points {
+        out.points.push(if up { Point { x: box.y1 - p.y, y: p.x } } else { Point { x: p.y, y: box.x1 - p.x } })
+    }
+    out
+}
+
+/// The direction of most of the text when it runs up or down the page.
+priv fn turned_text(page: PageContent) -> u8 {
+    let counts: [u64; 5] = [0, 0, 0, 0, 0]
+    for c in page.chars {
+        if c.direction < 4 {
+            counts[c.direction.to_u64()] += 1
+        }
+    }
+    for d in [1u8, 3u8] {
+        if counts[d.to_u64()] * 2 > page.chars.len() {
+            return d
+        }
+    }
+    0
+}
+
+/// Finds the tables of a page from its rules and its text. A page whose text runs up or down is
+/// read as it is meant to be held.
 pub fn auto_tables(page: PageContent, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
+    let direction = turned_text(page)
+    if direction == 0 {
+        return upright_tables(page, settings, rules)?
+    }
+    let found = upright_tables(turned_page(page, direction), settings, rules)?
+    let box = page.geometry.box
+    for i in 0..found.tables.len() {
+        let b = found.tables[i].box
+        found.tables[i].box = if direction == 1 {
+            Box4 { x0: b.y0, y0: box.y1 - b.x1, x1: b.y1, y1: box.y1 - b.x0 }
+        } else {
+            Box4 { x0: box.x1 - b.y1, y0: b.x0, x1: box.x1 - b.y0, y1: b.x1 }
+        }
+    }
+    found
+}
+
+priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules) -> Tables fails { PdfError } {
     let words = extract_words(page.chars.view_of(), page.text.view_of(), settings.text, rules)
     if words.words.len() > MAX_STRATEGY_WORDS {
         fail too_large()
@@ -2862,6 +2930,8 @@ priv struct Candidate {
     chars_of: Vec<(u32, u32)>
     /// Nearly all of its cells are drawn, not derived from the text.
     drawn: bool
+    /// It has no columns of its own drawn.
+    open: bool
 }
 
 priv fn accept(page: PageContent, centres: Vec<Centre>, from: Vec<Candidate>, drawn: bool, settings: TableSettings, rules: Rules, mut found: Tables, mut work: u64) fails { PdfError } {
@@ -3003,9 +3073,23 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
             continue
         }
         let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
-        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn })
+        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn, open })
     }
-    out
+    // what is found inside a drawn grid is part of it
+    let whole_ones: Vec<Candidate> = []
+    for i in 0..out.len() {
+        let b = box_of(out[i].cells.view_of())
+        let part = false
+        for j in 0..out.len() {
+            let o = box_of(out[j].cells.view_of())
+            let inside = o.x0 <= b.x0 + 3.0 && o.y0 <= b.y0 + 3.0 && o.x1 >= b.x1 - 3.0 && o.y1 >= b.y1 - 3.0
+            part = part || j != i && !out[j].open && inside && out[j].cells.len() > out[i].cells.len()
+        }
+        if !part {
+            whole_ones.push(out[i].clone())
+        }
+    }
+    whole_ones
 }
 
 /// Whether the rows of an open region go on beyond one of its sides: rules under some of the
