@@ -24,7 +24,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
-from cli_test import BIN, check, locked_document, pdf, stream
+from cli_test import BIN, check, locked_document, pdf, stream, takes_name
 
 # a line of ours: nothing in it can close it or open another
 MARK = re.compile(r"<!-- [^<>\n\r\x00-\x1f\x7f]* -->")
@@ -203,7 +203,7 @@ def random_name(r: random.Random) -> bytes:
     parts = [b"'", b"\\", b"\"", b"$", b"`", b"\n", b";touch PWNED", b" ", b"#", b"-", b"a", b"b", b"&", b"|", b"<", b">", b"!", b"(", b")", b"\x01", b"\xff", "\u200b".encode(), "\u00e9".encode(), b"$'", b"*", b"~", b"=", b"\t", b"<!-- ", b" -->", b"%"]
     while True:
         name = b"".join(r.choice(parts) for _ in range(r.randint(1, 12)))
-        if name not in (b".", b"..", b"-"):
+        if name not in (b".", b"..", b"-") and takes_name(name):
             return name
 
 
@@ -313,7 +313,7 @@ def main() -> None:
 
         sh = Shells(folder)
         have = {pathlib.Path(s[0]).name for s in sh.shells}
-        safe = [name for name in HOSTILE_NAMES if name != b"-" and commands(folder, sh, name)]
+        safe = [name for name in HOSTILE_NAMES if name != b"-" and takes_name(name) and commands(folder, sh, name)]
         check("ordinary names get commands", {b"plain.pdf", b"two words.pdf", b"it's.pdf", b"-dash.pdf", b"caf\xc3\xa9.pdf", b"$(touch PWNED).pdf"} <= set(safe), safe)
         for _ in range(args.cases // 5):
             commands(folder, sh, random_name(r))

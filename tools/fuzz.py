@@ -46,6 +46,8 @@ import sys
 import time
 import zlib
 
+# ru_maxrss is in KiB, on macOS in bytes
+RSS_UNIT = 1024 if sys.platform == "darwin" else 1
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 3, 4, 5, 6}
 SECONDS = 20.0
@@ -1235,7 +1237,7 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
         try:
             for path, fd in ((out_path, 1), (err_path, 2)):
                 os.dup2(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), fd)
-            if not asan:
+            if not asan and sys.platform != "darwin":  # macOS has no such limit
                 resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
             signal.alarm(int(seconds) + 1)
             env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
@@ -1248,7 +1250,7 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
     _, status, usage = os.wait4(pid, 0)
     took = time.monotonic() - start
     err = err_path.read_bytes()
-    return os.waitstatus_to_exitcode(status), took, usage.ru_maxrss, out_path, err
+    return os.waitstatus_to_exitcode(status), took, usage.ru_maxrss // RSS_UNIT, out_path, err
 
 
 def problem(result, files: list[str], asan: bool, records: bool = True) -> str | None:

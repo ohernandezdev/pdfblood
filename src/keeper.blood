@@ -38,6 +38,19 @@ shareable extern service Processes {
     fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
 }
 
+/// What macOS alone has. Every call stands behind `std.os.target() is .MacOs`, which is settled when compiling, so that
+/// other systems do not look for it.
+shareable extern service Darwin {
+    @target(os: "macos") fn usage_of(pid: i32, flavor: i32, @ptr mut words: [u64]) -> i32 = "proc_pid_rusage"
+    @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
+}
+
+/// RUSAGE_INFO_V4 of sys/resource.h: 296 bytes, of which `ri_phys_footprint` are the 8 after an identifier of 16 and
+/// seven other counts.
+const DARWIN_USAGE: i32 = 4
+const DARWIN_USAGE_WORDS: u64 = 64
+const DARWIN_FOOTPRINT: u64 = 9
+
 const LINUX_ADDRESS_SPACE: i32 = 9
 const INTERRUPTED: i32 = 4
 
@@ -144,9 +157,22 @@ pub fn Keeper.together(k: Keeper) needs { Processes } {
     let _ = k.send(TOGETHER, 0, 0, [])
 }
 
+/// The memory in use. macOS packs away what has not been touched for a while and no longer counts it as resident, so
+/// there it is what the system holds this process to account for.
+priv fn memory_used() -> Option<u64> needs { Processes, Darwin } {
+    let resident = std.perf.rss_bytes()
+    if std.os.target() is .MacOs {
+        let words: Vec<u64> = Vec.filled(DARWIN_USAGE_WORDS, 0u64)
+        if Darwin.usage_of(Processes.own_number(), DARWIN_USAGE, mut words) == 0 {
+            return .Some(std.num.max(words[DARWIN_FOOTPRINT], resident ?? 0))
+        }
+    }
+    resident
+}
+
 /// Looks at the memory until `done` is closed, and ends the process at the ceiling, or when the first process is gone, for
 /// then nobody waits for the work.
-pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdio, Processes } {
+pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdio, Processes, Darwin } {
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
@@ -156,7 +182,7 @@ pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdi
             Processes.leave(1)
         }
         let room = ceiling(k.asked, k.machine, k.size.load(.SeqCst))
-        if room > 0 && (std.perf.rss_bytes() ?? 0) > room {
+        if room > 0 && (memory_used() ?? 0) > room {
             if k.first is .None {
                 std.sys.Stdio.eprintln("pdfblood: error[limit_exceeded]: more than ${size_text(room)} of memory in use; the rest was not read (--max-memory allows more)")
                 Processes.leave(6)
@@ -366,7 +392,13 @@ priv fn go_on(ended: Option<i32>, state: u8, inputs: Inputs, o: Options, machine
 }
 
 /// The machine's memory in bytes, where it says so.
-pub fn machine_memory() -> u64 needs { std.sys.Fs } {
+pub fn machine_memory() -> u64 needs { std.sys.Fs, Darwin } {
+    if std.os.target() is .MacOs {
+        let value: Vec<u64> = [0]
+        let size: Vec<u64> = [8]
+        let got = Darwin.system_value(c"hw.memsize", mut value, mut size, .None, 0)
+        return if got == 0 { value[0] } else { 0 }
+    }
     let read = try std.sys.Fs.read("/proc/meminfo")
     let .Ok(text) = read else { return 0 }
     let n: u64 = 0

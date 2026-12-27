@@ -17,8 +17,7 @@ Paste this to your agent:
 Use pdfblood to read PDFs. Install it with: npx skills add ohernandezdev/pdfblood
 ```
 
-Or install it yourself. It runs on Linux, x86-64 and arm64.
-<!-- platforms: macOS on Apple silicon goes in the line above once its test is done -->
+Or install it yourself. It runs on Linux, x86-64 and arm64, and on macOS 15 or later on Apple silicon.
 
 ```sh
 npm install -g pdfblood          # or run it once: npx -y pdfblood read report.pdf

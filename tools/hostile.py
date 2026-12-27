@@ -27,13 +27,16 @@ import sys
 import time
 import zlib
 
+# ru_maxrss is in KiB, on macOS in bytes
+RSS_UNIT = 1024 if sys.platform == "darwin" else 1
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
 # of the processor, on the computer where the limits were set; `slowdown` tells how much longer this one may take
 SECONDS = 20.0
 PACE = 0.108
-RSS_KB = 400 << 10
-TOGETHER_KB = 1 << 20
+# the memory functions of macOS give less back to the system
+RSS_KB = (800 if sys.platform == "darwin" else 400) << 10
+TOGETHER_KB = (1536 << 10) if sys.platform == "darwin" else 1 << 20
 COMMANDS = [
     ["text"],
     ["markdown"],
@@ -421,7 +424,7 @@ def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.
     _, status, usage = os.wait4(pid, 0)
     with out.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").digest()
-    return os.waitstatus_to_exitcode(status), usage.ru_maxrss, digest
+    return os.waitstatus_to_exitcode(status), usage.ru_maxrss // RSS_UNIT, digest
 
 
 def picture_fuzz(rng: random.Random, each: int) -> dict[str, bytes]:
@@ -602,7 +605,8 @@ def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[i
         null = os.open(os.devnull, os.O_WRONLY)
         os.dup2(null, 1)
         os.dup2(w, 2)
-        resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+        if sys.platform != "darwin":  # macOS has no such limit
+            resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
         most = int(4 * SECONDS * slower)
         signal.alarm(5 * most)
         resource.setrlimit(resource.RLIMIT_CPU, (most, most))
@@ -614,7 +618,7 @@ def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[i
     os.close(r)
     _, status, usage = os.wait4(pid, 0)
     code = os.waitstatus_to_exitcode(status)
-    return code, usage.ru_utime + usage.ru_stime, usage.ru_maxrss, err
+    return code, usage.ru_utime + usage.ru_stime, usage.ru_maxrss // RSS_UNIT, err
 
 
 def main() -> None:

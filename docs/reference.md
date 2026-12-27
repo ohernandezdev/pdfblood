@@ -2,6 +2,7 @@
 
 Every command, its output, and how pdfblood decides. The [README](../README.md) is the short version.
 
+- [Installing](#installing)
 - [Commands](#commands)
 - [read](#read)
 - [Output](#output) and exit status
@@ -9,6 +10,15 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+
+## Installing
+
+`npm install -g pdfblood`, or `npx -y pdfblood` to run it once. The package holds the binaries; no install script runs and
+nothing else is downloaded.
+
+- Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
+- macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. npm installs it
+  as it is and it runs, but Gatekeeper stops a copy that was downloaded with a browser. So npm is the way to install it.
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
 
