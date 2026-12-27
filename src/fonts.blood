@@ -560,10 +560,98 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
             }
         }
     }
+    if doc.rules.has(RULE_CID_FALLBACK) {
+        f.read_code_names(names)
+        if type3 {
+            f.tex_ligatures(names)
+        }
+    }
     if standard is .Some(index) {
         f.standard_widths(mut doc, descriptor_owner, index, names)
     } else {
         f.declared_widths(mut doc, descriptor_owner, descriptor, type3, estimate)
+    }
+}
+
+/// Some printer drivers name glyphs by their character code: `G41` for A, in WinAnsiEncoding. A font
+/// where every unknown name is one letter, always the same, and two hexadecimal digits is read so.
+priv fn Font.read_code_names(mut f: Font, names: Vec<Vec<u8>>) {
+    let found: Vec<(u64, u64)> = []
+    let letter: u8 = 0
+    let hexadecimal = false
+    for code in 0u64..256 {
+        let name = names[code].view_of()
+        let value: Option<u32> = if name.len() == 3 && is_letter(name[0]) && (letter == 0 || name[0] == letter) { hex_number(name[1..3]) } else { Option.None }
+        if value is .Some(v) {
+            if v < 32 {
+                return
+            }
+            letter = name[0]
+            hexadecimal = hexadecimal || name[1] > '9' || name[2] > '9'
+            // an unknown name leaves what the base encoding has there, which is not it
+            found.push((code, v.to_u64()))
+        } else if f.codes[code].at == NO_TEXT && name.len() > 0 && !same_bytes(name, ".notdef") {
+            return
+        }
+    }
+    // a few such names could mean anything, and ornaments are numbered in decimals (`a24`)
+    if found.len() < 8 || !hexadecimal {
+        return
+    }
+    let ansi = Font {}
+    ansi.codes = Vec.filled(256, Piece { at: NO_TEXT, len: 0 })
+    let unused: Vec<Vec<u8>> = []
+    for _ in 0..256 {
+        unused.push([])
+    }
+    ansi.base(1, mut unused, false)
+    for e in found {
+        let p = ansi.codes[e.1]
+        if p.at == NO_TEXT {
+            continue
+        }
+        let from = f.pool.len()
+        for i in p.at.to_u64()..p.at.to_u64() + p.len.to_u64() {
+            f.pool.push(ansi.pool[i])
+        }
+        f.codes[e.0] = f.piece_of(from)
+    }
+}
+
+/// The bitmap fonts of TeX documents hold the ligatures at codes 11 to 15 (the OT1 encoding) and seldom
+/// say so. Only in a font whose letters stand at their ASCII codes, and where the five codes are unknown.
+priv fn Font.tex_ligatures(mut f: Font, names: Vec<Vec<u8>>) {
+    let letters: u64 = 0
+    for code in 97u64..123 {
+        if f.single_char(code) is .Some(c) {
+            if c != code.to_u32() {
+                return
+            }
+            letters += 1
+        }
+    }
+    if letters < 10 {
+        return
+    }
+    // text has no use for the Greek capitals before them; a font that has glyphs there is numbered
+    // in its own way
+    for code in 0u64..11 {
+        if names[code].len() > 0 && !same_bytes(names[code].view_of(), ".notdef") {
+            return
+        }
+    }
+    for code in 11u64..16 {
+        if f.codes[code].at != NO_TEXT {
+            return
+        }
+    }
+    let spelled: [str; 5] = ["ff", "fi", "fl", "ffi", "ffl"]
+    for k in 0u64..5 {
+        let from = f.pool.len()
+        for i in 0..spelled[k].len() {
+            f.pool.push(spelled[k].byte(i))
+        }
+        f.codes[11 + k] = f.piece_of(from)
     }
 }
 

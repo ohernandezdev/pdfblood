@@ -78,6 +78,22 @@ def tables(name: str, default: list, compat: list, *args: str) -> None:
     check(f"{name} compat tables", got.get("tables") == compat, got)
 
 
+def page_text_cases() -> None:
+    """What a reader of the page would copy: lines, layers, scripts, accents, fonts that say little, order."""
+    text("Y1-overlaid", "Digestion of food\nLack of vitamins\nMURDER, drug use", "DLiagceks toiof nv itoafm foinosd\nMUR DER, d rug use")
+    text("Y2-baselines", "Total due today\nfor 21 = 30 and more", "Total\ndue today\nfor 21 30 and more\n=")
+    text("Y3-drop-capital", "Despite the noise most of them\nhave one sad message to give\nand they go on to give it.", "D\nespite the noise most of them\nhave one sad message to give\nand they go on to give it.")
+    text("Y4-accents", "Röntgen André", "Ro¨ntgen Andre´")
+    text("Y5-right-to-left", "שלם (עב) 12.5 שלום\nسلاם", "םולש 12.5 (בע) םלש\nםﻻﺳ")
+    text("Y6-bitmap-font", "process of modification", "process of modi(cid:12)cation")
+    text("Y7-usual-order", "the wind blows from a cold land", "(cid:87)(cid:75)(cid:72)(cid:3)(cid:90)(cid:76)(cid:81)(cid:71)(cid:3)(cid:69)(cid:79)(cid:82)(cid:90)(cid:86)(cid:3)(cid:73)(cid:85)(cid:82)(cid:80)(cid:3)(cid:68)(cid:3)(cid:70)(cid:82)(cid:79)(cid:71)(cid:3)(cid:79)(cid:68)(cid:81)(cid:71)")
+    text("Y8-two-columns", "A title over both of the columns\nThe first column starts here and\ngoes on for a few more lines of\nplain text that a reader takes in\nfrom top to bottom before going\nover to the other side of the page\nand only then does the reader come\nto the second column, whose lines\nare set a little lower than those\nof the first one, as often happens\nwhen a heading takes some room.", "A title over both of the columns\nThe first column starts here and\nand only then does the reader come\ngoes on for a few more lines of\nto the second column, whose lines\nplain text that a reader takes in\nare set a little lower than those\nfrom top to bottom before going\nof the first one, as often happens\nover to the other side of the page\nwhen a heading takes some room.")
+    text("Y9-tables", "Delivery\nWithin ten days after\nthe order was placed\nPayment\nOn the last day of the\nmonth of the invoice\nRent 1 200.00 1 150.00\nHeat 310.50 295.10\nWater 88.00 91.75\nTotal 1 598.50 1 536.85", "Delivery Within ten days after\nthe order was placed\nPayment On the last day of the\nmonth of the invoice\nRent 1 200.00 1 150.00\nHeat 310.50 295.10\nWater 88.00 91.75\nTotal 1 598.50 1 536.85")
+    text("Y10-code-names", "Saint Paul wrote it", "(cid:1)(cid:2)(cid:3)(cid:4)(cid:5)(cid:6)(cid:7)(cid:2)(cid:8)(cid:9)(cid:6)(cid:10)(cid:11)(cid:12)(cid:5)(cid:13)(cid:6)(cid:3)(cid:5)")
+    text("Y11-spread", "this page\na line that runs over the edge of the page", "this page the other page\na line that runs over the edge of the page")
+    text("Y12-kerned-space", "water, electricity and gas are all in here\nbeads that commemorate", "water, electr icity and gas are all in here\nbeadsthatcommemorate")
+
+
 def review_cases() -> None:
     got = page("D1-tie", "words", *COMPAT).get("words", [])
     check("D1 words", [(w["text"], w["x0"], w["x1"]) for w in got][:1] == [("sjpe", 104.64, 110.77199999999999)] and got[1]["x0"] == 113.772, got)
