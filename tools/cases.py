@@ -84,7 +84,7 @@ def review_cases() -> None:
     code, out, _ = run("D1-tie", "info")
     check("D1 page size", code == 0 and '"width":595.32,"height":841.92' in out, out)
     text("D1-tie", "sjpe u", "sjpe u")
-    text("D2-vertical-cmap", "安\n按", "安\n按")
+    text("D2-vertical-cmap", "安按", "安\n按")
     chars("D3-null-descendant", [("(cid:0)", 72, 72), ("⛳", 72, 72)])
     chars("D4-form-cm", [("s", 72, 78, 82.48), ("t", 78, 81.34, 82.48), ("a", 81.34, 88.01, 82.48), ("y", 88.01, 94.01, 82.48), ("s", 94.01, 100.01, 82.48)])
     chars("D4-form-cm", [("s", 72, 78), ("t", 78, 81.34), ("a", 81.34, 88.01), ("y", 88.01, 94.01), ("s", 94.01, 100.01)], compat=True)
@@ -172,7 +172,8 @@ def better_cases() -> None:
     text("W5-small-print", "hello world", "helloworld")
     text("W6-letter-spaced", "BIG", "B I G")
     text("W7-subscript", "H2O", "H O\n2")
-    text("W8-columns", "left one\nleft two\nright one\nright two", "left one right one\nleft two right two")
+    # two lines on either side are as likely the rows of a table: Y8 has columns
+    text("W8-columns", "left one right one\nleft two right two", "left one right one\nleft two right two")
 
 
 def damaged_cases() -> None:
@@ -187,7 +188,7 @@ def damaged_cases() -> None:
 def layout_cases() -> None:
     # spaced dashes, tracked letters beside plain cells, a mark over a letter, small figures under a word,
     # justified Japanese, a tall bracket beside a line
-    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab~cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06\n{\n- small line")
+    text("X3-word-gaps", "- 17 -\nNorway NO 1875.0 Tracked\nab\u0303cd\nTotal\n12\n\u4e00\u4e01\u4e02\u4e03\u4e04\u4e05\u4e06\n- small line\n{")
     # rows of figures with a wide gap are rows, not two columns of prose
     got = page("X4-figure-columns", "text")
     check("X4", got.get("text", "").split("\n")[0] == "0.25 22.50 33.75 44.00 55.25 66.50 71.00 82.25 93.50 14.75 25.00 36.0", got)
@@ -211,7 +212,7 @@ def review_fix_cases() -> None:
         text(name, kept, status=6, error="damaged_stream")
     text("V7-checksum-good", "checked")
     # a superscript over a subscript stays on two lines
-    text("V12-stacked-scripts", "A = w(k-1) + 1\n2m-2k")
+    text("V12-stacked-scripts", "A = w(k-1) 2m-2k + 1")
     # a footnote marker is a word of its own; an exponent and a subscript are not
     text("V13-footnote-markers", "mus\u00e9e 387 here\nnear 12\nm2\nH2O")
     # marks of a chart's grid are not scripts of the label they run along

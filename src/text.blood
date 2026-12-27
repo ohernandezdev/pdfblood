@@ -41,6 +41,13 @@ priv struct Level {
 pub fn word_groups(words: WordList, tolerance: f64, rules: Rules) -> Vec<u32> {
     let directional = rules.has(RULE_DIRECTION)
     let n = words.words.len()
+    if words.lined {
+        let known: Vec<u32> = Vec.with_capacity(n)
+        for w in words.words {
+            known.push(w.line)
+        }
+        return known
+    }
     let levels: Vec<Level> = Vec.with_capacity(n)
     for i in 0..n {
         let a = across(words.words[i], directional)
@@ -95,223 +102,7 @@ pub fn word_lines(words: WordList, tolerance: f64, rules: Rules) -> Lines {
     out
 }
 
-// ---- Columns ----
-
-/// The widest gap between the words of `members` that is at least `least` wide.
-priv fn widest_gap(words: WordList, members: [u32], least: f64) -> Option<(f64, f64)> {
-    if members.len() < 2 {
-        return .None
-    }
-    // words nearly always come left to right: then there is nothing to copy or sort
-    let reach = words.words[members[0].to_u64()].x1
-    let previous = words.words[members[0].to_u64()].x0
-    let width = least
-    let best: Option<(f64, f64)> = .None
-    let ordered = for i in 1..members.len() {
-        let w = words.words[members[i].to_u64()]
-        if w.x0 < previous {
-            break false
-        }
-        previous = w.x0
-        if w.x0 - reach >= width {
-            width = w.x0 - reach
-            best = .Some((reach, w.x0))
-        }
-        reach = std.f64.max(reach, w.x1)
-    } else {
-        true
-    }
-    if ordered {
-        return best
-    }
-    let spans: Vec<(f64, f64)> = []
-    for m in members {
-        let w = words.words[m.to_u64()]
-        spans.push((w.x0, w.x1))
-    }
-    spans.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
-    reach = spans[0].1
-    best = .None
-    width = least
-    for i in 1..spans.len() {
-        let gap = spans[i].0 - reach
-        if gap >= width {
-            width = gap
-            best = .Some((reach, spans[i].0))
-        }
-        reach = std.f64.max(reach, spans[i].1)
-    }
-    best
-}
-
-/// The part of `gutter` that no word of `members` covers, if at least `least` wide.
-priv fn free_part(words: WordList, members: [u32], gutter: (f64, f64), least: f64) -> Option<(f64, f64)> {
-    let low = gutter.0
-    let high = gutter.1
-    for m in members {
-        let w = words.words[m.to_u64()]
-        if w.x1 <= low || w.x0 >= high {
-            continue
-        }
-        // keep the wider side of the cut
-        if w.x0 - low >= high - w.x1 {
-            high = w.x0
-        } else {
-            low = w.x1
-        }
-        if high - low < least {
-            return .None
-        }
-    }
-    .Some((low, high))
-}
-
-@derive(Copy)
-priv struct Side {
-    lines: u64
-    letters: u64
-    least_words: u64
-    left_edge: f64
-    right_edge: f64
-    starts_low: f64
-    starts_high: f64
-    figures: u64
-    digits: bool
-}
-
-priv fn empty_side() -> Side {
-    Side { lines: 0, letters: 0, least_words: 1000000, left_edge: 1000000000.0, right_edge: -1000000000.0, starts_low: 1000000000.0, starts_high: -1000000000.0, figures: 0, digits: false }
-}
-
-priv fn add_segment(words: WordList, members: [u32], mut side: Side) {
-    if members.len() == 0 {
-        return
-    }
-    side.lines += 1
-    if members.len() < side.least_words {
-        side.least_words = members.len()
-    }
-    let x0 = 1000000000.0f64
-    let x1 = -1000000000.0f64
-    for m in members {
-        let w = words.words[m.to_u64()]
-        x0 = std.f64.min(x0, w.x0)
-        x1 = std.f64.max(x1, w.x1)
-        side.letters += w.len
-        for i in w.at..w.at + w.len {
-            if is_digit(words.text[i]) {
-                side.figures += 1
-                side.digits = true
-            }
-        }
-    }
-    side.left_edge = std.f64.min(side.left_edge, x0)
-    side.right_edge = std.f64.max(side.right_edge, x1)
-    side.starts_low = std.f64.min(side.starts_low, x0)
-    side.starts_high = std.f64.max(side.starts_high, x0)
-}
-
-priv fn split_line(words: WordList, members: [u32], middle: f64, mut left: Vec<u32>, mut right: Vec<u32>) {
-    left.clear()
-    right.clear()
-    for m in members {
-        if words.words[m.to_u64()].x0 < middle {
-            left.push(m)
-        } else {
-            right.push(m)
-        }
-    }
-}
-
-priv fn top_of(words: WordList, members: [u32]) -> f64 {
-    let top = 1000000000.0f64
-    for m in members {
-        top = std.f64.min(top, words.words[m.to_u64()].top)
-    }
-    top
-}
-
-/// Whether lines `from..to`, split at `middle`, read as two columns rather than as rows.
-priv fn is_two_columns(words: WordList, input: Lines, from: u64, to: u64, gutter: (f64, f64), em: f64) -> bool {
-    let middle = (gutter.0 + gutter.1) * 0.5
-    let left = empty_side()
-    let right = empty_side()
-    let a: Vec<u32> = []
-    let b: Vec<u32> = []
-    for k in from..to {
-        let line = input.lines[k]
-        split_line(words, input.order.view_of()[line.from..line.to], middle, mut a, mut b)
-        add_segment(words, a.view_of(), mut left)
-        add_segment(words, b.view_of(), mut right)
-    }
-    if left.lines < 2 || right.lines < 2 {
-        return false
-    }
-    let width_left = left.right_edge - left.left_edge
-    let width_right = right.right_edge - right.left_edge
-    // running prose: several long lines on both sides, and not mostly figures
-    let prose = 4 * left.figures < left.letters && 4 * right.figures < right.letters && left.lines >= 5 && right.lines >= 5 && left.letters >= 25 * left.lines && right.letters >= 25 * right.lines && width_left > 8.0 * em && width_right > 8.0 * em
-    if prose {
-        return true
-    }
-    // two blocks side by side: a very wide gutter, aligned edges and plain words
-    let gap = gutter.1 - gutter.0
-    let block = right.right_edge - left.left_edge
-    gap >= 4.0 * em && gap >= 0.3 * block && left.least_words >= 2 && right.least_words >= 2 && !left.digits && !right.digits && left.starts_high - left.starts_low <= 1.5 && right.starts_high - right.starts_low <= 1.5
-}
-
-/// Reorders lines that run across columns: each column is read down before the next.
-priv fn order_columns(words: WordList, input: Lines, depth: u64, mut out: Lines) {
-    let count = input.lines.len()
-    let i: u64 = 0
-    while i < count {
-        let line = input.lines[i]
-        let members = input.order.view_of()[line.from..line.to]
-        let first = words.words[members[0].to_u64()]
-        let em = std.f64.max(first.bottom - first.top, 1.0)
-        let least = std.f64.max(em, 9.0)
-        let found: Option<(f64, f64)> = .None
-        if depth < 3 {
-            found = widest_gap(words, members, least)
-        }
-        if found is .Some(gap) {
-            let gutter = gap
-            let j = i + 1
-            let previous = top_of(words, members)
-            while j < count && j - i < 400 {
-                let next = input.lines[j]
-                let these = input.order.view_of()[next.from..next.to]
-                let top = top_of(words, these)
-                if top < previous - em || top > previous + 4.0 * em {
-                    break
-                }
-                let .Some(part) = free_part(words, these, gutter, least) else { break }
-                gutter = part
-                previous = top
-                j += 1
-            }
-            if j - i >= 2 && is_two_columns(words, input, i, j, gutter, em) {
-                let middle = (gutter.0 + gutter.1) * 0.5
-                let lefts = Lines {}
-                let rights = Lines {}
-                let a: Vec<u32> = []
-                let b: Vec<u32> = []
-                for k in i..j {
-                    let each = input.lines[k]
-                    split_line(words, input.order.view_of()[each.from..each.to], middle, mut a, mut b)
-                    append_line(mut lefts, a.view_of())
-                    append_line(mut rights, b.view_of())
-                }
-                order_columns(words, lefts, depth + 1, mut out)
-                order_columns(words, rights, depth + 1, mut out)
-                i = j
-                continue
-            }
-        }
-        append_line(mut out, members)
-        i += 1
-    }
-}
+// ---- Reading order ----
 
 pub fn append_line(mut lines: Lines, members: [u32]) {
     if members.len() == 0 {
@@ -324,20 +115,421 @@ pub fn append_line(mut lines: Lines, members: [u32]) {
     lines.lines.push(TextLine { from, to: lines.order.len() })
 }
 
-/// The lines of a page's words in reading order.
-pub fn reading_lines(words: WordList, tolerance: f64, rules: Rules) -> Lines {
-    let lines = word_lines(words, tolerance, rules)
-    if !rules.has(RULE_COLUMNS) {
-        return lines
-    }
+/// The size most of the text is set in: that of the words that hold most characters.
+priv fn usual_size(words: WordList) -> f64 {
+    // tenths of a point, up to 200 pt
+    let letters: Vec<u64> = Vec.filled(2001, 0u64)
     for w in words.words {
-        if !w.upright || (w.direction != 0 && w.direction != 4) {
-            return lines
+        let sideways = w.direction == 1 || w.direction == 3
+        let size = if sideways { w.x1 - w.x0 } else { w.bottom - w.top }
+        if size > 0.0 && size < 200.0 {
+            letters[(size * 10.0).to_u64()] += w.len
         }
     }
+    let best: u64 = 100
+    for i in 1..letters.len() {
+        if letters[i] > letters[best] {
+            best = i
+        }
+    }
+    std.f64.max(best.to_f64() * 0.1, 1.0)
+}
+
+/// Words `from..to` that stand together on a line, with no gap that could divide columns.
+@derive(Copy)
+priv struct Together {
+    from: u64
+    to: u64
+}
+
+/// The box of a word as its reader holds the page: turned so that its text runs to the right.
+priv fn upright_box(w: Word) -> Box4 {
+    if w.direction == 1 {
+        Box4 { x0: 0.0 - w.bottom, y0: w.x0, x1: 0.0 - w.top, y1: w.x1 }
+    } else if w.direction == 2 {
+        Box4 { x0: 0.0 - w.x1, y0: 0.0 - w.bottom, x1: 0.0 - w.x0, y1: 0.0 - w.top }
+    } else if w.direction == 3 {
+        Box4 { x0: w.top, y0: 0.0 - w.x1, x1: w.bottom, y1: 0.0 - w.x0 }
+    } else {
+        Box4 { x0: w.x0, y0: w.top, x1: w.x1, y1: w.bottom }
+    }
+}
+
+/// The lines of a page's words in reading order: columns are read one after another, in the order
+/// the page model finds. Text of each direction is ordered by itself.
+pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: Rules) -> Lines {
+    let lines = word_lines(words, tolerance, rules)
+    if !rules.has(RULE_COLUMNS) || !words.lined {
+        return lines
+    }
+    let em = usual_size(words)
     let out = Lines {}
-    order_columns(words, lines, 0, mut out)
+    let from: u64 = 0
+    while from < lines.lines.len() {
+        let class = words.words[lines.order[lines.lines[from].from].to_u64()].direction
+        let to = from + 1
+        while to < lines.lines.len() && words.words[lines.order[lines.lines[to].from].to_u64()].direction == class {
+            to += 1
+        }
+        if class == 5 || !order_lines_of(page, rules, words, lines, from, to, em, mut out) {
+            for k in from..to {
+                let line = lines.lines[k]
+                append_line(mut out, lines.order.view_of()[line.from..line.to])
+            }
+        }
+        from = to
+    }
     out
+}
+
+/// The box of a word as its baseline and size give it: fonts differ in where they say their letters end,
+/// and a drop capital hangs from the line of its word without making it higher.
+priv fn set_on_baseline(page: PageContent, words: WordList, w: Word, box: Box4) -> Box4 {
+    let size: f64 = 0.0
+    let base: f64 = 0.0
+    let first = w.first
+    if w.count > 1 {
+        let head = page.chars[words.members[first].to_u64()]
+        let next = page.chars[words.members[first + 1].to_u64()]
+        if head.size > DROP_CAPITAL * next.size && !is_sign(page.text[head.at.to_u64()]) && is_letter(page.text[next.at.to_u64()]) {
+            first += 1
+        }
+    }
+    for k in first..w.first + w.count {
+        let c = page.chars[words.members[k].to_u64()]
+        if c.size > size {
+            size = c.size
+            base = c.base
+        }
+    }
+    if size < 1.0 {
+        // a font that says nothing about its size: a letter is about half as wide
+        size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
+    }
+    // letters rise to about 0.75 of the size, and hang to 0.22
+    if base > box.y0 - 2.0 * size && base < box.y1 + 2.0 * size { Box4 { x0: box.x0, y0: base - 0.78 * size, x1: box.x1, y1: base + 0.22 * size } } else { box }
+}
+
+/// The box around a line.
+priv fn line_box(words: WordList, lines: Lines, k: u64) -> Box4 {
+    let line = lines.lines[k]
+    let a = upright_box(words.words[lines.order[line.from].to_u64()])
+    let b = upright_box(words.words[lines.order[line.to - 1].to_u64()])
+    Box4 { x0: std.f64.min(a.x0, b.x0), y0: std.f64.min(a.y0, b.y0), x1: std.f64.max(a.x1, b.x1), y1: std.f64.max(a.y1, b.y1) }
+}
+
+/// Whether the line before or after line `k` lies on it.
+priv fn overlaid(words: WordList, lines: Lines, k: u64, from: u64, to: u64) -> bool {
+    let a = line_box(words, lines, k)
+    for other in std.num.max(k, from + 1) - 1..std.num.min(k + 2, to) {
+        if other == k {
+            continue
+        }
+        let b = line_box(words, lines, other)
+        let height = std.f64.min(a.y1 - a.y0, b.y1 - b.y0)
+        if std.f64.min(a.y1, b.y1) - std.f64.max(a.y0, b.y0) > 0.7 * height && std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0) > 2.0 * height && touching_words(words, lines, k, other) >= 2 {
+            return true
+        }
+    }
+    false
+}
+
+/// How many words of one line lie on words of the other.
+priv fn touching_words(words: WordList, lines: Lines, k: u64, other: u64) -> u64 {
+    let n: u64 = 0
+    let a = lines.lines[k]
+    let b = lines.lines[other]
+    if (a.to - a.from) * (b.to - b.from) > 10_000 {
+        return 0
+    }
+    for i in a.from..a.to {
+        let p = upright_box(words.words[lines.order[i].to_u64()])
+        for j in b.from..b.to {
+            let q = upright_box(words.words[lines.order[j].to_u64()])
+            if std.f64.min(p.x1, q.x1) - std.f64.max(p.x0, q.x0) > 0.3 * std.f64.min(p.x1 - p.x0, q.x1 - q.x0) {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
+/// Whether a text that starts with this byte is neither a word nor a number.
+priv fn is_sign(first: u8) -> bool {
+    !(is_letter(first) || is_digit(first) || (first >= 0xc3 && first <= 0xdf) || first == '(')
+}
+
+/// The words of a ruled table, cell by cell: `words` holds places in the order of `Lines`.
+priv struct Cells {
+    boxes: Vec<Box4> = []
+    words: Vec<Vec<u64>> = []
+}
+
+/// Whether the grid is only the shading of one column of a larger table: most of its rows have one cell
+/// with text, and that text stands level with words outside.
+priv fn shades_a_column(table: RuledCells, cells: Cells, line_of: Vec<u32>, first: u64, members: Vec<u32>, inside: Vec<u32>) -> bool {
+    let rows: u64 = 0
+    let single: u64 = 0
+    let here: u64 = 0
+    for c in 0..table.cells.len() {
+        if c > 0 && table.cells[c].y0 > table.cells[c - 1].y0 + 1.0 {
+            here = 0
+        }
+        if cells.words[c].len() > 0 {
+            here += 1
+            if here == 1 {
+                rows += 1
+                single += 1
+            } else if here == 2 {
+                single -= 1
+            }
+        }
+    }
+    if single * 2 <= rows {
+        return false
+    }
+    // lines with words inside (1), and those of them with words outside too (2)
+    let base = line_of[0]
+    let held: Vec<u8> = Vec.filled((line_of[line_of.len() - 1] - base).to_u64() + 1, 0u8)
+    let own: Vec<bool> = Vec.filled(line_of.len(), false)
+    for m in inside {
+        held[(line_of[m.to_u64()] - base).to_u64()] = 1
+        own[m.to_u64()] = true
+    }
+    let shared: u64 = 0
+    for m in members {
+        let k = m.to_u64()
+        if k < line_of.len() && !own[k] && held[(line_of[k] - base).to_u64()] == 1 {
+            held[(line_of[k] - base).to_u64()] = 2
+            shared += 1
+        }
+    }
+    shared * 2 > rows
+}
+
+/// Takes the words that stand in the cells of ruled tables out of `members` (which count from
+/// `first` in the order of the lines) and puts a stand-in for each table in their place: a table is read
+/// row by row, and where cells have several lines, cell by cell.
+priv fn take_tables(page: PageContent, rules: Rules, line_of: Vec<u32>, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
+    let ruled = ruled_cells(page, rules)
+    if ruled.len() == 0 {
+        return members.clone()
+    }
+    let taken: Vec<bool> = Vec.filled(sheet.pieces.len(), false)
+    for table in ruled {
+        let n = table.cells.len()
+        let across = for c in table.cells {
+            if c.x0 > table.box.x0 + 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        let down = for c in table.cells {
+            if c.y0 > table.box.y0 + 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        // a frame, or a list of boxes, is no table; a drawing can have any number of them
+        if !across || !down || n > 4000 || tables.len() >= 200 {
+            continue
+        }
+        let cells = Cells { boxes: table.cells.clone() }
+        for _ in 0..n {
+            cells.words.push([])
+        }
+        let filled: u64 = 0
+        let inside: Vec<u32> = []
+        let cut = false
+        let looked: u64 = 0
+        for m in members {
+            let p = sheet.pieces[m.to_u64()]
+            let x = (p.x0 + p.x1) * 0.5
+            let y = (p.top + p.bottom) * 0.5
+            if taken[m.to_u64()] || x < table.box.x0 || x > table.box.x1 || y < table.box.y0 || y > table.box.y1 {
+                continue
+            }
+            looked += n
+            for c in 0..n {
+                let b = table.cells[c]
+                if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                    // a word across a rule: the rules are not those of a table
+                    if p.x0 < b.x0 - 0.5 * p.size || p.x1 > b.x1 + 0.5 * p.size {
+                        cut = true
+                    }
+                    if cells.words[c].len() == 0 {
+                        filled += 1
+                    }
+                    cells.words[c].push(first + m.to_u64())
+                    inside.push(m)
+                    break
+                }
+            }
+            if cut || looked > 20_000_000 {
+                cut = true
+                break
+            }
+        }
+        if cut || filled < 3 || shades_a_column(table, cells, line_of, first, members, inside) {
+            continue
+        }
+        for m in inside {
+            taken[m.to_u64()] = true
+        }
+        sheet.pieces.push(Fragment { x0: table.box.x0, x1: table.box.x1, top: table.box.y0, bottom: table.box.y1, size: sheet.body_size, bold: false, mono: false, at: tables.len(), len: 0, rtl: false, stands: STANDS_TABLE })
+        tables.push(move cells)
+    }
+    let free: Vec<u32> = []
+    for m in members {
+        if !taken[m.to_u64()] {
+            free.push(m)
+        }
+    }
+    for i in taken.len()..sheet.pieces.len() {
+        free.push(i.to_u32())
+    }
+    free
+}
+
+/// Appends the lines of a table. `line_of` tells the line of each place.
+priv fn append_table(lines: Lines, cells: Cells, line_of: Vec<u32>, first: u64, mut out: Lines) {
+    let n = cells.boxes.len()
+    let row: Vec<u32> = []
+    let top: f64 = -1000000000.0
+    for c in 0..n {
+        // the cells of a row share its upper rule
+        if cells.boxes[c].y0 > top + 1.0 {
+            append_line(mut out, row.view_of())
+            row.clear()
+            top = cells.boxes[c].y0
+        }
+        let words = cells.words[c].view_of()
+        if words.len() == 0 {
+            continue
+        }
+        let single = line_of[words[0] - first] == line_of[words[words.len() - 1] - first]
+        if !single {
+            append_line(mut out, row.view_of())
+            row.clear()
+        }
+        for i in 0..words.len() {
+            if i > 0 && line_of[words[i] - first] != line_of[words[i - 1] - first] {
+                append_line(mut out, row.view_of())
+                row.clear()
+            }
+            row.push(lines.order[words[i]])
+        }
+        if !single {
+            append_line(mut out, row.view_of())
+            row.clear()
+        }
+    }
+    append_line(mut out, row.view_of())
+}
+
+/// Appends lines `from..to` in reading order; false, with nothing done, when they already are.
+priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
+    if to - from < 2 {
+        return false
+    }
+    let sheet = Sheet { body_size: em }
+    let segments: Vec<Together> = []
+    // the line of each word, counted from the first word of these lines
+    let line_of: Vec<u32> = []
+    let opening = lines.lines[from].from
+    let tables: Vec<Cells> = []
+    // whether anything could stand beside anything else
+    let beside = false
+    let above = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    let turned: u64 = 0
+    for k in from..to {
+        let line = lines.lines[k]
+        let start = line.from
+        for _ in line.from..line.to {
+            line_of.push(k.to_u32())
+        }
+        // texts drawn over each other stay whole, or the page model would thread their words together
+        let whole = overlaid(words, lines, k, from, to)
+        let box = upright_box(words.words[lines.order[start].to_u64()])
+        for i in line.from + 1..line.to + 1 {
+            let next = if i < line.to { upright_box(words.words[lines.order[i].to_u64()]) } else { box }
+            if whole && i < line.to {
+                box = Box4 { x0: std.f64.min(box.x0, next.x0), y0: std.f64.min(box.y0, next.y0), x1: std.f64.max(box.x1, next.x1), y1: std.f64.max(box.y1, next.y1) }
+                continue
+            }
+            let w = words.words[lines.order[start].to_u64()]
+            if i == start + 1 && w.direction == 0 {
+                box = set_on_baseline(page, words, w, box)
+            }
+            let at = sheet.text.len()
+            let rtl = false
+            for m in start..i {
+                let w = words.words[lines.order[m].to_u64()]
+                rtl = rtl || w.rtl
+                for b in w.at..w.at + w.len {
+                    sheet.text.push(words.text[b])
+                }
+            }
+            if rtl {
+                turned += 1
+            }
+            sheet.pieces.push(Fragment { x0: box.x0, x1: box.x1, top: box.y0, bottom: box.y1, size: box.y1 - box.y0, bold: false, mono: false, at, len: sheet.text.len() - at, rtl })
+            segments.push(Together { from: start, to: i })
+            if i < line.to {
+                beside = true
+            } else if k > from && (box.x0 > above.x1 || box.x1 < above.x0) && box.y0 < above.y1 + em {
+                beside = true
+            }
+            above = box
+            start = i
+            box = next
+        }
+    }
+    if !beside {
+        return false
+    }
+    sheet.rtl = turned * 2 > segments.len()
+    let members: Vec<u32> = []
+    for i in 0..segments.len() {
+        members.push(i.to_u32())
+    }
+    mark_tall(mut sheet)
+    if words.words[lines.order[lines.lines[from].from].to_u64()].direction == 0 {
+        collect_rules(page, mut sheet)
+        collect_walls(page, em, mut sheet.walls)
+        // only while each piece is one word
+        if segments.len() == line_of.len() {
+            members = take_tables(page, rules, line_of, opening, mut sheet, members, mut tables)
+        }
+        members = collect_frames(page, mut sheet, members)
+    }
+    let reading = Reading {}
+    read_in_order(sheet, members.view_of(), 0, mut reading)
+    if reading.cuts == 0 && sheet.frames.len() == 0 && tables.len() == 0 {
+        return false
+    }
+    move_notes(sheet, mut reading)
+    let row: Vec<u32> = []
+    for r in reading.rows {
+        row.clear()
+        if r.stands == STANDS_TABLE {
+            append_table(lines, tables[r.index], line_of, opening, mut out)
+            continue
+        }
+        for k in 0..r.count {
+            // from the right in a page that is read from there
+            let at = if sheet.rtl { r.first + r.count - 1 - k } else { r.first + k }
+            let segment = segments[reading.order[at].to_u64()]
+            for m in segment.from..segment.to {
+                row.push(lines.order[m])
+            }
+        }
+        append_line(mut out, row.view_of())
+    }
+    true
 }
 
 priv fn push_word_text(words: WordList, index: u32, mut out: Vec<u8>) {
@@ -462,10 +654,10 @@ pub fn layout_text(words: WordList, settings: WordSettings, box: Box4, rules: Ru
     }
 }
 
-/// The text of a set of characters: their words, one line per line group.
-pub fn plain_text(chars: [Char], pool: [u8], settings: WordSettings, rules: Rules, mut out: Vec<u8>) {
-    let words = extract_words(chars, pool, settings, rules)
-    let lines = reading_lines(words, settings.y_tolerance, rules)
+/// The text of a page: its words, line by line in reading order.
+pub fn plain_text(page: PageContent, settings: WordSettings, rules: Rules, mut out: Vec<u8>) {
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
+    let lines = reading_lines(page, words, settings.y_tolerance, rules)
     join_lines(words, lines, mut out)
 }
 
