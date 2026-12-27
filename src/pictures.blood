@@ -1,13 +1,13 @@
 // The pictures of a page as grey samples, and the page as they paint it, for looking at only.
 namespace pdfblood
 
-/// Pictures whose samples take more than this unpacked are not looked at.
-const MAX_RAW_PICTURE: u64 = 67_108_864
-/// Samples one file may have decoded, painted and looked at, so that a small file cannot ask for hours
-/// of work: this many, and more for each of its bytes. Scans at 600 dots an inch have about 1000
-/// samples to a byte. Pictures beyond it are judged without looking.
+/// The work of looking at one file, counted in samples decoded, painted and looked at (some codecs take more for a
+/// sample), so that a small file cannot ask for hours of it: this much, and more for each of its bytes. Scans at 600
+/// dots an inch have about 1000 samples to a byte. Pictures beyond it are judged without looking.
 pub const LOOKED_SAMPLES: u64 = 1_000_000_000
 pub const LOOKED_SAMPLES_PER_BYTE: u64 = 2000
+/// Work of a sample of the canvas: it is searched for writing twice, level and turned.
+const CANVAS_WORK: u64 = 4
 /// Samples painted on one page: forty times over a large one.
 const MAX_PAINTED: u64 = 60_000_000
 
@@ -120,7 +120,7 @@ priv fn brightness_of(mut doc: Document, space: u32, depth: u64) -> Option<Brigh
     if (same_bytes(n, "Indexed") || same_bytes(n, "I")) && depth == 0 {
         let .Some(base) = brightness_of(mut doc, doc.item(space, 1), 1) else { return .None }
         let colours = doc.item(space, 3)
-        let bytes = if doc.objs.kind(colours) == .Stream { doc.decode_stream(colours, 65536).data } else { doc.objs.bytes(colours).to_vec() }
+        let bytes = if doc.objs.kind(colours) == .Stream { doc.look_stream(colours, 65536).data } else { doc.objs.bytes(colours).to_vec() }
         let b = Brightness { kind: BRIGHT_TABLE, parts: 1 }
         for i in 0u64..256 {
             let at = i * base.parts
@@ -195,7 +195,7 @@ priv fn raw_grey(data: [u8], width: u64, height: u64, bits: u64, b: Brightness, 
 
 /// The brightness of a picture object, at least `least` samples wide when it has them. Nothing when
 /// its codec is not read here (some kinds of JPEG 2000 and JBIG2) or its data is unusable.
-priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) -> Option<Grey> {
+priv fn picture_grey(mut doc: Document, object: u32, least: u64) -> Option<Grey> {
     let width = (doc.get_int(object, "Width") ?? doc.get_int(object, "W") ?? 0)
     let height = (doc.get_int(object, "Height") ?? doc.get_int(object, "H") ?? 0)
     if width < 1 || height < 1 || width > 65535 || height > 65535 {
@@ -203,10 +203,11 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
     }
     let w = width.to_u64()
     let h = height.to_u64()
-    if w * h > MAX_PICTURE_SAMPLES || w * h > left {
+    let most = doc.limits.picture
+    if w * h > most {
+        doc.needs_room()
         return .None
     }
-    left -= w * h
     let filter = doc.get(object, "Filter")
     let last = filter
     let parameters = doc.get(object, "DecodeParms")
@@ -225,7 +226,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
     while (w / factor) * (h / factor) > MAX_GREY_SAMPLES {
         factor += 1
     }
-    let stream = doc.decode_stream(object, MAX_RAW_PICTURE)
+    let stream = doc.look_stream(object, most)
     if stream.data.len() == 0 || stream.status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
         return .None
     }
@@ -235,13 +236,13 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
         if doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Indexed") {
             return .None
         }
-        return jpeg2000_grey(stream.data.view_of(), least)
+        return jpeg2000_grey(stream.data.view_of(), least, most, mut doc.looks_left)
     }
     let mask = doc.get(object, "ImageMask")
     let stencil = doc.objs.boolean(mask) ?? false
     if same_bytes(c, "DCTDecode") || same_bytes(c, "DCT") {
         let space = doc.get(object, "ColorSpace")
-        let grey = jpeg_grey(stream.data.view_of(), least, !inverted)
+        let grey = jpeg_grey(stream.data.view_of(), least, !inverted, most, mut doc.looks_left)
         // a single part can still be an amount of ink
         let ink = doc.objs.kind(space) == .Array && doc.objs.is_name(doc.item(space, 0), "Separation")
         let four = false
@@ -259,9 +260,9 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
     }
     if same_bytes(c, "JBIG2Decode") {
         let shared = doc.get(parameters, "JBIG2Globals")
-        let globals: Vec<u8> = if doc.objs.kind(shared) == .Stream { doc.decode_stream(shared, MAX_RAW_PICTURE).data } else { [] }
+        let globals: Vec<u8> = if doc.objs.kind(shared) == .Stream { doc.look_stream(shared, most).data } else { [] }
         let s = Shrink.new(w, factor)
-        if !jbig2_rows(stream.data.view_of(), globals.view_of(), w, h, mut s) {
+        if !jbig2_rows(stream.data.view_of(), globals.view_of(), w, h, most, mut doc.looks_left, mut s) {
             return .None
         }
         let .Some(grey) = Shrink.finish(move s) else { return .None }
@@ -278,6 +279,11 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
             return .None
         }
         let across = columns.to_u64()
+        // the line's length is said apart from the picture's
+        if across * h > most {
+            doc.needs_room()
+            return .None
+        }
         let s = Shrink.new(across, if across / least > factor { across / least } else { factor })
         let options = FaxOptions {
             k: doc.get_int(parameters, "K") ?? 0,
@@ -286,7 +292,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
             black_is_one: (doc.objs.boolean(doc.get(parameters, "BlackIs1")) ?? false) != inverted,
             byte_align: doc.objs.boolean(doc.get(parameters, "EncodedByteAlign")) ?? false,
         }
-        fax_rows(stream.data.view_of(), options, mut s)
+        fax_rows(stream.data.view_of(), options, mut doc.looks_left, mut s)
         return Shrink.finish(move s)
     }
     let bits: i64 = if stencil { 1 } else { doc.get_int(object, "BitsPerComponent") ?? 8 }
@@ -298,6 +304,9 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
         let space = doc.get(object, "ColorSpace")
         let .Some(found) = brightness_of(mut doc, space, 0) else { return .None }
         b = move found
+    }
+    if !take_work(mut doc.looks_left, w * h * b.parts) {
+        return .None
     }
     raw_grey(stream.data.view_of(), w, h, bits.to_u64(), b, inverted, factor)
 }
@@ -320,7 +329,7 @@ const SAMPLES_PER_POINT: f64 = 1.5
 
 /// Paints the page's pictures, in order, on white. With `closer`, for a page that has nothing else, a
 /// small picture is looked at from half as far: it can be a whole page made small.
-pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut left: u64) -> Option<Canvas> {
+pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool) -> Option<Canvas> {
     let box = page.geometry.box
     let across = box.x1 - box.x0
     let down = box.y1 - box.y0
@@ -344,20 +353,24 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
     if width < 8 || height < 8 {
         return .None
     }
-    if left < width * height * 4 {
+    let room = width * height * 8 <= doc.limits.picture
+    if !room {
+        doc.needs_room()
+    }
+    if !room || !take_work(mut doc.looks_left, width * height * CANVAS_WORK) {
         let all: Vec<u64> = []
         for i in 0..page.images.len() {
             all.push(i)
         }
         return .Some(Canvas { width, height, scale, data: [], touched: [], unread: move all })
     }
-    left -= width * height * 4
     let paint_left = MAX_PAINTED
     let canvas = Canvas { width, height, scale, data: Vec.filled(width * height, 255u8), touched: Vec.filled(width * height, false) }
     let shapes_done: u64 = 0
     let ground_left: u64 = 50_000_000
     // one picture used again and again, as tiles or bullets are, is decoded once
     let kept: Vec<(u32, u64, Option<Grey>)> = []
+    let kept_samples: u64 = 0
     for i in 0..page.images.len() {
         let picture = page.images[i]
         let x0 = std.f64.clamp((picture.seen.x0 - box.x0) * scale, 0.0, width.to_f64())
@@ -368,13 +381,13 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
             continue
         }
         let wanted = ((x1 - x0 + 2.0) * (y1 - y0 + 2.0)).to_u64()
-        if picture.object != 0 && (wanted > paint_left || wanted > left) {
+        if picture.object != 0 && (wanted > paint_left || wanted > doc.looks_left) {
             canvas.unread.push(i)
             continue
         }
         if picture.object != 0 {
             paint_left -= wanted
-            left -= wanted
+            doc.looks_left -= wanted
         }
         if picture.object == 0 {
             canvas.unread.push(i)
@@ -392,12 +405,15 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
         }
         if slot == std.u64.MAX {
             let broken = doc.broken_hits
-            let grey = picture_grey(mut doc, picture.object, least, mut left)
+            let grey = picture_grey(mut doc, picture.object, least)
             // what the picture is made of was only looked at: the page's text does not miss it
             doc.broken_hits = broken
-            if kept.len() >= 16 {
+            let size = if grey is .Some(g) { g.data.len() } else { 0 }
+            if kept.len() >= 16 || kept_samples + size > doc.limits.picture / 8 {
                 kept.clear()
+                kept_samples = 0
             }
+            kept_samples += size
             slot = kept.len()
             kept.push((picture.object, least, move grey))
         }
@@ -413,7 +429,7 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
         let stencil_cover = false
         if doc.objs.kind(soft) == .Stream {
             stencil_cover = doc.objs.boolean(doc.get(soft, "ImageMask")) ?? false
-            cover = picture_grey(mut doc, soft, least, mut left)
+            cover = picture_grey(mut doc, soft, least)
             if cover is .None {
                 // without its mask it is not known what shows
                 canvas.unread.push(i)

@@ -9,8 +9,9 @@ priv struct Bitmap {
     data: Vec<u8>
 }
 
-/// Samples of all bitmaps of one picture together.
-const MAX_BITMAP_SAMPLES: u64 = 80_000_000
+const BITMAP_ROOM: u64 = 64
+/// How much more a sample takes when the places it is told from are not the usual ones.
+const FREE_PLACES_WORK: u64 = 8
 const MAX_SYMBOLS: u64 = 200_000
 
 priv struct Jbig2 {
@@ -18,7 +19,10 @@ priv struct Jbig2 {
     started: bool = false
     /// Symbols by the number of the segment that defines them.
     dictionaries: Vec<(u64, Vec<Bitmap>)> = []
+    /// Samples its bitmaps may still have, all together.
     left: u64 = 0
+    /// Work that may still go into them.
+    work: u64 = 0
 }
 
 /// Where the four free samples of a template lie, as (across, up).
@@ -202,11 +206,12 @@ priv fn Bitmap.join(mut page: Bitmap, b: Bitmap, x: i64, y: i64, how: u8) {
 }
 
 priv fn Jbig2.spend(mut j: Jbig2, width: u64, height: u64) -> bool {
-    if width > 100_000 || height > 100_000 || width * height > j.left {
+    // a bitmap without samples takes room and time too
+    if width > 100_000 || height > 100_000 || width * height + BITMAP_ROOM > j.left {
         return false
     }
-    j.left -= width * height
-    true
+    j.left -= width * height + BITMAP_ROOM
+    take_work(mut j.work, width * height + BITMAP_ROOM)
 }
 
 /// Decodes the segments of a stream into the page. False when something is not read here.
@@ -293,7 +298,7 @@ priv fn Jbig2.generic(mut j: Jbig2, body: [u8], w: u64, h: u64) -> Option<Bitmap
     if flags & 1 != 0 {
         // coded as fax Group 4
         let s = Shrink.new(w, 1)
-        fax_rows(body[18..], FaxOptions { k: -1, columns: w, rows: h, black_is_one: true, byte_align: false }, mut s)
+        fax_rows(body[18..], FaxOptions { k: -1, columns: w, rows: h, black_is_one: true, byte_align: false }, mut j.work, mut s)
         let map = Bitmap { width: w, height: h, data: Vec.filled(w * h, 0u8) }
         for i in 0..s.data.len() {
             if s.data[i] != 0 && i < map.data.len() {
@@ -308,6 +313,9 @@ priv fn Jbig2.generic(mut j: Jbig2, body: [u8], w: u64, h: u64) -> Option<Bitmap
         return .None
     }
     let t = template_of(number, body[18..18 + free])
+    if !t.usual && !take_work(mut j.work, FREE_PLACES_WORK * w * h) {
+        return .None
+    }
     let r = ArithmeticReader.new()
     r.start(body, 18 + free, body.len())
     let contexts: Vec<u8> = Vec.filled(65536, 0u8)
@@ -352,6 +360,9 @@ priv fn Jbig2.symbols(mut j: Jbig2, number: u64, refers: Vec<u64>, body: [u8]) -
             let .Some(wider) = coded_number(mut r, body, mut widths) else { break }
             width += wider
             if width < 0 || height < 0 || all.len() >= old + fresh || !j.spend(width.to_u64() + 1, height.to_u64() + 1) {
+                return false
+            }
+            if !t.usual && !take_work(mut j.work, FREE_PLACES_WORK * width.to_u64() * height.to_u64()) {
                 return false
             }
             all.push(generic_region(mut r, body, mut contexts, t, false, width.to_u64(), height.to_u64()))
@@ -492,13 +503,15 @@ priv fn Jbig2.text(mut j: Jbig2, refers: Vec<u64>, body: [u8], w: u64, h: u64) -
 }
 
 /// Decodes a JBIG2 picture as PDF embeds it: `globals` holds segments shared between pictures.
-/// Rows go to `out`, black as 0.
-pub fn jbig2_rows(d: [u8], globals: [u8], width: u64, height: u64, mut out: Shrink) -> bool {
-    let j = Jbig2 { page: Bitmap { width: 0, height: 0, data: [] }, left: MAX_BITMAP_SAMPLES }
+/// Rows go to `out`, black as 0. `most` bounds the samples of all its bitmaps, and `left` the work.
+pub fn jbig2_rows(d: [u8], globals: [u8], width: u64, height: u64, most: u64, mut left: u64, mut out: Shrink) -> bool {
+    let j = Jbig2 { page: Bitmap { width: 0, height: 0, data: [] }, left: most, work: left }
     if globals.len() > 0 {
         let _ = j.segments(globals, width, height)
     }
-    if !j.segments(d, width, height) {
+    let good = j.segments(d, width, height)
+    left = j.work
+    if !good || !take_work(mut left, width * height) {
         return false
     }
     let row: Vec<u8> = Vec.filled(width, 255u8)

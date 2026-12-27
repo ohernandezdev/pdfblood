@@ -21,6 +21,7 @@ import pathlib
 import random
 import resource
 import signal
+import struct
 import sys
 import time
 import zlib
@@ -358,6 +359,51 @@ def picture_fuzz(rng: random.Random, each: int) -> dict[str, bytes]:
     return out
 
 
+def picture_bombs() -> dict[str, bytes]:
+    """Small pictures that ask for far more room or work than the PDF says they have."""
+
+    def image(width: int, height: int, data: bytes, codec: bytes, extra: bytes = b"") -> bytes:
+        return stream(data, b" /Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 /Width %d /Height %d /Filter /%s %s" % (width, height, codec, extra), flate=False)
+
+    def many(count: int, picture: bytes, side: int = 612) -> bytes:
+        content = b"".join(b"q %d 0 0 792 0 0 cm /I%d Do Q " % (side, i) for i in range(count))
+        return one_page(content, b"<< /XObject << %s >> >>" % b" ".join(b"/I%d %d 0 R" % (i, 6 + i) for i in range(count)), [picture] * count)
+
+    def marker(kind: int, body: bytes) -> bytes:
+        return b"\xff" + bytes([kind]) + struct.pack(">H", len(body) + 2) + body
+
+    out = {}
+    # JPEG 2000: sizes, coding style, step sizes, tile parts
+    def sizes(width: int, height: int, tile: int, parts: int = 1) -> bytes:
+        return marker(0x51, struct.pack(">HIIIIIIIIH", 0, width, height, 0, 0, tile, tile, 0, 0, parts) + b"\x07\x01\x01" * parts)
+
+    def style(layers: int = 1, blocks: int = 0) -> bytes:
+        return marker(0x52, b"\0\0" + struct.pack(">H", layers) + bytes([0, 0, 4, 4, blocks, 1]))
+
+    def tile(number: int, length: int) -> bytes:
+        return b"\xff\x90" + struct.pack(">HHIBB", 10, number, length, 0, 1)
+
+    steps = marker(0x5C, b"\x40\x40")
+    out["jpx sizes said 4000 times"] = many(1, image(100, 100, b"\xff\x4f" + sizes(255, 255, 1) * 4000 + style() + steps + tile(0, 0) + b"\xff\x93", b"JPXDecode"))
+    out["jpx 65000 tiles of 65535 layers"] = many(1, image(255, 255, b"\xff\x4f" + sizes(255, 255, 1) + style(65535) + steps + b"".join(tile(i, 16) + b"\xff\x93\0\0" for i in range(65000)), b"JPXDecode"))
+    out["jpx rules in every tile"] = many(1, image(255, 255, b"\xff\x4f" + sizes(255, 255, 1, 60) + style() + steps + b"".join(tile(i, 28) + style() + b"\xff\x93" for i in range(60000)), b"JPXDecode"))
+    out["jpx a segment for every pass"] = many(4, image(64, 64, b"\xff\x4f" + sizes(64, 64, 64) + style(65535, 4) + steps + tile(0, 0) + b"\xff\x93\xe0" + b"\xf0\0" * 600_000, b"JPXDecode"))
+    out["jpx without a coding style"] = many(1, image(64, 64, b"\xff\x4f" + sizes(64, 64, 64) + steps + tile(0, 0) + b"\xff\x93\0\0", b"JPXDecode"))
+    # fax: a line takes one bit
+    out["fax with lines of 65535"] = many(4, image(1, 65535, b"\xff" * 20000, b"CCITTFaxDecode", b"/DecodeParms << /K -1 /Columns 65535 >>"), 14000)
+    # JBIG2 and JPEG that are larger inside than outside
+    region = struct.pack(">IIII", 8900, 8900, 0, 0)
+    segments = b"".join(struct.pack(">IBBBI", i, kind, 0, 1, len(body)) + body for i, (kind, body) in enumerate([(48, region + b"\0\0\0"), (38, region + b"\0\x06\x05\xf0" + b"\x55\xaa" * 50)]))
+    out["jbig2 larger inside"] = many(200, image(8, 8, segments, b"JBIG2Decode"))
+    codes = marker(0xC4, b"\0\1" + bytes(16)) + marker(0xC4, b"\x10\1" + bytes(16)) + marker(0xDB, b"\0" + b"\1" * 64)
+    scans = (marker(0xDA, b"\1\1\0\0\x3f\0") + bytes(10)) * 60
+    for name, kind, width, height in (("jpeg larger inside", 0xC0, 65500, 1800), ("progressive jpeg larger inside", 0xC2, 6300, 6300)):
+        frame = marker(kind, struct.pack(">BHHB", 8, height, width, 1) + b"\1\x11\0")
+        out[name] = many(200, image(8, 8, b"\xff\xd8" + codes + frame + scans + b"\xff\xd9", b"DCTDecode"))
+    out["forty large pictures"] = many(40, stream(b"\x80" * 16_000_000, b" /Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8 /Width 4000 /Height 4000"), 14000)
+    return out
+
+
 def encrypt_fuzz() -> dict[str, bytes]:
     """Every entry of an /Encrypt dictionary replaced by every kind of wrong value."""
     base = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -539,7 +585,7 @@ def main() -> None:
         print(f"losses, encryption entries, sizes and changes while reading done: {count} runs, {len(fails)} failures", flush=True)
 
     if wanted("pictures"):
-        for name, data in picture_fuzz(random.Random(args.seed), 5 * args.mutants).items():
+        for name, data in {**picture_fuzz(random.Random(args.seed), 5 * args.mutants), **picture_bombs()}.items():
             scratch.write_bytes(data)
             check(f"picture:{name}", scratch, [["inspect", "--look", "--json"], ["read"]])
         print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)

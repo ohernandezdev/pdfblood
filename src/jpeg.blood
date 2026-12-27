@@ -14,8 +14,17 @@ pub struct Grey {
 
 /// Pictures of more samples than this are not decoded.
 pub const MAX_PICTURE_SAMPLES: u64 = 120_000_000
-/// Progressive files take two bytes a sample while they are read.
-const MAX_PROGRESSIVE_SAMPLES: u64 = 40_000_000
+
+/// Takes work off what is left; false, and nothing more after it, once there is not enough.
+pub fn take_work(mut left: u64, work: u64) -> bool {
+    if work > left {
+        left = 0
+        return false
+    }
+    left -= work
+    true
+}
+
 /// Samples a decoded picture is brought down to.
 pub const MAX_GREY_SAMPLES: u64 = 16_000_000
 
@@ -263,8 +272,8 @@ priv fn Jpeg.wanted(j: Jpeg, k: u64) -> bool {
 /// Decodes the brightness of a JPEG file. `least` is the width that is enough: the result is the
 /// smallest size at least that wide. With four components `ink` says that the samples are amounts of
 /// ink, as PDF takes them, and not of light, as Adobe writes them. Nothing for files it cannot read;
-/// a cut one gives what is there.
-pub fn jpeg_grey(d: [u8], least: u64, ink: bool) -> Option<Grey> {
+/// a cut one gives what is there. `most` bounds its samples, whatever the PDF says of its size, and `left` the work.
+pub fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut left: u64) -> Option<Grey> {
     let j = Jpeg {}
     for _ in 0u64..4 {
         j.tables.push([1i32; 64])
@@ -307,12 +316,12 @@ pub fn jpeg_grey(d: [u8], least: u64, ink: bool) -> Option<Grey> {
             j.adobe = true
             j.transform = body[11]
         } else if marker == 0xc0 || marker == 0xc1 || marker == 0xc2 {
-            if j.parts.len() > 0 || !j.read_frame(body) {
+            if j.parts.len() > 0 || !j.read_frame(body) || j.width * j.height > most {
                 return .None
             }
             j.progressive = marker == 0xc2
-            // the first passes over all coefficients are kept until the end
-            if j.progressive && j.width * j.height > MAX_PROGRESSIVE_SAMPLES {
+            // the first passes over all coefficients are kept until the end, in two bytes each
+            if j.progressive && j.width * j.height > most / 3 {
                 return .None
             }
             while size > 1 && (j.width * (size / 2) >= least * 8 || j.width * size * j.height * size > MAX_GREY_SAMPLES * 64) {
@@ -330,7 +339,7 @@ pub fn jpeg_grey(d: [u8], least: u64, ink: bool) -> Option<Grey> {
         } else if marker == 0xda {
             scans += 1
             // every scan can pass over the whole picture, and files that need many do not exist
-            if j.parts.len() == 0 || scans > 64 {
+            if j.parts.len() == 0 || scans > 64 || !take_work(mut left, j.width * j.height) {
                 break
             }
             at = j.scan(d, at, body, size, t, mut planes, mut stores)

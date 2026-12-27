@@ -85,6 +85,13 @@ const STYLE_EACH: u8 = 4
 const STYLE_CAUSAL: u8 = 8
 const STYLE_SYMBOLS: u8 = 32
 
+/// Packets one tile may have, and components with rules of their own that all tiles may have together.
+const MAX_PACKETS: u64 = 1_000_000
+const MAX_OWN_RULES: u64 = 20_000
+/// Work of a packet, and of a sample of a code block in one of its passes.
+const PACKET_WORK: u64 = 64
+const PASS_WORK: u64 = 4
+
 /// Code blocks one picture may have, all components together: a 120-million-sample picture has 30,000
 /// of the usual size.
 const MAX_CODE_BLOCKS: u64 = 400_000
@@ -299,7 +306,8 @@ priv fn codestream_of(d: [u8]) -> Option<u64> {
 }
 
 /// Decodes the brightness of a JPEG 2000 picture, `least` samples wide or the next size above.
-pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
+/// `most` bounds its samples, whatever the PDF says of its size, and `work` what may go into it.
+pub fn jpeg2000_grey(d: [u8], least: u64, most: u64, mut work: u64) -> Option<Grey> {
     let .Some(start) = codestream_of(d) else { return .None }
     if start + 4 > d.len() || d[start] != 0xff || d[start + 1] != 0x4f {
         return .None
@@ -310,6 +318,7 @@ pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
     let tiles: Vec<Vec<u8>> = []
     let tile_rules: Vec<Option<TileRules>> = []
     let grid: u64 = 0
+    let own_rules: u64 = 0
     // the main header, then tile parts
     let tile: u64 = std.u64.MAX
     let tile_end: u64 = 0
@@ -338,7 +347,14 @@ pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
         }
         let b: [u8] = d[at + 4..at + 2 + length]
         if marker == 0x51 {
+            // the sizes are said once
+            if sizes is .Some(_) {
+                return .None
+            }
             let .Some(s) = read_sizes(b) else { return .None }
+            if (s.x1 - s.x0) * (s.y1 - s.y0) > most {
+                return .None
+            }
             for _ in 0..s.parts.len() {
                 rules.codings.push(Coding {})
                 rules.quants.push(Quant {})
@@ -369,6 +385,12 @@ pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
                     return .None
                 }
             } else if tile < tiles.len() {
+                if tile_rules[tile] is .None {
+                    own_rules += rules.codings.len()
+                }
+                if own_rules > MAX_OWN_RULES || !take_work(mut work, PACKET_WORK * rules.codings.len()) {
+                    return .None
+                }
                 let own = if tile_rules[tile] is .Some(r) { r.clone() } else { rules.clone() }
                 if !own.apply(marker, b, own.codings.len()) {
                     return .None
@@ -383,6 +405,12 @@ pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
     let part: u64 = if s.parts.len() >= 3 && !rules.mixed && s.parts.len() < 4 { 1 } else { 0 }
     if s.parts.len() == 4 || s.parts.len() == 0 {
         return .None
+    }
+    // without a coding style and step sizes for every component nothing can be read
+    for k in 0..s.parts.len() {
+        if rules.codings[k].precincts.len() == 0 || rules.quants[k].steps.len() == 0 {
+            return .None
+        }
     }
     let about = s.parts[part]
     let levels = rules.codings[part].levels
@@ -416,10 +444,10 @@ pub fn jpeg2000_grey(d: [u8], least: u64) -> Option<Grey> {
         if own.codings[part].levels < drop {
             return .None
         }
-        if decode_tile(tiles[i].view_of(), own, s, x0, y0, x1, y1, part, drop, mut blocks, left, top, mut grey) {
+        if decode_tile(tiles[i].view_of(), own, s, x0, y0, x1, y1, part, drop, mut blocks, left, top, mut work, mut grey) {
             any = true
         }
-        if blocks > MAX_CODE_BLOCKS {
+        if blocks > MAX_CODE_BLOCKS || work == 0 {
             return .None
         }
     }
@@ -554,7 +582,7 @@ priv struct PacketPlace {
     precinct: u64
 }
 
-priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u64, y1: u64, part: u64, drop: u64, mut blocks: u64, left: u64, top: u64, mut grey: Grey) -> bool {
+priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u64, y1: u64, part: u64, drop: u64, mut blocks: u64, left: u64, top: u64, mut work: u64, mut grey: Grey) -> bool {
     let parts: Vec<Vec<Vec<Band>>> = []
     let places: Vec<PacketPlace> = []
     for k in 0..s.parts.len() {
@@ -573,6 +601,9 @@ priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u
                 // where its corner lies on the picture's own grid
                 let X = std.num.max(x0, (((rx0 >> px) + i % wide) << px) * p.2 * (1u64 << n))
                 let Y = std.num.max(y0, (((ry0 >> py) + i / wide) << py) * p.3 * (1u64 << n))
+                if !take_work(mut work, PACKET_WORK * rules.layers) {
+                    return false
+                }
                 for l in 0..rules.layers {
                     let place = PacketPlace { a: 0, b: 0, c: 0, d: 0, layer: l, resolution: r, part: k, precinct: i }
                     if rules.order == 0 {
@@ -600,7 +631,7 @@ priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u
                         place.d = r
                     }
                     places.push(place)
-                    if places.len() > 4_000_000 {
+                    if places.len() > MAX_PACKETS {
                         return false
                     }
                 }
@@ -636,9 +667,12 @@ priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u
         let ry0 = halved(ty0, n)
         let w = halved(tx1, n) - rx0
         let h = halved(ty1, n) - ry0
+        if !take_work(mut work, 8 * w * h) {
+            return false
+        }
         let plane: Vec<f32> = Vec.filled(w * h, 0.0f32)
         if r == 0 {
-            coder.band(parts[part][0][0], c, rx0, ry0, 1, 0, 0, w, mut plane)
+            coder.band(parts[part][0][0], c, rx0, ry0, 1, 0, 0, w, mut work, mut plane)
             low = move plane
             continue
         }
@@ -652,7 +686,7 @@ priv fn decode_tile(d: [u8], rules: TileRules, s: Sizes, x0: u64, y0: u64, x1: u
             }
         }
         for b in parts[part][r] {
-            coder.band(b, c, rx0, ry0, 2, (b.kind & 1).to_u64(), (b.kind >> 1).to_u64(), w, mut plane)
+            coder.band(b, c, rx0, ry0, 2, (b.kind & 1).to_u64(), (b.kind >> 1).to_u64(), w, mut work, mut plane)
         }
         inverse(mut plane, w, h, rx0 % 2 != 0, ry0 % 2 != 0, c.lossless)
         low = move plane
@@ -681,8 +715,8 @@ priv fn read_packet(d: [u8], from: u64, style: u8, mut bands: Vec<Band>, precinc
         at += 6
     }
     let p = PacketBits { at, byte: 0, left: 0 }
-    // (band, block, passes, bytes) of what follows the header
-    let bodies: Vec<(u64, u64, u64, u64)> = []
+    // (band, block, passes, bytes, passes before these) of what follows the header
+    let bodies: Vec<(u64, u64, u64, u64, u64)> = []
     if p.bit(d) == 1 {
         for b in 0..bands.len() {
             let across = bands[b].precincts[precinct].across
@@ -743,7 +777,7 @@ priv fn read_packet(d: [u8], from: u64, style: u8, mut bands: Vec<Band>, precinc
                     if bits + extra > 40 {
                         return 0
                     }
-                    bodies.push((b, i, n, p.bits(d, bits + extra)))
+                    bodies.push((b, i, n, p.bits(d, bits + extra), done))
                     done += n
                     passes -= n
                 }
@@ -769,12 +803,8 @@ priv fn read_packet(d: [u8], from: u64, style: u8, mut bands: Vec<Band>, precinc
         if keep {
             let size = if end > at { end - at } else { 0 }
             let n = bands[body.0].precincts[precinct].blocks[body.1].segments.len()
-            let total: u64 = 0
-            for g in bands[body.0].precincts[precinct].blocks[body.1].segments {
-                total += g.0
-            }
             // a segment goes on over layers until its passes are complete
-            let open = n > 0 && !segment_starts(style, total)
+            let open = n > 0 && !segment_starts(style, body.4)
             if open {
                 let last = bands[body.0].precincts[precinct].blocks[body.1].segments[n - 1]
                 bands[body.0].precincts[precinct].blocks[body.1].segments[n - 1] = (last.0 + body.2, last.1 + size)
@@ -1016,7 +1046,7 @@ priv fn BlockCoder.clean_pass(mut k: BlockCoder, d: [u8], plane: u32) {
 
 /// Decodes the blocks of a band and puts its samples in the plane of its resolution: every `apart`
 /// places, starting at `ox`, `oy`.
-priv fn BlockCoder.band(mut k: BlockCoder, b: Band, c: Coding, rx0: u64, ry0: u64, apart: u64, ox: u64, oy: u64, stride: u64, mut plane: Vec<f32>) {
+priv fn BlockCoder.band(mut k: BlockCoder, b: Band, c: Coding, rx0: u64, ry0: u64, apart: u64, ox: u64, oy: u64, stride: u64, mut work: u64, mut plane: Vec<f32>) {
     k.kind = b.kind
     k.causal = c.style & STYLE_CAUSAL != 0
     for p in b.precincts {
@@ -1027,6 +1057,10 @@ priv fn BlockCoder.band(mut k: BlockCoder, b: Band, c: Coding, rx0: u64, ry0: u6
             k.w = block.x1 - block.x0
             k.h = block.y1 - block.y0
             let cells = (k.w + 2) * (k.h + 2)
+            // passes beyond those its bit planes have are not run
+            if !take_work(mut work, PASS_WORK * cells * std.num.min(block.passes, 3 * (b.planes - block.zeros).to_u64())) {
+                return
+            }
             k.flags.clear()
             k.size.clear()
             for _ in 0..cells {

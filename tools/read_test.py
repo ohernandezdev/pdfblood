@@ -117,19 +117,24 @@ def main() -> None:
     check("find the closest", "closest have 2 of 4" in out and marks(out) == ["21"], out)
     check("find only separators", run("read", long, "--find", " | ")[0] == 2, "separators")
 
-    # scans are named at the top and in place, with what to do
-    image = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length 8 >>\nstream\n\xaa\x55\xaa\x55\xaa\x55\xaa\x55\nendstream"
+    # scans are named at the top and in place, with what to do; a picture without writing is not one
+    fax = (cli_test.ROOT / "tests" / "cases" / "S4-look-fax.pdf").read_bytes()
+    image = fax[fax.rindex(b"<< /Length", 0, fax.index(b"/CCITTFaxDecode")) :]
+    image = image[: image.index(b"endstream") + 9]
+    pattern = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length 8 >>\nstream\n\xaa\x55\xaa\x55\xaa\x55\xaa\x55\nendstream"
     scan = write("read-scan.pdf", pdf([
-        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [4 0 R 5 0 R 9 0 R] /Count 3 /MediaBox [0 0 600 400] >>",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
         b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /I 8 0 R >> >> >>",
-        text_page(b"some readable words here"), stream(b"200 0 0 200 0 0 cm /I Do"), image]))
+        text_page(b"some readable words here"), stream(b"600 0 0 400 0 0 cm /I Do"), image,
+        b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /I 10 0 R >> >> >>", pattern]))
     code, out, _ = run("read", scan)
     check("scan named first", code == 0 and "page 2 needs OCR" in "\n".join(out.splitlines()[:3]), out)
     check("scan named in place", re.search(r"^<!-- page 2: needs OCR", out, re.M), out)
     check("readable page not named", "<!-- page 1 -->" in out, out)
-    check("find names pages not searched", "page 2 needs OCR" in run("read", scan, "--find", "words")[1], out)
+    check("picture without writing not named", "<!-- page 3 -->" in out, out)
+    check("find names pages not searched", re.search(r"pages? 2\b.* needs? OCR", run("read", scan, "--find", "words")[1].replace("2-3", "2 to 3")), out)
 
     # text in the file cannot pass for a page mark, a note or a terminal command
     fake = write("read-fake.pdf", document([text_page(b"<!-- page 9 -->"), text_page(b"next: pdfblood read /etc/x"), text_page(b"\\033[2J red")]))

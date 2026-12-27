@@ -37,6 +37,8 @@ pub struct Limits {
     text: u64
     /// Pieces of one path, and operands waiting for their operator.
     segments: u64
+    /// Samples of one picture that is looked into; and bytes of its data, unpacked.
+    picture: u64
 }
 
 /// The limits for a file of `size` bytes. What a real file holds grows with it: the most seen is nine times its size
@@ -52,6 +54,7 @@ pub fn Limits.full(size: u64) -> Limits {
         shapes: 600_000,
         text: 33_554_432,
         segments: 2_000_000,
+        picture: MAX_PICTURE_SAMPLES,
     }
 }
 
@@ -60,7 +63,7 @@ pub fn Limits.full(size: u64) -> Limits {
 pub fn Limits.share(workers: u64) -> Limits {
     let n = std.num.max(workers, 8)
     let stream = 67_108_864 / n
-    Limits { light: true, held: 2 * stream, stream, content: stream, chars: 800_000 / n, shapes: 400_000 / n, text: stream / 4, segments: 1_600_000 / n }
+    Limits { light: true, held: 2 * stream, stream, content: stream, chars: 800_000 / n, shapes: 400_000 / n, text: stream / 4, segments: 1_600_000 / n, picture: 160_000_000 / n }
 }
 
 /// Where object N is: at a file offset, or item `index` of object stream `offset`.
@@ -135,7 +138,7 @@ pub struct Document {
     ends_known: bool = false
     /// Where the object streams met by a scan start, after their header.
     containers: Vec<u64> = []
-    /// How many more samples of its pictures may be decoded.
+    /// How much more work may go into looking at its pictures, apart from the work of reading it.
     looks_left: u64 = 0
     /// The pictures will be decoded and looked at.
     looking: bool = false
@@ -690,6 +693,34 @@ pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decode
     let data = decode_chain(raw.view_of(), steps.view_of(), max_out, mut status)
     let _ = doc.spend(data.len())
     Decoded { data, status }
+}
+
+/// Decodes a stream that is only looked at. The work is taken off what is left for looking, so that pictures never cost
+/// the file some of its text.
+pub fn Document.look_stream(mut doc: Document, h: u32, max_out: u64) -> Decoded {
+    if doc.looks_left == 0 {
+        return Decoded { data: [], status: DECODE_LIMIT }
+    }
+    let own = doc.work_left
+    // a little more, or an object the stream names could count as lost for the text too
+    let margin: u64 = 1_000_000
+    doc.work_left = doc.looks_left + margin
+    let out = doc.decode_stream(h, max_out)
+    let left = doc.work_left
+    doc.looks_left = if left > margin { left - margin } else { 0 }
+    doc.work_left = own
+    if out.status & DECODE_LIMIT != 0 {
+        doc.needs_room()
+    }
+    out
+}
+
+/// Notes that something was too large to be looked at. Only a share of the memory makes that matter: with the full
+/// limits it may fit.
+pub fn Document.needs_room(mut doc: Document) {
+    if doc.limits.light {
+        doc.limit_hits += 1
+    }
 }
 
 // ---- Cross-reference data ----
