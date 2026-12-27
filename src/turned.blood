@@ -1,0 +1,81 @@
+// Pages whose text runs up, down or upside down, such as wide tables printed sideways: turned so
+// that everything after can take the text as upright.
+namespace pdfblood
+
+/// The way most of the page's text runs, as `Char.direction`: 0 is across.
+pub fn main_turn(page: PageContent) -> u8 {
+    let letters: [u64; 5] = [0u64, 0, 0, 0, 0]
+    for c in page.chars {
+        letters[std.num.min(c.direction, 4).to_u64()] += 1
+    }
+    for d in 1u64..4 {
+        // a drawing can have as many labels one way as the other; a turned page is nearly all one way
+        if letters[d] * 5 > page.chars.len() * 4 {
+            return d.to_u8()
+        }
+    }
+    0
+}
+
+/// A box as it lies on the page once text that runs in direction `turn` reads across.
+priv fn turned_box(b: Box4, turn: u8, width: f64, height: f64) -> Box4 {
+    if turn == 1 {
+        Box4 { x0: height - b.y1, y0: b.x0, x1: height - b.y0, y1: b.x1 }
+    } else if turn == 3 {
+        Box4 { x0: b.y0, y0: width - b.x1, x1: b.y1, y1: width - b.x0 }
+    } else {
+        Box4 { x0: width - b.x1, y0: height - b.y1, x1: width - b.x0, y1: height - b.y0 }
+    }
+}
+
+/// The page with its text upright.
+pub fn turn_page(mut page: PageContent, turn: u8) {
+    let width = page.geometry.width
+    let height = page.geometry.height
+    let across = turn != 2
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let b = turned_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }, turn, width, height)
+        c.x0 = b.x0
+        c.x1 = b.x1
+        c.top = b.y0
+        c.bottom = b.y1
+        c.base = if turn == 1 { c.base } else if turn == 3 { width - c.base } else { height - c.base }
+        if across {
+            // the size was measured down the page, along the line
+            c.size = c.bottom - c.top
+        }
+        if c.direction < 4 {
+            c.direction = (c.direction + 4 - turn) % 4
+            c.upright = c.direction == 0 || c.direction == 2
+        }
+        page.chars[i] = c
+    }
+    for i in 0..page.shapes.len() {
+        let s = page.shapes[i]
+        let b = turned_box(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }, turn, width, height)
+        s.x0 = b.x0
+        s.x1 = b.x1
+        s.top = b.y0
+        s.bottom = b.y1
+        if across {
+            s.height = s.bottom - s.top
+        }
+        page.shapes[i] = s
+    }
+    for i in 0..page.points.len() {
+        let p = page.points[i]
+        let b = turned_box(Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }, turn, width, height)
+        page.points[i] = Point { x: b.x0, y: b.y0 }
+    }
+    for i in 0..page.images.len() {
+        page.images[i].area = turned_box(page.images[i].area, turn, width, height)
+    }
+    if page.visible is .Some(v) {
+        page.visible = .Some(turned_box(v, turn, width, height))
+    }
+    if across {
+        page.geometry.width = height
+        page.geometry.height = width
+    }
+}
