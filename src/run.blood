@@ -16,6 +16,8 @@ pub struct FileResult {
     status: u8
     /// Whether any page was written.
     produced: bool
+    /// It needs more memory than its share: what was written stands, and the rest needs the full limits.
+    again: bool = false
 }
 
 /// What a run of one file needs to know besides the options.
@@ -25,6 +27,8 @@ pub struct Job {
     named: bool
     /// It is the first of the run.
     first: bool
+    /// Others are read at the same time: keep to a small share of memory.
+    light: bool = false
 }
 
 pub fn message_line(mut err: std.bytes.Bytes, job: Job, kind: str, code: str, message: str) {
@@ -425,9 +429,20 @@ pub fn refuse(job: Job, o: Options, e: PdfError, emit: (move Chunk) -> bool) -> 
 /// Runs the command over the bytes of one file.
 pub fn run_document(move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> FileResult {
     let doc = Document.empty()
-    let limits = Limits.full(data.len())
+    run_opened(mut doc, move data, o, password, job, emit)
+}
+
+/// The same over an empty `doc`, which has the file's bytes afterwards.
+pub fn run_opened(mut doc: Document, move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+    let again = FileResult { status: 0, produced: false, again: true }
+    if job.light {
+        doc.limits = Limits.share()
+    }
     let store = FontStore.new()
-    let opened = try open_document(move data, password, o.rules, limits, mut doc)
+    let opened = try open_document(move data, password, o.rules, mut doc)
+    if doc.wants_more() {
+        return again
+    }
     if opened is .Err(e) {
         if o.command == COMMAND_INFO && e.code == .Encrypted {
             let chunk = Chunk.new()
@@ -445,6 +460,10 @@ pub fn run_document(move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, j
         return refuse(job, o, PdfError.new(e.code, e.message), emit)
     }
     let tree = doc.page_tree()
+    if doc.wants_more() {
+        return again
+    }
+    let cut_short = doc.limit_hits > 0
     let count = tree.pages.len()
     if count == 0 {
         let chunk = Chunk.new()
@@ -510,6 +529,9 @@ pub fn run_document(move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, j
         let number = index + 1
         let chunk = Chunk.new()
         let output = page_output(mut doc, mut store, tree.pages[index], number, o, job, mut chunk.err, mut tables_written)
+        if doc.wants_more() {
+            return again
+        }
         doc_warnings(mut doc, job, mut chunk.err)
         if output.error is .Some(e) {
             status = 6
@@ -580,6 +602,10 @@ pub fn run_document(move data: Vec<u8>, o: Options, password: Option<Vec<u8>>, j
     if doc.too_many_objects {
         status = 6
         error_line(mut tail.err, job, PdfError.new(.LimitExceeded, "objects numbered beyond 2,000,000 were ignored"))
+    }
+    if cut_short {
+        status = 6
+        error_line(mut tail.err, job, PdfError.new(.LimitExceeded, "a limit was reached while listing the pages; some may be missing"))
     }
     if tree.lost > 0 {
         status = 6

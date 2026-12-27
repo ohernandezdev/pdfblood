@@ -257,7 +257,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         it.state.has_font = true
         return
     }
-    if it.fonts_loaded >= MAX_PAGE_FONTS || doc.font_bytes > doc.limits.held || doc.work_left == 0 {
+    if it.fonts_loaded >= MAX_PAGE_FONTS || doc.room() == 0 || doc.work_left == 0 {
         page.limit = true
         it.state.has_font = false
         return
@@ -281,6 +281,7 @@ priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut stor
         let font = load_font(mut doc, dict)
         font.damaged = doc.broken_hits != before
         doc.font_bytes += font.size()
+        let _ = doc.room()
         index = store.fonts.len()
         store.fonts.push(move font)
         store.by_object.insert(cache_key, index)
@@ -624,8 +625,8 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 }
 
 /// The box an image placed by the CTM covers: the unit square.
-priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent) {
-    if page.images.len() >= 100_000 {
+priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent, most: u64) {
+    if page.images.len() >= most {
         page.limit = true
         return
     }
@@ -972,8 +973,9 @@ priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut i
         // a stream asked for a second time is likely shared by many pages
         let times = (doc.asked.lookup(key) ?? 0) + 1
         doc.asked.insert(key, times)
-        if times > 1 && doc.kept_bytes + decoded.data.len() <= doc.limits.held {
+        if times > 1 && decoded.data.len() <= doc.room() / 2 {
             doc.kept_bytes += decoded.data.len()
+            let _ = doc.room()
             doc.kept.insert(key, std.mem.replace(mut decoded.data, []))
         }
     }
@@ -1083,7 +1085,7 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         let kind = image_kind(mut doc, object)
         // only says what kind of picture it is: nothing is lost without it
         doc.broken_hits = broken
-        it.image(kind, mut page)
+        it.image(kind, mut page, doc.limits.shapes)
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
@@ -1170,6 +1172,8 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     }
     if doc.limit_hits != limited {
         page.limit = true
+    } else if page.limit {
+        doc.limit_hits += 1
     }
     if info.has_crop && rules.has(RULE_CROP_BOX) {
         count_outside_crop(mut page, info)
@@ -1587,7 +1591,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let ascii85 = it.inline_is_ascii85(mark)
                 it.clear_stack(mark)
                 inline_mark = floor
-                it.image(IMAGE_UNKNOWN, mut page)
+                it.image(IMAGE_UNKNOWN, mut page, doc.limits.shapes)
                 pos = skip_inline_data(d, end, ascii85)
                 // where binary data ends is a guess: what looks odd after it proves nothing
                 it.compatibility += 1

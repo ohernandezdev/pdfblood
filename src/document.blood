@@ -25,7 +25,7 @@ pub struct Limits {
     /// Set when several files are read at once and each has a small share: a file that needs more is read again,
     /// alone, with the full limits.
     light: bool
-    /// Bytes of parsed objects, of decoded object streams, of streams kept for reuse, and of fonts: each.
+    /// Bytes of parsed objects, decoded object streams, streams kept for reuse and fonts, together.
     held: u64
     /// Bytes of one decoded stream.
     stream: u64
@@ -37,16 +37,16 @@ pub struct Limits {
     text: u64
 }
 
-/// The limits for a file of `size` bytes. What a real file holds grows with it: text packs to a tenth of its size at
-/// most, so twelve times the file leaves nothing real out.
+/// The limits for a file of `size` bytes. What a real file holds grows with it: the most seen is nine times its size
+/// for object streams and fifteen for fonts, both in files under 10 MB; larger ones hold less for their size.
 pub fn Limits.full(size: u64) -> Limits {
-    let held = 12 * size
+    let held = std.num.min(16 * size, 268_435_456 + 4 * size)
     Limits {
         light: false,
-        held: if held < LEAST_ARENA { LEAST_ARENA } else if held > MOST_ARENA { MOST_ARENA } else { held },
+        held: std.num.clamp(held, 134_217_728, MOST_ARENA),
         stream: MAX_STREAM,
         content: 100_663_296,
-        chars: 1_500_000,
+        chars: 1_000_000,
         shapes: 600_000,
         text: 33_554_432,
     }
@@ -54,7 +54,7 @@ pub fn Limits.full(size: u64) -> Limits {
 
 /// A share small enough for many files at once, and still more than most files need.
 pub fn Limits.share() -> Limits {
-    Limits { light: true, held: 8_388_608, stream: 8_388_608, content: 8_388_608, chars: 100_000, shapes: 50_000, text: 2_097_152 }
+    Limits { light: true, held: 16_777_216, stream: 8_388_608, content: 8_388_608, chars: 100_000, shapes: 50_000, text: 2_097_152 }
 }
 
 /// Where object N is: at a file offset, or item `index` of object stream `offset`.
@@ -161,6 +161,14 @@ priv fn Document.offer_entry(mut doc: Document, num: u64, entry: XEntry) {
         return
     }
     doc.set_entry(num, entry)
+}
+
+/// How many more bytes the file may hold.
+pub fn Document.room(mut doc: Document) -> u64 {
+    let others = doc.index_bytes + doc.kept_bytes + doc.font_bytes
+    doc.objs.room = if others > doc.limits.held { 0 } else { doc.limits.held - others }
+    let used = doc.objs.used()
+    if used > doc.objs.room { 0 } else { doc.objs.room - used }
 }
 
 /// Takes work off what the file may still take; false, and nothing more after it, once that is used up.
@@ -441,13 +449,14 @@ priv fn Document.object_stream(mut doc: Document, stream_num: u64) -> Option<u64
     if doc.objs.kind(h) != .Stream {
         return .None
     }
-    let room = if doc.index_bytes > doc.limits.held { 0 } else { doc.limits.held - doc.index_bytes }
+    let room = doc.room()
     let decoded = doc.decode_stream(h, if room > doc.limits.stream { doc.limits.stream } else { room })
     if decoded.status & DECODE_LIMIT != 0 {
         doc.limit_hits += 1
     }
     let damaged = decoded.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0
     doc.index_bytes += decoded.data.len()
+    let _ = doc.room()
     let count = doc.get_int(h, "N") ?? 0
     let first = doc.get_int(h, "First") ?? 0
     if count < 0 || first < 0 {
@@ -961,11 +970,8 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
                     i = if end >= size { j + 6 } else { end + 9 }
                     continue
                 }
-                i = line_end(d, i)
                 // another object may follow `endobj` on the same line
-                if !p.cut && keyword_at(d, j, "endobj") {
-                    i = j + 6
-                }
+                i = if !p.cut && keyword_at(d, j, "endobj") { j + 6 } else { line_end(d, i) }
                 continue
             }
         }
@@ -1170,8 +1176,13 @@ priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) f
     doc.forget_loaded()
 }
 
+/// Whether a limit of a small share was reached, so the file has to be read again with the full limits.
+pub fn Document.wants_more(doc: Document) -> bool {
+    doc.limits.light && doc.limit_hits > 0
+}
+
 /// Reads the structure of a file. `password` is `None` when none was given.
-pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules, limits: Limits, mut doc: Document) fails { PdfError } {
+pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules, mut doc: Document) fails { PdfError } {
     if data.len() > MAX_FILE {
         fail PdfError.new(.LimitExceeded, "the file is larger than 1 GiB")
     }
@@ -1180,8 +1191,10 @@ pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules
     }
     // far more than any real file of this size takes, and still a bound on the time
     let generous = 100 * data.len()
-    doc.limits = limits
-    doc.objs.room = limits.held
+    if !doc.limits.light {
+        doc.limits = Limits.full(data.len())
+    }
+    doc.objs.room = doc.limits.held
     doc.work_left = if generous > LEAST_WORK { generous } else { LEAST_WORK }
     doc.data = data
     doc.rules = rules
