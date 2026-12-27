@@ -7,6 +7,10 @@ forms, inline images) or read from a real file, changes a few values, keys, oper
 with correct offsets, lengths and checksums, so that the damage reaches the code behind them. Some cases then damage
 the cross-reference data or a few bytes as well.
 
+With `--pictures` every case is a page of pictures instead: valid ones of each codec, from real files and from
+tests/cases/, with their headers, sizes, tables and segments changed one at a time, and `inspect --look` or `read`
+over them.
+
 A case fails on a trap, a signal, an exit status that is not documented, output that is not one valid JSON record per
 line, a file without a record, more than 20 s or more than 512 MB beyond the file. Cases go through the program in batches; a batch
 that fails is run again file by file. A case is found again from its seed: `--seed S --only N`.
@@ -14,6 +18,7 @@ that fails is run again file by file. A case is found again from its seed: `--se
   fuzz.py --cases 200000 --jobs 6            the release binary
   fuzz.py --binary B --cases 20000 --asan    a binary from `blood build --asan` (no memory limit)
   fuzz.py --corpus DIR                       real files to start from, besides the built ones
+  fuzz.py --pictures --cases 60000           pictures only
   fuzz.py --seconds 50                       stop starting batches after that long
 """
 
@@ -58,6 +63,7 @@ COMMANDS = [
     ["read"],
     ["read", "--find", "word|line 3"],
 ]
+PICTURE_COMMANDS = [["inspect", "--look"], ["inspect", "--look"], ["inspect", "--look"], ["read"], ["inspect"]]
 # what `read` may give: its own limit
 READ_BYTES = 25_000
 
@@ -80,6 +86,8 @@ class Ref(int):
 class Stream:
     def __init__(self, entries: dict, data: bytes, filters: list[str] | None = None, parms: dict | None = None):
         self.entries, self.data, self.filters, self.parms = entries, data, filters or [], parms
+
+    globals = None  # of a JBIG2 picture: the stream it shares with others
 
     def copy(self) -> "Stream":
         return Stream(clone(self.entries), self.data, list(self.filters), clone(self.parms))
@@ -691,6 +699,171 @@ def damage_stream(doc: Doc, rng: random.Random) -> None:
         s.entries[b"Filter"] = odd_value(rng, doc)
 
 
+# ---- Pictures ----
+
+PICTURES: dict[bytes, list[Stream]] = {}
+CODECS = [b"DCTDecode", b"JPXDecode", b"JBIG2Decode", b"CCITTFaxDecode", b"raw"]
+
+
+def gather_pictures(paths: list[pathlib.Path]) -> None:
+    """Small pictures of real files, by codec."""
+    for path in paths:
+        if path.stat().st_size > 3_000_000:
+            continue
+        doc = load_real(path.read_bytes())
+        for o in doc.objects.values() if doc else []:
+            if not isinstance(o, Stream) or o.entries.get(b"Subtype") != b"Image" or not 1 < len(o.data) < 40_000:
+                continue
+            f = o.entries.get(b"Filter")
+            f = f[-1] if isinstance(f, list) and f else f
+            kind = bytes(f) if isinstance(f, bytes) and bytes(f) in CODECS else b"raw"
+            s = o.copy()
+            parms = s.entries.get(b"DecodeParms")
+            if isinstance(parms, Ref):
+                parms = s.entries[b"DecodeParms"] = clone(doc.objects.get(int(parms)))
+            shared = parms.get(b"JBIG2Globals") if isinstance(parms, dict) else None
+            s.globals = doc.objects.get(int(shared)) if isinstance(shared, Ref) else None
+            for key in (b"SMask", b"Mask", b"ColorSpace", b"Width", b"Height"):
+                if isinstance(s.entries.get(key), Ref):
+                    value = doc.objects.get(int(s.entries[key]))
+                    s.entries[key] = clone(value) if not isinstance(value, Stream) else None
+            if len(PICTURES.setdefault(kind, [])) < 300:
+                PICTURES[kind].append(s)
+
+
+def put_number(b: bytearray, at: int, size: int, rng: random.Random) -> None:
+    if 0 <= at and at + size <= len(b):
+        old = int.from_bytes(b[at : at + size], "big")
+        new = rng.choice([0, 1, 2, 7, 8, 255, 256, 4095, 65535, 65536, 2**31 - 1, 2**31, 2**32 - 1, old + 1, old - 1, old * 2, old * 16, rng.randrange(1 << (8 * size))])
+        b[at : at + size] = (new & (256**size - 1)).to_bytes(size, "big")
+
+
+def marker_segments(d: bytes, start: int, stop: int) -> list[tuple[int, int]]:
+    """Marker segments of a JPEG or JPEG 2000 stream, as (from, to), up to the marker `stop`."""
+    out, at = [], start
+    while at + 4 <= len(d) and d[at] == 0xFF:
+        length = int.from_bytes(d[at + 2 : at + 4], "big")
+        out.append((at, min(len(d), at + 2 + length)))
+        if d[at + 1] == stop:
+            break
+        at += 2 + length
+    return out
+
+
+def jbig2_segments(d: bytes) -> list[tuple[int, int, int]]:
+    """Segments of a JBIG2 stream: (from, start of its data, to)."""
+    out, at = [], 0
+    while at + 11 <= len(d):
+        count = d[at + 5] >> 5
+        number = int.from_bytes(d[at : at + 4], "big")
+        if count == 7:
+            break
+        body = at + 6 + count * (1 if number <= 256 else 2 if number <= 65536 else 4) + (4 if d[at + 4] & 64 else 1) + 4
+        length = int.from_bytes(d[body - 4 : body], "big")
+        if body > len(d) or length > len(d):
+            break
+        out.append((at, body, min(len(d), body + length)))
+        at = body + length
+    return out
+
+
+def damage_picture_data(kind: bytes, data: bytes, rng: random.Random) -> bytes:
+    b = bytearray(data)
+    for _ in range(rng.choice([1, 1, 2, 4])):
+        d = bytes(b)
+        if kind == b"DCTDecode":
+            parts = [(f, f, t) for f, t in marker_segments(d, 2, 0xDA)]
+        elif kind == b"JPXDecode":
+            start = max(0, d.find(b"\xff\x4f\xff\x51"))
+            parts = [(f, f, t) for f, t in marker_segments(d, start + 2, 0x90)]
+            parts += [(m.start(), m.start(), m.start() + 12) for m in re.finditer(rb"\xff\x90\x00\x0a", d)]
+        elif kind == b"JBIG2Decode":
+            parts = jbig2_segments(d)
+        else:
+            parts = []
+        k = rng.randrange(10)
+        if not parts or k == 9:
+            b = bytearray(damage_binary(d, rng))
+            continue
+        head, body, end = rng.choice(parts)
+        if k < 5:
+            # a field near the front of a segment: sizes, counts, table numbers
+            at = body + rng.randrange(max(1, min(end - body, 48)))
+            put_number(b, at, rng.choice([1, 1, 2, 4]), rng)
+        elif k == 5:
+            del b[head:end]
+        elif k == 6:
+            b[head:head] = d[head:end] * rng.choice([1, 2, 300])
+        elif k == 7:
+            other = rng.choice(parts)
+            b[head:end] = d[other[0] : other[2]]
+        elif kind == b"JBIG2Decode":
+            # its number, type, references or length
+            put_number(b, head + rng.choice([0, 4, 5, 6]), 1, rng)
+            if rng.random() < 0.3:
+                put_number(b, body - 4, 4, rng)
+        else:
+            b[head + 1] = rng.choice([0xC0, 0xC1, 0xC2, 0xC4, 0xDB, 0xDD, 0xDA, 0xEE, 0x51, 0x52, 0x53, 0x5C, 0x5D, 0x90, 0x93, 0xD9])
+    return bytes(b)[:2_000_000]
+
+
+def damage_picture(s: Stream, kind: bytes, rng: random.Random) -> None:
+    if rng.random() < 0.8:
+        s.data = damage_picture_data(kind, s.data, rng)
+    if rng.random() < 0.35:
+        key = rng.choice([b"Width", b"Height", b"BitsPerComponent", b"ColorSpace", b"Decode", b"ImageMask", b"DecodeParms"])
+        if key in (b"Width", b"Height"):
+            s.entries[key] = rng.choice([0, 1, 2, 8, 100, 4096, 20000, 65535, 65536, -1])
+        elif key == b"BitsPerComponent":
+            s.entries[key] = rng.choice([1, 2, 4, 8, 16, 3, 0, 32])
+        elif key == b"ColorSpace":
+            s.entries[key] = rng.choice([N("DeviceGray"), N("DeviceRGB"), N("DeviceCMYK"), [N("Indexed"), N("DeviceRGB"), 255, bytes(rng.randrange(256) for _ in range(rng.choice([0, 5, 768])))], [N("DeviceN"), [N("A")] * rng.choice([0, 1, 5, 32, 33]), N("DeviceCMYK"), None], [N("Separation"), N("A"), N("DeviceGray"), None], [N("Lab"), {}], [N("Indexed"), [N("Indexed"), N("DeviceGray"), 1, b""], 1, b"\0"]])
+        elif key == b"Decode":
+            s.entries[key] = rng.choice([[1, 0], [0, 1], [1], [1, 0, 1, 0, 1, 0], [255, 0]])
+        elif key == b"ImageMask":
+            s.entries[key] = True
+    parms = s.entries.get(b"DecodeParms")
+    if isinstance(parms, list) and parms and isinstance(parms[-1], dict):
+        parms = parms[-1]
+    if isinstance(parms, dict) and rng.random() < 0.5:
+        parms[rng.choice([b"K", b"Columns", b"Rows", b"EncodedByteAlign", b"BlackIs1", b"EndOfLine"])] = rng.choice([-1, 0, 1, 4, 8, 1728, 65535, 65536, 2**31, True, False])
+
+
+def picture_doc(rng: random.Random) -> Doc:
+    """One or two pages of damaged pictures at various sizes, some with masks, over a little text."""
+    objects = {1: {b"Type": N("Catalog"), b"Pages": Ref(2)}, 2: {b"Type": N("Pages"), b"Kids": [Ref(3)], b"Count": 1}, 5: {b"Type": N("Font"), b"Subtype": N("Type1"), b"BaseFont": N("Helvetica")}}
+    names, content, at = {}, b"BT /F1 9 Tf 30 30 Td (page 1) Tj ET ", 10
+    for i in range(rng.choice([1, 1, 2, 4])):
+        kind = rng.choice([k for k in CODECS if PICTURES.get(k)])
+        source = rng.choice(PICTURES[kind])
+        s = source.copy()
+        if source.globals is not None:
+            shared = source.globals.copy()
+            if rng.random() < 0.4:
+                shared.data = damage_picture_data(kind, shared.data, rng)
+            objects[at + 1] = shared
+            parms = s.entries[b"DecodeParms"]
+            parms[b"JBIG2Globals"] = Ref(at + 1)
+        damage_picture(s, kind, rng)
+        if rng.random() < 0.2:
+            mask = rng.choice(PICTURES[rng.choice([k for k in CODECS if PICTURES.get(k)])]).copy()
+            damage_picture(mask, b"raw", rng)
+            objects[at + 2] = mask
+            s.entries[rng.choice([b"SMask", b"Mask"])] = Ref(at + 2)
+        objects[at] = s
+        names[b"I%d" % i] = Ref(at)
+        at += 3
+        a, d = rng.choice([(612, 792), (300, 200), (50, 30), (2, 2), (6000, 9000), (-400, 500)])
+        b, c = (0, 0) if rng.random() < 0.8 else (a, -d)
+        content += b"q %d %d %d %d %d %d cm /I%d Do Q " % (a if not b else 0, b, c, d if not c else 0, rng.choice([0, 50, 400]), rng.choice([0, 60, 500]), i)
+        if rng.random() < 0.05:
+            content *= 40
+    box = rng.choice([[0, 0, 612, 792]] * 6 + [[0, 0, 20, 20], [0, 0, 1, 9000], [0, 0, 14400, 14400]])
+    objects[3] = {b"Type": N("Page"), b"Parent": Ref(2), b"MediaBox": box, b"Contents": Ref(4), b"Resources": {b"Font": {b"F1": Ref(5)}, b"XObject": names}}
+    objects[4] = Stream({}, content, ["FlateDecode"])
+    return Doc(objects)
+
+
 # ---- Writing ----
 
 
@@ -821,6 +994,8 @@ def write_doc(doc: Doc, rng: random.Random) -> bytes:
 
 def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
     rng = random.Random(f"{seed}:{number}")
+    if PICTURES:
+        return write_doc(picture_doc(rng), rng)
     # half from the built documents, which hold every feature
     doc = docs[rng.randrange(2)] if rng.random() < 0.5 or len(docs) == 2 else rng.choice(docs)
     doc = Doc(clone(doc.objects), doc.root)
@@ -909,7 +1084,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         return 0, [], 0.0, 0, collections.Counter()
     docs = DOCS
     rng = random.Random(f"{seed}:command:{start}")
-    command = rng.choice(COMMANDS)
+    command = rng.choice(PICTURE_COMMANDS if PICTURES else COMMANDS)
     home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else "/tmp") / f"pdfblood-fuzz-{os.getpid()}"
     home.mkdir(exist_ok=True)
     files = []
@@ -973,6 +1148,7 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=0, help="--jobs of the program; by default 1 or 3")
     parser.add_argument("--seconds", type=float, default=1e9)
     parser.add_argument("--asan", action="store_true", help="the binary is instrumented: more time, no memory limit")
+    parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
     parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
     parser.add_argument("--only", type=int, help="write this case to --keep and stop")
     args = parser.parse_args()
@@ -987,6 +1163,10 @@ def main() -> None:
                 doc = load_real(p.read_bytes())
                 if doc:
                     DOCS.append(doc)
+    if args.pictures:
+        found = sorted(corpus.rglob("*.pdf")) if corpus.is_dir() else []
+        gather_pictures([*sorted((ROOT / "tests" / "cases").glob("S*.pdf")), *found])
+        print("pictures:", {k.decode(): len(v) for k, v in PICTURES.items()})
     # derived once here, not in every worker
     for kind in CIPHERS:
         Cipher(kind)

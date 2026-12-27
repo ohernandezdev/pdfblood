@@ -4,6 +4,7 @@ namespace pdfblood
 pub const MAX_FORM_DEPTH: u64 = 512
 pub const MAX_FORMS: u64 = 20_000
 pub const MAX_SAVED_STATES: u64 = 100_000
+pub const MAX_CLIPS: u64 = 200_000
 pub const MAX_TOKENS: u64 = 30_000_000
 pub const MAX_PAGE_FONTS: u64 = 4096
 
@@ -42,6 +43,8 @@ pub const PAINT_FILL_WHITE: u8 = 4
 pub const PAINT_STROKE_WHITE: u8 = 8
 pub const PAINT_FILL_CLEAR: u8 = 16
 pub const PAINT_STROKE_CLEAR: u8 = 32
+/// What is painted darkens what lies under it instead of hiding it: overprinted inks, `Multiply`.
+pub const PAINT_DARKEN: u8 = 64
 
 /// A painted subpath. `first` and `count` locate a curve's points.
 @derive(Copy)
@@ -74,7 +77,22 @@ pub const IMAGE_COLOUR: u8 = 3
 @derive(Copy)
 pub struct Picture {
     area: Box4
+    /// The part of the area that clipping leaves, as a box; empty (`x1 <= x0`) when none is left.
+    seen: Box4
     kind: u8
+    /// The picture's stream, 0 for one written inside the content.
+    object: u32
+    /// From the unit square to device space.
+    matrix: Matrix
+    /// A stencil painted in white.
+    white: bool
+    darken: bool
+    /// Lets through some of what lies under it: a stencil, or a picture with a mask.
+    sheer: bool
+    /// How many characters were drawn before it: those lie under it.
+    after: u32
+    /// How many shapes were painted before it.
+    over: u32
 }
 
 pub struct PageContent {
@@ -130,6 +148,8 @@ priv struct State {
     paint: u8
     fill_space: u8
     stroke_space: u8
+    /// The clip in force, in the interpreter's list; 0 for none.
+    clip: u32
 }
 
 priv fn initial_state(ctm: Matrix) -> State {
@@ -150,6 +170,7 @@ priv fn initial_state(ctm: Matrix) -> State {
         paint: 0,
         fill_space: 1,
         stroke_space: 1,
+        clip: 0,
     }
 }
 
@@ -200,6 +221,13 @@ priv struct Interpreter {
     crowded: bool = false
     /// Operands read since the last operator.
     fresh: u64 = 0
+    /// `W` was read: the path in hand clips what comes after it.
+    clip_next: bool = false
+    /// Letters shown since `BT` clip what comes after `ET` (render modes 4 to 7); where they start.
+    text_clips: bool = false
+    text_from: u64 = 0
+    /// The boxes around clips, in device space; the first stands for no clip.
+    clips: Vec<Box4> = [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }]
     /// Decoded streams: the page's content first, then forms.
     streams: Vec<Vec<u8>> = []
     stream_of: Map<u64, u64> = []
@@ -479,6 +507,9 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
     if store.fonts[index].estimated && page.estimated_font.len() == 0 {
         page.estimated_font = store.fonts[index].name.clone()
     }
+    if it.state.render >= 4 {
+        it.text_clips = true
+    }
     let m = it.state.line.then(it.state.ctm)
     let vertical = store.fonts[index].vertical
     let need_spacing = false
@@ -562,7 +593,64 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
     it.clear_path()
 }
 
+/// Narrows the clip to the box around the path in hand. The path's own outline is not kept: what is
+/// clipped to a circle or to letters is taken to fill the box around them.
+priv fn Interpreter.narrow_clip(mut it: Interpreter) {
+    it.clip_next = false
+    if it.path_broken || it.path.len() == 0 || it.clips.len() >= MAX_CLIPS {
+        return
+    }
+    let m = it.state.ctm
+    let old = it.clips[it.state.clip.to_u64()]
+    let x0 = 1000000000.0f64
+    let y0 = 1000000000.0f64
+    let x1 = -1000000000.0f64
+    let y1 = -1000000000.0f64
+    for s in it.path {
+        if s.op == 'h' {
+            continue
+        }
+        let x = m.a * s.x + m.c * s.y + m.e
+        let y = m.b * s.x + m.d * s.y + m.f
+        x0 = std.f64.min(x0, x)
+        x1 = std.f64.max(x1, x)
+        y0 = std.f64.min(y0, y)
+        y1 = std.f64.max(y1, y)
+    }
+    let box = Box4 { x0: std.f64.max(x0, old.x0), y0: std.f64.max(y0, old.y0), x1: std.f64.min(x1, old.x1), y1: std.f64.min(y1, old.y1) }
+    it.state.clip = it.clips.len().to_u32()
+    it.clips.push(box)
+}
+
+/// Narrows the clip to the box around the letters shown to clip with.
+priv fn Interpreter.narrow_to_text(mut it: Interpreter, page: PageContent) {
+    it.text_clips = false
+    if it.text_from >= page.chars.len() || it.clips.len() >= MAX_CLIPS {
+        return
+    }
+    let g = page.geometry
+    let old = it.clips[it.state.clip.to_u64()]
+    let first = page.chars[it.text_from]
+    let box = Box4 { x0: first.x0, y0: first.top, x1: first.x1, y1: first.bottom }
+    for i in it.text_from + 1..page.chars.len() {
+        let c = page.chars[i]
+        box = Box4 { x0: std.f64.min(box.x0, c.x0), y0: std.f64.min(box.y0, c.top), x1: std.f64.max(box.x1, c.x1), y1: std.f64.max(box.y1, c.bottom) }
+    }
+    // back from output coordinates, which go down the page
+    let up = g.height + g.y_shift
+    it.state.clip = it.clips.len().to_u32()
+    it.clips.push(Box4 {
+        x0: std.f64.max(old.x0, box.x0 - g.x_shift),
+        y0: std.f64.max(old.y0, up - box.y1),
+        x1: std.f64.min(old.x1, box.x1 - g.x_shift),
+        y1: std.f64.min(old.y1, up - box.y0),
+    })
+}
+
 priv fn Interpreter.clear_path(mut it: Interpreter) {
+    if it.clip_next {
+        it.narrow_clip()
+    }
     it.path.clear()
     it.path_broken = false
     it.segments = 0
@@ -654,7 +742,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 }
 
 /// The box an image placed by the CTM covers: the unit square.
-priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent, most: u64) {
+priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if page.images.len() >= most {
         page.limit = true
         return
@@ -665,7 +753,12 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, mut page: PageContent, most
     let x_high = max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c)
     let y_low = min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)
     let y_high = max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d)
-    page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), kind })
+    let clip = it.clips[it.state.clip.to_u64()]
+    let left = std.f64.max(x_low, clip.x0)
+    let right = std.f64.max(left, std.f64.min(x_high, clip.x1))
+    let low = std.f64.max(y_low, clip.y0)
+    let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
+    page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32() })
 }
 
 // ---- Colour ----
@@ -1155,9 +1248,10 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     if doc.objs.is_name(subtype, "Image") {
         let broken = doc.broken_hits
         let kind = image_kind(mut doc, object)
+        let sheer = doc.objs.lookup(object, "SMask") != 0 || doc.objs.lookup(object, "Mask") != 0 || (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false)
         // only says what kind of picture it is: nothing is lost without it
         doc.broken_hits = broken
-        it.image(kind, mut page, doc.limits.shapes)
+        it.image(kind, object, sheer, mut page, doc.limits.shapes)
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
@@ -1515,6 +1609,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'n' {
                 it.clear_path()
+            } else if c == 'W' {
+                it.clip_next = true
             } else if c == 'q' {
                 it.check_left(floor)
                 if it.states.len() >= MAX_SAVED_STATES {
@@ -1706,12 +1802,19 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     it.segment('h', 0.0, 0.0)
                 }
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
+            } else if c == 'W' && second == '*' {
+                it.clip_next = true
             } else if c == 'E' && second == 'T' {
                 it.in_text = false
                 it.check_left(floor)
+                if it.text_clips {
+                    it.narrow_to_text(page)
+                }
             } else if c == 'B' && second == 'T' {
                 it.in_text = true
                 it.check_left(floor)
+                it.text_clips = false
+                it.text_from = page.chars.len()
                 it.state.line = Matrix.identity()
                 it.state.lx = 0.0
                 it.state.ly = 0.0
@@ -1722,7 +1825,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let ascii85 = it.inline_is_ascii85(mark)
                 it.clear_stack(mark)
                 inline_mark = floor
-                it.image(IMAGE_UNKNOWN, mut page, doc.limits.shapes)
+                it.image(IMAGE_UNKNOWN, 0, false, mut page, doc.limits.shapes)
                 pos = skip_inline_data(d, end, ascii85)
                 // where binary data ends is a guess: what looks odd after it proves nothing
                 it.compatibility += 1
@@ -1826,6 +1929,23 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
 priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8]) {
     let entry = resource(mut doc, resources, "ExtGState", name)
     let dict = doc.resolve(entry)
+    // how inks mix matters only where the pictures are looked at
+    if doc.looking {
+        let blend = doc.get(dict, "BM")
+        if doc.objs.kind(blend) == .Array {
+            blend = doc.item(blend, 0)
+        }
+        let over = doc.get(dict, "op")
+        if doc.objs.is_null(over) {
+            over = doc.get(dict, "OP")
+        }
+        let multiplied = doc.objs.is_name(blend, "Multiply") || doc.objs.is_name(blend, "Darken") || doc.objs.is_name(blend, "ColorBurn")
+        if multiplied || (doc.objs.boolean(over) ?? false) {
+            it.state.paint |= PAINT_DARKEN
+        } else if !doc.objs.is_null(blend) || !doc.objs.is_null(over) {
+            it.state.paint &= ~PAINT_DARKEN
+        }
+    }
     if doc.get_number(dict, "ca") is .Some(fill) {
         if fill <= 0.0 {
             it.state.paint |= PAINT_FILL_CLEAR

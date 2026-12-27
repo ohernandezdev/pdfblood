@@ -10,7 +10,7 @@ which must stay under 1 GB together and give the same output as one job.
 
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
-  hostile.py --part bombs    one part: oss-fuzz, bombs, small, cuts
+  hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, cuts
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
@@ -36,6 +36,7 @@ COMMANDS = [
     ["tables", "--json"],
     ["tables", "--strategy", "text", "--json"],
     ["info", "--json"],
+    ["inspect", "--look", "--json"],
     ["text", "--layout"],
     ["words", "--crop", "0,0,300,300", "--set", "x_tolerance_ratio=0.2", "--json"],
     ["tables", "--set", "vertical_strategy=text", "--set", "text_layout=true", "--set", "snap_tolerance=0", "--json"],
@@ -330,6 +331,33 @@ def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.
     return os.waitstatus_to_exitcode(status), usage.ru_maxrss, digest
 
 
+def picture_fuzz(rng: random.Random, each: int) -> dict[str, bytes]:
+    """The picture cases with damaged pictures, and pictures that ask for far too much."""
+    out = {}
+    for path in sorted((ROOT / "tests" / "cases").glob("S*.pdf")):
+        data = path.read_bytes()
+        start = data.rfind(b"/Subtype /Image")
+        if start < 0:
+            continue
+        start = data.index(b"stream\n", start) + 7
+        end = data.index(b"\nendstream", start)
+        for i in range(each):
+            damaged = bytearray(data)
+            reach = min(end - start, rng.choice([64, 400, end - start]))
+            for _ in range(rng.choice([1, 3, 20, 200])):
+                damaged[start + rng.randrange(reach)] = rng.choice([0, 255, 127, rng.randrange(256)])
+            out[f"{path.stem}:{i}"] = bytes(damaged)
+    image = b"/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent %d /Width %d /Height %d"
+    place = b"q 612 0 0 792 0 0 cm /I Do Q "
+    use = b"<< /XObject << /I 6 0 R >> >>"
+    out["thousands of whole-page pictures"] = one_page(place * 20000, use, [stream(b"\x80" * 10000, image % (8, 100, 100))])
+    out["a picture of 65535 by 65535"] = one_page(place, use, [stream(bytes(1000), image % (1, 65535, 65535))])
+    out["a picture of 120 million samples"] = one_page(place, use, [stream(bytes(15_000_000), image % (1, 12000, 10000))])
+    many = b" ".join(b"/I%d %d 0 R" % (k, 6 + k) for k in range(300))
+    out["many large pictures"] = one_page(b" ".join(b"q 612 0 0 792 0 0 cm /I%d Do Q" % k for k in range(300)), b"<< /XObject << %s >> >>" % many, [stream(bytes(4_000_000), image % (1, 8000, 4000))] * 300)
+    return out
+
+
 def encrypt_fuzz() -> dict[str, bytes]:
     """Every entry of an /Encrypt dictionary replaced by every kind of wrong value."""
     base = pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -434,7 +462,7 @@ def main() -> None:
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
-    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "cuts"], help="only this part")
+    parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "cuts"], help="only this part")
     args = parser.parse_args()
 
     corpus = pathlib.Path(args.corpus)
@@ -509,6 +537,12 @@ def main() -> None:
                 fails.append(f"{name}: exit {code}, expected {status}")
             path.unlink()
         print(f"losses, encryption entries, sizes and changes while reading done: {count} runs, {len(fails)} failures", flush=True)
+
+    if wanted("pictures"):
+        for name, data in picture_fuzz(random.Random(args.seed), 5 * args.mutants).items():
+            scratch.write_bytes(data)
+            check(f"picture:{name}", scratch, [["inspect", "--look", "--json"], ["read"]])
+        print(f"pictures done: {count} runs, {len(fails)} failures", flush=True)
 
     chosen = sorted(corpus.rglob("*.pdf")) if wanted("cuts") else []
     if args.files and args.files < len(chosen):

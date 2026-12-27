@@ -226,6 +226,31 @@ def inspect_cases() -> None:
     check("V16 large image", got.get("large_images") == [{"coverage": 1.0, "characters": 137, "type": "grey"}], got)
 
 
+def reasons(got: dict) -> list[str]:
+    return [area["reason"] for area in got.get("ocr_areas", [])]
+
+
+def look_cases() -> None:
+    """Writing that only pictures, shapes and annotations have (tools/gen_picture_cases.py)."""
+    for name in ("S1-look-jpeg", "S2-look-progressive", "S3-look-jpeg2000", "S4-look-fax", "S5-look-jbig2"):
+        got = page(name, "inspect", "--look")
+        check(f"{name} finds the writing", reasons(got) == ["picture_text"], got)
+        # the lines stand from 82 to about 490 across and 190 to 450 down
+        x0, top, x1, bottom = got["ocr_areas"][0]["box"] if got.get("ocr_areas") else (0, 0, 0, 0)
+        check(f"{name} box", 70 < x0 < 95 and 185 < top < 225 and 380 < x1 < 520 and 420 < bottom < 490, got)
+    got = page("S6-look-photograph", "inspect", "--look")
+    check("S6 no writing", got.get("needs_ocr") is False, got)
+    got = page("S7-layer-usable", "inspect", "--look")
+    check("S7 a sound layer is enough", got.get("text_layer") == "usable" and got.get("needs_ocr") is False, got)
+    for option in ([], ["--look"]):
+        got = page("S7-layer-poor", "inspect", *option)
+        check("S7 a noisy layer", got.get("text_layer") == "poor" and "poor_layer" in reasons(got), got)
+        got = page("S8-drawn-text", "inspect", *option)
+        check("S8 drawn text", got.get("kind") == "scan" and reasons(got) == ["drawn_text"], got)
+        got = page("S9-annotation-text", "inspect", *option)
+        check("S9 annotation text", reasons(got) == ["annotation_text"] and got["ocr_areas"][0]["box"] == [72.0, 192.0, 472.0, 292.0], got)
+
+
 def markdown_cases() -> None:
     code, out, err = run("V17-markdown", "markdown")
     check("V17 status", code == 0, (code, err))
@@ -249,7 +274,7 @@ def table_cases() -> None:
 
 
 def main() -> None:
-    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, markdown_cases, table_cases):
+    for group in (review_cases, working_cases, better_cases, damaged_cases, layout_cases, review_fix_cases, inspect_cases, look_cases, markdown_cases, table_cases):
         group()
     for failure in failures:
         print("FAIL", failure)
