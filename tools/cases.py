@@ -270,6 +270,11 @@ def look_cases() -> None:
         check(f"{name} box", 70 < x0 < 95 and 185 < top < 225 and 380 < x1 < 520 and 420 < bottom < 490, got)
     got = page("S6-look-photograph", "inspect", "--look")
     check("S6 no writing", got.get("needs_ocr") is False, got)
+    got = page("S10-look-logo", "inspect", "--look")
+    check("S10 a logo with its slogan", got.get("needs_ocr") is False, got)
+    got = page("S11-look-clippings", "inspect", "--look")
+    x0, top, x1, bottom = got["ocr_areas"][0]["box"] if got.get("ocr_areas") else (0, 0, 0, 0)
+    check("S11 clippings count together", reasons(got) == ["picture_text"] and len(got["ocr_areas"]) == 1 and 185 < top < 215 and 540 < bottom < 575, got)
     got = page("S7-layer-usable", "inspect", "--look")
     check("S7 a sound layer is enough", got.get("text_layer") == "usable" and got.get("needs_ocr") is False, got)
     for option in ([], ["--look"]):
@@ -552,6 +557,35 @@ def engine_cases() -> None:
     said("E23-stale", "1 form fields show something else than the value stored for them")
     text("E24-formatted", "Amount: 100.00", "Amount:")
     quiet("E24-formatted")
+
+    # values laid out here: by the left, in the middle, by the right, and turned with their field
+    marks = {}
+    letters = page("E31-laid-out", "chars").get("chars", [])
+    said_text = "".join(c["text"] for c in letters)
+    for q, r in ((0, 0), (1, 0), (2, 0), (0, 90), (0, 180), (2, 270)):
+        at = said_text.find(f"Q{q}R{r}")
+        marks[q, r] = [letters[at], letters[at + len(f"Q{q}R{r}") - 1]] if at >= 0 else [dict.fromkeys(("x0", "x1", "top", "bottom"), 0)] * 2
+    near = lambda a, b: abs(a - b) < 0.02
+    a, b = marks[0, 0]
+    check("E31 by the left", near(a["x0"], 74) and 132 < a["top"] < a["bottom"] < 152, (a, b))
+    a, b = marks[1, 0]
+    check("E31 in the middle", near(a["x0"] - 72, 272 - b["x1"]) and a["x0"] > 150, (a, b))
+    a, b = marks[2, 0]
+    check("E31 by the right", near(b["x1"], 270) and a["x0"] > 230, (a, b))
+    a, b = marks[0, 90]
+    check("E31 upwards", near(a["bottom"], 792 - 402) and b["top"] < a["top"] - 15 and 72 <= a["x0"] < a["x1"] <= 92, (a, b))
+    a, b = marks[0, 180]
+    check("E31 upside down", near(a["x1"], 318) and b["x0"] < a["x0"] - 15 and 272 <= a["top"] < a["bottom"] <= 292, (a, b))
+    a, b = marks[2, 270]
+    check("E31 downwards", near(b["bottom"], 792 - 402) and a["top"] < b["top"] - 15 and 340 <= a["x0"] < a["x1"] <= 360, (a, b))
+    text("E32-same-below", "42\n42", "42")
+
+    text("E33-left-over", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E34-name-left", "kept\nnext", "kept\nnext", status=6, error="damaged_stream")
+    text("E35-no-content", "", "")
+    quiet("E35-no-content")
+    text("E36-content-gone", "", "", status=6, error="damaged_stream")
+    text("E37-part-gone", "first part\nlast part", "first part\nlast part", status=6, error="damaged_stream")
 
 
 def main() -> None:

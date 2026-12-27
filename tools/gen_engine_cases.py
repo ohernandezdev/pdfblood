@@ -1,4 +1,4 @@
-"""Writes the engine cases E1 to E30 in tests/cases/ (the PDFs are committed): inline images and where
+"""Writes the engine cases E1 to E37 in tests/cases/ (the PDFs are committed): inline images and where
 they end, updated files read by scanning, odd character maps, content that is odd and complete, layers,
 stamps over lines, fields whose appearance is out of date, compressed content that is odd or broken.
 """
@@ -196,6 +196,21 @@ def main() -> None:
     data = path.read_bytes()
     rows = data[data.index(b"xref\n0 9\n") + 9 :].split(b"\n")
     path.write_bytes(data.replace(b"\n".join(rows[:9]), b"\n".join(rows[:7] + [rows[8]] + rows[8:9]), 1))
+
+    # values without an appearance, laid out by /Q and turned by /MK /R
+    kinds = [(0, 0, (72, 640, 272, 660)), (1, 0, (72, 600, 272, 620)), (2, 0, (72, 560, 272, 580)), (0, 90, (72, 400, 92, 540)), (0, 180, (120, 500, 320, 520)), (2, 270, (340, 400, 360, 540))]
+    fields = {20 + i: b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f%d) /V (Q%dR%d) /Q %d /MK << /R %d >> /DA (/F1 10 Tf 0 g) /Rect [%d %d %d %d] >>" % (i, q, r, q, r, *rect) for i, (q, r, rect) in enumerate(kinds)}
+    write("E31-laid-out", line(700, b"Fields"), fields, page=b"/Annots [%s]" % b" ".join(b"%d 0 R" % n for n in fields), catalog=b"/AcroForm << /Fields [] >>")
+    # the same word a line further down is another word
+    noted("E32-same-below", line(700, b"42"), [(b"/Subtype /FreeText /Contents (42) /Rect [72 676 132 696]", b"0 0 60 20", line(6, b"42", 0))])
+    # an operator that is not there any more: numbers, a string or a name are left over
+    write("E33-left-over", b"BT /F1 12 Tf 72 700 Td (kept) Tj (lost) 0 -20 Td (next) Tj ET")
+    write("E34-name-left", line(700, b"kept") + b"/Gs1 BT /F1 12 Tf 72 680 Td (next) Tj ET")
+    # a page that has no content, one whose content is not in the file, and one with a part of it missing
+    leaf = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> %s >>"
+    write("E35-no-content", b"", {3: leaf % b""})
+    write("E36-content-gone", b"", {3: leaf % b"/Contents 9 0 R"})
+    write("E37-part-gone", line(700, b"first part"), {3: leaf % b"/Contents [4 0 R 9 0 R 6 0 R]", 6: stream(line(680, b"last part"))})
 
 
 if __name__ == "__main__":
