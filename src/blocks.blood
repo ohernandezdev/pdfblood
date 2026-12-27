@@ -341,6 +341,10 @@ priv fn section_depth(t: [u8]) -> u64 {
     let depth: u64 = 0
     while i < n {
         let from = i
+        if depth == 0 && (t[i] == '0' || i + 2 < n && is_digit(t[i]) && is_digit(t[i + 1]) && is_digit(t[i + 2])) {
+            // a code or a year
+            return 0
+        }
         if depth == 0 && t[i] >= 'A' && t[i] <= 'Z' && i + 1 < n && t[i + 1] == '.' {
             i += 1
         } else {
@@ -639,7 +643,7 @@ priv fn share_above(sheet: Sheet, reading: Reading, size: f64) -> f64 {
 priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile: Profile) -> bool {
     let b = blocks.list[i]
     let body = sheet.body_size
-    if b.kind == BLOCK_TABLE || b.kind == BLOCK_CODE || b.kind == BLOCK_LINE || b.count > 4 || b.len > 200 || b.len == 0 {
+    if b.kind == BLOCK_TABLE || b.kind == BLOCK_CODE || b.kind == BLOCK_LINE || b.count > 5 || b.len > 300 || b.len == 0 {
         return false
     }
     let text = blocks.text.view_of()[b.at..b.at + b.len]
@@ -648,26 +652,35 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
         return false
     }
     let last = text[text.len() - 1]
-    if last == ',' || last == ';' || last == '-' {
+    // a line that goes on from one before it or into one after it
+    if last == ',' || last == ';' || last == '-' || text[0] >= 'a' && text[0] <= 'z' && b.kind != BLOCK_ITEM {
         return false
     }
     let ratio = b.size / body
-    let depth = section_depth(text)
+    let next = i + 1
+    if next >= blocks.list.len() && reading.rows[b.first].top > 0.5 * sheet.height {
+        // nothing under it: the last line of a page is no title
+        return false
+    }
     if ratio >= 1.12 {
         // a size that sets much of the page is text, however small the rest may be
         return share_above(sheet, reading, b.size) <= 0.4 || b.len <= 60 && b.count <= 2
     }
-    if ratio < 0.95 {
+    // papers set the titles of sections in bold a size below the text
+    if ratio < (if b.bold { 0.84 } else { 0.95 }) || next >= blocks.list.len() {
         return false
     }
     let sentence = last == '.' && b.len > 60
-    // something is set under it: a block that is not a title of the same kind
-    let next = i + 1
     let after = b.first + b.count
     let below = if after < reading.rows.len() { reading.rows[after].top - reading.rows[after - 1].bottom } else { 0.0 }
-    let followed = next < blocks.list.len() && (blocks.list[next].kind != BLOCK_LINE || below > 0.6 * body) && !(blocks.list[next].bold && blocks.list[next].size <= b.size + 0.3 && blocks.list[next].kind == BLOCK_PARAGRAPH && next + 1 < blocks.list.len() && blocks.list[next + 1].bold)
+    let under = blocks.list[next]
+    let prose = under.kind == BLOCK_PARAGRAPH && under.len >= 40
+    // something else is set under it, not one more line of a list in bold
+    let more = under.bold && under.size <= b.size + 0.3 && under.kind == BLOCK_PARAGRAPH && next + 1 < blocks.list.len() && blocks.list[next + 1].bold
+    let followed = (under.kind != BLOCK_LINE || below > 0.6 * body) && !more
     if b.bold && !profile.bold_body {
-        return b.len <= 120 && !sentence && followed
+        // a label in bold introduces a few words, a title a text
+        return b.len <= 160 && !sentence && followed && (last != ':' || prose)
     }
     let first = reading.rows[b.first]
     let clear = b.first == 0 || first.stands != STANDS_WORD || reading.breaks.contains(b.first) || first.top - reading.rows[b.first - 1].bottom > 0.6 * body
@@ -675,9 +688,14 @@ priv fn is_title(sheet: Sheet, reading: Reading, blocks: Blocks, i: u64, profile
     if capitals >= 4 && small == 0 && b.count <= 2 && b.len <= 100 {
         return clear && followed && !sentence
     }
+    // a short line in italics over a paragraph that is not; one with a comma is an address
+    if first.italic && b.count == 1 && b.len <= 80 && last != '.' && prose && under.len >= 120 && !reading.rows[after].italic && std.bytes.find_byte(text, 0, text.len(), ',') == text.len() {
+        return clear && std.f64.abs(under.size - body) < 0.1 * body
+    }
     // `3.2 Title` in the size of the text, with room above and below
-    let text_below = next < blocks.list.len() && (blocks.list[next].kind == BLOCK_PARAGRAPH && blocks.list[next].len >= 40 || section_depth(blocks.text.view_of()[blocks.list[next].at..blocks.list[next].at + blocks.list[next].len]) > depth)
-    if (depth >= 2 || b.set_off) && text_below && b.count == 1 && b.len <= 90 && last != '.' && followed {
+    let depth = section_depth(text)
+    let deeper = section_depth(blocks.text.view_of()[under.at..under.at + (if under.kind == BLOCK_TABLE { 0 } else { under.len })]) > depth
+    if (depth >= 2 || b.set_off) && (prose || deeper) && b.count == 1 && b.len <= 90 && last != '.' && followed {
         return clear && below > 0.45 * body
     }
     false

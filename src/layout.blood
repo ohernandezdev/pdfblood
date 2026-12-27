@@ -28,6 +28,7 @@ pub struct Fragment {
     len: u64
     /// Written right to left.
     rtl: bool
+    italic: bool = false
     stands: u8 = 0
     /// Stands beside two or more lines of smaller text.
     tall: bool = false
@@ -46,6 +47,7 @@ pub struct Row {
     size: f64
     bold: bool
     mono: bool
+    italic: bool = false
     letters: u64
     stands: u8
     /// The table or frame it stands for.
@@ -56,6 +58,8 @@ pub struct Sheet {
     pieces: Vec<Fragment> = []
     text: Vec<u8> = []
     body_size: f64 = 10.0
+    /// How high the page is.
+    height: f64 = 792.0
     /// The page is mostly in a right to left script.
     rtl: bool = false
     /// Set in vertical writing: the pieces are single characters, and the page lies on its side.
@@ -206,6 +210,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     let row = Row { first, count: line.len(), x0: head.x0, x1: head.x1, top: head.top, bottom: head.bottom, size: head.size, bold: false, mono: false, letters: 0, stands: head.stands, index: head.at }
     let bold: u64 = 0
     let mono: u64 = 0
+    let italic: u64 = 0
     // the size of most letters, found by majority vote
     let votes: i64 = 0
     for m in line {
@@ -222,6 +227,9 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
             if p.mono {
                 mono += p.len
             }
+            if p.italic {
+                italic += p.len
+            }
         }
         let weight = p.len.to_i64()
         if std.f64.abs(p.size - row.size) < 0.3 {
@@ -236,6 +244,7 @@ priv fn make_row(sheet: Sheet, line: [u32], mut order: Vec<u32>) -> Row {
     }
     row.bold = row.letters > 0 && bold * 10 >= row.letters * 8
     row.mono = row.letters > 0 && mono * 10 >= row.letters * 8
+    row.italic = row.letters > 0 && italic * 10 >= row.letters * 8
     row
 }
 
@@ -374,6 +383,17 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
                 let gap = q.x0 - span.x1
                 let mark = k == from + 1 && gap < 4.0 * em && is_mark(sheet.text.view_of()[p.at..p.at + p.len])
                 if gap >= least && !mark {
+                    break
+                }
+                let middle = (row.top + row.bottom) * 0.5
+                let walled = for w in sheet.walls {
+                    if w.pos > span.x1 - 0.5 && w.pos < q.x0 + 0.5 && w.start < middle && w.end > middle {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if walled {
                     break
                 }
                 if gap >= NARROW * sheet.body_size && !mark {
