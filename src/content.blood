@@ -94,6 +94,10 @@ pub struct Picture {
     /// A stencil painted in white.
     white: bool
     darken: bool
+    /// Lets through some of what lies under it: a stencil, or a picture with a mask.
+    sheer: bool
+    /// How many characters were drawn before it: those lie under it.
+    after: u32
 }
 
 pub struct PageContent {
@@ -712,7 +716,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 }
 
 /// The box an image placed by the CTM covers: the unit square.
-priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, mut page: PageContent) {
+priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent) {
     if page.images.len() >= 100_000 {
         return
     }
@@ -727,7 +731,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, mut page: Page
     let right = std.f64.max(left, std.f64.min(x_high, clip.x1))
     let low = std.f64.max(y_low, clip.y0)
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
-    page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0 })
+    page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32() })
 }
 
 // ---- Colour ----
@@ -1170,9 +1174,10 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     if doc.objs.is_name(subtype, "Image") {
         let broken = doc.broken_hits
         let kind = image_kind(mut doc, object)
+        let sheer = doc.objs.lookup(object, "SMask") != 0 || doc.objs.lookup(object, "Mask") != 0 || (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false)
         // only says what kind of picture it is: nothing is lost without it
         doc.broken_hits = broken
-        it.image(kind, object, mut page)
+        it.image(kind, object, sheer, mut page)
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
@@ -1684,7 +1689,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let ascii85 = it.inline_is_ascii85(mark)
                 it.clear_stack(mark)
                 inline_mark = floor
-                it.image(IMAGE_UNKNOWN, 0, mut page)
+                it.image(IMAGE_UNKNOWN, 0, false, mut page)
                 pos = skip_inline_data(d, end, ascii85)
                 // where binary data ends is a guess: what looks odd after it proves nothing
                 it.compatibility += 1
