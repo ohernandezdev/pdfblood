@@ -168,7 +168,7 @@ def main() -> None:
     code, out, _ = run("--licenses")
     for needed in ("MIT", "Adobe", "Core 14", "MODIFIED", "Redistributions in binary form", "Unicode License", "Victor Zverovich"):
         check(f"licences name {needed}", code == 0 and needed in out, out[:200])
-    for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
+    for args in (["frobnicate", two], ["text"], ["text", two, "--nope"], ["text", two, "--csv"], ["tables", two, "--strategy", "magic"], ["inspect", two, "--crop", "0,0,1,1"], ["text", two, "--look"], ["text", two, "--compat", "nothing"], ["text", two, "--jobs", "0"]):
         code, out, err = run(*args)
         check(f"usage {args[0]} {args[2:]}", code == 2 and out == "" and "error[usage]" in err, (code, err))
     code, _, err = run("text", two, "--pages", "9")

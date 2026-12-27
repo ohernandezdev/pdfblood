@@ -15,7 +15,11 @@ priv struct FontCheck {
     box: Option<Box4> = Option.None
 }
 
+@derive(Copy)
 pub struct Wording {
+    /// Characters that are not blank, by whether they say what they are.
+    readable: u64 = 0
+    unreadable: u64 = 0
     /// Around the text that cannot be decoded, if there is enough of it to matter.
     undecoded: Option<Box4> = Option.None
     /// Characters in the text layer of a scan, and whether they read like text.
@@ -93,6 +97,7 @@ priv fn code_point(t: [u8]) -> u32 {
 }
 
 /// Counts over the words of a text layer.
+@derive(Copy)
 priv struct LayerCount {
     /// Characters outside numbers, and those in words that nobody writes.
     signs: u64 = 0
@@ -111,9 +116,22 @@ priv struct WordInHand {
     font: u64 = 0
     one_font: bool = true
     layer: u64 = 0
+    /// Nothing but small letters after the first: most words, and nothing to look for in them.
+    plain: bool = true
 }
 
 priv fn WordInHand.close(mut w: WordInHand, mut fonts: Vec<FontCheck>, mut count: LayerCount) {
+    if w.classes.len() == 0 {
+        return
+    }
+    if w.plain && w.layer == 0 {
+        if w.classes.len() >= 2 && w.one_font && w.font < fonts.len() {
+            fonts[w.font].words += 1
+        }
+        w.classes.clear()
+        w.one_font = true
+        return
+    }
     // marks around a word belong to the sentence
     let from: u64 = 0
     let to = w.classes.len()
@@ -182,16 +200,28 @@ priv fn WordInHand.close(mut w: WordInHand, mut fonts: Vec<FontCheck>, mut count
     w.classes.clear()
     w.layer = 0
     w.one_font = true
+    w.plain = true
 }
 
-/// Reads through the characters of a page in the order they were drawn.
-pub fn check_wording(page: PageContent) -> Wording {
+/// Reads through the characters of a page in the order they were drawn. `centres` gets the middle of
+/// each readable one, on a page with pictures.
+pub fn check_wording(page: PageContent, mut centres: Vec<(f64, f64)>) -> Wording {
     let result = Wording {}
     let fonts: Vec<FontCheck> = []
     let count = LayerCount {}
     let current: u64 = 0
+    let font_here: u32 = 0
+    let letters_here: u64 = 0
     let word = WordInHand {}
     let text: [u8] = page.text.view_of()
+    // characters drawn after this many lie over every picture that could hide them
+    let covered: u64 = 0
+    let pictures = page.images.len() > 0
+    for picture in page.images {
+        if !picture.sheer && picture.after.to_u64() > covered {
+            covered = picture.after.to_u64()
+        }
+    }
     for i in 0..page.chars.len() {
         let c = page.chars[i]
         let t: [u8] = text[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
@@ -200,7 +230,12 @@ pub fn check_wording(page: PageContent) -> Wording {
             continue
         }
         // a font is judged on its own: one that fails can hide among sound ones
-        if fonts.len() == 0 || fonts[current].id != c.font {
+        if c.font != font_here || fonts.len() == 0 {
+            if fonts.len() > 0 {
+                fonts[current].letters += letters_here
+            }
+            letters_here = 0
+            font_here = c.font
             current = 0
             while current < fonts.len() && fonts[current].id != c.font {
                 current += 1
@@ -214,7 +249,7 @@ pub fn check_wording(page: PageContent) -> Wording {
                 }
             }
         }
-        if i > 0 {
+        if word.classes.len() > 0 {
             let p = page.chars[i - 1]
             // how far it is from the one before, along the writing
             let gap = if c.direction == 1 { p.top - c.bottom } else if c.direction == 2 { p.x0 - c.x1 } else if c.direction == 3 { c.top - p.bottom } else { c.x0 - p.x1 }
@@ -225,7 +260,7 @@ pub fn check_wording(page: PageContent) -> Wording {
         }
         let readable = readable_text(t)
         let k = current
-        fonts[k].letters += 1
+        letters_here += 1
         if !readable && c.shade & CHAR_UNSEEN == 0 {
             fonts[k].unreadable += 1
             let mark: u64 = 14695981039346656037
@@ -241,16 +276,25 @@ pub fn check_wording(page: PageContent) -> Wording {
             fonts[k].box = .Some(if fonts[k].box is .Some(b) { union_of(b, here) } else { here })
         }
         if !readable {
+            result.unreadable += 1
             word.close(mut fonts, mut count)
             continue
+        }
+        result.readable += 1
+        if pictures {
+            centres.push(((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5))
         }
         if word.classes.len() == 0 {
             word.font = current
         } else if word.font != current {
             word.one_font = false
         }
-        word.classes.push(sign_class(t))
-        if in_layer(page, i) {
+        let class = sign_class(t)
+        if class != SIGN_LETTER && (class != SIGN_UPPER || word.classes.len() > 0) {
+            word.plain = false
+        }
+        word.classes.push(class)
+        if (i < covered || c.shade & CHAR_UNSEEN != 0) && in_layer(page, i) {
             word.layer += 1
             result.layer += 1
         }
@@ -259,6 +303,9 @@ pub fn check_wording(page: PageContent) -> Wording {
         }
     }
     word.close(mut fonts, mut count)
+    if fonts.len() > 0 {
+        fonts[current].letters += letters_here
+    }
     let whole = page.geometry.box
     let letters: u64 = 0
     let unreadable: u64 = 0

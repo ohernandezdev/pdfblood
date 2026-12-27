@@ -28,7 +28,7 @@ pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set na
 pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
 pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
-pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl]
+pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood --licenses | --version | --help
 ```
@@ -110,18 +110,40 @@ Each page is one of:
 - `text`: 10 or more readable characters (or any, with images covering under half the page), or only text that cannot
   be decoded;
 - `mixed`: readable text and images over half the page or more;
-- `scan`: no readable text and images over 5 % of the page or more, or text drawn as shapes (200 filled curves);
+- `scan`: no readable text and images over 5 % of the page or more, or text drawn as shapes;
 - `empty`: none of these.
 
-`needs_ocr` is true for scans, for pages whose text mostly cannot be decoded, for mixed pages with under 100 readable
-characters, and for pages with a picture that looks like an unread page: black and white, grey or nearly as large as the
-page, covering a fifth of it or more, with fewer than one readable character per 1000 square points over it (so a fax
-header or a stamp does not hide a scan). JSON output lists the large pictures in `large_images`.
+`needs_ocr` is true when a reader would lose a real part of the visible text without OCR. `ocr_areas` lists the parts to
+send, each with a `box` (as `--crop` takes it) and a `reason`:
 
-On pages labelled by hand, the kind was right on 98 of 108. `needs_ocr` was tuned on 65 pages and measured on 65 others:
-right on 43; it missed 5 of 15 pages that needed OCR, all of them charts, screenshots or a captioned picture in colour
-and none a scan, and raised 17 false alarms in 50, mostly drawings and pictures with no text at all. Missing a scan is
-taken to be worse than a false alarm. Text in colour pictures smaller than the page is not detected.
+- `undecodable`: a font does not say what its letters are;
+- `poor_layer`: the text layer of a scan is mostly noise;
+- `drawn_text`: letters are drawn as shapes;
+- `annotation_text`: a note, stamp or filled form field shows text, which the other commands do not read;
+- `damaged`: part of the page could not be read, and there is no text in the rest;
+- `unread_picture`: a picture that looks like an unread page: black and white, grey or nearly as large as the page,
+  covering a fifth of it or more, with fewer than one readable character per 1000 square points over it (so a fax header
+  or a stamp does not hide a scan);
+- `picture_text`: with `--look`, rows of writing in a picture that the text does not have.
+
+`text_layer` is `usable` or `poor` when a scan carries hidden text, else `null`; `large_images` lists the large pictures.
+
+Without `--look` no picture is decoded: charts, screenshots and captions in smaller colour pictures go unnoticed. `--look`
+decodes them (JPEG, JPEG 2000, JBIG2, fax and plain samples), finds rows of letters in any script and drops those the
+text already has. It takes about 10 ms a page, some 35 times as long as `inspect` alone. Pictures it cannot decode, and
+those beyond a file's limit of work, are judged as without it.
+
+Measured once on 265 pages from as many documents, none used for tuning, labelled by looking at them; 121 need OCR:
+
+| | needs OCR and missed | false alarms |
+|---|---|---|
+| `inspect` | 43 of 121 (36 %) | 16 of 144 (11 %) |
+| `inspect --look` | 17 of 121 (14 %) | 11 of 144 (8 %) |
+
+Of the 93 pages that clearly need it, `--look` missed 5; no full-page scan of text was among them. Three of the five led
+to corrections made after that measurement. The other misses lose little: a letterhead, the numbers on a map, a few
+labels of a drawing. False alarms are logos, book covers and signs in photographs, and sheet music. Lowering the
+thresholds by half still misses 4 % and doubles the false alarms.
 
 ## markdown
 

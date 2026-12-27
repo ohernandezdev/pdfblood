@@ -3,8 +3,13 @@ namespace pdfblood
 
 /// Pictures whose samples take more than this unpacked are not looked at.
 const MAX_RAW_PICTURE: u64 = 67_108_864
-/// Samples of pictures one file may have decoded, so that a small file cannot ask for hours of work.
-pub const MAX_LOOKED_SAMPLES: u64 = 4_000_000_000
+/// Samples one file may have decoded, painted and looked at, so that a small file cannot ask for hours
+/// of work: this many, and more for each of its bytes. Scans at 600 dots an inch have about 1000
+/// samples to a byte. Pictures beyond it are judged without looking.
+pub const LOOKED_SAMPLES: u64 = 1_000_000_000
+pub const LOOKED_SAMPLES_PER_BYTE: u64 = 2000
+/// Samples painted on one page: forty times over a large one.
+const MAX_PAINTED: u64 = 60_000_000
 
 /// Averages rows of grey samples down by a whole number.
 pub struct Shrink {
@@ -217,6 +222,9 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
     let decode = doc.get(object, "Decode")
     let inverted = doc.objs.array_len(decode) >= 2 && (doc.objs.number(doc.item(decode, 0)) ?? 0.0) > (doc.objs.number(doc.item(decode, 1)) ?? 1.0)
     let factor = if w / least > 1 { w / least } else { 1 }
+    while (w / factor) * (h / factor) > MAX_GREY_SAMPLES {
+        factor += 1
+    }
     let stream = doc.decode_stream(object, MAX_RAW_PICTURE)
     if stream.data.len() == 0 || stream.status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
         return .None
@@ -270,7 +278,7 @@ priv fn picture_grey(mut doc: Document, object: u32, least: u64, mut left: u64) 
             return .None
         }
         let across = columns.to_u64()
-        let s = Shrink.new(across, if across / least > 1 { across / least } else { 1 })
+        let s = Shrink.new(across, if across / least > factor { across / least } else { factor })
         let options = FaxOptions {
             k: doc.get_int(parameters, "K") ?? 0,
             columns: across,
@@ -336,6 +344,15 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
     if width < 8 || height < 8 {
         return .None
     }
+    if left < width * height * 4 {
+        let all: Vec<u64> = []
+        for i in 0..page.images.len() {
+            all.push(i)
+        }
+        return .Some(Canvas { width, height, scale, data: [], touched: [], unread: move all })
+    }
+    left -= width * height * 4
+    let paint_left = MAX_PAINTED
     let canvas = Canvas { width, height, scale, data: Vec.filled(width * height, 255u8), touched: Vec.filled(width * height, false) }
     let shapes_done: u64 = 0
     let ground_left: u64 = 50_000_000
@@ -349,6 +366,15 @@ pub fn paint_pictures(mut doc: Document, page: PageContent, closer: bool, mut le
         let y1 = std.f64.clamp((picture.seen.y1 - box.y0) * scale, 0.0, height.to_f64())
         if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
             continue
+        }
+        let wanted = ((x1 - x0 + 2.0) * (y1 - y0 + 2.0)).to_u64()
+        if picture.object != 0 && (wanted > paint_left || wanted > left) {
+            canvas.unread.push(i)
+            continue
+        }
+        if picture.object != 0 {
+            paint_left -= wanted
+            left -= wanted
         }
         if picture.object == 0 {
             canvas.unread.push(i)
