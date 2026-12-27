@@ -267,7 +267,7 @@ pub fn widest_row_gap(sheet: Sheet, order: [u32], row: Row) -> f64 {
 
 /// A stretch of a row without a gap that could be a column boundary.
 @derive(Copy)
-priv struct Strip {
+priv struct RowSpan {
     x0: f64
     x1: f64
     top: f64
@@ -352,8 +352,8 @@ pub const NARROW: f64 = 0.42
 
 /// Cuts the rows at gaps wider than their word spaces, and at narrower ones before a common edge. Where the letters of a line are spaced to
 /// fill it, its usual gap is wide too, so a boundary has to exceed twice that.
-priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
-    let spans: Vec<Strip> = []
+priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<RowSpan> {
+    let spans: Vec<RowSpan> = []
     let gaps: Vec<f64> = []
     let edges = common_edges(sheet, order, rows)
     for r in 0..rows.len() {
@@ -377,7 +377,7 @@ priv fn spans_of(sheet: Sheet, order: [u32], rows: [Row]) -> Vec<Strip> {
         let k = row.first
         while k < row.first + row.count {
             let p = sheet.pieces[order[k].to_u64()]
-            let span = Strip { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
+            let span = RowSpan { x0: p.x0, x1: p.x1, top: p.top, bottom: p.bottom, low: p.bottom, letters: p.len, digits: 0, row: r, solid: p.stands != STANDS_WORD, label: false, mono: row.mono }
             let last = p
             if !span.solid {
                 span.digits = count_digits(sheet.text.view_of()[p.at..p.at + p.len])
@@ -434,7 +434,7 @@ priv struct Cut {
 
 /// One side of a possible boundary, line by line.
 priv struct Flank {
-    lines: Vec<Strip> = []
+    lines: Vec<RowSpan> = []
     /// The stretches its lines are made of: the cells, if it is part of a table.
     strips: u64 = 0
     letters: u64 = 0
@@ -444,7 +444,7 @@ priv struct Flank {
     mono: u64 = 0
 }
 
-priv fn Flank.add(mut s: Flank, span: Strip) {
+priv fn Flank.add(mut s: Flank, span: RowSpan) {
     s.strips += 1
     s.letters += span.letters
     s.digits += span.digits
@@ -597,7 +597,7 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
     let few = std.num.min(l, r)
     let apart = level * 2 < few
     // code and the comments beside it
-    if !apart && left.mono == left.letters && right.mono == right.letters {
+    if !apart && (left.mono == left.letters || right.mono == right.letters) && left.mono * 2 >= left.letters && right.mono * 2 >= right.letters {
         return false
     }
     // the cells of a row are short, however long the row
@@ -629,7 +629,7 @@ priv fn are_columns(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
 }
 
 /// The best boundary of a set of spans.
-priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
+priv fn find_cut(sheet: Sheet, spans: Vec<RowSpan>) -> Option<Cut> {
     let em = sheet.body_size
     // where rows have gaps, near the text on either side: columns share an edge
     let places: Vec<f64> = []
@@ -680,7 +680,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
     }
     let best: Option<Cut> = .None
     for w in sheet.walls {
-        let beside: Vec<Strip> = []
+        let beside: Vec<RowSpan> = []
         for s in sorted {
             let middle = (s.top + s.bottom) * 0.5
             if middle > w.start && middle < w.end {
@@ -724,7 +724,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
             let ends = i == sorted.len()
             if !ends {
                 let s = sorted[i]
-                ends = s.x0 < x && s.x1 > x || i > from && ruled_between(sheet, x, em, ruled[i])
+                ends = s.x0 < x && s.x1 > x || i > from && rule_across(sheet, x, em, ruled[i])
             }
             if ends {
                 let through = i < sorted.len() && sorted[i].x0 < x && sorted[i].x1 > x
@@ -768,7 +768,7 @@ priv fn find_cut(sheet: Sheet, spans: Vec<Strip>) -> Option<Cut> {
 }
 
 /// Whether one of the rules `range` runs across `x`: what is above it is read before what is below.
-priv fn ruled_between(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
+priv fn rule_across(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool {
     for k in range.0..range.1 {
         if sheet.rules[k].start < x - 2.0 * em && sheet.rules[k].end > x + 2.0 * em {
             return true
@@ -777,7 +777,7 @@ priv fn ruled_between(sheet: Sheet, x: f64, em: f64, range: (u64, u64)) -> bool 
     false
 }
 
-priv fn sides_of(run: [Strip], x: f64) -> (Flank, Flank) {
+priv fn sides_of(run: [RowSpan], x: f64) -> (Flank, Flank) {
     let left = Flank {}
     let right = Flank {}
     for s in run {
@@ -806,7 +806,7 @@ priv fn are_walled(sheet: Sheet, left: Flank, right: Flank, em: f64) -> bool {
 
 /// Whether what follows the boundary in most rows that cross it is a figure: a column of a table, even
 /// when another block of text stands further right.
-priv fn is_figure_column(run: [Strip], x: f64, prose: bool) -> bool {
+priv fn is_figure_column(run: [RowSpan], x: f64, prose: bool) -> bool {
     let rows: u64 = 0
     let figures: u64 = 0
     // strips come by height, those of one row close together
@@ -839,7 +839,7 @@ priv fn is_figure_column(run: [Strip], x: f64, prose: bool) -> bool {
 }
 
 /// The boundary at `x` through `run`, which leaves it free, if its two sides are columns.
-priv fn try_cut(sheet: Sheet, run: [Strip], x: f64, em: f64, prose: bool) -> Option<Cut> {
+priv fn try_cut(sheet: Sheet, run: [RowSpan], x: f64, em: f64, prose: bool) -> Option<Cut> {
     let from: u64 = 0
     let to = run.len()
     // one or two lines set well apart at an end belong to the page, not to a column
@@ -1088,7 +1088,9 @@ pub fn join_initials(mut sheet: Sheet) {
         let cap = sheet.pieces[i]
         // one letter, as high as two lines
         let first = if cap.len > 0 { sheet.text[cap.at] } else { 0 }
-        let one = cap.len == 1 && is_letter(first) || cap.len == 2 && first >= 0xc3 && first < 0xe0
+        // with no text of its own it is the ghost of an initial that already is part of its word
+        let ghost = cap.len == 0
+        let one = ghost || cap.len == 1 && is_letter(first) || cap.len == 2 && first >= 0xc3 && first < 0xe0
         if cap.stands != STANDS_WORD || !one || cap.size < 1.8 * em || cap.size > 8.0 * em || joined >= 20 {
             continue
         }
@@ -1108,6 +1110,12 @@ pub fn join_initials(mut sheet: Sheet) {
             if higher {
                 best = .Some(k)
             }
+        }
+        if ghost {
+            for k in beside {
+                sheet.pieces[k].x0 = cap.x0
+            }
+            continue
         }
         if best is .Some(b) && beside.len() >= 2 {
             let p = sheet.pieces[b]

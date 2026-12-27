@@ -92,6 +92,17 @@ priv fn real_table(t: Table) -> bool {
     columns >= 2 && rows >= 2 && !(longest > 600 && filled < 8) && filled * 5 >= t.rows * t.cols
 }
 
+/// The bytes that are not blanks.
+priv fn inked(t: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in t {
+        if c != ' ' && c != '\n' {
+            n += 1
+        }
+    }
+    n
+}
+
 /// The text lines of a ruled row, one vector of cell texts each, when the row is in fact a list:
 /// several cells with several lines, lying side by side. Empty when it is one row.
 priv fn listed_lines(found: Tables, index: u64, r: u64, used: Vec<u64>, words: WordList) -> Vec<Vec<Vec<u8>>> {
@@ -187,6 +198,23 @@ priv fn listed_lines(found: Tables, index: u64, r: u64, used: Vec<u64>, words: W
         i = j
     }
     if out.len() < 3 || side_by_side * 2 < out.len() {
+        return []
+    }
+    // the lines hold what the cells do, or a cell reaches over several rows and would be said again
+    let listed: u64 = 0
+    for line in out {
+        for cell in line {
+            listed += inked(cell.view_of())
+        }
+    }
+    let held: u64 = 0
+    for c in used {
+        let cell = found.tables[index].cells[r * cols + c]
+        if cell.present {
+            held += inked(found.text.view_of()[cell.at..cell.at + cell.len])
+        }
+    }
+    if listed != held {
         return []
     }
     out
@@ -347,6 +375,11 @@ priv fn names_bold(name: str) -> bool {
     false
 }
 
+priv fn starts_letter(pool: [u8], c: Char) -> bool {
+    let b = if c.len > 0 { pool[c.at.to_u64()] } else { 0 }
+    is_letter(b) || b >= 0xc3 && b < 0xe0
+}
+
 /// The words of the page as pieces, leaving out those inside the kept tables.
 priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
     let bold_fonts: Vec<bool> = []
@@ -356,6 +389,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         mono_fonts.push(f.monospace || has_one_width(f))
     }
     // where glyphs are drawn a second time to look bold
+    let aside: Vec<u64> = []
     let skip: Vec<bool> = Vec.filled(page.chars.len(), false)
     mark_doubles(page.chars.view_of(), page.text.view_of(), mut skip)
     let doubled: Map<u64, bool> = []
@@ -387,12 +421,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         let slanted = w.direction == 4 && w.count > 0 && !stands_vertical(page, fonts, words.members[w.first])
         if w.direction == 1 || w.direction == 3 || slanted {
             // text that runs another way than the page's is set apart
-            if turned.len() > 0 {
-                turned.push(' ')
-            }
-            for i in w.at..w.at + w.len {
-                turned.push(words.text[i])
-            }
+            aside.push(number)
             continue
         }
         let size: f64 = 0.0
@@ -416,6 +445,29 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             }
         }
         let (top, bottom) = (w.top, w.bottom)
+        if w.count >= 2 && w.direction == 0 {
+            // a large initial that was taken as part of its word: the word is as large as the rest
+            let cap = page.chars[words.members[w.first].to_u64()]
+            let rest: f64 = 0.0
+            for m in w.first + 1..w.first + w.count {
+                let c = page.chars[words.members[m].to_u64()]
+                if c.size > rest {
+                    rest = c.size
+                    base = c.base
+                }
+            }
+            let second = page.chars[words.members[w.first + 1].to_u64()]
+            // a letter before letters, not a sign with a small number
+            let spelled = starts_letter(page.text.view_of(), cap) && starts_letter(page.text.view_of(), second)
+            if spelled && rest > 0.0 && cap.size >= 1.8 * rest {
+                size = rest
+                top = base - 0.78 * size
+                bottom = base + 0.22 * size
+                sheet.pieces.push(Fragment { x0: cap.x0, x1: cap.x1, top: cap.top, bottom: cap.bottom, size: cap.size, bold: false, mono: false, at, len: 0, rtl: false })
+            } else {
+                base = if cap.size >= rest { cap.base } else { base }
+            }
+        }
         if size < 1.0 && w.count > 0 {
             // the same fonts: a letter is about half as wide as its size
             size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
@@ -427,6 +479,25 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
             bottom = base + 0.22 * size
         }
         sheet.pieces.push(Fragment { x0: w.x0, x1: w.x1, top, bottom, size, bold: bold * 2 > w.count, mono: mono * 2 > w.count, at, len: sheet.text.len() - at, rtl })
+    }
+    // in the order it was drawn: a stamp across the page has a letter on each line
+    aside.sort_by { a, b => order_of_values(words.members[words.words[a].first].to_f64(), words.members[words.words[b].first].to_f64()) }
+    let last: Option<Char> = .None
+    for number in aside {
+        let w = words.words[number]
+        if last is .Some(p) {
+            let c = page.chars[words.members[w.first].to_u64()]
+            let across = (c.x0 + c.x1 - p.x0 - p.x1) * 0.5
+            let down = (c.top + c.bottom - p.top - p.bottom) * 0.5
+            let reach = 1.2 * std.f64.max(c.bottom - c.top, c.x1 - c.x0)
+            if w.direction != 4 || across * across + down * down > reach * reach {
+                turned.push(' ')
+            }
+        }
+        for i in w.at..w.at + w.len {
+            turned.push(words.text[i])
+        }
+        last = .Some(page.chars[words.members[w.first + w.count - 1].to_u64()])
     }
 }
 
@@ -469,6 +540,18 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
         cells.push(' ')
     }
     let box = table.box
+    // cells and words can divide the text in other places; as much ink in the cells is all of it
+    let ink: u64 = 0
+    for w in words.words {
+        let cx = (w.x0 + w.x1) * 0.5
+        let cy = (w.top + w.bottom) * 0.5
+        if cx >= box.x0 && cx < box.x1 && cy >= box.y0 && cy < box.y1 {
+            ink += inked(words.text.view_of()[w.at..w.at + w.len])
+        }
+    }
+    if inked(cells.view_of()) >= ink {
+        return true
+    }
     let all: u64 = 0
     let lost: Vec<u64> = []
     let letters: u64 = 0
@@ -481,7 +564,12 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
             continue
         }
         all += w.len
-        let word: Vec<u8> = words.text.view_of()[w.at..w.at + w.len].to_vec()
+        let word: Vec<u8> = []
+        for i in w.at..w.at + w.len {
+            if words.text[i] != ' ' {
+                word.push(words.text[i])
+            }
+        }
         let n = counts.get(word) ?? 0
         if n > 0 {
             counts.insert(move word, n - 1)
@@ -489,7 +577,7 @@ priv fn holds_words(found: Tables, k: u64, words: WordList, mut missing: Vec<boo
         }
         // a cell can join or split words in its own way
         searched += cells.len()
-        if searched < 50_000_000 && w.len > 2 && holds_bytes(cells.view_of(), word.view_of()) {
+        if searched < 50_000_000 && word.len() > 2 && holds_bytes(cells.view_of(), word.view_of()) {
             continue
         }
         lost.push(i)
@@ -580,6 +668,20 @@ priv fn take_apart(page: PageContent, fonts: FontStore, o: Options, box: Box4) -
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
     let whole: Vec<u64> = []
     for k in kept {
+        // a table inside a cell of another one is written with that cell
+        let b = found.tables[k].box
+        let nested = for o in kept {
+            let a = found.tables[o].box
+            let larger = (a.x1 - a.x0) * (a.y1 - a.y0) > (b.x1 - b.x0) * (b.y1 - b.y0)
+            if o != k && larger && (b.x0 + b.x1) * 0.5 > a.x0 && (b.x0 + b.x1) * 0.5 < a.x1 && (b.y0 + b.y1) * 0.5 > a.y0 && (b.y0 + b.y1) * 0.5 < a.y1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if nested {
+            continue
+        }
         if holds_words(found, k, words, mut missing) {
             whole.push(k)
         }
@@ -768,7 +870,7 @@ priv fn write_blocks(sheet: Sheet, reading: Reading, blocks: Blocks, parts: Part
     }
 }
 
-priv fn write_code(sheet: Sheet, reading: Reading, b: Block, mut w: Writer) {
+priv fn write_code(sheet: Sheet, reading: Reading, b: TextBlock, mut w: Writer) {
     let left = reading.rows[b.first].x0
     for i in b.first..b.first + b.count {
         left = std.f64.min(left, reading.rows[i].x0)

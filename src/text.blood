@@ -171,7 +171,7 @@ pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: 
         while to < lines.lines.len() && words.words[lines.order[lines.lines[to].from].to_u64()].direction == class {
             to += 1
         }
-        if class == 5 || !order_lines_of(page, words, lines, from, to, em, mut out) {
+        if class == 5 || !order_lines_of(page, rules, words, lines, from, to, em, mut out) {
             for k in from..to {
                 let line = lines.lines[k]
                 append_line(mut out, lines.order.view_of()[line.from..line.to])
@@ -232,13 +232,145 @@ priv fn is_sign(first: u8) -> bool {
     !(is_letter(first) || is_digit(first) || (first >= 0xc3 && first <= 0xdf) || first == '(')
 }
 
+/// The words of a ruled table, cell by cell: `words` holds places in the order of `Lines`.
+priv struct Cells {
+    boxes: Vec<Box4> = []
+    words: Vec<Vec<u64>> = []
+}
+
+/// Takes the words that stand in the cells of ruled tables out of `members` (which count from
+/// `first` in the order of the lines) and puts a stand-in for each table in their place: a table is read
+/// row by row, and where cells have several lines, cell by cell.
+priv fn take_tables(page: PageContent, rules: Rules, first: u64, mut sheet: Sheet, members: Vec<u32>, mut tables: Vec<Cells>) -> Vec<u32> {
+    let ruled = ruled_cells(page, rules)
+    if ruled.len() == 0 {
+        return members.clone()
+    }
+    let taken: Vec<bool> = Vec.filled(sheet.pieces.len(), false)
+    for table in ruled {
+        let n = table.cells.len()
+        let across = for c in table.cells {
+            if c.x0 > table.box.x0 + 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        let down = for c in table.cells {
+            if c.y0 > table.box.y0 + 1.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        // a frame, or a list of boxes, is no table; a drawing can have any number of them
+        if !across || !down || n > 4000 || tables.len() >= 200 {
+            continue
+        }
+        let cells = Cells { boxes: table.cells.clone() }
+        for _ in 0..n {
+            cells.words.push([])
+        }
+        let filled: u64 = 0
+        let inside: Vec<u32> = []
+        let cut = false
+        let looked: u64 = 0
+        for m in members {
+            let p = sheet.pieces[m.to_u64()]
+            let x = (p.x0 + p.x1) * 0.5
+            let y = (p.top + p.bottom) * 0.5
+            if taken[m.to_u64()] || x < table.box.x0 || x > table.box.x1 || y < table.box.y0 || y > table.box.y1 {
+                continue
+            }
+            looked += n
+            for c in 0..n {
+                let b = table.cells[c]
+                if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
+                    // a word across a rule: the rules are not those of a table
+                    if p.x0 < b.x0 - 0.5 * p.size || p.x1 > b.x1 + 0.5 * p.size {
+                        cut = true
+                    }
+                    if cells.words[c].len() == 0 {
+                        filled += 1
+                    }
+                    cells.words[c].push(first + m.to_u64())
+                    inside.push(m)
+                    break
+                }
+            }
+            if cut || looked > 20_000_000 {
+                cut = true
+                break
+            }
+        }
+        if cut || filled < 3 {
+            continue
+        }
+        for m in inside {
+            taken[m.to_u64()] = true
+        }
+        sheet.pieces.push(Fragment { x0: table.box.x0, x1: table.box.x1, top: table.box.y0, bottom: table.box.y1, size: sheet.body_size, bold: false, mono: false, at: tables.len(), len: 0, rtl: false, stands: STANDS_TABLE })
+        tables.push(move cells)
+    }
+    let free: Vec<u32> = []
+    for m in members {
+        if !taken[m.to_u64()] {
+            free.push(m)
+        }
+    }
+    for i in taken.len()..sheet.pieces.len() {
+        free.push(i.to_u32())
+    }
+    free
+}
+
+/// Appends the lines of a table. `line_of` tells the line of each place.
+priv fn append_table(lines: Lines, cells: Cells, line_of: Vec<u32>, first: u64, mut out: Lines) {
+    let n = cells.boxes.len()
+    let row: Vec<u32> = []
+    let top: f64 = -1000000000.0
+    for c in 0..n {
+        // the cells of a row share its upper rule
+        if cells.boxes[c].y0 > top + 1.0 {
+            append_line(mut out, row.view_of())
+            row.clear()
+            top = cells.boxes[c].y0
+        }
+        let words = cells.words[c].view_of()
+        if words.len() == 0 {
+            continue
+        }
+        let single = line_of[words[0] - first] == line_of[words[words.len() - 1] - first]
+        if !single {
+            append_line(mut out, row.view_of())
+            row.clear()
+        }
+        for i in 0..words.len() {
+            if i > 0 && line_of[words[i] - first] != line_of[words[i - 1] - first] {
+                append_line(mut out, row.view_of())
+                row.clear()
+            }
+            row.push(lines.order[words[i]])
+        }
+        if !single {
+            append_line(mut out, row.view_of())
+            row.clear()
+        }
+    }
+    append_line(mut out, row.view_of())
+}
+
 /// Appends lines `from..to` in reading order; false, with nothing done, when they already are.
-priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
+priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: Lines, from: u64, to: u64, em: f64, mut out: Lines) -> bool {
     if to - from < 2 {
         return false
     }
     let sheet = Sheet { body_size: em }
     let segments: Vec<Together> = []
+    // the line of each word, counted from the first word of these lines
+    let line_of: Vec<u32> = []
+    let opening = lines.lines[from].from
+    let tables: Vec<Cells> = []
     // whether anything could stand beside anything else
     let beside = false
     let above = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
@@ -246,6 +378,9 @@ priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u
     for k in from..to {
         let line = lines.lines[k]
         let start = line.from
+        for _ in line.from..line.to {
+            line_of.push(k.to_u32())
+        }
         let first = sheet.pieces.len()
         // texts drawn over each other stay whole, or the page model would thread their words together
         let whole = overlaid(words, lines, k, from, to)
@@ -313,17 +448,25 @@ priv fn order_lines_of(page: PageContent, words: WordList, lines: Lines, from: u
     if words.words[lines.order[lines.lines[from].from].to_u64()].direction == 0 {
         collect_rules(page, mut sheet)
         collect_walls(page, em, mut sheet.walls)
+        // only while each piece is one word
+        if segments.len() == line_of.len() {
+            members = take_tables(page, rules, opening, mut sheet, members, mut tables)
+        }
         members = collect_frames(page, mut sheet, members)
     }
     let reading = Reading {}
     read_in_order(sheet, members.view_of(), 0, mut reading)
-    if reading.cuts == 0 && sheet.frames.len() == 0 {
+    if reading.cuts == 0 && sheet.frames.len() == 0 && tables.len() == 0 {
         return false
     }
     move_notes(sheet, mut reading)
     let row: Vec<u32> = []
     for r in reading.rows {
         row.clear()
+        if r.stands == STANDS_TABLE {
+            append_table(lines, tables[r.index], line_of, opening, mut out)
+            continue
+        }
         for k in 0..r.count {
             // from the right in a page that is read from there
             let at = if sheet.rtl { r.first + r.count - 1 - k } else { r.first + k }
