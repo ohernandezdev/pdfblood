@@ -186,7 +186,7 @@ def main() -> None:
     ]
     for status, args, hint in failures:
         code, out, err = run(*args)
-        steps = [line for line in err.splitlines() if re.match("<!-- (next|try): .* -->$", line)]
+        steps = [line for line in err.splitlines() if re.match("(next|try): ", line)]
         check(f"error of {args}", code == status and out == "" and len(steps) == 1 and hint in steps[0], (code, out, err))
     code, out, err = run("read", secret, password="open sesame")
     check("password", code == 0 and "opened" in out, (code, out, err))
@@ -218,7 +218,7 @@ def main() -> None:
     # a damaged page is said in the output too, and the others are still there
     bad = write("read-bad.pdf", document([text_page(b"fine"), stream(b"not zlib at all", b"/Filter /FlateDecode ")]))
     code, out, err = run("read", bad)
-    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and "<!-- try: " in err, (code, out, err))
+    check("damaged page", code == 6 and "fine" in out and re.search(r"^<!-- page 2: .*could not be read", out, re.M) and re.search("^try: ", err, re.M) and "<!--" not in err, (code, out, err))
     check("damaged page when searching", run("read", bad, "--find", "zzz")[0] == 6, "find")
 
     data = pathlib.Path(long).read_bytes()

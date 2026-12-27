@@ -75,7 +75,7 @@ priv fn file_too_large() -> PdfError {
 }
 
 /// The bytes of one input, or why they cannot be had.
-pub fn read_input(input: Input, mut data: std.bytes.Bytes) -> Option<PdfError> needs { std.sys.Fs, std.sys.Stdio } {
+pub fn read_input(input: Input, named: bool, mut data: std.bytes.Bytes) -> Option<PdfError> needs { std.sys.Fs, std.sys.Stdio } {
     if input.problem.len() > 0 {
         return .Some(PdfError.new(.IoError, input.problem))
     }
@@ -116,7 +116,7 @@ pub fn read_input(input: Input, mut data: std.bytes.Bytes) -> Option<PdfError> n
             }
         }
     } catch {
-        std.sys.IoError { .. } => outcome = .Some(PdfError.new(.IoError, "cannot read the file"))
+        std.sys.IoError { kind, .. } => outcome = .Some(unreadable(input, kind, named))
     }
     outcome
 }
@@ -124,7 +124,7 @@ pub fn read_input(input: Input, mut data: std.bytes.Bytes) -> Option<PdfError> n
 /// Reads one input and runs the command over it.
 pub fn run_input(input: Input, o: Options, password: Option<Vec<u8>>, job: Job, emit: (move Chunk) -> bool) -> FileResult needs { std.sys.Fs, std.sys.Stdio } {
     let data = std.bytes.Bytes.new()
-    if read_input(input, mut data) is .Some(e) {
+    if read_input(input, job.named, mut data) is .Some(e) {
         return refuse(job, o, PdfError.new(e.code, e.message), emit)
     }
     run_document(std.bytes.Bytes.into_vec(move data), o, password, job, emit)
@@ -296,7 +296,7 @@ priv fn work_on(inputs: Inputs, i: u64, o: Options, password: Option<Vec<u8>>, w
         return lost
     }
     let data = std.bytes.Bytes.new()
-    let trouble = read_input(input, mut data)
+    let trouble = read_input(input, inputs.named, mut data)
     // it may have grown since it was asked for its size
     if data.len() > bytes {
         gate.files.fetch_add(data.len() - bytes, .SeqCst)

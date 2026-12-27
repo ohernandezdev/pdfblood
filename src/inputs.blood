@@ -72,8 +72,9 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
         return
     }
     let listed = try std.sys.Fs.list_lossless(directory)
-    if listed is .Err(_) {
-        out.list.push(input_of(path.clone(), true, "cannot read the directory"))
+    if listed is .Err(e) {
+        let closed = e.kind is .Denied || e.kind is .NotPermitted
+        out.list.push(input_of(path.clone(), true, if closed { "no permission to read the directory" } else { "cannot read the directory" }))
         return
     }
     let names: Vec<Vec<u8>> = []
@@ -125,6 +126,36 @@ priv fn list_directory(path: std.path.OsPath, recursive: bool, depth: u64, mut o
             out.list.push(input_of(move child, true, problem))
         }
     }
+}
+
+/// Why a file cannot be read. `named` when the message starts with its name already.
+pub fn unreadable(input: Input, kind: std.sys.IoKind, named: bool) -> PdfError needs { std.sys.Fs } {
+    if input.stdin {
+        return PdfError.new(.IoError, "cannot read standard input")
+    }
+    let it: str = if named { "" } else { " \"${input.name}\"" }
+    let raw: [u8] = std.path.OsPath.view_of(input.path)
+    let here = for b in raw {
+        if b == '/' {
+            break ""
+        }
+    } else {
+        " in this folder"
+    }
+    let what: str = match kind {
+        .NotFound => {
+            // a link is there, and `ls` shows it
+            let itself = try std.sys.Fs.stat_os(input.path)
+            if itself is .Ok(_) { "the link$it leads to a file that does not exist" } else { "no such file$it$here" }
+        }
+        .Denied => "no permission to read the file$it"
+        .NotPermitted => "no permission to read the file$it"
+        .IsDir => "this is a directory, not a file$it"
+        .NotDir => "no such file$it: a part of its path is no directory"
+        .Other { code } => "cannot read the file$it (system error $code)"
+        _ => "cannot read the file$it"
+    }
+    PdfError.new(.IoError, what)
 }
 
 pub fn gather_inputs(files: Vec<std.path.OsPath>, recursive: bool) -> Inputs needs { std.sys.Fs } {

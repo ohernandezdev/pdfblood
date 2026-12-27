@@ -78,9 +78,10 @@ Pages that need OCR are named in the first lines and where they stand. The pictu
 looked into, as with `inspect --look`; pages of a long file that are not printed, and all of them with `--find`, are judged
 as by `inspect` alone. Those of them that hold pictures and no text are named too, whatever the pictures look like.
 
-What pdfblood says itself is always a whole line `<!-- ... -->`, on standard error too when it is a command. Those that
-start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the same in sh, dash, bash
-and zsh. After an error there is one, or a suggestion that starts with `try:`. For a file whose name cannot be quoted safely
+What pdfblood says itself in Markdown is always a whole line `<!-- ... -->`; the first one of `read` names the file and its
+number of pages. Those that start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the
+same in sh, dash, bash and zsh. After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
+`try: ...`. For a file whose name cannot be quoted safely
 in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
 said.
 
@@ -96,7 +97,8 @@ that cannot be read gives a record with `"page": null` and does not stop the oth
 
 In the plain forms, the lines that pdfblood adds (`==> FILE <==` between the texts of several files, `# page 1 table 1` over
 a table) cannot come from the file either: a line of the file that starts so gets a backslash in front, and control
-characters are written `\xHH`. The JSON forms and CSV give the text as it is.
+characters are written `\xHH`. The JSON forms give the text as it is, and so does CSV but for line breaks inside cells, which
+become spaces (`--compat csv-lines` keeps them).
 
 Nothing is dropped silently: a page that could not be read completely carries an `error` and the run ends with status 6.
 That covers a page using anything that cannot be read (a font or a part of it, a form, an image, resources), a stream the
@@ -146,6 +148,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
 | `auto-tables` | tables are found from rules, shading and the alignment of the text together (see [tables](#tables)); off, only ruled cells are, which is pdfplumber's `lines` |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
+| `csv-lines` | with `--csv` a line break inside a cell is written as a space, so each row is one line; JSON keeps the breaks |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |

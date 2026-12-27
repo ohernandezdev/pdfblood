@@ -240,6 +240,40 @@ def faults() -> None:
         check("the second process ends with the first", False, pid)
 
 
+def unreadable() -> None:
+    """Why a file cannot be read, with its name, and what to try as a plain line."""
+    folder = WORK / "unreadable"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
+    (folder / "closed.pdf").chmod(0)
+    (folder / "link.pdf").symlink_to("nowhere.pdf")
+    (folder / "shut").mkdir()
+    (folder / "shut").chmod(0)
+
+    def told(*args: str) -> tuple[int, str]:
+        p = subprocess.run([BIN, *args], capture_output=True, text=True, cwd=folder)
+        return p.returncode, p.stderr
+
+    start = "pdfblood: error[io_error]: "
+    code, err = told("read", "archivo.pdf")
+    check("no such file", (code, err) == (3, start + 'no such file "archivo.pdf" in this folder\ntry: ls -la .\n'), (code, err))
+    for name, why in (("a b.pdf", 'no such file "a b.pdf" in this folder'), ("sub/a.pdf", 'no such file "sub/a.pdf"'), ("closed.pdf/a.pdf", 'no such file "closed.pdf/a.pdf": a part of its path is no directory'),
+                      ("link.pdf", 'the link "link.pdf" leads to a file that does not exist')):
+        check(f"why not {name}", told("text", name) == (3, f"{start}{why}\n"), told("text", name))
+    # several files: the name stands before the reason
+    check("no such file among others", told("text", "archivo.pdf", "otro.pdf") == (3, f"{start}archivo.pdf: no such file in this folder\n{start}otro.pdf: no such file in this folder\n"), told("text", "archivo.pdf", "otro.pdf"))
+    code, err = told("read", ".")
+    check("a directory", code == 2 and "read takes one file, not a directory\nnext: pdfblood inspect .\n" in err and "<" not in err, (code, err))
+    # root may read everything
+    if os.geteuid() != 0:
+        code, err = told("read", "closed.pdf")
+        check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"\ntry: ls -la .\n'), (code, err))
+        code, err = told("text", "shut")
+        check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
+    (folder / "shut").chmod(0o700)
+
+
 def main() -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     two = write("two.pdf", document([text_page(b"first page"), text_page(b"second page")]))
@@ -261,6 +295,15 @@ def main() -> None:
     check("tables json", json.loads(out)["pages"][0]["tables"] == [[['a, "b"', "c"], ["d", ""]]], out)
     code, out, _ = run("tables", grid, "--csv")
     check("tables csv", (code, out) == (0, '"a, ""b""",c\nd,\n'), out)
+    # a row is a line, though a cell has several
+    several = write("cell-lines.pdf", document([stream(b"0.5 w 10 20 m 190 20 l S 10 50 m 190 50 l S 10 90 m 190 90 l S 10 20 m 10 90 l S 100 20 m 100 90 l S 190 20 m 190 90 l S "
+                                                       b"BT /F1 10 Tf 15 75 Td (two) Tj 0 -12 Td (lines) Tj 90 12 Td (b) Tj -90 -40 Td (c) Tj 90 0 Td (d) Tj ET")]))
+    kept = '"two\nlines",b\nc,d\n'
+    for more, want in (([], "two lines,b\nc,d\n"), (["--compat", "csv-lines"], kept), (["--compat", "pdfplumber"], kept)):
+        code, out, err = run("tables", several, "--csv", "--strategy", "lines", *more)
+        check(f"line breaks in CSV {more}", (code, out) == (0, want), (out, err))
+    code, out, _ = run("tables", several, "--json")
+    check("line breaks in JSON", json.loads(out)["pages"][0]["tables"][0][0][0] == "two\nlines", out)
     code, out, _ = run("tables", grid)
     check("tables plain", out == '# page 1 table 1\na, "b" | c\nd | \n', out)
     code, out, _ = run("tables", grid, "--strategy", "text", "--json")
@@ -299,6 +342,7 @@ def main() -> None:
     check("page out of range", code == 2 and "error[bad_page_range]" in err, (code, err))
     code, _, err = run("text", str(WORK / "missing.pdf"))
     check("missing file", code == 3 and "error[io_error]" in err, (code, err))
+    unreadable()
     code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
     check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
     code, out, err = run("text", write("empty.pdf", b""))
