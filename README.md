@@ -226,13 +226,28 @@ thresholds by half still misses 4 % and doubles the false alarms.
 
 ## markdown
 
-Headings come from size and weight (page numbers, telephone numbers and captions are not titles), paragraphs from line
-spacing and indents, columns from gutters that several rows leave free, and tables as the `tables` command finds them. Right-to-left
-scripts are put in reading order, and text that cannot be seen on the page is left out, except the text layer of a scan.
-A form of many small boxes is given as laid-out text in a code block rather than read column by column.
+The page is taken apart into columns, framed boxes, tables, running headers and footers, and notes, and read in that
+order: a boundary between columns is a place that text on both sides leaves free, or a vertical rule. Headings are told by
+size, weight, colour, italics, capitals or a section number against the text around them. Their levels come from the whole
+document, of which up to 24 pages are read first, so a page reads the same alone and with the others. Footnotes go to
+the end of the page, a paragraph goes on across columns, and text in a typewriter face that is not prose is a code block.
+Right-to-left scripts, vertical writing and pages printed sideways are read as written. Running headers and footers are
+kept, at the start and the end of the page.
 
-It works best on papers, reports and articles. Where it falls short: formulas are linearised; labels of charts are listed; numbered and
-run-in subheadings are not headings; side boxes may land apart from where they belong.
+No word of the page is left out, except text that cannot be seen (the text layer of a scan is kept), a word drawn again as
+its own shadow, text outside the crop box, which is said on standard error, and the dots that lead across a table.
+
+A page can hold text that runs across and text that runs down, as Japanese newsletters do: each is read by itself, whether
+or not the font says it is for vertical writing, and the parts of one are put in their place among the other.
+
+Where it falls short: formulas are linearised, and the labels of charts and drawings are listed as they lie. The parts of a
+dense form, a poster or an advertisement can come in another order than a person would read them, and slanted text comes in
+the order it was drawn. Names and headings of letters in large or bold type can be taken for headings, and titles set like
+the text around them are missed.
+
+Read whole by one person against the page, 46 of 80 pages from newsletters, manuals, reports, guides and forms not used
+in development were right, 25 had a fault such as a wrong heading or a paragraph cut in two, and 9 were poor. That
+includes tables. Some of these faults were mended afterwards, and the count was not repeated.
 
 ## Robustness
 
