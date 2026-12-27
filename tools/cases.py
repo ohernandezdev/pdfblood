@@ -457,7 +457,8 @@ def hidden_cases() -> None:
     pages = [json.loads(line)["result"] for line in out.splitlines()]
     for n, (word, text) in enumerate(zip(hidden, pages), 1):
         check(f"H2 {word}", text.split() == ["Paper"] * (2 if word == "Under" else 1), text)
-        check(f"H2 {word} is said", f"page {n}: {len(word)} characters that cannot be seen on the page were left out" in err, err)
+        check(f"H2 {word} is said", f"page {n}: {len(word)} characters that cannot be seen on the page were left out" in run("H2-hidden", "markdown", "--pages", str(n))[2], (n, word))
+    check("H2 all in one line", len(err.splitlines()) == 1 and f"pages 1-12: {sum(map(len, hidden))} characters" in err, err)
     code, out, _ = run("H2-hidden", "text")
     check("H2 text has all", all(word in out for word in hidden if word != "Under"), out)
 
@@ -621,9 +622,9 @@ def engine_cases() -> None:
 
     # values that are not the ones shown
     text("E22-asked-anew", "Amount: 250.00", "Amount:")
-    said("E22-asked-anew", "1 form values were laid out anew by pdfblood")
+    said("E22-asked-anew", "1 form value was laid out anew by pdfblood")
     text("E23-stale", "Amount: 100.00", "Amount:")
-    said("E23-stale", "1 form fields show something else than the value stored for them")
+    said("E23-stale", "1 form field shows something else than the value stored for it")
     text("E24-formatted", "Amount: 100.00", "Amount:")
     quiet("E24-formatted")
 

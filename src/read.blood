@@ -52,7 +52,7 @@ priv struct ReadPage {
     pictures: bool = false
     /// Text of the page that nobody can see on it, which is not in `text`.
     left_out: Vec<u8> = []
-    notes: Vec<str> = []
+    notes: Vec<PageNote> = []
     problem: Option<PdfError> = Option.None
     changes: Changes = Changes {}
 }
@@ -70,12 +70,11 @@ priv struct ReadRun {
     broken: Vec<u64> = []
     /// Pages of nothing but pictures that were not looked into.
     pictures: Vec<u64> = []
-    /// Pages with text that nobody can see, which was left out.
-    unseen: Vec<u64> = []
     limit: u64
     stdin: bool
     notes: Vec<str> = []
-    changes: Changes = Changes {}
+    /// What was left out of the text or written in another way, with the pages.
+    changed: Vec<str> = []
 }
 
 priv fn same(a: [u8], b: [u8]) -> bool {
@@ -174,8 +173,6 @@ priv fn read_one(mut doc: Document, mut store: FontStore, info: PageRef, index: 
                 out.text = bytes[from..end].to_vec()
                 out.changes = page.changes
                 std.mem.swap(mut out.left_out, mut page.left_out)
-                // said once for the file
-                page.changes = Changes {}
             }
             .Err(e) => {
                 out.problem = .Some(PdfError.new(e.code, e.message))
@@ -425,15 +422,6 @@ priv fn ReadRun.render_hint(r: ReadRun, page: u64) -> Option<str> {
     .Some("pdftoppm -r 150 -png -f $page -l $page $file page")
 }
 
-/// What was left out or written in another way, with the pages for text that cannot be seen.
-priv fn ReadRun.changed(r: ReadRun) -> str {
-    let changed = changes_said(r.changes)
-    if r.unseen.len() > 0 {
-        changed.push(". On ${page_words(r.unseen.view_of())}")
-    }
-    changed
-}
-
 /// The first lines: the file, what it has, and the pages that cannot be read as text.
 priv fn ReadRun.header(r: ReadRun, searched: bool) -> str {
     let n = r.count
@@ -461,9 +449,8 @@ priv fn ReadRun.header(r: ReadRun, searched: bool) -> str {
         out.push(note("$which $hold pictures and no text. Words in pictures are not found here; this tells which pages have any:"))
         out.push(r.other_command("inspect --look --pages ${page_list(r.pictures.view_of(), r.pictures.len() > 1000)}"))
     }
-    let changed = r.changed()
-    if changed.len() > 0 {
-        out.push(note(changed))
+    for each in r.changed {
+        out.push(note(each))
     }
     for each in r.notes {
         out.push(note(each))
@@ -1016,6 +1003,8 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     let running = Running {}
     let held: u64 = 0
     let complete = true
+    let said = Said {}
+    let changed = Said {}
     for k in 0..selected.len() {
         let number = selected[k] + 1
         // the pictures of a page that is printed are looked into; for the rest of a long file, and for a search,
@@ -1023,13 +1012,10 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         let page = read_one(mut doc, mut store, tree.pages[selected[k]], selected[k], profile, o, complete && !searching)
         doc_warnings(mut doc, job, mut chunk.err)
         for note in page.notes {
-            message_line(mut chunk.err, job, "warning", "", "page $number: $note")
+            said.add(number, note)
         }
-        r.changes.hidden += page.changes.hidden
-        r.changes.comments += page.changes.comments
-        if page.changes.unseen > 0 {
-            r.changes.unseen += page.changes.unseen
-            r.unseen.push(number)
+        for note in change_notes(page.changes) {
+            changed.add(number, note)
         }
         if page.pictures {
             r.pictures.push(number)
@@ -1040,7 +1026,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         if page.problem is .Some(e) {
             status = 6
             r.broken.push(number)
-            page_error_line(mut chunk.err, job, number, e)
+            said.add(number, PageNote.error(e))
         }
         if searching {
             search.page(page, number)
@@ -1072,10 +1058,8 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         }
         blocks.push(move block)
     }
-    let changed = r.changed()
-    if changed.len() > 0 {
-        message_line(mut chunk.err, job, "warning", "", changed)
-    }
+    said.print(job, mut chunk.err)
+    r.changed = changed.texts(true)
     for e in file_problems(doc, tree) {
         status = 6
         error_line(mut chunk.err, job, e)

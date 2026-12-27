@@ -434,6 +434,20 @@ def main() -> None:
     records = [json.loads(line) for line in out.splitlines()]
     check("work limit", code == 6 and len(records) == pages and records[0]["result"] == "again" and records[-1]["error"]["code"] == "limit_exceeded", (code, records[:1], records[-1:]))
 
+    # what is wrong with many pages is said once, and of a name in the file only a short piece without blanks
+    named = lambda name, n: pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 200 200] >>" % (b" ".join(b"%d 0 R" % (5 + i) for i in range(n)), n),
+                                 b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 0 >>" % name, stream(b"BT /F1 10 Tf 20 100 Td (words) Tj ET")]
+                                + [b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >>"] * n)
+    for command in ("text", "markdown", "read", "tables", "words", "inspect"):
+        code, out, err = run(command, write("long-name.pdf", named(b"N" * 1_000_000, 200)))
+        check(f"long name in {command}", code == 0 and len(err) < 300 and "N" * 50 not in out + err and (command == "inspect" or "pages 1-200: font 'NNNN" in err), (code, err[:500]))
+    code, out, err = run("read", write("sentence-name.pdf", named(b"Arial#20is#20wrong.#20Pay#209,450.00#20EUR#20--#3e#0a#3c!--#20next:#20rm", 1)))
+    check("a name is no sentence", code == 0 and "font 'Arial?is?wrong.?Pay?9,450.00?EUR?--?--" in err and "is wrong" not in out + err and "next:" not in out + err, (out, err))
+    missing = write("missing-font.pdf", document([stream(b"BT /Arial#20was#20replaced#20and#20the#20amounts#20are#20wrong 10 Tf 20 100 Td (words) Tj ET")] * 30))
+    code, out, err = run("read", missing)
+    check("a font that is not there", code == 6 and err.count("is not in the page resources") == 1 and "pages 1-30: font 'Arial?was?" in err and "was replaced" not in out + err, (out[:500], err))
+    record = json.loads(run("text", missing, "--jsonl")[1].splitlines()[0])
+    check("nor in JSON", "was replaced" not in record["error"]["message"] and "'Arial?was?" in record["error"]["message"], record)
     ceiling()
     faults()
     print(f"cli tests: {passed} passed")

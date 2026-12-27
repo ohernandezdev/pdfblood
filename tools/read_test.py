@@ -194,7 +194,7 @@ def main() -> None:
     # words that nobody can see: how many and where is said once, and a search says that they match, without showing them
     hidden = str(CASES / "H2-hidden.pdf")
     code, out, err = run("read", hidden)
-    check("left out text is said", code == 0 and re.search(r"^<!-- \d+ characters that cannot be seen on the page were left out .*On pages 1-12 -->$", out, re.M), out[:900])
+    check("left out text is said", code == 0 and re.search(r"^<!-- \d+ characters that cannot be seen on the page were left out .*, on pages 1-12 -->$", out, re.M), out[:900])
     check("and once on standard error", len(err.splitlines()) == 1 and "cannot be seen" in err, err)
     code, out, _ = run("read", hidden, "--find", "UNPAINTED")
     check("a match in left out text", "1 match is in text that cannot be seen on the page and is not below, on page 5." in out and "Unpainted" not in out and "no match" in out, out)

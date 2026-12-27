@@ -107,7 +107,8 @@ file well formed, such as a letter lost inside a string, cannot be told from the
 What is odd but complete is not reported as damage: an annotation that the file names and does not have, padding between
 the parts of a page, or a character map with wrong counts whose characters are all there. Zeros in a string and operands to
 spare are only damage where no checksum says that they were written so. Notes that a reader should know, such as text on
-layers that are switched off, go to standard error and leave the status at 0.
+layers that are switched off, go to standard error and leave the status at 0. Each kind of note is said once for a file,
+with its pages and how often. A name from the file, such as that of a font, stands in quotes there, short and without blanks.
 
 | Status | Meaning |
 |---|---|
@@ -118,6 +119,7 @@ layers that are switched off, go to standard error and leave the status at 0.
 | 4 | not a readable PDF, or too big |
 | 5 | encrypted and not opened |
 | 6 | the run finished but something is missing |
+| 7 | pdfblood itself failed on a file: a fault to report; the other files were read |
 
 With several files the status is 0 if all went well, 6 if something failed but something was produced, and the first
 failure's status if nothing was.
@@ -299,15 +301,18 @@ use it up has the rest of them judged by their size.
 Memory: what is kept of one file is bounded by its size, 128 MB for a small one; the check fails if a hostile input takes
 400 MB beyond the file itself. Should that ever not hold, the program has a ceiling of its own: 2 GB (more for files over
 340 MB, never over three quarters of the machine's memory), or what `--max-memory` says. The file that reaches it ends
-with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual;
-to have the memory back the program replaces itself by a new process. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
+with an error and status 6, what was written of it stands and its JSON is closed, and the other files are read as usual.
+
+The files are read by a second process whose output goes through the first. So a fault of pdfblood that ends it (status 7)
+costs the file that caused it and no other, and no line is lost or written twice. With `--jobs N` the files share one limit: each has a small part of it, a file that needs
 more waits for its turn and is then read alone, and at most 16 are worked on at once. All the hostile inputs together take
 under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. The cryptography used to open encrypted files is
 unaudited.
 
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
 damages bytes of good files and lists every run that loses text without saying so. `fuzz.py --drawn` makes pages crowded
-with rules, shades and words, and `fuzz.py --pictures` damages pictures.
+with rules, shades and words, `fuzz.py --numbers` puts numbers of any size into content, matrices, boxes and fonts, and
+`fuzz.py --pictures` damages pictures.
 
 The picture decoders are tested sample by sample: `tests/pictures` holds small pictures in every codec beside the samples
 they must give, which are the picture that went in or what libjpeg-turbo and OpenJPEG make of the file.
