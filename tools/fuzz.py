@@ -822,7 +822,11 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
     doc = Doc(clone(doc.objects), doc.root)
     for _ in range(rng.choice([0, 1, 1, 2, 3, 6, 15])):
         rng.choice([damage_value, damage_value, damage_stream, damage_stream, damage_objects])(doc, rng)
-    data = write_doc(doc, rng)
+    try:
+        data = write_doc(doc, rng)
+    except RecursionError:
+        # nested deeper than Python writes: the arrays of `odd_value` cover depth
+        data = write_doc(docs[0], rng)
     if len(data) > 20_000_000:
         # copies of copies: only slow
         data = data[:20_000_000]
