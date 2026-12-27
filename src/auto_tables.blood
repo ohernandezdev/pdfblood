@@ -746,6 +746,8 @@ priv struct Looks {
     /// Segments that are lines of paragraphs, and all of them.
     prose: u64
     segs: u64
+    /// Cells that open with a bullet.
+    bullets: u64
     /// Rows as drawn, before the text cut them.
     bands: u64
     /// Merged cells that hold about as many lines as they have rows.
@@ -1102,7 +1104,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     let area = build_region(ink, vertical, atoms_inside(ink, reach, taken))
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), bands: 0, lumps: 0 }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), bullets: 0, bands: 0, lumps: 0 }
     let same: Vec<Member> = []
     for m in members {
         same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
@@ -1409,6 +1411,16 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
                 looks.chars += chars
                 looks.longest = std.num.max(looks.longest, chars)
                 if chars > 0 {
+                    let opening = true
+                    for m in mine {
+                        if opening && m.from >= c && m.from < c_end {
+                            let a = area.atoms[area.segs[m.seg].from]
+                            if is_bullet(ink.text.view_of()[a.at..a.at + a.len]) {
+                                looks.bullets += 1
+                            }
+                            opening = false
+                        }
+                    }
                     looks.filled += 1
                     filled_in[r] += 1
                     if values {
@@ -2133,6 +2145,33 @@ priv fn agreement(mut values: Vec<f64>, slack: f64) -> f64 {
     best.to_f64() / values.len().to_f64()
 }
 
+/// Whether `7.4` comes after `7.3`: the numbers of steps or titles.
+priv fn is_step(ink: Ink, a: Atom, before: Atom) -> bool {
+    if a.len < 3 || a.len > 6 || before.len < 3 || before.len > 6 {
+        return false
+    }
+    let split = a.len
+    for i in 0..a.len {
+        let c = ink.text[a.at + i]
+        if c == '.' {
+            split = i
+        } else if !is_digit(c) {
+            return false
+        }
+    }
+    if split == a.len || split >= before.len {
+        return false
+    }
+    for i in 0..=split {
+        if ink.text[a.at + i] != ink.text[before.at + i] {
+            return false
+        }
+    }
+    let n = small_number(ink.text.view_of()[a.at + split + 1..a.at + a.len])
+    let m = small_number(ink.text.view_of()[before.at + split + 1..before.at + before.len])
+    n > 0 && n == m + 1
+}
+
 /// The value of a text of one to three figures; 0 for any other.
 priv fn small_number(t: [u8]) -> u64 {
     if t.len() > 3 {
@@ -2156,10 +2195,11 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
         let lefts: Vec<f64> = []
         let rights: Vec<f64> = []
         let middles: Vec<f64> = []
-        let numbers = true
+        let numbers: u64 = 0
         // `4`, `5`, `6`: the numbers of the lines
         let counting = c == 0
         let count: u64 = 0
+        let step = Atom { x0: 0.0, x1: 0.0, top: 0.0, bottom: 0.0, at: 0, len: 0, count: 0, advance: 0.0, value: false, first: 0 }
         for p in spots {
             if p.from != c || p.to != c {
                 continue
@@ -2169,7 +2209,10 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
             rights.push(s.x1)
             middles.push((s.core + s.x1) * 0.5)
             let a = area.atoms[s.from]
-            numbers = numbers && s.to - s.from == 1 && is_enumerator(ink.text.view_of()[a.at..a.at + a.len])
+            if s.to - s.from == 1 && (is_enumerator(ink.text.view_of()[a.at..a.at + a.len]) || is_step(ink, a, step)) {
+                numbers += 1
+            }
+            step = a
             let n = if s.to - s.from == 1 { small_number(ink.text.view_of()[a.at..a.at + a.len]) } else { 0u64 }
             counting = counting && n > 0 && (count == 0 || n == count + 1)
             count = n
@@ -2177,14 +2220,15 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
         if lefts.len() < 2 {
             continue
         }
-        if numbers || counting && lefts.len() >= 3 {
+        if numbers * 10 >= lefts.len() * 6 || counting && lefts.len() >= 3 {
             looks.numbering += 1
         }
         judged += 1
         let slack = 0.5 * height
         let share = std.f64.max(agreement(mut lefts, slack), std.f64.max(agreement(mut rights, slack), agreement(mut middles, slack)))
         // half the cells on one line is what indented labels and headings over figures leave
-        if share >= 0.5 {
+        // and so are labels indented by steps, where other columns are there to judge by
+        if share >= 0.5 || c == 0 && columns >= 3 && share >= 0.25 {
             good += 1
         }
     }
@@ -2205,7 +2249,7 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
             looks.tangled += 1
         }
     }
-    for p in mark_prose(area) {
+    for p in mark_prose(ink, area) {
         if p {
             looks.prose += 1
         }
@@ -2388,6 +2432,33 @@ priv fn is_contents(ink: Ink, atoms: Vec<Atom>, two: bool) -> bool {
     numbers >= (if two || part > 0 { 2u64 } else { 5u64 }) && numbers * 10 >= area.lines.len() * 6 && texts * 10 >= numbers * 9
 }
 
+/// Whether two texts or more of the first line of a region have a rule of their own under them.
+priv fn heading_ruled(area: Region, horizontal: Vec<Edge>, box: Box4) -> bool {
+    for l in area.lines {
+        let ruled: u64 = 0
+        let any = false
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            if y < box.y0 || y >= box.y1 || s.x0 < box.x0 || s.x1 > box.x1 {
+                continue
+            }
+            any = true
+            for h in horizontal {
+                let under = h.pos > s.bottom - 3.0 && h.pos < s.bottom + 0.6 * (s.bottom - s.top)
+                if under && h.start < s.x0 + 3.0 && h.end > s.x1 - 3.0 && h.end - h.start < 0.8 * (box.x1 - box.x0) {
+                    ruled += 1
+                    break
+                }
+            }
+        }
+        if any {
+            return ruled >= 2
+        }
+    }
+    false
+}
+
 /// Whether rows found by their alignment alone are a table. Stricter: nothing drawn vouches for it.
 priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     if l.rows < 2 || l.cols < 2 || l.rows * l.cols < 6 || l.cols - l.numbering < 2 {
@@ -2432,7 +2503,7 @@ priv fn step_of(area: Region, chain: Vec<u64>, i: u64) -> f64 {
 
 /// Marks the segments that are lines of paragraphs: three or more, one under the other, each broken
 /// where the next word would not have fitted.
-priv fn mark_prose(area: Region) -> Vec<bool> {
+priv fn mark_prose(ink: Ink, area: Region) -> Vec<bool> {
     let n = area.segs.len()
     let prose: Vec<bool> = Vec.filled(n, false)
     let below: Vec<u64> = Vec.filled(n, n)
@@ -2523,7 +2594,17 @@ priv fn mark_prose(area: Region) -> Vec<bool> {
                 }
             }
             // nor is a line shorter than in the narrowest newspaper column
-            if to - from >= least && words >= each * (to - from) && chars >= 20 * (to - from) {
+            // lines that all begin with a capital or a figure are entries, not sentences
+            let small: u64 = 0
+            for j in from + 1..=to {
+                if j < chain.len() {
+                    let b = ink.text[area.atoms[area.segs[chain[j]].from].at]
+                    if b >= 'a' && b <= 'z' || b >= 0x80 {
+                        small += 1
+                    }
+                }
+            }
+            if to - from >= least && words >= each * (to - from) && chars >= 20 * (to - from) && small * 5 >= to - from {
                 for j in from..=to {
                     if j < chain.len() {
                         prose[chain[j]] = true
@@ -2612,9 +2693,16 @@ priv fn close_rules(ink: Ink, area: Region, prose: Vec<bool>, mut vertical: Vec<
 }
 
 /// Whether a line of text between two heights goes on through the upright rules in it, with no more
-/// than a word space at each: the rules are not those of columns.
-priv fn reads_across(area: Region, h: Edge, y0: f64, y1: f64) -> bool {
+/// than a word space at each, or is a title: the rules are not those of columns.
+priv fn reads_across(ink: Ink, area: Region, h: Edge, y0: f64, y1: f64) -> bool {
     for l in area.lines {
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            if y > y0 && y < y1 && s.x0 >= h.start - 3.0 && s.x0 < h.start + 2.0 * (s.bottom - s.top) && opens_title(ink, area, s) {
+                return true
+            }
+        }
         for k in l.0 + 1..l.1 {
             let a = area.segs[k - 1]
             let b = area.segs[k]
@@ -2629,7 +2717,7 @@ priv fn reads_across(area: Region, h: Edge, y0: f64, y1: f64) -> bool {
 
 /// Closes columns that run on below the last rule across them, or above the first: a table that goes
 /// on over the page is often left open there.
-priv fn close_columns(area: Region, mut vertical: Vec<Edge>, mut horizontal: Vec<Edge>) {
+priv fn close_columns(ink: Ink, area: Region, mut vertical: Vec<Edge>, mut horizontal: Vec<Edge>) {
     if horizontal.len() > 4000 || vertical.len() > 4000 {
         return
     }
@@ -2659,7 +2747,7 @@ priv fn close_columns(area: Region, mut vertical: Vec<Edge>, mut horizontal: Vec
                     break
                 }
             }
-            if last && !reads_across(area, h, std.f64.min(reach, h.pos), std.f64.max(reach, h.pos)) {
+            if last && !reads_across(ink, area, h, std.f64.min(reach, h.pos), std.f64.max(reach, h.pos)) {
                 rules.push(Edge { pos: reach, start: h.start, end: h.end })
                 for x in [h.start, h.end] {
                     sides.push(Edge { pos: x, start: std.f64.min(reach, h.pos), end: std.f64.max(reach, h.pos) })
@@ -2679,6 +2767,26 @@ priv fn close_columns(area: Region, mut vertical: Vec<Edge>, mut horizontal: Vec
             vertical.push(s)
         }
     }
+}
+
+/// Whether a text is a caption (`Table 4`) or a numbered title (`7.4 Thermal information`).
+priv fn opens_title(ink: Ink, area: Region, s: Seg) -> bool {
+    let a = area.atoms[s.from]
+    if opens_caption(ink, a) {
+        return true
+    }
+    if s.to - s.from < 2 || area.atoms[s.from + 1].value || a.len < 3 || !is_digit(ink.text[a.at]) {
+        return false
+    }
+    let dots: u64 = 0
+    for i in a.at..a.at + a.len {
+        if ink.text[i] == '.' {
+            dots += 1
+        } else if !is_digit(ink.text[i]) {
+            return false
+        }
+    }
+    dots >= 1 && is_digit(ink.text[a.at + a.len - 1]) && a.len <= 5
 }
 
 /// Whether vertical rules close a band at both ends.
@@ -2719,6 +2827,19 @@ priv fn belong(ink: Ink, area: Region, prose: Vec<bool>, above: Edge, below: Edg
             }
         }
         let alone = within_ends == 1
+        if within_ends > 0 && lines == 0 {
+            // a caption or a numbered title opens the band: another table begins here
+            for k in l.0..l.1 {
+                let s = area.segs[k]
+                if s.x1 < above.start || s.x0 > above.end {
+                    continue
+                }
+                if within_ends <= 2 && s.x0 < above.start + 2.0 * (s.bottom - s.top) && opens_title(ink, area, s) {
+                    return false
+                }
+                break
+            }
+        }
         for k in l.0..l.1 {
             let s = area.segs[k]
             if s.x1 < above.start || s.x0 > above.end {
@@ -3153,6 +3274,12 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
         let most = first.to - first.from
         let j = i + 1
         let stray: u64 = 0
+        // lines of several parts so far, and the last one before a line on its own
+        let rows: u64 = 1
+        let safe: u64 = 0
+        let held: u64 = 0
+        // a line on its own, set apart, since the last of several parts
+        let parted = false
         while j < pieces.len() && pieces[j].lane == first.lane && !pieces[j].prose && stray <= 2 && j - last <= 8 {
             let p = pieces[j]
             let height = p.bottom - p.top
@@ -3165,6 +3292,7 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
                 if is_sentence(ink, area, area.segs[p.from], text_columns(run.view_of())) {
                     break
                 }
+                parted = parted || gap > 0.8 * height
                 // more lines of one cell are no reason to stop, other lines are
                 if !continues_cell(area.segs[p.from], text_columns(run.view_of())) {
                     stray += 1
@@ -3198,6 +3326,17 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             if columns < 2 || columns * 10 < best * 6 {
                 break
             }
+            if parted && rows >= 3 {
+                safe = last
+                held = text_columns(run.view_of()).len()
+            }
+            // after a line on its own, more columns than before: the headings of the next table
+            if safe > i && last - safe <= 4 && rows >= 3 && columns >= held + 2 {
+                last = safe
+                run = run_after(area, pieces, i, last)
+                break
+            }
+            rows += 1
             // headings set beside their columns look like more of them than there are
             most = std.num.max(most, p.to - p.from)
             best = std.num.max(best, std.num.min(columns, most))
@@ -3206,6 +3345,7 @@ priv fn open_regions(ink: Ink, area: Region, prose: Vec<bool>) -> Vec<Box4> {
             }
             last = j
             stray = 0
+            parted = false
             j += 1
         }
         // a first line that is one of a paragraph goes
@@ -3307,7 +3447,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, bands: 0, lumps: 0 }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, bullets: 0, bands: 0, lumps: 0 }
 }
 
 /// The page's drawn edges, snapped and joined as the settings say.
@@ -3449,12 +3589,12 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         }
         let area = build_region(ink, lined.vertical, move atoms)
         let none: Vec<bool> = []
-        for box in open_regions(ink, area, mark_prose(area)) {
+        for box in open_regions(ink, area, mark_prose(ink, area)) {
             let looks = no_looks()
             let chars_of: Vec<(u32, u32)> = []
             let mine = banded(box, lined.horizontal)
             let made = refine(ink, none, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
-            if is_open_table(looks, mine.len() > 1) {
+            if is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) {
                 shown.push((box_of(made.view_of()), looks.rows))
             }
         }
@@ -3513,7 +3653,7 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         }
     }
     let area = build_region(ink, lined.vertical, move rest)
-    let prose = mark_prose(area)
+    let prose = mark_prose(ink, area)
     let none: Vec<bool> = []
     for box in open_regions(ink, area, prose) {
         let mine = banded(box, lined.horizontal)
@@ -3522,11 +3662,11 @@ priv fn upright_tables(page: PageContent, settings: TableSettings, rules: Rules)
         // a table found inside this one was a part of it
         let over = overlaps_table(found, box)
         let made = refine(ink, if over { none } else { taken }, lined.vertical, lined.horizontal, mine.view_of(), true, mut looks, mut chars_of)
-        // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1)}"
+        // DBG "open ${box.x0} ${box.y0} ${box.x1} ${box.y1} bands ${mine.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} values ${looks.values} full ${looks.full_rows} longest ${looks.longest} chars ${looks.chars} aligned ${looks.aligned} tangled ${looks.tangled}/${looks.lines} prose ${looks.prose}/${looks.segs} num ${looks.numbering} ok ${is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box))}"
         if in_figure(page, box, looks) || looks.rows == 2 && goes_beyond_text(area, box) || plotted(page, box) && looks.filled * 10 < looks.cells * 9 || drawn_over(page, box) && looks.filled * 10 < looks.cells * 8 {
             continue
         }
-        if !is_open_table(looks, mine.len() > 1) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
+        if !is_open_table(looks, mine.len() > 1 || heading_ruled(area, lined.horizontal, box)) || is_contents(ink, atoms_inside(ink, box, taken), looks.cols == 2) || over && !replaces(mut found, box_of(made.view_of()), looks.rows) {
             continue
         }
         fill_table(page, centres, made.view_of(), chars_of, settings, rules, mut found, mut work)?
@@ -3689,7 +3829,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         all.push(a)
     }
     let whole = build_region(ink, edges.vertical, move all)
-    let prose = mark_prose(whole)
+    let prose = mark_prose(ink, whole)
     let vertical: Vec<Edge> = []
     for v in edges.vertical {
         vertical.push(v)
@@ -3700,7 +3840,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
     for h in edges.horizontal {
         horizontal.push(h)
     }
-    close_columns(whole, mut vertical, mut horizontal)
+    close_columns(ink, whole, mut vertical, mut horizontal)
     vertical.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
     horizontal.sort_by { a, b => if a.pos != b.pos { order_of(a.pos, b.pos) } else { order_of(a.start, b.start) } }
     let grid = Grid {}
@@ -3719,8 +3859,8 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
             boxes.push(box_of(members[span.from..span.to]))
         }
     }
-    for span in grouped.1 {
-        let trimmed = drop_captions(ink, whole, edges.vertical, members[span.from..span.to])
+    for part in split_at_titles(ink, whole, edges.vertical, members, grouped.1) {
+        let trimmed = drop_captions(ink, whole, edges.vertical, part.view_of())
         extend_rows(ink, whole, prose, boxes, mut trimmed)
         let looks = no_looks()
         let open = is_open_grid(trimmed.view_of())
@@ -3729,6 +3869,9 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         let box = box_of(made.view_of())
         // DBG "ruled shaded $shaded ${box.x0} ${box.y0} ${box.x1} ${box.y1} open $open drawn ${trimmed.len()} rows ${looks.rows} cols ${looks.cols} filled ${looks.filled}/${looks.cells} full ${looks.full_rows} cov ${looks.covered} longest ${looks.longest} ok ${is_ruled_table(looks, open, shaded)} part ${is_part(whole, prose, edges.horizontal, box)} beyond ${goes_beyond(whole, prose, box)}"
         if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
+            continue
+        }
+        if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 {
             continue
         }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
@@ -4007,6 +4150,55 @@ priv fn keeps_columns(columns: Vec<Strip>, parts: Vec<Seg>) -> bool {
         }
     }
     used.len() >= 2 && used.len() * 2 >= columns.len() && good * 10 >= parts.len() * 6
+}
+
+/// The cells of each group, cut in two where a caption or a numbered title stands in a band that
+/// nothing closes at its sides: two tables whose rules came near.
+priv fn split_at_titles(ink: Ink, area: Region, vertical: Vec<Edge>, members: [Member], spans: Vec<Span>) -> Vec<Vec<Member>> {
+    let out: Vec<Vec<Member>> = []
+    for span in spans {
+        let box = box_of(members[span.from..span.to])
+        let cuts: Vec<Box4> = []
+        for i in span.from..span.to {
+            let m = members[i]
+            if m.x1 - m.x0 < 0.95 * (box.x1 - box.x0) || m.top < box.y0 + 1.0 || m.bottom > box.y1 - 1.0 {
+                continue
+            }
+            if is_closed(vertical, Edge { pos: m.top, start: m.x0, end: m.x1 }, Edge { pos: m.bottom, start: m.x0, end: m.x1 }) {
+                continue
+            }
+            for l in area.lines {
+                let s = area.segs[l.0]
+                for k in l.0..l.1 {
+                    if area.segs[k].x0 >= box.x0 - 3.0 {
+                        s = area.segs[k]
+                        break
+                    }
+                }
+                let y = (s.top + s.bottom) * 0.5
+                if y >= m.top && y < m.bottom && s.x0 < box.x0 + 2.0 * (s.bottom - s.top) && opens_title(ink, area, s) {
+                    cuts.push(Box4 { x0: m.x0, y0: m.top, x1: m.x1, y1: m.bottom })
+                    break
+                }
+            }
+        }
+        cuts.push(Box4 { x0: box.x0, y0: box.y1, x1: box.x1, y1: box.y1 })
+        cuts.sort_by { a, b => order_of(a.y0, b.y0) }
+        let from = box.y0
+        for c in cuts {
+            let part: Vec<Member> = []
+            for i in span.from..span.to {
+                if members[i].top >= from - 0.5 && members[i].bottom <= c.y0 + 0.5 {
+                    part.push(members[i])
+                }
+            }
+            if part.len() > 0 {
+                out.push(part)
+            }
+            from = c.y1
+        }
+    }
+    out
 }
 
 /// Drops the cells at the top and the bottom that reach from side to side and hold several lines:
