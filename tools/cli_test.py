@@ -271,9 +271,8 @@ def faults() -> None:
 
 def unreadable() -> None:
     """Why a file cannot be read, with its name, and what to try as a plain line."""
-    folder = WORK / "unreadable"
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir()
+    # outside the package directory: the compiler refuses a package that holds links
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-cli-"))
     (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
     (folder / "closed.pdf").chmod(0)
     (folder / "link.pdf").symlink_to("nowhere.pdf")
@@ -301,6 +300,7 @@ def unreadable() -> None:
         code, err = told("text", "shut")
         check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
     (folder / "shut").chmod(0o700)
+    shutil.rmtree(folder)
 
 
 def main() -> None:
