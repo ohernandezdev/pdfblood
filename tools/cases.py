@@ -173,6 +173,10 @@ def better_cases() -> None:
 def damaged_cases() -> None:
     # reading /Length has the file scanned again, which leaves fewer objects than the one being read
     text("X1-rescan-shrinks", "mid-line")
+    # a ToUnicode map that does not inflate: both pages that use the font say so
+    for number in ("1", "2"):
+        got = page("X2-damaged-tounicode", "text", "--pages", number, status=6)
+        check(f"X2 page {number}", got.get("error", {}).get("code") == "damaged_stream", got)
 
 
 def table_cases() -> None:
