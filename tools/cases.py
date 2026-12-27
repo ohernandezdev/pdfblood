@@ -593,6 +593,8 @@ def engine_cases() -> None:
     words = [w["text"] for w in page("E19-stamps", "words").get("words", [])]
     check("E19 words", words == " ".join(rows + stamps).split(), words)
     text("E20-signature", "Yours truly,\nFor Example Networks Limited\nGrace Hopper\nSecretary\nGRACE\nHOPPER\nDigitally signed by\nGRACE HOPPER\nDate: 2021.11.20")
+    words = [w["text"] for w in page("E20-signature", "words").get("words", [])]
+    check("E20 letters of one size together", words[9:15] == ["GRACE", "HOPPER", "Digitally", "signed", "by", "GRACE"], words)
     text("E21-in-line", "Name: Ada Lovelace Date: 1843\nTotal 12 EUR", "Name: Date:\nTotal EUR")
     text("E25-marks-again", "The page itself\nExample Reporting, Inc. 7\nSpringfield", "The page itself")
 
