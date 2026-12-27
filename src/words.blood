@@ -1,0 +1,486 @@
+// Characters into words.
+namespace pdfblood
+
+/// The word and text settings, under pdfplumber's names.
+pub struct WordSettings {
+    x_tolerance: f64 = 3.0
+    y_tolerance: f64 = 3.0
+    x_tolerance_ratio: Option<f64> = Option.None
+    /// Whether the user chose the horizontal tolerance.
+    x_tolerance_set: bool = false
+    keep_blank_chars: bool = false
+    use_text_flow: bool = false
+    split_at_punctuation: str = ""
+    expand_ligatures: bool = true
+    layout: bool = false
+    x_density: f64 = 7.25
+    y_density: f64 = 13.0
+}
+
+pub struct Word {
+    at: u64
+    len: u64
+    x0: f64
+    x1: f64
+    top: f64
+    bottom: f64
+    upright: bool
+    direction: u8
+    /// The word's characters: `count` entries of `WordList.members` from `first`.
+    first: u64
+    count: u64
+}
+
+pub struct WordList {
+    words: Vec<Word> = []
+    text: Vec<u8> = []
+    members: Vec<u32> = []
+}
+
+pub const PUNCTUATION: str = "!\"#$$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+pub const SAME: f64 = 0.000000001
+
+/// Python's `str.isspace` over UTF-8 text: false for the empty string.
+pub fn is_blank(t: [u8]) -> bool {
+    if t.len() == 0 {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i >= t.len() {
+            break true
+        }
+        let c = t[i]
+        if c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) {
+            continue(i + 1)
+        }
+        if c < 0x80 {
+            break false
+        }
+        let second = if i + 1 < t.len() { t[i + 1] } else { 0 }
+        let third = if i + 2 < t.len() { t[i + 2] } else { 0 }
+        if c == 0xc2 && (second == 0x85 || second == 0xa0) {
+            continue(i + 2)
+        }
+        if c == 0xe1 && second == 0x9a && third == 0x80 {
+            continue(i + 3)
+        }
+        if c == 0xe2 && second == 0x80 && ((third >= 0x80 && third <= 0x8a) || third == 0xa8 || third == 0xa9 || third == 0xaf) {
+            continue(i + 3)
+        }
+        if c == 0xe2 && second == 0x81 && third == 0x9f {
+            continue(i + 3)
+        }
+        if c == 0xe3 && second == 0x80 && third == 0x80 {
+            continue(i + 3)
+        }
+        break false
+    }
+}
+
+priv fn substring_of(t: [u8], of: str) -> bool {
+    let n = t.len()
+    if n == 0 {
+        return true
+    }
+    if n > of.len() {
+        return false
+    }
+    for i in 0..of.len() - n + 1 {
+        let same = true
+        for k in 0..n {
+            if of.byte(i + k) != t[k] {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+/// Appends `t`, spelling the Latin ligatures out.
+priv fn push_expanded(mut out: Vec<u8>, t: [u8]) {
+    let n = t.len()
+    let i: u64 = 0
+    while i < n {
+        if t[i] == 0xef && i + 2 < n && t[i + 1] == 0xac && t[i + 2] >= 0x80 && t[i + 2] <= 0x86 {
+            let spelled: [str; 7] = ["ff", "fi", "fl", "ffi", "ffl", "st", "st"]
+            let s = spelled[(t[i + 2] - 0x80).to_u64()]
+            for k in 0..s.len() {
+                out.push(s.byte(k))
+            }
+            i += 3
+        } else {
+            out.push(t[i])
+            i += 1
+        }
+    }
+}
+
+priv fn text_of(pool: [u8], c: Char) -> [u8] from { pool } {
+    pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+}
+
+// ---- Which characters take part ----
+
+priv fn text_hash(t: [u8], font: u32) -> u64 {
+    let h: u64 = 1469598103934665603
+    for b in t {
+        h = (h ^ b.to_u64()).wrapping_mul(1099511628211)
+    }
+    (h ^ font.to_u64()).wrapping_mul(1099511628211)
+}
+
+@derive(Copy)
+priv struct Twin {
+    hash: u64
+    top: f64
+    x0: f64
+    index: u32
+}
+
+/// Marks the glyphs drawn again within about a point of the same glyph (fake bold).
+priv fn mark_doubles(chars: [Char], pool: [u8], mut skip: Vec<bool>) {
+    let order: Vec<Twin> = []
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if c.len > 0 {
+            order.push(Twin { hash: text_hash(text_of(pool, c), c.font), top: c.top, x0: c.x0, index: i.to_u32() })
+        }
+    }
+    order.sort_by { a, b =>
+        if a.hash != b.hash {
+            a.hash.cmp(b.hash)
+        } else if a.top < b.top {
+            std.Ordering.Less
+        } else if a.top > b.top {
+            std.Ordering.Greater
+        } else if a.x0 < b.x0 {
+            std.Ordering.Less
+        } else if a.x0 > b.x0 {
+            std.Ordering.Greater
+        } else {
+            a.index.cmp(b.index)
+        }
+    }
+    for i in 0..order.len() {
+        let a = chars[order[i].index.to_u64()]
+        let j = i + 1
+        let looked: u64 = 0
+        while j < order.len() && looked < 400 && order[j].hash == order[i].hash && order[j].top - order[i].top <= 1.0 {
+            let b = chars[order[j].index.to_u64()]
+            looked += 1
+            j += 1
+            // closer than a fraction of the glyph, so real double letters stay
+            let across = std.f64.min(1.0, 0.45 * (a.x1 - a.x0))
+            if std.f64.abs(a.x0 - b.x0) < across && std.f64.abs(a.top - b.top) <= std.f64.min(1.0, 0.2 * a.size) && a.size == b.size && a.font == b.font && a.direction == b.direction && std.bytes.eq(text_of(pool, a), text_of(pool, b)) {
+                let later = if order[i].index > order[j - 1].index { order[i].index } else { order[j - 1].index }
+                skip[later.to_u64()] = true
+            }
+        }
+    }
+}
+
+// ---- Words ----
+
+/// A character in the frame of its writing direction: `u` runs along the line, `v` across.
+@derive(Copy)
+priv struct Placed {
+    u0: f64
+    u1: f64
+    v0: f64
+    v1: f64
+    index: u32
+    group: u32
+    script: bool
+}
+
+/// The frame a run is read in: compat reads by uprightness, else by the writing direction.
+priv fn frame_of(c: Char, directional: bool) -> u8 {
+    if directional && c.direction < 4 {
+        c.direction
+    } else if c.upright {
+        4
+    } else {
+        5
+    }
+}
+
+priv fn place(c: Char, frame: u8, index: u64) -> Placed {
+    let i = index.to_u32()
+    if frame == 0 || frame == 4 {
+        Placed { u0: c.x0, u1: c.x1, v0: c.top, v1: c.bottom, index: i, group: 0, script: false }
+    } else if frame == 2 {
+        Placed { u0: 0.0 - c.x1, u1: 0.0 - c.x0, v0: 0.0 - c.bottom, v1: 0.0 - c.top, index: i, group: 0, script: false }
+    } else if frame == 1 {
+        Placed { u0: 0.0 - c.bottom, u1: 0.0 - c.top, v0: c.x0, v1: c.x1, index: i, group: 0, script: false }
+    } else if frame == 3 {
+        Placed { u0: c.top, u1: c.bottom, v0: 0.0 - c.x1, v1: 0.0 - c.x0, index: i, group: 0, script: false }
+    } else {
+        // not upright: down the page, lines from the left
+        Placed { u0: c.top, u1: c.bottom, v0: c.x0, v1: c.x1, index: i, group: 0, script: false }
+    }
+}
+
+priv fn compare_f64(a: f64, b: f64) -> std.Ordering {
+    if a < b {
+        std.Ordering.Less
+    } else if a > b {
+        std.Ordering.Greater
+    } else {
+        std.Ordering.Equal
+    }
+}
+
+/// Gives each placed character its line: values more than `tolerance` above the one before start
+/// a new line. Leaves the slice ordered by line, then along it.
+priv fn group_lines(mut run: Vec<Placed>, tolerance: f64, vertical: bool) {
+    run.sort_by { a, b => if a.v0 != b.v0 { compare_f64(a.v0, b.v0) } else { a.index.cmp(b.index) } }
+    let group: u32 = 0
+    let previous: f64 = 0.0
+    for i in 0..run.len() {
+        let v = run[i].v0
+        if i > 0 && v > previous + tolerance {
+            group += 1
+        }
+        previous = v
+        run[i].group = group
+    }
+    order_lines(mut run, vertical)
+}
+
+priv fn order_lines(mut run: Vec<Placed>, vertical: bool) {
+    run.sort_by { a, b =>
+        if a.group != b.group {
+            a.group.cmp(b.group)
+        } else if a.u0 != b.u0 {
+            compare_f64(a.u0, b.u0)
+        } else if vertical && a.u1 != b.u1 {
+            compare_f64(a.u1, b.u1)
+        } else {
+            a.index.cmp(b.index)
+        }
+    }
+}
+
+/// Moves a line of small glyphs that touch larger ones above or below (subscripts, superscripts)
+/// into that line. `run` is ordered by line, then along it.
+priv fn join_scripts(mut run: Vec<Placed>, chars: [Char], pool: [u8]) {
+    let starts: Vec<u64> = []
+    for i in 0..run.len() {
+        if i == 0 || run[i].group != run[i - 1].group {
+            starts.push(i)
+        }
+    }
+    starts.push(run.len())
+    if starts.len() < 3 {
+        return
+    }
+    let lines = starts.len() - 1
+    let moved = false
+    for line in 0..lines {
+        let from = starts[line]
+        let to = starts[line + 1]
+        if to - from > 64 {
+            continue
+        }
+        let targets: [u64; 2] = [line + 1, if line == 0 { lines } else { line - 1 }]
+        for t in targets {
+            if t >= lines || run[starts[t]].group == run[from].group || starts[t + 1] - starts[t] > 100_000 {
+                continue
+            }
+            if attaches(run.view_of(), from, to, starts[t], starts[t + 1], chars, pool) {
+                let group = run[starts[t]].group
+                for i in from..to {
+                    run[i].group = group
+                    run[i].script = true
+                }
+                moved = true
+                break
+            }
+        }
+    }
+    if moved {
+        order_lines(mut run, false)
+    }
+}
+
+/// Whether every visible glyph of line `from..to` is a script of a glyph in `base_from..base_to`,
+/// or follows one that is.
+priv fn attaches(run: [Placed], from: u64, to: u64, base_from: u64, base_to: u64, chars: [Char], pool: [u8]) -> bool {
+    let any = false
+    let last_end: f64 = 0.0
+    let chained = false
+    for i in from..to {
+        let s = run[i]
+        let c = chars[s.index.to_u64()]
+        if is_blank(text_of(pool, c)) {
+            continue
+        }
+        let height = s.v1 - s.v0
+        if height <= 0.0 {
+            return false
+        }
+        if chained && s.u0 - last_end < 0.3 * height && s.u0 >= last_end - height {
+            last_end = s.u1
+            continue
+        }
+        // bases are ordered along the line: look around the script's position
+        let low = base_from
+        let high = base_to
+        while low < high {
+            let mid = (low + high) / 2
+            if run[mid].u0 < s.u0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let found = false
+        let first = if low > base_from + 4 { low - 4 } else { base_from }
+        let last = if low + 4 < base_to { low + 4 } else { base_to }
+        for k in first..last {
+            let b = run[k]
+            let tall = b.v1 - b.v0
+            if height >= 0.85 * tall || is_blank(text_of(pool, chars[b.index.to_u64()])) {
+                continue
+            }
+            let overlap = std.f64.min(s.v1, b.v1) - std.f64.max(s.v0, b.v0)
+            let beside = std.f64.abs(s.u0 - b.u1) < 0.2 * tall || std.f64.abs(b.u0 - s.u1) < 0.2 * tall
+            if beside && overlap >= 0.4 * height {
+                found = true
+                break
+            }
+        }
+        if !found {
+            return false
+        }
+        any = true
+        chained = true
+        last_end = s.u1
+    }
+    any
+}
+
+priv fn WordList.close(mut list: WordList, chars: [Char], pool: [u8], first: u64, expand: bool) {
+    let count = list.members.len() - first
+    if count == 0 {
+        return
+    }
+    let at = list.text.len()
+    let head = chars[list.members[first].to_u64()]
+    let x0 = head.x0
+    let x1 = head.x1
+    let top = head.top
+    let bottom = head.bottom
+    for k in first..list.members.len() {
+        let c = chars[list.members[k].to_u64()]
+        x0 = std.f64.min(x0, c.x0)
+        x1 = std.f64.max(x1, c.x1)
+        top = std.f64.min(top, c.top)
+        bottom = std.f64.max(bottom, c.bottom)
+        if expand {
+            push_expanded(mut list.text, text_of(pool, c))
+        } else {
+            for i in c.at.to_u64()..c.at.to_u64() + c.len.to_u64() {
+                list.text.push(pool[i])
+            }
+        }
+    }
+    list.words.push(Word { at, len: list.text.len() - at, x0, x1, top, bottom, upright: head.upright, direction: head.direction, first, count })
+}
+
+/// Words of `chars`, in reading order: runs in content order, lines within a run.
+pub fn extract_words(chars: [Char], pool: [u8], settings: WordSettings, rules: Rules) -> WordList {
+    let list = WordList {}
+    let n = chars.len()
+    let skip: Vec<bool> = Vec.filled(n, false)
+    if rules.has(RULE_EMPTY_GLYPH) {
+        for i in 0..n {
+            if chars[i].len == 0 {
+                skip[i] = true
+            }
+        }
+    }
+    if rules.has(RULE_FAKE_BOLD) {
+        mark_doubles(chars, pool, mut skip)
+    }
+    let directional = rules.has(RULE_DIRECTION)
+    let proportional = rules.has(RULE_GAP) && !settings.x_tolerance_set && settings.x_tolerance_ratio is .None
+    let slack: f64 = if rules.has(RULE_EXACT_GAP) { SAME } else { 0.0 }
+    let punctuation: str = if settings.split_at_punctuation == "true" { PUNCTUATION.clone() } else { settings.split_at_punctuation.clone() }
+    let run: Vec<Placed> = []
+    let start: u64 = 0
+    while start < n {
+        let frame = frame_of(chars[start], directional)
+        run.clear()
+        let end = start
+        while end < n && (skip[end] || frame_of(chars[end], directional) == frame) {
+            if !skip[end] {
+                run.push(place(chars[end], frame, end))
+            }
+            end += 1
+        }
+        start = end
+        if run.len() == 0 {
+            continue
+        }
+        // along the line the horizontal tolerance applies; unrotated by compat, the vertical one
+        let non_upright = frame == 5
+        let sideways = non_upright || frame == 1 || frame == 3
+        let line_tolerance = if sideways { settings.x_tolerance } else { settings.y_tolerance }
+        let across_tolerance = if frame == 1 || frame == 3 { settings.x_tolerance } else { settings.y_tolerance }
+        if !settings.use_text_flow {
+            group_lines(mut run, line_tolerance + slack, non_upright)
+            if rules.has(RULE_BASELINE) && (frame == 0) {
+                join_scripts(mut run, chars, pool)
+            }
+        }
+        let first = list.members.len()
+        let previous: Placed = run[0]
+        for i in 0..run.len() {
+            let p = run[i]
+            let c = chars[p.index.to_u64()]
+            let t = text_of(pool, c)
+            if !settings.keep_blank_chars && is_blank(t) {
+                list.close(chars, pool, first, settings.expand_ligatures)
+                first = list.members.len()
+                continue
+            }
+            // an empty text counts as part of any punctuation set, the default empty one too
+            let alone = t.len() == 0 || (punctuation.len() > 0 && substring_of(t, punctuation))
+            if list.members.len() > first {
+                let gap = settings.x_tolerance
+                let last = chars[previous.index.to_u64()]
+                if settings.x_tolerance_ratio is .Some(ratio) {
+                    gap = ratio * last.size
+                } else if proportional && !non_upright {
+                    let em = previous.v1 - previous.v0
+                    gap = std.f64.max(std.f64.min(gap, 0.25 * em), 0.15 * em)
+                }
+                let new_line = !(p.script || previous.script) && std.f64.abs(p.v0 - previous.v0) > across_tolerance + slack
+                let split = if non_upright {
+                    p.u0 < previous.u0 || p.u0 > previous.u1 + settings.y_tolerance + slack || std.f64.abs(p.v0 - previous.v0) > gap + slack
+                } else {
+                    p.u0 < previous.u0 - slack || p.u0 > previous.u1 + gap + slack || new_line
+                }
+                let next_line = !settings.use_text_flow && p.group != previous.group
+                if split || alone || next_line {
+                    list.close(chars, pool, first, settings.expand_ligatures)
+                    first = list.members.len()
+                }
+            }
+            list.members.push(p.index)
+            previous = p
+            if alone {
+                list.close(chars, pool, first, settings.expand_ligatures)
+                first = list.members.len()
+            }
+        }
+        list.close(chars, pool, first, settings.expand_ligatures)
+    }
+    list
+}

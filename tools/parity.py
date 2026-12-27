@@ -2,10 +2,13 @@
 
   parity.py                 full report (writes reports/parity.json and reports/parity.md)
   parity.py --only NAME     one file, with the first difference of each mode
+
+By default pdfblood runs with `--compat pdfplumber`.
 """
 
 import argparse
 import collections
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -24,14 +27,15 @@ TOLERANCE = 0.01
 CHAR_FIELDS = ("text", "x0", "x1", "top", "bottom", "upright", "size")
 
 
-def run(binary: str, args: list[str], pdf: pathlib.Path) -> dict:
+def run(binary: str, args: list[str], pdf: pathlib.Path, compat: str) -> dict:
     sidecar = pathlib.Path(str(pdf) + ".password")
     env = dict(os.environ)
     env.pop("PDFBLOOD_PASSWORD", None)
     if sidecar.exists():
         env["PDFBLOOD_PASSWORD"] = sidecar.read_text()
     try:
-        proc = subprocess.run([binary, *args, str(pdf)], capture_output=True, timeout=120, env=env)
+        extra = ["--compat", compat] if compat else []
+        proc = subprocess.run([binary, *args, *extra, str(pdf)], capture_output=True, timeout=120, env=env)
     except subprocess.TimeoutExpired:
         return {"failure": "timeout", "pages": []}
     stderr = proc.stderr.decode("utf-8", "replace").strip()
@@ -104,6 +108,8 @@ def main() -> None:
     parser.add_argument("--corpus", default=str(ROOT / "corpus"))
     parser.add_argument("--oracle", default=str(ROOT / "build" / "oracle"))
     parser.add_argument("--only")
+    parser.add_argument("--compat", default="pdfplumber", help="value of --compat; empty runs the default behaviour")
+    parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--expect", help="fail on a crash, an unexpected error or fewer matching pages than this file records")
     parser.add_argument("--report", default=str(ROOT / "reports"))
     args = parser.parse_args()
@@ -118,15 +124,18 @@ def main() -> None:
     crashes = []
     flagged = set()
     flagged_empty = set()
-    for pdf in sorted(corpus.rglob("*.pdf")):
+    pdfs = [p for p in sorted(corpus.rglob("*.pdf")) if not args.only or args.only in str(p.relative_to(corpus))]
+    pool = concurrent.futures.ThreadPoolExecutor(args.jobs)
+
+    def ours(pdf: pathlib.Path) -> dict:
+        return {mode: run(args.binary, argv, pdf, args.compat) for mode, argv in MODES.items()}
+
+    for pdf, outputs in zip(pdfs, pool.map(ours, pdfs)):
         name = str(pdf.relative_to(corpus))
-        if args.only and args.only not in name:
-            continue
         cache = pathlib.Path(args.oracle) / (name + ".json")
         if not cache.exists():
             sys.exit(f"missing oracle answers for {name}: run tools/oracle.py")
         want = json.loads(cache.read_text())
-        outputs = {mode: run(args.binary, argv, pdf) for mode, argv in MODES.items()}
         for mode, out in outputs.items():
             failure = out.get("failure", "")
             if failure and not failure.startswith(("exit 2:", "exit 3:", "exit 4:", "exit 5:")):

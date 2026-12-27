@@ -1,0 +1,1048 @@
+// A document: the file's bytes, where its objects are (ISO 32000 §7.5), and the objects read so far.
+// Damaged cross-reference data is rebuilt by scanning.
+namespace pdfblood
+
+pub const MAX_FILE: u64 = 1_073_741_824
+pub const MAX_OBJECT_NUMBER: u64 = 2_000_000
+pub const MAX_PREV: u64 = 128
+pub const MAX_DECODED_INDEX: u64 = 134_217_728
+pub const MAX_STREAM_ENTRIES: u64 = 500_000
+pub const MAX_PACKED_OBJECTS: u64 = 2_000_000
+pub const MAX_REF_CHAIN: u64 = 32
+
+const ENTRY_UNSET: u8 = 0
+const ENTRY_FREE: u8 = 1
+const ENTRY_AT: u8 = 2
+const ENTRY_PACKED: u8 = 3
+
+/// Where object N is: at a file offset, or item `index` of object stream `offset`.
+@derive(Copy)
+pub struct XEntry {
+    kind: u8
+    index: u32
+    offset: u64
+}
+
+const LOAD_NONE: u8 = 0
+const LOAD_BUSY: u8 = 1
+const LOAD_DONE: u8 = 2
+const LOAD_BROKEN: u8 = 3
+
+/// A decoded object stream and where each of its objects starts.
+pub struct ObjectStream {
+    data: Vec<u8>
+    numbers: Vec<u64>
+    offsets: Vec<u64>
+}
+
+pub struct Decoded {
+    data: Vec<u8>
+    status: u32
+}
+
+pub struct Document {
+    data: Vec<u8>
+    objs: Objects
+    xref: Vec<XEntry>
+    cache: Vec<u32>
+    state: Vec<u8>
+    /// The catalog, the encryption dictionary (unresolved) and the first element of /ID.
+    root: u32 = 0
+    encrypt: u32 = 0
+    encrypt_num: u64 = 0
+    id0: Vec<u8> = []
+    security: Option<Security> = Option.None
+    string_cipher: u8 = 0
+    encrypt_metadata: bool = true
+    packed: Vec<ObjectStream> = []
+    packed_index: Map<u64, u64> = []
+    packed_total: u64 = 0
+    index_bytes: u64 = 0
+    /// Objects that could not be read, counted every time one is asked for.
+    broken_hits: u64 = 0
+    /// Set when a limit left something out.
+    limit_hits: u64 = 0
+    too_many_objects: bool = false
+    scanned: bool = false
+    warned_scan: bool = false
+    warnings: Vec<str> = []
+    rules: Rules
+}
+
+pub fn Document.warn_scanned(mut doc: Document) {
+    if !doc.warned_scan {
+        doc.warned_scan = true
+        doc.warnings.push("the cross-reference data is damaged; the file was read by scanning it")
+    }
+}
+
+priv fn Document.set_entry(mut doc: Document, num: u64, entry: XEntry) {
+    if num > MAX_OBJECT_NUMBER {
+        doc.too_many_objects = true
+        return
+    }
+    while doc.xref.len() <= num {
+        doc.xref.push(XEntry { kind: ENTRY_UNSET, index: 0, offset: 0 })
+        doc.cache.push(0)
+        doc.state.push(LOAD_NONE)
+    }
+    doc.xref[num] = entry
+}
+
+/// Sets an entry only where newer data has said nothing.
+priv fn Document.offer_entry(mut doc: Document, num: u64, entry: XEntry) {
+    if num > MAX_OBJECT_NUMBER {
+        doc.too_many_objects = true
+        return
+    }
+    if num < doc.xref.len() && doc.xref[num].kind != ENTRY_UNSET {
+        return
+    }
+    doc.set_entry(num, entry)
+}
+
+priv fn Document.forget_loaded(mut doc: Document) {
+    for i in 0..doc.state.len() {
+        doc.state[i] = LOAD_NONE
+        doc.cache[i] = 0
+    }
+    doc.packed.clear()
+    doc.packed_index = []
+    doc.packed_total = 0
+}
+
+/// Follows references until something else, at most 32 steps.
+pub fn Document.resolve(mut doc: Document, h: u32) -> u32 {
+    loop (current: u32 = h, steps: u64 = 0) {
+        let node = doc.objs.node(current)
+        if node.kind != .Ref {
+            break current
+        }
+        if steps >= MAX_REF_CHAIN {
+            break 0u32
+        }
+        continue(doc.load(node.a.to_u64()), steps + 1)
+    }
+}
+
+/// The resolved value of `key` in a dictionary or stream.
+pub fn Document.get(mut doc: Document, dict: u32, key: str) -> u32 {
+    let h = doc.objs.lookup(dict, key)
+    doc.resolve(h)
+}
+
+pub fn Document.item(mut doc: Document, array: u32, i: u64) -> u32 {
+    let h = doc.objs.item(array, i)
+    doc.resolve(h)
+}
+
+pub fn Document.get_number(mut doc: Document, dict: u32, key: str) -> Option<f64> {
+    let h = doc.get(dict, key)
+    doc.objs.number(h)
+}
+
+pub fn Document.get_int(mut doc: Document, dict: u32, key: str) -> Option<i64> {
+    let h = doc.get(dict, key)
+    doc.objs.int(h)
+}
+
+/// The object numbered `num`, parsed on first use.
+pub fn Document.load(mut doc: Document, num: u64) -> u32 {
+    if num >= doc.xref.len() {
+        return 0
+    }
+    let state = doc.state[num]
+    if state == LOAD_DONE {
+        return doc.cache[num]
+    }
+    if state == LOAD_BROKEN {
+        doc.broken_hits += 1
+        return 0
+    }
+    if state == LOAD_BUSY {
+        return 0
+    }
+    let entry = doc.xref[num]
+    if entry.kind != ENTRY_AT && entry.kind != ENTRY_PACKED {
+        return 0
+    }
+    doc.state[num] = LOAD_BUSY
+    let loaded = if entry.kind == ENTRY_AT { doc.load_at(num, entry.offset) } else { doc.load_packed(num, entry.offset, entry.index.to_u64()) }
+    if doc.state[num] == LOAD_BROKEN {
+        doc.broken_hits += 1
+        return 0
+    }
+    match loaded {
+        .Some(h) => {
+            if num < doc.state.len() {
+                doc.state[num] = LOAD_DONE
+                doc.cache[num] = h
+            }
+            h
+        }
+        .None => {
+            if entry.kind == ENTRY_AT && !doc.scanned && doc.rules.has(RULE_OFFSET_RECOVERY) {
+                // A wrong offset: look for the objects where they really are.
+                doc.warn_scanned()
+                doc.scan(false)
+                doc.forget_loaded()
+                return doc.load(num)
+            }
+            if num < doc.state.len() {
+                doc.state[num] = LOAD_BROKEN
+            }
+            doc.broken_hits += 1
+            0
+        }
+    }
+}
+
+priv fn Document.load_at(mut doc: Document, num: u64, offset: u64) -> Option<u32> {
+    if offset >= doc.data.len() {
+        return .None
+    }
+    let first = doc.objs.count()
+    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else { return .None }
+    if found.num != num {
+        return .None
+    }
+    if found.cut && !found.too_deep {
+        // the object does not parse: it is not one that moved
+        doc.state[num] = LOAD_BROKEN
+        return .Some(0)
+    }
+    if found.too_deep || doc.objs.full {
+        doc.limit_hits += 1
+    }
+    let gen = if found.gen > 65535 { 65535 } else { found.gen }
+    // Strings and streams of the encryption dictionary and of cross-reference streams are plain.
+    let plain = num == doc.encrypt_num || doc.objs.is_name(doc.objs.lookup(found.value, "Type"), "XRef")
+    if !plain {
+        doc.decrypt_strings(first, num, gen)
+    }
+    if found.stream_start is .Some(start) {
+        let dict = doc.objs.dict_of(found.value)
+        if dict == 0 {
+            return .Some(found.value)
+        }
+        let len = doc.stream_length(dict, start)
+        return .Some(doc.objs.add_stream(dict, StreamData { start, len, num: num.to_u32(), gen: gen.to_u32() }))
+    }
+    .Some(found.value)
+}
+
+priv fn Document.decrypt_strings(mut doc: Document, first: u64, num: u64, gen: u64) {
+    if doc.security is .None || doc.string_cipher == CIPHER_IDENTITY {
+        return
+    }
+    let last = doc.objs.count()
+    for i in first..last {
+        let h = i.to_u32()
+        if doc.objs.kind(h) != .Text {
+            continue
+        }
+        let plain: Vec<u8> = []
+        if doc.security is .Some(s) {
+            s.decrypt(doc.string_cipher, num.to_u32(), gen.to_u32(), doc.objs.bytes(h), mut plain)
+        }
+        doc.objs.replace_bytes(h, plain.view_of())
+    }
+}
+
+/// Whether only white space separates `from` from the `endstream` keyword.
+priv fn leads_to_endstream(d: [u8], from: u64) -> bool {
+    let i = from
+    let skipped: u64 = 0
+    while i < d.len() && is_space(d[i]) && skipped < 64 {
+        i += 1
+        skipped += 1
+    }
+    i + 9 <= d.len() && same_bytes(d[i..i + 9], "endstream")
+}
+
+/// The data length of a stream starting at `start`.
+priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> u64 {
+    let declared_handle = doc.get(dict, "Length")
+    let declared = doc.objs.int(declared_handle)
+    let size = doc.data.len()
+    let available = if start > size { 0 } else { size - start }
+    let clamped: Option<u64> = match declared {
+        .Some(n) => .Some(if n < 0 { 0 } else if n.to_u64() > available { available } else { n.to_u64() })
+        .None => .None
+    }
+    let by_keyword = doc.scanned && doc.security is .None
+    if !by_keyword {
+        if clamped is .Some(n) {
+            if !doc.rules.has(RULE_STREAM_LENGTH) || leads_to_endstream(doc.data.view_of(), start + n) {
+                return n
+            }
+        } else if !doc.rules.has(RULE_STREAM_LENGTH) {
+            return 0
+        }
+    }
+    let found = std.bytes.find(doc.data.view_of(), start, size, b"endstream")
+    if found >= size {
+        return clamped ?? available
+    }
+    let end = found
+    if end > start && doc.data[end - 1] == 10 {
+        end -= 1
+    }
+    if end > start && doc.data[end - 1] == 13 {
+        end -= 1
+    }
+    end - start
+}
+
+/// Reads and indexes object stream `stream_num`.
+priv fn Document.object_stream(mut doc: Document, stream_num: u64) -> Option<u64> {
+    if doc.packed_index.lookup(stream_num) is .Some(i) {
+        return .Some(i)
+    }
+    let h = doc.load(stream_num)
+    if doc.objs.kind(h) != .Stream {
+        return .None
+    }
+    let room = MAX_DECODED_INDEX - (if doc.index_bytes > MAX_DECODED_INDEX { MAX_DECODED_INDEX } else { doc.index_bytes })
+    let decoded = doc.decode_stream(h, if room > MAX_STREAM { MAX_STREAM } else { room })
+    if decoded.status & DECODE_LIMIT != 0 {
+        doc.limit_hits += 1
+    }
+    if decoded.status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0 {
+        doc.broken_hits += 1
+    }
+    doc.index_bytes += decoded.data.len()
+    let count = doc.get_int(h, "N") ?? 0
+    let first = doc.get_int(h, "First") ?? 0
+    if count < 0 || first < 0 {
+        return .None
+    }
+    let n = count.to_u64()
+    if n > MAX_STREAM_ENTRIES || doc.packed_total + n > MAX_PACKED_OBJECTS {
+        doc.limit_hits += 1
+        n = 0
+    }
+    let numbers: Vec<u64> = []
+    let offsets: Vec<u64> = []
+    let d: [u8] = decoded.data.view_of()
+    let i: u64 = 0
+    for _ in 0..n {
+        i = skip_space(d, i)
+        let number = read_number(d, i)
+        if !number.ok || number.int < 0 {
+            break
+        }
+        i = skip_space(d, number.end)
+        let offset = read_number(d, i)
+        if !offset.ok || offset.int < 0 {
+            break
+        }
+        i = offset.end
+        numbers.push(number.int.to_u64())
+        let at = first.to_u64() + offset.int.to_u64()
+        offsets.push(if at > d.len() { d.len() } else { at })
+    }
+    doc.packed_total += numbers.len()
+    let slot = doc.packed.len()
+    let data = std.mem.replace(mut decoded.data, [])
+    doc.packed.push(ObjectStream { data, numbers, offsets })
+    doc.packed_index.insert(stream_num, slot)
+    .Some(slot)
+}
+
+priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index: u64) -> Option<u32> {
+    let .Some(slot) = doc.object_stream(stream_num) else { return .None }
+    let at: Option<u64> = .None
+    let count = doc.packed[slot].numbers.len()
+    if index < count && doc.packed[slot].numbers[index] == num {
+        at = .Some(doc.packed[slot].offsets[index])
+    } else {
+        for i in 0..count {
+            if doc.packed[slot].numbers[i] == num {
+                at = .Some(doc.packed[slot].offsets[i])
+            }
+        }
+    }
+    let .Some(start) = at else { return .None }
+    let p = Parser.new(start)
+    let value = p.value(doc.packed[slot].data.view_of(), mut doc.objs)
+    if p.too_deep || doc.objs.full {
+        doc.limit_hits += 1
+    }
+    .Some(value)
+}
+
+/// The encoded bytes of a stream, decrypted.
+priv fn Document.raw_stream(mut doc: Document, h: u32, info: StreamData) -> Vec<u8> {
+    let size = doc.data.len()
+    let from = if info.start > size { size } else { info.start }
+    let to = if info.len > size - from { size } else { from + info.len }
+    let cipher: u8 = 0
+    if doc.security is .Some(s) {
+        cipher = s.cipher
+    }
+    let kind = doc.objs.lookup(h, "Type")
+    if doc.objs.is_name(kind, "XRef") || info.num.to_u64() == doc.encrypt_num || (!doc.encrypt_metadata && doc.objs.is_name(kind, "Metadata")) {
+        cipher = CIPHER_IDENTITY
+    }
+    if cipher != CIPHER_IDENTITY {
+        let out: Vec<u8> = []
+        if doc.security is .Some(s) {
+            s.decrypt(cipher, info.num, info.gen, doc.data.view_of()[from..to], mut out)
+        }
+        return out
+    }
+    doc.data.view_of()[from..to].to_vec()
+}
+
+/// The filter chain of a stream dictionary; `status` gets the unsupported or limit bits.
+priv fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec<FilterStep> {
+    let filter = doc.get(h, "Filter")
+    if doc.objs.is_null(filter) {
+        filter = doc.get(h, "F")
+    }
+    let parms = doc.get(h, "DecodeParms")
+    if doc.objs.is_null(parms) {
+        parms = doc.get(h, "DP")
+    }
+    let names: Vec<u32> = []
+    let parameters: Vec<u32> = []
+    if doc.objs.kind(filter) == .Name {
+        names.push(filter)
+        parameters.push(if doc.objs.kind(parms) == .Array { doc.item(parms, 0) } else { parms })
+    } else if doc.objs.kind(filter) == .Array {
+        let n = doc.objs.array_len(filter)
+        if n > MAX_FILTERS {
+            status |= DECODE_LIMIT
+            return []
+        }
+        for i in 0..n {
+            names.push(doc.item(filter, i))
+            parameters.push(if doc.objs.kind(parms) == .Array { doc.item(parms, i) } else if n == 1 { parms } else { 0 })
+        }
+    }
+    let steps: Vec<FilterStep> = []
+    for i in 0..names.len() {
+        let name = names[i]
+        if doc.objs.is_null(name) {
+            continue
+        }
+        let p = parameters[i]
+        let step = FilterStep {
+            filter: filter_code(doc.objs.bytes(name)),
+            predictor: doc.get_int(p, "Predictor") ?? 1,
+            colors: doc.get_int(p, "Colors") ?? 1,
+            bits: doc.get_int(p, "BitsPerComponent") ?? 8,
+            columns: doc.get_int(p, "Columns") ?? 1,
+            early_change: doc.get_int(p, "EarlyChange") ?? 1,
+        }
+        if step.filter == FILTER_UNKNOWN {
+            status |= DECODE_UNSUPPORTED
+        }
+        steps.push(step)
+    }
+    steps
+}
+
+/// Decodes a stream to at most `max_out` bytes.
+pub fn Document.decode_stream(mut doc: Document, h: u32, max_out: u64) -> Decoded {
+    let .Some(info) = doc.objs.stream_data(h) else { return Decoded { data: [], status: DECODE_DAMAGED } }
+    let status: u32 = 0
+    let steps = doc.filter_steps(h, mut status)
+    if status & (DECODE_UNSUPPORTED | DECODE_LIMIT) != 0 {
+        return Decoded { data: [], status }
+    }
+    let raw = doc.raw_stream(h, info)
+    if steps.len() == 0 {
+        if raw.len() > max_out {
+            return Decoded { data: [], status: DECODE_LIMIT }
+        }
+        return Decoded { data: raw, status }
+    }
+    let data = decode_chain(raw.view_of(), steps.view_of(), max_out, mut status)
+    Decoded { data, status }
+}
+
+// ---- Cross-reference data ----
+
+@derive(Copy)
+priv struct Trailer {
+    root: u32
+    encrypt: u32
+    id: u32
+}
+
+priv fn Document.note_trailer(mut doc: Document, dict: u32, mut t: Trailer, override: bool) {
+    let root = doc.objs.lookup(dict, "Root")
+    if root != 0 && (override || t.root == 0) {
+        t.root = root
+    }
+    let encrypt = doc.objs.lookup(dict, "Encrypt")
+    if encrypt != 0 && (override || t.encrypt == 0) {
+        t.encrypt = encrypt
+        let id = doc.objs.lookup(dict, "ID")
+        if id != 0 {
+            t.id = id
+        }
+    }
+    if t.id == 0 || override {
+        let id = doc.objs.lookup(dict, "ID")
+        if id != 0 {
+            t.id = id
+        }
+    }
+}
+
+priv fn find_startxref(d: [u8]) -> Option<u64> {
+    let from = if d.len() > 4096 { d.len() - 4096 } else { 0 }
+    let eof: Option<u64> = .None
+    loop (i: u64 = from) {
+        let at = std.bytes.find(d, i, d.len(), b"%%EOF")
+        if at >= d.len() {
+            break
+        }
+        eof = .Some(at)
+        continue(at + 1)
+    }
+    let .Some(end) = eof else { return .None }
+    let start: Option<u64> = .None
+    loop (i: u64 = from) {
+        let at = std.bytes.find(d, i, end, b"startxref")
+        if at >= end {
+            break
+        }
+        start = .Some(at)
+        continue(at + 1)
+    }
+    let .Some(keyword) = start else { return .None }
+    let n = read_number(d, skip_space(d, keyword + 9))
+    if !n.ok || n.real || n.int < 0 {
+        return .None
+    }
+    .Some(n.int.to_u64())
+}
+
+/// Reads a classic `xref` table section; returns its trailer dictionary.
+priv fn Document.read_table(mut doc: Document, offset: u64) -> Option<u32> {
+    let numbers: Vec<u64> = []
+    let entries: Vec<XEntry> = []
+    let free: Vec<u64> = []
+    let i = offset + 4
+    let trailer: Option<u32> = .None
+    while true {
+        let d: [u8] = doc.data.view_of()
+        i = skip_space(d, i)
+        if keyword_at(d, i, "trailer") {
+            let p = Parser.new(i + 7)
+            let dict = p.value(doc.data.view_of(), mut doc.objs)
+            if doc.objs.kind(dict) == .Dict {
+                trailer = .Some(dict)
+            }
+            break
+        }
+        let first = read_number(d, i)
+        if !first.ok || first.real || first.int < 0 {
+            break
+        }
+        i = skip_space(d, first.end)
+        let count = read_number(d, i)
+        if !count.ok || count.real || count.int < 0 {
+            break
+        }
+        i = count.end
+        let k: u64 = 0
+        let good = true
+        while k < count.int.to_u64() {
+            i = skip_space(d, i)
+            let position = read_number(d, i)
+            if !position.ok || position.int < 0 {
+                good = false
+                break
+            }
+            i = skip_space(d, position.end)
+            let gen = read_number(d, i)
+            if !gen.ok {
+                good = false
+                break
+            }
+            i = skip_space(d, gen.end)
+            let flag = at(d, i)
+            if flag != 'n' && flag != 'f' {
+                good = false
+                break
+            }
+            i += 1
+            let num = first.int.to_u64() + k
+            if flag == 'n' && position.int > 0 {
+                if numbers.len() <= MAX_OBJECT_NUMBER {
+                    numbers.push(num)
+                    entries.push(XEntry { kind: ENTRY_AT, index: 0, offset: position.int.to_u64() })
+                }
+            } else if free.len() <= MAX_OBJECT_NUMBER {
+                free.push(num)
+            }
+            k += 1
+        }
+        if !good {
+            break
+        }
+    }
+    let .Some(dict) = trailer else { return .None }
+    for k in 0..numbers.len() {
+        doc.offer_entry(numbers[k], entries[k])
+    }
+    // A hybrid file lists the objects its table marks free in a cross-reference stream.
+    let hybrid = doc.objs.lookup(dict, "XRefStm")
+    if doc.objs.int(hybrid) is .Some(at) {
+        if at > 0 {
+            let _ = doc.read_xref_stream(at.to_u64())
+        }
+    }
+    for num in free {
+        doc.offer_entry(num, XEntry { kind: ENTRY_FREE, index: 0, offset: 0 })
+    }
+    .Some(dict)
+}
+
+/// Reads a cross-reference stream section; returns its dictionary.
+priv fn Document.read_xref_stream(mut doc: Document, offset: u64) -> Option<u32> {
+    let .Some(found) = parse_indirect(doc.data.view_of(), offset, mut doc.objs) else { return .None }
+    let .Some(start) = found.stream_start else { return .None }
+    let dict = doc.objs.dict_of(found.value)
+    if dict == 0 {
+        return .None
+    }
+    let widths = doc.objs.lookup(dict, "W")
+    if doc.objs.array_len(widths) < 3 {
+        return .None
+    }
+    let w: [u64; 3] = [0u64, 0u64, 0u64]
+    for k in 0u64..3 {
+        let v = doc.objs.int(doc.objs.item(widths, k)) ?? -1
+        if v < 0 || v > 8 {
+            return .None
+        }
+        w[k] = v.to_u64()
+    }
+    let row = w[0] + w[1] + w[2]
+    if row == 0 {
+        return .None
+    }
+    let length = doc.stream_length(dict, start)
+    let stream = doc.objs.add_stream(dict, StreamData { start, len: length, num: found.num.to_u32(), gen: 0 })
+    let decoded = doc.decode_stream(stream, MAX_STREAM)
+    doc.index_bytes += decoded.data.len()
+    if doc.index_bytes > MAX_DECODED_INDEX || decoded.status & DECODE_LIMIT != 0 {
+        doc.limit_hits += 1
+        return .None
+    }
+    if decoded.data.len() == 0 {
+        return .None
+    }
+    let ranges: Vec<u64> = []
+    let index = doc.objs.lookup(dict, "Index")
+    if doc.objs.array_len(index) >= 2 {
+        for k in 0..doc.objs.array_len(index) {
+            let v = doc.objs.int(doc.objs.item(index, k)) ?? 0
+            ranges.push(if v < 0 { 0 } else { v.to_u64() })
+        }
+    } else {
+        let size = doc.objs.int(doc.objs.lookup(dict, "Size")) ?? 0
+        ranges.push(0)
+        ranges.push(if size < 0 { 0 } else { size.to_u64() })
+    }
+    let d: [u8] = decoded.data.view_of()
+    let at: u64 = 0
+    loop (r: u64 = 0) {
+        if r + 1 >= ranges.len() {
+            break
+        }
+        let first = ranges[r]
+        let count = ranges[r + 1]
+        let k: u64 = 0
+        while k < count && at + row <= d.len() {
+            let fields: [u64; 3] = [1u64, 0u64, 0u64]
+            let p = at
+            for f in 0u64..3 {
+                if w[f] > 0 {
+                    let v: u64 = 0
+                    for _ in 0..w[f] {
+                        v = (v << 8) | d[p].to_u64()
+                        p += 1
+                    }
+                    fields[f] = v
+                }
+            }
+            at += row
+            let num = first + k
+            if num > MAX_OBJECT_NUMBER {
+                doc.too_many_objects = true
+                break
+            }
+            if fields[0] == 1 {
+                doc.offer_entry(num, XEntry { kind: ENTRY_AT, index: 0, offset: fields[1] })
+            } else if fields[0] == 2 {
+                let item = if fields[2] > 0xffffffff { 0 } else { fields[2].to_u32() }
+                doc.offer_entry(num, XEntry { kind: ENTRY_PACKED, index: item, offset: fields[1] })
+            } else if fields[0] == 0 {
+                doc.offer_entry(num, XEntry { kind: ENTRY_FREE, index: 0, offset: 0 })
+            }
+            k += 1
+        }
+        continue(r + 2)
+    }
+    .Some(dict)
+}
+
+/// Follows the cross-reference sections from the newest one. False if the newest is unusable.
+priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
+    let .Some(newest) = find_startxref(doc.data.view_of()) else { return false }
+    let seen: Vec<u64> = []
+    let next: u64 = newest
+    let first = true
+    let older_lost = false
+    while seen.len() < MAX_PREV {
+        if seen.contains(next) {
+            break
+        }
+        seen.push(next)
+        let d: [u8] = doc.data.view_of()
+        let at = skip_space(d, next)
+        let table = next < d.len() && keyword_at(d, at, "xref")
+        let inside = next < d.len()
+        let dict: Option<u32> = .None
+        if table {
+            dict = doc.read_table(at)
+        } else if inside {
+            dict = doc.read_xref_stream(next)
+        }
+        let .Some(dict) = dict else {
+            if first {
+                return false
+            }
+            older_lost = true
+            break
+        }
+        doc.note_trailer(dict, mut t, false)
+        first = false
+        let prev = doc.objs.int(doc.objs.lookup(dict, "Prev"))
+        if prev is .Some(p) {
+            if p <= 0 {
+                break
+            }
+            next = p.to_u64()
+        } else {
+            break
+        }
+    }
+    if t.root == 0 {
+        return false
+    }
+    if older_lost {
+        // Keep what the newer sections say; find the rest by scanning.
+        doc.warn_scanned()
+        doc.scan(true)
+        doc.scanned = false
+    }
+    true
+}
+
+/// The start of the next line that opens an object, or the length of the data.
+priv fn next_header(d: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        let end = line_end(d, i)
+        if end >= d.len() {
+            break d.len()
+        }
+        let start = end + 1
+        if start < d.len() && is_digit(d[start]) && object_header(d, start) is .Some(_) {
+            break start
+        }
+        continue(start)
+    }
+}
+
+/// Rebuilds object positions by reading the file line by line. With `keep`, entries already known
+/// stay.
+pub fn Document.scan(mut doc: Document, keep: bool) {
+    let found: Vec<XEntry> = []
+    let numbers: Vec<u64> = []
+    let scratch = Objects.new()
+    let trailers: Vec<u64> = []
+    let better = doc.rules.has(RULE_SCAN_TRAILER)
+    let size = doc.data.len()
+    let i: u64 = 0
+    while i < size {
+        let d: [u8] = doc.data.view_of()
+        let c = d[i]
+        if c == 10 || c == 13 || c == 32 || c == 9 {
+            i += 1
+            continue
+        }
+        if is_digit(c) {
+            if object_header(d, i) is .Some(header) {
+                if header.0 <= MAX_OBJECT_NUMBER {
+                    if numbers.len() <= 2 * MAX_OBJECT_NUMBER {
+                        numbers.push(header.0)
+                        found.push(XEntry { kind: ENTRY_AT, index: 0, offset: i })
+                    }
+                } else {
+                    doc.too_many_objects = true
+                }
+                scratch.reset()
+                let p = Parser.new(header.2)
+                // an object that does not parse must not swallow the ones after it
+                let limit = next_header(d, header.2)
+                let value = p.value(d[0..limit], mut scratch)
+                let j = if p.cut { header.2 } else { skip_space(d, p.pos) }
+                if !p.cut && j + 6 <= size && same_bytes(d[j..j + 6], "stream") {
+                    if scratch.is_name(scratch.lookup(value, "Type"), "XRef") {
+                        trailers.push(header.2)
+                    }
+                    // stream bytes are not read as object headers
+                    let end = std.bytes.find(d, j + 6, size, b"endstream")
+                    i = if end >= size { j + 6 } else { end + 9 }
+                    continue
+                }
+                i = line_end(d, i)
+                // another object may follow `endobj` on the same line
+                if !p.cut && keyword_at(d, j, "endobj") {
+                    i = j + 6
+                }
+                continue
+            }
+        }
+        if c == 't' && i + 7 <= size && same_bytes(d[i..i + 7], "trailer") {
+            trailers.push(i + 7)
+            if !better {
+                break
+            }
+        }
+        // next line
+        let end = line_end(d, i)
+        i = if end > i { end } else { i + 1 }
+    }
+    if keep {
+        let k = numbers.len()
+        while k > 0 {
+            k -= 1
+            doc.offer_entry(numbers[k], found[k])
+        }
+    } else {
+        doc.xref.clear()
+        doc.cache.clear()
+        doc.state.clear()
+        for k in 0..numbers.len() {
+            doc.set_entry(numbers[k], found[k])
+        }
+    }
+    doc.scanned = true
+    doc.packed.clear()
+    doc.packed_index = []
+    doc.packed_total = 0
+    // Trailers and cross-reference stream dictionaries name the catalog and the encryption.
+    let t = Trailer { root: doc.root, encrypt: doc.encrypt, id: 0 }
+    for at in trailers {
+        let p = Parser.new(at)
+        let dict = p.value(doc.data.view_of(), mut doc.objs)
+        doc.note_trailer(dict, mut t, true)
+    }
+    if t.root != 0 && (!keep || doc.root == 0) {
+        doc.root = t.root
+    }
+    if doc.encrypt == 0 {
+        doc.encrypt = t.encrypt
+        doc.set_id(t.id)
+    }
+    doc.index_packed_objects()
+}
+
+/// After a scan: objects held in object streams, for numbers not defined otherwise.
+priv fn Document.index_packed_objects(mut doc: Document) {
+    if doc.encrypt != 0 && doc.security is .None {
+        return
+    }
+    let containers: Vec<u64> = []
+    let scratch = Objects.new()
+    for num in 0..doc.xref.len() {
+        if doc.xref[num].kind != ENTRY_AT {
+            continue
+        }
+        scratch.reset()
+        let d: [u8] = doc.data.view_of()
+        if object_header(d, doc.xref[num].offset) is .Some(header) {
+            let p = Parser.new(header.2)
+            let value = p.value(d, mut scratch)
+            if scratch.is_name(scratch.lookup(value, "Type"), "ObjStm") {
+                containers.push(num)
+            }
+        }
+    }
+    for num in containers {
+        if doc.object_stream(num) is .Some(slot) {
+            for k in 0..doc.packed[slot].numbers.len() {
+                let held = doc.packed[slot].numbers[k]
+                doc.offer_entry(held, XEntry { kind: ENTRY_PACKED, index: k.to_u32(), offset: num })
+            }
+        }
+    }
+}
+
+priv fn Document.set_id(mut doc: Document, id: u32) {
+    let resolved = doc.resolve(id)
+    let first = doc.item(resolved, 0)
+    doc.id0 = doc.objs.bytes(first).to_vec()
+}
+
+/// The first object whose /Type is /Catalog.
+priv fn Document.find_catalog(mut doc: Document) -> u32 {
+    for num in 0..doc.xref.len() {
+        let h = doc.load(num)
+        if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Catalog") {
+            return h
+        }
+    }
+    0
+}
+
+/// The catalog dictionary, or null.
+pub fn Document.catalog(mut doc: Document) -> u32 {
+    let root = doc.resolve(doc.root)
+    if doc.objs.dict_of(root) != 0 && doc.objs.lookup(root, "Pages") != 0 {
+        return root
+    }
+    let found = doc.find_catalog()
+    if found != 0 { found } else { root }
+}
+
+priv fn Document.encrypt_params(mut doc: Document, h: u32) -> EncryptParams {
+    let params = EncryptParams {}
+    params.filter_is_standard = doc.objs.is_name(doc.get(h, "Filter"), "Standard")
+    params.v = doc.get_int(h, "V") ?? 0
+    params.r = doc.get_int(h, "R") ?? 0
+    params.length = doc.get_int(h, "Length")
+    params.p = doc.get_int(h, "P") ?? 0
+    let names: [str; 4] = ["O", "U", "OE", "UE"]
+    for k in 0u64..4 {
+        let value = doc.get(h, names[k])
+        let bytes = doc.objs.bytes(value)
+        // /O and /U are 48 bytes; some writers pad them longer.
+        let n = if bytes.len() > 48 { 48 } else { bytes.len() }
+        if k == 0 {
+            params.o = bytes[0..n].to_vec()
+        } else if k == 1 {
+            params.u = bytes[0..n].to_vec()
+        } else if k == 2 {
+            params.oe = bytes[0..n].to_vec()
+        } else {
+            params.ue = bytes[0..n].to_vec()
+        }
+    }
+    let metadata = doc.get(h, "EncryptMetadata")
+    params.encrypt_metadata = doc.objs.boolean(metadata) ?? true
+    params.id0 = doc.id0.clone()
+    if params.v == 4 || params.v == 5 {
+        let cf = doc.get(h, "CF")
+        let stream_name = doc.get(h, "StmF")
+        let string_name = doc.get(h, "StrF")
+        let stream_filter = doc.objs.bytes(stream_name).to_vec()
+        let string_filter = doc.objs.bytes(string_name).to_vec()
+        if !std.bytes.eq(stream_filter.view_of(), string_filter.view_of()) {
+            params.filters_ok = false
+        }
+        let cipher = doc.crypt_filter(cf, stream_filter.view_of())
+        if cipher is .Some(c) {
+            params.stream_cipher = c
+            params.string_cipher = c
+        } else {
+            params.filters_ok = false
+        }
+    } else {
+        params.stream_cipher = CIPHER_RC4
+        params.string_cipher = CIPHER_RC4
+    }
+    params
+}
+
+priv fn Document.crypt_filter(mut doc: Document, cf: u32, name: [u8]) -> Option<u8> {
+    if name.len() == 0 || same_bytes(name, "Identity") {
+        return .Some(CIPHER_IDENTITY)
+    }
+    let entry: u32 = 0
+    for i in 0..doc.objs.dict_len(cf) {
+        if std.bytes.eq(doc.objs.dict_key(cf, i), name) {
+            entry = doc.objs.dict_value(cf, i)
+        }
+    }
+    let dict = doc.resolve(entry)
+    let method = doc.get(dict, "CFM")
+    if doc.objs.is_name(method, "V2") {
+        .Some(CIPHER_RC4)
+    } else if doc.objs.is_name(method, "AESV2") {
+        .Some(CIPHER_AES128)
+    } else if doc.objs.is_name(method, "AESV3") {
+        .Some(CIPHER_AES256)
+    } else {
+        .None
+    }
+}
+
+/// Whether the file declares encryption, whether or not it can be opened.
+pub fn Document.is_encrypted(doc: Document) -> bool {
+    doc.encrypt != 0
+}
+
+priv fn Document.open_encryption(mut doc: Document, password: Option<Vec<u8>>) fails { PdfError } {
+    if doc.encrypt == 0 {
+        return
+    }
+    if doc.objs.kind(doc.encrypt) == .Ref {
+        doc.encrypt_num = doc.objs.node(doc.encrypt).a.to_u64()
+    }
+    let dict = doc.resolve(doc.encrypt)
+    let params = doc.encrypt_params(dict)
+    let security = open_security(params, password)?
+    doc.string_cipher = if security.cipher == CIPHER_IDENTITY { CIPHER_IDENTITY } else { params.string_cipher }
+    doc.encrypt_metadata = params.encrypt_metadata
+    doc.security = .Some(move security)
+    // Anything read before this was read without the key.
+    doc.forget_loaded()
+}
+
+/// Reads the structure of a file. `password` is `None` when none was given.
+pub fn open_document(move data: Vec<u8>, password: Option<Vec<u8>>, rules: Rules, mut doc: Document) fails { PdfError } {
+    if data.len() > MAX_FILE {
+        fail PdfError.new(.LimitExceeded, "the file is larger than 1 GiB")
+    }
+    if data.len() < 8 {
+        fail PdfError.new(.InvalidPdf, "not a PDF: the file is too short")
+    }
+    doc.data = data
+    doc.rules = rules
+    let t = Trailer { root: 0, encrypt: 0, id: 0 }
+    if doc.read_sections(mut t) {
+        doc.root = t.root
+        doc.encrypt = t.encrypt
+        doc.set_id(t.id)
+    } else {
+        doc.xref.clear()
+        doc.cache.clear()
+        doc.state.clear()
+        doc.root = 0
+        doc.encrypt = 0
+        doc.warn_scanned()
+        doc.scan(false)
+    }
+    doc.open_encryption(password)?
+    if doc.encrypt != 0 && doc.scanned {
+        doc.index_packed_objects()
+    }
+    if doc.xref.len() == 0 {
+        fail PdfError.new(.InvalidPdf, "not a PDF: it has no objects")
+    }
+}
+
+/// An empty document, to be filled by `open_document`.
+pub fn Document.empty() -> Document {
+    Document { data: [], objs: Objects.new(), xref: [], cache: [], state: [], rules: Rules.better() }
+}

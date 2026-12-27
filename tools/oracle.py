@@ -4,6 +4,7 @@ The answers are the reference the harness compares against; nothing in the produ
 """
 
 import argparse
+import concurrent.futures
 import json
 import logging
 import pathlib
@@ -72,6 +73,7 @@ def main() -> None:
     parser.add_argument("--out", default=str(ROOT / "build" / "oracle"))
     parser.add_argument("--one", nargs=2, metavar=("FILE", "OUT"))
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--jobs", type=int, default=1, help="files answered at the same time, one process each")
     args = parser.parse_args()
 
     if args.one:
@@ -80,10 +82,11 @@ def main() -> None:
         return
 
     corpus = pathlib.Path(args.corpus)
-    for pdf in sorted(corpus.rglob("*.pdf")):
+
+    def answer(pdf: pathlib.Path) -> None:
         out = pathlib.Path(args.out) / (str(pdf.relative_to(corpus)) + ".json")
         if out.exists() and not args.force and json.loads(out.read_text()).get("format") == FORMAT:
-            continue
+            return
         out.parent.mkdir(parents=True, exist_ok=True)
         cmd = [sys.executable, "-I", __file__, "--one", str(pdf), str(out)]
         try:
@@ -93,6 +96,9 @@ def main() -> None:
         if code != 0:
             out.write_text(json.dumps({"format": FORMAT, "pages": [], "error": f"oracle process {code}"}))
         print(pdf.relative_to(corpus), "ok" if code == 0 else code, flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(answer, sorted(corpus.rglob("*.pdf"))))
 
 
 if __name__ == "__main__":

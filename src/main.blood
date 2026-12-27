@@ -1,0 +1,73 @@
+namespace pdfblood
+
+/// Reads a whole file, up to the size limit.
+priv fn read_file(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, PdfError } {
+    let fd = std.sys.Fs.open_os(path, .Read)?
+    let data = std.bytes.Bytes.new()
+    let outcome = try read_all(fd, mut data)
+    std.sys.Fs.close(move fd)?
+    match outcome {
+        .Ok(big) => if big {
+            fail PdfError.new(.LimitExceeded, "the file is larger than 1 GiB")
+        }
+        .Err(e) => fail e
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn read_all(fd: std.os.Fd, mut data: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop (i: u64 = 0) {
+        let n = std.sys.Fs.read_some(fd, mut data)?
+        if n == 0 {
+            break false
+        }
+        if data.len() > MAX_FILE {
+            break true
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn write_chunk(move chunk: Chunk) -> bool needs { std.sys.Stdio } {
+    if chunk.out.len() > 0 {
+        let written = try std.sys.Stdio.write_out_no_sigpipe(chunk.out.view_of())
+        if written is .Err(_) {
+            return false
+        }
+    }
+    if chunk.err.len() > 0 {
+        let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe(chunk.err.view_of())
+    }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args_bytes()
+    let o = Options { rules: Rules.better() }
+    let parsed = try parse_options(args)
+    match parsed {
+        .Ok(value) => o = value.clone()
+        .Err(e) => {
+            std.sys.Stdio.eprintln("pdfblood: error[${code_name(e.code)}]: ${e.message}")
+            return exit_status(e.code)
+        }
+    }
+    let password: Option<Vec<u8>> = .None
+    if std.sys.Env.var_bytes("PDFBLOOD_PASSWORD") is .Some(p) {
+        password = .Some(p.view_of().to_vec())
+    }
+    let result = FileResult { status: 0, produced: false }
+    for i in 0..o.files.len() {
+        let raw = std.path.OsPath.into_bytes(o.files[i].clone())
+        let name = std.text.from_utf8_lossy(raw.view_of())
+        let job = Job { name, named: o.files.len() > 1, first: i == 0 }
+        try {
+            let bytes = read_file(o.files[i])?
+            result = run_document(move bytes, o, password.clone(), job) { move chunk => write_chunk(move chunk) }
+        } catch {
+            std.sys.IoError { .. } => result = FileResult { status: 3, produced: false }
+            PdfError { code, message } => result = FileResult { status: exit_status(code), produced: false }
+        }
+    }
+    result.status
+}
