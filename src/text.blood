@@ -182,6 +182,34 @@ pub fn reading_lines(page: PageContent, words: WordList, tolerance: f64, rules: 
     out
 }
 
+/// The box of a word as its baseline and size give it: fonts differ in where they say their letters end,
+/// and a drop capital hangs from the line of its word without making it higher.
+priv fn set_on_baseline(page: PageContent, words: WordList, w: Word, box: Box4) -> Box4 {
+    let size: f64 = 0.0
+    let base: f64 = 0.0
+    let first = w.first
+    if w.count > 1 {
+        let head = page.chars[words.members[first].to_u64()]
+        let next = page.chars[words.members[first + 1].to_u64()]
+        if head.size > DROP_CAPITAL * next.size && !is_sign(page.text[head.at.to_u64()]) && is_letter(page.text[next.at.to_u64()]) {
+            first += 1
+        }
+    }
+    for k in first..w.first + w.count {
+        let c = page.chars[words.members[k].to_u64()]
+        if c.size > size {
+            size = c.size
+            base = c.base
+        }
+    }
+    if size < 1.0 {
+        // a font that says nothing about its size: a letter is about half as wide
+        size = std.f64.max(2.0 * (w.x1 - w.x0) / w.count.to_f64(), 1.0)
+    }
+    // letters rise to about 0.75 of the size, and hang to 0.22
+    if base > box.y0 - 2.0 * size && base < box.y1 + 2.0 * size { Box4 { x0: box.x0, y0: base - 0.78 * size, x1: box.x1, y1: base + 0.22 * size } } else { box }
+}
+
 /// The box around a line.
 priv fn line_box(words: WordList, lines: Lines, k: u64) -> Box4 {
     let line = lines.lines[k]
@@ -381,7 +409,6 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
         for _ in line.from..line.to {
             line_of.push(k.to_u32())
         }
-        let first = sheet.pieces.len()
         // texts drawn over each other stay whole, or the page model would thread their words together
         let whole = overlaid(words, lines, k, from, to)
         let box = upright_box(words.words[lines.order[start].to_u64()])
@@ -391,15 +418,9 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
                 box = Box4 { x0: std.f64.min(box.x0, next.x0), y0: std.f64.min(box.y0, next.y0), x1: std.f64.max(box.x1, next.x1), y1: std.f64.max(box.y1, next.y1) }
                 continue
             }
-            // a drop capital hangs from the line of its word and does not make it higher
             let w = words.words[lines.order[start].to_u64()]
-            if i == start + 1 && w.count > 1 && w.direction == 0 {
-                let head = page.chars[words.members[w.first].to_u64()]
-                let tail = page.chars[words.members[w.first + w.count - 1].to_u64()]
-                if head.size > DROP_CAPITAL * tail.size && !is_sign(page.text[head.at.to_u64()]) && !is_digit(page.text[tail.at.to_u64()]) {
-                    box.y0 = tail.top
-                    box.y1 = tail.bottom
-                }
+            if i == start + 1 && w.direction == 0 {
+                box = set_on_baseline(page, words, w, box)
             }
             let at = sheet.text.len()
             let rtl = false
@@ -423,17 +444,6 @@ priv fn order_lines_of(page: PageContent, rules: Rules, words: WordList, lines: 
             above = box
             start = i
             box = next
-        }
-        // fonts differ in where they say their letters end: a sign in the middle of a line is on it
-        for i in first..sheet.pieces.len() {
-            let p = sheet.pieces[i]
-            for k in std.num.max(first + 1, i) - 1..std.num.min(i + 2, sheet.pieces.len()) {
-                let q = sheet.pieces[k]
-                if k != i && p.len <= 3 && is_sign(sheet.text[p.at]) && !is_sign(sheet.text[q.at]) && p.size > 0.8 * q.size && p.size < 1.25 * q.size && std.f64.max(q.x0 - p.x1, p.x0 - q.x1) < em {
-                    sheet.pieces[i].top = q.top
-                    sheet.pieces[i].bottom = q.bottom
-                }
-            }
         }
     }
     if !beside {
