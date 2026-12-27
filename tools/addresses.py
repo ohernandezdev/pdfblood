@@ -29,6 +29,9 @@ PACKAGE = {
     "bugs": {"url": f"https://github.com/{REPOSITORY}/issues"},
 }
 
+# the npm page of the package and its badge: npm has one pdfblood, so these name no owner
+PAGES = re.compile(r"https://(?:www\.npmjs\.com/package|img\.shields\.io/npm/v)/pdfblood(?![A-Za-z0-9_/-])")
+
 NAME = r"[A-Za-z0-9_.-]+"
 HOSTED = re.compile(rf"(?:github|gitlab|bitbucket|codeberg)(?:usercontent)?\.(?:com|org)[/:]({NAME})(?:/({NAME}))?", re.I)
 SHORT = re.compile(rf"\b(?:github|gitlab|bitbucket):({NAME})/({NAME})", re.I)
@@ -38,7 +41,7 @@ OWNED = re.compile(r"([A-Za-z0-9_.$@-]*)/pdfblood(?![A-Za-z0-9_-])", re.I)
 
 def problems(text: str, notices: bool = False) -> list[str]:
     """The wrong addresses in `text`. `notices` holds other projects' licences, with their links."""
-    found = []
+    found, text = [], PAGES.sub("", text)
     for match in [*HOSTED.finditer(text), *SHORT.finditer(text)]:
         owner, name = match[1], re.sub(r"(\.git)?\.?$", "", match[2] or "")
         if name.lower() == "pdfblood" or not notices:
@@ -62,12 +65,14 @@ def self_test() -> None:
     for good in (
         f"npx skills add {REPOSITORY}", f"`npx skills add {REPOSITORY}`.", f"https://github.com/{REPOSITORY}.git", f"git@github.com:{REPOSITORY}.git",
         "[Blood](https://github.com/anomalyco/blood);", "build/pdfblood-0.1.0.tgz ./pdfblood skills/pdfblood/SKILL.md", f"https://github.com/{REPOSITORY}/issues",
+        "https://www.npmjs.com/package/pdfblood", "https://img.shields.io/npm/v/pdfblood?color=8a0303",
     ):
         assert not problems(good), (good, problems(good))
     for bad in (
         "npx skills add someone/pdfblood", "npx skills add pdfblood", "see someone/pdfblood", "https://github.com/someone/pdfblood", "git@github.com:someone/pdfblood.git",
         "github:someone/pdfblood", "https://raw.githubusercontent.com/someone/pdfblood/main/x", "https://github.com/someone/else", f"https://github.com/{OWNER}/other",
         f"https://github.com/{OWNER}s/pdfblood", f"npx skills add {REPOSITORY}s", "https://gitlab.com/someone/pdfblood",
+        "https://www.npmjs.com/package/@someone/pdfblood", "https://www.npmjs.com/package/pdfblood-pro/pdfblood",
     ):
         assert problems(bad), bad
     assert problems("https://github.com/someone/pdfblood", notices=True) and not problems("https://github.com/someone/else", notices=True)
