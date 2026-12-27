@@ -5,7 +5,7 @@ Linux x86-64. Written in [Blood](https://github.com/anomalyco/blood); the only t
 
 ```sh
 pdfblood text report.pdf                     # text, page by page
-pdfblood tables --csv report.pdf             # ruled tables as CSV
+pdfblood tables --csv report.pdf             # tables as CSV
 pdfblood markdown report.pdf                 # headings, paragraphs, lists, tables
 pdfblood inspect inbox/ --recursive          # which pages are text, scans or empty
 pdfblood text --jsonl --jobs 8 inbox/        # one JSON record per page
@@ -87,6 +87,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `page-origin`, `box-order` | the top left corner of the page is (0, 0), whatever the MediaBox |
 | `crop-box` | text outside the CropBox is kept and said on standard error |
 | `slanted-lines`, `thin-rects`, `invisible-shapes`, `open-border` | tables: no slanted rules, thick rules are one line, white shapes are not rules, rules without outer borders close |
+| `auto-tables` | tables are found from rules, shading and the alignment of the text together (see [tables](#tables)); off, only ruled cells are, which is pdfplumber's `lines` |
 | `prose-tables` | the text strategy does not cut words or turn prose into a table |
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept |
@@ -102,6 +103,33 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 - With the text strategy for tables, rotated cells holding glyphs without text can differ.
 - A form's own `cm` no longer moves what is drawn after the form, which can change which tables are found.
 - A damaged page is reported (exit 6) even where the text is the same as pdfplumber's.
+
+## tables
+
+By default (`--strategy auto`) rules, shaded areas and the alignment of the text decide together where a table is and
+what its columns and rows are:
+
+- Tables with all, some or none of their rules are found. A ruled cell that holds several rows is cut where the labels
+  and figures show them; lines of one text stay in one cell, joined by a line break.
+- A heading over several columns fills the first of them; the others are `null` in JSON and empty in CSV. Rows with
+  only a label are kept as rows.
+- A currency sign goes with its amount, and the dots that lead from a label to its figure are left out.
+- Paragraphs in columns, lists of contents, charts, frames around text and grids of one column are not tables. Blank
+  rows and columns of a drawn form are not all kept.
+- Tables on a page whose text runs up or down are read as the page is meant to be held.
+- A table that goes on from the last one of the page before is a table of its own that says so: `(continues page 1
+  table 1)` in plain output, `"continues_page"` in JSON, a note on standard error with `--csv`. Nothing is joined.
+- What lies wholly beyond the edges of the page is not looked at; `text` still gives it.
+
+`--strategy lines` finds only what rules enclose, and `lines_strict`, `text` and `explicit` work as in pdfplumber, as
+do `vertical_strategy` and `horizontal_strategy` with `--set`. A page with more rules, words or cells than `auto` can
+weigh in bounded time is read with `lines`.
+
+Rules of thumb do not read meaning. On 56 pages with tables from price lists, accounts, policies, forms and public
+fee schedules that were not used in writing the rules, every table of 36 pages had the right rows, columns and text; on
+27 pages without one, 2 had something taken for a table. Most of the others were nearly right. The usual faults: a title or a banner joined to the
+table under it, the first row joined to its headings, two tables with a small title between them given as one, items of
+a price list with several figures at different heights, and forms made of loose boxes. Check what matters.
 
 ## inspect
 
@@ -126,12 +154,11 @@ taken to be worse than a false alarm. Text in colour pictures smaller than the p
 ## markdown
 
 Headings come from size and weight (page numbers, telephone numbers and captions are not titles), paragraphs from line
-spacing and indents, columns from gutters that several rows leave free, and tables from ruled lines. Right-to-left
+spacing and indents, columns from gutters that several rows leave free, and tables as the `tables` command finds them. Right-to-left
 scripts are put in reading order, and text that cannot be seen on the page is left out, except the text layer of a scan.
 A form of many small boxes is given as laid-out text in a code block rather than read column by column.
 
-It works best on papers, reports and articles. Where it falls short: formulas are linearised; rules-free tables are
-plain rows; tables ruled only around groups can keep several rows in one cell; labels of charts are listed; numbered and
+It works best on papers, reports and articles. Where it falls short: formulas are linearised; labels of charts are listed; numbered and
 run-in subheadings are not headings; side boxes may land apart from where they belong.
 
 ## Robustness
