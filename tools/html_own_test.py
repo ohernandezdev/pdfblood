@@ -150,6 +150,17 @@ def main():
         check("lines", all(f"line {k})" in next((x for x in told.splitlines() if f"'{name}.png'" in x), "") for name, k in (("no", 3), ("no2", 4), ("no3", 5))), told)
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p style='hyphens:auto'>extra\xc2\xadordinary")
         check("hyphens", done.returncode == 0 and "'hyphens'" in done.stderr.decode(), done.stderr.decode())
+        # HTML inside a drawing, one of several alternatives, and geometry from a style sheet
+        label = '<foreignObject width="80" height="20"><div style="display:flex">%s</div></foreignObject>'
+        page = ("<style>rect{width:50px;height:9px;rx:4px;x:10%}circle{r:5px;cx:50%}</style><svg width=300 height=100 id=all><rect fill=red></rect><circle></circle>"
+                f"<g transform='translate(9,9) rotate(9)'>{label % 'turned'}</g><switch><g requiredExtensions='x'><text>never</text></g><text systemLanguage='xx'>other</text>{label % 'first'}<text y=20>second</text></switch>"
+                f"<foreignObject y=50 width=90 height=40>plain <svg width=40 height=20><text y=15>inner</text><use href='#all'></use></svg></foreignObject><foreignObject width=0 height=9>nothing</foreignObject></svg>")
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("HTML in a drawing", done.returncode == 0 and not done.stderr and sorted(text) == ["first", "inner", "plain", "turned"], (done.returncode, text, done.stderr.decode()))
+        deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
+        check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
