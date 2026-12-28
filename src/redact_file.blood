@@ -60,6 +60,47 @@ pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, index: u64, what: Remo
     }
     s.plan = make_plan(s.page, s.trace, gone, words, areas, r.look)
     s.index()
+    r.note_pieces(mut s, gone, index, what)
+}
+
+/// A part of a text that went from a drawing.
+pub struct TextPiece {
+    text: str
+    label: str
+}
+
+/// Notes the letters that go, as they follow one another: the value of a field and the words of a note say them too, and
+/// often each of them holds only a part of a number.
+priv fn Redactor.note_pieces(r: Redactor, mut s: Scene, gone: Vec<u32>, index: u64, what: Removal) {
+    let known = r.wanted.texts.len()
+    let open = false
+    for i in 0..s.plan.deeds.len() {
+        let text = char_text(s.page, i)
+        if s.plan.deeds[i] != DEED_DROP {
+            open = open && is_blank(text)
+            continue
+        }
+        if !open {
+            // nothing stands for what was under an area
+            let label: str = ""
+            let g = gone[i].to_u64()
+            if g > 0 && g <= known {
+                label = r.wanted.texts[g - 1].label.clone()
+            } else if g > known {
+                let k = known
+                for spot in what.spots {
+                    k += if spot.page == index { 1 } else { 0 }
+                    if k == g {
+                        label = spot.label.clone()
+                        break
+                    }
+                }
+            }
+            s.pieces.push(TextPiece { text: "", label: label.clone() })
+        }
+        open = true
+        s.pieces[s.pieces.len() - 1].text.push(std.text.from_utf8_lossy(text))
+    }
 }
 
 /// Reads and plans a page. The same in both passes.
@@ -101,6 +142,11 @@ priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     let scratch = PageContent.empty(s.page.geometry)
     let data = reader.page_stream(mut doc, info.dict, mut active, mut scratch)
     let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), s.page.geometry.matrix, true, NewNames {})
+    if s.plan.bands.len() == 0 {
+        for a in s.plan.areas {
+            r.bare.push(PageArea { page: index, box: a })
+        }
+    }
     let marks = s.all_marks()
     let content: Vec<u8> = []
     if marks.len() > 0 {

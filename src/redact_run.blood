@@ -104,6 +104,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     let finds: Vec<Finding> = []
     let kinds: Vec<u64> = Vec.filled(PII_KINDS, 0u64)
+    let spread: Vec<bool> = Vec.filled(wanted.texts.len(), false)
     let unsure: u64 = 0
     if given is .Some(g) {
         for f in g.list {
@@ -118,6 +119,16 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         let found = find_personal(mut doc, tree, every, search)
         unsure = found.unsure
         for f in found.list {
+            // a text can be spread over several fields, each of which is written by itself
+            if f.kind == PII_TEXT {
+                let l = Letters {}
+                l.add(std.bytes.of_str(f.value).view_of(), 0)
+                for k in 0..wanted.texts.len() {
+                    if wanted.texts[k].letters == l.codes {
+                        spread[k] = true
+                    }
+                }
+            }
             // of texts the end can stay, which the other search sees to
             if f.kind != PII_TEXT || query.keep_last is .None {
                 finds.push(f.clone())
@@ -154,7 +165,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             bytes.push_bytes(part)
             true
         }
-        proof = prove(mut bytes, proof_texts(move same, removed), count, maker.own, maker.content)?
+        proof = prove(mut bytes, proof_texts(move same, removed), count, maker.own, maker.content, maker.bare)?
         if proof.found.len() > 0 {
             let more = proof.found.len() - 1
             fail PdfError.new(.UnsupportedFeature, "nothing was written: a text to remove could still be read in the new file, in ${proof.found[0]}${if more > 0 { " and $more more places" } else { "" }}")
@@ -167,7 +178,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if unsure > 0 && what.personal {
         r.tell("note", "", "${counted(unsure, "less sure find was", "less sure finds were")} left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
     }
-    r.tell_redaction(maker, proof, numbers, marks, what)
+    r.tell_redaction(maker, proof, numbers, spread, marks, what)
     if what.dry_run {
         r.redaction(o, count, marks, 0, outcomes, kinds)
         return
@@ -200,12 +211,12 @@ priv fn counted(n: u64, one: str, many: str) -> str {
 }
 
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
-priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, marks: u64, what: RedactOptions) {
+priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, marks: u64, what: RedactOptions) {
     let left = m.left
     let missing: Vec<u64> = []
     let texts = numbers.len()
     for i in 0..texts {
-        if i >= m.hits.len() || m.hits[i] == 0 {
+        if (i >= m.hits.len() || m.hits[i] == 0) && !spread[i] {
             missing.push(numbers[i])
         }
     }

@@ -287,9 +287,131 @@ priv fn on_picture(page: PageContent, c: Char) -> bool {
     false
 }
 
+/// Letters up to this part of the size of a line can be raised or lowered ones of it, such as the number of a footnote.
+const RAISED_SIZE: f64 = 0.85
+/// How far their base is from that of the line, in its sizes; the next line is a whole size away or more.
+const RAISED_BY: f64 = 0.6
+
+/// The same lines with raised and lowered letters in the runs that they belong to: they stand further from the base than
+/// what counts as one line for reading, but where they stand says where the letters before them ended.
+priv fn with_raised(page: PageContent, move lines: LineRuns) -> LineRuns {
+    let n = lines.runs.len()
+    // for each run the one it goes with
+    let host: Vec<u64> = []
+    let any = false
+    for i in 0..n {
+        host.push(i)
+    }
+    for i in 0..n {
+        let s = lines.runs[i]
+        let nearest = 1000000000.0f64
+        // the runs are in the order of their lines
+        for way in 0u64..2 {
+            let j = i
+            loop {
+                if way == 0 && j == 0 || way == 1 && j + 1 >= n {
+                    break
+                }
+                j = if way == 0 { j - 1 } else { j + 1 }
+                let h = lines.runs[j]
+                let off = std.f64.abs(h.base - s.base)
+                if h.direction != s.direction || off > 200.0 {
+                    break
+                }
+                if h.line != s.line && s.size <= RAISED_SIZE * h.size && off <= RAISED_BY * h.size && off < nearest && s.start >= h.start - 0.5 * h.size && s.start <= h.end + 0.5 * h.size && stands_free(page, lines, s, h) {
+                    nearest = off
+                    host[i] = j
+                    any = true
+                }
+                if way == 0 && i - j > 400 || way == 1 && j - i > 400 {
+                    break
+                }
+            }
+        }
+    }
+    if !any {
+        return lines
+    }
+    let guests: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        guests.push([])
+    }
+    for i in 0..n {
+        // one raised over another goes with the line of that one; each host is larger, so this ends
+        let at = i
+        while host[at] != at {
+            at = host[at]
+        }
+        guests[at].push(i)
+    }
+    let out = LineRuns {}
+    let part: Vec<u32> = []
+    for i in 0..n {
+        if guests[i].len() == 0 {
+            continue
+        }
+        let r = lines.runs[i]
+        for g in guests[i] {
+            r.start = std.f64.min(r.start, lines.runs[g].start)
+            r.end = std.f64.max(r.end, lines.runs[g].end)
+        }
+        let last = out.runs.len()
+        // a raised letter can bridge the gap between two runs of a line
+        let joins = last > 0 && out.runs[last - 1].line == r.line && out.runs[last - 1].direction == r.direction && r.start - out.runs[last - 1].end <= COLUMN_GAP * r.size && (guests[i].len() > 1 || out.runs[last - 1].end > lines.runs[i - 1].end)
+        if joins {
+            let old = out.runs[last - 1]
+            old.end = std.f64.max(old.end, r.end)
+            if r.size > old.size * 1.05 {
+                old.size = r.size
+                old.base = r.base
+            }
+            out.runs[last - 1] = old
+        } else {
+            out.end_run(page, mut part)
+            out.runs.push(r)
+        }
+        for g in guests[i] {
+            for m in lines.runs[g].from.to_u64()..lines.runs[g].to.to_u64() {
+                part.push(lines.members[m])
+            }
+        }
+    }
+    out.end_run(page, mut part)
+    out
+}
+
+/// Gives the last run its members, in the order in which they stand.
+priv fn LineRuns.end_run(mut l: LineRuns, page: PageContent, mut part: Vec<u32>) {
+    if l.runs.len() == 0 {
+        return
+    }
+    let last = l.runs.len() - 1
+    l.runs[last].from = l.members.len().to_u32()
+    let along = sorted_order(part.len()) { a, b => line_place(page.chars[part[a].to_u64()]).0 > line_place(page.chars[part[b].to_u64()]).0 }
+    for k in along {
+        l.members.push(part[k])
+    }
+    l.runs[last].to = l.members.len().to_u32()
+    part.clear()
+}
+
+/// Whether hardly any of a run lies over letters of another: limits over a sum and labels over a value do.
+priv fn stands_free(page: PageContent, lines: LineRuns, s: LineRun, h: LineRun) -> bool {
+    let over = 0.0
+    for k in h.from.to_u64()..h.to.to_u64() {
+        let c = page.chars[lines.members[k].to_u64()]
+        if is_blank(char_text(page, lines.members[k].to_u64())) {
+            continue
+        }
+        let (a, b, _) = line_place(c)
+        over += std.f64.max(std.f64.min(b, s.end) - std.f64.max(a, s.start), 0.0)
+    }
+    over <= 0.25 * (s.end - s.start)
+}
+
 /// Sets the lines anew in which something goes, among the characters of `list`.
 priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
-    let lines = line_runs_of(page.chars.view_of(), list)
+    let lines = with_raised(page, line_runs_of(page.chars.view_of(), list))
     let edges = edges_of(page, trace, lines, gone)
     for r in lines.runs {
         let from = r.from.to_u64()
@@ -454,8 +576,6 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     // than anyone sees, and they are gone.
     start = std.f64.round(start / LINE_GRID) * LINE_GRID
     let band = LineBand { old: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
-    let open = false
-    let gone_from = 0.0
     for k in a..b {
         let i = list[k].to_u64()
         let c = page.chars[i]
@@ -464,10 +584,6 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
         band.old = if k == a { box } else { union_of(band.old, box) }
         if gone[i] != 0 {
             plan.deeds[i] = DEED_DROP
-            if !open {
-                gone_from = at
-            }
-            open = true
             if band.gone.len() > 0 && k > a && gone[list[k - 1].to_u64()] != 0 {
                 band.gone[band.gone.len() - 1] = union_of(band.gone[band.gone.len() - 1], box)
             } else {
@@ -475,7 +591,6 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
             }
             continue
         }
-        open = false
         if places[k] < -900000.0 {
             // a blank between two texts that go
             plan.deeds[i] = DEED_DROP
@@ -566,10 +681,12 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         if before < b && gone[list[before].to_u64()] == 0 {
             let p = list[before].to_u64()
             let back = at - origin_of(page.chars[p], trace[p])
-            // an accent over the letter before, or the letter drawn once more
-            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i)) {
+            // an accent over the letter before, the letter drawn once more, or a raised one over a lowered one
+            let stacked = at < end - 0.2 * advance_of(c) && std.f64.abs(line_place(c).2 - line_place(page.chars[p]).2) > 0.1 * em_of(c)
+            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i) || stacked) {
                 places[k] = places[before] + back
                 pen = std.f64.max(pen, places[k] + advance_of(c))
+                end = std.f64.max(end, at + advance_of(c))
                 continue
             }
         }

@@ -446,6 +446,90 @@ def test_area():
     check("area: no such page", r.returncode == 2, r.stderr)
 
 
+def box_field(m, name, x, y, w, text, size=12, more="", kind="Widget/FT/Tx", drawn=True, key="V"):
+    """A field or note with a drawing of its own; `y` is its lower edge."""
+    m.add(name, f"<</Type/Annot/Subtype/{kind}/{key}({text})/DA(/H {size} Tf)/Rect[{x} {y} {x + w} {y + 20}]{more}{f'/AP<</N {{look_{name}}}>>' if drawn else ''}>>")
+    if drawn:
+        m.add(f"look_{name}", f"<</Type/XObject/Subtype/Form/BBox[0 0 {w} 20]/Resources<</Font<</H {{helv}}>>>>>>", f"BT /H {size} Tf 2 5 Td ({text}) Tj ET".encode())
+
+
+def test_spread():
+    """A number of which each field or note holds a part: no part of it stays, neither drawn nor in a value."""
+    parts = A[1].split("-")
+    for kind, key in (("Widget/FT/Tx", "V"), ("FreeText", "Contents")):
+        for drawn in (True, False):
+            m = page_doc("BT /H 12 Tf 72 745 Td (Social Security Number) Tj ET", more="/Annots[{a}{b}{c}{d}]", catalog="/AcroForm<</Fields[{a}{b}{c}{d}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>" if key == "V" else "")
+            x = 72
+            for name, part in zip("abc", parts):
+                box_field(m, name, x, 720, 12 + 8 * len(part), part, kind=kind, key=key, drawn=drawn, more=f"/T(part {name})" + (f"/DV({part})" if key == "V" else ""))
+                x += 18 + 8 * len(part)
+            box_field(m, "d", 72, 640, 200, "Stays here", kind=kind, key=key, drawn=drawn, more="/T(other)")
+            m.write("spread.pdf")
+            for how in (["--types", "ssn"], ["--text", A[1]]):
+                name = f"spread {kind} {'drawn' if drawn else 'not drawn'} {how[0]}"
+                r = redact(name, "spread.pdf", "spread.out.pdf", *how)
+                data = bytes_of("spread.out.pdf") if (WORK / "spread.out.pdf").exists() else b""
+                for part in parts:
+                    check(name, data and f"({part})".encode() not in data, part)
+                check(f"{name}: the other stays", b"(stays here)" in data)
+                check(f"{name}: it was found", b"nowhere" not in r.stderr, r.stderr)
+                (WORK / "spread.out.pdf").unlink(missing_ok=True)
+    # a choice: the one that is missing among the others would tell which it was
+    m = page_doc("", more="/Annots[{a}{b}]", catalog="/AcroForm<</Fields[{a}{b}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    box_field(m, "a", 72, 720, 60, "Jane", kind="Widget/FT/Ch/Ff 131072/TI 1", more="/T(first)/Opt[(Anna)(Jane)(Zoe)]")
+    box_field(m, "b", 134, 720, 60, "Roe", kind="Widget/FT/Ch/Ff 131072", more="/T(last)/Opt[(Doe)(Roe)]")
+    m.write("choice.pdf")
+    redact("choice", "choice.pdf", "choice.out.pdf", "--text", A[0])
+    data = bytes_of("choice.out.pdf")
+    check("choice", not any(w in data for w in (b"jane", b"anna", b"zoe", b"(roe)", b"/ti")), data[:900])
+
+
+def test_area_fields():
+    """A box over fields, notes and ticks takes what they hold, drawn or not."""
+    m = page_doc("BT /H 12 Tf 72 745 Td (A form) Tj ET", more="/Annots[{a}{b}{c}{d}{e}]", catalog="/AcroForm<</Fields[{a}{b}{c}{e}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    box_field(m, "a", 72, 700, 200, "Quentin Zappa", more="/T(a)/DV(Quentin Zappa)")
+    box_field(m, "b", 72, 670, 200, "Yolanda Quist", more="/T(b)", drawn=False)
+    m.add("c", "<</Type/Annot/Subtype/Widget/FT/Btn/T(c)/V/Yes/AS/Yes/Rect[72 640 92 660]/AP<</N<</Yes {tick}/Off {none}>>>>>>")
+    m.add("tick", "<</Type/XObject/Subtype/Form/BBox[0 0 20 20]>>", b"2 2 16 16 re f")
+    m.add("none", "<</Type/XObject/Subtype/Form/BBox[0 0 20 20]>>", b"2 2 16 16 re S")
+    box_field(m, "d", 72, 610, 200, "Xenia Note", kind="FreeText", key="Contents")
+    box_field(m, "e", 72, 500, 200, "Stays here", more="/T(e)")
+    m.write("af.pdf")
+    redact("area over fields", "af.pdf", "af.out.pdf", "--area", "1:60,60,300,190")
+    data = bytes_of("af.out.pdf")
+    for word in ("quentin", "zappa", "yolanda", "quist", "xenia", "/v/yes", "/as/yes"):
+        check("area over fields", word.encode() not in data, word)
+    check("area over fields: the other stays", b"(stays here)" in data)
+
+
+def test_raised():
+    """Raised and lowered letters go along with their line: beside a mark they would tell where the text ended."""
+    made = []
+    for i, (name, number) in enumerate((A, B)):
+        out, x = [], 72
+        def text(t, size=12, up=0):
+            nonlocal x
+            out.append(f"BT /H {size} Tf {x:.3f} {700 + up} Td ({t}) Tj ET")
+            x += helvetica(t, size)
+        for t, size, up in (("Paid to ", 12, 0), (name, 12, 0), ("12", 7, 5), (" by the bank", 12, 0), ("3", 7, 5), (" of H", 12, 0), ("2", 7, -2), ("O in full", 12, 0)):
+            text(t, size, up)
+        m = page_doc("\n".join(out))
+        m.write("raised.pdf")
+        redact("raised", "raised.pdf", f"raised{i}.out.pdf", "--text", name)
+        made.append((WORK / f"raised{i}.out.pdf").read_bytes())
+        chars = json.loads(run("chars", f"raised{i}.out.pdf", "--json").stdout)["pages"][0]["chars"]
+        chars = sorted((c for c in chars if c["text"].strip()), key=lambda c: c["x0"])
+        over = [(a["text"], b["text"]) for a, b in zip(chars, chars[1:]) if b["x0"] < a["x1"] - 0.5]
+        check("raised: nothing lies over anything", not over, over)
+        mark = re.search(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of(f"raised{i}.out.pdf"))
+        check("raised: a mark", mark)
+        if mark:
+            a, w = float(mark[1]), float(mark[2])
+            under = [c["text"] for c in chars if a + 0.5 < (c["x0"] + c["x1"]) / 2 < a + w - 0.5]
+            check("raised: nothing lies under the mark", not under, under)
+    check("raised: twins", made[0] == made[1])
+
+
 def test_options():
     plain_lines(*A).write("o.pdf")
     redact("keep-last", "o.pdf", "o1.pdf", "--text", A[1], "--keep-last", "4")

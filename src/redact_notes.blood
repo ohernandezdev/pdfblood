@@ -149,11 +149,19 @@ priv fn Redactor.look_entries(mut r: Redactor, mut doc: Document, note: u32, mut
 /// A text of an annotation or field.
 @inline(never)
 pub fn Redactor.text_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, mut out: Vec<u8>) {
+    r.text_without(mut doc, dict, key, [], false, mut out)
+}
+
+/// The same without what its drawing lost.
+@inline(never)
+priv fn Redactor.text_without(mut r: Redactor, mut doc: Document, dict: u32, key: str, pieces: Vec<TextPiece>, whole: bool, mut out: Vec<u8>) {
     let h = doc.get(dict, key)
     let text: str = if doc.objs.kind(h) == .Text { text_string(doc.objs.bytes(h)) } else if doc.objs.kind(h) == .Stream { written_value(mut doc, h) } else { "" }
     if text.len() > 0 {
         put_key(mut out, key)
-        put_text(mut out, r.clean_text(text))
+        // what is known by its whole text goes first
+        let clean = r.clean_text(text)
+        put_text(mut out, if clean == text { r.without_pieces(text, pieces, whole) } else { r.without_pieces(clean, pieces, false) })
     }
 }
 
@@ -324,8 +332,16 @@ priv fn Redactor.remark(mut r: Redactor, mut doc: Document, mut store: FontStore
     put_name(mut body, kind.view_of())
     put_sides(mut body, "Rect", rect)
     r.look_entries(mut doc, note, mut body)
+    let hits: u64 = 0
+    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
+    count += hits
+    let written = same_bytes(kind.view_of(), "FreeText")
+    if written {
+        r.note_unseen(box, index, what)
+    }
+    let pieces = std.mem.take(mut r.pieces)
     for key in ["Contents", "T", "Subj"] {
-        r.text_entry(mut doc, note, key, mut body)
+        r.text_without(mut doc, note, key, pieces, key == "Contents", mut body)
     }
     let icon = doc.get(note, "Name")
     if is_listed(doc.objs.bytes(icon), "Comment Key Note Help NewParagraph Paragraph Insert Approved Experimental NotApproved AsIs Expired NotForPublicRelease Confidential Final Sold Departmental ForComment TopSecret Draft ForPublicRelease") {
@@ -360,14 +376,11 @@ priv fn Redactor.remark(mut r: Redactor, mut doc: Document, mut store: FontStore
         }
         put(mut body, "]")
     }
-    if same_bytes(kind.view_of(), "FreeText") {
+    if written {
         let style = doc.objs.bytes(doc.get(note, "DA")).to_vec()
         put(mut body, "/DA")
         put_string(mut body, clean_style(style.view_of()).view_of())
     }
-    let hits: u64 = 0
-    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
-    count += hits
     body.push_bytes(looks.view_of())
     put(mut body, ">>")
     let number = r.w.reserve()
@@ -418,6 +431,8 @@ priv fn clean_style(style: [u8]) -> Vec<u8> {
 @inline(never)
 priv fn Redactor.looks(mut r: Redactor, mut doc: Document, mut store: FontStore, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, mut hits: u64) -> Vec<u8> {
     let out: Vec<u8> = []
+    r.pieces.clear()
+    r.shows_text = false
     let normal = doc.get(doc.get(note, "AP"), "N")
     if doc.objs.kind(normal) == .Stream {
         let number = r.look(mut doc, mut store, normal, rect, info, index, what, mut hits)
@@ -453,6 +468,20 @@ priv fn Redactor.looks(mut r: Redactor, mut doc: Document, mut store: FontStore,
     out
 }
 
+/// The drawings of a button that is not ticked: nothing says that it was.
+priv fn without_state(looks: Vec<u8>) -> Vec<u8> {
+    let out = looks.clone()
+    let i = out.len()
+    while i > 3 && !(out[i - 3] == '/' && out[i - 2] == 'A' && out[i - 1] == 'S') {
+        i -= 1
+    }
+    if i > 3 {
+        out.truncate(i)
+        put(mut out, "/Off")
+    }
+    out
+}
+
 /// The name of a state of a button: one that says a text that has to go gets another.
 priv fn Redactor.state_word(r: Redactor, name: Vec<u8>) -> Vec<u8> {
     if r.wanted.is_in(name.view_of()) || r.wanted.is_in(std.bytes.of_str(text_string(name.view_of())).view_of()) { (b"On").to_vec() } else { name.clone() }
@@ -476,6 +505,12 @@ priv fn Redactor.look(mut r: Redactor, mut doc: Document, mut store: FontStore, 
         return 0
     }
     r.plan_scene(mut s, index, what)
+    for p in s.pieces {
+        r.pieces.push(p.clone())
+    }
+    for i in 0..s.page.chars.len() {
+        r.shows_text = r.shows_text || !is_blank(char_text(s.page, i))
+    }
     let data = content_of(mut doc, object, mut s.page)
     let inner = matrix.then(ctm)
     let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), inner, false, NewNames {})
@@ -511,6 +546,47 @@ priv fn Redactor.look(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     put(mut body, "/Resources")
     pen.names.write(mut body)
     r.add_content(body, content.view_of())
+}
+
+/// Where no drawing shows the text of an annotation, programs set it themselves: when something goes in its box, all of it does.
+@inline(never)
+priv fn Redactor.note_unseen(mut r: Redactor, box: Box4, index: u64, what: Removal) {
+    if r.shows_text {
+        return
+    }
+    for a in what.areas {
+        if a.page == index && overlaps(a.box, box) {
+            r.pieces.push(TextPiece { text: "", label: "" })
+            return
+        }
+    }
+    for s in what.spots {
+        let x = (s.box.x0 + s.box.x1) * 0.5
+        let y = (s.box.y0 + s.box.y1) * 0.5
+        if s.page == index && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1 {
+            r.pieces.push(TextPiece { text: "", label: s.label.clone() })
+            return
+        }
+    }
+}
+
+/// The object that has the value of a field: itself or one above it; 0 for one that is no object of its own.
+priv fn value_holder(mut doc: Document, h: u32) -> u32 {
+    let at = h
+    for _ in 0..MAX_FIELD_DEPTH {
+        let dict = doc.resolve(at)
+        if doc.objs.lookup(dict, "V") != 0 {
+            let node = doc.objs.node(at)
+            return if node.kind == .Ref { node.a } else { 0 }
+        }
+        let up = doc.objs.lookup(dict, "Parent")
+        if up == 0 {
+            break
+        }
+        at = up
+    }
+    let node = doc.objs.node(h)
+    if node.kind == .Ref { node.a } else { 0 }
 }
 
 /// A drawing with nothing but a mark, for a field whose own drawing does not show where its value stood.
@@ -551,6 +627,36 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
     if num != 0 && form.written.contains(num) {
         return number
     }
+    let hits: u64 = 0
+    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
+    let box = shown_box(s.page.geometry, rect)
+    if doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Btn") {
+        // which boxes are ticked says as much as words do
+        let covered = for a in s.plan.areas {
+            if overlaps(a, box) {
+                break true
+            }
+        } else {
+            false
+        }
+        let state = doc.get(note, "AS")
+        if covered && doc.objs.kind(state) == .Name && !doc.objs.is_name(state, "Off") {
+            r.pieces.clear()
+            r.pieces.push(TextPiece { text: "", label: "Off" })
+            looks = without_state(looks)
+        }
+    } else {
+        r.note_unseen(box, index, what)
+    }
+    let pieces = std.mem.take(mut r.pieces)
+    let holder = value_holder(mut doc, h)
+    if pieces.len() > 0 && (r.dry || holder == 0) {
+        let list = r.lost.remove(holder) ?? []
+        for p in pieces {
+            list.push(p.clone())
+        }
+        r.lost.insert(holder, list)
+    }
     let body: Vec<u8> = []
     put(mut body, "<</Type/Annot/Subtype/Widget/P")
     put_ref(mut body, page)
@@ -575,12 +681,10 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
             }
         }
         for key in ["CA", "RC", "AC"] {
-            r.text_entry(mut doc, how, key, mut body)
+            r.text_without(mut doc, how, key, pieces, false, mut body)
         }
         put(mut body, ">>")
     }
-    let hits: u64 = 0
-    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
     // a value that has to go, and a drawing that shows it in a way that is not read
     let signed = doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Sig")
     let told = !signed && r.is_told(field_value(mut doc, note))
@@ -593,11 +697,12 @@ priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore,
     }
     count += hits
     body.push_bytes(looks.view_of())
-    r.field_entries(mut doc, note, mut form, mut body)
+    r.field_entries(mut doc, note, num, mut form, mut body)
     put(mut body, ">>")
     if num != 0 {
         form.written.insert(num, true)
     }
+    let _ = r.lost.remove(0)
     if !r.dry {
         r.w.add(number, body.view_of())
     }
@@ -638,7 +743,7 @@ priv fn Redactor.fields_above(mut r: Redactor, mut doc: Document, h: u32, mut fo
         let body: Vec<u8> = []
         put(mut body, "<<")
         let upper = doc.resolve(up)
-        r.field_entries(mut doc, upper, mut form, mut body)
+        r.field_entries(mut doc, upper, above.a, mut form, mut body)
         put(mut body, ">>")
         if !r.dry {
             r.w.add(number, body.view_of())
@@ -651,7 +756,7 @@ const FIELD_KINDS: str = "Tx Btn Ch Sig"
 
 /// What a field says of itself: name, value, choices.
 @inline(never)
-priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, mut form: FormUse, mut out: Vec<u8>) {
+priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, num: u32, mut form: FormUse, mut out: Vec<u8>) {
     let up = doc.objs.node(doc.objs.lookup(field, "Parent"))
     if up.kind == .Ref && doc.objs.dict_of(doc.resolve(doc.objs.lookup(field, "Parent"))) != 0 {
         put(mut out, "/Parent")
@@ -676,7 +781,6 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, m
     if doc.objs.lookup(field, "AA") != 0 {
         r.left.scripts = true
     }
-    let before = r.left.texts
     for key in ["T", "TU"] {
         r.text_entry(mut doc, field, key, mut out)
     }
@@ -686,11 +790,20 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, m
             r.left.signatures += 1
         }
     } else {
+        let lost: Vec<TextPiece> = []
+        if r.lost.get_view(num) is .Some(list) {
+            for p in list {
+                lost.push(p.clone())
+            }
+        }
         for key in ["V", "DV"] {
-            r.value_entry(mut doc, field, key, mut out)
+            r.value_entry(mut doc, field, key, lost, mut out)
         }
         let list = doc.get(field, "Opt")
-        if doc.objs.array_len(list) > 0 {
+        if doc.objs.array_len(list) > 0 && r.left.texts != named {
+            // the one that is missing among the choices would be the one that went
+            put(mut out, "/Opt[([REDACTED])]")
+        } else if doc.objs.array_len(list) > 0 {
             put(mut out, "/Opt[")
             for i in 0..std.num.min(doc.objs.array_len(list), MOST_OPTIONS) {
                 let one = doc.item(list, i)
@@ -708,7 +821,8 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, m
         }
     }
     for key in ["Ff", "TI"] {
-        if doc.get_int(field, key) is .Some(v) {
+        // the first choice that a list shows is near the chosen one
+        if doc.get_int(field, key) is .Some(v) && (key == "Ff" || r.left.texts == named) {
             put_key(mut out, key)
             put_int(mut out, v)
         }
@@ -729,7 +843,6 @@ priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, m
         put_string(mut out, plain.view_of())
         form.note_fonts(plain.view_of())
     }
-    let _ = before
 }
 
 priv fn FormUse.note_fonts(mut form: FormUse, style: [u8]) {
@@ -747,21 +860,44 @@ priv fn FormUse.note_fonts(mut form: FormUse, style: [u8]) {
     }
 }
 
-priv fn Redactor.value_entry(mut r: Redactor, mut doc: Document, field: u32, key: str, mut out: Vec<u8>) {
+/// The value of a field or its default; `lost` is what its drawings lost of it.
+priv fn Redactor.value_entry(mut r: Redactor, mut doc: Document, field: u32, key: str, lost: Vec<TextPiece>, mut out: Vec<u8>) {
     let v = doc.get(field, key)
     let kind = doc.objs.kind(v)
     if kind == .Name {
+        let state = r.state_word(doc.objs.bytes(v).to_vec())
+        for p in lost {
+            if p.text.len() == 0 {
+                state = (b"Off").to_vec()
+            }
+        }
         put_key(mut out, key)
-        put_name(mut out, r.state_word(doc.objs.bytes(v).to_vec()).view_of())
+        put_name(mut out, state.view_of())
     } else if kind == .Array {
+        // of several chosen lines each piece is one or a part of one, so what is in none of them takes them all
+        let texts: Vec<str> = []
+        let all: str = ""
+        for i in 0..std.num.min(doc.objs.array_len(v), 10_000) {
+            let text = text_string(doc.objs.bytes(doc.item(v, i)))
+            all.push("$text\n")
+            texts.push(r.clean_text(text))
+        }
         put_key(mut out, key)
         put(mut out, "[")
-        for i in 0..std.num.min(doc.objs.array_len(v), 10_000) {
-            put_text(mut out, r.clean_text(text_string(doc.objs.bytes(doc.item(v, i)))))
+        let before = r.left.texts
+        if lost.len() > 0 && r.without_pieces(all, lost, true) == lost[0].label {
+            put_text(mut out, lost[0].label)
+        } else {
+            r.left.texts = before
+            for text in texts {
+                put_text(mut out, r.without_pieces(text, lost, false))
+            }
         }
         put(mut out, "]")
     } else {
-        r.text_entry(mut doc, field, key, mut out)
+        // a default that is the value goes as the value does
+        let same = key == "V" || doc.objs.bytes(v).to_vec() == doc.objs.bytes(doc.get(field, "V")).to_vec()
+        r.text_without(mut doc, field, key, lost, same, mut out)
     }
 }
 
@@ -802,7 +938,7 @@ pub fn Redactor.form_entry(mut r: Redactor, mut doc: Document, mut form: FormUse
             let number = r.field_number(node.a, mut form)
             let body: Vec<u8> = []
             put(mut body, "<<")
-            r.field_entries(mut doc, field, mut form, mut body)
+            r.field_entries(mut doc, field, node.a, mut form, mut body)
             put(mut body, ">>")
             if !r.dry {
                 r.w.add(number, body.view_of())

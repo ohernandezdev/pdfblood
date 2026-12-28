@@ -58,6 +58,8 @@ pub struct Redactor {
     nameless_on: Vec<u64> = []
     pictures_on: Vec<u64> = []
     page: u64 = 0
+    /// Boxes in which nothing may be read in the new file: areas on pages on which no line moved.
+    bare: Vec<PageArea> = []
     /// How often each text was found.
     hits: Vec<u64> = []
     /// How deep patterns, masks and glyphs are nested.
@@ -73,6 +75,11 @@ pub struct Redactor {
     profiles: Map<u32, bool> = []
     /// Strings of the file of which parts have to go, by a digest of the whole.
     strings: Map<u64, Vec<StringSpot>> = []
+    /// What the drawings of a field lost, by the object that has its value: from the first pass, for both.
+    lost: Map<u32, Vec<TextPiece>> = []
+    /// The same for the annotation at hand, and whether its drawings show any letters.
+    pieces: Vec<TextPiece> = []
+    shows_text: bool = false
     /// Streams of the new file that hold nothing but words of ours and numbers: maps of characters and cut fonts.
     own: Vec<u32> = []
     /// Streams with content.
@@ -140,6 +147,7 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.nameless_on.clear()
     r.pictures_on.clear()
     r.hits.clear()
+    r.bare.clear()
     for i in 0..r.fonts.len() {
         r.fonts[i].number = 0
     }
@@ -692,6 +700,36 @@ pub fn Redactor.clean_text(mut r: Redactor, given: str) -> str {
         return new
     }
     text.clone()
+}
+
+/// `text` without the pieces that a drawing of it lost; an empty one is all of it. `whole` says that all of it goes when one of them is not in it, as
+/// then nobody can tell what the drawing showed.
+@inline(never)
+pub fn Redactor.without_pieces(mut r: Redactor, text: str, pieces: Vec<TextPiece>, whole: bool) -> str {
+    let out = text.clone()
+    for p in pieces {
+        let w = Wanted {}
+        if !w.add(std.bytes.of_str(p.text).view_of(), p.label, 0) {
+            if p.text.len() == 0 && whole {
+                r.left.texts += 1
+                return p.label.clone()
+            }
+            continue
+        }
+        w.texts[0].anywhere = true
+        if w.cleaned(text) is .None {
+            if whole {
+                r.left.texts += 1
+                return p.label.clone()
+            }
+            continue
+        }
+        if w.cleaned(out) is .Some(new) {
+            r.left.texts += 1
+            out = new
+        }
+    }
+    out
 }
 
 /// `/ActualText` in the properties of marked content, in place or by name.
