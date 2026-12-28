@@ -299,6 +299,11 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
     if a.value && ink.text[b.at] == '$' {
         return true
     }
+    // what stands in brackets after a figure belongs to it: `76 (48.5)`, `[1.28, 3.15]`
+    let first = ink.text[b.at]
+    if a.value && b.value && (first == '(' || first == '[' || ink.text[a.at + a.len - 1] == ',') {
+        return false
+    }
     if a.value && b.value && a.len > 1 && b.len > 1 && gap > 0.75 * step {
         let grouped = b.len >= 3 && is_digit(ink.text[b.at]) && is_digit(ink.text[b.at + 1]) && is_digit(ink.text[b.at + 2]) && (b.len == 3 || !is_digit(ink.text[b.at + 3]))
         return !grouped
@@ -3742,6 +3747,20 @@ priv fn agreement(mut values: Vec<f64>, slack: f64) -> f64 {
     best.to_f64() / values.len().to_f64()
 }
 
+/// Whether a number is that of a part of what `before` numbers: `2.3.1` under `2.3`.
+priv fn is_deeper(ink: Ink, a: Atom, before: Atom) -> bool {
+    if before.len == 0 || a.len < before.len + 2 || a.len > 12 || ink.text[a.at + before.len] != '.' {
+        return false
+    }
+    for i in 0..a.len {
+        let c = ink.text[a.at + i]
+        if c != '.' && !is_digit(c) || i < before.len && c != ink.text[before.at + i] {
+            return false
+        }
+    }
+    true
+}
+
 /// Whether `7.4` comes after `7.3`: the numbers of steps or titles.
 priv fn is_step(ink: Ink, a: Atom, before: Atom) -> bool {
     if a.len < 3 || a.len > 6 || before.len < 3 || before.len > 6 {
@@ -3806,7 +3825,7 @@ priv fn judge_columns(ink: Ink, area: Region, spots: Vec<Spot>, columns: u64, he
             rights.push(s.x1)
             middles.push((s.core + s.x1) * 0.5)
             let a = area.atoms[s.from]
-            if s.to - s.from == 1 && (is_enumerator(ink.text.view_of()[a.at..a.at + a.len]) || is_step(ink, a, step)) {
+            if s.to - s.from == 1 && (is_enumerator(ink.text.view_of()[a.at..a.at + a.len]) || is_step(ink, a, step) || is_deeper(ink, a, step)) {
                 numbers += 1
             }
             step = a
@@ -4511,7 +4530,7 @@ priv fn close_rules(ink: Ink, area: Region, prose: Vec<bool>, mut vertical: Vec<
                 if used[j] || std.f64.abs(off) > 4.0 || common < 0.5 * std.f64.max(order[j].end - order[j].start, last.end - last.start) {
                     continue
                 }
-                let now = is_closed(vertical, last, order[j]) || is_parted(vertical, last, order[j])
+                let now = is_closed(vertical, last, order[j]) || is_parted(vertical, last, order[j]) || is_sided(vertical, last, order[j], right)
                 // the space between two boxes is not part of either
                 if !now && !belong(ink, area, prose, last, order[j], closed) {
                     break
@@ -4678,6 +4697,21 @@ priv fn is_closed(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
         }
     }
     left && right
+}
+
+/// Whether an upright rule joins two rules at one end, and they reach equally far at the other, `right` or left: a cell whose outer side
+/// is not drawn, however many lines it holds.
+priv fn is_sided(vertical: Vec<Edge>, above: Edge, below: Edge, right: bool) -> bool {
+    if std.f64.abs(if right { above.end - below.end } else { above.start - below.start }) > 1.0 {
+        return false
+    }
+    let x = if right { std.f64.max(above.start, below.start) } else { std.f64.min(above.end, below.end) }
+    for v in vertical {
+        if std.f64.abs(v.pos - x) <= 3.0 && v.start <= above.pos + 3.0 && v.end >= below.pos - 3.0 {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether an upright rule well inside goes all the way from one rule to the next: it parts the columns of a table.
