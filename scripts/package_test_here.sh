@@ -63,7 +63,9 @@ check "install.sh: nothing is left" empty "$work/home"
 python3 -m venv "$work/venv"
 check "pip" in_home "$work/venv/bin/python" -m pip install --quiet --disable-pip-version-check --index-url "$at/simple/" pdfblood
 check "pip: reads a table" reads "$work/venv/bin/pdfblood"
-check "pip: the tests of the package" env -u PYTHONPATH -u PDFBLOOD_BINARY PDFBLOOD_CASES="$PWD/tests/cases" "$work/venv/bin/python" python/tests/test_pdfblood.py
+package_tests() { (cd python/tests && env -u PYTHONPATH -u PDFBLOOD_BINARY PDFBLOOD_CASES="$cases" "$work/venv/bin/python" -m unittest -q test_pdfblood test_edit); }
+cases=$PWD/tests/cases
+check "pip: the tests of the package" package_tests
 check "pip: uninstalls" "$work/venv/bin/python" -m pip uninstall --quiet --yes pdfblood
 check "pip: nothing is left" test -z "$(find "$work/venv" -name '*pdfblood*')"
 

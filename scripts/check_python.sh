@@ -24,6 +24,7 @@ start() { # NAME COMMAND...
 start mypy $python -m mypy --strict --cache-dir "$work/mypy" python/pdfblood
 start pyright $python -m pyright --pythonpath $python python/pdfblood
 start tests $CAP $python -X dev python/tests/test_pdfblood.py
+start edit-tests $CAP $python -X dev python/tests/test_edit.py
 start docs $CAP $python python/tests/test_docs.py
 for part in 1 2; do start "compare$part" $CAP $python python/tests/compare.py --part $part/2 corpus tests/cases; done
 
@@ -31,9 +32,10 @@ wheel_tests() {
   local version=$1 home=$work/$1
   uv venv --quiet --python "$version" "$home"
   uv pip install --quiet --python "$home/bin/python" --no-index --find-links build/release/pypi pdfblood
-  cp python/tests/test_pdfblood.py "$home/"
+  cp python/tests/test_pdfblood.py python/tests/test_edit.py "$home/"
   # what is installed, not what is here
-  env -u PDFBLOOD_BINARY -u PYTHONPATH PDFBLOOD_CASES="$PWD/tests/cases" "$home/bin/python" "$home/test_pdfblood.py"
+  local cases=$PWD/tests/cases
+  (cd "$home" && env -u PDFBLOOD_BINARY -u PYTHONPATH PDFBLOOD_CASES="$cases" bin/python -m unittest -q test_pdfblood test_edit)
 }
 for version in "$@"; do start "wheel-$version" wheel_tests "$version"; done
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import List, Optional, Sequence, TypedDict, Union
 
 Table = List[List[Optional[str]]]
@@ -96,6 +97,107 @@ class _Inspection(TypedDict):
 
 class Inspection(_Inspection, total=False):
     error: Problem
+
+
+class _Part(TypedDict):
+    first_page: int
+    last_page: int
+    bytes: int
+
+
+class _TitledPart(_Part, total=False):
+    title: str
+
+
+class PartFile(_TitledPart):
+    """A part that `split` wrote. `title` is that of its bookmark."""
+
+    output: Path
+
+
+class PartData(_TitledPart):
+    """A part that `split` made."""
+
+    data: "bytes"
+
+
+class _ImagePlace(TypedDict):
+    page: int
+    box: List[float]
+    dpi: List[float]
+
+
+class ImagePlace(_ImagePlace, total=False):
+    tiled: bool
+    mask: bool
+
+
+class _Image(TypedDict):
+    drawn: int
+    places: List[ImagePlace]
+    error: Optional[Problem]
+
+
+class _MadeImage(_Image, total=False):
+    """A picture that could not be read has none of these."""
+
+    format: str
+    width: int
+    height: int
+    bytes: int
+    color: str
+    original: bool
+    approximate: bool
+
+
+class ImageFile(_MadeImage):
+    """A picture that `extract_images` wrote."""
+
+    path: Optional[Path]
+
+
+class ImageData(_MadeImage):
+    """A picture that `extract_images` took out."""
+
+    data: "Optional[bytes]"
+
+
+class _FieldPlace(TypedDict):
+    page: Optional[int]
+    box: List[float]
+
+
+class FieldPlace(_FieldPlace, total=False):
+    value: str
+
+
+class _Field(TypedDict):
+    name: str
+    type: str
+    value: Union[str, List[str], None]
+    required: bool
+    read_only: bool
+    label: Optional[str]
+    places: List[FieldPlace]
+
+
+class Field(_Field, total=False):
+    allowed: List[str]
+    shown_as: List[str]
+    other_values: bool
+    multiline: bool
+    max_length: int
+    default: str
+    hidden: bool
+    scripts: bool
+
+
+class Form(TypedDict):
+    """`xfa`: there is a second description of the form, which was not read. `signed`: it has a signature."""
+
+    fields: List[Field]
+    xfa: bool
+    signed: bool
 
 
 class TableSettings(TypedDict, total=False):
