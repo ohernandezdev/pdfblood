@@ -883,6 +883,66 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
     l.faces[t].hyphen = bounded(widths[1])
 }
 
+/// The margin that an element has above and below when no style says otherwise, in parts of its font size; 0 for none.
+priv fn default_margin(tag: u32) -> f32 {
+    match tag {
+        TAG_P | TAG_UL | TAG_OL | TAG_DL | TAG_MENU | TAG_BLOCKQUOTE | TAG_PRE | TAG_FIGURE | TAG_H3 => 1.0
+        TAG_H1 => 0.67
+        TAG_H2 => 0.83
+        TAG_H4 => 1.33
+        TAG_H5 => 1.67
+        TAG_H6 => 2.33
+        _ => 0.0
+    }
+}
+
+/// Quirks mode: at the top of `<body>` and of a cell, and at the end of a cell, the margins that elements have by default are
+/// dropped. A margin that a style gives stays; one that gives just the default cannot be told apart.
+pub fn Layout.drop_margins(mut l: Layout, doc: Doc, styles: Styles) {
+    for b in 1..l.boxes.len() {
+        let node = l.boxes[b].node
+        if node == 0 || l.boxes[b].kind != .Cell && doc.nodes[node.to_u64()].tag != TAG_BODY {
+            continue
+        }
+        for pass in 0..2 {
+            if pass == 1 && l.boxes[b].kind != .Cell {
+                break
+            }
+            let at = b.to_u32()
+            loop {
+                // the first or last box in the flow, and what is first or last in that
+                let next: u32 = 0
+                let c = l.boxes[at.to_u64()].first
+                while c != 0 {
+                    if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+                        next = c
+                        if pass == 0 {
+                            break
+                        }
+                    }
+                    c = l.boxes[c.to_u64()].next
+                }
+                if next == 0 || l.boxes[next.to_u64()].kind != .Block || l.boxes[next.to_u64()].node == 0 {
+                    break
+                }
+                let box = l.boxes[next.to_u64()]
+                let st = styles.list[box.style.to_u64()]
+                let own = styles.box(st).margin[if pass == 0 { TOP } else { BOTTOM }]
+                let usual = default_margin(doc.nodes[box.node.to_u64()].tag) * styles.text(st).size
+                if usual > 0.0 && own.kind == .Fixed && own.part == 0.0 && std.f32.abs(own.px - usual) < 0.02 {
+                    l.boxes[next.to_u64()].flags = box.flags | if pass == 0 { LAY_NO_TOP } else { LAY_NO_BOTTOM }
+                } else if own != ZERO {
+                    break
+                }
+                if box.flags & LAY_ROOT != 0 {
+                    break
+                }
+                at = next
+            }
+        }
+    }
+}
+
 /// The boxes of the whole document. Returns the box of the root element, 0 for an empty document.
 pub fn Layout.build(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
     l.paras.push(Paragraph { from: 0, to: 0, first_run: 0, last_run: 0, first_inline: 0, last_inline: 0, breaks: 0, text: 0 })
@@ -893,6 +953,10 @@ pub fn Layout.build(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut
         if doc.nodes[node.to_u64()].kind == .Element && !(styles.of(node).display is .None | .Contents) {
             let b = l.make_whole(doc, styles, images, mut fonts, mut notes, node, Around { holder: 0, depth: 0 }, false)
             l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | LAY_ROOT
+            if doc.quirks {
+                l.body = l.boxes[l.boxes[b.to_u64()].last.to_u64()].node
+                l.drop_margins(doc, styles)
+            }
             return b
         }
         node = doc.nodes[node.to_u64()].next

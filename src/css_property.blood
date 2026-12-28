@@ -6,7 +6,7 @@ namespace pdfblood.html
 pub struct Draft {
     style: Style = Style {}
     text: TextStyle = TextStyle {}
-    box: BoxStyle = BoxStyle {}
+    box: BoxStyle = BoxStyle { column_rule: -1.0 }
     /// A width below 0 is `medium`, which shows only with a style.
     edge: EdgeStyle = EdgeStyle { width: [-1.0f32, -1.0, -1.0, -1.0], outline_width: -1.0 }
     ground: GroundStyle = GroundStyle {}
@@ -724,6 +724,11 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             r.from = next
             d.box.border_box = if word == W_BORDER_BOX { true } else if word == W_CONTENT_BOX { false } else { return .None }
         }
+        W_TEXT_OVERFLOW => {
+            d.touched |= TOUCHED_BOX
+            r.from = next
+            d.box.ellipsis = if word == W_ELLIPSIS { true } else if word == W_CLIP { false } else { return .None }
+        }
         W_BREAK_BEFORE => d.style.break_before = read_break(css, mut r)?
         W_BREAK_AFTER => d.style.break_after = read_break(css, mut r)?
         W_BREAK_INSIDE => {
@@ -826,9 +831,56 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             d.box.ratio = ratio
             d.box.ratio_auto = auto
         }
-        W_COLUMN_COUNT | W_COLUMN_WIDTH => {
-            r.from = r.to
-            return .Some(if word == W_AUTO { .Good } else { .Unsupported })
+        W_COLUMN_COUNT => {
+            d.touched |= TOUCHED_BOX
+            if word == W_AUTO {
+                r.from = next
+                d.box.columns = 0
+            } else {
+                let n = read_whole(css, mut r, z)?
+                if n < 1 {
+                    return .None
+                }
+                d.box.columns = std.num.min(n, 1000).to_u32()
+            }
+        }
+        W_COLUMN_WIDTH => {
+            d.touched |= TOUCHED_BOX
+            d.box.column_width = 0.0
+            if word == W_AUTO {
+                r.from = next
+            } else {
+                let v = read_length(css, mut r, z, false)?
+                if v < 0.0 {
+                    return .None
+                }
+                // 0 would be `auto`
+                d.box.column_width = std.f32.max(v, 1.0)
+            }
+        }
+        W_COLUMN_RULE_WIDTH => {
+            d.box.column_rule = read_line_width(css, mut r, z)?
+            d.touched |= TOUCHED_BOX
+        }
+        W_COLUMN_RULE_STYLE => {
+            r.from = next
+            d.box.column_rule_style = line_style(word)?
+            d.touched |= TOUCHED_BOX
+        }
+        W_COLUMN_RULE_COLOR => {
+            d.box.column_rule_color = read_color(css, mut r, z)?
+            d.colored |= 32
+            d.touched |= TOUCHED_BOX
+        }
+        W_COLUMN_FILL => {
+            r.from = next
+            d.box.column_balance = if word == W_AUTO { false } else if word == W_BALANCE { true } else { return .None }
+            d.touched |= TOUCHED_BOX
+        }
+        W_COLUMN_SPAN => {
+            r.from = next
+            d.box.column_span = if word == W_ALL { true } else if word == W_NONE { false } else { return .None }
+            d.touched |= TOUCHED_BOX
         }
         // ------------------------------------------------ borders
         W_BORDER_TOP_WIDTH | W_BORDER_RIGHT_WIDTH | W_BORDER_BOTTOM_WIDTH | W_BORDER_LEFT_WIDTH => {

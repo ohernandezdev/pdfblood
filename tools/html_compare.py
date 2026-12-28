@@ -29,7 +29,7 @@ def browser_print(chromium, page, out):
         copy = pathlib.Path(profile) / "page.html"
         copy.write_bytes(data[:at] + f'<base href="file://{page.parent}/">'.encode() + ROW_RULE + data[at:])
         subprocess.run([chromium, f"--user-data-dir={profile}/profile", "--no-sandbox", "--disable-gpu", "--host-resolver-rules=MAP * ~NOTFOUND",
-                        "--allow-file-access-from-files", "--font-render-hinting=none", "--no-pdf-header-footer", "--blink-settings=scriptEnabled=false",
+                        "--allow-file-access-from-files", "--font-render-hinting=none", "--no-pdf-header-footer",
                         f"--print-to-pdf={out}", f"file://{copy}"], capture_output=True, timeout=90, check=True)
 
 

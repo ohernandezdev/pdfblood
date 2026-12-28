@@ -200,6 +200,8 @@ def self_contained(wpt: pathlib.Path, path: pathlib.Path) -> str:
         return f"<style>{css(p.read_text('utf-8', 'replace'), p)}</style>" if p and p.is_file() else ""
 
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    # our default style sheet keeps rows of tables whole, which the standard leaves open; these tests count on rows that are cut
+    text = re.sub(r"(<!DOCTYPE[^>]*>|^)", r"\1<style>tr{break-inside:auto}</style>", text, count=1, flags=re.I)
     text = css(text, path)
     text = re.sub(r"<link\b[^>]*>", sheet, text, flags=re.I | re.S)
 
