@@ -38,6 +38,13 @@ pub struct Dropped {
     threads: bool = false
     intents: bool = false
     layer_settings: bool = false
+    /// What programs keep for themselves on pages and in drawings.
+    private: bool = false
+    /// Lists of resources were kept whole, because it is not known what of them is used.
+    unsure: bool = false
+    /// The metadata says that the file follows PDF/UA or PDF/A, and it does not any more.
+    accessible: bool = false
+    archival: bool = false
 }
 
 /// Something to say about a document: `lost` when part of it is missing.
@@ -53,6 +60,9 @@ pub struct Assembly {
     version: (u8, u8)
     packed: bool = true
     archival: bool = false
+    /// What the metadata of the first document claims: PDF/UA, and the level of PDF/A that wants tags.
+    accessible: bool = false
+    archive_tagged: bool = false
     /// It is not the one of the first line.
     raised: bool = false
     /// How many documents are put in, counting one that comes twice as two.
@@ -97,6 +107,8 @@ pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
     let own = (a.w.options.major, a.w.options.minor)
     if a.pages.len() == 0 {
         a.archival = s.archive_part > 0
+        a.accessible = s.accessible
+        a.archive_tagged = s.archive_tagged
         // the first part of PDF/A knows no object streams
         a.w.options.packed = s.archive_part != 1
         a.packed = a.w.options.packed
@@ -115,8 +127,15 @@ pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
 
 /// Copies all that was asked for.
 priv fn Assembly.drain(mut a: Assembly, mut s: Source, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } {
-    while s.c.step(mut a.w, mut s.doc) {
-        file.take_from(mut a.w, s.doc.data.view_of(), s.doc.gaps, s.far, false)
+    loop (k: u64 = 0) {
+        if s.c.step(mut a.w, mut s.doc) {
+            file.take_from(mut a.w, s.doc.data.view_of(), s.doc.gaps, s.far, false)
+        } else if s.c.holder != 0 {
+            a.trim(mut s, s.c.holder)
+        } else {
+            break
+        }
+        continue(k + 1)
     }
 }
 
@@ -135,8 +154,15 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     s.begin(s.times > 0)
     s.times += 1
     s.c.checks_links = !alone
+    s.c.strict = !whole
+    s.c.left_private = false
     s.c.tags = if alone { TAGS_KEPT } else if whole && s.tagged { TAGS_SHIFTED } else { TAGS_DROPPED }
     s.c.lost_links = 0
+    if !alone {
+        let untagged = s.c.tags == TAGS_DROPPED
+        a.dropped.accessible = a.dropped.accessible || (a.accessible && (untagged || !s.accessible))
+        a.dropped.archival = a.dropped.archival || (a.archival && (s.archive_part == 0 || (a.archive_tagged && (untagged || !s.archive_tagged))))
+    }
     // something may name the catalog, such as a signature; the old one is not to come with it
     if catalog != 0 {
         if alone {
@@ -187,6 +213,8 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
         a.add_layers(mut s, whole)
     }
     a.drain(mut s, mut file)
+    a.end_tags(s)
+    a.dropped.private = a.dropped.private || s.c.left_private
     file.take_from(mut a.w, s.doc.data.view_of(), s.doc.gaps, s.far, true)
     a.report(mut s)
 }
@@ -204,6 +232,8 @@ priv fn in_order(picks: Vec<Pick>) -> bool {
 /// Writes one page: its own entries, and those it takes over from the nodes above it.
 priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64, whole: bool) {
     let page = s.tree.pages[pick.page]
+    let resources = if whole { [] } else { a.resources_of_page(mut s, page) }
+    let notes = a.notes_of_page(mut s, page)
     let scanned = s.doc.scanned
     let mark = s.doc.pass_by()
     let body: Vec<u8> = []
@@ -214,7 +244,19 @@ priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64
         let start = body.len()
         put(mut body, "/Resources")
         let after = body.len()
-        s.c.value(mut a.w, mut s.doc, page.resources, mut body)
+        if s.doc.objs.node(page.resources).kind == .Dict {
+            // many pages take it over: it is written once
+            if !s.shared_lists.contains(page.resources) {
+                let list: Vec<u8> = []
+                s.c.value(mut a.w, mut s.doc, page.resources, mut list)
+                let num = a.w.reserve()
+                a.w.add(num, list.view_of())
+                s.shared_lists.insert(page.resources, num)
+            }
+            put_ref(mut body, s.shared_lists.lookup(page.resources) ?? 0)
+        } else {
+            s.c.value(mut a.w, mut s.doc, page.resources, mut body)
+        }
         if ends_in_null(body.view_of()[after..]) {
             body.truncate(start)
         }
@@ -240,31 +282,58 @@ priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64
         // threads of articles and parts of a document lead to other pages
         leave.push(" Resources B DPart")
         put(mut body, "/Resources")
-        a.put_resources(mut s, page, mut body)
+        body.push_bytes(resources.view_of())
     }
-    let start = body.len()
-    put(mut body, "/Annots[")
-    let first = body.len()
-    for note in s.annotations(page) {
-        let value = s.doc.resolve(note.0)
-        if s.doc.objs.dict_of(value) == 0 {
-            continue
-        }
-        let at = body.len()
-        s.c.value(mut a.w, mut s.doc, note.0, mut body)
-        if ends_in_null(body.view_of()[at..]) {
-            body.truncate(at)
-        }
-    }
-    if body.len() > first {
-        put(mut body, "]")
-    } else {
-        body.truncate(start)
-    }
+    body.push_bytes(notes.view_of())
+    s.c.page_next = true
     s.c.entries(mut a.w, mut s.doc, page.dict, 0, leave, mut body)
     put(mut body, ">>")
     a.w.add(a.pages[place], body.view_of())
     s.doc.let_go(mark, scanned)
+}
+
+/// The entry with the annotations of a page: those that there are. A list that several pages share is written once.
+priv fn Assembly.notes_of_page(mut a: Assembly, mut s: Source, page: PageRef) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let node = s.doc.objs.node(s.doc.objs.lookup(page.dict, "Annots"))
+    let shared = node.kind == .Ref && s.shares_notes(node.a)
+    if shared && s.shared.lookup(node.a) is .Some(num) {
+        if num != 0 {
+            put_link(mut out, "Annots", num)
+        }
+        return out
+    }
+    let notes = s.annotations(page)
+    let list: Vec<u8> = []
+    let scanned = s.doc.scanned
+    let mark = s.doc.pass_by()
+    for note in notes {
+        if s.doc.objs.dict_of(s.doc.resolve(note.0)) == 0 {
+            continue
+        }
+        let at = list.len()
+        s.c.value(mut a.w, mut s.doc, note.0, mut list)
+        if ends_in_null(list.view_of()[at..]) {
+            list.truncate(at)
+        }
+    }
+    s.doc.let_go(mark, scanned)
+    if !shared {
+        put_list(mut out, "Annots", list)
+        return out
+    }
+    let num: u32 = 0
+    if list.len() > 0 {
+        num = a.w.reserve()
+        let body: Vec<u8> = []
+        body.push('[')
+        body.push_bytes(list.view_of())
+        body.push(']')
+        a.w.add(num, body.view_of())
+        put_link(mut out, "Annots", num)
+    }
+    s.shared.insert(node.a, num)
+    out
 }
 
 priv fn put_box(mut out: Vec<u8>, key: str, box: Box4) {
@@ -354,6 +423,11 @@ const SETTINGS: str = "Lang ViewerPreferences PageMode PageLayout URI OutputInte
 /// What a document keeps besides when it is the only one and all its pages are there.
 const OWN_SETTINGS: str = "AA AF Collection Legal PieceInfo Requirements SpiderInfo"
 
+/// Whether an action is a script, or has others behind it.
+priv fn Source.goes_on(mut s: Source, action: u32) -> bool {
+    s.doc.objs.kind(action) == .Dict && (s.doc.objs.is_name(s.doc.get(action, "S"), "JavaScript") || s.doc.objs.lookup(action, "Next") != 0)
+}
+
 /// Copies an entry into the new catalog, unless there is nothing to it.
 priv fn Assembly.keep_entry(mut a: Assembly, mut s: Source, key: str, value: u32) {
     if s.doc.objs.is_null(s.doc.resolve(value)) {
@@ -376,6 +450,17 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
     } else if threads > 0 {
         a.dropped.threads = true
     }
+    let open = s.doc.objs.lookup(catalog, "OpenAction")
+    let action = s.doc.resolve(open)
+    if !whole || a.metadata || a.parts > 1 {
+        a.dropped.scripts = a.dropped.scripts || s.doc.objs.dict_len(s.doc.get(catalog, "AA")) > 0
+    }
+    if !whole || a.metadata {
+        a.dropped.scripts = a.dropped.scripts || s.goes_on(action)
+    }
+    if !whole {
+        a.dropped.private = a.dropped.private || s.doc.objs.dict_len(s.doc.get(catalog, "PieceInfo")) > 0
+    }
     if !a.metadata {
         a.metadata = true
         for key in (if whole && a.parts == 1 { "$SETTINGS $OWN_SETTINGS" } else { SETTINGS }).split(" ") {
@@ -392,11 +477,18 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
             a.keep_entry(mut s, "Metadata", metadata)
         }
         // where the file opens, when that is a page of it
-        let open = s.doc.objs.lookup(catalog, "OpenAction")
-        let action = s.doc.resolve(open)
         let place = if s.doc.objs.kind(action) == .Dict { s.doc.objs.lookup(action, "D") } else { open }
         let jumps = s.doc.objs.kind(action) == .Array || s.doc.objs.is_name(s.doc.get(action, "S"), "GoTo")
-        if (jumps && !s.c.is_lost(mut s.doc, place)) || (!jumps && whole && s.doc.objs.kind(action) == .Dict) {
+        if jumps && !s.c.is_lost(mut s.doc, place) && s.doc.objs.kind(action) == .Dict && !whole {
+            // what comes after it can do anything
+            put(mut a.catalog, "/OpenAction<</S/GoTo/D")
+            let start = a.catalog.len()
+            s.c.place(mut a.w, mut s.doc, place, mut a.catalog)
+            if a.catalog.len() == start {
+                put_null(mut a.catalog)
+            }
+            put(mut a.catalog, ">>")
+        } else if (jumps && !s.c.is_lost(mut s.doc, place)) || (!jumps && whole && s.doc.objs.kind(action) == .Dict) {
             a.keep_entry(mut s, "OpenAction", open)
         }
         a.keep_info(mut s)

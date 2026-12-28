@@ -10,8 +10,11 @@ pub struct Destination {
     temporary: std.path.OsPath
     /// A file that is there may be replaced.
     replace: bool
-    /// The permissions it gets: those of the file it replaces, or the usual ones.
+    /// The permissions it gets: those of the file it replaces, or the usual ones, of which `masked` are taken away.
     mode: u32
+    masked: u32 = 0
+    /// They are those of the file it replaces.
+    exact: bool = false
     /// Not a file of a directory, such as a pipe or standard output: written straight on.
     direct: bool = false
     stdout: bool = false
@@ -39,6 +42,20 @@ pub fn write_problem(what: str, kind: std.sys.IoKind) -> PdfError {
 /// The shown form of a path, safe in a message.
 pub fn shown_path(path: std.path.OsPath) -> str {
     printable(path.view_of(), true)
+}
+
+/// Whether two names or descriptors stand for one file.
+pub fn is_same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.file_id() is .Some(x) && b.file_id() is .Some(y) && x == y
+}
+
+/// What an open descriptor of the program stands for, when it is a file: standard input (0) or standard output (1).
+pub fn standard_file(number: i32) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let fd = std.os.from_raw(number)
+    let found = try std.sys.Fs.stat_fd(fd)
+    // it stays open
+    let _ = std.os.into_raw(move fd)
+    if found is .Ok(s) && s.kind is .File { .Some(s) } else { .None }
 }
 
 /// Why Windows does not take the last part of a path as the name of a new file or directory; elsewhere every name will do.
@@ -81,6 +98,13 @@ pub fn refused_name(path: std.path.OsPath) -> Option<PdfError> {
 /// `replace` says so.
 pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>) -> Destination needs { std.sys.Fs } fails { PdfError } {
     if std.path.OsPath.is_dash(path) {
+        if standard_file(1) is .Some(found) {
+            for i in inputs {
+                if is_same_file(i, found) {
+                    fail PdfError.new(.Usage, "standard output goes to a file that is also an input; pdfblood never changes a file it reads: send it to another file")
+                }
+            }
+        }
         return Destination { target: path.clone(), temporary: std.path.OsPath.new(), replace, mode: 0, direct: true, stdout: true }
     }
     let shown = shown_path(path)
@@ -92,6 +116,7 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
     }
     let target = path.clone()
     let mode: u32 = 0o666
+    let exact = false
     let direct = false
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
     match there {
@@ -101,7 +126,7 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
             }
             if found.kind is .File {
                 for i in inputs {
-                    if i.inode == found.inode && i.dev == found.dev && i.inode_hi == found.inode_hi {
+                    if is_same_file(i, found) {
                         fail PdfError.new(.Usage, "$shown is also an input; pdfblood never changes a file it reads: give the output another name")
                     }
                 }
@@ -109,6 +134,7 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
                     fail PdfError.new(.OutputExists, "$shown exists; --force replaces it")
                 }
                 mode = found.mode.to_u32() & 0o777
+                exact = true
                 target = real_path(path, shown)?
             } else {
                 direct = true
@@ -129,7 +155,7 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
         let seed = std.sys.Fs.temp_seed("pdfblood")
         name = ".pdfblood-${seed.0}-${seed.1}.tmp"
     }
-    Destination { temporary: beside(target, name), target, replace, mode, direct }
+    Destination { temporary: beside(target, name), target, replace, mode, exact, direct }
 }
 
 /// `name` in the directory of `path`.
@@ -180,11 +206,11 @@ pub linear struct OutputFile {
 }
 
 pub fn OutputFile.create(place: Destination) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
-    let copy = Destination { target: place.target.clone(), temporary: place.temporary.clone(), replace: place.replace, mode: place.mode, direct: place.direct, stdout: place.stdout }
+    let copy = place.clone()
     if place.stdout {
         return OutputFile { fd: .None, place: copy, problem: .None, written: 0, held: [] }
     }
-    let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode)
+    let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode & ~place.masked)
     match move opened {
         .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
         .Err(e) => fail write_problem(shown_path(place.target), e.kind)
@@ -301,6 +327,9 @@ pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) 
     let shown = shown_path(place.target)
     match move fd {
         .Some(open) => {
+            if trouble is .None && place.settle(open) is .Some(kind) {
+                trouble = .Some(write_problem(shown, kind))
+            }
             let closed = try std.sys.Fs.close(move open)
             if trouble is .None && closed is .Err(e) {
                 trouble = .Some(write_problem(shown, e.kind))
@@ -316,6 +345,20 @@ pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) 
         fail PdfError.new(e.code, e.message)
     }
     written
+}
+
+/// Has the disk take a complete file that is to replace another one, so that a power cut leaves one of the two and not an
+/// empty file. For a new file that is left to the system: it can take longer than all the rest.
+priv fn Destination.settle(d: Destination, fd: std.os.Fd) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    if d.direct || !d.replace || (try std.sys.Fs.stat_os(reachable(d.target))) is .Err(_) {
+        return .None
+    }
+    let synced = try std.sys.Fs.sync(fd, .Ordered)
+    match synced {
+        .Ok(_) => .None
+        // some file systems have nothing of the kind
+        .Err(e) => if e.kind is .Other { code } && (code == 28 || code == 5 || code == 122 || code == 69) { .Some(e.kind) } else { .None }
+    }
 }
 
 /// Gives the complete file its name.
@@ -362,12 +405,13 @@ pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
 /// Writes a whole file that is in memory already.
 pub fn save_bytes(place: Destination, bytes: [u8]) needs { std.sys.Fs } fails { PdfError } {
     let shown = shown_path(place.target)
-    let opened = try std.sys.Fs.open_mode_os(reachable(place.temporary), std.sys.OpenHow.CreateNew, place.mode)
+    let opened = try std.sys.Fs.open_mode_os(reachable(place.temporary), std.sys.OpenHow.CreateNew, place.mode & ~place.masked)
     match move opened {
         .Ok(fd) => {
             let written = try std.sys.Fs.write_all(fd, bytes)
+            let unsettled = if written is .Ok(_) { place.settle(fd) } else { Option<std.sys.IoKind>.None }
             let closed = try std.sys.Fs.close(move fd)
-            let problem: Option<PdfError> = if written is .Err(e) { .Some(write_problem(shown, e.kind)) } else if closed is .Err(e) { .Some(write_problem(shown, e.kind)) } else { place.publish(shown) }
+            let problem: Option<PdfError> = if written is .Err(e) { .Some(write_problem(shown, e.kind)) } else if unsettled is .Some(kind) { .Some(write_problem(shown, kind)) } else if closed is .Err(e) { .Some(write_problem(shown, e.kind)) } else { place.publish(shown) }
             if problem is .Some(e) {
                 place.sweep()
                 fail PdfError.new(e.code, e.message)

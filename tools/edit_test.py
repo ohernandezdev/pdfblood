@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """End-to-end tests of merge, split, rotate and pages on PDFs built here. What comes out is read with the strict reader of
-pdf_reader.py. Run from the root of the repository after building ./pdfblood."""
+pdf_reader.py. Run from the root of the repository after building ./pdfblood; words choose groups, such as `split names`."""
 
+import contextlib
 import hashlib
+import io
 import json
+import multiprocessing
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
@@ -46,8 +51,20 @@ class Maker:
         self.bodies[name] = (body, data)
         return self
 
+    def words(self, pattern):
+        """What matches `pattern` in the objects that the catalog leads to."""
+        seen, todo, found = set(), ["root"], set()
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in self.bodies:
+                continue
+            seen.add(name)
+            body, data = self.bodies[name]
+            todo += re.findall(r"\{(\w+)\}", body)
+            found |= set(re.findall(pattern, body.encode("latin1") + b" \n" + (data or b"")))
+        return found
+
     def write(self, file, trailer="", version="1.7"):
-        import re
         fill = lambda text: re.sub(r"\{(\w+)\}", lambda m: f" {self.ref(m[1])} 0 R ", text).encode("latin1")
         done, out, where = {}, bytearray(f"%PDF-{version}\n".encode()), {}
         while len(done) < len(self.bodies):
@@ -511,6 +528,302 @@ def test_large():
     check("an attached file is whole", d[file["EF"]["F"]].data() == data)
 
 
+def two_pages(page_one="", catalog="", more=None, content="", page_two="", shared=""):
+    """Two pages; whatever is on the second or belongs to nothing says SECRET, what the first one uses says public."""
+    m = Maker()
+    m.add("root", f"<</Type/Catalog/Pages{{tree}}{catalog}>>").add("tree", "<</Type/Pages/Count 2/Kids[{p1}{p2}]/MediaBox[0 0 200 200]>>")
+    m.add("p1", f"<</Type/Page/Parent{{tree}}/Contents{{c1}}{page_one}>>").add("p2", f"<</Type/Page/Parent{{tree}}/Contents{{c2}}{page_two}>>")
+    m.add("c1", "<<>>", content.encode() or b"q Q").add("c2", "<<>>", b"q Q % SECRET content")
+    if shared:
+        m.add("all", f"<<{shared}>>")
+    image = "<</Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>"
+    m.add("good", image, b"publicim").add("bad", image, b"SECRETim").add("worse", image, b"SECRETi2")
+    for name, body in (more or {}).items():
+        m.add(name, *(body if isinstance(body, tuple) else (body,)))
+    return m
+
+
+FORM = "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]"
+
+
+def private_files():
+    """File, whether something public has to stay, and words that the message must have."""
+    both = "/XObject<</Good{good}/Bad{bad}/Form{form}/Worse{worse}>>/Pattern<</Pat{pat}/Bad{badpat}>>/Font<</T3{t3}/Bad{badfont}>>/ExtGState<</Gs{gs}/Bad{badgs}>>/Own(SECRET own)"
+    glyph = b"9 0 0 0 9 9 d1 "
+    t3 = "<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[9]/Encoding<</Differences[97/a]>>/CharProcs<</a{glyph}>>"
+    rest = {"pat": ("<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources{all}>>", b"/Good Do"),
+            "badpat": ("<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources{all}>>", b"/Bad Do % SECRET pattern"),
+            "badfont": "<</Type/Font/Subtype/Type1/BaseFont/SECRET-font>>", "badgs": "<</CA 1/Name(SECRET state)>>", "gs": "<</SMask<</S/Alpha/G{group}>>>>",
+            "group": (FORM + "/Group<</S/Transparency>>/Resources{all}>>", b"/Good Do"), "form": (FORM + "/Resources{all}>>", b"/Good Do"),
+            "t3": t3 + "/Resources{all}>>", "glyph": ("<<>>", glyph + b"/Good Do")}
+    res = "/Resources{all}"
+    yield "form", two_pages(res, more=rest, content="/Form Do", shared=both), True, ""
+    yield "form-in-form", two_pages(res, more=rest | {"form": (FORM + ">>", b"/Pat scn")}, content="/Form Do", shared=both), True, ""
+    yield "pattern", two_pages(res, more=rest, content="/Pattern cs /Pat scn", shared=both), True, ""
+    yield "type3", two_pages(res, more=rest, content="/T3 9 Tf", shared=both), True, ""
+    yield "type3-without", two_pages(res, more=rest | {"t3": t3 + ">>"}, content="/T3 9 Tf", shared=both), True, ""
+    yield "mask", two_pages(res, more=rest, content="/Gs gs", shared=both), True, ""
+    yield "appearance", two_pages(res + "/Annots[<</Subtype/Stamp/Rect[0 0 9 9]/AP<</N<</On{form}>>/D{form}>>>>]", more=rest, shared=both), True, ""
+    yield "appearance-without", two_pages(res + "/Annots[{note}]", more=rest | {"form": (FORM + ">>", b"/Good Do"), "note": "<</Subtype/Stamp/Rect[0 0 9 9]/AP<</R{form}/N{form}>>>>"}, shared=both), True, ""
+    widget = "/Subtype/Widget/FT/Tx/Rect[0 0 9 9]"
+    resources = "/DR<</XObject<</Bad{bad}>>/Font<</Fine{fine}/Bad{badfont}>>/Pattern<</Bad{badpat}>>>>"
+    fonts = rest | {"all": "<<>>", "fine": "<</Type/Font/Subtype/Type1/BaseFont/public-font>>"}
+    yield "form-resources", two_pages("/Annots[{w}]", "/AcroForm<</Fields[{w}]" + resources + ">>", fonts | {"w": f"<<{widget}/T(public)/DA(/Fine 9 Tf)/P{{p1}}>>"}), True, ""
+    yield "form-default", two_pages("/Annots[{w}]", "/AcroForm<</Fields[{w}]/DA(/Fine 9 Tf)" + resources + ">>", fonts | {"w": f"<<{widget}/T(public)/P{{p1}}>>"}), True, ""
+    hidden = {"w": f"<<{widget}/T(public)/Parent{{f}}/P{{p1}}>>", "w2": f"<<{widget}/T(SECRET name)/V(SECRET value)/Parent{{f}}/P{{p2}}>>",
+              "f": "<</T(person)/Kids[{w}{w2}{h}<</T(SECRET direct)/V(SECRET)>>]>>", "h": "<</T(SECRET hidden)/Kids[{h2}]/Parent{f}>>", "h2": "<</T(SECRET deeper)/Parent{h}>>"}
+    yield "lost-fields", two_pages("/Annots[{w}]", more=hidden, page_two="/Annots[{w2}]"), True, ""
+    yield "fields", two_pages("/Annots[{w}]", "/AcroForm<</Fields[{f}<</T(SECRET loose)>>]/CO[{w2}{w}]>>", hidden, page_two="/Annots[{w2}]"), True, ""
+    layers = {"l1": "<</Type/OCG/Name(public)>>", "l2": "<</Type/OCG/Name(SECRET layer)>>", "o": "[(SECRET group){l2}[(SECRET inner){l2}]]", "u": "<</Event/Print/Category[/Print]/OCGs[{l2}]>>",
+              "u1": "<</Event/View/Category[/View]/OCGs{both}>>", "both": "[{l2}{l1}]"}
+    order = "/D<</Order[[(public group){l1}[(SECRET below){l2}]]{o}(SECRET loose)]/AS[{u}{u1}]/RBGroups[{both}[{l2}]]/OFF[{l2}]/Locked[{l2}{l1}]>>"
+    yield "layers", two_pages("/Resources<</Properties<</L{l1}>>>>", "/OCProperties<</OCGs[{l1}{l2}]" + order + ">>", layers, "/OC/L BDC EMC", "/Resources<</Properties<</L{l2}>>>>"), True, ""
+    private = {"mine": "<</Page{p2}/Content{c2}/Text(SECRET words)>>"}
+    yield "private", two_pages("/PieceInfo<</App<</Private{mine}>>>>/AppOwn{mine}", more=private), False, "private data"
+    yield "private-form", two_pages("/Resources<</XObject<</F{f}>>>>", more=private | {"f": (FORM + "/PieceInfo<</App<</Private{mine}>>>>>>", b"% public")}, content="/F Do"), True, "private data"
+    yield "private-note", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)/Own{c2}>>]"), True, ""
+    for name, start in (("open", "<</S/GoTo/D[{p1}/Fit]/Next{js}>>"), ("open-2", "<</S/GoTo/D[{p1}/Fit]/Next[<</S/JavaScript/JS(SECRET script)>>]>>")):
+        yield name, two_pages("", "/OpenAction" + start, {"js": "<</S/JavaScript/JS(SECRET script)>>"}), False, "scripts"
+
+
+def test_private():
+    """A page that is taken alone brings nothing of the others, by whatever way it could; a document that is whole loses nothing."""
+    for name, m, public, words in private_files():
+        m.write(f"p-{name}.pdf")
+        for way, args in (("split", ["split", f"p-{name}.pdf", "-o", f"p-{name}"]), ("pages", ["pages", f"p-{name}.pdf", "--keep", "1", "-o", "p.pdf", "--force"]),
+                          ("merge", ["merge", f"p-{name}.pdf", "--pages", "1", "a.pdf", "-o", "p.pdf", "--force"])):
+            r = good(f"private {name}: {way}", run(*args))
+            d = out(f"p-{name}/p-{name}-1.pdf" if way == "split" else "p.pdf")
+            text = d.everything()
+            found = sorted(set(re.findall(rb"SECRET[ \w-]{0,12}", text)))
+            check(f"private {name}: {way}", not found, found)
+            check(f"private {name}: {way}: what the page uses", not public or b"public" in text)
+            check(f"private {name}: {way}: message", words in r.stderr.decode(), r.stderr)
+            check(f"private {name}: {way}: nothing superfluous", len(d.reachable()) == sum(1 for n in d.where if not (isinstance(d[Ref(n)], dict) and d[Ref(n)].get("Type") in ("ObjStm", "XRef"))))
+        for way, args in (("merge", ["merge", f"p-{name}.pdf", "a.pdf"]), ("rotate", ["rotate", f"p-{name}.pdf", "--by", "90"])):
+            good(f"whole {name}: {way}", run(*args, "-o", "p.pdf", "--force"))
+            text = out("p.pdf").everything()
+            missing = [w for w in m.words(rb"(?:SECRET|public)[ \w-]*") if w not in text]
+            check(f"whole {name}: {way}", not missing, missing)
+    # content that is not to be read: all that is listed stays, and that is said
+    m = two_pages("/Resources{all}", more={"c1": ("<</Filter/FlateDecode>>", b"no such data")}, shared="/XObject<</Good{good}/Bad{bad}>>")
+    m.write("p-unknown.pdf")
+    r = run("pages", "p-unknown.pdf", "--keep", "1", "-o", "p.pdf", "--force")
+    check("what a page uses is not known", b"SECRETim" in out("p.pdf").everything() and b"all that they list was kept" in r.stderr and r.returncode == 6, r.stderr)
+    m = two_pages("/Resources{all}", more={"form": (FORM + "/Filter/Unknown/Resources{all}>>", b"x")}, content="/Form Do", shared="/XObject<</Form{form}/Bad{bad}>>")
+    m.write("p-unknown2.pdf")
+    r = run("pages", "p-unknown2.pdf", "--keep", "1", "-o", "p.pdf", "--force")
+    check("what a drawing uses is not known", b"SECRETim" in out("p.pdf").everything() and b"was kept" in r.stderr, r.stderr)
+    m = two_pages("", "/Names<</EmbeddedFiles<</Names[(a){file}(b){file}]>>>>", {"file": "<</Type/Filespec/F(public.txt)>>"})
+    m.write("p-files.pdf")
+    for args in (["pages", "p-files.pdf", "--keep", "1"], ["merge", "p-files.pdf", "--pages", "1", "a.pdf"]):
+        r = run(*args, "-o", "p.pdf", "--force")
+        check(f"attachments that stay: {args[0]}", b"2 attachments of the document were kept" in r.stderr and b"public.txt" in out("p.pdf").everything(), r.stderr)
+    r = run("rotate", "p-files.pdf", "--by", "90", "-o", "p.pdf", "--force")
+    check("a whole document keeps them without a word", not r.stderr, r.stderr)
+
+
+def test_shapes():
+    """Whether a value stands in its place or is an object of its own never matters."""
+    settings = ("/OCProperties<</OCGs[{l1}{l2}]/D<</Order[[(Group){l1}]{l2}]/AS[<</Event/Print/Category[/Print]/OCGs[{l1}]>>]/RBGroups[[{l1}{l2}]]/OFF[{l2}]/Locked[{l1}]>>>>"
+                "/PageLabels<</Nums[0<</S/r/P(x)>>]>>/Names<</Dests<</Names[(a)[{p1}/Fit](b)<</D[{p2}/Fit]>>]>>/EmbeddedFiles<</Names[(f)<</F(x.txt)>>]>>>>/Dests<</old[{p2}/Fit]>>"
+                "/AcroForm<</Fields[{w}]/DA(/F 9 Tf)/DR<</Font<</F{font}>>>>/CO[{w}]>>/Outlines<</First{m}/Last{m}>>/ViewerPreferences<</Duplex/Simplex>>/OpenAction[{p1}/Fit]"
+                "/Threads[<</F{bead}>>]/MarkInfo<</Marked true>>/OutputIntents[<</S/GTS_PDFX/Info(press)>>]")
+    more = {"l1": "<</Type/OCG/Name(one)>>", "l2": "<</Type/OCG/Name(two)>>", "font": "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", "bead": "<</P{p1}/R[0 0 9 9]>>",
+            "w": "<</Subtype/Widget/FT/Tx/T(name)/Rect[0 0 9 9]/P{p1}/AA<</K<</S/JavaScript/JS(1)>>>>>>", "m": "<</Title(mark)/Dest(b)>>"}
+    page = "/Rotate 90/CropBox[1 1 99 99]/Annots[{w}<</Subtype/Link/Rect[0 0 9 9]/A<</S/GoTo/D(b)>>>>]/Resources<</Properties<</L{l1}/M{l2}>>/Font<</F{font}>>>>"
+    two_pages(page, settings, more, "/OC/L BDC /F 9 Tf /M EMC", page).write("shape.pdf")
+    good("shapes", run("rotate", "shape.pdf", "--by", "180", "-o", "shape0.pdf"))
+    import edit_shape
+    for f in ("shape0.pdf",):
+        for fault in edit_shape.compare(BIN, WORK / f, WORK):
+            check("shapes", False, fault)
+
+
+def test_input_kept():
+    """The file behind standard input is an input as well."""
+    data = (WORK / "a.pdf").read_bytes()
+    for args in (["pages", "-", "--keep", "1"], ["rotate", "-", "--by", "90"], ["merge", "b.pdf", "-"], ["form", "-", "--set", "a=b"]):
+        (WORK / "same.pdf").write_bytes(data)
+        with open(WORK / "same.pdf", "rb") as f:
+            r = subprocess.run([BIN, *args, "-o", "same.pdf", "--force"], stdin=f, cwd=WORK, capture_output=True)
+        check(f"{args[0]}: the file behind standard input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "same.pdf").read_bytes() == data, (r.returncode, r.stderr))
+    with open(WORK / "same.pdf", "ab") as f:
+        r = subprocess.run([BIN, "pages", "same.pdf", "--keep", "1", "-o", "-"], stdout=f, cwd=WORK, stderr=subprocess.PIPE)
+    check("standard output that goes to an input", r.returncode == 2 and (WORK / "same.pdf").read_bytes() == data, (r.returncode, r.stderr))
+    (WORK / "inputs").mkdir()
+    (WORK / "inputs/x-1.pdf").write_bytes(data)
+    shutil.copy(WORK / "a.pdf", WORK / "x.pdf")
+    with open(WORK / "inputs/x-1.pdf", "rb") as f:
+        os.link(WORK / "inputs/x-1.pdf", WORK / "inputs/page-1.pdf")
+        r = subprocess.run([BIN, "split", "-", "-o", "inputs", "--force"], stdin=f, cwd=WORK, capture_output=True)
+    check("a part that would replace the file behind standard input", r.returncode == 2 and (WORK / "inputs/x-1.pdf").read_bytes() == data, (r.returncode, r.stderr))
+    r = subprocess.run(f"{BIN} pages - --keep 1 -o piped-in.pdf < /dev/null; cat a.pdf | {BIN} pages - --keep 1 -o piped-in.pdf", shell=True, cwd=WORK, capture_output=True)
+    check("a pipe is no file", r.returncode == 0 and (WORK / "piped-in.pdf").exists(), r.stderr)
+
+
+def test_many():
+    """A hundred thousand of everything takes time for each, not for each pair."""
+    n = 100_000
+    refs = lambda name, count=n: "".join(f"{{{name}{i}}}" for i in range(count))
+    base = lambda catalog, more, page="", two="": two_pages(page, catalog, more, page_two=two)
+    cases = {
+        "names": base("/Names<</EmbeddedFiles<</Names[" + "(same){f}" * n + "]>>>>", {"f": "<</F(x)>>"}),
+        "places": base("/Names<</Dests<</Names[" + "".join(f"(n{i:06})[{{p1}}/Fit]" for i in range(n)) + "]>>>>", {}),
+        "fields": base("/AcroForm<</Fields[" + refs("w") + "]>>", {f"w{i}": "<</T(same)/FT/Tx>>" for i in range(n)}),
+        "field-names": base("/AcroForm<</Fields[" + refs("w") + "]>>", {f"w{i}": f"<</T(n{i})/FT/Tx/Subtype/Widget/Rect[0 0 1 1]>>" for i in range(n)}, "/Annots[" + refs("w") + "]"),
+        "fonts": base("/AcroForm<</Fields[{w}]/DR<</Font<<" + "".join(f"/F{i}{{f}}" for i in range(n)) + ">>>>>>", {"f": "<</Type/Font/BaseFont/X>>", "w": "<</T(a)/FT/Tx/DA(/F7 9 Tf)/Subtype/Widget/Rect[0 0 9 9]>>"}, "/Annots[{w}]"),
+        "layers": base("/OCProperties<</OCGs[" + refs("l") + "]/D<</Order[" + refs("l") + "]/OFF[" + refs("l") + "]/Locked[" + refs("l") + "]>>>>",
+                       {f"l{i}": f"<</Type/OCG/Name({i})>>" for i in range(n)} | {"all": "<</Properties<<" + "".join(f"/L{i}{{l{i}}}" for i in range(n)) + ">>>>"}, "/Resources{all}"),
+        "labels": base("/PageLabels<</Nums[" + "".join(f"{i}<</S/D>>" for i in range(n)) + "]>>", {}),
+    }
+    book_of = book(2000, "/Names<</EmbeddedFiles<</Names[" + "".join(f"(n{i}){{file}}" for i in range(20_000)) + "]>>>>/PageLabels<</Nums[" + "".join(f"{i}<</S/D/St 1>>" for i in range(20_000)) + "]>>"
+                   "/OCProperties<</OCGs[" + refs("l", 20_000) + "]/D<</Order[" + refs("l", 20_000) + "]/OFF[" + refs("l", 20_000) + "]>>>>/AcroForm<</Fields[" + refs("w", 20_000) + "]/CO[" + refs("w", 20_000) + "]>>",
+                   lambda i: f"/Annots[{{w{i}}}]/OC{{l{i}}}")
+    book_of.add("file", "<</F(x)>>")
+    for i in range(20_000):
+        book_of.add(f"l{i}", f"<</Type/OCG/Name({i})>>").add(f"w{i}", f"<</T(n{i})/FT/Tx/Subtype/Widget/Rect[0 0 1 1]>>")
+    # every page draws forms that share one long list with all the others
+    shared = Maker().add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 2000/MediaBox[0 0 9 9]/Kids[" + refs("p", 2000) + "]/Annots{notes}/Resources<</XObject<<" + "".join(f"/X{i}{{x{i}}}" for i in range(20_000)) + ">>>>>>")
+    shared.add("res", "<</XObject<<" + "".join(f"/X{i}{{x{i}}}" for i in range(20_000)) + ">>>>").add("notes", "[" + refs("a", 5000) + "]")
+    for i in range(20_000):
+        shared.add(f"x{i}", FORM + "/Resources{res}>>", f"/X{i + 1} Do".encode() if i % 10 < 9 else b"q Q")
+    for i in range(5000):
+        shared.add(f"a{i}", "<</Subtype/Text/Rect[0 0 1 1]>>")
+    for i in range(2000):
+        shared.add(f"p{i}", f"<</Type/Page/Parent{{tree}}/Contents{{c{i}}}/Annots{{notes}}>>").add(f"c{i}", "<<>>", f"/X{i * 10} Do".encode())
+    for name, m in cases.items():
+        m.write(f"many-{name}.pdf")
+        for args in (["pages", "--keep", "1"], ["merge", "a.pdf"], ["pages", "--keep", "2,1"], ["split"]):
+            begun = time.monotonic()
+            r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
+            took = time.monotonic() - begun
+            check(f"many {name}: {' '.join(args)}", r.returncode == 0 and took < 3, (r.returncode, round(took, 1), r.stderr[-200:]))
+    for name, m in (("book", book_of), ("shared", shared)):
+        m.write(f"many-{name}.pdf")
+        if name == "shared":
+            # each part has all annotations of its page
+            shutil.copy(WORK / "many-shared.pdf", WORK / "many-notes.pdf")
+            begun = time.monotonic()
+            r = run("pages", "many-notes.pdf", "--keep", "z-1", "-o", "many.pdf", "--force")
+            took, size = time.monotonic() - begun, (WORK / "many.pdf").stat().st_size
+            check("many shared: pages", r.returncode == 0 and took < 5 and size < 6_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
+            for i in range(2000):
+                m.bodies[f"p{i}"] = (m.bodies[f"p{i}"][0].replace("/Annots{notes}", ""), None)
+            m.write("many-shared.pdf")
+        for args in (["split"], ["rotate", "--by", "90"], ["merge", f"many-{name}.pdf"]):
+            begun = time.monotonic()
+            r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
+            took = time.monotonic() - begun
+            size = 0 if args[0] == "split" or r.returncode else (WORK / "many.pdf").stat().st_size
+            check(f"many {name}: {args[0]}", r.returncode == 0 and took < 5 and size < 5_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
+        shutil.rmtree(WORK / f"many-{name}", ignore_errors=True)
+    # the same file, and the same range, over and over
+    begun = time.monotonic()
+    r = run("split", "a.pdf", "--ranges", ",".join(["1"] * 3000), "-o", "ranges-many")
+    check("many equal ranges", len(os.listdir(WORK / "ranges-many")) == 3000 and time.monotonic() - begun < 5, r.stderr[-200:])
+
+
+def test_one_file():
+    """What is said about names has to be true for one file too."""
+    m = two_pages("", "/Dests<</a[{p1}/Fit]>>/Names<</Dests<</Names[(a)[{p1}/Fit]]>>>>/AcroForm<</Fields[{w}]>>", {"w": "<</T(a)/FT/Tx/Subtype/Widget/Rect[0 0 9 9]>>"})
+    m.bodies["p1"] = (m.bodies["p1"][0].replace("/Contents", "/Annots[{w}]/Contents"), None)
+    m.write("one.pdf")
+    for keep in ("1", "1,1"):
+        r = good(f"one file, {keep}", run("pages", "one.pdf", "--keep", keep, "-o", "one1.pdf", "--force"))
+        check(f"one file, {keep}: names", b"two files" not in r.stderr and b"renamed" in r.stderr, r.stderr)
+    m = book(1, "/AcroForm<</Fields[" + "".join(f"{{w{i}}}" for i in range(6000)) + "]>>")
+    for i in range(6000):
+        m.add(f"w{i}", f"<</T(same{i % 3000})/FT/Tx>>")
+    m.write("same-names.pdf")
+    r = run("merge", "same-names.pdf", "a.pdf", "-o", "same-names1.pdf")
+    d = out("same-names1.pdf")
+    names = [d[f]["T"] for f in d[d.root["AcroForm"]]["Fields"]]
+    check("fields of one name in one file stay together", b"renamed" not in r.stderr and len(set(names)) == 3000, (r.stderr, len(set(names))))
+
+
+def test_claims():
+    """What the metadata claims of the first file may not hold for the output, which is said."""
+    def one(name, metadata, tagged):
+        m = book(2, "/Metadata{meta}" + ("/StructTreeRoot{tags}/MarkInfo<</Marked true>>" if tagged else ""), lambda i: "/StructParents 0" if tagged else "")
+        m.add("meta", "<</Type/Metadata/Subtype/XML>>", b"<x>" + metadata + b"</x>").add("tags", "<</Type/StructTreeRoot/K[{t}]/ParentTree<</Nums[0[{t}]]>>>>").add("t", "<</S/P/P{tags}/Pg{p1}/K 0>>")
+        m.write(name)
+    one("ua.pdf", b"<pdfuaid:part>1</pdfuaid:part>", True)
+    one("pdfa.pdf", b"<pdfaid:part>2</pdfaid:part>", False)
+    r = run("pages", "ua.pdf", "--keep", "1", "-o", "claim.pdf")
+    check("PDF/UA without tags", b"PDF/UA" in r.stderr, r.stderr)
+    r = run("merge", "ua.pdf", "a.pdf", "-o", "claim1.pdf")
+    check("PDF/UA with a file that is none", b"PDF/UA" in r.stderr, r.stderr)
+    r = run("merge", "pdfa.pdf", "a.pdf", "-o", "claim2.pdf")
+    check("PDF/A with a file that is none", b"PDF/A" in r.stderr, r.stderr)
+    r = run("merge", "pdfa.pdf", "pdfa.pdf", "-o", "claim3.pdf")
+    check("PDF/A with PDF/A", b"PDF/A" not in r.stderr, r.stderr)
+    r = run("rotate", "ua.pdf", "--by", "90", "-o", "claim4.pdf")
+    check("PDF/UA whole", b"PDF/UA" not in r.stderr, r.stderr)
+
+
+def test_tag_gaps():
+    """A page whose number is missing in the tags of its own file must not find those of the next."""
+    def one(name, number):
+        m = book(2, "/StructTreeRoot{tags}/MarkInfo<</Marked true>>", lambda i: f"/StructParents {number if i == 2 else 0}", name[0])
+        m.add("tags", "<</Type/StructTreeRoot/K[{t}]/ParentTree<</Nums[0[{t}]]>>/ParentTreeNextKey 1>>").add("t", f"<</S/P/T({name})/P{{tags}}/Pg{{p1}}/K 0>>")
+        m.write(name)
+    one("t1.pdf", 1)
+    one("t2.pdf", 5)
+    good("tags with gaps", run("merge", "t1.pdf", "t2.pdf", "t1.pdf", "-o", "gaps.pdf"))
+    d = out("gaps.pdf")
+    tree = d.tree(d[d.root["StructTreeRoot"]]["ParentTree"], "Nums")
+    owner = [[d[t]["T"] for t in d[tree[d[p]["StructParents"]]]] if d[p]["StructParents"] in tree else None for p in d.pages]
+    check("tags with gaps", owner == [[b"t1.pdf"], None, [b"t2.pdf"], None, [b"t1.pdf"], None], owner)
+
+
+def test_files():
+    """Permissions, names in JSON, help, and what is said when a split is stopped."""
+    shutil.copy(WORK / "a.pdf", WORK / "mode.pdf")
+    for mode in (0o666, 0o600, 0o640, 0o444):
+        (WORK / "kept-mode.pdf").unlink(missing_ok=True)
+        (WORK / "kept-mode.pdf").write_bytes(b"old")
+        os.chmod(WORK / "kept-mode.pdf", mode)
+        good("mode", run("rotate", "a.pdf", "--by", "90", "-o", "kept-mode.pdf", "--force"))
+        check(f"mode {mode:o} is kept", (WORK / "kept-mode.pdf").stat().st_mode & 0o777 == mode, oct((WORK / "kept-mode.pdf").stat().st_mode))
+    old = os.umask(0o027)
+    good("umask", run("rotate", "a.pdf", "--by", "90", "-o", "new-mode.pdf"))
+    good("umask", run("split", "a.pdf", "-o", "new-mode"))
+    os.umask(old)
+    modes = [(WORK / f).stat().st_mode & 0o777 for f in ("new-mode.pdf", "new-mode/a-1.pdf")]
+    check("a new file gets the usual permissions", modes == [0o640, 0o640], [oct(m) for m in modes])
+    for name in (b"new\nline.pdf", "ñandú \"1\".pdf".encode(), b"back\\slash.pdf"):
+        r = subprocess.run([BIN, b"rotate", b"a.pdf", b"--by", b"90", b"-o", name, b"--json"], cwd=WORK, capture_output=True)
+        j = json.loads(r.stdout)
+        check(f"--json gives the real name: {name!r}", os.path.exists(os.path.join(os.fsencode(WORK), j["output"].encode())) and "output_hex" not in j, r.stdout)
+    r = subprocess.run([BIN, b"rotate", b"a.pdf", b"--by", b"90", b"-o", b"latin\xf1.pdf", b"--json"], cwd=WORK, capture_output=True)
+    check("a name that is not UTF-8", bytes.fromhex(json.loads(r.stdout)["output_hex"]) == b"latin\xf1.pdf", r.stdout)
+    for command, word in (("merge", b"--pages"), ("split", b"--every"), ("rotate", b"--by"), ("pages", b"--keep"), ("form", b"--set")):
+        r = run(command, "--help")
+        check(f"{command} --help", r.returncode == 0 and word in r.stdout and b"--strategy" not in r.stdout and len(r.stdout) < 2500, r.stdout[:300])
+    m = book(3)
+    m.add("x2", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", os.urandom(60_000_000).replace(b"endstream", b""))
+    m.write("too-large.pdf")
+    r = run("split", "too-large.pdf", "-o", "too-large", "--max-memory", "64M")
+    check("a split that is stopped", r.returncode == 4 and b"nothing was written" not in r.stderr and b"complete" in r.stderr, (r.returncode, r.stderr))
+
+
+def test_stopped_split():
+    """A split that is stopped leaves complete parts and nothing else."""
+    book(1500).write("stop.pdf")
+    left = 0
+    for i in range(60):
+        place = WORK / f"stop{i}"
+        p = subprocess.Popen([BIN, "split", "stop.pdf", "-o", place], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.003 + 0.001 * (i % 30))
+        p.send_signal((signal.SIGINT, signal.SIGTERM)[i % 2])
+        p.wait()
+        time.sleep(0.03)
+        left += bool([f for f in os.listdir(place) if f.startswith(".pdfblood")]) if place.is_dir() else 0
+        shutil.rmtree(place, ignore_errors=True)
+    check("a stopped split leaves nothing unfinished", left == 0, f"{left} of 60")
+
+
 def test_killed():
     """However the program ends, nothing unfinished stays behind."""
     m = book(1)
@@ -532,23 +845,40 @@ def test_killed():
     check("--max-memory", (r.returncode == 0 or (r.returncode == 4 and b"--max-memory" in r.stderr)) and not [f for f in os.listdir(WORK) if f.startswith(".pdfblood")], (r.returncode, r.stderr))
 
 
-def main():
-    shutil.rmtree(WORK, ignore_errors=True)
+def one_group(t):
+    """The lines of one group of tests, each in a directory of its own, so that they can run side by side."""
+    global WORK
+    WORK = WORK / t.__name__
     WORK.mkdir(parents=True)
-    tests = [v for k, v in globals().items() if k.startswith("test_")]
-    for t in tests:
+    book(4).write("a.pdf")
+    book(3, tag="B").write("b.pdf")
+    lines = io.StringIO()
+    with contextlib.redirect_stdout(lines):
         try:
             t()
         except Exception as e:
-            import traceback
             failures.append(t.__name__)
             print(f"FAIL {t.__name__}: {type(e).__name__}: {e}\n{''.join(traceback.format_tb(e.__traceback__)[-2:])}")
     # the compiler refuses a directory that holds links
     for f in WORK.iterdir():
         if f.is_symlink():
             f.unlink()
-    print(f"edit: {len(failures)} failures in {len(tests)} groups")
-    sys.exit(1 if failures else 0)
+    return len(failures), lines.getvalue()
+
+
+def main():
+    shutil.rmtree(WORK, ignore_errors=True)
+    wanted = sys.argv[1:]
+    tests = [v for k, v in globals().items() if k.startswith("test_") and (not wanted or k.removeprefix("test_") in wanted)]
+    failed = 0
+    # the longest first
+    tests.sort(key=lambda t: t.__name__ not in ("test_many", "test_killed", "test_standard_input", "test_stopped_split"))
+    with multiprocessing.Pool(4, maxtasksperchild=1) as pool:
+        for n, lines in pool.imap_unordered(one_group, tests):
+            print(lines, end="", flush=True)
+            failed += n
+    print(f"edit: {failed} failures in {len(tests)} groups")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

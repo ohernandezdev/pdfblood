@@ -41,12 +41,38 @@ pub struct Source {
     tagged: bool = false
     /// The part of PDF/A that the document says it follows; 0 for none.
     archive_part: u8 = 0
+    /// It says that it follows the strictest level of that, which wants tags; and that it follows PDF/UA.
+    archive_tagged: bool = false
+    accessible: bool = false
     signed: bool = false
     scanned: bool = false
     /// How often it has been put into the new file already.
     times: u64 = 0
-    /// What content streams name, by object: known once each has been read.
-    named_in: Map<u32, Vec<u64>> = []
+    /// What drawings, patterns and fonts need, by object; and what the annotations of a page do, by the object of their list.
+    needs: Map<u32, Needs> = []
+    note_needs: Map<u32, Needs> = []
+    /// Where names stand in long lists of resources, by a digest of the name.
+    lists: Map<u32, Map<u64, u32>> = []
+    /// Keeps files from being made so that their names all fall on one place of a table.
+    seed: u64 = 0
+    /// Of the pages that are taken in this round: the lists of annotations that are let in, the fields at the root of the
+    /// form with their place in it, and the names in the styles of the fields.
+    admitted: Map<u32, bool> = []
+    taken_roots: Vec<u32> = []
+    root_at: Map<u32, u32> = []
+    styles: NameSet = NameSet { seed: 0 }
+    /// False when something of an annotation could not be read, which may name more.
+    styles_known: bool = true
+    /// By object, 2 for a list of annotations that several pages share; and the lists of this file that several pages share.
+    note_lists: Vec<u8> = []
+    shared: Map<u32, u32> = []
+    /// Lists of resources that stand above the pages, by their handle.
+    shared_lists: Map<u32, u32> = []
+    /// Lists of the catalog, once they have been read: labels of pages, names in each tree, and the layers.
+    labels: Option<Vec<(u64, u32)>> = Option.None
+    name_counts: Option<Vec<u64>> = Option.None
+    layers: Option<LayerIndex> = Option.None
+    calculated: Option<Map<u32, u32>> = Option.None
     work: u64 = 0
     /// How much more content may be searched for names, in all files that are made. Pages can share one large stream, and
     /// every part of a split searches it again; once this is used up, pages keep all that they list.
@@ -54,7 +80,7 @@ pub struct Source {
 }
 
 /// Opens a document to take pages from it. `anew` reads it by scanning, whatever its cross-reference data says.
-pub fn open_source(move bytes: SparseBytes, password: Option<Vec<u8>>, name: str, anew: bool) -> Source fails { PdfError } {
+pub fn open_source(move bytes: SparseBytes, password: Option<Vec<u8>>, name: str, anew: bool, seed: u64) -> Source fails { PdfError } {
     let doc = Document.empty()
     let SparseBytes { data, gaps, far } = move bytes
     doc.gaps = gaps
@@ -67,13 +93,14 @@ pub fn open_source(move bytes: SparseBytes, password: Option<Vec<u8>>, name: str
         fail PdfError.new(.InvalidPdf, "no readable pages")
     }
     let c = Copier.new(doc)
-    let s = Source { doc, tree, c, name: name.clone(), far }
+    let s = Source { doc, tree, c, name: name.clone(), far, seed }
+    s.c.seed = seed
     s.scanned = s.doc.scanned
     s.work = s.doc.work_left
     s.search_left = 4 * s.doc.work_left
     let catalog = s.doc.catalog()
     s.tagged = s.doc.objs.dict_of(s.doc.get(catalog, "StructTreeRoot")) != 0
-    s.archive_part = s.doc.archive_part()
+    s.read_claims()
     s.base = Vec.filled(s.doc.xref.len(), 0u32)
     s.is_tree = Vec.filled(s.base.len(), false)
     for num in s.tree.nodes {
@@ -123,20 +150,29 @@ pub fn Source.version(mut s: Source, least: u8) -> (u8, u8) {
 /// Metadata longer than this is not searched.
 const MOST_METADATA: u64 = 4_194_304
 
-/// Which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`.
-priv fn Document.archive_part(mut doc: Document) -> u8 {
-    let metadata = doc.get(doc.catalog(), "Metadata")
-    if doc.objs.kind(metadata) != .Stream {
-        return 0
+/// Which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`, and whether
+/// it claims PDF/UA (ISO 14289).
+priv fn Source.read_claims(mut s: Source) {
+    let metadata = s.doc.get(s.doc.catalog(), "Metadata")
+    if s.doc.objs.kind(metadata) != .Stream {
+        return
     }
-    let text = doc.decode_stream(metadata, MOST_METADATA).data
-    let at = std.bytes.find(text.view_of(), 0, text.len(), b"pdfaid:part")
-    for i in at..std.num.min(at + 20, text.len()) {
-        if is_digit(text[i]) {
-            return text[i] - '0'
+    let data = s.doc.decode_stream(metadata, MOST_METADATA).data
+    let text: [u8] = data.view_of()
+    s.archive_part = first_after(text, b"pdfaid:part") { b => is_digit(b) } - '0'
+    s.archive_tagged = s.archive_part > 0 && first_after(text, b"pdfaid:conformance") { b => b >= 'A' && b <= 'Z' } == 'A'
+    s.accessible = first_after(text, b"pdfuaid:part") { b => is_digit(b) } > '0'
+}
+
+/// The first byte of a kind that stands close behind a word; `0` when there is none.
+priv fn first_after(text: [u8], word: [u8], fits: (u8) -> bool) -> u8 {
+    let at = std.bytes.find(text, 0, text.len(), word) + word.len()
+    for i in at..std.num.max(at, std.num.min(at + 9, text.len())) {
+        if fits(text[i]) {
+            return text[i]
         }
     }
-    0
+    '0'
 }
 
 /// The annotations of a page, resolved, with the number of each; 0 for one that stands in the list itself.
@@ -178,6 +214,37 @@ pub fn Source.part(mut s: Source) {
             s.base[num] = NOT_COPIED
         }
     }
+    for i in 0..s.roots.len() {
+        s.root_at.insert(s.roots[i], i.to_u32())
+    }
+    s.c.content_of = Vec.filled(s.base.len(), 0u32)
+    for i in 0..s.tree.pages.len() {
+        let page = s.tree.pages[i]
+        s.mark_content(page, 1)
+    }
+}
+
+/// Says of the content of a page in which round it is taken.
+priv fn Source.mark_content(mut s: Source, page: PageRef, round: u32) {
+    let h = s.doc.objs.lookup(page.dict, "Contents")
+    let node = s.doc.objs.node(h)
+    let list = h
+    let scanned = s.doc.scanned
+    let mark = s.doc.pass_by()
+    if node.kind == .Ref {
+        if node.a.to_u64() < s.c.content_of.len() {
+            s.c.content_of[node.a.to_u64()] = round
+        }
+        // a stream need not be read for this
+        list = if s.doc.may_be_array(node.a) { s.doc.resolve(h) } else { 0 }
+    }
+    for i in 0..s.doc.objs.array_len(list) {
+        let one = s.doc.objs.node(s.doc.objs.item(list, i))
+        if one.kind == .Ref && one.a.to_u64() < s.c.content_of.len() {
+            s.c.content_of[one.a.to_u64()] = round
+        }
+    }
+    s.doc.let_go(mark, scanned)
 }
 
 /// Walks the tree of form fields.
@@ -197,7 +264,20 @@ priv fn Source.find_fields(mut s: Source) {
             stack.push(node.a)
         }
     }
+    s.walk_fields(stack)
+}
+
+/// Marks what stands below some fields as fields.
+priv fn Source.walk_fields(mut s: Source, from: Vec<u32>) {
+    let stack = from.clone()
     while (try stack.pop()).ok() is .Some(num) {
+        if s.parted && !s.is_tree[num.to_u64()] {
+            // it was not known when the others were held back
+            s.base[num.to_u64()] = NOT_COPIED
+            if s.c.numbers[num.to_u64()] == 0 && !s.may_be_shown(num) {
+                s.c.numbers[num.to_u64()] = NOT_COPIED
+            }
+        }
         let scanned = s.doc.scanned
         let mark = s.doc.pass_by()
         let field = s.doc.load(num.to_u64())
@@ -216,6 +296,16 @@ priv fn Source.find_fields(mut s: Source) {
     }
 }
 
+/// Whether an annotation may be on a page that is taken.
+priv fn Source.may_be_shown(s: Source, num: u32) -> bool {
+    let page = s.owner[num.to_u64()]
+    if page == 0 || page == OF_SEVERAL {
+        return page != 0
+    }
+    let shown = s.tree.pages[page.to_u64() - 1].num
+    shown == 0 || s.c.numbers[shown.to_u64()] != NOT_COPIED
+}
+
 /// Finds form fields in a document that has no form: some programs lose it and keep the fields on the pages. Beside
 /// documents that have one they belong into it.
 pub fn Source.find_strays(mut s: Source) {
@@ -226,28 +316,56 @@ pub fn Source.find_strays(mut s: Source) {
     for i in 0..s.tree.pages.len() {
         let info = s.tree.pages[i]
         for note in s.annotations(info) {
-            let scanned = s.doc.scanned
-            let mark = s.doc.pass_by()
-            let current = s.doc.resolve(note.0)
-            let num = note.1.to_u64()
-            if num != 0 && num < s.is_field.len() && s.doc.objs.is_name(s.doc.get(current, "Subtype"), "Widget") {
-                for _ in 0..MOST_TREE_DEPTH {
-                    if s.is_field[num] || s.is_tree[num] {
-                        break
-                    }
-                    s.is_field[num] = true
-                    let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
-                    if parent.kind != .Ref || parent.a.to_u64() >= s.is_field.len() {
-                        s.roots.push(num.to_u32())
-                        break
-                    }
-                    num = parent.a.to_u64()
-                    current = s.doc.load(num)
-                }
+            let (chain, joins) = s.fields_above(note)
+            if chain.len() == 0 {
+                continue
             }
-            s.doc.let_go(mark, scanned)
+            let top = chain[chain.len() - 1]
+            if !s.is_field[top.to_u64()] {
+                s.is_field[top.to_u64()] = true
+                if !joins {
+                    s.roots.push(top)
+                }
+                s.walk_fields([top])
+            }
         }
     }
+}
+
+/// The field that an annotation is, and those above it up to the first one that is let in already; with the names in their
+/// styles. True when there is such a one.
+priv fn Source.fields_above(mut s: Source, note: (u32, u32)) -> (Vec<u32>, bool) {
+    let out: Vec<u32> = []
+    let joins = false
+    let scanned = s.doc.scanned
+    let mark = s.doc.pass_by()
+    let current = s.doc.resolve(note.0)
+    let num = note.1.to_u64()
+    if s.doc.objs.is_name(s.doc.get(current, "Subtype"), "Widget") {
+        for _ in 0..MOST_TREE_DEPTH {
+            if num != 0 && (num >= s.base.len() || s.is_tree[num]) {
+                break
+            }
+            if num != 0 {
+                out.push(num.to_u32())
+            }
+            let style = s.doc.get(current, "DA")
+            let _ = s.styles.read(s.doc.objs.bytes(style))
+            let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
+            if parent.kind != .Ref {
+                break
+            }
+            num = parent.a.to_u64()
+            // the others above it have been gone through with another of its fields
+            if num < s.is_field.len() && s.is_field[num] && s.c.numbers[num] != NOT_COPIED {
+                joins = true
+                break
+            }
+            current = s.doc.load(num)
+        }
+    }
+    s.doc.let_go(mark, scanned)
+    (out, joins)
 }
 
 /// Makes ready for a new file, or for the same document once more in the same file: then its streams are there already and
@@ -272,31 +390,112 @@ pub fn Source.begin(mut s: Source, again: bool) {
     }
     s.c.waiting.clear()
     s.c.next = 0
+    s.c.round += 1
+    s.c.settled = 0
+    s.c.tag_end = 0
+    s.admitted.clear()
+    s.taken_roots.clear()
+    s.shared.clear()
+    s.shared_lists.clear()
+    s.styles = NameSet { seed: s.seed }
+    s.styles_known = true
 }
 
-/// Lets the annotations of the page `index` be copied, with the fields they belong to.
+/// Lets the content and the annotations of the page `index` be copied, with the fields they belong to.
 pub fn Source.admit(mut s: Source, index: u64) {
     let info = s.tree.pages[index]
+    s.mark_content(info, s.c.round)
+    let list = s.doc.objs.node(s.doc.objs.lookup(info.dict, "Annots"))
+    if list.kind == .Ref {
+        if s.admitted.contains(list.a) {
+            return
+        }
+        s.admitted.insert(list.a, true)
+    }
+    let needs = s.needs_of_notes(info)
+    s.styles.add_all(needs.missing)
+    s.styles_known = s.styles_known && needs.known
+    if s.is_field.len() == 0 {
+        s.is_field = Vec.filled(s.base.len(), false)
+    }
     for note in s.annotations(info) {
         let num = note.1.to_u64()
         if num != 0 && num < s.is_tree.len() && !s.is_tree[num] && s.c.numbers[num] == NOT_COPIED {
             s.c.give(note.1, 0)
         }
-        // up to the root of its field; the chain is as deep as the tree that was walked
-        let scanned = s.doc.scanned
-        let mark = s.doc.pass_by()
-        let current = s.doc.resolve(note.0)
-        for _ in 0..MOST_TREE_DEPTH {
-            let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
-            let above = parent.a.to_u64()
-            if parent.kind != .Ref || above >= s.is_field.len() || !s.is_field[above] || s.c.numbers[above] != NOT_COPIED {
-                break
-            }
-            s.c.give(parent.a, 0)
-            current = s.doc.load(above)
+        let (chain, _) = s.fields_above(note)
+        if chain.len() == 0 {
+            continue
         }
-        s.doc.let_go(mark, scanned)
+        let top = chain[chain.len() - 1]
+        if !s.is_field[top.to_u64()] {
+            // some programs lose the form and keep its fields, all of which can be reached from one
+            s.is_field[top.to_u64()] = true
+            s.walk_fields([top])
+        }
+        for field in chain {
+            if s.c.numbers[field.to_u64()] == NOT_COPIED {
+                s.c.give(field, 0)
+            }
+            if s.root_at.contains(field) {
+                s.taken_roots.push(field)
+            }
+        }
     }
+}
+
+/// The fields at the root of the form that are taken, in their order.
+pub fn Source.roots_here(s: Source, whole: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if whole {
+        for num in s.roots {
+            if s.c.numbers[num.to_u64()] != NOT_COPIED {
+                out.push(num)
+            }
+        }
+        return out
+    }
+    let list = s.taken_roots
+    for i in sorted_order(list.len(), { a, b => s.place_of_root(list[a]) > s.place_of_root(list[b]) }) {
+        if out.len() == 0 || out[out.len() - 1] != list[i] {
+            out.push(list[i])
+        }
+    }
+    out
+}
+
+/// The fields that are calculated, in their order, as far as they are taken.
+pub fn Source.calculated_here(mut s: Source, form: u32) -> Vec<u32> {
+    if s.calculated is .None {
+        let places: Map<u32, u32> = []
+        let order = s.doc.get(form, "CO")
+        for i in 0..s.doc.objs.array_len(order) {
+            let node = s.doc.objs.node(s.doc.objs.item(order, i))
+            if node.kind == .Ref && !places.contains(node.a) {
+                places.insert(node.a, i.to_u32())
+            }
+        }
+        s.calculated = .Some(places)
+    }
+    if s.calculated is .Some(places) { s.c.copied_of(places) } else { [] }
+}
+
+priv fn Source.place_of_root(s: Source, num: u32) -> u32 {
+    s.root_at.lookup(num) ?? 0
+}
+
+/// Whether several pages have the list of annotations with this number.
+pub fn Source.shares_notes(mut s: Source, num: u32) -> bool {
+    if s.note_lists.len() == 0 {
+        s.note_lists = Vec.filled(s.base.len(), 0u8)
+        for page in s.tree.pages {
+            let node = s.doc.objs.node(s.doc.objs.lookup(page.dict, "Annots"))
+            if node.kind == .Ref && node.a.to_u64() < s.note_lists.len() {
+                s.note_lists[node.a.to_u64()] = std.num.min(s.note_lists[node.a.to_u64()] + 1, 2)
+            }
+        }
+    }
+    num.to_u64() < s.note_lists.len() && s.note_lists[num.to_u64()] == 2
 }
 
 /// The first place at which the page `index` stands: a file can list one twice.
