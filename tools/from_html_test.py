@@ -90,6 +90,15 @@ def main() -> None:
         p = Page(binary, folder, "<p dir=rtl>שָׁלוֹם 12</p><p>é ế x̂ ﬁ</p>", "marks and ligatures")
         p.check("marks stay with their letters", "x̂" in p.text and "ế" in p.text)
 
+        p = Page(binary, folder, "<p>a <math><mi>t</mi><mo>=</mo><mfrac><mn>12</mn><mn>95</mn></mfrac><annotation>tex</annotation></math>", "formula")
+        p.check("its parts are words of their own", all(w in p.text.split() for w in ("t", "=", "12", "95")) and "tex" not in p.text)
+
+        p = Page(binary, folder, "<hr><div style='border:4px inset;color:red'>a</div>", "sunk borders without a colour")
+        p.check("they are light grey", p.content.count(b".604 g") >= 2 and p.content.count(b".933 g") >= 2)
+
+        p = Page(binary, folder, "<p dir=rtl lang=ar style='font-size:20px'>الآن نحلم بالتطوير والإذاعة</p>", "ligatures to the left")
+        p.check("every letter is there in its order", p.text == "الآن نحلم بالتطوير والإذاعة")
+
         p = Page(binary, folder, "<style>h2::before{content:'Part '}h1{text-transform:uppercase}</style><h1>a title</h1><h2>of <i>two</i> words</h2>", "bookmarks")
         p.check("they have the words of the headings as shown, without what the style sheet adds", b"/Title(A TITLE)" in p.content and b"/Title(of two words)" in p.content)
 
