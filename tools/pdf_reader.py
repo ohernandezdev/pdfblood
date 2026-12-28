@@ -7,6 +7,10 @@ import zlib
 TOKEN = re.compile(rb"\s*(<<|>>|\[|\]|\(|<[0-9A-Fa-f]*>|/[^\s()<>\[\]{}/%]*|[-+.0-9]+|true|false|null|R\b|[a-z]+)")
 
 
+# what ends a number, a name or a word: white space, a delimiter, or the end
+END = re.compile(rb"[\s()<>\[\]{}/%]|$")
+
+
 class Name(str):
     pass
 
@@ -23,6 +27,7 @@ class Parser:
         m = TOKEN.match(self.data, self.at)
         assert m, f"no token at {self.at}: {self.data[self.at:self.at + 40]!r}"
         self.at = m.end()
+        assert m[1][-1:] in b"<>[](" or END.match(self.data, self.at), f"two values run together at {self.at}: {self.data[m.start():self.at + 20]!r}"
         return m[1]
 
     def string(self):
@@ -70,7 +75,7 @@ class Parser:
             return t == b"true"
         if t == b"null":
             return None
-        m = re.compile(rb" 0 R(?![A-Za-z])").match(self.data, self.at)
+        m = re.compile(rb" 0 R(?=[\s()<>\[\]{}/%]|$)").match(self.data, self.at)
         if t.isdigit() and m:
             self.at = m.end()
             return Ref(t)
