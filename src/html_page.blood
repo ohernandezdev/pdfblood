@@ -56,7 +56,48 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     let faces = load_faces(rules, mut loader, mut notes)
     fonts.add_faces(faces, loader, mut notes)
     let styles = cascade(mut doc, mut css, move rules, mut loader, mut images, mut fonts, mut notes)
+    style_drawings(mut images, mut loader, mut fonts, mut notes)
     ReadyPage { doc, styles, images, loader, fonts, info }
+}
+
+/// The most pictures in SVG that get their styles; a drawing can name others.
+const MOST_DRAWINGS: u64 = 10_000
+
+/// Works out the styles of the pictures in SVG, each by itself: the sheets of the page do not reach into them.
+priv fn style_drawings(mut images: Images, mut loader: Loader, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < images.drawings.len() && i < MOST_DRAWINGS {
+        let doc = std.mem.replace(mut images.drawings[i].doc, Doc.new())
+        let css = Css.new()
+        let rules = Rules.new(false)
+        rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
+        let info = DocInfo {}
+        read_head(mut doc, mut rules, mut css, mut loader, mut info, mut notes)
+        let styles = cascade(mut doc, mut css, move rules, mut loader, mut images, mut fonts, mut notes)
+        images.drawings[i].doc = doc
+        images.drawings[i].styles = styles
+        i += 1
+    }
+}
+
+/// A file as a drawing: its tree and its `<svg>` element. None when it holds none near its start.
+pub fn read_drawing(d: [u8]) -> Option<(Doc, u32)> {
+    // after a declaration, a DOCTYPE and comments
+    let near = std.num.min(d.len(), 65_536)
+    if std.bytes.find(d, 0, near, "<svg") == near {
+        return .None
+    }
+    let known = true
+    let doc = parse_html(decode_text(d, .None, false, mut known), false)
+    doc.quirks = false
+    let at = doc.nodes[0].first
+    while at != 0 {
+        if doc.nodes[at.to_u64()].tag == TAG_SVG && doc.nodes[at.to_u64()].space == .Svg {
+            return .Some((doc.clone(), at))
+        }
+        at = if doc.nodes[at.to_u64()].first != 0 { doc.nodes[at.to_u64()].first } else { doc.after(at, 0) }
+    }
+    .None
 }
 
 /// The text inside an element, with blanks collapsed.
