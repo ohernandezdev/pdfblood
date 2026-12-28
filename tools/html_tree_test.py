@@ -65,6 +65,8 @@ def main():
         print(f"--- {name} #{number} {mode} {parts.get('document-fragment', '')}\n{data}\n--- expected\n{tree}\n--- got\n{g}\n")
     per_file = collections.Counter(j[0] for j, _ in failed)
     good = len(jobs) - len(failed) - known
+    if not jobs:
+        raise SystemExit(f"no tests in {args.directory}: run scripts/setup.sh first")
     print(f"{good} of {len(jobs)} pass ({100 * good / len(jobs):.2f} %); {known} fail for a known reason ({KNOWN}); {left_out} need scripts and are left out")
     if failed:
         print("failures:", dict(per_file))
