@@ -114,6 +114,10 @@ def main():
         for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
+        # a page that asks for more paper than there may be is refused, also when only painting finds out
+        page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
+        check("too long", done.returncode == 4 and b"limit_exceeded" in done.stderr and not (folder / "long.pdf").exists(), f"exit {done.returncode}: {done.stderr.decode()[-300:]}")
         # paper
         for extra, size in (([], "595"), (["--paper", "letter"], "612"), (["--paper", "100mmx50mm"], "283"), (["--landscape"], "841")):
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")
