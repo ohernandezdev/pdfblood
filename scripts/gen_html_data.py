@@ -223,7 +223,12 @@ paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 per
 powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513
 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd
 slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8
-tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32"""
+tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32
+accentcolor 0075ff accentcolortext ffffff activetext ff0000 buttonborder 000000 field ffffff fieldtext 000000 selecteditem 1967d2
+selecteditemtext ffffff visitedtext 551a8b activeborder 000000 activecaption ffffff appworkspace ffffff buttonhighlight efefef
+buttonshadow efefef captiontext 000000 inactiveborder 000000 inactivecaption ffffff inactivecaptiontext 808080 infobackground ffffff
+infotext 000000 menutext 000000 scrollbar ffffff threeddarkshadow 000000 threedface efefef threedhighlight 000000
+threedlightshadow 000000 threedshadow 000000 window ffffff windowframe 000000 windowtext 000000"""
 
 
 def atoms() -> str:
