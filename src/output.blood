@@ -158,6 +158,40 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
     Destination { temporary: beside(target, name), target, replace, mode, exact, direct }
 }
 
+/// Settles the place of a file whose name in a directory pdfblood has made up. Nobody has asked for what a link of that
+/// name leads to: it is never written through, and `replace` puts the file in the place of the link itself. `temporary` is
+/// a name in the same directory.
+pub fn find_part(path: std.path.OsPath, temporary: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>) -> Destination needs { std.sys.Fs } fails { PdfError } {
+    let shown = shown_path(path)
+    if refused_name(path) is .Some(e) {
+        fail PdfError.new(e.code, e.message)
+    }
+    let d = Destination { target: path.clone(), temporary: temporary.clone(), replace, mode: 0o666 }
+    let there = try std.sys.Fs.stat_os(reachable(path))
+    match there {
+        .Ok(found) => {
+            let link = found.kind is .Symlink
+            if !link && !(found.kind is .File) {
+                fail write_error("cannot write $shown: something that is no file has that name")
+            }
+            if inputs.any({ i => is_same_file(i, found) }) {
+                fail PdfError.new(.Usage, "$shown is also an input; pdfblood never changes a file it reads: give another directory")
+            }
+            if !replace {
+                fail PdfError.new(.OutputExists, "$shown exists; --force replaces it")
+            }
+            if !link {
+                d.mode = found.mode.to_u32() & 0o777
+                d.exact = true
+            }
+        }
+        .Err(e) => if !(e.kind is .NotFound) {
+            fail write_problem(shown, e.kind)
+        }
+    }
+    d
+}
+
 /// `name` in the directory of `path`.
 pub fn beside(path: std.path.OsPath, name: str) -> std.path.OsPath {
     match path.parent() {

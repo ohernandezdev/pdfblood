@@ -412,13 +412,14 @@ pdfblood pages all.pdf --keep 3,1-2 -o some.pdf  # these pages in this order; z-
 pdfblood pages all.pdf --drop 4 -o rest.pdf
 ```
 
-These commands write new files and never change the ones they read. An output that is also an input, under any name or
-link, is refused, also when it is the file behind standard input or standard output. A file that is there already is
-replaced only with `--force`. The new file gets its name when it is complete: until then it is `.pdfblood-....tmp` beside it,
-and nothing is left of it when something goes wrong. When `split` is stopped or fails on the way, the parts that are complete
-by then stay. `--pages` of `merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split`
-are named after the file and their pages. `-o -` writes to standard output, once the file is complete: until then all of it
-is in memory. `pdfblood merge --help` and the like tell the options of one command.
+These commands write new files and never change the ones they read. An output that is also an input, under any name or link,
+is refused, also when it is the file behind standard input or standard output. A file that is there already is replaced only
+with `--force`. The new file gets its name when it is complete: until then it is `.pdfblood-....tmp` beside it, and nothing
+is left of it when something goes wrong. When `split` is stopped or fails on the way, the parts that are complete by then
+stay. A link in the directory that has the name of a part is never followed; `--force` replaces the link itself. `--pages` of
+`merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split` are named after the file
+and their pages. `-o -` writes to standard output, once the file is complete: until then all of it is in memory.
+`pdfblood merge --help` and the like tell the options of one command.
 
 `--json` prints what was written, its size and all notes. `output` is the name of the file as it is, not as messages show it;
 for a name that is not UTF-8 there is also `output_hex`, its bytes.

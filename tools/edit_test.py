@@ -643,6 +643,33 @@ def test_shapes():
             check("shapes", False, fault)
 
 
+def test_links_in_folder():
+    """What already has the name of a part in the folder is never written through: with --force a link is replaced itself."""
+    data = (WORK / "a.pdf").read_bytes()
+    folder = WORK / "folder"
+    folder.mkdir()
+    (WORK / "precious.txt").write_text("precious")
+    os.symlink("../precious.txt", folder / "a-1.pdf")
+    os.symlink("../nowhere.txt", folder / "a-2.pdf")
+    os.symlink("../a.pdf", folder / "a-3.pdf")
+    r = run("split", "a.pdf", "-o", "folder")
+    check("links without --force", r.returncode == 1 and b"output_exists" in r.stderr and len(os.listdir(folder)) == 3, (r.returncode, r.stderr))
+    good("links with --force", run("split", "a.pdf", "-o", "folder", "--force"))
+    check("what the links lead to stays", (WORK / "precious.txt").read_text() == "precious" and not (WORK / "nowhere.txt").exists() and (WORK / "a.pdf").read_bytes() == data)
+    check("the links are replaced", sorted(os.listdir(folder)) == [f"a-{i}.pdf" for i in range(1, 5)] and not any(f.is_symlink() for f in folder.iterdir()))
+    check("the parts", [text_of(folder / f"a-{i}.pdf") for i in range(1, 5)] == [[f"A page {i}"] for i in range(1, 5)])
+    (folder / "a-2.pdf").unlink()
+    os.mkfifo(folder / "a-2.pdf")
+    before = (folder / "a-1.pdf").stat().st_ino
+    r = run("split", "a.pdf", "-o", "folder", "--force")
+    check("a pipe with the name of a part", r.returncode == 1 and b"no file" in r.stderr and (folder / "a-1.pdf").stat().st_ino == before, (r.returncode, r.stderr))
+    # the folder itself may be a link, which the user has named
+    (WORK / "real").mkdir()
+    os.symlink("real", WORK / "by-link")
+    good("a folder by a link", run("split", "a.pdf", "-o", "by-link"))
+    check("a folder by a link", len(os.listdir(WORK / "real")) == 4)
+
+
 def test_input_kept():
     """The file behind standard input is an input as well."""
     data = (WORK / "a.pdf").read_bytes()
@@ -878,9 +905,9 @@ def one_group(t):
         except Exception as e:
             failures.append(t.__name__)
             print(f"FAIL {t.__name__}: {type(e).__name__}: {e}\n{''.join(traceback.format_tb(e.__traceback__)[-2:])}")
-    # the compiler refuses a directory that holds links
-    for f in WORK.iterdir():
-        if f.is_symlink():
+    # the compiler refuses a directory that holds links or pipes
+    for f in list(WORK.rglob("*")):
+        if f.is_symlink() or f.is_fifo():
             f.unlink()
     return len(failures), lines.getvalue()
 
