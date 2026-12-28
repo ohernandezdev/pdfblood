@@ -336,6 +336,10 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
         list_form(doc, form, o.json, mut r)
         return false
     }
+    if tree.lost > 0 || doc.catalog_number() == 0 || doc.objs.array_len(doc.get(doc.get(doc.catalog(), "Pages"), "Kids")) == 0 {
+        // the output would have the same broken list
+        fail PdfError { code: .InvalidPdf, message: "the list of the file's pages is damaged, so nothing was written; copy the pages that are left into a new file first", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) }
+    }
     let values: Vec<(str, Given)> = []
     if o.form.fill.len() > 0 {
         let input = Input { path: o.form.fill.clone(), stdin: std.path.OsPath.is_dash(o.form.fill), name: shown_path(o.form.fill) }
@@ -400,6 +404,13 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
         let n = filler.c.lost
         message_line(mut r.err, nobody(), "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
     }
+    if doc.scanned || filler.c.lost > 0 || filler.c.doubtful > 0 {
+        let broken = broken_pages(mut doc, tree)
+        if broken.len() > 0 {
+            r.status = 6
+            message_line(mut r.err, nobody(), "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
+        }
+    }
     for text in filler.notes(mut doc, form) {
         r.note(text)
     }
@@ -424,6 +435,28 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
         }
     }
     false
+}
+
+/// The pages, from 1, whose content cannot be unpacked whole.
+priv fn broken_pages(mut doc: Document, tree: PageTree) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..tree.pages.len() {
+        let contents = doc.get(tree.pages[i].dict, "Contents")
+        let n = std.num.max(doc.objs.array_len(contents), 1)
+        for k in 0..n {
+            let part = if doc.objs.kind(contents) == .Array { doc.item(contents, k) } else { contents }
+            if doc.objs.is_null(part) && doc.objs.lookup(tree.pages[i].dict, "Contents") == 0 {
+                continue
+            }
+            let filter = doc.get(part, "Filter")
+            let named = doc.objs.is_null(filter) || doc.objs.kind(filter) == .Name || doc.objs.kind(filter) == .Array
+            if doc.objs.kind(part) != .Stream || !named || doc.decode_stream(part, doc.limits.stream).status & (DECODE_DAMAGED | DECODE_UNSUPPORTED) != 0 {
+                out.push(i + 1)
+                break
+            }
+        }
+    }
+    out
 }
 
 /// The fields as JSON, or one line for each.
