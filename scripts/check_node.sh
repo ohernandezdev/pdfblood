@@ -33,7 +33,13 @@ start() { # NAME COMMAND...
 }
 
 tsc() { "$tools/node_modules/.bin/tsc" --typeRoots "$tools/node_modules/@types" "$@"; }
-types() { tsc -p npm/tests/tsconfig.json && echo "the library is what its types say"; }
+types() {
+  tsc -p npm/tests/tsconfig.json
+  # as somebody who uses it: the package is found where the others are
+  cp npm/tests/types.ts "$tools/types.ts"
+  tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --module nodenext --target es2023 --lib es2023,esnext.disposable,dom,dom.iterable --types node "$tools/types.ts"
+  echo "the library is what its types say, and they refuse what is wrong"
+}
 
 compare() {
   local parts=4 failed=0 jobs=()
@@ -59,11 +65,12 @@ installed() { # COMMAND...: the tests with the packages that are published
   (cd "$home" && env -u PDFBLOOD_BINARY PDFBLOOD_MODULE=pdfblood PDFBLOOD_CASES="$cases" "$@" test.mjs)
 }
 
-start types types
+export -f tsc types
+export tools
+start types bash -euo pipefail -c types
 start tests $CAP node --expose-gc npm/tests/test.mjs
 start docs $CAP node npm/tests/docs.mjs "$tools"
-export -f compare tsc
-export tools
+export -f compare
 start compare $CAP bash -euo pipefail -c compare
 if [ $# -gt 0 ]; then
   version=$(python3 -I scripts/package_files.py versions)

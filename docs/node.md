@@ -38,6 +38,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [Errors and warnings](#errors-and-warnings)
 - [On a server](#on-a-server): routes, many files at once
 - [Where it runs](#where-it-runs): Next.js, AWS Lambda, Docker, bundles, Electron, Deno; and where it does not
+- [Speed](#speed), beside other packages
 - [How it works](#how-it-works)
 
 What each result holds, and how pdfblood decides, is in the [reference](reference.md): the library gives what the command gives, with names such as
@@ -606,6 +607,25 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 |---|---|
 | `missing_program` | the package with the program was not installed or not taken along; the message says what to do |
 | `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission |
+
+## Speed
+
+Each tool in a process that is warm, on one computer with 16 threads; the median of three rounds, in milliseconds, and the most memory that its processes
+held.
+
+| Task | pdfblood | Others |
+|---|---|---|
+| Text of 17 files, 364 pages | **284 ms**, 32 MB; all at once **64 ms**, 86 MB | pdfsheaf 0.1.1: 174 ms, 90 MB; pdf-parse 2.4.5: 981 ms, 298 MB; unpdf 3.1.0: 1,083 ms, 329 MB |
+| Merge them | **67 ms**, 80 MB | pdfsheaf: 90 ms, 207 MB; pdf-lib 1.17.1: 793 ms, 305 MB |
+| Fill three fields of a form | **7 ms**, 22 MB | pdfsheaf: 11 ms, 50 MB; pdf-lib: 64 ms, 85 MB |
+| 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
+
+Starting a program costs two or three milliseconds each time, which shows with many small files. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
+process: they are faster there, smaller to install (3 and 1 MB; pdfblood is 10 MB, Chromium 261 MB), and work in browsers and Cloudflare Workers, where
+pdfblood does not. pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+`npm/tests/rivals.mjs` repeats this, and says how.
+
+The import takes 6 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
 
 ## How it works
 

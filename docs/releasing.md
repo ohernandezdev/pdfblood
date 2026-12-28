@@ -157,5 +157,7 @@ or 11 without administrator rights:
    `pip uninstall`; `uvx pdfblood --version`.
 4. `npm install -g pdfblood` from the same server, in cmd and in PowerShell: a file name with blanks and accents, the exit
    status of a file that does not exist (3), Ctrl+C during a long run, and `npm uninstall -g pdfblood`.
+   Then in a project, `npm install pdfblood`, with `npm\tests\test.mjs` and `files.mjs` beside its `package.json`:
+   `$env:PDFBLOOD_MODULE = "pdfblood"; $env:PDFBLOOD_CASES = "...\tests\cases"; node test.mjs`. The same on a Mac.
 5. `scoop install .\pdfblood.json`, `winget validate` and `winget install --manifest build\release\winget`, once the release is out.
 6. What SmartScreen and Defender say of a program that is not signed, downloaded with a browser and with `install.ps1`.

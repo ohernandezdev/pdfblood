@@ -52,6 +52,19 @@ const TOOLS = {
         return length
       }
     },
+    async 'pdfblood, all at once' () {
+      const { open } = await ours()
+      return async (list) => {
+        const lengths = await Promise.all(list.map(async (file) => {
+          const pdf = await open(file)
+          let length = 0
+          for await (const page of pdf) length += (await page.extractText()).length
+          await pdf.close()
+          return length
+        }))
+        return lengths.reduce((a, b) => a + b)
+      }
+    },
     async unpdf () {
       const { extractText, getDocumentProxy } = await load('unpdf')
       return async (list) => {
@@ -210,7 +223,7 @@ for (const one of task === undefined ? Object.keys(TOOLS) : [task]) {
     await new Promise((resolve) => child.on('close', resolve))
     clearInterval(timer)
     const [first, rest] = out.trim().split('\n').map((line) => { try { return JSON.parse(line) } catch { return undefined } })
-    if (!rest) console.log(`${one.padEnd(6)}${name.padEnd(11)} fails: ${errors.split('\n').find((l) => /Error/.test(l))?.slice(0, 200)}`)
-    else console.log(`${one.padEnd(6)}${name.padEnd(11)} ${rest.time.toFixed(0).padStart(6)} ms, ${(most / 1024).toFixed(0).padStart(5)} MB, first ${first.first.toFixed(0).padStart(4)} ms${rest.started ? `, of them ${rest.started.toFixed(0)} ms to start the browser` : ''}; ${rest.length} out`)
+    if (!rest) console.log(`${one.padEnd(6)}${name.padEnd(22)} fails: ${errors.split('\n').find((l) => /Error/.test(l))?.slice(0, 200)}`)
+    else console.log(`${one.padEnd(6)}${name.padEnd(22)} ${rest.time.toFixed(0).padStart(6)} ms, ${(most / 1024).toFixed(0).padStart(5)} MB, first ${first.first.toFixed(0).padStart(4)} ms${rest.started ? `, of them ${rest.started.toFixed(0)} ms to start the browser` : ''}; ${rest.length} out`)
   }
 }
