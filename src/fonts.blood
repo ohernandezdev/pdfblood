@@ -257,9 +257,21 @@ pub fn Font.push_text(f: Font, cid: u32, mut out: Vec<u8>) {
     push_cid(mut out, cid)
 }
 
+/// Marks the count of a vertical table.
+const VERTICAL_TABLE: u64 = 0x8000_0000
+
+/// The u16 of a CID in a horizontal table.
+priv fn collection_unit(chunk: u64, from: u64, cid: u32) -> u32 {
+    if cid.to_u64() >= cid_blob_word(chunk, from).to_u64() {
+        return 0
+    }
+    let at = from + 4 + 2 * cid.to_u64()
+    (cid_blob_byte(chunk, at).to_u32() << 8) | cid_blob_byte(chunk, at + 1).to_u32()
+}
+
 /// A collection's CID to Unicode table, read where it lies: a count, one u16 per CID, then the
-/// longer entries.
-priv fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
+/// longer entries. That of vertical text has only what is not like the horizontal one.
+pub fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
     let chunk = table[0]
     let from = table[1]
     let size = table[2]
@@ -267,19 +279,36 @@ priv fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec
         return false
     }
     let count = cid_blob_word(chunk, from).to_u64()
-    if cid.to_u64() >= count || 4 + 2 * count + 4 > size {
-        return false
+    let unit: u32 = 0
+    // where the longer entries begin, behind their count
+    let p: u64 = 0
+    if count & VERTICAL_TABLE != 0 {
+        // what is not like the horizontal table, by CID
+        count &= VERTICAL_TABLE - 1
+        p = 8 + 4 * count + 4
+        let low: u64 = 0
+        let high = count
+        while low < high {
+            let mid = (low + high) / 2
+            if cid_blob_word(chunk, from + 8 + 4 * mid) >> 16 <= cid {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let change = if low > 0 { cid_blob_word(chunk, from + 8 + 4 * (low - 1)) } else { 0 }
+        unit = if low > 0 && change >> 16 == cid { change & 0xffff } else { collection_unit(chunk, cid_blob_word(chunk, from + 4).to_u64(), cid) }
+    } else {
+        p = 4 + 2 * count + 4
+        unit = collection_unit(chunk, from, cid)
     }
-    let at = from + 4 + 2 * cid.to_u64()
-    let unit = (cid_blob_byte(chunk, at).to_u32() << 8) | cid_blob_byte(chunk, at + 1).to_u32()
-    if unit == 0 {
+    if p > size || unit == 0 {
         return false
     }
     if unit != 0xffff {
         push_utf8(mut out, unit)
         return true
     }
-    let p = 4 + 2 * count + 4
     loop (i: u64 = p) {
         if i + 3 > size {
             return false
