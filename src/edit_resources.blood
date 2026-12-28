@@ -1,0 +1,258 @@
+// Fonts, images and the like of a single page. Many programs give every page the list of all that the document uses, so
+// a page that is taken alone would bring the images of all the others. What its content never names is left out.
+namespace pdfblood
+
+/// The kinds of resources that content calls by name (ISO 32000 §7.8.3). Others are kept as they are.
+const NAMED_RESOURCES: str = "ExtGState ColorSpace Pattern Shading XObject Font Properties"
+/// Colour spaces that stand for the device's own without being named.
+const IMPLIED_SPACES: str = "DefaultGray DefaultRGB DefaultCMYK"
+/// Content of one page that is searched for names; more is not looked at and everything is kept.
+const MOST_SEARCHED: u64 = 67_108_864
+/// How deep forms inside forms are searched.
+const MOST_FORM_DEPTH: u64 = 16
+
+/// Names that one page may use. No real one comes near it, and the list is kept in order name by name.
+const MOST_NAMES: u64 = 10_000
+
+/// Adds the names in some content to a sorted list; false when there are too many.
+priv fn names_in(content: [u8], mut out: Vec<Vec<u8>>) -> bool {
+    let i: u64 = 0
+    let n = content.len()
+    while true {
+        i = std.bytes.find_byte(content, i, n, '/')
+        if i >= n {
+            break
+        }
+        let name: Vec<u8> = []
+        i = read_name(content, i + 1, mut name)
+        add_sorted(mut out, name)
+        if out.len() > MOST_NAMES {
+            return false
+        }
+    }
+    true
+}
+
+/// Where `name` is in a sorted list, or where it belongs.
+priv fn place_in(list: Vec<Vec<u8>>, name: [u8]) -> (u64, bool) {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let mid = (low + high) / 2
+        match std.bytes.cmp(list[mid].view_of(), name) {
+            .Less => low = mid + 1
+            .Equal => return (mid, true)
+            .Greater => high = mid
+        }
+    }
+    (low, false)
+}
+
+priv fn add_sorted(mut list: Vec<Vec<u8>>, name: Vec<u8>) {
+    let at = place_in(list, name.view_of())
+    if !at.1 {
+        list.push(name.clone())
+        let k = list.len() - 1
+        while k > at.0 {
+            list.swap(k, k - 1)
+            k -= 1
+        }
+    }
+}
+
+/// Adds the names in the content streams of `h`, a stream or a list of them; false when one could not be read.
+priv fn Source.names_of(mut s: Source, h: u32, mut out: Vec<Vec<u8>>) -> bool {
+    let content = s.doc.resolve(h)
+    let streams: Vec<u32> = []
+    if s.doc.objs.kind(content) == .Array {
+        for i in 0..s.doc.objs.array_len(content) {
+            streams.push(s.doc.item(content, i))
+        }
+    } else if !s.doc.objs.is_null(content) {
+        streams.push(content)
+    }
+    // a name can be cut in two by the end of a stream
+    let all: Vec<u8> = []
+    for one in streams {
+        if s.doc.objs.kind(one) != .Stream {
+            continue
+        }
+        let decoded = s.doc.decode_stream(one, MOST_SEARCHED)
+        if decoded.status != 0 || all.len() + decoded.data.len() > MOST_SEARCHED {
+            return false
+        }
+        if streams.len() == 1 {
+            return names_in(decoded.data.view_of(), mut out)
+        }
+        all.push_bytes(decoded.data.view_of())
+        all.push(' ')
+    }
+    names_in(all.view_of(), mut out)
+}
+
+/// Adds what the form `h` names and does not have itself: that is looked for in the page. False when that is not known.
+priv fn Source.names_of_form(mut s: Source, h: u32, depth: u64, mut out: Vec<Vec<u8>>) -> bool {
+    let node = s.doc.objs.node(h)
+    if node.kind == .Ref && s.named_in.get_view(node.a) is .Some(known) {
+        for name in known {
+            add_sorted(mut out, name)
+        }
+        return true
+    }
+    let form = s.doc.resolve(h)
+    if s.doc.objs.kind(form) != .Stream || !s.doc.objs.is_name(s.doc.get(form, "Subtype"), "Form") {
+        return true
+    }
+    if depth > MOST_FORM_DEPTH {
+        return false
+    }
+    // a form that draws itself is not searched for ever
+    if node.kind == .Ref {
+        s.named_in.insert(node.a, [])
+    }
+    let names: Vec<Vec<u8>> = []
+    if !s.names_of(form, mut names) {
+        s.named_in.remove(node.a)
+        return false
+    }
+    let own = s.doc.get(form, "Resources")
+    let missing: Vec<Vec<u8>> = []
+    for name in names {
+        let found = false
+        for kind in NAMED_RESOURCES.split(" ") {
+            let list = s.doc.get(own, kind)
+            let entry = find_entry(s.doc.objs, list, name.view_of())
+            if entry == 0 {
+                continue
+            }
+            found = true
+            if kind == "XObject" && !s.names_of_form(entry, depth + 1, mut missing) {
+                s.named_in.remove(node.a)
+                return false
+            }
+        }
+        if !found {
+            add_sorted(mut missing, name)
+        }
+    }
+    for name in missing {
+        add_sorted(mut out, name)
+    }
+    if node.kind == .Ref {
+        s.named_in.insert(node.a, missing)
+    }
+    true
+}
+
+/// The unresolved value of a key that is not text of the program; 0 when it is not there.
+priv fn find_entry(o: Objects, dict: u32, key: [u8]) -> u32 {
+    let i = o.dict_len(dict)
+    while i > 0 {
+        i -= 1
+        if std.bytes.eq(o.dict_key(dict, i), key) {
+            return o.dict_value(dict, i)
+        }
+    }
+    0
+}
+
+/// What a page names in its resources, sorted; none when that is not certain, and then all of them have to stay.
+priv fn Source.names_of_page(mut s: Source, page: PageRef) -> Option<Vec<Vec<u8>>> {
+    let names: Vec<Vec<u8>> = []
+    if !s.names_of(s.doc.objs.lookup(page.dict, "Contents"), mut names) {
+        return .None
+    }
+    let resources = s.doc.resolve(page.resources)
+    // forms may name more; the list grows while it is gone through, and each is looked at once
+    let forms = s.doc.get(resources, "XObject")
+    let done: Vec<Vec<u8>> = []
+    loop (round: u64 = 0) {
+        let more = false
+        for i in 0..s.doc.objs.dict_len(forms) {
+            let key = s.doc.objs.dict_key(forms, i).to_vec()
+            if !place_in(names, key.view_of()).1 || place_in(done, key.view_of()).1 {
+                continue
+            }
+            add_sorted(mut done, key)
+            let before = names.len()
+            if !s.names_of_form(s.doc.objs.dict_value(forms, i), 0, mut names) {
+                return .None
+            }
+            more = more || names.len() > before
+        }
+        if !more {
+            break
+        }
+        continue(round + 1)
+    }
+    // the appearance of an annotation without resources of its own takes them from the page
+    for note in s.annotations(page) {
+        let looks = s.doc.get(s.doc.resolve(note.0), "AP")
+        let normal = s.doc.objs.lookup(looks, "N")
+        if s.doc.objs.kind(s.doc.resolve(normal)) == .Dict {
+            let states = s.doc.resolve(normal)
+            for i in 0..s.doc.objs.dict_len(states) {
+                if !s.names_of_form(s.doc.objs.dict_value(states, i), 0, mut names) {
+                    return .None
+                }
+            }
+        } else if !s.names_of_form(normal, 0, mut names) {
+            return .None
+        }
+    }
+    // letters drawn by content of their own, and patterns, can use what the page has when they bring nothing
+    for kind in ["Font", "Pattern"] {
+        let list = s.doc.get(resources, kind)
+        for i in 0..s.doc.objs.dict_len(list) {
+            let one = s.doc.resolve(s.doc.objs.dict_value(list, i))
+            let drawn = s.doc.objs.is_name(s.doc.get(one, "Subtype"), "Type3") || s.doc.objs.kind(one) == .Stream
+            if drawn && s.doc.objs.dict_of(s.doc.get(one, "Resources")) == 0 && place_in(names, s.doc.objs.dict_key(list, i)).1 {
+                return .None
+            }
+        }
+    }
+    .Some(names)
+}
+
+/// Writes the resources of a page without what it does not use.
+pub fn Assembly.put_resources(mut a: Assembly, mut s: Source, page: PageRef, mut out: Vec<u8>) {
+    let used = s.names_of_page(page)
+    let resources = s.doc.resolve(page.resources)
+    if s.doc.objs.kind(resources) != .Dict {
+        put(mut out, "<<>>")
+        return
+    }
+    let .Some(names) = used else {
+        s.c.value(mut a.w, mut s.doc, page.resources, mut out)
+        return
+    }
+    put(mut out, "<<")
+    s.c.entries(mut a.w, mut s.doc, resources, 0, NAMED_RESOURCES, mut out)
+    for kind in NAMED_RESOURCES.split(" ") {
+        let list = s.doc.get(resources, kind)
+        let start = out.len()
+        put_key(mut out, kind)
+        put(mut out, "<<")
+        let first = out.len()
+        let counts = last_ones(s.doc.objs, list)
+        for i in 0..counts.len() {
+            let key = s.doc.objs.dict_key(list, i).to_vec()
+            if !counts[i] || !place_in(names, key.view_of()).1 && !is_listed(key.view_of(), IMPLIED_SPACES) {
+                continue
+            }
+            let at = out.len()
+            put_name(mut out, key.view_of())
+            let after = out.len()
+            s.c.value(mut a.w, mut s.doc, s.doc.objs.dict_value(list, i), mut out)
+            if ends_in_null(out.view_of()[after..]) {
+                out.truncate(at)
+            }
+        }
+        if out.len() > first {
+            put(mut out, ">>")
+        } else {
+            out.truncate(start)
+        }
+    }
+    put(mut out, ">>")
+}
