@@ -1,0 +1,462 @@
+// The style that attributes of HTML give, such as `bgcolor` and `cellpadding`, and those of SVG that are properties. It is
+// written as CSS and read like any sheet, once for each different set of attributes.
+namespace pdfblood.html
+
+/// An attribute that matters for the style, with its value as an atom.
+@derive(Copy)
+pub struct Hint {
+    /// The element it stands on: 0 the element itself, 1 its table, 2 the body, 3 its row.
+    whose: u32
+    name: u32
+    value: u32
+}
+
+priv fn is_hint(tag: u32, name: u32) -> bool {
+    match name {
+        ATTR_BGCOLOR | ATTR_BACKGROUND | ATTR_ALIGN | ATTR_VALIGN | ATTR_WIDTH | ATTR_HEIGHT | ATTR_BORDER | ATTR_CELLSPACING | ATTR_NOWRAP | ATTR_HSPACE | ATTR_VSPACE | ATTR_CLEAR => true
+        ATTR_COLOR | ATTR_FACE | ATTR_SIZE | ATTR_NOSHADE | ATTR_TYPE | ATTR_TEXT | ATTR_TOPMARGIN | ATTR_LEFTMARGIN | ATTR_RIGHTMARGIN | ATTR_BOTTOMMARGIN | ATTR_MARGINWIDTH | ATTR_MARGINHEIGHT => tag != TAG_INPUT
+        ATTR_FRAME | ATTR_RULES | ATTR_BORDERCOLOR => tag == TAG_TABLE
+        _ => false
+    }
+}
+
+/// Collects the hints of an element: `key` gets what tells one set from another.
+priv fn collect_hints(mut doc: Doc, n: u32, mut out: Vec<Hint>) {
+    let node = doc.nodes[n.to_u64()]
+    if node.space == .Svg {
+        for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+            let a = doc.attrs[i]
+            if is_svg_property(a.name) {
+                out.push(Hint { whose: 0, name: a.name, value: atom_of_value(mut doc, a) })
+            }
+        }
+        // the size of the outermost one is that of its box
+        if node.tag == TAG_SVG && doc.nodes[node.parent.to_u64()].space != .Svg {
+            for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+                let a = doc.attrs[i]
+                if a.name == ATTR_WIDTH || a.name == ATTR_HEIGHT {
+                    out.push(Hint { whose: 0, name: a.name, value: atom_of_value(mut doc, a) })
+                }
+            }
+        }
+        return
+    }
+    if node.space != .Html {
+        return
+    }
+    for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+        let a = doc.attrs[i]
+        if is_hint(node.tag, a.name) {
+            out.push(Hint { whose: 0, name: a.name, value: atom_of_value(mut doc, a) })
+        }
+    }
+    match node.tag {
+        TAG_TD | TAG_TH => {
+            let at = node.parent
+            let steps: u64 = 0
+            while at != 0 && steps < 4 {
+                let up = doc.nodes[at.to_u64()]
+                if up.tag == TAG_TABLE && up.space == .Html {
+                    for i in up.a.to_u64()..(up.a + up.b).to_u64() {
+                        let a = doc.attrs[i]
+                        if a.name == ATTR_CELLPADDING || a.name == ATTR_BORDER || a.name == ATTR_RULES || a.name == ATTR_BORDERCOLOR {
+                            out.push(Hint { whose: 1, name: a.name, value: atom_of_value(mut doc, a) })
+                        }
+                    }
+                    break
+                }
+                at = up.parent
+                steps += 1
+            }
+        }
+        TAG_A => {
+            // the body says the colour of links
+            let body = doc.nodes[doc.nodes[0].first.to_u64()].last
+            if body != 0 && doc.nodes[body.to_u64()].tag == TAG_BODY && node.b > 0 && doc.has_attr(n, ATTR_HREF) {
+                let b = doc.nodes[body.to_u64()]
+                for i in b.a.to_u64()..(b.a + b.b).to_u64() {
+                    let a = doc.attrs[i]
+                    if a.name == ATTR_LINK {
+                        out.push(Hint { whose: 2, name: a.name, value: atom_of_value(mut doc, a) })
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The value of an attribute as an atom, so that equal ones have equal numbers; 0 for an empty one.
+priv fn atom_of_value(mut doc: Doc, a: Attr) -> u32 {
+    // copied, for the table of names may grow while it is read
+    let value = doc.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()].to_vec()
+    doc.atoms.add(value)
+}
+
+priv fn is_svg_property(name: u32) -> bool {
+    match name {
+        ATTR_FILL | ATTR_STROKE | ATTR_COLOR | W_OPACITY | W_DISPLAY | W_VISIBILITY | W_OVERFLOW | W_FILL_OPACITY | W_FILL_RULE | W_STROKE_WIDTH | W_STROKE_OPACITY | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT => true
+        W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_CLIP_RULE | W_CLIP_PATH | TAG_MASK | W_TEXT_ANCHOR | W_DOMINANT_BASELINE | W_STOP_COLOR | W_STOP_OPACITY | W_MARKER_START | W_MARKER_MID | W_MARKER_END => true
+        W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_FONT_VARIANT | W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_DECORATION | W_DIRECTION | W_UNICODE_BIDI => true
+        _ => false
+    }
+}
+
+/// `50%`, `120`, `120px` and `12.5` as CSS; empty for something else. HTML ignores what follows the number.
+priv fn dimension(v: [u8], zero: bool) -> str {
+    let i: u64 = 0
+    while i < v.len() && is_blank(v[i]) {
+        i += 1
+    }
+    if i < v.len() && v[i] == '+' {
+        i += 1
+    }
+    let from = i
+    while i < v.len() && is_figure(v[i]) {
+        i += 1
+    }
+    if i == from || i - from > 9 {
+        return ""
+    }
+    if i + 1 < v.len() && v[i] == '.' && is_figure(v[i + 1]) {
+        i += 1
+        while i < v.len() && is_figure(v[i]) {
+            i += 1
+        }
+    }
+    let number = std.text.from_utf8_lossy(v[from..i])
+    if !zero && (std.num.parse_f64(number) ?? 0.0) == 0.0 {
+        return ""
+    }
+    if i < v.len() && v[i] == '%' { "$number%" } else { "${number}px" }
+}
+
+/// A colour as old HTML reads it: almost any word is one.
+pub fn old_color(value: [u8], atoms: Atoms) -> str {
+    let a: u64 = 0
+    let b = value.len()
+    while a < b && is_blank(value[a]) {
+        a += 1
+    }
+    while b > a && is_blank(value[b - 1]) {
+        b -= 1
+    }
+    let v = value[a..b]
+    if v.len() == 0 || same_letters(v, "transparent") {
+        return ""
+    }
+    let small: Vec<u8> = []
+    for c in v {
+        small.push(lower(c))
+    }
+    if named_color(atoms.find(small)).is_some() {
+        return std.text.from_utf8_lossy(small)
+    }
+    if v[0] == '#' && v.len() == 4 && hex_value(v[1]) < 16 && hex_value(v[2]) < 16 && hex_value(v[3]) < 16 {
+        return std.text.from_utf8_lossy(small)
+    }
+    let d: Vec<u8> = []
+    for i in (if v[0] == '#' { 1u64 } else { 0u64 })..std.num.min(v.len(), 129) {
+        // a character of several bytes counts as one or two wrong digits
+        if v[i] >= 0x80 && v[i] < 0xc0 {
+            continue
+        }
+        d.push(if hex_value(v[i]) < 16 { lower(v[i]) } else { '0' })
+        if v[i] >= 0xf0 {
+            d.push('0')
+        }
+    }
+    while d.len() == 0 || d.len() % 3 != 0 {
+        d.push('0')
+    }
+    let n = d.len() / 3
+    let skip = if n > 8 { n - 8 } else { 0 }
+    while n - skip > 2 && d[skip] == '0' && d[n + skip] == '0' && d[2 * n + skip] == '0' {
+        skip += 1
+    }
+    let out: Vec<u8> = ['#']
+    for k in 0u64..3 {
+        if n - skip == 1 {
+            out.push('0')
+            out.push(d[k * n + skip])
+        } else {
+            out.push(d[k * n + skip])
+            out.push(d[k * n + skip + 1])
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A string of CSS that holds this text.
+priv fn css_string(v: [u8]) -> str {
+    let out: Vec<u8> = ['"']
+    for c in v {
+        if c == '"' || c == '\\' {
+            out.push('\\')
+            out.push(c)
+        } else if c >= ' ' {
+            out.push(c)
+        }
+    }
+    out.push('"')
+    std.text.from_utf8_lossy(out)
+}
+
+/// `<font size>` as a keyword.
+priv fn font_size_word(v: [u8]) -> str {
+    let i: u64 = 0
+    while i < v.len() && is_blank(v[i]) {
+        i += 1
+    }
+    let sign: u8 = if i < v.len() && (v[i] == '+' || v[i] == '-') { v[i] } else { 0 }
+    if sign != 0 {
+        i += 1
+    }
+    if i >= v.len() || !is_figure(v[i]) {
+        return ""
+    }
+    let n: i64 = 0
+    while i < v.len() && is_figure(v[i]) {
+        n = std.num.min(n * 10 + (v[i] - '0').to_i64(), 100)
+        i += 1
+    }
+    n = if sign == '+' { 3 + n } else if sign == '-' { 3 - n } else { n }
+    match std.num.max(1, std.num.min(7, n)) {
+        1 => "x-small"
+        2 => "small"
+        3 => "medium"
+        4 => "large"
+        5 => "x-large"
+        6 => "xx-large"
+        _ => "xxx-large"
+    }
+}
+
+/// The hints of one element as declarations.
+priv fn hint_sheet(doc: Doc, tag: u32, svg: bool, hints: [Hint]) -> str {
+    let css: str = ""
+    let table_border: str = ""
+    let rules: str = ""
+    let wide: str = ""
+    let high: str = ""
+    for h in hints {
+        let v = doc.atoms.name(h.value)
+        if svg {
+            css.push("${std.text.from_utf8_lossy(doc.atoms.name(h.name))}:${std.text.from_utf8_lossy(v)};")
+            continue
+        }
+        let block = tag == TAG_TD || tag == TAG_TH || tag == TAG_TR || tag == TAG_TBODY || tag == TAG_THEAD || tag == TAG_TFOOT || tag == TAG_COL || tag == TAG_COLGROUP || tag == TAG_DIV
+        let picture = tag == TAG_IMG || tag == TAG_IFRAME || tag == TAG_EMBED || tag == TAG_OBJECT || tag == TAG_VIDEO || tag == TAG_CANVAS || tag == TAG_INPUT
+        if h.whose == 1 {
+            match h.name {
+                ATTR_CELLPADDING => {
+                    let p = dimension(v, true)
+                    if p.len() > 0 {
+                        css.push("padding:$p;")
+                    }
+                }
+                ATTR_BORDER => {
+                    if !starts_with_letters(v, "0") {
+                        table_border = "border-width:1px;border-style:inset;"
+                    }
+                }
+                ATTR_BORDERCOLOR => {
+                    let c = old_color(v, doc.atoms)
+                    if c.len() > 0 {
+                        css.push("border-color:$c;")
+                    }
+                }
+                _ => {
+                    rules = if same_letters(v, "all") { "border:1px solid;" } else if same_letters(v, "rows") { "border-width:1px 0;border-style:solid;" } else if same_letters(v, "cols") { "border-width:0 1px;border-style:solid;" } else if same_letters(v, "none") || same_letters(v, "groups") { "border-style:none;" } else { "" }
+                }
+            }
+            continue
+        }
+        if h.whose == 2 {
+            let c = old_color(v, doc.atoms)
+            if c.len() > 0 {
+                css.push("color:$c;")
+            }
+            continue
+        }
+        match h.name {
+            ATTR_BGCOLOR => {
+                let c = old_color(v, doc.atoms)
+                if c.len() > 0 {
+                    css.push("background-color:$c;")
+                }
+            }
+            ATTR_BACKGROUND => {
+                if (block || tag == TAG_TABLE || tag == TAG_BODY) && v.len() > 0 {
+                    css.push("background-image:url(${css_string(v)});")
+                }
+            }
+            ATTR_TEXT | ATTR_COLOR => {
+                if h.name == ATTR_TEXT && tag == TAG_BODY || tag == TAG_FONT || tag == TAG_BASEFONT || tag == TAG_HR {
+                    let c = old_color(v, doc.atoms)
+                    if c.len() > 0 {
+                        css.push("color:$c;")
+                        if tag == TAG_HR {
+                            css.push("border-style:solid;")
+                        }
+                    }
+                }
+            }
+            ATTR_FACE => {
+                if tag == TAG_FONT && v.len() > 0 {
+                    css.push("font-family:${std.text.from_utf8_lossy(v)};")
+                }
+            }
+            ATTR_SIZE => {
+                if tag == TAG_FONT {
+                    let s = font_size_word(v)
+                    if s.len() > 0 {
+                        css.push("font-size:$s;")
+                    }
+                } else if tag == TAG_HR {
+                    let n = std.num.parse_u64(dimension(v, false).replace("px", "")) ?? 0
+                    if n == 1 {
+                        css.push("border-bottom-width:0;")
+                    } else if n > 1 {
+                        css.push("height:${n - 2}px;")
+                    }
+                }
+            }
+            ATTR_NOSHADE => {
+                if tag == TAG_HR {
+                    css.push("border-style:solid;background-color:gray;border-color:gray;")
+                }
+            }
+            ATTR_WIDTH => {
+                let s = dimension(v, picture || tag == TAG_HR)
+                if s.len() > 0 && (block && tag != TAG_DIV && tag != TAG_TR || picture || tag == TAG_TABLE || tag == TAG_HR) {
+                    css.push("width:$s;")
+                    if s.ends_with("px") {
+                        wide = s.replace("px", "")
+                    }
+                }
+            }
+            ATTR_HEIGHT => {
+                let s = dimension(v, picture)
+                if s.len() > 0 && (block && tag != TAG_DIV && tag != TAG_COL && tag != TAG_COLGROUP || picture || tag == TAG_TABLE) {
+                    css.push("height:$s;")
+                    if s.ends_with("px") {
+                        high = s.replace("px", "")
+                    }
+                }
+            }
+            ATTR_BORDER => {
+                let s = dimension(v, true)
+                if tag == TAG_TABLE {
+                    // `border` with no number is 1
+                    css.push("border-width:${if s.len() == 0 { "1px" } else { s }};border-style:outset;border-color:#808080;")
+                } else if tag == TAG_IMG && s.len() > 0 {
+                    css.push("border-width:$s;border-style:solid;")
+                }
+            }
+            ATTR_BORDERCOLOR => {
+                let c = old_color(v, doc.atoms)
+                if c.len() > 0 {
+                    css.push("border-color:$c;")
+                }
+            }
+            ATTR_FRAME => {
+                let f: str = if same_letters(v, "void") { "none" } else if same_letters(v, "above") { "outset none none none" } else if same_letters(v, "below") { "none none outset none" } else if same_letters(v, "hsides") { "outset none" } else if same_letters(v, "vsides") { "none outset" } else if same_letters(v, "lhs") { "none none none outset" } else if same_letters(v, "rhs") { "none outset none none" } else { "outset" }
+                css.push("border-width:1px;border-style:$f;")
+            }
+            ATTR_RULES => {
+                if !same_letters(v, "none") {
+                    css.push("border-collapse:collapse;")
+                }
+            }
+            ATTR_CELLSPACING => {
+                let s = dimension(v, true)
+                if tag == TAG_TABLE && s.len() > 0 {
+                    css.push("border-spacing:$s;")
+                }
+            }
+            ATTR_HSPACE | ATTR_VSPACE => {
+                let s = dimension(v, true)
+                if s.len() > 0 && picture {
+                    css.push(if h.name == ATTR_HSPACE { "margin-left:$s;margin-right:$s;" } else { "margin-top:$s;margin-bottom:$s;" })
+                }
+            }
+            ATTR_ALIGN => css.push(align_hint(tag, v, block, picture))
+            ATTR_VALIGN => {
+                if block && tag != TAG_DIV {
+                    for word in ["top", "middle", "bottom", "baseline"] {
+                        if same_letters(v, word) {
+                            css.push("vertical-align:$word;")
+                        }
+                    }
+                }
+            }
+            ATTR_CLEAR => {
+                if tag == TAG_BR {
+                    css.push(if same_letters(v, "left") { "clear:left;" } else if same_letters(v, "right") { "clear:right;" } else if same_letters(v, "all") || same_letters(v, "both") { "clear:both;" } else { "" })
+                }
+            }
+            ATTR_TYPE => {
+                if tag == TAG_OL || tag == TAG_LI || tag == TAG_UL {
+                    css.push(if v.eq("1") { "list-style-type:decimal;" } else if v.eq("a") { "list-style-type:lower-alpha;" } else if v.eq("A") { "list-style-type:upper-alpha;" } else if v.eq("i") { "list-style-type:lower-roman;" } else if v.eq("I") { "list-style-type:upper-roman;" } else if same_letters(v, "disc") { "list-style-type:disc;" } else if same_letters(v, "circle") { "list-style-type:circle;" } else if same_letters(v, "square") { "list-style-type:square;" } else if same_letters(v, "none") { "list-style-type:none;" } else { "" })
+                }
+            }
+            ATTR_TOPMARGIN | ATTR_BOTTOMMARGIN | ATTR_MARGINHEIGHT | ATTR_LEFTMARGIN | ATTR_RIGHTMARGIN | ATTR_MARGINWIDTH => {
+                let s = dimension(v, true)
+                if tag == TAG_BODY && s.len() > 0 {
+                    css.push(match h.name {
+                        ATTR_TOPMARGIN => "margin-top:$s;"
+                        ATTR_BOTTOMMARGIN => "margin-bottom:$s;"
+                        ATTR_LEFTMARGIN => "margin-left:$s;"
+                        ATTR_RIGHTMARGIN => "margin-right:$s;"
+                        ATTR_MARGINWIDTH => "margin-left:$s;margin-right:$s;"
+                        _ => "margin-top:$s;margin-bottom:$s;"
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+    if tag == TAG_IMG && wide.len() > 0 && high.len() > 0 {
+        css.push("aspect-ratio:auto $wide/$high;")
+    }
+    "$table_border$rules$css"
+}
+
+priv fn align_hint(tag: u32, v: [u8], block: bool, picture: bool) -> str {
+    let left = same_letters(v, "left")
+    let right = same_letters(v, "right")
+    let center = same_letters(v, "center") || same_letters(v, "middle")
+    if tag == TAG_TABLE {
+        return if left { "float:left;" } else if right { "float:right;" } else if center { "margin-left:auto;margin-right:auto;" } else { "" }
+    }
+    if tag == TAG_HR {
+        return if left { "margin-left:0;margin-right:auto;" } else if right { "margin-left:auto;margin-right:0;" } else { "margin-left:auto;margin-right:auto;" }
+    }
+    if tag == TAG_CAPTION || tag == TAG_LEGEND {
+        return if same_letters(v, "bottom") { "caption-side:bottom;" } else if left { "text-align:left;" } else if right { "text-align:right;" } else { "" }
+    }
+    if picture {
+        return if left { "float:left;" } else if right { "float:right;" } else if same_letters(v, "top") { "vertical-align:top;" } else if center || same_letters(v, "absmiddle") || same_letters(v, "abscenter") { "vertical-align:middle;" } else if same_letters(v, "texttop") { "vertical-align:text-top;" } else if same_letters(v, "bottom") || same_letters(v, "baseline") { "vertical-align:baseline;" } else if same_letters(v, "absbottom") { "vertical-align:bottom;" } else { "" }
+    }
+    if same_letters(v, "justify") {
+        return "text-align:justify;"
+    }
+    // blocks and cells move what is in them, too
+    if block {
+        return if left { "text-align:-webkit-left;" } else if right { "text-align:-webkit-right;" } else if center { "text-align:-webkit-center;" } else { "" }
+    }
+    if left { "text-align:left;" } else if right { "text-align:right;" } else if center { "text-align:center;" } else { "" }
+}
+
+test "old colours and sizes" {
+    let atoms = Atoms.new()
+    assert old_color("#FFF", atoms) == "#fff"
+    assert old_color("Red", atoms) == "red"
+    assert old_color("ff0000", atoms) == "#ff0000"
+    assert old_color("chucknorris", atoms) == "#c00000"
+    assert dimension("50%", false) == "50%"
+    assert dimension(" 12px", false) == "12px"
+    assert dimension("x", false) == ""
+    assert font_size_word("+1") == "large"
+}
