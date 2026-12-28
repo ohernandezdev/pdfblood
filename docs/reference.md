@@ -518,7 +518,7 @@ place of a file that the page uses, not even with `--force`.
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG and SVG.
+transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
 
 - Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
   paper, margins included. `vw` and `vh` are parts of the area of the first page.
@@ -528,6 +528,7 @@ transforms; PNG, JPEG and SVG.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
+- `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 

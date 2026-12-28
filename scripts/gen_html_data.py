@@ -110,7 +110,7 @@ offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
 checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
 rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link bordercolor data poster style
-systemLanguage requiredExtensions"""
+systemLanguage requiredExtensions low high optimum"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
@@ -136,7 +136,7 @@ outline outline-width outline-style outline-color outline-offset
 font font-family font-size font-weight font-style font-stretch font-variant font-variant-caps font-variant-numeric font-variant-ligatures
 font-variant-position font-variant-east-asian font-variant-alternates font-feature-settings font-variation-settings font-kerning
 font-size-adjust font-optical-sizing font-synthesis line-height
-letter-spacing word-spacing text-align text-align-last text-indent white-space white-space-collapse text-wrap text-wrap-mode text-wrap-style
+accent-color appearance letter-spacing word-spacing text-align text-align-last text-indent white-space white-space-collapse text-wrap text-wrap-mode text-wrap-style
 text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
 empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-overflow
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
@@ -157,11 +157,12 @@ HARMLESS = """cursor transition transition-property transition-duration transiti
 animation-duration animation-delay animation-iteration-count animation-fill-mode animation-direction animation-timing-function
 animation-play-state pointer-events user-select will-change scroll-behavior scroll-margin scroll-margin-top scroll-padding
 scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior overscroll-behavior-x overscroll-behavior-y touch-action resize
-caret-color accent-color appearance color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
+caret-color color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
 interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
 scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing vector-effect enable-background
-high-contrast-adjust text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy"""
+high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
+-webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy"""
 WORDS = """inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
 inline-grid inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group
 table-caption static relative absolute fixed sticky both visible hidden collapse scroll avoid always avoid-page avoid-column
