@@ -18,6 +18,7 @@ pub struct PdfFont {
     next: Vec<u16> = [0]
     /// Width by CID, in thousandths of the size, as written in the file.
     widths: Vec<f32> = [0.0f32]
+    ghosts: Vec<u32> = []
 }
 
 /// Glyphs in a font of the file are counted with 16 bits.
@@ -77,6 +78,24 @@ pub fn PdfFont.cid(mut f: PdfFont, open: pdfblood.fonts.OpenFont, glyph: u32, te
         f.next[last] = c.to_u16()
     }
     c.to_u32()
+}
+
+/// A CID that draws nothing and has no width, for a character that another glyph shows.
+priv fn PdfFont.ghost(mut f: PdfFont, open: pdfblood.fonts.OpenFont, text: [u8]) -> u32 {
+    for c in f.ghosts {
+        if std.bytes.eq(f.words.view_of()[f.from[c.to_u64()].to_u64()..f.ends[c.to_u64()].to_u64()], text) {
+            return c
+        }
+    }
+    let c = f.glyphs.len().to_u32()
+    f.glyphs.push(open.layout.face.glyph(open.data, 32))
+    f.from.push(f.words.len().to_u32())
+    f.words.push_bytes(text)
+    f.ends.push(f.words.len().to_u32())
+    f.next.push(0)
+    f.widths.push(0.0)
+    f.ghosts.push(c)
+    c
 }
 
 /// Leaves a text object, which paths and pictures cannot stand in.
@@ -201,6 +220,7 @@ pub fn Painter.glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32
     let string = false
     let n = to - from
     let rtl = run.level & 1 == 1
+    let chars: Vec<u32> = []
     for k in 0..n {
         let i = (if rtl { to - 1 - k } else { from + k }).to_u64()
         let g = pages.glyphs[i]
@@ -208,8 +228,6 @@ pub fn Painter.glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32
             pen += g.advance.to_f64()
             continue
         }
-        // the glyph past the end of the run is the hyphen that ends a line
-        let cid = if g.at >= run.to { p.fonts[f].cid(open, g.id.to_u32(), b"-") } else { p.fonts[f].cid(open, g.id.to_u32(), glyph_text(pages, run, i)) }
         if g.dy != rise {
             if string {
                 p.ink.out.push(')')
@@ -241,10 +259,33 @@ pub fn Painter.glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32
             p.ink.out.push('(')
             string = true
         }
+        pen += g.advance.to_f64()
+        if rtl && g.at < run.to {
+            let (first, _, end) = cluster_of(pages, run, i)
+            chars.clear()
+            if i == first {
+                for c in std.text.from_utf8_lossy(pages.text.view_of()[g.at.to_u64()..end]).chars() {
+                    let c: u32 = c
+                    chars.push(c)
+                }
+            }
+            p.leftward(f, open, g.id.to_u32(), chars, size, mut string, mut shown)
+            continue
+        }
+        let cid: u32 = 0
+        if g.at >= run.to {
+            // the glyph past the end of the run is the hyphen that ends a line
+            cid = p.fonts[f].cid(open, g.id.to_u32(), b"-")
+        } else {
+            // Of a cluster, the first glyph stands for all of it and the others for nothing: readers put glyphs in order by where
+            // they are, and a mark can lie further right than the letter after it.
+            let (first, _, end) = cluster_of(pages, run, i)
+            let from = g.at.to_u64()
+            cid = p.fonts[f].cid(open, g.id.to_u32(), pages.text.view_of()[from..if i == first { end } else { from }])
+        }
         put_code(mut p.ink.out, (cid >> 8).to_u8())
         put_code(mut p.ink.out, (cid & 255).to_u8())
         shown += p.fonts[f].widths[cid.to_u64()].to_f64() * size.to_f64() / 1000.0
-        pen += g.advance.to_f64()
     }
     if string {
         p.ink.out.push(')')
@@ -269,11 +310,9 @@ priv fn put_code(mut out: Vec<u8>, c: u8) {
     }
 }
 
-/// The text that glyph `i` stands for. A cluster of several glyphs shares its characters out: one to each, and what is left
-/// over to the last. A glyph beyond the characters stands for nothing.
-priv fn glyph_text(pages: Pages, run: Run, i: u64) -> [u8] from { pages } {
+/// The glyphs of the cluster that glyph `i` belongs to, and where its characters end.
+priv fn cluster_of(pages: Pages, run: Run, i: u64) -> (u64, u64, u64) {
     let at = pages.glyphs[i].at
-    let text: [u8] = pages.text.view_of()
     let first = i
     while first > run.first.to_u64() && pages.glyphs[first - 1].at == at {
         first -= 1
@@ -282,26 +321,43 @@ priv fn glyph_text(pages: Pages, run: Run, i: u64) -> [u8] from { pages } {
     while last < run.last.to_u64() && pages.glyphs[last].at == at {
         last += 1
     }
-    let end = if last < run.last.to_u64() { pages.glyphs[last].at.to_u64() } else { run.to.to_u64() }
-    let from = at.to_u64()
-    if last == first + 1 {
-        return text[from..end]
-    }
-    for _ in first..i {
-        from = next_char(text, from, end)
-    }
-    text[from..if i + 1 == last { end } else { next_char(text, from, end) }]
+    (first, last, if last < run.last.to_u64() { pages.glyphs[last].at.to_u64() } else { run.to.to_u64() })
 }
 
-priv fn next_char(d: [u8], at: u64, end: u64) -> u64 {
-    let i = at
-    if i < end {
-        i += 1
+/// Appends a glyph of a text to the left to the open array. When it stands for several characters, because it is a ligature or
+/// has marks, it takes the last of them, the one furthest left; for each one before that comes a glyph without width or ink
+/// inside it, further right. So readers that turn the order of a line round find every character by itself.
+priv fn Painter.leftward(mut p: Painter, f: u64, open: pdfblood.fonts.OpenFont, glyph: u32, chars: Vec<u32>, size: f32, mut string: bool, mut shown: f64) {
+    let text: Vec<u8> = []
+    if chars.len() > 0 {
+        pdfblood.push_utf8(mut text, chars[chars.len() - 1])
     }
-    while i < end && d[i] & 0xc0 == 0x80 {
-        i += 1
+    let cid = p.fonts[f].cid(open, glyph, text)
+    put_code(mut p.ink.out, (cid >> 8).to_u8())
+    put_code(mut p.ink.out, (cid & 255).to_u8())
+    let width = p.fonts[f].widths[cid.to_u64()].to_f64()
+    shown += width * size.to_f64() / 1000.0
+    let n = chars.len()
+    if n < 2 {
+        return
     }
-    i
+    let step = std.f64.floor(width / n.to_f64())
+    // back to where the second letter from the left begins
+    p.ink.out.push(')')
+    put_short(mut p.ink.out, step * (n - 1).to_f64(), 0)
+    let k = n - 1
+    while k > 0 {
+        k -= 1
+        text.clear()
+        pdfblood.push_utf8(mut text, chars[k])
+        let ghost = p.fonts[f].ghost(open, text)
+        p.ink.out.push('(')
+        put_code(mut p.ink.out, (ghost >> 8).to_u8())
+        put_code(mut p.ink.out, (ghost & 255).to_u8())
+        p.ink.out.push(')')
+        put_short(mut p.ink.out, 0.0 - step, 0)
+    }
+    string = false
 }
 
 // ---------------------------------------------------------------- the fonts of the file
@@ -391,10 +447,12 @@ pub fn Painter.write_font(mut p: Painter, i: u64, face: pdfblood.fonts.Face, nam
     if !compact {
         pdfblood.put(mut body, "/CIDToGIDMap/Identity")
     }
-    // the most frequent width is the default, the rest is listed in runs
+    // the most frequent whole width is the default, the rest is listed in runs
     let usual = usual_width(p.fonts[i].widths)
-    pdfblood.put(mut body, "/DW")
-    put_short(mut body, usual.to_f64(), 2)
+    if usual != 1000.0 {
+        pdfblood.put(mut body, "/DW")
+        put_short(mut body, usual.to_f64(), 0)
+    }
     pdfblood.put(mut body, "/W[")
     let c: u64 = 0
     let n = p.fonts[i].widths.len()
@@ -436,7 +494,8 @@ priv fn usual_width(widths: Vec<f32>) -> f32 {
         while j < sorted.len() && sorted[j] == sorted[i] {
             j += 1
         }
-        if j - i > most {
+        // Poppler takes only a whole number for the default
+        if j - i > most && sorted[i] == std.f32.floor(sorted[i]) {
             most = j - i
             best = sorted[i]
         }

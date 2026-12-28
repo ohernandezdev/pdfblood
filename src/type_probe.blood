@@ -23,6 +23,139 @@ priv fn probe_numbers(line: [u8], mut out: Vec<u32>) {
     }
 }
 
+/// Sets a paragraph into lines of `width`, a very small stand-in for layout, and returns the height below it.
+priv fn probe_lines(styles: pdfblood.html.Styles, mut fonts: pdfblood.html.Fonts, mut pages: pdfblood.html.Pages, line: [u8], top: f32, mut notes: pdfblood.html.Notes) -> f32 needs { std.sys.Fs, std.sys.Env } {
+    let from = pages.text.len().to_u32()
+    pages.text.push_bytes(line)
+    let to = pages.text.len().to_u32()
+    if from == to {
+        return top + 20.0
+    }
+    let breaks: Vec<u8> = []
+    let first = pages.runs.len()
+    let spans: [pdfblood.html.TextSpan; 1] = [pdfblood.html.TextSpan { from, to, text: 0 }]
+    let rtl = fonts.shape(styles, mut pages, from, to, spans, .Auto, mut breaks, mut notes)
+    let last = pages.runs.len()
+    // pieces of runs on this line: the run, and its glyphs; and the last place where the line may end, as a piece and a glyph
+    let pieces: Vec<(u64, u32, u32)> = []
+    let y = top
+    let used: f32 = 0.0
+    let r = first
+    let g = pages.runs[first].first
+    let start = g
+    let cut_run = first
+    let cut = g
+    let line_start = g
+    while r < last {
+        if g >= pages.runs[r].last {
+            pieces.push((r, start, g))
+            r += 1
+            if r < last {
+                g = pages.runs[r].first
+                start = g
+            }
+            continue
+        }
+        let glyph = pages.glyphs[g.to_u64()]
+        if breaks[(glyph.at - from).to_u64()] & pdfblood.html.BREAK_MAY != 0 && glyph.flags & pdfblood.html.GLYPH_JOINED == 0 {
+            cut_run = r
+            cut = g
+        }
+        if used + glyph.advance > 640.0 && cut > line_start {
+            // back to the cut: pieces past it go to the next line
+            pieces.push((r, start, g))
+            while pieces.len() > 0 && pieces[pieces.len() - 1].0 > cut_run {
+                pieces.truncate(pieces.len() - 1)
+            }
+            let (k, a, _) = pieces[pieces.len() - 1]
+            pieces[pieces.len() - 1] = (k, a, cut)
+            probe_line(mut pages, pieces, y, rtl)
+            pieces.clear()
+            y += 20.0
+            used = 0.0
+            r = cut_run
+            g = cut
+            start = cut
+            line_start = cut
+            continue
+        }
+        used += glyph.advance
+        g += 1
+    }
+    probe_line(mut pages, pieces, y, rtl)
+    y + 20.0
+}
+
+priv fn probe_line(mut pages: pdfblood.html.Pages, pieces: Vec<(u64, u32, u32)>, y: f32, rtl: bool) {
+    let levels: Vec<u8> = []
+    let width: f32 = 0.0
+    for (r, a, b) in pieces {
+        levels.push(pages.runs[r].level)
+        for g in a..b {
+            width += pages.glyphs[g.to_u64()].advance
+        }
+    }
+    let order: Vec<u32> = []
+    pdfblood.visual_order(levels, mut order)
+    let x: f32 = if rtl { 716.0 - width } else { 76.0 }
+    for o in order {
+        let (r, a, b) = pieces[o.to_u64()]
+        pages.items.push(pdfblood.html.Item.Text { x, y: y + 15.0, run: r.to_u32(), from: a, to: b, node: 0 })
+        for g in a..b {
+            x += pages.glyphs[g.to_u64()].advance
+        }
+    }
+}
+
+/// page TEXT OUT [FAMILY [WEIGHT [ITALIC]]]: a PDF with a paragraph for each line of a file.
+priv fn probe_page(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let start = std.perf.now_ns()
+    let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+    let doc = pdfblood.html.Doc.new()
+    let styles = pdfblood.html.Styles.new()
+    let names: Vec<pdfblood.html.FamilyName> = []
+    if args.len() > 3 {
+        names.push(pdfblood.html.FamilyName { name: args[3].clone(), generic: args[3] == "serif" || args[3] == "sans-serif" || args[3] == "monospace" })
+    }
+    styles.families = [pdfblood.html.Family { names }]
+    if args.len() > 4 {
+        styles.texts[0].weight = (std.num.parse_u64(args[4]) ?? 400).to_u16()
+    }
+    if args.len() > 5 {
+        styles.texts[0].slope = .Italic
+    }
+    let fonts = pdfblood.html.Fonts.new()
+    let loader = pdfblood.html.Loader {}
+    let notes = pdfblood.html.Notes {}
+    fonts.prepare(doc, styles, loader, mut notes)
+    let pages = pdfblood.html.Pages {}
+    let y: f32 = 76.0
+    let at: u64 = 0
+    let from: u32 = 0
+    while at < text.len() {
+        let line = at
+        let end = std.bytes.next_line(text, mut at)
+        y = probe_lines(styles, mut fonts, mut pages, text.view_of()[line..end], y, mut notes)
+        if y > 1000.0 || at >= text.len() {
+            let to = pages.items.len().to_u32()
+            pages.pages.push(pdfblood.html.Page { width: 793.7, height: if y > 1080.0 { y + 40.0 } else { 1122.5 }, from, to })
+            from = to
+            y = 76.0
+        }
+    }
+    let laid = std.perf.now_ns()
+    let (w, root, info) = pdfblood.html.paint(doc, styles, pdfblood.html.Images {}, loader, mut fonts, pages, pdfblood.html.DocInfo { title: "Probe" }, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+    w.finish(root, info, [])
+    let file = w.into_bytes([])
+    let painted = std.perf.now_ns()
+    let wrote = try std.sys.Fs.write_atomic(args[2], file)
+    for m in notes.list {
+        std.sys.Stdio.eprintln(m.text)
+    }
+    std.sys.Stdio.eprintln("${pages.pages.len()} pages, ${pages.glyphs.len()} glyphs, ${file.len()} bytes; laid out in ${(laid - start) / 1000} us, painted in ${(painted - laid) / 1000} us")
+    if wrote.is_ok() { 0 } else { 1 }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     if args.len() < 2 {
@@ -61,6 +194,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             let _ = try std.sys.Stdio.write_out("$state ${wrote.is_ok()}\n")
         }
         return 0
+    }
+    if args[0] == "page" && args.len() >= 3 {
+        return probe_page(args)
     }
     if args[0] == "find" {
         // find FAMILY: its faces, and how long each step took
