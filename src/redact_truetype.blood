@@ -30,10 +30,31 @@ pub fn read_maps(d: [u8], cmap: Table) -> Vec<OldMap> {
     out
 }
 
+/// Whether this is a format of the standard for characters that is read here.
+pub fn OldMap.is_known(m: OldMap) -> bool {
+    m.format == 0 || m.format == 2 || m.format == 4 || m.format == 6 || m.format == 10 || m.format == 12 || m.format == 13
+}
+
 /// The glyph of a code in one subtable, 0 when it has none.
 pub fn OldMap.glyph(m: OldMap, d: [u8], code: u32) -> u32 {
     if m.format == 0 {
         return if code < 256 { u8_at(d, m.at + 6 + code.to_u64()) } else { 0 }
+    }
+    if m.format == 2 {
+        // codes of one and of two bytes, by the first of them
+        let lead = if code < 256 { code } else { code >> 8 }
+        let k = u16_at(d, m.at + 6 + 2 * lead.to_u64()).to_u64() / 8
+        if (code < 256) != (k == 0) || lead > 255 {
+            return 0
+        }
+        let row = m.at + 518 + 8 * k
+        let first = u16_at(d, row)
+        let low = code & 255
+        if low < first || low >= first + u16_at(d, row + 2) {
+            return 0
+        }
+        let g = u16_at(d, row + 6 + u16_at(d, row + 6).to_u64() + 2 * (low - first).to_u64())
+        return if g == 0 { 0 } else { (g + u16_at(d, row + 4)) & 0xffff }
     }
     let f = Face { map: m.at, map_format: m.format }
     f.mapped(d, code)

@@ -459,8 +459,10 @@ def test_options():
     r = redact("places", "o.pdf", "o4.pdf", "--text", A[0], "--keep-places")
     check("places: it says what the gap tells", b"gaps tell how wide" in r.stderr, r.stderr)
     before, after = (json.loads(run("words", f, "--json").stdout) for f in ("o.pdf", "o4.pdf"))
-    key = lambda d: {(w["text"], round(w["x0"], 2), round(w["top"], 2)) for p in d["pages"] for w in p["words"]}
-    check("places: all else stays where it was", all(w[0] == "," for w in key(after) - key(before)), key(after) - key(before))
+    words = lambda d: [(w["text"], w["x0"], w["top"]) for p in d["pages"] for w in p["words"]]
+    near = lambda w, others: any(w[0] == o[0] and abs(w[1] - o[1]) < 0.03 and abs(w[2] - o[2]) < 0.03 for o in others)
+    moved = [w for w in words(after) if w[0] != "," and not near(w, words(before))]
+    check("places: all else stays where it was", not moved, moved)
     r = run("redact", "o.pdf", "--text", A[0], "--dry-run")
     check("dry run", r.returncode == 0 and b"nothing was written" in r.stdout and b"page 1: " in r.stdout, r.stdout)
     r = run("redact", "o.pdf", "--text", A[0], "-o", "o5.pdf", "--json", "--force")

@@ -15,6 +15,9 @@ pub struct UsedGlyph {
     new: u32
 }
 
+/// In `FontUse.texts`, a byte that no text begins with: the font maps the letter to nothing.
+const READS_AS_NOTHING: u8 = 0xff
+
 const PROGRAM_NONE: u8 = 0
 const PROGRAM_TRUETYPE: u8 = 2
 const PROGRAM_COMPACT: u8 = 3
@@ -147,7 +150,8 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
         map.finish()
     }
     for g in u.used {
-        texts.push(if only_map && map.find(g.cid) is .None { [] } else { glyph_words(f, g.cid) })
+        // one that is mapped to nothing reads as nothing, and not as a letter without a name
+        texts.push(if !only_map { glyph_words(f, g.cid) } else if map.find(g.cid) is .Some(place) { if place.1 == 0 { [READS_AS_NOTHING] } else { glyph_words(f, g.cid) } } else { [] })
     }
     let order = sorted_order(u.used.len()) { a, b =>
         match std.bytes.cmp(texts[a].view_of(), texts[b].view_of()) {
@@ -181,8 +185,8 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
     } else if f.drawn {
         u.name_codes(mut doc, f, sorted)
     } else {
-        u.recode(sorted, f)
         if data.len() > 0 {
+            u.recode(sorted, f)
             u.cut_simple(mut doc, f, data.view_of())
         }
     }
@@ -529,6 +533,13 @@ priv fn without_segments(d: [u8]) -> Vec<u8> {
 /// this font offers are kept for the codes in use.
 priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u8>>, encoded: bool) {
     let maps = pdfblood.fonts.read_maps(data, pdfblood.fonts.table_of(data, pdfblood.fonts.tag("cmap")))
+    // the one for variants of a character says nothing here
+    maps.retain { m => m.format != 14 }
+    for m in maps {
+        if !m.is_known() {
+            return
+        }
+    }
     if maps.len() == 0 {
         // the code is the number of the glyph, for some programs
         return
@@ -603,6 +614,11 @@ priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u
                 }
             }
         }
+    }
+    new.retain { m => m.codes.len() > 0 }
+    if new.len() == 0 {
+        // nothing that is in use has a glyph by these: whoever shows them finds it in another way
+        return
     }
     if pdfblood.fonts.cut_truetype(data, glyphs.view_of(), new) is .Some(file) {
         u.program = file
@@ -769,7 +785,7 @@ priv fn Redactor.character_map(mut r: Redactor, f: Font, font: u64, mut out: Vec
         }
         put_hex(mut line, code.view_of())
         let units: Vec<u8> = []
-        for c in std.text.from_utf8_lossy(text.view_of()).chars() {
+        for c in std.text.from_utf8_lossy(if text[0] == READS_AS_NOTHING { text.view_of()[0..0] } else { text.view_of() }).chars() {
             let v: u32 = c
             if v >= 0x10000 {
                 push_pair(mut units, 0xd800 + (v - 0x10000 >> 10))
