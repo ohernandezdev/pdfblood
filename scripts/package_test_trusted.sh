@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Rehearses .github/workflows/release.yml on this computer: scripts/trusted.sh runs as it does there, on a release of a version 9.9.9
+# with stand-ins for the programs, and with a server here in the place of GitHub, npm and PyPI. Nothing is published. It asks the real
+# npm and PyPI only whether they have a 9.9.9. Needs Node 22 or later, openssl, and Docker for the program that uploads to PyPI.
+#
+# What it cannot show: that npm and PyPI trust the workflow, and the signing of the attestations for PyPI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-trusted.XXXXXX")
+servers=
+trap '[ -z "$servers" ] || kill $servers; rm -rf "$work"' EXIT
+failed=0
+same() { # HAVE WANT WHAT
+  if [ "$1" = "$2" ]; then echo "ok    $3"; else echo "FAIL  $3:"; diff <(echo "$1") <(echo "$2") || true; failed=1; fi
+}
+
+# ---- A repository of its own with that version, its tag and its release ----
+repo=$work/repo
+mkdir -p "$repo" "$work/bin"
+git ls-files -co --exclude-standard -z -- scripts npm python packaging src/cli.blood package.blood README.md LICENSE THIRD_PARTY.md | xargs -0 cp --parents -t "$repo"
+now=$(python3 -I scripts/package_files.py versions)
+(cd "$repo" && sed -i "s/${now//./\\.}/9.9.9/" src/cli.blood package.blood npm/package.json python/pdfblood/__init__.py README.md)
+git() { command git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+git init --quiet --initial-branch main
+git add --all
+git commit --quiet -m test
+git tag v9.9.9
+git update-ref refs/remotes/origin/main HEAD
+python3 -I - "$work/programs" << 'PY'
+import pathlib, struct, sys
+elf = lambda machine: b"\x7fELF".ljust(18, b"\0") + struct.pack("<H", machine).ljust(14, b"\0") + struct.pack("<Q", 64).ljust(22, b"\0") + struct.pack("<HH", 56, 0)
+windows = b"MZ".ljust(60, b"\0") + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<H", 0x8664)
+mac = b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C).ljust(28, b"\0")
+for name, data in {"linux-x64/pdfblood": elf(62), "linux-arm64/pdfblood": elf(183), "darwin-arm64/pdfblood": mac, "win32-x64/pdfblood.exe": windows}.items():
+    path = pathlib.Path(sys.argv[1], name)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data + b"\0 pdfblood 9.9.9 " + name.encode())
+PY
+python3 -I "$repo/scripts/package_files.py" make "$work/programs" "$work/release" HEAD > /dev/null
+cp -r "$work/release" "$work/served"
+
+# ---- GitHub, npm and PyPI ----
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$work/key.pem" -out "$work/cert.pem" 2> /dev/null
+cat > "$work/server.py" << 'PY'
+import base64, hashlib, http.server, json, pathlib, re, ssl, sys, urllib.parse
+work, secure = pathlib.Path(sys.argv[1]), sys.argv[2] == "https"
+seen = set()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def say(self, status, data):
+        data = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def note(self, line):
+        with open(work / "log", "a") as log:
+            log.write(line + "\n")
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path)
+        if path.path.startswith("/releases/download/v9.9.9/"):
+            file = work / "served" / "github" / pathlib.PurePosixPath(path.path).name
+            return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
+        if path.path == "/token":
+            assert self.headers["Authorization"].lower() == "bearer of-the-runner"
+            audience = urllib.parse.parse_qs(path.query)["audience"][0]
+            claims = base64.urlsafe_b64encode(json.dumps({"aud": audience, "repository_visibility": "public"}).encode()).decode().rstrip("=")
+            return self.say(200, {"value": f"e30.{claims}.x"})
+        if path.path == "/_/oidc/audience":
+            return self.say(200, {"audience": "pypi"})
+        self.say(404, {})
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"] or 0))
+        login = self.headers["Authorization"] or ""
+        if self.path.startswith("/-/npm/v1/oidc/token/exchange/package/"):
+            assert login.startswith("Bearer e30.")
+            return self.say(201, {"token": "npm-for " + urllib.parse.unquote(self.path.rpartition("/")[2])})
+        if self.path.startswith("/-/stage/package/"):
+            about = json.loads(body)
+            if about["name"] in seen or login != f"Bearer npm-for {about['name']}":
+                return self.say(403, {"error": "no"})
+            seen.add(about["name"])
+            [(name, file)] = about["_attachments"].items()  # provenance would be a second one
+            self.note(f"npm {hashlib.sha256(base64.b64decode(file['data'])).hexdigest()} {about['access']} {list(about['dist-tags'])[0]}")
+            return self.say(201, {"stageId": "1"})
+        if self.path == "/_/oidc/mint-token":
+            return self.say(200, {"success": True, "token": "pypi-short"})
+        if self.path == "/legacy/":
+            assert base64.b64decode(login.split()[1]) == b"__token__:pypi-short"
+            self.note("pypi " + re.search(rb'name="sha256_digest"\r\n\r\n([0-9a-f]{64})', body)[1].decode())
+            return self.say(200, b"")
+        self.say(404, {})
+
+    def log_message(self, *_):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+if secure:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(work / "cert.pem", work / "key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+(work / f"port-{sys.argv[2]}").write_text(str(server.server_port))
+server.serve_forever()
+PY
+for kind in http https; do
+  python3 -I "$work/server.py" "$work" $kind 2> "$work/server-$kind.log" &
+  servers="$servers $!"
+done
+for _ in $(seq 50); do [ -s "$work/port-http" ] && [ -s "$work/port-https" ] && break; sleep 0.1; done
+http=http://127.0.0.1:$(cat "$work/port-http") https=https://localhost:$(cat "$work/port-https")
+# the real Docker, on this computer's network and with the address of PyPI changed
+cat > "$work/bin/docker" << DOCKER
+#!/usr/bin/env bash
+shift
+exec $(command -v docker) run --network host --memory 1g --volume "$work/cert.pem:/cert.pem:ro" --env REQUESTS_CA_BUNDLE=/cert.pem "\${@/https:\/\/upload.pypi.org/$https}"
+DOCKER
+chmod +x "$work/bin/docker"
+
+run() { # WHAT [SUMS]: trusted.sh as the workflow runs it
+  : > "$work/output"; : > "$work/summary"; : > "$work/log"
+  (cd "$repo" && env PATH="$work/bin:$PATH" PDFBLOOD_RELEASES="$http/releases" npm_config_registry="$http/" npm_config_cache="$work/npm-cache" \
+    GITHUB_ACTIONS=true GITHUB_REF_TYPE="${ref_type:-tag}" GITHUB_REF_NAME="${ref:-v9.9.9}" GITHUB_REPOSITORY=ohernandezdev/pdfblood GITHUB_REPOSITORY_OWNER=ohernandezdev \
+    GITHUB_WORKFLOW_REF=ohernandezdev/pdfblood/.github/workflows/release.yml@refs/tags/v9.9.9 GITHUB_EVENT_NAME=workflow_dispatch \
+    GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" ACTIONS_ID_TOKEN_REQUEST_URL="$http/token?api=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=of-the-runner \
+    scripts/trusted.sh "$@") > "$work/said" 2>&1
+}
+refuses() { # WORDS WHAT COMMAND...
+  local words=$1 what=$2
+  shift 2
+  if run "$@"; then echo "FAIL  $what: it went on"; failed=1; elif grep -qF -- "$words" "$work/said"; then echo "ok    $what"; else echo "FAIL  $what:"; tail -n 5 "$work/said"; failed=1; fi
+  [ ! -s "$work/log" ] || { echo "FAIL  $what: something went out"; failed=1; }
+}
+served() { rm -rf "$work/served"; cp -r "$work/release" "$work/served"; }
+sums_again() { (cd "$work/served/github" && rm SHA256SUMS && sha256sum -- * > "$work/new" && mv "$work/new" SHA256SUMS); }
+
+# ---- As it should go ----
+sums=$(sha256sum < "$work/release/github/SHA256SUMS" | cut -c 1-64)
+run check || { cat "$work/said"; exit 1; }
+same "$(cat "$work/output")" "sums=$sums"$'\nnpm=5\npypi=5' "the release fits its commit, and all is to go out"
+same "$(grep -c "$sums" "$work/summary")" 1 "the summary has the checksum to compare"
+run npm "$sums" || { tail -n 30 "$work/said"; exit 1; }
+same "$(cut -d ' ' -f 2- "$work/log")" "$(cd "$work/release/npm" && sha256sum pdfblood-{linux-x64,linux-arm64,darwin-arm64}-9.9.9.tgz ohernandezdev-pdfblood-win32-x64-9.9.9.tgz pdfblood-9.9.9.tgz | sed 's/ .*/ public latest/')" \
+  "npm gets the five files to the byte, pdfblood last, without provenance"
+if run npm "$sums"; then echo "FAIL  what is staged already is not told"; failed=1; else same "$(grep -c 'npm did not take: .*pdfblood-9.9.9.tgz' "$work/said")" 1 "what is staged already is told"; fi
+run pypi "$sums" || { tail -n 30 "$work/said"; exit 1; }
+same "$(cut -d ' ' -f 2 "$work/log" | sort)" "$(cd "$work/release/pypi" && sha256sum -- * | cut -c 1-64 | sort)" "PyPI gets its five files to the byte"
+
+# ---- As it must not ----
+ref=main ref_type=branch refuses "start this from the tag" "a branch" check
+ref='v1.0.0$(id)' refuses "start this from the tag" "a tag with a command in it" check
+ref=v9.9.8 refuses "cannot download" "a tag without a release" check
+printf x >> "$work/served/github/install.sh"
+refuses "install.sh is not the file" "a changed file" check
+sums_again
+refuses "install.sh is not that of the commit" "a changed file with its checksum changed too" check
+refuses "the release has changed" "a release that changed after it was approved, npm" npm "$sums"
+refuses "the release has changed" "a release that changed after it was approved, PyPI" pypi "$sums"
+served
+printf x >> "$work/served/github/registry-packages.tar"
+refuses "registry-packages.tar is not the file" "changed packages" npm "$sums"
+served
+(cd "$work/release" && tar --transform 's|^commit|npm/../../out|' -cf "$work/served/github/registry-packages.tar" commit)
+sums_again
+refuses "does not belong there" "an archive that writes elsewhere" check
+served
+git commit --quiet --allow-empty -m other
+refuses "is not on the main branch" "a commit that is not on main" check
+git update-ref refs/remotes/origin/main HEAD
+refuses "the release was made from" "a tag on another commit than the release" check
+[ $failed = 0 ] && echo "all as it should be, and nothing was published"
+exit $failed
