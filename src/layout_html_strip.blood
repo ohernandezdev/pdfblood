@@ -156,7 +156,7 @@ pub fn Layout.starts_page(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool 
 /// The column of `y` is one of the first, on what was left of a page, and later ones are higher: what has no room here may go on.
 pub fn Layout.is_low(mut l: Layout, s: Styles, y: f64) -> bool {
     let n = l.column_heights.len()
-    if n < 2 {
+    if n < 2 || l.firm_columns {
         return false
     }
     let at = l.sheet_at(s, y)
@@ -165,7 +165,23 @@ pub fn Layout.is_low(mut l: Layout, s: Styles, y: f64) -> bool {
 
 /// A box that begins at `y` cannot move to the next page: nothing of its page lies before it, or it has to stay.
 pub fn Layout.is_held(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
+    let above = is_set(l.fresh) && y <= l.fresh + CLOSE && l.sheet_at(s, y) == l.sheet_at(s, l.fresh)
+    l.is_stuck(s, y, inset) || above && !l.is_low(s, y)
+}
+
+/// The same for what cannot be cut at all: the edges above it are reason enough to go where it has all of the page.
+pub fn Layout.is_stuck(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
     y > l.stay - CLOSE && y < l.stay_to + CLOSE || l.starts_page(s, y, inset) && !l.is_low(s, y)
+}
+
+/// The content of a box that begins at `from` begins at `to`, with nothing between them but its edge. Returns what to set
+/// `l.fresh` to again after that content.
+pub fn Layout.begin_at(mut l: Layout, s: Styles, from: f64, to: f64, inset: u32) -> f64 {
+    let old = l.fresh
+    if l.is_held(s, from, inset) {
+        l.fresh = std.f64.max(old, to)
+    }
+    old
 }
 
 /// Lets the boxes that begin from `a` to `b` stay. Returns what was set before, to be set again.
@@ -305,7 +321,7 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         if ask.y + std.f64.max(l.high(f) + ask.foot, l.frags[f.to_u64()].reach) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return f
         }
-        if (avoids || solid) && !l.is_held(s, ask.y, ask.inset) {
+        if (avoids || solid) && !(if solid { l.is_stuck(s, ask.y, ask.inset) } else { l.is_held(s, ask.y, ask.inset) }) {
             l.push = true
             l.wish = if solid { UNSET } else { ask.y }
             return 0

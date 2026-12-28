@@ -821,7 +821,13 @@ pub fn Layout.table(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let heights = RowHeights {}
     l.row_heights(s, b, plan, widths, ask, frame, mut heights)
     let grid_y = y + frame.top()
+    let fresh = l.fresh
+    if ask.paged && grid_y <= frame.top() + CLOSE {
+        // no caption above
+        let _ = l.begin_at(s, ask.y, ask.y + grid_y + plan.gap_y, ask.inset)
+    }
     let end = l.place_rows(s, b, plan, widths, lefts, heights, ask, grid_y, w, frame)
+    l.fresh = fresh
     if l.push {
         l.stack.truncate(mark)
         return 0
@@ -1268,7 +1274,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             let f = l.set_cell(s, cell, cw, h, heights.base[r], own, ask.y + y)
             if l.push {
                 l.push = false
-                if !l.starts_page(s, ask.y + y, inset) && wanted_at != ask.y + y {
+                if !l.is_held(s, ask.y + y, inset) && wanted_at != ask.y + y {
                     wanted_at = ask.y + y
                     // its first content does not fit: the row goes to the next page
                     wants = true
@@ -1435,8 +1441,10 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
 pub fn Layout.row_break(l: Layout, s: Styles, a: RowPlan, b: RowPlan) -> Break {
     let sa = l.style(s, a.box)
     let sb = l.style(s, b.box)
-    let after = l.break_here(sa.break_after)
-    let before = l.break_here(sb.break_before)
+    // breaks asked for at the edge of a cell are those of its row
+    let inside = (l.boxes[a.box.to_u64()].flags | l.boxes[b.box.to_u64()].flags) & LAY_FORCED != 0
+    let after = if inside { l.edge_break(s, a.box, false) } else { l.break_here(sa.break_after) }
+    let before = if inside { l.edge_break(s, b.box, true) } else { l.break_here(sb.break_before) }
     let avoid = after == .Avoid || before == .Avoid
     if a.group != b.group {
         let ga = l.style(s, a.group)

@@ -401,8 +401,7 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
                     // of a row in several lines, only the lowest is known: after it is laid out
                     let flags = l.boxes[c.to_u64()].flags
                     if flags & LAY_OUT == 0 && (whole || !before && flags & LAY_LAST_LINE != 0) {
-                        let one = s.list[l.boxes[c.to_u64()].style.to_u64()]
-                        let asks = l.break_here(if before { one.break_before } else { one.break_after })
+                        let asks = l.edge_break(s, c, before)
                         if asks is .Page | .Left | .Right {
                             return asks
                         }
@@ -414,7 +413,18 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
                 }
                 break
             }
-        } else if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
+        } else if box.kind == .Row {
+            // the same for the cells of a row
+            let c = if box.flags & LAY_FORCED != 0 { box.first } else { 0 }
+            while c != 0 {
+                let asks = l.edge_break(s, c, before)
+                if asks is .Page | .Left | .Right {
+                    return asks
+                }
+                c = l.boxes[c.to_u64()].next
+            }
+            break
+        } else if !(box.kind is .Block | .Table | .Group | .Cell | .Caption) && !(box.kind == .Grid && before) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
             break
         }
         let next: u32 = 0
@@ -543,7 +553,9 @@ pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) 
     }
     let floor = l.floor
     l.floor = l.sheets[l.sheet_at(s, ask.y)].top
+    let fresh = l.begin_at(s, ask.y, ask.y + l.frame(s, b, ask.room).top(), ask.inset)
     let out = l.block_inside(s, b, ask, within)
+    l.fresh = fresh
     l.floor = floor
     out
 }
@@ -897,6 +909,9 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         }
         if ask.paged && state.before != 0 && !(l.break_between(s, state.before, c) == .Avoid) {
             place = BreakPlace { child: c, state, stack: l.stack.len(), floats, y: ask.y + y }
+        }
+        if ask.paged && state.before == 0 {
+            let _ = l.begin_at(s, strip, ask.y + y, ask.inset)
         }
         let out = BlockOut {}
         let x = 0.0
