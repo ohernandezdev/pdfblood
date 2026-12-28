@@ -24,6 +24,8 @@ pub struct Source {
     /// The fields of the form, by object, and the roots of its tree.
     is_field: Vec<bool> = []
     roots: Vec<u32> = []
+    /// What is held back when single pages are taken, by object.
+    held: Vec<u32> = []
     /// The facts for taking single pages are known.
     parted: bool = false
     /// The named destinations have been read.
@@ -216,12 +218,12 @@ pub fn Source.part(mut s: Source) {
     }
     for num in 0..s.owner.len() {
         if s.owner[num] != 0 && s.owner[num] != OF_SEVERAL {
-            s.base[num] = NOT_COPIED
+            s.hold_back(num)
         }
     }
     for num in 0..s.is_field.len() {
-        if s.is_field[num] && !s.is_tree[num] {
-            s.base[num] = NOT_COPIED
+        if s.is_field[num] {
+            s.hold_back(num)
         }
     }
     for i in 0..s.roots.len() {
@@ -233,6 +235,12 @@ pub fn Source.part(mut s: Source) {
         let page = s.tree.pages[i]
         s.mark_content(page, 1)
     }
+    // the document may have gone in whole before
+    for num in s.held {
+        if s.c.numbers[num.to_u64()] == 0 {
+            s.c.numbers[num.to_u64()] = NOT_COPIED
+        }
+    }
 }
 
 /// Notes which objects are the annotations of a page: something else may lead to them first.
@@ -240,6 +248,24 @@ pub fn Source.mark_notes(mut s: Source, index: u64) {
     let info = s.tree.pages[index]
     for note in s.annotations(info) {
         s.c.mark(note.1, ROLE_NOTE)
+    }
+}
+
+/// Has an object copied only with the page it belongs to, as long as not all pages are taken.
+priv fn Source.hold_back(mut s: Source, num: u64) {
+    if s.base[num] != NOT_COPIED {
+        s.base[num] = NOT_COPIED
+        s.held.push(num.to_u32())
+    }
+}
+
+/// Lets go of what was held back: the document may have given single pages before, and now it goes in whole.
+priv fn Source.release(mut s: Source) {
+    for i in 0..s.held.len() {
+        let num = s.held[i]
+        if s.c.numbers[num.to_u64()] == NOT_COPIED {
+            s.c.give(num, 0)
+        }
     }
 }
 
@@ -267,7 +293,7 @@ priv fn Source.hold_articles(mut s: Source) {
     for one in found {
         let node = s.doc.objs.node(one)
         if node.kind == .Ref && node.a.to_u64() < s.base.len() {
-            s.base[node.a.to_u64()] = NOT_COPIED
+            s.hold_back(node.a.to_u64())
         }
     }
 }
@@ -327,7 +353,7 @@ priv fn Source.walk_fields(mut s: Source, from: Vec<u32>) {
         s.c.mark(num, ROLE_NOTE)
         if s.parted && !s.is_tree[num.to_u64()] {
             // it was not known when the others were held back
-            s.base[num.to_u64()] = NOT_COPIED
+            s.hold_back(num.to_u64())
             if s.c.numbers[num.to_u64()] == 0 && !s.may_be_shown(num) {
                 s.c.numbers[num.to_u64()] = NOT_COPIED
             }
@@ -423,8 +449,10 @@ priv fn Source.fields_above(mut s: Source, note: (u32, u32)) -> (Vec<u32>, bool)
 }
 
 /// Makes ready for a new file, or for the same document once more in the same file: then its streams are there already and
-/// everything else is copied again.
-pub fn Source.begin(mut s: Source, again: bool) {
+/// everything else is copied again. When it goes in whole, those that came with single pages do not do: they have lost what
+/// could lead to other pages.
+pub fn Source.begin(mut s: Source, again: bool, whole: bool) {
+    let reuse = again && !(whole && s.c.strict)
     s.doc.work_left = s.work
     if s.c.streams.len() == 0 {
         s.c.streams = Vec.filled(s.base.len(), false)
@@ -441,12 +469,15 @@ pub fn Source.begin(mut s: Source, again: bool) {
     let given = std.mem.take(mut s.c.given)
     for num in given {
         let i = num.to_u64()
-        if again && s.c.streams[i] {
+        if reuse && s.c.streams[i] {
             s.c.given.push(num)
         } else {
             s.c.numbers[i] = s.base[i]
             s.c.streams[i] = false
         }
+    }
+    if whole {
+        s.release()
     }
     s.c.waiting.clear()
     s.c.next = 0

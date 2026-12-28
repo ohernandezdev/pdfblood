@@ -289,6 +289,83 @@ def test_merge_keeps():
     check("the same twice: pictures once", d.everything().count(b"A1secret"[:8]) <= 2 and len(d.tree(d.root["Names"]["Dests"])) == 4)
 
 
+def full(tag, pages=3):
+    """A file whose every page has a layer, a field, a named place with a link to it, a label, a bookmark, a tag and a picture of its own; and more of each
+    that belong to no page."""
+    n = range(1, pages + 1)
+    refs = lambda kind: "".join(f"{{{kind}{i}}}" for i in n)
+    catalog = (f"/Outlines{{marks}}/Names<</Dests<</Names[{''.join(f'(place{i})[{{p{i}}}/Fit]' for i in n)}]>>/EmbeddedFiles<</Names[(plan){{file}}]>>/JavaScript<</Names[(go){{js}}]>>>>"
+               f"/AcroForm<</Fields[{refs('w')}]/CO[{refs('w')}]/DA(/Helv 9 Tf)/DR<</Font<</Helv{{helv}}/Other{{helv}}>>/XObject<</Im{{x1}}>>>>>>/StructTreeRoot{{tags}}/MarkInfo<</Marked true>>"
+               f"/OCProperties<</OCGs[{refs('l')}{{l0}}]/D<</Order[{{l0}}{refs('l')}[(group {tag}){refs('l')}[{{l1}}]]]/RBGroups[[{refs('l')}][{{l1}}{{l0}}]]/OFF[{{l1}}{{l0}}]/Locked[{refs('l')}]"
+               f"/AS[<</Event/Print/Category[/Print]/OCGs[{refs('l')}]>><</Event/View/Category[/View]/OCGs[{{l1}}]>>]/ListMode/VisiblePages/Intent/View>>>>"
+               f"/PageLabels<</Nums[0<</S/r/P({tag}-)>>1<</S/D/St 7>>]>>/OpenAction[{{p1}}/Fit]/Threads[{{thread}}]/Lang(en)/ViewerPreferences<</Duplex/Simplex>>")
+    m = book(pages, catalog, lambda i: f"/StructParents {i - 1}/Annots[{{w{i}}}{{k{i}}}]/B[{{bead}}]", tag)
+    m.add("shared", m.bodies["shared"][0][:-2] + f"/Properties<<{''.join(f'/L{i}{{l{i}}}' for i in n)}>>>>").add("l0", f"<</Type/OCG/Name({tag} of no page)>>")
+    m.add("marks", f"<</First{{m1}}/Last{{m{pages}}}/Count {pages}>>").add("file", "<</Type/Filespec/F(plan.txt)>>").add("js", "<</S/JavaScript/JS(1)>>")
+    m.add("helv", f"<</Type/Font/Subtype/Type1/BaseFont/{'Helvetica' if tag == 'A' else 'Courier'}>>").add("thread", "<</F{bead}>>").add("bead", "<</T{thread}/N{bead}/V{bead}/P{p1}/R[0 0 9 9]>>")
+    m.add("tags", f"<</Type/StructTreeRoot/K[{refs('t')}]/ParentTree<</Nums[{''.join(f'{i - 1}[{{t{i}}}]' for i in n)}]>>/ParentTreeNextKey {pages}>>")
+    for i in n:
+        m.add(f"c{i}", "<<>>", f"/OC/L{i} BDC BT /F{i} 12 Tf 20 200 Td ({tag} page {i}) Tj ET EMC q 8 0 0 8 0 0 cm /Im{i} Do Q".encode())
+        m.add(f"l{i}", f"<</Type/OCG/Name({tag} layer {i})>>").add(f"t{i}", f"<</S/P/P{{tags}}/Pg{{p{i}}}/K 0>>")
+        m.add(f"w{i}", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(field{i})/V({tag} value)/Rect[0 0 9 9]/P{{p{i}}}/OC{{l{i}}}>>")
+        m.add(f"k{i}", f"<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/Dest(place{i % pages + 1})>>")
+        m.add(f"m{i}", f"<</Title({tag} mark {i})/Parent{{marks}}/Dest(place{i})" + (f"/Prev{{m{i - 1}}}" if i > 1 else "") + (f"/Next{{m{i + 1}}}" if i < pages else "") + ">>")
+    return m.write(f"full{tag}.pdf")
+
+
+def test_parts_together():
+    """Pages of several files, and pages taken again, bring lists that are put together piece by piece: every value has to stand apart from the next."""
+    full("A")
+    full("B")
+    full("C", 5)
+    qpdf = shutil.which(os.environ.get("PDFBLOOD_QPDF", "qpdf"))
+    ways = {"twice": ["pages", "fullA.pdf", "--keep", "1,1"], "again and again": ["pages", "fullA.pdf", "--keep", "2,1,2,2,3,1"], "backwards, twice": ["pages", "fullA.pdf", "--keep", "z-1,z-1"],
+            "parts of two": ["merge", "fullA.pdf", "--pages", "1", "fullB.pdf", "--pages", "2"], "parts of three": ["merge", "fullA.pdf", "--pages", "3,1", "fullB.pdf", "--pages", "1-2", "fullC.pdf", "--pages", "5,2"],
+            "part and whole": ["merge", "fullA.pdf", "--pages", "1", "fullB.pdf"], "whole and part": ["merge", "fullA.pdf", "fullB.pdf", "--pages", "3"], "whole": ["merge", "fullA.pdf", "fullB.pdf", "fullC.pdf"],
+            "a file twice": ["merge", "fullA.pdf", "--pages", "1", "fullB.pdf", "--pages", "1", "fullA.pdf", "--pages", "1"], "a part, then all": ["merge", "fullA.pdf", "--pages", "1", "fullA.pdf"],
+            "a part, another file, all, a part": ["merge", "fullA.pdf", "--pages", "2", "fullB.pdf", "fullA.pdf", "fullA.pdf", "--pages", "3"], "a range, then all": ["split", "fullC.pdf", "--ranges", "2,1-z,4"],
+            "ranges": ["split", "fullC.pdf", "--ranges", "1-3,2,2,z-1"]}
+    for name, args in ways.items():
+        shutil.rmtree(WORK / "together", ignore_errors=True)
+        made = "together" if args[0] == "split" else "together.pdf"
+        good(f"together, {name}", run(*args, "-o", made, "--force"))
+        for file in sorted((WORK / made).glob("*.pdf")) if args[0] == "split" else [WORK / made]:
+            d = Pdf(file.read_bytes())
+            d.everything()
+            pages, form, layers = len(d.pages), d[d.root["AcroForm"]], d.root["OCProperties"]
+            used = [d[d[p]["Annots"][0]] for p in d.pages]
+            check(f"together, {name}: a field for each page", sorted(form["Fields"]) == sorted(form["CO"]) and set(form["Fields"]) >= {d[p]["Annots"][0] for p in d.pages} and all("T" in d[f] for f in form["Fields"]), form)
+            check(f"together, {name}: field names", len({d[f]["T"] for f in form["Fields"]}) == len(form["Fields"]))
+            check(f"together, {name}: the layer of each page", all(w["OC"] in layers["OCGs"] for w in used), layers)
+            flat = lambda v: [x for y in v for x in flat(y)] if isinstance(v, list) else [v]
+            listed = [x for x in flat(layers["D"]["Order"]) if isinstance(x, Ref)]
+            check(f"together, {name}: the list of layers", set(listed) == set(layers["OCGs"]) and all(isinstance(x, (Ref, bytes, list)) for x in layers["D"]["Order"]), layers["D"])
+            check(f"together, {name}: choices of layers", all(isinstance(g, list) and set(g) <= set(layers["OCGs"]) for g in layers["D"]["RBGroups"]) and all(set(u["OCGs"]) <= set(layers["OCGs"]) for u in layers["D"]["AS"]))
+            check(f"together, {name}: notes and links", all([d[a]["Subtype"] for a in d[p]["Annots"]] == ["Widget", "Link"] for p in d.pages))
+            places = d.tree(d.root["Names"]["Dests"])
+            check(f"together, {name}: places", len(places) == pages and all(v[0] in d.pages for v in places.values()), places)
+            check(f"together, {name}: bookmarks", len(d.bookmarks()) >= pages)
+            check(f"together, {name}: labels", all(isinstance(x, (int, dict)) for x in d.root["PageLabels"]["Nums"]), d.root["PageLabels"])
+            # our own parser, and another one
+            r = run("text", file)
+            check(f"together, {name}: read again", r.returncode == 0 and b"damaged" not in r.stderr and len(r.stdout.split(b"\f")) == pages, (r.returncode, r.stderr))
+            r = run("form", file, "--json")
+            check(f"together, {name}: the form read again", r.returncode == 0 and len(json.loads(r.stdout)["fields"]) == len(form["Fields"]), r.stderr)
+            if qpdf:
+                r = subprocess.run([qpdf, "--check", file], capture_output=True)
+                check(f"together, {name}: qpdf", r.returncode == 0 and b"WARNING" not in r.stderr, r.stderr[-400:])
+    # what was taken from a document before leaves no trace in what comes later
+    for ranges, file in (("1-z", "fullC-1-5.pdf"), ("z-1", "fullC-5-1.pdf"), ("4", "fullC-4.pdf")):
+        for name, before in (("alone", ""), ("later", "2,1-2,"), ("later still", "1-5," if ranges != "1-z" else "3,3-5,")):
+            shutil.rmtree(WORK / "again", ignore_errors=True)
+            good(f"together, {ranges} {name}", run("split", "fullC.pdf", "--ranges", before + ranges, "-o", "again"))
+            data = (WORK / "again" / file).read_bytes()
+            first = data if name == "alone" else first
+            check(f"together, {ranges} {name}: the same as alone", data == first, (len(data), len(first)))
+    if not qpdf:
+        print("note: qpdf is not installed; its check of the files was left out")
+
+
 def test_odd_places():
     m = book(3, "/Names<</Dests{names}>>", lambda i: "/Annots[{a}{b}{c}]" if i == 2 else "")
     m.add("names", "<</Names[(count)[2/Fit]]>>")
@@ -702,6 +779,14 @@ def test_lost_list():
     run("pages", "lost-list.pdf", "--keep", "1", "-o", "lost-list1.pdf")
     d = out("lost-list1.pdf")
     check("a lost list of resources", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
+
+
+def test_wrong_list():
+    """The same when the list of resources is another thing, such as the catalog."""
+    two_pages("/Resources{root}", more={"c1": ("<</Filter/FlateDecode>>", b"no such data")}).write("wrong-list.pdf")
+    run("pages", "wrong-list.pdf", "--keep", "1", "-o", "wrong-list1.pdf")
+    d = out("wrong-list1.pdf")
+    check("a list of resources that is none", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
 
 
 def test_lost_layers():
