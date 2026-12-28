@@ -173,7 +173,7 @@ pub fn Outline.write(o: Outline, mut w: PdfWriter, mut catalog: Vec<u8>) {
 
 /// `/Key 12 0 R`.
 pub fn put_link(mut out: Vec<u8>, key: str, num: u32) {
-    put_name(mut out, std.bytes.of_str(key).view_of())
+    put_key(mut out, key)
     put_ref(mut out, num)
 }
 
@@ -192,6 +192,10 @@ priv struct Named {
     len: u64
     value: u64
     value_len: u64
+}
+
+priv fn Named.later(a: Named, b: Named, text: [u8]) -> bool {
+    a.tree > b.tree || (a.tree == b.tree && std.bytes.cmp(text[a.at..a.at + a.len], text[b.at..b.at + b.len]) is .Greater)
 }
 
 pub struct NameLists {
@@ -254,11 +258,10 @@ pub fn Assembly.read_names(mut a: Assembly, mut s: Source, whole: bool) {
 
 /// The places in the order of their names, each name once.
 priv fn Document.places_in(doc: Document, pairs: Vec<(u32, u32)>) -> Vec<NamedPlace> {
-    let sorted = pairs.clone()
-    // the order of the file decides between two of one name
-    sorted.sort_by { a, b => std.bytes.cmp(doc.objs.bytes(a.0), doc.objs.bytes(b.0)).then(a.0.cmp(b.0)) }
     let out: Vec<NamedPlace> = []
-    for p in sorted {
+    // the order of the file decides between two of one name
+    for i in sorted_order(pairs.len(), { a, b => std.bytes.cmp(doc.objs.bytes(pairs[a].0), doc.objs.bytes(pairs[b].0)) is .Greater }) {
+        let p = pairs[i]
         let n = out.len()
         if n == 0 || !std.bytes.eq(doc.objs.bytes(out[n - 1].name), doc.objs.bytes(p.0)) {
             out.push(NamedPlace { name: p.0, place: p.1 })
@@ -338,8 +341,13 @@ priv fn Assembly.add_name(mut a: Assembly, mut s: Source, tree: u8, name: [u8], 
     let at = a.names.text.len()
     a.names.text.push_bytes(name)
     let from = a.names.text.len()
-    s.c.value(mut a.w, mut s.doc, value, mut a.names.text)
-    if ends_in_null(a.names.text.view_of()[from..]) {
+    if tree == 0 {
+        // this one may count pages
+        s.c.place(mut a.w, mut s.doc, value, mut a.names.text)
+    } else {
+        s.c.value(mut a.w, mut s.doc, value, mut a.names.text)
+    }
+    if a.names.text.len() == from || ends_in_null(a.names.text.view_of()[from..]) {
         a.names.text.truncate(at)
         return
     }
@@ -351,9 +359,11 @@ pub fn NameLists.write(mut n: NameLists, mut w: PdfWriter, mut catalog: Vec<u8>)
     if n.list.len() == 0 {
         return
     }
-    let list = n.list.clone()
     let text: [u8] = n.text.view_of()
-    list.sort_by { a, b => a.tree.cmp(b.tree).then(std.bytes.cmp(text[a.at..a.at + a.len], text[b.at..b.at + b.len])) }
+    let list: Vec<Named> = Vec.with_capacity(n.list.len())
+    for i in sorted_order(n.list.len(), { a, b => n.list[a].later(n.list[b], text) }) {
+        list.push(n.list[i])
+    }
     put(mut catalog, "/Names<<")
     let i: u64 = 0
     while i < list.len() {
@@ -361,7 +371,7 @@ pub fn NameLists.write(mut n: NameLists, mut w: PdfWriter, mut catalog: Vec<u8>)
         while end < list.len() && list[end].tree == list[i].tree {
             end += 1
         }
-        put_name(mut catalog, std.bytes.of_str(NAME_TREES[list[i].tree.to_u64()]).view_of())
+        put_key(mut catalog, NAME_TREES[list[i].tree.to_u64()])
         write_names(list.view_of()[i..end], text, mut w, mut catalog)
         i = end
     }
@@ -427,22 +437,9 @@ pub struct PageLabels {
 }
 
 /// Keeps the label that each page has in its document. When no document has labels there are none.
-pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Vec<u64>, alone: bool) {
+pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Vec<u64>) {
     let catalog = s.doc.catalog()
     let pairs = s.doc.tree_pairs(s.doc.objs.lookup(catalog, "PageLabels"), "Nums")
-    if alone {
-        let moved = for i in 0..picks.len() {
-            if picks[i].page != places[i] {
-                break true
-            }
-        } else {
-            false
-        }
-        // as they are they come with the catalog
-        if !moved {
-            return
-        }
-    }
     let runs: Vec<LabelRun> = []
     for pair in pairs {
         let first = s.doc.objs.int(pair.0) ?? -1
@@ -457,7 +454,7 @@ pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: 
     a.labels.any = a.labels.any || runs.len() > 0
     let plain = a.labels.text.len()
     put(mut a.labels.text, "/S/D")
-    runs.sort_by { a, b => a.first.cmp(b.first) }
+    runs = in_page_order(runs)
     for i in 0..picks.len() {
         let low: u64 = 0
         let high = runs.len()
@@ -479,10 +476,17 @@ pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: 
     }
 }
 
+priv fn in_page_order(runs: Vec<LabelRun>) -> Vec<LabelRun> {
+    let out: Vec<LabelRun> = Vec.with_capacity(runs.len())
+    for i in sorted_order(runs.len(), { a, b => runs[a].first > runs[b].first }) {
+        out.push(runs[i])
+    }
+    out
+}
+
 /// Writes the tree of labels: a new range wherever the number does not follow from the page before.
 pub fn PageLabels.written(p: PageLabels) -> Vec<u8> {
-    let runs = p.runs.clone()
-    runs.sort_by { a, b => a.first.cmp(b.first) }
+    let runs = in_page_order(p.runs)
     let text: [u8] = p.text.view_of()
     let out: Vec<u8> = []
     put(mut out, "<</Nums[")

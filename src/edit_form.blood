@@ -28,6 +28,7 @@ pub struct FormParts {
     quadding: i64 = 0
     draws_anew: bool = false
     signed: bool = false
+    xfa: Vec<u8> = []
 }
 
 /// Prepares the fields of a document before its pages are copied: names that another document uses already are changed, and
@@ -104,7 +105,7 @@ priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) 
     let all = s.doc.get(form, "DR")
     for i in 0..s.doc.objs.dict_len(all) {
         let kind = std.text.from_utf8_lossy(s.doc.objs.dict_key(all, i))
-        if !is_listed(std.bytes.of_str(kind).view_of(), "ExtGState ColorSpace Pattern Shading XObject Font Properties Encoding") {
+        if !is_listed(s.doc.objs.dict_key(all, i), "ExtGState ColorSpace Pattern Shading XObject Font Properties Encoding") {
             continue
         }
         let list = s.doc.resolve(s.doc.objs.dict_value(all, i))
@@ -210,7 +211,13 @@ pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
     }
     a.form.draws_anew = a.form.draws_anew || (s.doc.objs.boolean(s.doc.get(form, "NeedAppearances")) ?? false)
     a.form.signed = a.form.signed || (s.doc.get_int(form, "SigFlags") ?? 0) % 2 == 1
-    if !s.doc.objs.is_null(s.doc.get(form, "XFA")) {
+    let described = s.doc.objs.lookup(form, "XFA")
+    if s.doc.objs.is_null(s.doc.resolve(described)) {
+        return
+    }
+    if whole && a.parts == 1 {
+        s.c.value(mut a.w, mut s.doc, described, mut a.form.xfa)
+    } else {
         a.dropped.xfa = true
     }
 }
@@ -239,6 +246,10 @@ pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     if f.draws_anew {
         put(mut body, "/NeedAppearances true")
     }
+    if f.xfa.len() > 0 {
+        put(mut body, "/XFA")
+        put_value(mut body, f.xfa.view_of())
+    }
     if f.signed {
         put(mut body, "/SigFlags 1")
     }
@@ -256,7 +267,7 @@ pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
             if earlier {
                 continue
             }
-            put_name(mut body, std.bytes.of_str(f.resources[i].kind).view_of())
+            put_key(mut body, f.resources[i].kind)
             put(mut body, "<<")
             for k in i..f.resources.len() {
                 if f.resources[k].kind == f.resources[i].kind {
@@ -346,9 +357,9 @@ pub fn LayerParts.write(l: LayerParts, mut catalog: Vec<u8>) {
     put(mut catalog, ">>>>")
 }
 
-priv fn put_list(mut out: Vec<u8>, key: str, items: Vec<u8>) {
+pub fn put_list(mut out: Vec<u8>, key: str, items: Vec<u8>) {
     if items.len() > 0 {
-        put_name(mut out, std.bytes.of_str(key).view_of())
+        put_key(mut out, key)
         out.push('[')
         out.push_bytes(items.view_of())
         out.push(']')
@@ -456,7 +467,7 @@ pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
 }
 
 /// Adds the items of the list under `key` to `out`.
-priv fn add_items(mut w: PdfWriter, mut s: Source, dict: u32, key: str, mut out: Vec<u8>) {
+pub fn add_items(mut w: PdfWriter, mut s: Source, dict: u32, key: str, mut out: Vec<u8>) {
     let list = s.doc.get(dict, key)
     for i in 0..s.doc.objs.array_len(list) {
         let start = out.len()
@@ -473,8 +484,10 @@ pub fn TagParts.write(t: TagParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     if t.root == 0 {
         return
     }
-    let parents = t.parents.clone()
-    parents.sort_by { a, b => a.0.cmp(b.0) }
+    let parents: Vec<(i64, u64, u64)> = []
+    for i in sorted_order(t.parents.len(), { a, b => t.parents[a].0 > t.parents[b].0 }) {
+        parents.push(t.parents[i])
+    }
     let text: [u8] = t.text.view_of()
     let body: Vec<u8> = []
     put(mut body, "<</Type/StructTreeRoot/K[")
@@ -513,7 +526,7 @@ pub fn TagParts.write(t: TagParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     }
     for entry in [("RoleMap", t.roles.clone()), ("ClassMap", t.classes.clone())] {
         if entry.1.len() > 0 {
-            put_name(mut body, std.bytes.of_str(entry.0).view_of())
+            put_key(mut body, entry.0)
             put(mut body, "<<")
             body.push_bytes(entry.1.view_of())
             put(mut body, ">>")
