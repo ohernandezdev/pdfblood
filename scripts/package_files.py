@@ -2,6 +2,9 @@
 
   package_files.py versions                      the version, once every file that names it agrees
   package_files.py make PROGRAMS OUT COMMIT      PROGRAMS/linux-x64/pdfblood, .../win32-x64/pdfblood.exe, and so on
+  package_files.py check OUT [PROGRAMS]          that a release is complete, that each package holds the program it should and
+                                                 the texts of its commit; prints the version, and on standard error the rest
+  package_files.py pypi OUT                      the files that PyPI does not have; an error when it has others by their names
 
 The folders of PROGRAMS have npm's names for the kinds of computers. What is made of the same programs and the same commit is
 the same to the byte: no clock, user or path gets in.
@@ -27,6 +30,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from typing import Dict, List, NamedTuple, Tuple
 
@@ -289,11 +294,112 @@ def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
         print(f"{path.stat().st_size:>9}  {path.relative_to(out)}")
 
 
+# ---- Looking at a finished release ----
+
+
+def unpacked(path: pathlib.Path) -> Dict[str, Tuple[bytes, int]]:
+    """The files of an archive with their modes."""
+    if path.suffix in (".whl", ".zip"):
+        with zipfile.ZipFile(path) as archive:
+            return {i.filename: (archive.read(i), i.external_attr >> 16 & 0o777) for i in archive.infolist()}
+    with tarfile.open(path) as tar:
+        return {m.name: (tar.extractfile(m).read(), m.mode & 0o777) for m in tar.getmembers() if m.isfile()}  # type: ignore[union-attr]
+
+
+def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
+    commit = (out / "commit").read_text().strip()
+
+    def committed(name: str) -> bytes:
+        return subprocess.run(["git", "show", f"{commit}:{name}"], cwd=ROOT, capture_output=True, check=True).stdout
+
+    wrong: List[str] = []
+
+    def want(good: bool, what: str) -> None:
+        if not good:
+            wrong.append(what)
+
+    number = json.loads(committed("npm/package.json"))["version"]
+    notices = {name: committed(name) for name in NOTICES}
+    readme = committed("README.md")
+    expected = {"commit", "github/SHA256SUMS", "github/install.sh", "github/install.ps1", f"npm/pdfblood-{number}.tgz", f"pypi/pdfblood-{number}.tar.gz"}
+    expected |= {"homebrew/pdfblood.rb", "scoop/pdfblood.json", *(f"winget/ohernandezdev.pdfblood{part}.yaml" for part in ("", ".installer", ".locale.en-US"))}
+    for kind in KINDS:
+        archive = f"github/pdfblood-{kind.release}." + ("zip" if kind.npm.startswith("win32") else "tar.gz")
+        expected |= {archive, f"npm/pdfblood-{kind.npm}-{number}.tgz", f"pypi/pdfblood-{number}-py3-none-{kind.wheel}.whl"}
+    have = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+    if have != expected:
+        sys.exit(f"{out} is not a complete release of {number}:\n  missing: {sorted(expected - have)}\n  not known: {sorted(have - expected)}")
+
+    # the archives, and their checksums everywhere they are written down
+    sums = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((out / "github").iterdir()) if p.name != "SHA256SUMS"}
+    want((out / "github" / "SHA256SUMS").read_text() == "".join(f"{digest}  {name}\n" for name, digest in sums.items()), "SHA256SUMS does not fit the files")
+    for name in ("install.sh", "install.ps1"):
+        want((out / "github" / name).read_bytes() == committed(f"scripts/{name}"), f"{name} is not that of the commit")
+    for source in ("homebrew", "scoop", "winget"):
+        for path in (out / source).iterdir():
+            text = committed(f"packaging/{source}/{path.name}").decode().replace("@VERSION@", number)
+            want(path.read_text() == re.sub(r"@SHA256:(.*?)@", lambda m: sums[m[1]], text), f"{source}/{path.name} has other checksums or words")
+
+    for kind in KINDS:
+        archive = f"pdfblood-{kind.release}"
+        files = unpacked(out / "github" / (archive + (".zip" if kind.npm.startswith("win32") else ".tar.gz")))
+        program, mode = files.get(f"{archive}/{kind.program}", (b"", 0))
+        print(f"{hashlib.sha256(program).hexdigest()}  {kind.npm}", file=sys.stderr)
+        want(kind_of(program) == kind.npm and mode == 0o755 and number.encode() in program, f"{archive} holds {kind_of(program)}")
+        if given:
+            want((given / kind.npm / kind.program).read_bytes() == program, f"{archive} holds another program than {given}")
+        want({n.rpartition("/")[2]: d for n, (d, _) in files.items()} == {kind.program: program, **notices}, f"{archive} holds other files")
+        package = unpacked(out / "npm" / f"pdfblood-{kind.npm}-{number}.tgz")
+        about = json.loads(package["package/package.json"][0])
+        want(package.get(f"package/{kind.program}") == (program, 0o755), f"npm: pdfblood-{kind.npm} holds another program")
+        want((about["name"], about["version"], about["os"], about["cpu"]) == (f"pdfblood-{kind.npm}", number, *([x] for x in kind.npm.split("-"))), f"npm: pdfblood-{kind.npm} says something else")
+        held = unpacked(out / "pypi" / f"pdfblood-{number}-py3-none-{kind.wheel}.whl")
+        want(held.get(f"pdfblood-{number}.data/scripts/{kind.program}") == (program, 0o755), f"the wheel for {kind.npm} holds another program")
+        info = f"pdfblood-{number}.dist-info"
+        want(held[f"{info}/METADATA"][0].partition(b"\n\n")[2].decode() == absolute_links(readme.decode(), number), f"the wheel for {kind.npm} has another README")
+        for name, (data, _) in held.items():
+            if name.startswith("pdfblood/"):
+                want(data == committed(f"python/{name}"), f"the wheel for {kind.npm} has another {name}")
+        rows = dict(line.split(",", 1) for line in held[f"{info}/RECORD"][0].decode().split())
+        for name, (data, _) in held.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            want(rows.get(name) == ("," if name.endswith("/RECORD") else f"sha256={digest},{len(data)}"), f"the wheel for {kind.npm}: RECORD is wrong on {name}")
+    main_package = unpacked(out / "npm" / f"pdfblood-{number}.tgz")
+    about = json.loads(main_package["package/package.json"][0])
+    want(main_package["package/README.md"][0] == readme, "npm: pdfblood has another README")
+    want(main_package["package/bin/pdfblood.js"][0] == committed("npm/bin/pdfblood.js"), "npm: pdfblood has another launcher")
+    want(about["optionalDependencies"] == {f"pdfblood-{k.npm}": number for k in KINDS} and about["version"] == number, "npm: pdfblood asks for other packages")
+    if wrong:
+        sys.exit("the release is not right:\n  " + "\n  ".join(wrong))
+    return number
+
+
+def not_on_pypi(out: pathlib.Path) -> List[pathlib.Path]:
+    files = sorted((out / "pypi").iterdir())
+    number = files[0].name.split("-")[1]
+    try:
+        with urllib.request.urlopen(f"https://pypi.org/pypi/pdfblood/{number}/json", timeout=30) as answer:
+            there = {one["filename"]: one["digests"]["sha256"] for one in json.load(answer)["urls"]}
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        there = {}
+    for path in files:
+        if there.get(path.name, digest := hashlib.sha256(path.read_bytes()).hexdigest()) != digest:
+            sys.exit(f"PyPI has another {path.name} than this release: do not go on")
+    # the wheels before the source package, which only says that there is no wheel
+    return sorted((p for p in files if p.name not in there), key=lambda p: p.suffix != ".whl")
+
+
 if __name__ == "__main__":
     os.umask(0o022)
     if sys.argv[1:] == ["versions"]:
         print(version())
     elif len(sys.argv) == 5 and sys.argv[1] == "make":
         make(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve(), sys.argv[4])
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == "check":
+        print(check(pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None))
+    elif len(sys.argv) == 3 and sys.argv[1] == "pypi":
+        print("".join(f"{path}\n" for path in not_on_pypi(pathlib.Path(sys.argv[2]).resolve())), end="")
     else:
         sys.exit(__doc__)

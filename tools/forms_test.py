@@ -9,7 +9,7 @@ import sys
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from cli_test import BIN, ROOT, WINDOWS, pdf, stream  # noqa: E402
 
 WORK = ROOT / "build" / "forms"
 failures: list[str] = []
@@ -290,7 +290,8 @@ def bounded() -> None:
     run("pages that share their resources", book(8000, "/Resources 5 0 R", [b"<< /Font " + drawings + b" >>"]), "--flatten", status=4, most=0)
     run("pages that share their content", book(5000, "/Contents 5 0 R", [content]), "--flatten", status=4, most=0)
     run("a book of pages that share a little", book(1000, "/Contents [4 0 R 4 0 R] /Resources << /XObject << /X 4 0 R >> >>", []), "--flatten", status=0, most=2_000_000)
-    run("a long value in one field", simple(["/T (f) /FT /Tx /Ff 4096 /Rect [0 0 500 700]"]), "--set", "f=" + "word " * 20_000, status=0, most=200_000)
+    # Windows takes 32767 characters in a command line
+    run("a long value in one field", simple(["/T (f) /FT /Tx /Ff 4096 /Rect [0 0 500 700]"]), "--set", "f=" + "word " * (6_000 if WINDOWS else 20_000), status=0, most=200_000)
 
 
 def many() -> None:

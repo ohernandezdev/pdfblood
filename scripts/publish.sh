@@ -1,59 +1,109 @@
 #!/usr/bin/env bash
-# Publishes build/release, made by scripts/package.sh from the commit that is checked out. It asks once, for the version.
+# Publishes a finished release, made by scripts/package.sh: on GitHub, npm, PyPI and in the Homebrew tap, in this order.
 #
-#   scripts/publish.sh --dry-run     says what it would do, and does nothing
-#   scripts/publish.sh
+#   scripts/publish.sh --dry-run [RELEASE]     checks everything, says what it would do, and changes nothing
+#   scripts/publish.sh [RELEASE]               RELEASE is build/release when it is not given
 #
-# It can be run again after a failure: what is out already is left as it is. It uses the accounts that `gh`, `npm` and the
-# prompt of twine have; it reads no token itself. docs/releasing.md has the rest.
+# It asks for the version, once, before anything goes out. After that only npm (the second factor, in the browser or as a code) and
+# twine (the PyPI token, which is typed at its prompt, is not shown, and goes into no file, argument or log) ask for something.
+#
+# When it stops halfway, run it again: it looks at what is out, compares that with the files of the release, and goes on from
+# there. It never replaces anything: when something else is out under one of our names it stops. docs/releasing.md has the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dry=
-[ "${1:-}" != --dry-run ] || dry=1
-release=build/release
-version=$(python3 -I scripts/package_files.py versions)
-commit=$(git rev-parse HEAD)
+[ "${1:-}" != --dry-run ] || { dry=1; shift; }
+release=$(cd "${1:-build/release}" && pwd)
 repository=ohernandezdev/pdfblood
-stop() { echo "$1" >&2; exit 1; }
+twine=twine==7.0.0
+stop() { printf '%s\n' "$@" >&2; exit 1; }
 run() { if [ -n "$dry" ]; then echo "would run: $*"; else "$@"; fi; }
+step() { printf '\n== %s\n' "$1"; }
 
 # ---- What has to be true before anything goes out ----
-[ -f "$release/github/SHA256SUMS" ] || stop "run scripts/package.sh first"
-[ -z "$(git status --porcelain)" ] || stop "there are changes that are not in a commit"
-[ "$(cat "$release/commit")" = "$commit" ] || stop "$release was made from $(cat "$release/commit"), not from $commit"
-(cd "$release/github" && sha256sum --check --quiet SHA256SUMS)
-kinds="linux-x64 linux-arm64 darwin-arm64 win32-x64"
-for kind in $kinds; do [ -f "$release/npm/pdfblood-$kind-$version.tgz" ] || stop "there is nothing for $kind in $release"; done
+step "Checks"
 git fetch --quiet origin
-[ -n "$(git branch --remotes --contains "$commit" --list origin/main)" ] || stop "$commit is not on GitHub's main branch"
+version=$(python3 -I scripts/package_files.py check "$release")
+commit=$(cat "$release/commit")
+echo "the release in $release is version $version from $commit, and complete"
+if [ -z "$(git branch --remotes --contains "$commit" --list origin/main)" ]; then
+  [ -n "$dry" ] || stop "$commit is not on GitHub's main branch: push it first"
+  echo "NOT YET: $commit is not on GitHub's main branch; push it first"
+fi
+# GitHub would take a tag that is there, whatever it stands for
+tagged=$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)
+[ -z "$tagged" ] || [ "$tagged" = "$commit" ] || stop "the tag v$version is there already, on another commit: $tagged"
+gh auth status > /dev/null 2>&1 || stop "log in first: gh auth login"
+if ! npm whoami > /dev/null 2>&1; then
+  [ -n "$dry" ] || stop "log in first: npm login"
+  echo "NOT YET: npm is not logged in; run npm login first"
+fi
+
+# npm: what is out of a version, as a checksum. Nothing when it is not there; any other trouble stops here.
+on_npm() { # NAME
+  local answer
+  if answer=$(npm view "$1@$version" dist.integrity --prefer-online --loglevel error 2>&1); then echo "$answer"; return; fi
+  case $answer in *E404*) ;; *) stop "cannot ask npm about $1:" "$answer" ;; esac
+}
+sum_of() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"; }
+names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 pdfblood-win32-x64 pdfblood)
+missing=()
+for name in "${names[@]}"; do
+  out=$(on_npm "$name")
+  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$release/npm/$name-$version.tgz")" ]; then
+    stop "npm has another $name $version than this release: do not go on"
+  fi
+done
+echo "npm: ${#missing[@]} of ${#names[@]} packages are to go out"
+# PyPI: prints the files that are not out; stops when one is another
+to_pypi() { python3 -I scripts/package_files.py pypi "$release"; }
+wheels=$(to_pypi)
+echo "PyPI: $(grep -c . <<< "$wheels" || true) of $(find "$release/pypi" -type f | wc -l) files are to go out"
+
 if [ -z "$dry" ]; then
-  gh auth status > /dev/null || stop "log in first: gh auth login"
-  npm whoami > /dev/null || stop "log in first: npm login"
-  printf 'This publishes version %s on GitHub, npm, PyPI and the Homebrew tap. Type the version to go on: ' "$version"
+  printf '\nThis publishes version %s on GitHub, npm, PyPI and in the Homebrew tap. A version cannot be taken back.\nType the version to go on: ' "$version"
   read -r answer
   [ "$answer" = "$version" ] || stop "nothing was published"
 fi
 
 # ---- GitHub first: the installers, Homebrew, Scoop and winget take their archives from there ----
-if gh release view "v$version" --repo $repository > /dev/null 2>&1; then
-  echo "the release v$version is there already"
-else
-  run gh release create "v$version" --repo $repository --target "$commit" --title "$version" --generate-notes "$release"/github/*
+# As a draft, which nobody else sees, until all files are there
+step "GitHub"
+state=$(gh release view "v$version" --repo $repository --json isDraft --jq .isDraft 2> /dev/null || true)
+if [ -z "$state" ]; then
+  run gh release create "v$version" --repo $repository --draft --target "$commit" --title "$version" --generate-notes
+  state=true
 fi
+if [ "$state" = true ]; then
+  # what a run before this one left half there is sent again
+  run gh release upload "v$version" --repo $repository --clobber "$release"/github/*
+fi
+if [ -z "$dry" ]; then
+  gh release view "v$version" --repo $repository --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort > "${TMPDIR:-/tmp}/pdfblood-assets.$$"
+  (cd "$release/github" && sha256sum -- *) | sort | cmp - "${TMPDIR:-/tmp}/pdfblood-assets.$$" || { rm -f "${TMPDIR:-/tmp}/pdfblood-assets.$$"; stop "the files on GitHub are not those of this release"; }
+  rm -f "${TMPDIR:-/tmp}/pdfblood-assets.$$"
+fi
+if [ "$state" = true ]; then run gh release edit "v$version" --repo $repository --draft=false --latest; else echo "the release v$version is out already, with these files"; fi
 
 # ---- npm: the packages with the programs before the one that asks for them ----
-for name in $(printf 'pdfblood-%s ' $kinds) pdfblood; do
-  if [ -n "$(npm view "$name@$version" version 2> /dev/null)" ]; then
-    echo "$name $version is on npm already"
-  else
-    run npm publish "$release/npm/$name-$version.tgz" --access public
-  fi
+step "npm"
+[ ${#missing[@]} -gt 0 ] || echo "all packages are out already"
+for name in ${missing[@]+"${missing[@]}"}; do
+  run npm publish "$release/npm/$name-$version.tgz" --access public || stop "npm did not take $name. Run this again to go on from here"
 done
 
-# ---- PyPI: it asks for an API token ----
-run uvx twine upload --skip-existing "$release"/pypi/*
+# ---- PyPI ----
+step "PyPI"
+if [ -z "$wheels" ]; then echo "all files are out already"; else
+  echo "twine asks for the API token now. Paste it there: it is not shown, and is not kept"
+  mapfile -t files <<< "$wheels"
+  # no settings from files, the keyring or the environment: the token comes from the prompt and from nowhere else
+  run env -u TWINE_PASSWORD -u TWINE_USERNAME -u TWINE_REPOSITORY -u TWINE_REPOSITORY_URL PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring \
+    uvx --quiet "$twine" upload --config-file /dev/null --username __token__ "${files[@]}" || stop "PyPI did not take all files. Run this again to go on from here"
+fi
 
 # ---- The Homebrew tap ----
+step "Homebrew"
 if [ -n "$dry" ]; then
   echo "would put $release/homebrew/pdfblood.rb in Formula/ of ohernandezdev/homebrew-tap and push it"
 else
@@ -62,6 +112,13 @@ else
   gh repo clone ohernandezdev/homebrew-tap "$tap" -- --quiet --depth 1
   cp "$release/homebrew/pdfblood.rb" "$tap/Formula/"
   git -C "$tap" add Formula/pdfblood.rb
-  git -C "$tap" diff --cached --quiet || { git -C "$tap" commit --quiet -m "pdfblood $version" && git -C "$tap" push --quiet; }
+  if git -C "$tap" diff --cached --quiet; then echo "the tap has this formula already"; else
+    git -C "$tap" commit --quiet -m "pdfblood $version"
+    git -C "$tap" push --quiet
+    echo "the tap has the formula of $version"
+  fi
 fi
-echo "Scoop and winget: see docs/releasing.md"
+
+step "By hand, when you like"
+echo "Scoop: put $release/scoop/pdfblood.json in bucket/ of ohernandezdev/scoop-bucket"
+echo "winget: a pull request to microsoft/winget-pkgs with the files of $release/winget"
