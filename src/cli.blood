@@ -11,6 +11,7 @@ pub const COMMAND_INFO: u8 = 4
 pub const COMMAND_INSPECT: u8 = 5
 pub const COMMAND_MARKDOWN: u8 = 6
 pub const COMMAND_READ: u8 = 7
+pub const COMMAND_IMAGES: u8 = 8
 
 pub const FORMAT_PLAIN: u8 = 0
 pub const FORMAT_JSON: u8 = 1
@@ -45,6 +46,13 @@ pub struct Options {
     find: str = ""
     /// `inspect` decodes the pictures and looks for writing in them.
     look: bool = false
+    /// Where the output goes, a file or a directory; empty when not said.
+    output: std.path.OsPath = std.path.OsPath.new()
+    /// Files that are there may be replaced.
+    force: bool = false
+    /// `images`: smaller pictures are left out.
+    least_width: u64 = 0
+    least_height: u64 = 0
 }
 
 pub const USAGE: str = """
@@ -59,6 +67,7 @@ pub const USAGE: str = """
       markdown   headings, paragraphs, lists and tables as Markdown
       inspect    what each page holds: text, scan, mixed or empty; whether it needs OCR
       info       encryption, page count and page sizes, as JSON
+      images     writes the pictures of the pages into a directory: images FILE -o DIR
 
     commands that write a new PDF, and never change the ones they read:
       merge      A.pdf [--pages SPEC] B.pdf [--pages SPEC]... -o OUT.pdf
@@ -95,6 +104,9 @@ pub const USAGE: str = """
       --max-memory SIZE      the most memory to use, such as 512M or 4G (default: 2G, more for files over
                              340 MB, never over three quarters of the machine's); 0 for no limit
       --look                 inspect: look for writing in the pictures too (slower)
+      -o, --output DIR       images: where the pictures go
+      --min-size N or WxH    images: leave out pictures with fewer pixels across or down
+      --force                replace files that are there
       --recursive            look into the directories inside a directory
       --licenses             licences and notices
       --version, --help
@@ -488,8 +500,8 @@ priv fn parse_compat(value: str) -> Rules fails { PdfError } {
 }
 
 priv fn command_of(name: str) -> Option<u8> {
-    let names: [str; 8] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read"]
-    for i in 0u64..8 {
+    let names: [str; 9] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images"]
+    for i in 0u64..9 {
         if names[i] == name {
             return .Some(i.to_u8())
         }
@@ -538,6 +550,19 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             o.files.push(std.path.OsPath.from_bytes(raw))
             continue
         }
+        // a path can hold any bytes
+        if same_bytes(raw, "-o") || same_bytes(raw, "--output") {
+            if i >= args.len() || args[i].len() == 0 {
+                fail usage_error("-o needs a value")
+            }
+            o.output = std.path.OsPath.from_bytes(args[i].view_of())
+            i += 1
+            continue
+        }
+        if std.bytes.starts_with(raw, b"--output=") && raw.len() > 9 {
+            o.output = std.path.OsPath.from_bytes(raw[9..])
+            continue
+        }
         let arg = std.text.from_utf8_lossy(raw)
         if arg == "--" {
             only_files = true
@@ -567,10 +592,14 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             o.look = true
             continue
         }
-        let valued: [str; 9] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find", "--max-memory"]
+        if arg == "--force" {
+            o.force = true
+            continue
+        }
+        let valued: [str; 10] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find", "--max-memory", "--min-size"]
         let which: Option<u64> = .None
         let value: str = ""
-        for k in 0u64..9 {
+        for k in 0u64..10 {
             if arg == valued[k] {
                 if i >= args.len() {
                     fail usage_error("$arg needs a value")
@@ -629,6 +658,15 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                         fail usage_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit")
                     }
                     o.max_memory = .Some(n)
+                } else if k == 9 {
+                    let sides = value.split("x")
+                    let across = parse_count(sides[0]) ?? 0
+                    let down = if sides.len() == 2 { parse_count(sides[1]) ?? 0 } else { across }
+                    if across == 0 || down == 0 || sides.len() > 2 {
+                        fail usage_form("--min-size takes a number of pixels, or two such as 200x100", "pdfblood images FILE -o DIR --min-size 50")
+                    }
+                    o.least_width = across
+                    o.least_height = down
                 } else {
                     let n = parse_count(value) ?? 0
                     if n == 0 || n > 256 {
@@ -663,6 +701,16 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
         }
     } else if for_read {
         fail usage_error("--find and --max-bytes are for read")
+    }
+    if o.command == COMMAND_IMAGES {
+        if o.output.len() == 0 {
+            fail usage_form("images needs a directory to write to", "pdfblood images FILE -o DIR")
+        }
+        if csv || layout || strategy.len() > 0 || set_names.len() > 0 || o.crop is .Some(_) || o.look {
+            fail usage_form("images takes only -o, --pages, --min-size, --force, --json and --jsonl", "pdfblood images FILE -o DIR")
+        }
+    } else if o.output.len() > 0 || o.force || o.least_width > 0 {
+        fail usage_error("-o, --force and --min-size are for images")
     }
     if (json && csv) || (jsonl && (json || csv)) {
         fail usage_error("choose one of --json, --jsonl and --csv")

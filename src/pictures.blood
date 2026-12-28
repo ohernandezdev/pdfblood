@@ -11,7 +11,7 @@ const CANVAS_WORK: u64 = 4
 /// Samples painted on one page: forty times over a large one.
 const MAX_PAINTED: u64 = 60_000_000
 
-/// Averages rows of grey samples down by a whole number.
+/// Averages rows of grey samples down by a whole number, or packs those of two kinds into bits.
 pub struct Shrink {
     width: u64
     factor: u64
@@ -19,6 +19,8 @@ pub struct Shrink {
     rows: u64
     sums: Vec<u32>
     data: Vec<u8>
+    /// Rows of bits, the first in the highest place, 1 for a sample that is not 0; each row has whole bytes.
+    pack: bool = false
 }
 
 pub fn Shrink.new(width: u64, factor: u64) -> Shrink {
@@ -26,7 +28,53 @@ pub fn Shrink.new(width: u64, factor: u64) -> Shrink {
     Shrink { width, factor, out_width, rows: 0, sums: Vec.filled(out_width, 0u32), data: [] }
 }
 
+/// For rows of bits.
+pub fn Shrink.packing(width: u64) -> Shrink {
+    Shrink { width, factor: 1, out_width: (width + 7) / 8, rows: 0, sums: [], data: [], pack: true }
+}
+
+/// Adds a row of bits that are `ground` but for the runs of the opposite between places 0 and 1, 2 and 3 and so on.
+pub fn Shrink.add_runs(mut s: Shrink, changes: Vec<u32>, ground: bool) {
+    let base = s.data.len()
+    let fill: u8 = if ground { 255 } else { 0 }
+    s.data.resize_u8(base + s.out_width, fill)
+    let i: u64 = 0
+    while i < changes.len() {
+        let from = std.num.min(changes[i].to_u64(), s.width)
+        let to = if i + 1 < changes.len() { std.num.min(changes[i + 1].to_u64(), s.width) } else { s.width }
+        i += 2
+        if from >= to {
+            continue
+        }
+        let first = from / 8
+        let last = (to - 1) / 8
+        let head: u8 = 0xffu8 >> (from % 8).to_u8()
+        let tail: u8 = 0xffu8 << (7 - (to - 1) % 8).to_u8()
+        if first == last {
+            s.data[base + first] ^= head & tail
+            continue
+        }
+        s.data[base + first] ^= head
+        for k in first + 1..last {
+            s.data[base + k] = ~fill
+        }
+        s.data[base + last] ^= tail
+    }
+    s.rows += 1
+}
+
 pub fn Shrink.add_row(mut s: Shrink, row: [u8]) {
+    if s.pack {
+        for k in 0..s.out_width {
+            let bits: u8 = 0
+            for i in 8 * k..std.num.min(8 * k + 8, s.width) {
+                bits |= if row[i] != 0 { 0x80u8 >> (i % 8).to_u8() } else { 0 }
+            }
+            s.data.push(bits)
+        }
+        s.rows += 1
+        return
+    }
     if s.factor == 1 {
         s.data.append_copy(row[0..s.width].to_vec())
         s.rows += 1
@@ -341,7 +389,7 @@ priv fn grey_of(mut doc: Document, object: u32, least: u64, mut cramped: bool) -
             byte_align: doc.objs.boolean(doc.get(parameters, "EncodedByteAlign")) ?? false,
             marked: doc.objs.boolean(doc.get(parameters, "EndOfLine")) ?? false,
         }
-        fax_rows(stream.data.view_of(), options, mut doc.looks_left, mut s)
+        let _ = fax_rows(stream.data.view_of(), options, mut doc.looks_left, mut s)
         let .Some(grey) = Shrink.finish(move s) else { return .None }
         doc.tone(mut grey, object, stencil, inverted)
         return .Some(grey)
