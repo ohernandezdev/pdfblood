@@ -1,0 +1,378 @@
+// The same person, and the same number, in other places. A name that was found once is looked for everywhere: in full either
+// way round, with initials, in capitals, over the end of a line, and the surname alone. A number that only its label told is
+// looked for without one. What the user names is looked for as it is, whatever stands between its parts.
+namespace pdfblood
+
+/// Names and values that are carried through a file.
+const MOST_CARRIED: u64 = 100_000
+
+priv struct CarriedWord {
+    hash: u64
+    first: u8
+    long: u32
+}
+
+/// A name in its words, the surname apart.
+priv struct CarriedName {
+    kind: u8
+    given: Vec<CarriedWord>
+    surname: CarriedWord
+    /// Its surname alone can be told: what announced it says that a person is named, and it is no short word in capitals.
+    clear: bool
+    /// The first find of it, as the place of its part and of the hit in it; none for what the user gave.
+    origin: Option<(u32, u32)>
+}
+
+/// Letters and digits in a row, without what stands between them.
+priv struct CarriedValue {
+    kind: u8
+    packed: Vec<u8>
+    /// The text in small letters, when it has letters that have no plain form.
+    exact: str
+    given: bool
+}
+
+pub struct Carried {
+    names: Vec<CarriedName> = []
+    values: Vec<CarriedValue> = []
+    /// By surname, by first name, and values by their first letters: places from 1, and the next of the same.
+    surnames: Map<u64, u32> = Map.new()
+    next_surname: Vec<u32> = []
+    firsts: Map<u64, u32> = Map.new()
+    heads: Map<u64, u32> = Map.new()
+    next_head: Vec<u32> = []
+    known: Map<u64, bool> = Map.new()
+}
+
+priv fn head_hash(packed: [u8]) -> u64 {
+    let h = HASH_START
+    for i in 0..std.num.min(packed.len(), 2) {
+        h = mix(h, packed[i])
+    }
+    h
+}
+
+/// Letters and digits in small letters.
+priv fn PiiText.small(t: PiiText, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..to {
+        let b = t.norm[i]
+        if is_letter_or_digit(b) || b == OTHER_LETTER {
+            out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+        }
+    }
+    out
+}
+
+/// Keeps a value to look for; false when there is nothing in it to find.
+priv fn Carried.add_value(mut c: Carried, t: PiiText, from: u64, to: u64, kind: u8, given: bool) -> bool {
+    let packed = t.small(from, to)
+    if packed.len() == 0 || c.values.len() >= MOST_CARRIED {
+        return false
+    }
+    let mark = std.hash.xxh64(packed.view_of(), 7 + (if given { 1 } else { 0 }))
+    if c.known.contains(mark) {
+        return true
+    }
+    c.known.insert(mark, true)
+    let other = std.bytes.find_byte(packed.view_of(), 0, packed.len(), OTHER_LETTER) < packed.len()
+    let n = c.values.len().to_u32()
+    let head = head_hash(packed.view_of())
+    c.next_head.push(c.heads.lookup(head) ?? 0)
+    c.heads.insert(head, n + 1)
+    c.values.push(CarriedValue { kind, packed, exact: if other { std.text.lower(t.value(from, to)) } else { "" }, given })
+    true
+}
+
+/// Keeps a name of at least one long word.
+priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, to: u64, kind: u8, clear: bool, origin: Option<(u32, u32)>) {
+    let words: Vec<CarriedWord> = []
+    let swapped = false
+    let k = s.token_at(from)
+    while k < s.tokens.len() && s.tokens[k].to.to_u64() <= to {
+        let w = s.tokens[k]
+        k += 1
+        if x.particles.contains(w.hash) || x.endings.contains(w.hash) && words.len() > 1 || x.titles.contains(w.hash) && words.len() == 0 {
+            continue
+        }
+        let head = s.t.norm[w.from.to_u64()]
+        words.push(CarriedWord { hash: w.hash, first: if head >= 'A' && head <= 'Z' { head + 32 } else { head }, long: w.to - w.from })
+        if words.len() == 1 && s.t.byte_at(w.to.to_u64()) == ',' && w.to.to_u64() < to {
+            swapped = true
+        }
+    }
+    if words.len() == 0 || words.len() > 6 || c.names.len() >= MOST_CARRIED {
+        return
+    }
+    let at = if swapped { 0 } else { words.len() - 1 }
+    let surname = words[at].clone()
+    let given: Vec<CarriedWord> = []
+    let mark = surname.hash
+    for i in 0..words.len() {
+        if i != at {
+            given.push(words[i].clone())
+            mark = mark.wrapping_mul(31) ^ words[i].hash
+        }
+    }
+    if surname.long < 2 || c.known.contains(mark) {
+        return
+    }
+    c.known.insert(mark, true)
+    let n = c.names.len().to_u32()
+    c.next_surname.push(c.surnames.lookup(surname.hash) ?? 0)
+    c.surnames.insert(surname.hash, n + 1)
+    if given.len() > 0 && given[0].long > 2 && !c.firsts.contains(given[0].hash) {
+        c.firsts.insert(given[0].hash, n + 1)
+    }
+    c.names.push(CarriedName { kind, given, surname, clear, origin })
+}
+
+/// Takes what the user named: as a text, and as a name when it looks like one.
+pub fn Carried.give(mut c: Carried, x: PiiLexicon, text: str) {
+    let s = PiiSheet.new(x, string_pii_text(std.bytes.of_str(text).view_of()))
+    let n = s.t.norm.len()
+    let _ = c.add_value(s.t, 0, n, PII_TEXT, true)
+    let plain = s.tokens.len() >= 2 && s.tokens.len() <= 5
+    for w in s.tokens {
+        plain = plain && w.form & TOKEN_LETTERS != 0 && w.form & TOKEN_DIGITS == 0 && w.form & TOKEN_CAPITAL != 0
+    }
+    if plain {
+        c.add_name(x, s, 0, n, PII_TEXT, true, .None)
+    }
+}
+
+/// Takes what was found in one text: names, and numbers that would not be known without their label.
+pub fn Carried.learn(mut c: Carried, x: PiiLexicon, s: PiiSheet, hits: Vec<PiiHit>, part: u32) {
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.sure < SURE_MEDIUM {
+            continue
+        }
+        if h.kind == PII_NAME || h.kind == PII_MINOR {
+            c.add_name(x, s, h.from.to_u64(), h.to.to_u64(), h.kind, h.sure == SURE_HIGH || h.phrase != NO_PHRASE && phrase_is_one_of(x.phrases[h.phrase.to_u64()].text, TITLE_PHRASES), .Some((part, i.to_u32())))
+        } else if h.kind <= PII_DEVICE && h.how & (HOW_AFTER | HOW_UNDER | HOW_CHECK | HOW_FORM) != 0 {
+            let packed = s.t.small(h.from.to_u64(), h.to.to_u64())
+            let digits: u64 = 0
+            for b in packed {
+                digits += if is_digit(b) { 1 } else { 0 }
+            }
+            // shorter ones stand everywhere by chance
+            if packed.len() >= 6 && digits >= 4 {
+                let _ = c.add_value(s.t, h.from.to_u64(), h.to.to_u64(), h.kind, false)
+            }
+        }
+    }
+}
+
+/// What stands between two words of a name: blanks, a line's end, commas, full stops, dashes and underscores, at most four.
+priv fn PiiSheet.beside(s: PiiSheet, k: u64) -> bool {
+    let from = s.tokens[k].to.to_u64()
+    let to = s.tokens[k + 1].from.to_u64()
+    if to > from + 4 {
+        return false
+    }
+    for i in from..to {
+        let b = s.t.norm[i]
+        if !(b == ' ' || b == '\n' || b == ',' || b == '.' || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether word `k` is this word of a name, or its initial.
+priv fn PiiSheet.is_word(s: PiiSheet, k: u64, w: CarriedWord) -> bool {
+    let own = s.tokens[k]
+    if own.hash == w.hash {
+        return true
+    }
+    let head = s.t.norm[own.from.to_u64()]
+    own.to - own.from == 1 && (head == w.first || head + 32 == w.first) && own.form & TOKEN_CAPITAL != 0
+}
+
+/// Looks for all that is carried in one text, and adds it to its finds. `origins` gets the names that the new ones repeat.
+pub fn Carried.spread(c: Carried, x: PiiLexicon, s: PiiSheet, mut hits: Vec<PiiHit>, mut origins: Map<u32, (u32, u32)>) {
+    let n = s.tokens.len()
+    if c.values.len() == 0 && c.names.len() == 0 {
+        return
+    }
+    let found: Vec<PiiHit> = []
+    for k in 0..n {
+        let w = s.tokens[k]
+        let from = w.from.to_u64()
+        if c.values.len() > 0 {
+            let head: [u8; 2] = [0, 0]
+            let have: u64 = 0
+            let i = from
+            while have < 2 && i < s.t.norm.len() && i < from + 6 {
+                let b = s.t.norm[i]
+                if is_letter_or_digit(b) || b == OTHER_LETTER {
+                    head[have] = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+                    have += 1
+                }
+                i += 1
+            }
+            let next = if have > 0 { c.heads.lookup(head_hash(head[0..have])) ?? 0 } else { 0 }
+            while next > 0 {
+                let v = c.values[next.to_u64() - 1]
+                next = c.next_head[next.to_u64() - 1]
+                if s.value_end(k, v) is .Some(to) {
+                    found.push(PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE })
+                }
+            }
+        }
+        if c.names.len() == 0 || w.form & TOKEN_LETTERS == 0 {
+            continue
+        }
+        // a word that a line's end cuts: Ro-, e
+        let hash = w.hash
+        let last = k
+        let at = c.surnames.lookup(hash) ?? 0
+        if at == 0 && k + 1 < n && s.tokens[k + 1].from == w.to + 2 && s.t.norm[w.to.to_u64()] == '-' && s.t.norm[w.to.to_u64() + 1] == '\n' {
+            hash = HASH_START
+            for b in s.t.small(from, s.tokens[k + 1].to.to_u64()) {
+                hash = mix(hash, b)
+            }
+            last = k + 1
+            at = c.surnames.lookup(hash) ?? 0
+        }
+        if at > 0 {
+            let best: Option<PiiHit> = .None
+            let which: u32 = 0
+            while at > 0 {
+                let name = c.names[at.to_u64() - 1]
+                let first = at - 1
+                at = c.next_surname[at.to_u64() - 1]
+                if s.around(x, k, last, name) is .Some(h) {
+                    if best is .None || best is .Some(b) && (h.sure > b.sure || h.sure == b.sure && h.to - h.from > b.to - b.from) {
+                        best = .Some(h)
+                        which = first
+                    }
+                }
+            }
+            if best is .Some(h) {
+                found.push(h)
+                if c.names[which.to_u64()].origin is .Some(o) {
+                    origins.insert(h.from, o)
+                }
+            }
+        } else if c.firsts.lookup(w.hash) is .Some(first) {
+            // a first name alone is a guess
+            if w.form & TOKEN_CAPITAL != 0 {
+                let name = c.names[first.to_u64() - 1]
+                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: SURE_LOW, how: HOW_SAME, phrase: NO_PHRASE })
+            }
+        }
+    }
+    for h in found {
+        hits.push(h)
+    }
+    settle_hits(mut hits)
+}
+
+/// The end of a value that begins with word `k`, whatever signs stand between its letters.
+priv fn PiiSheet.value_end(s: PiiSheet, k: u64, v: CarriedValue) -> Option<u64> {
+    let i = s.tokens[k].from.to_u64()
+    let from = i
+    let done: u64 = 0
+    let apart: u64 = 0
+    while done < v.packed.len() {
+        if i >= s.t.norm.len() || apart > 3 {
+            return .None
+        }
+        let b = s.t.norm[i]
+        i += 1
+        if !is_letter_or_digit(b) && b != OTHER_LETTER {
+            // cells of a table are not one value
+            apart += if b == '\t' && !v.given { 4 } else { 1 }
+            continue
+        }
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != v.packed[done] {
+            return .None
+        }
+        apart = 0
+        done += 1
+    }
+    let next = s.t.byte_at(i)
+    if is_letter_or_digit(next) || next == OTHER_LETTER {
+        return .None
+    }
+    if v.exact.len() > 0 && std.text.lower(s.t.value(from, i)) != v.exact {
+        return .None
+    }
+    .Some(i)
+}
+
+/// Whether the words around one are in capitals too, so that its own say nothing.
+priv fn PiiSheet.all_capitals(s: PiiSheet, k: u64) -> bool {
+    let run = s.t.runs[s.t.run_at(s.tokens[k].from.to_u64())]
+    for i in run.from.to_u64()..run.to.to_u64() {
+        let b = s.t.norm[i]
+        if b >= 'a' && b <= 'z' {
+            return false
+        }
+    }
+    true
+}
+
+/// The name around its surname in words `k` to `last`: the first names before it, or after a comma.
+priv fn PiiSheet.around(s: PiiSheet, x: PiiLexicon, k: u64, last: u64, name: CarriedName) -> Option<PiiHit> {
+    let n = s.tokens.len()
+    let w = s.tokens[k]
+    let from = k
+    let to = last
+    let matched: u64 = 0
+    let written: u64 = 0
+    // backwards through given names, initials and particles
+    let j = k
+    while j > 0 && k - j < 5 && s.beside(j - 1) {
+        let p = s.tokens[j - 1]
+        let own = false
+        for g in name.given {
+            own = own || s.is_word(j - 1, g)
+        }
+        // a middle initial that the first place did not have
+        let initial = p.to - p.from == 1 && p.form & TOKEN_CAPITAL != 0
+        if own {
+            matched += 1
+            written += if p.to - p.from > 1 { 1 } else { 0 }
+            from = j - 1
+        } else if !initial && !(x.particles.contains(p.hash) && p.form & TOKEN_CAPITAL == 0) {
+            break
+        }
+        j -= 1
+    }
+    if matched == 0 {
+        // "Roe, Jane M."
+        let i = last
+        while i + 1 < n && i - last < 3 && s.beside(i) {
+            let p = s.tokens[i + 1]
+            let own = false
+            for g in name.given {
+                own = own || s.is_word(i + 1, g)
+            }
+            let initial = p.to - p.from == 1 && p.form & TOKEN_CAPITAL != 0 && matched > 0
+            if !own && !initial {
+                break
+            }
+            matched += if own { 1 } else { 0 }
+            written += if own && p.to - p.from > 1 { 1 } else { 0 }
+            to = i + 1
+            i += 1
+        }
+    }
+    let capital = w.form & TOKEN_CAPITAL != 0
+    let titled = from > 0 && x.titles.contains(s.tokens[from - 1].hash) && s.tokens[from - 1].form & TOKEN_CAPITAL != 0 && s.beside(from - 1)
+    let sure = if written > 0 {
+        SURE_MEDIUM
+    } else if !capital {
+        // roe in small letters is part of a word or an address
+        return .None
+    } else if matched > 0 || titled {
+        SURE_MEDIUM
+    } else {
+        let next = last + 1 < n && s.gap(last) == 0 && (x.streets.lookup(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
+        if next || !name.clear || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+    }
+    .Some(PiiHit { from: s.tokens[from].from, to: s.tokens[to].to, kind: name.kind, sure, how: HOW_SAME, phrase: NO_PHRASE })
+}

@@ -1,0 +1,183 @@
+// Names of people. No rule tells a name, and no model is in the program: names are taken from the places that say so, such as
+// `Patient:`, `Dear Mr.`, the lines under a letter or the head of a court case. All of them are proposals.
+namespace pdfblood
+
+const NAME_WORDS: u64 = 5
+/// Words that end the name of an organisation.
+const FIRM_WORDS: [str; 34] = ["inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church"]
+/// Parties of a case: the name can stand before the word.
+const PARTY_WORDS: [str; 11] = ["plaintiff", "defendant", "petitioner", "respondent", "claimant", "debtor", "affiant", "deponent", "declarant", "decedent", "minor"]
+/// Phrases of one word after which a surname alone is a name.
+const TITLE_PHRASES: [str; 7] = ["mr", "mrs", "ms", "miss", "dr", "hon", "honorable"]
+/// Phrases that ask for one part of a name.
+const PART_PHRASES: [str; 14] = ["first name", "last name", "middle name", "surname", "family name", "maiden name", "given name", "given names", "mothers maiden name", "your first name and middle initial", "your first name and initial", "employees first name and initial", "spouses first name", "maiden"]
+/// Common words that are followed only where a colon stands after them.
+const PROSE_PHRASES: [str; 16] = ["by", "from", "to", "cc", "re", "parent", "child", "member", "son", "daughter", "brother", "sister", "husband", "wife", "beneficiary", "recipient"]
+const CLOSING_PHRASES: [str; 10] = ["sincerely", "respectfully", "respectfully submitted", "very truly yours", "yours truly", "sincerely yours", "regards", "best regards", "kind regards", "signature"]
+
+@derive(Copy)
+pub struct NameForm {
+    /// After a word that is no clear label: every word has to look like one of a name.
+    strict: bool
+    /// One word is enough.
+    single: bool
+    /// A comma can stand after the surname, with the first name behind it.
+    comma: bool
+}
+
+pub fn phrase_is_one_of(phrase: str, list: [str]) -> bool {
+    for one in list {
+        if one == phrase {
+            return true
+        }
+    }
+    false
+}
+
+/// The last word of a name that begins with word `k`.
+pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Option<u64> {
+    let n = s.tokens.len()
+    let j = k
+    let words: u64 = 0
+    let letters: u64 = 0
+    let doubtful: u64 = 0
+    let commas: u64 = 0
+    let last: Option<u64> = .None
+    while j < n && words < NAME_WORDS {
+        let w = s.tokens[j]
+        let long = (w.to - w.from).to_u64()
+        if j > k {
+            let from = s.tokens[j - 1].to.to_u64()
+            let gap = s.t.norm.view_of()[from..w.from.to_u64()]
+            if gap.len() > 3 {
+                break
+            }
+            let broken = false
+            let comma = false
+            for b in gap {
+                comma = comma || b == ','
+                broken = broken || !(b == ' ' || b == ',' || b == '.' || b == '-' || b == '\'' || b == '"' || b == '(' || b == ')') && !(b == '\n' && gap[0] == '-')
+            }
+            // a full stop after more than a short form ends a sentence
+            let stop = gap[0] == '.' && s.tokens[j - 1].to - s.tokens[j - 1].from > 2 && !x.endings.contains(s.tokens[j - 1].hash)
+            if broken || stop {
+                break
+            }
+            if comma {
+                if x.endings.contains(w.hash) {
+                    last = .Some(j)
+                    j += 1
+                    continue
+                }
+                commas += 1
+                // "Roe, Jane": one comma, after the surname
+                if commas > 1 || words > 2 || !form.comma {
+                    break
+                }
+            }
+        }
+        if w.form & TOKEN_LETTERS == 0 || w.form & TOKEN_DIGITS != 0 {
+            break
+        }
+        if j > k && x.endings.contains(w.hash) && w.form & TOKEN_CAPITAL != 0 && words >= 2 {
+            last = .Some(j)
+            j += 1
+            continue
+        }
+        if x.particles.contains(w.hash) && w.form & TOKEN_CAPITAL == 0 && words > 0 {
+            j += 1
+            continue
+        }
+        if w.form & TOKEN_CAPITAL == 0 {
+            break
+        }
+        if long > 1 {
+            if is_one_of(w.hash, FIRM_WORDS) {
+                return .None
+            }
+            if j > k && s.begins_label(j) {
+                break
+            }
+            // "WASHINGTON DC"
+            if long == 2 && w.form & TOKEN_ALL_CAPITALS != 0 && x.states.lookup(w.hash) == .Some(true) && words > 0 {
+                return .None
+            }
+            if x.no_name.contains(w.hash) {
+                // "April Jones", "Grant Wood": one such word in a name that a label announces
+                if form.strict || x.months.contains(w.hash) && words > 0 {
+                    break
+                }
+                doubtful += 1
+                if doubtful > 1 {
+                    break
+                }
+            }
+            letters = std.num.max(letters, long)
+        }
+        words += 1
+        last = .Some(j)
+        j += 1
+    }
+    let .Some(end) = last else { return .None }
+    // what goes on in small letters is a sentence or a title
+    if words < 2 && !form.single || letters < 2 || words <= doubtful {
+        return .None
+    }
+    // FAA, USDA
+    if words == 1 && s.tokens[k].form & TOKEN_ALL_CAPITALS != 0 && letters <= 4 && form.strict {
+        return .None
+    }
+    .Some(end)
+}
+
+/// Whether the word before `Dr` makes a street of it.
+pub fn PiiSheet.is_drive(s: PiiSheet, k: u64) -> bool {
+    k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tokens[k - 1].to.to_u64()] == ' ' && s.tokens[k - 1].form & TOKEN_CAPITAL != 0
+}
+
+/// Names that stand before what tells them: the parties of a case, and "Jane Roe, a minor".
+pub fn PiiSheet.names_before(s: PiiSheet, x: PiiLexicon, l: PiiLabel, first: u64, mut hits: Vec<PiiHit>) {
+    let phrase = x.phrases[l.phrase.to_u64()].text.clone()
+    if !phrase_is_one_of(phrase, PARTY_WORDS) || first == 0 {
+        return
+    }
+    let last = first - 1
+    // "a minor", "the Plaintiff": only the first is said of the name before it
+    if s.tokens[last].hash == word_hash("a") && last > 0 {
+        last -= 1
+    }
+    let gap = s.t.norm.view_of()[s.tokens[last].to.to_u64()..l.from.to_u64()]
+    if gap.len() > 6 || std.bytes.find_byte(gap, 0, gap.len(), ',') >= gap.len() {
+        return
+    }
+    // from the start of the line it is on, or of the sentence
+    let k = last
+    while k > 0 && last - k < NAME_WORDS + 1 && s.gap(k - 1) == 0 {
+        k -= 1
+    }
+    while k <= last {
+        if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) {
+            if end == last {
+                hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[end].to, kind: if phrase == "minor" { PII_MINOR } else { PII_NAME }, sure: SURE_MEDIUM, how: HOW_BEFORE, phrase: l.phrase })
+                return
+            }
+        }
+        k += 1
+    }
+}
+
+/// `/s/ Jane Roe`: what courts take for a signature.
+pub fn PiiSheet.signatures(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    for k in 0..s.tokens.len() {
+        let w = s.tokens[k]
+        if w.to - w.from != 1 || w.hash != word_hash("s") || w.from == 0 || s.t.norm[w.from.to_u64() - 1] != '/' || s.t.byte_at(w.to.to_u64()) != '/' || k + 1 >= s.tokens.len() {
+            continue
+        }
+        if s.tokens[k + 1].from - w.to > 6 {
+            continue
+        }
+        if s.name(x, k + 1, NameForm { strict: false, single: false, comma: true }) is .Some(end) {
+            hits.push(PiiHit { from: s.tokens[k + 1].from, to: s.tokens[end].to, kind: PII_NAME, sure: SURE_HIGH, how: HOW_SIGNED, phrase: NO_PHRASE })
+        }
+    }
+}

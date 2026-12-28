@@ -1,0 +1,340 @@
+// The texts of a file that stand on no page: values of fields, notes, bookmarks, metadata, attached files, alternate texts, links
+// and scripts. Every string that can be reached from the catalog is looked at, whatever its key: a key that nobody thought of
+// is as good a place for a name as any.
+namespace pdfblood
+
+/// A string of the file, or the data of a stream when `path` is empty.
+pub struct FileText {
+    text: str
+    place: u8
+    page: u64 = NO_PAGE
+    object: u32
+    path: str
+    /// What the file calls it, to be read as a label before it.
+    label: str = ""
+}
+
+pub struct FileTexts {
+    list: Vec<FileText> = []
+    unread: Vec<UnreadPlace> = []
+    bytes: u64 = 0
+    /// A limit was reached: some were not looked at.
+    limited: bool = false
+    damaged: bool = false
+}
+
+/// The most text of this kind that is held, and the longest of one string or stream.
+const MOST_FILE_TEXT: u64 = 67_108_864
+const LONGEST_FILE_TEXT: u64 = 16_777_216
+const MOST_STRINGS: u64 = 1_000_000
+
+priv struct TextNode {
+    h: u32
+    object: u32
+    place: u8
+    page: u64
+    path: str
+    label: str
+    depth: u32
+}
+
+/// Keys whose values are no text, or lead back, or are read as pages.
+const PASSED_KEYS: [str; 32] = [
+    "Parent", "P", "Pg", "Font", "FontDescriptor", "ColorSpace", "Resources", "DR", "ToUnicode", "Encoding", "CharProcs", "ID", "Pages", "StructParent", "ParentTree", "OutputIntents", "Popup", "IRT", "Dest", "Rect",
+    "QuadPoints", "InkList", "Prev", "Last", "AP", "DA", "DS", "Cert", "ByteRange", "Thumb", "Filter", "DecodeParms",
+]
+
+/// Where a string is, by its key and where that stands.
+priv fn text_place(place: u8, key: [u8]) -> u8 {
+    if same_bytes(key, "JS") {
+        IN_SCRIPT
+    } else if same_bytes(key, "URI") {
+        IN_LINK
+    } else if same_bytes(key, "Alt") || same_bytes(key, "ActualText") || same_bytes(key, "E") && place == IN_TAGS {
+        IN_TAGS
+    } else if same_bytes(key, "UF") || same_bytes(key, "F") && place != IN_FIELD || same_bytes(key, "Desc") {
+        IN_ATTACHMENT
+    } else {
+        place
+    }
+}
+
+/// Whether bytes are text: UTF-8, or one byte a letter, with next to no control characters.
+priv fn is_plain_text(d: [u8]) -> bool {
+    let odd: u64 = 0
+    let n = std.num.min(d.len(), 65536)
+    for i in 0..n {
+        let b = d[i]
+        if b == 0 {
+            return false
+        }
+        if b < 32 && b != '\n' && b != '\r' && b != '\t' && b != 12 {
+            odd += 1
+        }
+    }
+    odd * 100 <= n
+}
+
+/// The text of a file that is attached, or of a script; empty when it is none.
+priv fn stream_words(d: [u8]) -> str {
+    if is_utf16(d) {
+        return if from_utf16(d[0..d.len() - d.len() % 2]) is .Some(plain) { std.text.from_utf8_lossy(plain.view_of()) } else { "" }
+    }
+    if !is_plain_text(d) {
+        return ""
+    }
+    // letters of one byte stay one character each
+    if d.is_valid_utf8() { std.text.from_utf8_lossy(d) } else { text_up_to(d, LONGEST_FILE_TEXT) }
+}
+
+/// XML with a blank for every sign of its tags, so that places in it stay what they are; values of attributes stay.
+priv fn without_tags(text: str, attributes: bool) -> str {
+    let out: Vec<u8> = []
+    let inside = false
+    let quote: u8 = 0
+    let label: u64 = 0
+    let words = "author:    "
+    let bytes = std.bytes.of_str(text)
+    let passed: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if i <= passed && passed > 0 {
+            if b < 0x80 || b >= 0xc0 {
+                out.push(' ')
+            }
+            continue
+        }
+        if attributes && inside && quote == 0 && b == 'x' && bytes.view_of()[i..].starts_with(b"xmlns") {
+            // names of vocabularies, which look like addresses
+            let open = i
+            while open < bytes.len() && bytes[open] != '"' && bytes[open] != '\'' && bytes[open] != '>' {
+                open += 1
+            }
+            let end = open + 1
+            while end < bytes.len() && bytes[open] != '>' && bytes[end] != bytes[open] {
+                end += 1
+            }
+            passed = if open < bytes.len() && bytes[open] != '>' { end } else { i }
+            out.push(' ')
+            continue
+        }
+        if !inside && b == '<' {
+            inside = true
+            quote = 0
+            // authors are named in this one: its sign and name are read as a label
+            if bytes.view_of()[i..].starts_with(b"<dc:creator") {
+                label = 11
+            }
+        }
+        if !inside {
+            out.push(if b == '\n' || b == '\r' { '\t' } else { b })
+            continue
+        }
+        if label > 0 {
+            out.push(words.byte(11 - label))
+            label -= 1
+            continue
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+                out.push('\t')
+            } else {
+                out.push(b)
+            }
+            continue
+        }
+        if !attributes && (b == '"' || b == '\'') {
+            // passed over whole
+            let end = i + 1
+            while end < bytes.len() && bytes[end] != b {
+                end += 1
+            }
+            passed = end
+            out.push(' ')
+        } else if b == '"' || b == '\'' {
+            quote = b
+            out.push('\t')
+        } else if b == '>' {
+            inside = false
+            out.push('\t')
+        } else if b < 0x80 || b >= 0xc0 {
+            out.push(' ')
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn FileTexts.add(mut f: FileTexts, node: TextNode, place: u8, text: str) {
+    if text.trim().len() < 2 {
+        return
+    }
+    if f.bytes + text.len() > MOST_FILE_TEXT || f.list.len() >= MOST_STRINGS {
+        f.limited = true
+        return
+    }
+    f.bytes += text.len() + 64
+    f.list.push(FileText { text: text.clone(), place, page: node.page, object: node.object, path: node.path.clone(), label: node.label.clone() })
+}
+
+/// All strings of a document but those on its pages. `pages` are those whose annotations count.
+pub fn file_texts(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> FileTexts {
+    let f = FileTexts {}
+    let seen: Vec<bool> = Vec.filled(doc.xref.len() + 1, false)
+    let stack: Vec<TextNode> = []
+    let catalog = doc.catalog()
+    let root = doc.catalog_number()
+    // the last one put here is the first to be looked at: annotations know their pages, so they come before the form
+    let places: [(str, u8); 5] = [("AcroForm", IN_FIELD), ("Names", IN_OTHER), ("Outlines", IN_BOOKMARK), ("StructTreeRoot", IN_TAGS), ("Metadata", IN_METADATA)]
+    stack.push(TextNode { h: catalog, object: root, place: IN_OTHER, page: NO_PAGE, path: "", label: "catalog", depth: 0 })
+    for at in places {
+        let h = doc.objs.lookup(catalog, at.0)
+        if h != 0 {
+            stack.push(TextNode { h, object: root, place: at.1, page: NO_PAGE, path: "/${at.0}", label: "", depth: 1 })
+        }
+    }
+    if doc.info != 0 {
+        let num = doc.number_of(doc.info)
+        stack.push(TextNode { h: doc.info, object: num, place: IN_METADATA, page: NO_PAGE, path: "", label: "", depth: 0 })
+    }
+    let k = pages.len()
+    while k > 0 {
+        k -= 1
+        let info = tree.pages[pages[k]]
+        stack.push(TextNode { h: info.dict, object: info.num, place: IN_OTHER, page: pages[k], path: "", label: "page", depth: 0 })
+        let notes = doc.objs.lookup(info.dict, "Annots")
+        if notes != 0 {
+            stack.push(TextNode { h: notes, object: info.num, place: IN_NOTE, page: pages[k], path: "/Annots", label: "", depth: 1 })
+        }
+    }
+    while stack.len() > 0 {
+        let taken = try stack.pop()
+        let .Ok(node) = move taken else { break }
+        if !doc.spend(8) {
+            f.limited = true
+            break
+        }
+        let here = node
+        let raw = doc.objs.node(here.h)
+        if raw.kind == .Ref {
+            let num = raw.a.to_u64()
+            if num >= seen.len() || seen[num] {
+                continue
+            }
+            seen[num] = true
+            here.object = raw.a
+            here.path = ""
+        }
+        let h = doc.resolve(here.h)
+        let kind = doc.objs.kind(h)
+        if kind == .Text {
+            let bytes = doc.objs.bytes(h)
+            f.add(here, here.place, text_up_to(bytes, LONGEST_FILE_TEXT))
+            continue
+        }
+        if here.depth > 200 || kind != .Array && kind != .Dict && kind != .Stream {
+            continue
+        }
+        if kind == .Array {
+            let i = doc.objs.array_len(h)
+            while i > 0 {
+                i -= 1
+                let item = doc.objs.item(h, i)
+                let what = doc.objs.kind(item)
+                if what == .Int || what == .Real || what == .Name || what == .Null || what == .Bool {
+                    continue
+                }
+                stack.push(TextNode { h: item, object: here.object, place: here.place, page: here.page, path: "${here.path}/$i", label: here.label.clone(), depth: here.depth + 1 })
+            }
+            continue
+        }
+        if kind == .Stream {
+            f.read_stream(mut doc, h, here)
+        }
+        // a field calls itself by /TU or /T, and what it holds is read after that
+        let widget = doc.objs.is_name(doc.get(h, "Subtype"), "Widget")
+        let place = if widget || doc.objs.lookup(h, "FT") != 0 { IN_FIELD } else { here.place }
+        let label: str = if place == IN_FIELD { doc.field_label(h) } else { "" }
+        let page_itself = here.label == "page"
+        let catalog_itself = here.label == "catalog"
+        let signed = doc.objs.lookup(h, "ByteRange") != 0
+        let i = doc.objs.dict_len(h)
+        while i > 0 {
+            i -= 1
+            let value = doc.objs.dict_value(h, i)
+            let what = doc.objs.kind(value)
+            if what == .Int || what == .Real || what == .Name || what == .Null || what == .Bool {
+                continue
+            }
+            let key = doc.objs.dict_key(h, i)
+            let passed = false
+            for known in PASSED_KEYS {
+                passed = passed || same_bytes(key, known)
+            }
+            if catalog_itself {
+                for at in places {
+                    passed = passed || same_bytes(key, at.0)
+                }
+            }
+            // the names of programs are of nobody
+            passed = passed || place == IN_METADATA && (same_bytes(key, "Producer") || same_bytes(key, "Creator"))
+            // the content of a page is on the page, and the seal of a signature is no text
+            if passed || (page_itself || signed) && same_bytes(key, "Contents") || page_itself && same_bytes(key, "Annots") {
+                continue
+            }
+            let own: str = if place == IN_FIELD && (same_bytes(key, "V") || same_bytes(key, "DV") || same_bytes(key, "RV")) { label.clone() } else if same_bytes(key, "Author") || same_bytes(key, "T") && place == IN_NOTE { "Author" } else { "" }
+            stack.push(TextNode { h: value, object: here.object, place: text_place(place, key), page: here.page, path: "${here.path}/${printable(key, false)}", label: own, depth: here.depth + 1 })
+        }
+    }
+    f
+}
+
+/// What a form field says of itself.
+priv fn Document.field_label(mut doc: Document, h: u32) -> str {
+    for key in ["TU", "T"] {
+        let v = doc.get(h, key)
+        if doc.objs.kind(v) == .Text {
+            let name = text_string(doc.objs.bytes(v))
+            // PatientName and patient_name are words
+            let out: Vec<u8> = []
+            let before: u8 = 0
+            for b in std.bytes.of_str(name) {
+                if b == '_' || b == '.' || b == '[' || b == ']' {
+                    out.push(' ')
+                } else {
+                    if b >= 'A' && b <= 'Z' && before >= 'a' && before <= 'z' {
+                        out.push(' ')
+                    }
+                    out.push(b)
+                }
+                before = b
+            }
+            return std.text.from_utf8_lossy(out.view_of())
+        }
+    }
+    ""
+}
+
+priv fn FileTexts.read_stream(mut f: FileTexts, mut doc: Document, h: u32, node: TextNode) {
+    let metadata = doc.objs.is_name(doc.get(h, "Type"), "Metadata") || node.place == IN_METADATA
+    let kind = doc.get(h, "Subtype")
+    let attached = doc.objs.is_name(doc.get(h, "Type"), "EmbeddedFile") || node.place == IN_ATTACHMENT
+    let words = metadata || attached || node.place == IN_SCRIPT || node.place == IN_FIELD || node.place == IN_NOTE
+    if !words || doc.objs.is_name(kind, "Image") || doc.objs.is_name(kind, "Form") {
+        return
+    }
+    let broken = doc.broken_hits
+    let data = doc.decode_stream(h, LONGEST_FILE_TEXT)
+    doc.broken_hits = broken
+    let text = stream_words(data.data.view_of())
+    if text.len() == 0 || data.status != 0 {
+        if data.data.len() > 0 || data.status != 0 {
+            f.unread.push(UnreadPlace { place: if metadata { IN_METADATA } else { node.place }, page: node.page, why: if attached { "attachment" } else { "damaged" }, object: node.object })
+        }
+        if text.len() == 0 {
+            return
+        }
+    }
+    let plain = TextNode { h, object: node.object, place: node.place, page: node.page, path: "", label: "", depth: node.depth }
+    f.add(plain, if metadata { IN_METADATA } else { node.place }, if metadata { without_tags(text, true) } else if node.place == IN_FIELD && text.trim().starts_with("<") { without_tags(text, false) } else { text })
+}
