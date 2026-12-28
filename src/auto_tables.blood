@@ -2476,6 +2476,21 @@ priv fn holds_rows(area: Region, lines: Vec<BandLine>, spots: Vec<Spot>) -> bool
     named >= 3 && bare * 4 <= named
 }
 
+/// Whether line `i` is a title over the rows under it: a text of its own in the first column, in capitals, after a row with
+/// its figures, as far from it as from the next row, which has a label and figures.
+priv fn is_title_between(ink: Ink, area: Region, spots: Vec<Spot>, lines: Vec<BandLine>, i: u64) -> bool {
+    if i == 0 || i + 1 >= lines.len() {
+        return false
+    }
+    let (a, b, c) = (lines[i - 1], lines[i], lines[i + 1])
+    let p = spots[b.from]
+    if b.to - b.from != 1 || p.from != 0 || !a.values || spots[a.from].from != 0 || !c.values || spots[c.from].from != 0 || area.segs[spots[c.from].seg].value {
+        return false
+    }
+    let first = ink.text[area.atoms[area.segs[p.seg].from].at]
+    first >= 'A' && first <= 'Z' && b.top - a.top >= 0.9 * (c.top - b.top)
+}
+
 /// Whether a band without rules inside holds rows of short cells: three lines or more, nearly all with a text in every column.
 /// Wrapped cells have as many lines as their text needs, and lines that go on in lower case.
 priv fn fills_columns(ink: Ink, area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, columns: u64) -> bool {
@@ -2649,7 +2664,7 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 // nothing tells but the distance: rows of figures are `usual` apart and the lines of
                 // one label are nearer; where there are no figures, a line that adds columns or
                 // fills two is a row
-                far || shared >= 2 || if usual > 0.0 { b.top - a.top > 0.8 * usual } else { fresh > 0 }
+                far || shared >= 2 || is_title_between(ink, area, spots, lines, i) || if usual > 0.0 { b.top - a.top > 0.8 * usual } else { fresh > 0 }
             }
         } else if shared >= 2 && b.top - a.bottom > 1.5 * height && holds == 0 {
             // an empty line in several columns at once
@@ -2664,6 +2679,11 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
             }
             // and one under a row that is complete
             if !apart_at[i] && breaks == 1 && b.to - b.from == 1 && spots[b.from].from == 0 && a.values && a.to - a.from >= 3 && i + 1 < lines.len() {
+                apart_at[i] = true
+                titles += 1
+            }
+            // however long, when the rows under it have figures of their own
+            if !apart_at[i] && breaks == 0 && holds == 0 && b.to - b.from == 1 && spots[b.from].from == 0 && a.values && a.to - a.from >= 3 && i + 1 < lines.len() && lines[i + 1].values && spots[lines[i + 1].from].from == 0 && !area.segs[spots[lines[i + 1].from].seg].value {
                 apart_at[i] = true
                 titles += 1
             }
@@ -3245,7 +3265,7 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     }
     if open {
         // the numbers of rows are a column where the rows are drawn or the columns have names
-        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !l.headed {
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !l.headed && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
             return false
         }
         // a frame around several things, to be looked at one by one
@@ -3267,6 +3287,10 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     }
     // a form with a label in each row and room beside it
     if l.values == 0 && l.rows >= 3 && l.filled >= l.rows && l.filled <= l.rows + 1 {
+        return true
+    }
+    // or with names over the columns and beside the rows, to fill in
+    if !shaded && l.headed && l.cols >= 3 && l.rows >= 3 && l.filled + 2 >= l.rows + l.cols && l.bands >= l.rows {
         return true
     }
     // the squares of a chart hold little, and nothing that heads them
@@ -5393,6 +5417,20 @@ priv fn accept(page: PageContent, leaders: Vec<bool>, mut centres: Centres, from
             heading = heading || w.full && w.drawn && w.cols > c.cols && w.rows * 10 >= c.rows * 8 && covers(o, b) && covers(b, o)
             heading = heading || w.full && w.drawn && (w.rows * 10 >= c.rows * 12 || c.open && w.rows > c.rows) && w.cols >= c.cols && covers(o, b) && o.y1 - o.y0 > 1.05 * (b.y1 - b.y0)
         }
+        // or that joins two shaded ones, whole, through what stands between them
+        let pieces: u64 = 0
+        let their_rows: u64 = 0
+        let their_height: f64 = 0.0
+        let mine = box_of(c.cells.view_of())
+        for w in wider {
+            let o = box_of(w.cells.view_of())
+            if w.drawn && w.cols == c.cols && covers(mine, o) {
+                pieces += 1
+                their_rows += w.rows
+                their_height += o.y1 - o.y0
+            }
+        }
+        heading = heading || pieces >= 2 && their_rows <= c.rows && their_rows + pieces > c.rows && their_height < 0.95 * (mine.y1 - mine.y0)
         if c.drawn == drawn && !heading && !overlaps_table(found, box_of(c.cells.view_of())) {
             fill_table(page, leaders, mut centres, c.cells.view_of(), c.chars_of, settings, rules, mut found, mut work)?
         }
@@ -5559,7 +5597,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 && (open || !looks.headed) {
             continue
         }
-        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
+        if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(ink, whole, prose, box) {
             continue
         }
         let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
@@ -5641,9 +5679,12 @@ priv fn is_part(area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4
 
 /// Whether a line of several parts lies right above or below a box: a table of which the box is
 /// only the shaded part.
-priv fn goes_beyond(area: Region, prose: Vec<bool>, box: Box4) -> bool {
+priv fn goes_beyond(ink: Ink, area: Region, prose: Vec<bool>, box: Box4) -> bool {
     for l in area.lines {
         let first = area.segs[l.0]
+        if opens_caption(ink, area.atoms[first.from]) {
+            continue
+        }
         let height = first.bottom - first.top
         let y = (first.top + first.bottom) * 0.5
         let near = y < box.y0 && box.y0 - first.bottom < height || y >= box.y1 && first.top - box.y1 < height
