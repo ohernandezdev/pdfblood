@@ -36,8 +36,10 @@ pub struct Gallery {
     drawn: Vec<Placement> = []
     written: Vec<Vec<u8>> = []
     written_bytes: u64 = 0
-    /// By stream and place in it, and by colour.
-    known: Map<(u64, u64), u64> = []
+    /// By stream, place in it and colour, all mixed: what is found has to be compared.
+    known: Map<u64, u64> = []
+    /// Of each picture found, its stream and place in it, and its colour.
+    keys: Vec<(u64, u64)> = []
     /// Drawn on layers that are off.
     hidden: u64 = 0
     /// Forms that draw no pictures, by the form and the resources it uses.
@@ -116,7 +118,7 @@ priv struct Walker {
     off_marks: Vec<u64> = []
     off_forms: u64 = 0
     /// Patterns painted already, by pattern and measure.
-    painted: Map<(u64, u64), bool> = []
+    painted: Map<u64, bool> = []
     stop: bool = false
 }
 
@@ -561,14 +563,14 @@ priv fn Walker.pattern(w: Walker, resources: u32, mut doc: Document) -> u32 {
 priv fn Walker.paint(mut w: Walker, pattern: u32, resources: u32, mut doc: Document, mut g: Gallery) {
     let base = w.walks[w.walks.len() - 1].base
     let measure = [base.a, base.b, base.c, base.d, base.e, base.f]
-    let mixed: u64 = 0
+    let mixed = pattern.to_u64()
     for m in measure {
         mixed = std.hash.wymix(mixed ^ m.to_bits(), 0x9e3779b97f4a7c15)
     }
-    if w.painted.contains((pattern.to_u64(), mixed)) {
+    if w.painted.contains(mixed) {
         return
     }
-    w.painted.insert((pattern.to_u64(), mixed), true)
+    w.painted.insert(mixed, true)
     // the colour of a pattern that has none is the one given with it
     let pen = w.pen
     w.events += 1
@@ -656,11 +658,13 @@ priv fn Walker.place(mut w: Walker, found: Found, key: u64, off: bool, mut doc: 
         colour = 1 << 24 | picture.paint[0].to_u64() << 16 | picture.paint[1].to_u64() << 8 | picture.paint[2].to_u64()
     }
     let index = g.found.len()
-    if g.known.lookup((key, colour)) is .Some(i) {
+    let mixed = std.hash.wymix(key ^ 0x9e3779b97f4a7c15, colour ^ 0xe7037ed1a0b428db)
+    if g.known.lookup(mixed) is .Some(i) && g.keys[i].0 == key && g.keys[i].1 == colour {
         index = i
     } else {
         g.found.push(picture)
-        g.known.insert((key, colour), index)
+        g.keys.push((key, colour))
+        g.known.insert(mixed, index)
     }
     let top = w.walks[w.walks.len() - 1]
     g.drawn.push(Placement { page: w.page, picture: index.to_u32(), matrix: picture_matrix(w), tiled: top.tiled, in_mask: top.in_mask })

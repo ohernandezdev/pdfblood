@@ -218,29 +218,36 @@ priv fn mix_recipe(r: Recipe, mut h: Vec<u8>) {
 
 /// Folds pictures that are the same into the first of them. Only those whose size and length another one has are read for it.
 priv fn fold_same(mut doc: Document, g: Gallery, mut list: Vec<Listed>) {
-    let likely: Map<(u64, u64), u64> = []
-    let keys: Vec<(u64, u64)> = []
+    let likely: Map<u64, u64> = []
+    let keys: Vec<u64> = []
     for l in list {
         let f = g.found[l.picture]
         let long = if doc.objs.stream_data(f.dict) is .Some(s) { s.len } else if f.inline > 0 { g.written[f.inline.to_u64() - 1].len() } else { 0 }
         let width = std.num.max(doc.get_int(f.dict, "Width") ?? 0, 0).to_u64()
         let height = std.num.max(doc.get_int(f.dict, "Height") ?? 0, 0).to_u64()
-        let key = (long, width.wrapping_mul(0x100000001) ^ height)
+        let key = long ^ (width.wrapping_mul(0x100000001) ^ height).wrapping_mul(0x9e3779b97f4a7c15)
         likely.insert(key, (likely.lookup(key) ?? 0) + 1)
         keys.push(key)
     }
-    let known: Map<(u64, u64), u64> = []
+    // by the first half of the fingerprint; the second half is compared
+    let known: Map<u64, u64> = []
+    let marks: Vec<u64> = []
     let kept: u64 = 0
     for i in 0..list.len() {
         let same: Option<u64> = .None
+        let second: u64 = 0
         if (likely.lookup(keys[i]) ?? 0) > 1 {
             let read = try read_recipe(mut doc, g, g.found[list[i].picture])
             if read is .Ok(r) {
                 let mark = fingerprint(r)
-                same = known.lookup(mark)
-                if same is .None {
-                    known.insert(mark, kept)
+                if known.lookup(mark.0) is .Some(k) {
+                    if marks[k] == mark.1 {
+                        same = .Some(k)
+                    }
+                } else {
+                    known.insert(mark.0, kept)
                 }
+                second = mark.1
             }
         }
         if same is .Some(to) {
@@ -254,6 +261,7 @@ priv fn fold_same(mut doc: Document, g: Gallery, mut list: Vec<Listed>) {
             continue
         }
         list.swap(kept, i)
+        marks.push(second)
         kept += 1
     }
     list.truncate(kept)
