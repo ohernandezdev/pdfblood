@@ -15,7 +15,7 @@ What pdfblood does with damaged and hostile files is in [robustness.md](robustne
 
 ## Installing
 
-Every way gives the same program. No install script runs anything else, and no way needs administrator rights but npm's and pip's own.
+Every way gives the same program, and none has to be run as administrator.
 
 | | Install | Remove |
 |---|---|---|

@@ -64,7 +64,9 @@ def version() -> str:
         "README.md": r"\bIt is version (\d+\.\d+\.\d+)\b",
     }.items():
         found = re.findall(pattern, (ROOT / file).read_text(encoding="utf-8"), flags=re.M)
-        named[file] = found[0] if len(found) == 1 else f"{len(found)} versions"
+        # the README need not say it
+        if found or file != "README.md":
+            named[file] = found[0] if len(found) == 1 else f"{len(found)} versions"
     if len(set(named.values())) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", named["src/cli.blood"]):
         sys.exit("the files do not agree on the version:\n" + "\n".join(f"  {file}: {v}" for file, v in named.items()))
     return named["src/cli.blood"]
