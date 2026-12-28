@@ -12,6 +12,8 @@ pub struct Fonts {
     languages: Vec<(u32, Vec<u32>)> = []
     /// For each TextStyle, its choice in `set` plus one; 0 until it is asked for.
     choices: Vec<u32> = []
+    /// The cascade is done. Until then it asks about styles that it may still change, so nothing is kept by their numbers.
+    settled: bool = false
     /// The main font of each choice plus one.
     mains: Vec<(u32, pdfblood.fonts.FontUse)> = []
     shaper: pdfblood.fonts.Shaper
@@ -66,8 +68,11 @@ pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut n
     }
 }
 
-/// Learns the names of the languages of the page. To be called once between the cascade and layout.
+/// The styles are final from here on; learns the names of the languages of the page. To be called once between the cascade and
+/// layout.
 pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles) {
+    f.settled = true
+    f.choices.clear()
     for t in styles.texts {
         let known = false
         for (atom, _) in f.languages {
@@ -77,6 +82,27 @@ pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles) {
             f.languages.push((t.lang, pdfblood.fonts.language_tags(doc.atoms.name(t.lang))))
         }
     }
+}
+
+/// What is known of the styles of one document. Another document, such as a picture in SVG, has other styles under the same numbers.
+pub struct KnownStyles {
+    families: Vec<Vec<str>>
+    languages: Vec<(u32, Vec<u32>)>
+    choices: Vec<u32>
+    settled: bool
+}
+
+/// Forgets the styles of a document, to work on another one; `take_back` brings them back.
+pub fn Fonts.set_aside(mut f: Fonts) -> KnownStyles {
+    KnownStyles { families: std.mem.take(mut f.families), languages: std.mem.take(mut f.languages), choices: std.mem.take(mut f.choices), settled: f.settled }
+}
+
+pub fn Fonts.take_back(mut f: Fonts, move k: KnownStyles) {
+    let KnownStyles { families, languages, choices, settled } = move k
+    f.settled = settled
+    f.families = families
+    f.languages = languages
+    f.choices = choices
 }
 
 /// The name by which a family is looked up.
@@ -93,7 +119,7 @@ priv fn Fonts.choice(mut f: Fonts, styles: Styles, text: u32) -> u32 {
     while f.choices.len() <= i {
         f.choices.push(0)
     }
-    if f.choices[i] == 0 {
+    if f.choices[i] == 0 || !f.settled {
         let t = styles.texts[i]
         let wish = pdfblood.fonts.Wish { weight: t.weight.to_u32(), stretch: t.stretch.to_u32(), italic: t.slope != .Normal, size: std.f32.round(std.f32.clamp(t.size, 1.0, 1000.0)).to_u32() }
         // the cascade adds families as it goes
