@@ -13,7 +13,8 @@
 # there. It never replaces anything: when something else is out under one of our names it stops. docs/releasing.md has the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-dry= trusted=
+dry=
+trusted=
 [ "${1:-}" != --dry-run ] || { dry=1; shift; }
 [ "${1:-}" != --trusted ] || { trusted=1; shift; }
 release=$(cd "${1:-build/release}" && pwd)

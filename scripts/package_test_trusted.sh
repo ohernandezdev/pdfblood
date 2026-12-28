@@ -63,6 +63,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.path.startswith("/releases/download/v9.9.9/"):
             file = work / "served" / "github" / pathlib.PurePosixPath(path.path).name
             return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
+        if path.path == "/repos/ohernandezdev/pdfblood/environments/release":
+            file = work / "environment"
+            return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
+        if path.path.endswith("/visibility"):
+            self.note("npm is about to make a provenance")
         if path.path == "/token":
             assert self.headers["Authorization"].lower() == "bearer of-the-runner"
             audience = urllib.parse.parse_qs(path.query)["audience"][0]
@@ -124,7 +129,7 @@ run() { # WHAT [SUMS]: trusted.sh as the workflow runs it
   (cd "$repo" && env PATH="$work/bin:$PATH" PDFBLOOD_RELEASES="$http/releases" npm_config_registry="$http/" npm_config_cache="$work/npm-cache" \
     GITHUB_ACTIONS=true GITHUB_REF_TYPE="${ref_type:-tag}" GITHUB_REF_NAME="${ref:-v9.9.9}" GITHUB_REPOSITORY=ohernandezdev/pdfblood GITHUB_REPOSITORY_OWNER=ohernandezdev \
     GITHUB_WORKFLOW_REF=ohernandezdev/pdfblood/.github/workflows/release.yml@refs/tags/v9.9.9 GITHUB_EVENT_NAME=workflow_dispatch \
-    GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" ACTIONS_ID_TOKEN_REQUEST_URL="$http/token?api=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=of-the-runner \
+    GITHUB_API_URL="$http" GH_TOKEN=read-only GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" ACTIONS_ID_TOKEN_REQUEST_URL="$http/token?api=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=of-the-runner \
     scripts/trusted.sh "$@") > "$work/said" 2>&1
 }
 refuses() { # WORDS WHAT COMMAND...
@@ -137,6 +142,8 @@ served() { rm -rf "$work/served"; cp -r "$work/release" "$work/served"; }
 sums_again() { (cd "$work/served/github" && rm SHA256SUMS && sha256sum -- * > "$work/new" && mv "$work/new" SHA256SUMS); }
 
 # ---- As it should go ----
+protected='{"can_admins_bypass": false, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}, {"type": "branch_policy"}]}'
+echo "$protected" > "$work/environment"
 sums=$(sha256sum < "$work/release/github/SHA256SUMS" | cut -c 1-64)
 run check || { cat "$work/said"; exit 1; }
 same "$(cat "$work/output")" "sums=$sums"$'\nnpm=5\npypi=5' "the release fits its commit, and all is to go out"
@@ -152,6 +159,13 @@ same "$(cut -d ' ' -f 2 "$work/log" | sort)" "$(cd "$work/release/pypi" && sha25
 ref=main ref_type=branch refuses "start this from the tag" "a branch" check
 ref='v1.0.0$(id)' refuses "start this from the tag" "a tag with a command in it" check
 ref=v9.9.8 refuses "cannot download" "a tag without a release" check
+rm "$work/environment"
+refuses "does not ask for an approval" "no environment" check
+echo '{"can_admins_bypass": false, "protection_rules": [{"type": "branch_policy"}]}' > "$work/environment"
+refuses "does not ask for an approval" "an environment without a reviewer" check
+echo "${protected/false/true}" > "$work/environment"
+refuses "does not ask for an approval" "an environment that administrators can bypass" check
+echo "$protected" > "$work/environment"
 printf x >> "$work/served/github/install.sh"
 refuses "install.sh is not the file" "a changed file" check
 sums_again

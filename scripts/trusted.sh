@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 stop() { printf '%s\n' "$@" >&2; exit 1; }
 
 # Node with an npm that knows `npm stage` (11.15 or later), from nodejs.org. A new version needs the checksum of its SHASUMS256.txt
-node=node-v24.24.0-linux-x64
+node="node-v24.24.0-linux-x64"
 node_sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
 # The program of PyPI's own action, pypa/gh-action-pypi-publish v1.14.3 (7245906fb61fa33a13554f9d5fb856fe61758086). The action takes
 # this image by a tag, which can be moved; the checksum cannot
@@ -48,6 +48,10 @@ case ${1:-} in
 check)
   commit=$(git rev-parse HEAD)
   git merge-base --is-ancestor "$commit" origin/main || stop "$commit is not on the main branch"
+  # GitHub makes an environment that is not there, without any protection, and the other jobs would run without asking anybody
+  curl --fail --silent --show-error --retry 3 --header "Authorization: Bearer ${GH_TOKEN:?}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/release" |
+    jq --exit-status '.can_admins_bypass == false and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' > /dev/null ||
+    stop "the environment release does not ask for an approval: set it up as docs/releasing.md says"
   mapfile -t names < <(cut -c 67- "$release/github/SHA256SUMS")
   for name in "${names[@]}"; do [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || stop "SHA256SUMS names something that is no file of a release"; done
   get "${names[@]}"
