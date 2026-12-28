@@ -93,6 +93,26 @@ pub struct Assembly {
     told: Vec<Told> = []
     /// Something of a document could not be read.
     incomplete: bool = false
+    /// The most bytes that may be written, in proportion to what was read; and whether it was more.
+    allowed: u64 = 0
+    too_large: bool = false
+}
+
+/// How much larger than its documents a file may get, as a factor and in bytes besides. Sound files stay far below: this
+/// stops small ones that are made to fill a disk.
+const MOST_GROWTH: u64 = 100
+const MOST_GROWN: u64 = 104_857_600
+
+/// Puts a value that many objects have in common; a long one as an object of its own.
+pub fn PdfWriter.once(mut w: PdfWriter, value: Vec<u8>) -> Vec<u8> {
+    if value.len() <= SMALL_VALUE {
+        return value.clone()
+    }
+    let num = w.reserve()
+    w.add(num, value.view_of())
+    let out: Vec<u8> = []
+    put_ref(mut out, num)
+    out
 }
 
 /// `seed` is a number that nobody can know beforehand; nothing of it gets into the file.
@@ -128,6 +148,10 @@ pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
 /// Copies all that was asked for.
 priv fn Assembly.drain(mut a: Assembly, mut s: Source, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } {
     loop (k: u64 = 0) {
+        if a.w.position() > a.allowed {
+            a.too_large = true
+            break
+        }
         if s.c.step(mut a.w, mut s.doc) {
             file.take_from(mut a.w, s.doc.data.view_of(), s.doc.gaps, s.far, false)
         } else if s.c.holder != 0 {
@@ -153,6 +177,7 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     }
     s.begin(s.times > 0)
     s.times += 1
+    a.allowed += MOST_GROWTH * s.doc.data.len() + MOST_GROWN
     s.c.checks_links = !alone
     s.c.strict = !whole
     s.c.left_private = false
@@ -191,6 +216,9 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
         }
     }
     if !alone {
+        for pick in picks {
+            s.mark_notes(pick.page)
+        }
         a.read_names(mut s, picks, whole)
         a.begin_tags(mut s, whole)
         a.begin_form(mut s, whole)
@@ -199,6 +227,9 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     for i in 0..picks.len() {
         a.add_page(mut s, picks[i], places[i], whole)
         a.drain(mut s, mut file)
+        if a.too_large {
+            return
+        }
     }
     if alone {
         a.keep_catalog(mut s)
@@ -245,16 +276,10 @@ priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64
         put(mut body, "/Resources")
         let after = body.len()
         if s.doc.objs.node(page.resources).kind == .Dict {
-            // many pages take it over: it is written once
-            if !s.shared_lists.contains(page.resources) {
-                let list: Vec<u8> = []
-                s.c.value(mut a.w, mut s.doc, page.resources, mut list)
-                let num = a.w.reserve()
-                a.w.add(num, list.view_of())
-                s.shared_lists.insert(page.resources, num)
-            }
-            put_ref(mut body, s.shared_lists.lookup(page.resources) ?? 0)
+            // many pages take it over
+            a.put_shared(mut s, page.resources, mut body)
         } else {
+            s.c.role = ROLE_RESOURCES
             s.c.value(mut a.w, mut s.doc, page.resources, mut body)
         }
         if ends_in_null(body.view_of()[after..]) {
@@ -282,10 +307,10 @@ priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64
         // threads of articles and parts of a document lead to other pages
         leave.push(" Resources B DPart")
         put(mut body, "/Resources")
-        body.push_bytes(resources.view_of())
+        put_value(mut body, resources.view_of())
     }
     body.push_bytes(notes.view_of())
-    s.c.page_next = true
+    s.c.role = ROLE_PAGE
     s.c.entries(mut a.w, mut s.doc, page.dict, 0, leave, mut body)
     put(mut body, ">>")
     a.w.add(a.pages[place], body.view_of())
@@ -312,6 +337,7 @@ priv fn Assembly.notes_of_page(mut a: Assembly, mut s: Source, page: PageRef) ->
             continue
         }
         let at = list.len()
+        s.c.role = ROLE_NOTE
         s.c.value(mut a.w, mut s.doc, note.0, mut list)
         if ends_in_null(list.view_of()[at..]) {
             list.truncate(at)
@@ -436,6 +462,7 @@ priv fn Assembly.keep_entry(mut a: Assembly, mut s: Source, key: str, value: u32
     let start = a.catalog.len()
     put_key(mut a.catalog, key)
     let after = a.catalog.len()
+    s.c.role = if key == "OpenAction" { ROLE_ACTION } else if key == "AA" { ROLE_ACTIONS } else { ROLE_PLAIN }
     s.c.value(mut a.w, mut s.doc, value, mut a.catalog)
     if ends_in_null(a.catalog.view_of()[after..]) {
         a.catalog.truncate(start)
@@ -531,6 +558,12 @@ pub fn Assembly.tell(mut a: Assembly, name: str, lost: bool, text: str) {
 priv fn Assembly.report(mut a: Assembly, mut s: Source) {
     if s.doc.limit_hits > 0 {
         a.tell(s.name, true, "a limit was reached; part of the file is missing")
+    }
+    for num in s.c.missed.keys_view() {
+        if !s.missed.contains(num) {
+            s.missed.insert(num, true)
+            s.c.lost += 1
+        }
     }
     if s.c.lost > 0 {
         let n = s.c.lost

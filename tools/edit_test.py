@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import pathlib
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,7 @@ def check(name, good, why=""):
 
 
 def run(*args, stdin=None, **env):
-    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=30,
+    return subprocess.run([BIN, *map(str, args)], capture_output=True, cwd=WORK, input=stdin, timeout=60,
                           env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")} | env)
 
 
@@ -111,6 +112,12 @@ def text_of(file):
 
 def out(file):
     return Pdf((WORK / file).read_bytes())
+
+
+def spent():
+    """Processor time of all programs run so far: unlike the clock, it hardly depends on what else the computer does."""
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_utime + used.ru_stime
 
 
 def good(name, r, status=0):
@@ -420,9 +427,9 @@ def test_time():
         big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
     big.write("names.pdf")
     for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
-        begun = time.monotonic()
+        begun = spent()
         r = run("split", name, "-o", f"time-{name}")
-        took = time.monotonic() - begun
+        took = spent() - begun
         check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3 * SLOWER, (r.returncode, took, r.stderr[-300:]))
 
 
@@ -630,6 +637,126 @@ def test_private():
     check("a whole document keeps them without a word", not r.stderr, r.stderr)
 
 
+def test_names_of_the_file():
+    """Letters, fonts and pictures may be called like the keys of anything else: what an object is follows from where it is named."""
+    names = "A AA AP B Contents D DA DR Dest F FT H I IRT Kids N Next P Parent PieceInfo R Rect Resources S SE StructParent StructParents Subtype T Type V".split()
+    glyphs = "".join(f"/{n}{{g{n}}}" for n in names)
+    fonts = "".join(f"/{n}{{f{n}}}" for n in names)
+    more = {f"g{n}": ("<<>>", f"9 0 0 0 9 9 d1 % public glyph {n}".encode()) for n in names} | {f"f{n}": f"<</Type/Font/Subtype/Type1/BaseFont/public-font-{n}>>" for n in names}
+    codes = f"/FirstChar 65/LastChar {64 + len(names)}/Widths[{'9 ' * len(names)}]/Encoding<</Differences[65{''.join('/' + n for n in names)}]>>"
+    more |= {"procs": f"<<{glyphs}>>", "fonts": f"<<{fonts}>>", "t3": f"<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[1 0 0 1 0 0]{codes}/CharProcs{{procs}}/Resources<<>>>>",
+             "form": (FORM + "/Resources{res}>>", "".join(f"/{n} 9 Tf " for n in names).encode()), "res": "<</Font{fonts}>>", "tags": "<</Type/StructTreeRoot/ParentTree<</Nums[0[null]]>>>>"}
+    m = two_pages("/Resources<</Font<</F1{t3}>>/XObject<</Form{form}>>>>/StructParents 0", "/StructTreeRoot{tags}", more, "BT /F1 9 Tf (ABC) Tj ET /Form Do")
+    m.write("names.pdf")
+    wanted = {w for w in m.words(rb"public[ \w-]*")}
+    for args in (["pages", "names.pdf", "--keep", "1"], ["merge", "names.pdf", "--pages", "1", "a.pdf"], ["merge", "names.pdf", "a.pdf"], ["pages", "names.pdf", "--keep", "2,1"], ["rotate", "names.pdf", "--by", "90"]):
+        r = good("names of the file", run(*args, "-o", "names1.pdf", "--force"))
+        text = out("names1.pdf").everything()
+        check(f"names of the file: {' '.join(args)}", not (gone := [w for w in wanted if w not in text]) and b"private" not in r.stderr, (gone, r.stderr))
+    # the same with a list that cannot be cut down
+    m.bodies["form"] = (m.bodies["form"][0].replace(FORM, FORM + "/Filter/Unknown"), m.bodies["form"][1])
+    m.write("names.pdf")
+    run("pages", "names.pdf", "--keep", "1", "-o", "names1.pdf", "--force")
+    text = out("names1.pdf").everything()
+    check("names of the file: unknown", all(w in text for w in wanted if w.startswith(b"public-font")))
+
+
+def test_lost_parts():
+    """Lengths that count the keyword too, and content that is gone, are noticed as when reading."""
+    book(3).write("whole.pdf")
+    raw = (WORK / "whole.pdf").read_bytes()
+    n = int(re.search(rb"/Length (\d+)>>\nstream\nBT", raw)[1])
+    commands = (["pages", "--keep", "1"], ["rotate", "--by", "90"], ["merge", "a.pdf"], ["split"])
+    for by in (10, 11, 5):
+        (WORK / "long.pdf").write_bytes(re.sub(rb"/Length %d>>(?=\nstream\nBT)" % n, b"/Length %d>>" % (n + by), raw))
+        for args in commands:
+            r = good("a length", run(args[0], "long.pdf", *args[1:], "-o", "long" if args[0] == "split" else "long1.pdf", "--force"))
+            d = out("long/long-1.pdf" if args[0] == "split" else "long1.pdf")
+            check(f"/Length too large by {by}: {args[0]}", b"endstream" not in d[d[d.pages[0]]["Contents"]].data() and b"corrected" in r.stderr, r.stderr)
+    m = re.search(rb"\n(\d+) 0 obj\n<<[^>]*>>\nstream\nBT /F1 .*?endobj", raw, re.S)
+    (WORK / "gone.pdf").write_bytes(raw[:m.start() + 1] + b"\0" * (m.end() - m.start() - 1) + raw[m.end():])
+    for args in commands:
+        r = run(args[0], "gone.pdf", *args[1:], "-o", "gone" if args[0] == "split" else "gone1.pdf", "--force")
+        check(f"content that is gone: {args[0]}", r.returncode == 6 and b"is missing" in r.stderr, (r.returncode, r.stderr))
+
+
+def test_lost_list():
+    """A page whose list of resources is gone, and whose content is not to be read: it gets an empty list, not none."""
+    m = two_pages("/Resources{gone}", more={"c1": ("<</Filter/FlateDecode>>", b"no such data"), "gone": "null"})
+    m.write("lost-list.pdf")
+    run("pages", "lost-list.pdf", "--keep", "1", "-o", "lost-list1.pdf")
+    d = out("lost-list1.pdf")
+    check("a lost list of resources", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
+
+
+def test_lost_layers():
+    """Lists of layers in a file whose layers are lost leave nothing behind."""
+    m = two_pages("", "/OCProperties<</OCGs[{gone}]/D<</Order[{l}]/AS[{u}]>>>>", {"gone": "null", "l": "<</Type/OCG/Name(x)>>", "u": "<</Event/Print/OCGs[{l}]>>"})
+    m.bodies["root"] = (m.bodies["root"][0].replace("{gone}", "7"), None)
+    m.write("lost-layers.pdf")
+    good("lost layers", run("merge", "lost-layers.pdf", "a.pdf", "-o", "lost-layers1.pdf"))
+    d = out("lost-layers1.pdf")
+    check("lost layers", len(d.reachable()) == sum(1 for n in d.where if not (isinstance(d[Ref(n)], dict) and d[Ref(n)].get("Type") in ("ObjStm", "XRef"))))
+
+
+def growing_files():
+    """Small files whose parts multiply when one thing is written out for each that names it."""
+    n = 2000
+    refs = lambda name, count=n: "".join(f"{{{name}{i}}}" for i in range(count))
+    listed = "/XObject<<" + "".join(f"/X{i}{{x{i}}}" for i in range(n)) + ">>"
+    drawings = lambda content, res="{all}": {f"x{i}": (FORM + f"/Resources{res}>>", content(i)) for i in range(n)}
+    chain = drawings(lambda i: f"/X{i + 1} Do".encode())
+    yield "chain", two_pages("/Resources{all}", more=chain, content="/X0 Do", shared=listed)
+    yield "chain-inherited", two_pages("", more=chain | {"tree": f"<</Type/Pages/Count 2/Kids[{{p1}}{{p2}}]/MediaBox[0 0 9 9]/Resources<<{listed}>>>>"}, content="/X0 Do", shared=listed)
+    yield "circle", two_pages("/Resources{all}", more=drawings(lambda i: f"/X{(i + 1) % n} Do".encode()), content="/X0 Do", shared=listed)
+    yield "damaged", two_pages("/Resources{all}", more=drawings(lambda i: b"/X0 Do") | {"x0": ("<</Filter/FlateDecode" + FORM[2:] + "/Resources{all}>>", b"no data")}, content=" ".join(f"/X{i} Do" for i in range(n)), shared=listed)
+    # one without a list of its own names everything, so everybody who draws it needs everything
+    every = " ".join(f"/Y{i} gs" for i in range(5000)).encode()
+    states = "/ExtGState<<" + "".join(f"/Y{i}{{y}}" for i in range(5000)) + ">>"
+    yield "missing", two_pages("/Resources{all}", more=drawings(lambda i: b"/X0 Do %d" % i) | {"x0": (FORM + ">>", every), "y": "<</CA 1>>"}, content=" ".join(f"/X{i} Do" for i in range(n)), shared=listed + states)
+    m = book(0, page=lambda i: "")
+    m.add("tree", f"<</Type/Pages/Count {n}/MediaBox[0 0 9 9]/Kids[{refs('p')}]>>").add("res", f"<<{states}>>").add("y", "<</CA 1>>").add("c", "<<>>", every)
+    for i in range(n):
+        m.add(f"p{i}", "<</Type/Page/Parent{tree}/Contents{c}/Resources{res}>>")
+    yield "one-content", m
+    book_of = lambda catalog, page=lambda i: "": book(n, catalog, page)
+    m = Maker().add("root", f"<</Type/Catalog/Pages{{tree}}/PageLabels<</Nums[0<</S/D/P({'x' * 50_000})>>]>>>>").add("tree", f"<</Type/Pages/Count {n}/MediaBox[0 0 9 9]/Kids[{refs('p')}]>>")
+    for i in range(n):
+        m.add(f"p{i}", "<</Type/Page/Parent{tree}>>")
+    yield "label", m
+    widget = "/FT/Tx/Subtype/Widget/Rect[0 0 1 1]"
+    m = two_pages(f"/Annots[{refs('w')}]", f"/AcroForm<</Fields[{refs('w')}]/DA(/F{'x' * 50_000} 9 Tf)>>", {f"w{i}": f"<<{widget}/T(n{i})>>" for i in range(n)})
+    yield "style", m
+    m = two_pages(f"/Annots[{refs('w')}]", f"/AcroForm<</Fields[{refs('f')}]>>", {"kids": f"[{refs('w')}]"} | {f"w{i}": f"<<{widget}/Parent{{f{i}}}>>" for i in range(n)} | {f"f{i}": f"<</T(n{i})/Kids{{kids}}>>" for i in range(n)})
+    yield "kids", m
+    # lists in lists in lists, each the same one a hundred times
+    order = {f"o{i}": f"[({'t' * 5000})" + (f"{{o{i + 1}}}" * 100 if i < 6 else "{l1}") + "]" for i in range(7)}
+    yield "order", two_pages("/Resources<</Properties<</L{l1}>>>>", "/OCProperties<</OCGs[{l1}]/D<</Order{o0}/RBGroups{o0}>>>>", order | {"l1": "<</Type/OCG/Name(x)>>"}, "/OC/L BDC EMC")
+    m = two_pages("", "/Names<</EmbeddedFiles<</Names[" + "".join(f"(n{i}){{file}}" for i in range(5000)) + "]>>>>", {"file": "<</F(x)>>"})
+    yield "files", m
+
+
+def test_growth():
+    """No output grows out of proportion to its input."""
+    for name, m in growing_files():
+        m.write(f"grow-{name}.pdf")
+        size = (WORK / f"grow-{name}.pdf").stat().st_size
+        ways = [["pages", "--keep", "1"], ["pages", "--keep", "z-1"], ["merge", "a.pdf"], ["rotate", "--by", "90"], ["pages", "--keep", "1,1,1,1,1,1,1,1"]]
+        for args in ways:
+            begun = spent()
+            r = run(args[0], f"grow-{name}.pdf", *args[1:], "-o", "grow.pdf", "--force")
+            made, took = (WORK / "grow.pdf").stat().st_size, spent() - begun
+            check(f"growth {name}: {' '.join(args)}", r.returncode in (0, 6) and made < 4 * size + 500_000 and took < 5, (r.returncode, size, made, round(took, 1), r.stderr[-300:]))
+    # a page that is listed over and over is there as often; that ends somewhere
+    m = Maker().add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 20000/MediaBox[0 0 9 9]/Kids[" + "{p}" * 20_000 + "]>>")
+    m.add("p", f"<</Type/Page/Parent{{tree}}/Contents{{c}}/Own({'x' * 100_000})>>").add("c", "<<>>", b"q Q")
+    m.write("grow-pages.pdf")
+    (WORK / "grow.pdf").unlink()
+    r = run("rotate", "grow-pages.pdf", "--by", "90", "-o", "grow.pdf")
+    left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
+    check("a page listed 20,000 times", r.returncode in (0, 4) and not left and (r.returncode == 4 or (WORK / "grow.pdf").stat().st_size < 150_000_000), (r.returncode, r.stderr[-300:]))
+
+
 def test_shapes():
     """Whether a value stands in its place or is an object of its own never matters."""
     settings = ("/OCProperties<</OCGs[{l1}{l2}]/D<</Order[[(Group){l1}]{l2}]/AS[<</Event/Print/Category[/Print]/OCGs[{l1}]>>]/RBGroups[[{l1}{l2}]]/OFF[{l2}]/Locked[{l1}]>>>>"
@@ -738,33 +865,33 @@ def test_many():
     for name, m in cases.items():
         m.write(f"many-{name}.pdf")
         for args in (["pages", "--keep", "1"], ["merge", "a.pdf"], ["pages", "--keep", "2,1"], ["split"]):
-            begun = time.monotonic()
+            begun = spent()
             r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
-            took = time.monotonic() - begun
+            took = spent() - begun
             check(f"many {name}: {' '.join(args)}", r.returncode == 0 and took < 3 * SLOWER, (r.returncode, round(took, 1), r.stderr[-200:]))
     for name, m in (("book", book_of), ("shared", shared)):
         m.write(f"many-{name}.pdf")
         if name == "shared":
             # each part has all annotations of its page
             shutil.copy(WORK / "many-shared.pdf", WORK / "many-notes.pdf")
-            begun = time.monotonic()
+            begun = spent()
             r = run("pages", "many-notes.pdf", "--keep", "z-1", "-o", "many.pdf", "--force")
-            took, size = time.monotonic() - begun, (WORK / "many.pdf").stat().st_size
+            took, size = spent() - begun, (WORK / "many.pdf").stat().st_size
             check("many shared: pages", r.returncode == 0 and took < 5 * SLOWER and size < 6_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
             for i in range(2000):
                 m.bodies[f"p{i}"] = (m.bodies[f"p{i}"][0].replace("/Annots{notes}", ""), None)
             m.write("many-shared.pdf")
         for args in (["split"], ["rotate", "--by", "90"], ["merge", f"many-{name}.pdf"]):
-            begun = time.monotonic()
+            begun = spent()
             r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
-            took = time.monotonic() - begun
+            took = spent() - begun
             size = 0 if args[0] == "split" or r.returncode else (WORK / "many.pdf").stat().st_size
             check(f"many {name}: {args[0]}", r.returncode == 0 and took < 5 * SLOWER and size < 5_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
         shutil.rmtree(WORK / f"many-{name}", ignore_errors=True)
     # the same file, and the same range, over and over
-    begun = time.monotonic()
+    begun = spent()
     r = run("split", "a.pdf", "--ranges", ",".join(["1"] * 3000), "-o", "ranges-many")
-    check("many equal ranges", len(os.listdir(WORK / "ranges-many")) == 3000 and time.monotonic() - begun < 5 * SLOWER, r.stderr[-200:])
+    check("many equal ranges", len(os.listdir(WORK / "ranges-many")) == 3000 and spent() - begun < 5 * SLOWER, r.stderr[-200:])
 
 
 def test_one_file():
@@ -926,8 +1053,8 @@ def test_pictures_killed():
             p = subprocess.Popen([BIN, "images", "pictures.pdf", "-o", "pictures"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
             second = second_process(p.pid, 0)
-            until = time.monotonic() + 20
-            while not half() and p.poll() is None and time.monotonic() < until:
+            until = spent() + 20
+            while not half() and p.poll() is None and spent() < until:
                 pass
             try:
                 if half() and second:
@@ -936,8 +1063,8 @@ def test_pictures_killed():
             except (ProcessLookupError, PermissionError):
                 pass
             p.wait(30)
-            until = time.monotonic() + 3
-            while half() and time.monotonic() < until:
+            until = spent() + 3
+            while half() and spent() < until:
                 time.sleep(0.01)
             check(f"pictures, {how} ended", not half(), half())
     check("some were ended while writing", seen >= 8, seen)
@@ -987,7 +1114,7 @@ def main():
     tests = [v for k, v in globals().items() if k.startswith("test_") and (not wanted or k.removeprefix("test_") in wanted)]
     failed = 0
     # the longest first
-    tests.sort(key=lambda t: t.__name__ not in ("test_many", "test_killed", "test_standard_input", "test_stopped_split"))
+    tests.sort(key=lambda t: t.__name__ not in ("test_many", "test_growth", "test_killed", "test_standard_input", "test_stopped_split"))
     with multiprocessing.Pool(4, maxtasksperchild=1) as pool:
         for n, lines in pool.imap_unordered(one_group, tests):
             print(lines, end="", flush=True)
