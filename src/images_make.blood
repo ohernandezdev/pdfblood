@@ -39,6 +39,8 @@ pub struct Recipe {
     matte: Vec<f64> = []
     /// The data is not all there.
     cut: bool = false
+    /// `/SMaskInData`: a JPEG 2000 file says itself how opaque it is, and with 2 its colours are mixed with black.
+    in_data: i64 = 0
 }
 
 pub const FORMAT_JPEG: u8 = 1
@@ -143,6 +145,7 @@ priv fn recipe_of(mut doc: Document, dict: u32, move written: Vec<u8>, resources
         transform: doc.get_int(parameters, "ColorTransform"),
         space,
         decode: pairs_of(mut doc, decode),
+        in_data: doc.get_int(dict, "SMaskInData") ?? 0,
     }
     if doc.objs.stream_data(dict) is .Some(info) {
         r.data = doc.raw_stream(dict, info)
@@ -226,7 +229,7 @@ priv fn samples_of(r: Recipe, mut left: u64) -> Samples fails { PdfError } {
         return Samples { width: j.width, height: j.height, parts: j.parts, bits: 8, data: move j.data, cut: whole }
     }
     if r.codec == CODEC_JPEG2000 {
-        let .Some(s) = jpeg2000_samples(data.view_of(), MAX_MADE, mut cramped, mut left) else {
+        let .Some(s) = jpeg2000_samples(data.view_of(), r.space is .Some(t) && t.family == SPACE_TABLE, r.in_data, MAX_MADE, mut cramped, mut left) else {
             fail if cramped { picture_too_large() } else if left == 0 { out_of_looks() } else { PdfError.new(.DamagedStream, "its JPEG 2000 data cannot be read") }
         }
         s.cut = s.cut || cut
@@ -421,7 +424,7 @@ priv fn as_it_is(r: Recipe, mut made: Made, mut left: u64) -> bool {
     }
     let d: [u8] = data.view_of()
     if r.codec == CODEC_JPEG2000 {
-        let .Some(shown) = jpeg2000_shows(d, r.space) else { return false }
+        let .Some(shown) = jpeg2000_shows(d, r.space, r.in_data > 0) else { return false }
         if !usual || !shown.0 {
             return false
         }
