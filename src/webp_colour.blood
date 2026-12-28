@@ -1,0 +1,38 @@
+// Lossy WebP: from brightness and two colours at half the size to red, green and blue.
+namespace pdfblood.webp
+
+/// Red, green and blue from video levels (ITU-R BT.601): brightness from 16 to 235, colours around 128. The factors are 255/219 and the
+/// four of the standard, with 14 bits behind the point; two steps of rounding make them what every reader of WebP shows.
+@inline(always)
+@overflow(wrap)
+priv fn put_color(y: u8, u: u32, v: u32, mut out: [u8], at: u64) {
+    let light = (y.to_i32() * 19077 >> 8)
+    out[at] = byte(light + (v.to_i32() * 26149 >> 8) - 14234 >> 6)
+    out[at + 1] = byte(light - (u.to_i32() * 6419 >> 8) - (v.to_i32() * 13320 >> 8) + 8708 >> 6)
+    out[at + 2] = byte(light + (u.to_i32() * 33050 >> 8) - 17685 >> 6)
+}
+
+/// The colours of a picture of `w` by `rows` places.
+pub fn Planes.colors(p: Planes, w: u64, rows: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(3 * w * rows, 0)
+    for y in 0..rows {
+        // a place lies nearer to one row of colours than to the other; at the upper and the lower side there is only one
+        let near = y / 2
+        let far = if y & 1 == 1 { std.num.min(near + 1, (h + 1) / 2 - 1) } else if y == 0 { 0 } else { near - 1 }
+        color_row(p, w, y, near * p.stride / 2, far * p.stride / 2, mut out)
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn color_row(p: Planes, w: u64, y: u64, near: u64, far: u64, mut out: [u8]) {
+    let last = (w + 1) / 2 - 1
+    for x in 0..w {
+        let a = x / 2
+        // the same from side to side
+        let b = if x & 1 == 1 { std.num.min(a + 1, last) } else if x == 0 { 0 } else { a - 1 }
+        let u = 9 * p.u[near + a].to_u32() + 3 * p.u[near + b].to_u32() + 3 * p.u[far + a].to_u32() + p.u[far + b].to_u32() + 8 >> 4
+        let v = 9 * p.v[near + a].to_u32() + 3 * p.v[near + b].to_u32() + 3 * p.v[far + a].to_u32() + p.v[far + b].to_u32() + 8 >> 4
+        put_color(p.y[y * p.stride + x], u, v, mut out, 3 * (y * w + x))
+    }
+}

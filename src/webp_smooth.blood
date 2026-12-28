@@ -1,0 +1,135 @@
+// Lossy WebP: the seams between squares and blocks are smoothed (RFC 6386, section 15).
+namespace pdfblood.webp
+
+/// Smooths the seams of a row of squares: for each square in turn first the one to its left and those inside from top to bottom, then
+/// the one above it and those inside from left to right.
+pub fn Lossy.smooth_row(mut f: Lossy, row: u64, list: [Smooth]) {
+    let stride = 16 * f.across
+    let half = 8 * f.across
+    for i in 0..f.across {
+        let s = list[i]
+        if s.edge == 0 {
+            continue
+        }
+        let y = 16 * row * stride + 16 * i
+        let c = 8 * row * half + 8 * i
+        let outer = Smooth { edge: s.edge + 4, ..s }
+        if f.simple {
+            if i > 0 {
+                smooth_simply(mut f.y, y, 1, stride, outer.edge)
+            }
+            if s.inside {
+                for k in 1u64..4 {
+                    smooth_simply(mut f.y, y + 4 * k, 1, stride, s.edge)
+                }
+            }
+            if row > 0 {
+                smooth_simply(mut f.y, y, stride, 1, outer.edge)
+            }
+            if s.inside {
+                for k in 1u64..4 {
+                    smooth_simply(mut f.y, y + 4 * k * stride, stride, 1, s.edge)
+                }
+            }
+            continue
+        }
+        if i > 0 {
+            smooth_seam(mut f.y, y, 1, stride, 16, outer, true)
+            smooth_seam(mut f.u, c, 1, half, 8, outer, true)
+            smooth_seam(mut f.v, c, 1, half, 8, outer, true)
+        }
+        if s.inside {
+            for k in 1u64..4 {
+                smooth_seam(mut f.y, y + 4 * k, 1, stride, 16, s, false)
+            }
+            smooth_seam(mut f.u, c + 4, 1, half, 8, s, false)
+            smooth_seam(mut f.v, c + 4, 1, half, 8, s, false)
+        }
+        if row > 0 {
+            smooth_seam(mut f.y, y, stride, 1, 16, outer, true)
+            smooth_seam(mut f.u, c, half, 1, 8, outer, true)
+            smooth_seam(mut f.v, c, half, 1, 8, outer, true)
+        }
+        if s.inside {
+            for k in 1u64..4 {
+                smooth_seam(mut f.y, y + 4 * k * stride, stride, 1, 16, s, false)
+            }
+            smooth_seam(mut f.u, c + 4 * half, half, 1, 8, s, false)
+            smooth_seam(mut f.v, c + 4 * half, half, 1, 8, s, false)
+        }
+    }
+}
+
+/// Into the range of a byte with a sign.
+@inline(always)
+priv fn small(v: i32) -> i32 {
+    if v < -128 { -128 } else if v > 127 { 127 } else { v }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn apart(a: i32, b: i32) -> i32 {
+    std.i32.abs(a - b)
+}
+
+/// The two places next to a seam come nearer to each other (15.2). `at` is the first place behind the seam, `over` leads across it and
+/// `along` to the next one.
+@overflow(wrap)
+priv fn smooth_simply(mut p: [u8], at: u64, over: u64, along: u64, edge: u8) {
+    for i in 0u64..16 {
+        let k = at + along * i
+        let p1 = p[k - 2 * over].to_i32()
+        let p0 = p[k - over].to_i32()
+        let q0 = p[k].to_i32()
+        let q1 = p[k + over].to_i32()
+        if 2 * apart(p0, q0) + apart(p1, q1) / 2 <= edge.to_i32() {
+            let a = small(small(p1 - q1) + 3 * (q0 - p0))
+            p[k - over] = (small(p0 - 128 + (small(a + 3) >> 3)) + 128).to_u8()
+            p[k] = (small(q0 - 128 - (small(a + 4) >> 3)) + 128).to_u8()
+        }
+    }
+}
+
+/// The normal way (15.3): up to three places on both sides of a seam between squares, two on both sides of one inside.
+@overflow(wrap)
+priv fn smooth_seam(mut p: [u8], at: u64, over: u64, along: u64, count: u64, s: Smooth, wide: bool) {
+    let inner = s.inner.to_i32()
+    let fast = s.fast.to_i32()
+    for i in 0..count {
+        let k = at + along * i
+        let p3 = p[k - 4 * over].to_i32()
+        let p2 = p[k - 3 * over].to_i32()
+        let p1 = p[k - 2 * over].to_i32()
+        let p0 = p[k - over].to_i32()
+        let q0 = p[k].to_i32()
+        let q1 = p[k + over].to_i32()
+        let q2 = p[k + 2 * over].to_i32()
+        let q3 = p[k + 3 * over].to_i32()
+        if 2 * apart(p0, q0) + apart(p1, q1) / 2 > s.edge.to_i32() || apart(p3, p2) > inner || apart(p2, p1) > inner || apart(p1, p0) > inner || apart(q3, q2) > inner || apart(q2, q1) > inner || apart(q1, q0) > inner {
+            continue
+        }
+        let steep = apart(p1, p0) > fast || apart(q1, q0) > fast
+        if wide && !steep {
+            let v = small(small(p1 - q1) + 3 * (q0 - p0))
+            let a = 27 * v + 63 >> 7
+            let b = 18 * v + 63 >> 7
+            let c = 9 * v + 63 >> 7
+            p[k - over] = byte(p0 + a)
+            p[k] = byte(q0 - a)
+            p[k - 2 * over] = byte(p1 + b)
+            p[k + over] = byte(q1 - b)
+            p[k - 3 * over] = byte(p2 + c)
+            p[k + 2 * over] = byte(q2 - c)
+            continue
+        }
+        let a = small(if steep { small(p1 - q1) } else { 0 } + 3 * (q0 - p0))
+        let b = small(a + 4) >> 3
+        p[k - over] = byte(p0 + (small(a + 3) >> 3))
+        p[k] = byte(q0 - b)
+        if !steep {
+            let c = b + 1 >> 1
+            p[k - 2 * over] = byte(p1 + c)
+            p[k + over] = byte(q1 - c)
+        }
+    }
+}
