@@ -125,12 +125,11 @@ def takes_name(name: bytes) -> bool:
     folder = os.fsencode(tempfile.mkdtemp(prefix="pdfblood-name-"))
     try:
         os.close(os.open(folder + b"/" + name, os.O_CREAT | os.O_WRONLY))
-        os.unlink(folder + b"/" + name)
-        return True
+        # Windows makes a file of another name for some, and one in another folder where there is a backslash
+        return os.listdir(folder) == [name]
     except (OSError, ValueError):
         return False
     finally:
-        # Windows makes a file of another name for some
         shutil.rmtree(folder)
 
 
@@ -354,7 +353,7 @@ def unreadable(folder: pathlib.Path) -> None:
     (folder / "shut").mkdir()
     for name in ("closed.pdf", "shut"):
         if WINDOWS:
-            subprocess.run(["icacls", str(folder / name), "/deny", "*S-1-1-0:(R)"], check=True, capture_output=True)
+            subprocess.run(["icacls", str(folder / name), "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True)
         else:
             (folder / name).chmod(0)
 
@@ -363,7 +362,7 @@ def unreadable(folder: pathlib.Path) -> None:
         return p.returncode, p.stderr
 
     start = "pdfblood: error[io_error]: "
-    look = "dir ." if WINDOWS else "ls -la ."
+    look = 'dir "."' if WINDOWS else "ls -la ."
     kept = ", or another program keeps it open" if WINDOWS else ""
     code, err = told("read", "archivo.pdf")
     check("no such file", (code, err) == (3, start + 'no such file "archivo.pdf" in this folder\ntry: ' + look + "\n"), (code, err))
@@ -384,9 +383,6 @@ def unreadable(folder: pathlib.Path) -> None:
         check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"' + f"{kept}\ntry: {look}\n"), (code, err))
         code, err = told("text", "shut")
         check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
-    if WINDOWS:
-        for name in ("closed.pdf", "shut"):
-            subprocess.run(["icacls", str(folder / name), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
 
 
 def main() -> None:
@@ -459,7 +455,11 @@ def main() -> None:
     check("missing file", code == 3 and "error[io_error]" in err, (code, err))
     # not below the repository: the compiler refuses a package with a link in it, so one left behind would stop every build
     with tempfile.TemporaryDirectory(prefix="pdfblood-cli-") as folder:
-        unreadable(pathlib.Path(folder))
+        try:
+            unreadable(pathlib.Path(folder))
+        finally:
+            if WINDOWS:
+                subprocess.run(["icacls", folder, "/reset", "/t", "/c"], capture_output=True)
     code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
     check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
     code, out, err = run("text", write("empty.pdf", b""))

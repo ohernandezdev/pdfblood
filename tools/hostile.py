@@ -11,6 +11,7 @@ which must stay under 1 GB together and give the same output as one job.
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
   hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, cuts
+  hostile.py --part bombs --share 1/4   the first of four shares of the bombs, which take the longest
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
@@ -647,10 +648,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
     parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "cuts"], help="only this part")
+    parser.add_argument("--share", default="1/1", help="K/N: with --part bombs, only the K-th of N shares; all at once with the last")
     args = parser.parse_args()
+    share, shares = map(int, args.share.split("/"))
 
     corpus = pathlib.Path(args.corpus)
-    work = pathlib.Path(args.work) / (args.part or "all")
+    work = pathlib.Path(args.work) / f"{args.part or 'all'}-{share}"
     work.mkdir(parents=True, exist_ok=True)
     fails = []
     count = 0
@@ -696,20 +699,21 @@ def main() -> None:
             paths.append(work / f"{name}.pdf")
             paths[-1].write_bytes(data)
         del data
-        for path in paths:
+        for path in paths[share - 1 :: shares]:
             # the ones that take the whole budget of work need not take it ten times
             check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS)
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
-        alone = all_at_once(args.binary, whole, 1, work / "one-job.out")
-        for jobs in (8, 16):
+        last = share == shares
+        alone = all_at_once(args.binary, whole, 1, work / "one-job.out") if last else None
+        for jobs in (8, 16) if last else ():
             together = all_at_once(args.binary, whole, jobs, work / "jobs.out")
             count += 1
             print(f"all bombs with {jobs} jobs: {together[1] >> 10} MB")
             if together[1] > TOGETHER_KB or together[0] != alone[0] or together[2] != alone[2]:
                 fails.append(f"all bombs with {jobs} jobs: {together[1] >> 10} MB, status {together[0]} and {alone[0]}, same output: {together[2] == alone[2]}")
         for path in [*paths, work / "one-job.out", work / "jobs.out"]:
-            path.unlink()
+            path.unlink(missing_ok=True)
 
     if wanted("small"):
         for name, data in said_losses().items():
