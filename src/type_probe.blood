@@ -26,7 +26,7 @@ priv fn probe_numbers(line: [u8], mut out: Vec<u32>) {
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: type_probe breaks|bidi FILE")
+        std.sys.Stdio.eprintln("usage: type_probe breaks|bidi|shape FILE")
         return 2
     }
     let .Ok(input) = try std.sys.Fs.read(args[1]) else { return 1 }
@@ -73,6 +73,70 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                     out.push_u64(o.to_u64())
                     out.push_byte(' ')
                 }
+            }
+            out.push_byte('\n')
+        }
+    }
+    if args[0] == "shape" {
+        // Lines "F PATH INDEX" open a face; lines "S SCRIPT LANGUAGE RTL [TAG=VALUE,...]" set the kind of run, with OpenType
+        // language tags; every other line is the characters of a word.
+        let font: Vec<u8> = []
+        let layouts: Vec<pdfblood.fonts.Layout> = []
+        let shaper = pdfblood.fonts.Shaper.new()
+        let ats: Vec<u32> = []
+        let wanted: Vec<pdfblood.fonts.Wanted> = []
+        let script: u8 = 0
+        let languages: Vec<u32> = []
+        let rtl = false
+        while at < input.len() {
+            let from = at
+            let end = std.bytes.next_line(input, mut at)
+            let line = std.text.from_utf8_lossy(input.view_of()[from..end])
+            if line.starts_with("F ") {
+                let parts = line.split("\t")
+                font = std.sys.Fs.read(parts[1]) catch { _ => return 1 }
+                layouts.clear()
+                if pdfblood.fonts.Face.read(font, (std.num.parse_u64(parts[2]) ?? 0).to_u32()) is .Some(face) {
+                    layouts.push(pdfblood.fonts.Layout.new(font, face))
+                }
+                continue
+            }
+            if line.starts_with("S ") {
+                let parts = line.split(" ")
+                script = pdfblood.fonts.script_number(parts[1])
+                languages.clear()
+                if parts[2].len() == 4 {
+                    languages.push(pdfblood.fonts.tag(parts[2].replace("_", " ")))
+                }
+                rtl = parts[3] == "1"
+                wanted.clear()
+                if parts.len() > 4 {
+                    for w in parts[4].split(",") {
+                        wanted.push(pdfblood.fonts.Wanted { tag: pdfblood.fonts.tag(w), value: (std.num.parse_u64(w[5..]) ?? 0).to_u32() })
+                    }
+                }
+                continue
+            }
+            probe_numbers(input.view_of()[from..end], mut numbers)
+            ats.clear()
+            for i in 0..numbers.len() {
+                ats.push(i.to_u32())
+            }
+            if layouts.len() == 1 {
+                let plan = layouts[0].plan(font, script, languages, rtl, wanted)
+                shaper.shape(font, mut layouts[0], numbers, ats, pdfblood.fonts.RunKind { plan, rtl })
+                for g in shaper.slots {
+                    out.push_u64(g.glyph.to_u64())
+                    out.push_byte(',')
+                    out.push_i64(g.advance.to_i64())
+                    out.push_byte(',')
+                    out.push_i64(g.dx.to_i64())
+                    out.push_byte(',')
+                    out.push_i64(g.dy.to_i64())
+                    out.push_byte(' ')
+                }
+            } else {
+                out.push_byte('?')
             }
             out.push_byte('\n')
         }

@@ -1,0 +1,438 @@
+// Shaping, second half: where the glyphs go (GPOS), pairs of the older `kern` table, and what is attached to what.
+namespace pdfblood.fonts
+
+@inline
+priv fn bits_in(v: u32) -> u64 {
+    let n: u64 = 0
+    let left = v & 0xff
+    while left != 0 {
+        n += (left & 1).to_u64()
+        left >>= 1
+    }
+    n
+}
+
+/// Adds the value record at `at`, whose fields `format` names. Offsets of device tables count from `base`.
+pub fn Shaper.add_value(mut s: Shaper, d: [u8], y: Layout, p: u64, format: u32, at: u64, base: u64) {
+    let k = at
+    if format & 1 != 0 {
+        s.slots[p].dx += i16_at(d, k)
+        k += 2
+    }
+    if format & 2 != 0 {
+        s.slots[p].dy += i16_at(d, k)
+        k += 2
+    }
+    if format & 4 != 0 {
+        s.slots[p].advance += i16_at(d, k)
+        k += 2
+    }
+    if format & 8 != 0 {
+        k += 2
+    }
+}
+
+pub fn Shaper.single_position(mut s: Shaper, d: [u8], y: Layout, at: u64) -> bool {
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[s.left].glyph)
+    if index == NOT_COVERED {
+        return false
+    }
+    let format = u16_at(d, at + 4)
+    if u16_at(d, at) == 1 {
+        s.add_value(d, y, s.left, format, at + 6, at)
+    } else {
+        if index >= u16_at(d, at + 6) {
+            return false
+        }
+        s.add_value(d, y, s.left, format, at + 8 + 2 * bits_in(format) * index.to_u64(), at)
+    }
+    s.move_to(s.left + 1)
+    true
+}
+
+pub fn Shaper.pair_position(mut s: Shaper, d: [u8], y: Layout, at: u64, q: Search) -> bool {
+    let i = s.left
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[i].glyph)
+    if index == NOT_COVERED {
+        return false
+    }
+    let j = s.after(d, i, q, ANYTHING, 0)
+    if j == NOWHERE {
+        return false
+    }
+    let second = s.slots[j].glyph
+    let format1 = u16_at(d, at + 4)
+    let format2 = u16_at(d, at + 6)
+    let len1 = 2 * bits_in(format1)
+    let len2 = 2 * bits_in(format2)
+    if u16_at(d, at) == 1 {
+        if index >= u16_at(d, at + 8) {
+            return false
+        }
+        let set = at + u16_at(d, at + 10 + 2 * index.to_u64()).to_u64()
+        let size = 2 + len1 + len2
+        let low: u64 = 0
+        let high = u16_at(d, set).to_u64()
+        let row: u64 = 0
+        while low < high {
+            let mid = (low + high) / 2
+            let r = set + 2 + size * mid
+            let g = u16_at(d, r)
+            if g == second {
+                row = r
+                break
+            }
+            if g < second {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if row == 0 {
+            return false
+        }
+        s.add_value(d, y, i, format1, row + 2, set)
+        s.add_value(d, y, j, format2, row + 2 + len1, set)
+    } else {
+        let class1 = class_of(d, at + u16_at(d, at + 8).to_u64(), s.slots[i].glyph)
+        let class2 = class_of(d, at + u16_at(d, at + 10).to_u64(), second)
+        let count2 = u16_at(d, at + 14)
+        if class1 >= u16_at(d, at + 12) || class2 >= count2 {
+            return false
+        }
+        let row = at + 16 + (len1 + len2) * (class1.to_u64() * count2.to_u64() + class2.to_u64())
+        s.add_value(d, y, i, format1, row, at)
+        s.add_value(d, y, j, format2, row + len1, at)
+    }
+    s.move_to(if len2 != 0 { j + 1 } else { j })
+    true
+}
+
+/// The point of an anchor table.
+priv fn anchor(d: [u8], at: u64) -> (i32, i32) {
+    (i16_at(d, at + 2), i16_at(d, at + 4))
+}
+
+/// Joins the exit of one glyph to the entry of the next, as handwriting does.
+pub fn Shaper.cursive_position(mut s: Shaper, d: [u8], at: u64, q: Search, rtl: bool) -> bool {
+    let j = s.left
+    let coverage = at + u16_at(d, at + 2).to_u64()
+    let index = covered(d, coverage, s.slots[j].glyph)
+    if index == NOT_COVERED || index >= u16_at(d, at + 4) {
+        return false
+    }
+    let entry = u16_at(d, at + 6 + 4 * index.to_u64()).to_u64()
+    if entry == 0 {
+        return false
+    }
+    let i = s.before(d, j, q, ANYTHING, 0)
+    if i == NOWHERE {
+        return false
+    }
+    let earlier = covered(d, coverage, s.slots[i].glyph)
+    if earlier == NOT_COVERED || earlier >= u16_at(d, at + 4) {
+        return false
+    }
+    let exit = u16_at(d, at + 8 + 4 * earlier.to_u64()).to_u64()
+    if exit == 0 {
+        return false
+    }
+    let (entry_x, entry_y) = anchor(d, at + entry)
+    let (exit_x, exit_y) = anchor(d, at + exit)
+    if rtl {
+        let shift = exit_x + s.slots[i].dx
+        s.slots[i].advance -= shift
+        s.slots[i].dx -= shift
+        s.slots[j].advance = entry_x + s.slots[j].dx
+    } else {
+        s.slots[i].advance = exit_x + s.slots[i].dx
+        let shift = entry_x + s.slots[j].dx
+        s.slots[j].advance -= shift
+        s.slots[j].dx -= shift
+    }
+    // The flag says which of the two stays on the line; the other moves up or down to meet it.
+    let child = i
+    let parent = j
+    let rise = entry_y - exit_y
+    if q.flag & 1 == 0 {
+        child = j
+        parent = i
+        rise = 0 - rise
+    }
+    s.turn_chain(child, parent)
+    s.slots[child].cursive = true
+    s.slots[child].link = parent.to_i32() - child.to_i32()
+    s.slots[child].dy = rise
+    if s.slots[parent].link == child.to_i32() - parent.to_i32() {
+        s.slots[parent].link = 0
+        s.slots[parent].dy = 0
+    }
+    s.move_to(j + 1)
+    true
+}
+
+/// A glyph that hung on another one gets a new parent: the glyphs above it now hang on it.
+pub fn Shaper.turn_chain(mut s: Shaper, from: u64, parent: u64) {
+    let i = from
+    let link = s.slots[i].link
+    let rise = s.slots[i].dy
+    let joined = s.slots[i].cursive
+    while link != 0 && joined {
+        s.slots[i].link = 0
+        let j = (i.to_i64() + link.to_i64()).to_u64()
+        if j == parent || j >= s.slots.len() {
+            return
+        }
+        let next = s.slots[j].link
+        let next_rise = s.slots[j].dy
+        let next_joined = s.slots[j].cursive
+        s.slots[j].dy = 0 - rise
+        s.slots[j].link = 0 - link
+        s.slots[j].cursive = true
+        i = j
+        link = next
+        rise = next_rise
+        joined = next_joined
+    }
+}
+
+/// Puts a mark on the anchor of its class in the matrix `matrix`, row `row`, of the glyph at `base`.
+pub fn Shaper.attach_mark(mut s: Shaper, d: [u8], marks: u64, index: u32, matrix: u64, row: u64, classes: u32, base: u64) -> bool {
+    if index >= u16_at(d, marks) {
+        return false
+    }
+    let record = marks + 2 + 4 * index.to_u64()
+    let class = u16_at(d, record)
+    if class >= classes {
+        return false
+    }
+    let place = u16_at(d, matrix + 2 + 2 * (row * classes.to_u64() + class.to_u64())).to_u64()
+    if place == 0 {
+        return false
+    }
+    let (mark_x, mark_y) = anchor(d, marks + u16_at(d, record + 2).to_u64())
+    let (base_x, base_y) = anchor(d, matrix + place)
+    let i = s.left
+    s.slots[i].dx = base_x - mark_x
+    s.slots[i].dy = base_y - mark_y
+    s.slots[i].cursive = false
+    s.slots[i].link = base.to_i32() - i.to_i32()
+    s.move_to(i + 1)
+    true
+}
+
+/// Of the glyphs that one glyph was split into, a mark goes on the first, unless other marks stand between them.
+pub fn Shaper.takes_marks(s: Shaper, j: u64) -> bool {
+    let slot = s.slots[j]
+    if slot.bits & SLOT_MULTIPLIED == 0 || part_of(slot) == 0 || j == 0 {
+        return true
+    }
+    let last = s.slots[j - 1]
+    last.class & CLASS_MARK != 0 || last.bits & SLOT_MULTIPLIED == 0 || slot.lig != last.lig || part_of(slot) != part_of(last) + 1
+}
+
+/// A mark on a letter, or on a letter of a ligature.
+pub fn Shaper.mark_position(mut s: Shaper, d: [u8], at: u64, ligature: bool) -> bool {
+    let i = s.left
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[i].glyph)
+    if index == NOT_COVERED {
+        return false
+    }
+    let bases = at + u16_at(d, at + 4).to_u64()
+    let j = i
+    let found = false
+    while j > 0 {
+        j -= 1
+        let slot = s.slots[j]
+        if slot.class & CLASS_MARK != 0 || slot.bits & SLOT_IGNORED != 0 {
+            continue
+        }
+        if ligature || s.takes_marks(j) || covered(d, bases, slot.glyph) != NOT_COVERED {
+            found = true
+            break
+        }
+    }
+    if !found {
+        return false
+    }
+    let base = s.slots[j]
+    let row = covered(d, bases, base.glyph)
+    let classes = u16_at(d, at + 6)
+    let marks = at + u16_at(d, at + 8).to_u64()
+    let matrix = at + u16_at(d, at + 10).to_u64()
+    if row == NOT_COVERED || row >= u16_at(d, matrix) {
+        return false
+    }
+    if !ligature {
+        return s.attach_mark(d, marks, index, matrix, row.to_u64(), classes, j)
+    }
+    let letters = matrix + u16_at(d, matrix + 2 + 2 * row.to_u64()).to_u64()
+    let count = u16_at(d, letters)
+    if count == 0 {
+        return false
+    }
+    let mark = s.slots[i]
+    let part = part_of(mark)
+    let letter = if base.lig != 0 && base.lig == mark.lig && part > 0 && part < count { part - 1 } else { count - 1 }
+    s.attach_mark(d, marks, index, letters, letter.to_u64(), classes, j)
+}
+
+pub fn Shaper.mark_on_mark(mut s: Shaper, d: [u8], at: u64, q: Search) -> bool {
+    let i = s.left
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[i].glyph)
+    if index == NOT_COVERED {
+        return false
+    }
+    let j = s.before(d, i, Search { flag: q.flag & 0xfff1, ..q }, ANYTHING, 0)
+    if j == NOWHERE || s.slots[j].class & CLASS_MARK == 0 {
+        return false
+    }
+    let a = s.slots[i]
+    let b = s.slots[j]
+    // both on the same letter, or one of them is itself a ligature of marks
+    let together = if a.lig == b.lig { a.lig == 0 || part_of(a) == part_of(b) } else { (a.lig != 0 && part_of(a) == 0) || (b.lig != 0 && part_of(b) == 0) }
+    if !together {
+        return false
+    }
+    let row = covered(d, at + u16_at(d, at + 4).to_u64(), b.glyph)
+    let matrix = at + u16_at(d, at + 10).to_u64()
+    if row == NOT_COVERED || row >= u16_at(d, matrix) {
+        return false
+    }
+    s.attach_mark(d, at + u16_at(d, at + 8).to_u64(), index, matrix, row.to_u64(), u16_at(d, at + 6), j)
+}
+
+/// Adds to each attached glyph the shift of what it hangs on, and the way the pen has gone since.
+pub fn Shaper.settle(mut s: Shaper, rtl: bool) {
+    let n = s.slots.len()
+    let some = false
+    for slot in s.slots {
+        if slot.link != 0 {
+            some = true
+            break
+        }
+    }
+    if !some {
+        return
+    }
+    // where the pen is before each glyph
+    let pen: Vec<i64> = Vec.with_capacity(n + 1)
+    let sum: i64 = 0
+    pen.push(0)
+    for slot in s.slots {
+        sum += slot.advance.to_i64()
+        pen.push(sum)
+    }
+    let chain: Vec<u32> = []
+    for from in 0..n {
+        chain.clear()
+        let i = from
+        while s.slots[i].link != 0 {
+            let j = i.to_i64() + s.slots[i].link.to_i64()
+            if j < 0 || j >= n.to_i64() || chain.len() > n {
+                s.slots[i].link = 0
+                break
+            }
+            chain.push(i.to_u32())
+            // taken out of the way, so that a ring ends
+            let link = s.slots[i].link
+            s.slots[i].link = 0
+            s.slots[i].mask = link.to_u32()
+            i = j.to_u64()
+        }
+        let k = chain.len()
+        while k > 0 {
+            k -= 1
+            let c = chain[k].to_u64()
+            let j = (c.to_i64() + s.slots[c].mask.to_i32().to_i64()).to_u64()
+            s.slots[c].dy += s.slots[j].dy
+            if !s.slots[c].cursive {
+                s.slots[c].dx += s.slots[j].dx
+                let way = if rtl { pen[c + 1] - pen[j + 1] } else { pen[j] - pen[c] }
+                s.slots[c].dx += way.to_i32()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the kern table
+
+/// The distance that the `kern` table gives a pair, all horizontal subtables together.
+pub fn kern_of(d: [u8], t: Table, left: u32, right: u32) -> i32 {
+    let sum: i32 = 0
+    // Apple's table begins with a 32-bit version
+    let apple = u16_at(d, t.at) == 1
+    let count = if apple { u32_at(d, t.at + 4) } else { u16_at(d, t.at + 2) }
+    let at = t.at + if apple { 8u64 } else { 4 }
+    for _ in 0..(if count > 64 { 64 } else { count }) {
+        let len = if apple { u32_at(d, at) } else { u16_at(d, at + 2) }
+        let coverage = u16_at(d, at + 4)
+        let format = if apple { coverage & 0xff } else { coverage >> 8 }
+        let head = at + if apple { 8u64 } else { 6 }
+        let across = if apple { coverage & 0xe000 == 0 } else { coverage & 1 != 0 && coverage & 6 == 0 }
+        if head > t.at + t.len {
+            break
+        }
+        let value: i32 = 0
+        if across && format == 0 {
+            let low: u64 = 0
+            let high = u16_at(d, head).to_u64()
+            let want = (left << 16) | right
+            while low < high {
+                let mid = (low + high) / 2
+                let row = head + 8 + 6 * mid
+                let pair = u32_at(d, row)
+                if pair == want {
+                    value = i16_at(d, row + 4)
+                    break
+                }
+                if pair < want {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+        } else if across && format == 2 {
+            let from_left = kern_class(d, at + u16_at(d, head + 2).to_u64(), left)
+            let from_right = kern_class(d, at + u16_at(d, head + 4).to_u64(), right)
+            let array = u16_at(d, head + 6).to_u64()
+            if from_left >= array {
+                value = i16_at(d, at + from_left + from_right)
+            }
+        }
+        // a subtable can replace what came before it
+        sum = if !apple && coverage & 8 != 0 && value != 0 { value } else { sum + value }
+        if len < 6 {
+            break
+        }
+        at += len.to_u64()
+    }
+    sum
+}
+
+priv fn kern_class(d: [u8], at: u64, glyph: u32) -> u64 {
+    let first = u16_at(d, at)
+    if glyph < first || glyph - first >= u16_at(d, at + 2) { 0 } else { u16_at(d, at + 4 + 2 * (glyph - first).to_u64()).to_u64() }
+}
+
+pub fn Shaper.kern_pairs(mut s: Shaper, d: [u8], table: Table) {
+    let q = Search { flag: 8, marks: 0, mask: MASK_ALL, over_zwnj: true, over_zwj: true, over_firm: true }
+    let n = s.slots.len()
+    let i: u64 = 0
+    while i < n {
+        let j = s.after(d, i, q, ANYTHING, 0)
+        if j == NOWHERE {
+            i += 1
+            continue
+        }
+        let value = kern_of(d, table, s.slots[i].glyph, s.slots[j].glyph)
+        if value != 0 {
+            // half on each side of the gap between the two
+            let half = value >> 1
+            s.slots[i].advance += half
+            s.slots[j].advance += value - half
+            s.slots[j].dx += value - half
+        }
+        i = j
+    }
+}
