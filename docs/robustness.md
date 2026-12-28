@@ -34,5 +34,19 @@ The picture decoders are tested sample by sample: `tests/pictures` holds small p
 they must give, which are the picture that went in or what libjpeg-turbo and OpenJPEG make of the file.
 `tools/gen_decoder_cases.py` writes them, and with `--check` compares them with pdfium.
 
-Not implemented: rendering, OCR, writing PDFs, the structure tree, certificate encryption.
+## Pages of HTML
+
+`from-html` treats a page, its style sheets, fonts and pictures as hostile too. No script runs and the network is never used. Files
+come only from the folder of the page, below it, and from folders that `--allow` names, also when a link leads elsewhere.
+
+The page is made into a PDF by a second process, with a ceiling for its memory as above. When it fails, the first one says so and leaves no file.
+What a page can ask for is bounded. Elements are kept 512 deep, as in browsers, and nothing of what is deeper is lost. Selectors get 200 million
+tests, about two seconds; then the rest of the rules does not count. Columns more than three deep become one. There are at most 100,000
+pages and 100,000 files. All but the first are said when they happen, and a page that asks for more pages or memory than there is
+ends with status 4.
+
+`tools/html_fuzz.py` makes pages of random elements, rules and values, some of them thousands deep, breaks bytes in them, and breaks the fonts and
+pictures that they use. It fails on a crash, on more than 1 GB, and on what takes more than 20 seconds.
+
+Not implemented: rendering, OCR, the structure tree, certificate encryption.
 

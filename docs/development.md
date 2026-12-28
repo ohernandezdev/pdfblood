@@ -34,6 +34,20 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
 
+## HTML and CSS
+
+```sh
+blood build pdfblood.htmltree.main -o build/html_dump
+python3 tools/html_tree_test.py build/html_dump build/html-tree     # the parser against the tests that browsers use
+blood build pdfblood.htmlstyle.main -o build/style_dump
+python3 tools/style_test.py build/style_dump CHROMIUM PAGE...       # the style of every element beside that in Chromium
+python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
+python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
+python3 tools/html_fuzz.py --cases 2000                             # hostile pages
+```
+
+The names of elements, attributes, properties and words have fixed numbers in `src/html_atoms.blood`, which `scripts/gen_html_data.py` writes.
+
 ## Layout of HTML
 
 The start of `src/layout_html.blood` names the files of the layout engine and what each does. Two suites check it, both without
