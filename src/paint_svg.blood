@@ -175,7 +175,7 @@ pub fn svg_size(doc: Doc, node: u32) -> ImageSize {
     s
 }
 
-priv fn view_box(doc: Doc, node: u32) -> Option<Rect> {
+pub fn view_box(doc: Doc, node: u32) -> Option<Rect> {
     let r = SvgReader { d: doc.attr(node, ATTR_VIEWBOX), at: 0 }
     let x = r.number()?
     let y = r.number()?
@@ -636,10 +636,21 @@ pub fn Painter.svg_element(mut p: Painter, doc: Doc, styles: Styles, images: Ima
     }
 }
 
+/// Whether a picture in SVG has a view box.
+pub fn Images.has_view(im: Images, image: u32) -> bool {
+    let d = im.drawings[im.drawing_of[image.to_u64()].to_u64()]
+    view_box(d.doc, d.root) is .Some(_)
+}
+
 /// How `viewBox` is put into a rectangle (`preserveAspectRatio`).
 priv fn view_matrix(doc: Doc, node: u32, rect: Rect) -> (pdfblood.Matrix, f32, f32) {
     let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: rect.x.to_f64(), f: rect.y.to_f64() }
     let .Some(v) = view_box(doc, node) else { return (m, rect.w, rect.h) }
+    (view_fitted(doc, node, v, rect), v.w, v.h)
+}
+
+/// What puts `v` into `rect` as `preserveAspectRatio` of the element says.
+priv fn view_fitted(doc: Doc, node: u32, v: Rect, rect: Rect) -> pdfblood.Matrix {
     let how = std.text.from_utf8_lossy(doc.attr(node, ATTR_PRESERVEASPECTRATIO))
     let sx = rect.w / v.w
     let sy = rect.h / v.h
@@ -654,7 +665,7 @@ priv fn view_matrix(doc: Doc, node: u32, rect: Rect) -> (pdfblood.Matrix, f32, f
         sx = s
         sy = s
     }
-    (pdfblood.Matrix { a: sx.to_f64(), b: 0.0, c: 0.0, d: sy.to_f64(), e: (x - v.x * sx).to_f64(), f: (y - v.y * sy).to_f64() }, v.w, v.h)
+    pdfblood.Matrix { a: sx.to_f64(), b: 0.0, c: 0.0, d: sy.to_f64(), e: (x - v.x * sx).to_f64(), f: (y - v.y * sy).to_f64() }
 }
 
 /// The children of an `<svg>` or `<symbol>` in a viewport of their own.
@@ -869,6 +880,10 @@ priv fn Painter.named(mut p: Painter, doc: Doc, n: u32) -> u32 {
 
 priv fn Painter.svg_use(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
     let target = p.named(doc, n)
+    let href = doc.attr(n, if doc.has_attr(n, ATTR_HREF) { ATTR_HREF } else { ATTR_XLINK_HREF })
+    if target == 0 && href.len() > 0 && href[0] != '#' {
+        notes.add(.Lost, "a drawing of another file, which 'use' names, is not shown", "", doc.node(n).line)
+    }
     if target == 0 || z.depth >= DEEPEST_SVG {
         return
     }
@@ -906,17 +921,24 @@ priv fn Painter.svg_image(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     }
     let own = images.size(image)
     let rect = Rect { x: svg_attr(doc, n, ATTR_X, z.w, 0.0), y: svg_attr(doc, n, ATTR_Y, z.h, 0.0), w: svg_attr(doc, n, ATTR_WIDTH, z.w, own.width), h: svg_attr(doc, n, ATTR_HEIGHT, z.h, own.height) }
-    if rect.w <= 0.0 || rect.h <= 0.0 || own.width <= 0.0 || own.height <= 0.0 {
+    // one side alone is enough, by the shape of the picture
+    let ratio = if own.ratio > 0.0 { own.ratio } else { 1.0 }
+    if !doc.has_attr(n, ATTR_WIDTH) && doc.has_attr(n, ATTR_HEIGHT) {
+        rect.w = rect.h * ratio
+    } else if doc.has_attr(n, ATTR_WIDTH) && !doc.has_attr(n, ATTR_HEIGHT) {
+        rect.h = rect.w / ratio
+    }
+    if rect.w <= 0.0 || rect.h <= 0.0 || styles.text(styles.of(n)).hidden {
         return
     }
-    let how = std.text.from_utf8_lossy(doc.attr(n, ATTR_PRESERVEASPECTRATIO))
-    let r = rect
-    if !how.contains("none") {
-        let sx = rect.w / own.width
-        let sy = rect.h / own.height
-        let s = if how.contains("slice") { std.f32.max(sx, sy) } else { std.f32.min(sx, sy) }
-        r = Rect { x: rect.x + (rect.w - own.width * s) / 2.0, y: rect.y + (rect.h - own.height * s) / 2.0, w: own.width * s, h: own.height * s }
+    // a drawing without a size of its own has only a shape, or not even that
+    let whole = if own.width > 0.0 && own.height > 0.0 { Rect { x: 0.0, y: 0.0, w: own.width, h: own.height } } else if own.ratio > 0.0 { Rect { x: 0.0, y: 0.0, w: own.ratio, h: 1.0 } } else { Rect { x: 0.0, y: 0.0, ..rect } }
+    let m = view_fitted(doc, n, whole, rect)
+    if images.kinds[image.to_u64()] == .Svg && own.ratio > 0.0 && !images.has_view(image) {
+        // browsers stretch a drawing without a view box
+        m = pdfblood.Matrix { a: (rect.w / whole.w).to_f64(), b: 0.0, c: 0.0, d: (rect.h / whole.h).to_f64(), e: rect.x.to_f64(), f: rect.y.to_f64() }
     }
+    let r = Rect { x: m.e.to_f32(), y: m.f.to_f32(), w: whole.w * m.a.to_f32(), h: whole.h * m.d.to_f32() }
     p.ink.save()
     p.ink.rectangle(rect)
     p.ink.clip(false)

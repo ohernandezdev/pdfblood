@@ -250,6 +250,17 @@ priv fn note_lines(notes: html.Notes, mut err: std.bytes.Bytes, mut list: Vec<st
     status
 }
 
+/// Refuses an output that is a style sheet, a picture or a font of the page.
+priv fn Guard.spare_inputs(g: Guard, files: Vec<std.sys.Stat>, o: HtmlOptions) needs { std.sys.Fs } fails { PdfError } {
+    let there: Option<std.sys.Stat> = if g.place.stdout { standard_file(1) } else if (try std.sys.Fs.stat_follow_os(reachable(o.output))) is .Ok(s) { .Some(s) } else { .None }
+    let .Some(found) = there else { return }
+    for f in files {
+        if is_same_file(f, found) {
+            fail PdfError.new(.Usage, "${if g.place.stdout { "standard output" } else { shown_path(o.output) }} is also a file that the page uses; pdfblood never changes a file it reads: give the output another name")
+        }
+    }
+}
+
 priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
     let input = o.input()
     let data = std.bytes.Bytes.new()
@@ -261,6 +272,7 @@ priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.St
     }
     let notes = html.Notes {}
     let ready = html.prepare(data.view_of(), o.page, mut notes)
+    g.spare_inputs(ready.loader.files, o)?
     ready.fonts.prepare(ready.doc, ready.styles)
     let pages = html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
     if pages.too_long {

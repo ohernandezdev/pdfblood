@@ -53,7 +53,7 @@ pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut n
             if source.local.len() > 0 {
                 sources.push(pdfblood.fonts.GivenSource { local: source.local.clone() })
             } else if source.resource != 0 {
-                sources.push(pdfblood.fonts.GivenSource { name: loader.name(source.resource).to_owned(), bytes: loader.bytes(source.resource).to_vec() })
+                sources.push(pdfblood.fonts.GivenSource { name: loader.name(source.resource).to_owned(), bytes: loader.bytes(source.resource).to_vec(), path: loader.path(source.resource) })
             }
         }
         f.set.given.push(pdfblood.fonts.Given {
@@ -384,9 +384,9 @@ priv fn Fonts.find_breaks(mut f: Fonts, styles: Styles, spans: [TextSpan], from:
     // places are used.
     for s in 0..spans.len() {
         let style = styles.texts[spans[s].text.to_u64()]
-        let options = break_options(style)
+        let options = f.break_options(style)
         let earlier = for k in 0..s {
-            if break_options(styles.texts[spans[k].text.to_u64()]) == options {
+            if f.break_options(styles.texts[spans[k].text.to_u64()]) == options {
                 break true
             }
         } else {
@@ -395,10 +395,10 @@ priv fn Fonts.find_breaks(mut f: Fonts, styles: Styles, spans: [TextSpan], from:
         if earlier {
             continue
         }
-        pdfblood.line_breaks(f.chars, options, mut f.break_space, mut f.may)
+        pdfblood.browser_breaks(f.chars, options, mut f.break_space, mut f.may)
         for i in 1..n {
             let t = styles.texts[spans[f.span_of[i].to_u64()].text.to_u64()]
-            if break_options(t) != options {
+            if f.break_options(t) != options {
                 continue
             }
             let before = f.chars[i - 1]
@@ -427,8 +427,23 @@ priv fn Fonts.find_breaks(mut f: Fonts, styles: Styles, spans: [TextSpan], from:
     breaks[(to - from).to_u64()] = BREAK_CHARACTER | if n > 0 && f.chars[n - 1] == 10 { BREAK_MUST } else { 0 }
 }
 
-priv fn break_options(t: TextStyle) -> u32 {
-    pdfblood.BREAK_KANA | if t.word_break == .KeepAll { pdfblood.BREAK_KEEP_ALL } else if t.word_break == .BreakAll { pdfblood.BREAK_ALL } else { 0 }
+/// Whether an atom names Chinese, in any of its writings.
+priv fn Fonts.is_chinese(f: Fonts, lang: u32) -> bool {
+    for (atom, tags) in f.languages {
+        if atom == lang {
+            for t in tags {
+                // ZHS, ZHT, ZHH
+                if t >> 16 == 0x5a48 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn Fonts.break_options(f: Fonts, t: TextStyle) -> u32 {
+    pdfblood.BREAK_KANA | (if f.is_chinese(t.lang) { pdfblood.BREAK_CHINESE } else { 0 }) | if t.word_break == .KeepAll { pdfblood.BREAK_KEEP_ALL } else if t.word_break == .BreakAll { pdfblood.BREAK_ALL } else { 0 }
 }
 
 /// Whether two characters are one to the reader (the usual cases of UAX #29).
@@ -605,6 +620,7 @@ priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i:
         return false
     }
     let all = styles.texts[text.to_u64()].caps == .AllSmall
+    let turkish = f.is_turkish(styles.texts[text.to_u64()].lang)
     let a = i
     while a < j {
         let small = all || is_small(f.chars[a])
@@ -614,7 +630,7 @@ priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i:
         }
         if small {
             for c in a..b {
-                f.chars[c] = one_upper(f.chars[c])
+                f.chars[c] = one_upper(f.chars[c], turkish)
             }
         }
         // a scale of just under one keeps the text from coming here again
@@ -625,11 +641,28 @@ priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i:
 }
 
 priv fn is_small(c: u32) -> bool {
-    if c < 0x80 { c >= 'a' && c <= 'z' } else { one_upper(c) != c }
+    if c < 0x80 { c >= 'a' && c <= 'z' } else { one_upper(c, false) != c }
+}
+
+/// Whether a language of the page is one of those whose small i has a capital with a dot.
+priv fn Fonts.is_turkish(f: Fonts, lang: u32) -> bool {
+    for (atom, tags) in f.languages {
+        if atom == lang {
+            for t in tags {
+                if t == 0x54524b20 || t == 0x415a4520 {
+                    return true
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The capital of a letter when it is a single one.
-priv fn one_upper(c: u32) -> u32 {
+priv fn one_upper(c: u32, turkish: bool) -> u32 {
+    if turkish && c == 'i' {
+        return 0x130
+    }
     let out: Vec<u32> = []
     pdfblood.fonts.upper_case(c, mut out)
     if out.len() == 1 { out[0] } else { c }
@@ -665,7 +698,7 @@ pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32
     f.part_ats.clear()
     for i in 0..f.chars.len() {
         // small capitals that the font did not have
-        f.part.push(if r.size < font_size(style.size) && style.caps != .Normal { one_upper(f.chars[i]) } else { f.chars[i] })
+        f.part.push(if r.size < font_size(style.size) && style.caps != .Normal { one_upper(f.chars[i], f.is_turkish(style.lang)) } else { f.chars[i] })
         f.part_ats.push(f.ats[i])
     }
     if hyphen {
@@ -681,39 +714,34 @@ pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32
     (pages.runs.len() - 1).to_u32()
 }
 
-/// Appends `text` as `text-transform` wants it. `start` says whether a word begins with it, and is left saying the same of what follows.
-pub fn transform_text(text: [u8], how: TextTransform, mut start: bool, mut out: Vec<u8>) {
+/// Appends `text`, which is in the language `lang`, as `text-transform` wants it. `start` says whether a word begins with it, and is left
+/// saying the same of what follows.
+pub fn transform_text(text: [u8], how: TextTransform, lang: [u8], mut start: bool, mut out: Vec<u8>) {
     if how == .None {
         out.push_bytes(text)
         return
     }
+    let rules = pdfblood.fonts.case_rules(lang)
+    let d: Vec<u32> = Vec.with_capacity(text.len())
     let i: u64 = 0
-    let made: Vec<u32> = []
     while i < text.len() {
         let (c, len) = decode(text, i)
         i += len
-        made.clear()
-        let info = pdfblood.char_info(c)
-        let letter = info.category >= 1 && info.category <= 5
-        let digit = info.category >= pdfblood.GC_ND && info.category <= pdfblood.GC_ND + 2
-        if how == .Uppercase {
-            pdfblood.fonts.upper_case(c, mut made)
-        } else if how == .Lowercase {
-            made.push(pdfblood.fonts.lower_case(c))
-        } else if start && letter {
-            pdfblood.fonts.title_case(c, mut made)
-        } else {
-            made.push(c)
-        }
-        // a mark or an apostrophe does not begin a word
-        if letter || digit {
-            start = false
-        } else if !(pdfblood.is_mark_category(info.category) || c == 0x27 || c == 0x2019 || c == 0xad) {
-            start = true
-        }
-        for m in made {
-            pdfblood.push_utf8(mut out, m)
-        }
+        d.push(c)
+    }
+    let made: Vec<u32> = Vec.with_capacity(d.len())
+    match how {
+        .Uppercase => pdfblood.fonts.to_capitals(d, rules, mut made)
+        .Lowercase => pdfblood.fonts.to_small(d, rules, mut made)
+        _ => pdfblood.fonts.to_titles(d, rules, mut start, mut made)
+    }
+    if how != .Capitalize {
+        let kept: Vec<u32> = []
+        // a word goes on in the next element whatever this one does to its letters
+        pdfblood.fonts.to_titles(d.view_of()[std.num.max(d.len(), 8) - 8..], .Usual, mut start, mut kept)
+    }
+    for m in made {
+        pdfblood.push_utf8(mut out, m)
     }
 }
 

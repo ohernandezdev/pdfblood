@@ -135,6 +135,10 @@ pub struct Cascade {
     page_parent: u32 = 0
     /// Tokens that `var()` may still produce.
     room: u64 = MOST_VAR_TOKENS
+    /// The element with `display: none` that the walk is in, for the drawings below it; 0 for none.
+    hidden: u32 = 0
+    /// Per node, whether an `<svg>` is below it; empty until something is hidden.
+    holds: Vec<bool> = []
 }
 
 const MOST_VAR_TOKENS: u64 = 50_000_000
@@ -201,6 +205,14 @@ priv fn is_made(tag: u32) -> bool {
 pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> bool needs { std.sys.Fs } {
     let node = doc.nodes[n.to_u64()]
     let parent = c.styles.of_node[node.parent.to_u64()]
+    if c.hidden != 0 && node.space != .Svg {
+        // only the way to the drawings, which inherit through it
+        if node.kind != .Element || !c.holds[n.to_u64()] {
+            return false
+        }
+        c.styles.of_node[n.to_u64()] = parent
+        return true
+    }
     if node.kind == .Text {
         c.styles.of_node[n.to_u64()] = parent
         if node.space == .Html && doc.nodes[node.parent.to_u64()].tag == TAG_DETAILS && !doc.has_attr(node.parent, ATTR_OPEN) {
@@ -220,7 +232,21 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         c.root_size = c.styles.text(style).size
         c.root_line = line_pixels(c.styles.text(style).line_height, c.root_size)
     }
+    if node.space == .Svg && node.tag == TAG_IMAGE {
+        c.picture_in_svg(mut doc, n, mut loader, mut images, mut notes)
+    }
+    if c.hidden != 0 {
+        return true
+    }
     if style.display == .None {
+        // Nothing of it is seen, but a drawing below it may hold symbols, gradients and clips that others use.
+        if c.holds.len() == 0 {
+            c.find_drawings(doc)
+        }
+        if c.holds[n.to_u64()] {
+            c.hidden = n
+            return true
+        }
         return false
     }
     if node.tag == TAG_MATH {
@@ -253,9 +279,29 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     true
 }
 
+/// Notes for every element whether it is an `<svg>` or has one below it.
+priv fn Cascade.find_drawings(mut c: Cascade, doc: Doc) {
+    c.holds = Vec.filled(doc.nodes.len(), false)
+    for i in 1..doc.nodes.len() {
+        if doc.nodes[i].kind == .Element && doc.nodes[i].space == .Svg {
+            let at = i.to_u32()
+            while at != 0 && !c.holds[at.to_u64()] {
+                c.holds[at.to_u64()] = true
+                at = doc.nodes[at.to_u64()].parent
+            }
+        }
+    }
+}
+
 /// On the way up: what comes after the content, and the counters that end here.
 pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
     let node = doc.nodes[n.to_u64()]
+    if c.hidden != 0 {
+        if c.hidden == n {
+            c.hidden = 0
+        }
+        return
+    }
     if node.kind != .Element || c.rules.entries.len() == 0 {
         return
     }
@@ -458,7 +504,7 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
     let any_important = false
     for m in c.matches {
         if m.aspect == aspect && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_BROWSER {
-            any_important = c.apply_rule(m.rule, false) || any_important
+            any_important = c.apply_rule(m.rule, false, mut css, mut doc.atoms) || any_important
         }
     }
     let from_browser = c.applied.len()
@@ -467,7 +513,7 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
     }
     for m in c.matches {
         if m.aspect == aspect && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_PAGE {
-            any_important = c.apply_rule(m.rule, false) || any_important
+            any_important = c.apply_rule(m.rule, false, mut css, mut doc.atoms) || any_important
         }
     }
     for i in inline_.from..inline_.to {
@@ -490,7 +536,7 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
             list.sort_by { a, b => a.key.cmp(b.key) }
         }
         for m in list {
-            let _ = c.apply_rule(m.rule, true)
+            let _ = c.apply_rule(m.rule, true, mut css, mut doc.atoms)
         }
         for i in inline_.from..inline_.to {
             if c.rules.decls[i.to_u64()].important {
@@ -504,8 +550,8 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
 }
 
 /// Appends the declarations of a rule that are important, or those that are not. True when it has important ones.
-pub fn Cascade.apply_rule(mut c: Cascade, rule: u32, important: bool) -> bool {
-    let decls = c.rules.rules[rule.to_u64()].decls
+pub fn Cascade.apply_rule(mut c: Cascade, rule: u32, important: bool, mut css: Css, mut atoms: Atoms) -> bool {
+    let decls = c.rules.declarations(rule, mut css, mut atoms)
     let any = false
     for i in decls.from..decls.to {
         let d = c.rules.decls[i.to_u64()]
@@ -577,7 +623,7 @@ pub fn Cascade.inline_decls(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) 
 
 /// Reads declarations that stand in the page itself.
 pub fn Cascade.read_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms, said: bool) -> Span {
-    c.rules.sheets.push(Sheet { from: css.text.len(), name: "", line, base: 0 })
+    c.rules.sheets.push(Sheet { from: css.text.len(), to: css.text.len() + text.len(), name: "", line, base: 0 })
     let range = css.cut(text, mut atoms)
     let decls: Vec<Decl> = []
     let nested: Vec<Span> = []

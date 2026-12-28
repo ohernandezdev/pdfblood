@@ -512,7 +512,8 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. `--allow DIR` lets in one
 more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
-refused and named: other folders, links that lead out of the folder, and the network, which is never used.
+refused and named: other folders, links that lead out of the folder, and the network, which is never used. The output never takes the
+place of a file that the page uses, not even with `--force`.
 
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
@@ -526,6 +527,7 @@ transforms; PNG, JPEG and SVG.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
+- `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 
@@ -544,8 +546,9 @@ the same on every computer.
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
 
-**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text. A damaged file is said, and what can be read of it is shown. Not
-supported: GIF, WebP, AVIF, and in SVG filters, text along a path and text filled with a gradient.
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG and SVG pictures inside it. A picture in SVG has to hold what it shows, in
+`data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
+supported: GIF, WebP, AVIF, and in SVG filters, text along a path, text filled with a gradient and `<use>` of another file.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

@@ -53,9 +53,23 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     }
     let images = Images {}
     let fonts = Fonts.new()
-    let faces = load_faces(rules, mut loader, mut notes)
+    let problems: Vec<(str, Notes)> = []
+    let faces = load_faces(rules, mut loader, mut problems)
     fonts.add_faces(faces, loader, mut notes)
     let styles = cascade(mut doc, mut css, move rules, mut loader, mut images, mut fonts, mut notes)
+    for p in problems {
+        let asked = false
+        for f in styles.families {
+            for n in f.names {
+                asked = asked || same_letters(n.name, p.0)
+            }
+        }
+        for n in if asked { p.1.list.view_of() } else { [] } {
+            for _ in 0..n.count {
+                notes.add(n.kind, n.text, n.file, n.line)
+            }
+        }
+    }
     let page = fonts.set_aside()
     style_drawings(mut images, mut loader, mut fonts, mut notes)
     fonts.take_back(move page)
@@ -88,6 +102,7 @@ const MOST_DRAWINGS: u64 = 10_000
 /// Works out the styles of the pictures in SVG, each by itself: the sheets of the page do not reach into them.
 priv fn style_drawings(mut images: Images, mut loader: Loader, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
     let i: u64 = 0
+    loader.in_picture = true
     while i < images.drawings.len() && i < MOST_DRAWINGS {
         let doc = std.mem.replace(mut images.drawings[i].doc, Doc.new())
         let css = Css.new()
@@ -102,6 +117,7 @@ priv fn style_drawings(mut images: Images, mut loader: Loader, mut fonts: Fonts,
         images.drawings[i].styles = styles
         i += 1
     }
+    loader.in_picture = false
 }
 
 /// A file as a drawing: its tree and its `<svg>` element. None when it holds none near its start.
@@ -234,32 +250,24 @@ priv fn read_head(mut doc: Doc, mut rules: Rules, mut css: Css, mut loader: Load
     }
 }
 
-/// The font faces whose family some sheet or attribute asks for, with their files loaded: the first of each that can be had.
-priv fn load_faces(rules: Rules, mut loader: Loader, mut notes: Notes) -> Vec<FontFace> needs { std.sys.Fs } {
+/// The fonts that the page brings. What goes wrong with one only matters when a text asks for its family, which is not known
+/// before the cascade: `problems` holds the family and what to say.
+priv fn load_faces(rules: Rules, mut loader: Loader, mut problems: Vec<(str, Notes)>) -> Vec<FontFace> needs { std.sys.Fs } {
     let out: Vec<FontFace> = []
     for i in 0..rules.faces.len() {
         let face = rules.faces[i].clone()
-        // a family can also be asked for through `var()`, which is not known yet: then the file is read all the same, but nothing is said
-        // when it cannot be had
-        let asked = false
-        for f in rules.declarer.spare.families {
-            for n in f.names {
-                asked = asked || same_letters(n.name, face.family)
-            }
-        }
         let got = false
+        let wrong = Notes {}
         for k in 0..face.sources.len() {
             if face.sources[k].local.len() == 0 && !got && readable_format(face.sources[k].format, face.sources[k].address) {
                 let s = face.sources[k].clone()
-                if asked {
-                    face.sources[k].resource = loader.open(s.address, s.base, .Unsupported, s.file, face.line, mut notes)
-                } else {
-                    let quiet = Notes {}
-                    face.sources[k].resource = loader.open(s.address, s.base, .Unsupported, s.file, face.line, mut quiet)
-                }
+                face.sources[k].resource = loader.find_file(s.address, s.base, .Unsupported, s.file, face.line, mut wrong)
                 // others are for programs that cannot read this one
                 got = face.sources[k].resource != 0
             }
+        }
+        if wrong.list.len() > 0 {
+            problems.push((face.family.clone(), wrong))
         }
         out.push(face.clone())
     }
