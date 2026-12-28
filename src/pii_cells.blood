@@ -148,11 +148,13 @@ priv fn PiiSheet.read_cell(s: PiiSheet, x: PiiLexicon, l: PiiLabel, c: u64, at: 
         hits.push(PiiHit { from: h.from, to: to.to_u32(), kind: h.kind, sure: h.sure, how: h.how | how, phrase: l.phrase })
         any = true
         from = to
-        // another value of the same kind can stand in the next line, and only there
+        // another value of the same kind can stand in the next line, and only there; in a list of names a town or a role can follow each
         let .Some(next) = s.t.first_letter(from, end) else { break }
-        if std.bytes.find_byte(s.t.norm.view_of(), from, next, '\n') >= next {
+        let line = std.bytes.find_byte(s.t.norm.view_of(), from, end, '\n')
+        if line >= next && h.kind != PII_NAME && h.kind != PII_MINOR || line >= end {
             break
         }
+        from = if line >= next { line } else { from }
     }
     any
 }
@@ -218,7 +220,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let top = s.t.cells[s.rows[0].to_u64()]
         for c in open {
             if !c.cut {
-                let _ = s.follow_column(x, c.label, top.way, top.v0 - 1.0, c.u0, c.u1, c.height, true, true, mut hits, mut columns)
+                let _ = s.follow_column(x, c.label, top.way, top.v0 - 1.0, c.u0, c.u1, c.height, true, true, false, mut hits, mut columns)
             }
         }
     }
@@ -231,6 +233,11 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let cell = s.t.cells[c]
         let end = cell.to.to_u64()
         let found = false
+        // "First" and "Date" are heads only where they are all of the cell, or stand there with other heads
+        let phrase: str = if l.strength == LABEL_WEAK { x.phrases[l.phrase.to_u64()].text.clone() } else { "" }
+        if phrase_is_one_of(phrase, HEAD_PHRASES) && !s.is_all_heads(cell) {
+            continue
+        }
         // in the same cell
         if s.after(l.to.to_u64()) is .Some(way) {
             if way.at < end && (!way.line || !s.is_head(i)) {
@@ -269,7 +276,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         if found {
             continue
         }
-        found = s.follow_column(x, l, cell.way, cell.v1 - 0.3 * cell.height, left, right, cell.height, beside.0, false, mut hits, mut columns)
+        found = s.follow_column(x, l, cell.way, cell.v1 - 0.3 * cell.height, left, right, cell.height, beside.0, false, s.label_from(end) > s.label_from(cell.from.to_u64()) + 1, mut hits, mut columns)
         if !found && ends && s.is_first(l, cell) {
             s.read_over(x, l, cell, mut hits)
         }
@@ -278,6 +285,38 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     for c in columns {
         open.push(c)
     }
+}
+
+/// Whether a cell has labels and next to nothing else.
+pub fn PiiSheet.is_all_heads(s: PiiSheet, c: PiiCell) -> bool {
+    let i = c.from.to_u64()
+    let other: u64 = 0
+    let k = s.label_from(i)
+    while i < c.to.to_u64() {
+        if k < s.labels.len() && s.labels[k].from.to_u64() == i {
+            i = s.labels[k].to.to_u64()
+            k += 1
+            continue
+        }
+        other += if is_letter_or_digit(s.t.norm[i]) { 1 } else { 0 }
+        i += 1
+    }
+    other <= 3
+}
+
+/// The first label at a place or after it.
+pub fn PiiSheet.label_from(s: PiiSheet, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = s.labels.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.labels[middle].from.to_u64() < at {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
 }
 
 /// Whether nothing but signs and a number of the box stands before a label in its cell.
@@ -290,7 +329,7 @@ priv fn PiiSheet.is_first(s: PiiSheet, l: PiiLabel, c: PiiCell) -> bool {
 }
 
 /// Reads what stands under a label, row by row, for as long as it is what the label says.
-priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: u8, v: f32, u0: f32, u1: f32, height: f32, in_table: bool, goes_on: bool, mut hits: Vec<PiiHit>, mut columns: Vec<OpenColumn>) -> bool {
+priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: u8, v: f32, u0: f32, u1: f32, height: f32, in_table: bool, goes_on: bool, several: bool, mut hits: Vec<PiiHit>, mut columns: Vec<OpenColumn>) -> bool {
     let phrase: str = if l.kind == PII_NAME { x.phrases[l.phrase.to_u64()].text.clone() } else { "" }
     let closing = phrase_is_one_of(phrase, CLOSING_PHRASES)
     let missed: u64 = 0
@@ -320,6 +359,14 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         if !found && at > cell.from.to_u64() {
             found = s.read_cells(x, l, c, cell.from.to_u64(), HOW_UNDER, mut hits)
         }
+        // "Patient / DOB": the lines of the cell are the parts of its head
+        if !found && several {
+            let i = cell.from.to_u64()
+            while !found && i < cell.to.to_u64() {
+                i = std.bytes.find_byte(s.t.norm.view_of(), i, cell.to.to_u64(), '\n') + 1
+                found = i < cell.to.to_u64() && s.read_cell(x, l, c, i, HOW_UNDER, false, mut hits)
+            }
+        }
         if found {
             missed = 0
             any = true
@@ -341,13 +388,11 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
     any
 }
 
-/// What stands on the line over a caption: a name over "Printed name", a date over "Date of birth", with the line between them.
-priv fn PiiSheet.read_over(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, cell: PiiCell, mut hits: Vec<PiiHit>) {
-    if cell.way != 0 {
-        return
-    }
-    let k = s.first_row(cell.v0 - 40.0)
+/// The nearest cell over one, at most `reach` higher.
+pub fn PiiSheet.cell_over(mut s: PiiSheet, cell: PiiCell, reach: f32) -> Option<u64> {
+    let k = s.first_row(cell.v0 - reach - 60.0)
     let best: Option<u64> = .None
+    let low: f32 = cell.v0 - reach
     while k < s.rows.len() && s.steps > 0 {
         s.steps -= 1
         let i = s.rows[k].to_u64()
@@ -356,11 +401,20 @@ priv fn PiiSheet.read_over(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, cell: Pi
         if o.v0 >= cell.v0 {
             break
         }
-        if o.way == cell.way && o.v1 < cell.v0 + 0.4 * cell.height && o.u1 > cell.u0 && o.u0 < cell.u1 {
+        if o.way == cell.way && o.v1 < cell.v0 + 0.4 * cell.height && o.v1 >= low && o.u1 > cell.u0 && o.u0 < cell.u1 {
             best = .Some(i)
+            low = o.v1
         }
     }
-    let .Some(i) = best else { return }
+    best
+}
+
+/// What stands on the line over a caption: a name over "Printed name", a date over "Date of birth", with the line between them.
+priv fn PiiSheet.read_over(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, cell: PiiCell, mut hits: Vec<PiiHit>) {
+    if cell.way != 0 {
+        return
+    }
+    let .Some(i) = s.cell_over(cell, 40.0) else { return }
     let over = s.t.cells[i]
     if !s.t.rules.lies_between(over.v1 - 0.4 * over.height, cell.v0 + 0.4 * cell.height, cell.u0, std.f32.min(cell.u1, cell.u0 + 60.0)) || s.begins_label(s.token_at(over.from.to_u64())) {
         return

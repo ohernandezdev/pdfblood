@@ -49,6 +49,8 @@ pub struct PiiSheet {
     rows: Vec<u32>
     /// Runs that may still be looked at for what stands under what.
     steps: u64
+    /// The page asks for a birth date, a number of a patient or the like.
+    personal: bool
 }
 
 /// For one page: far above what a form with a thousand cells needs, and some hundredths of a second.
@@ -73,7 +75,11 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
             if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { a.cmp(b) }
         }
     }
-    PiiSheet { t, tokens, labels, rows, steps }
+    let personal = false
+    for l in labels {
+        personal = personal || l.strength == LABEL_STRONG && (l.kind == PII_BIRTH || l.kind == PII_SSN || l.kind == PII_MRN || l.kind == PII_HEALTH_PLAN || l.kind == PII_MEDICARE || l.kind == PII_MEDICAID || l.kind == PII_DRIVER || l.kind == PII_MINOR)
+    }
+    PiiSheet { t, tokens, labels, rows, steps, personal }
 }
 
 /// The first word that begins at a place or after it.
@@ -222,7 +228,7 @@ priv fn PiiText.phone(t: PiiText, at: u64, labelled: bool) -> Option<(u64, u8)> 
             return .None
         }
         end = d.to[2].to_u64()
-        let signs = d.sep[1] == SEP_PAREN || d.sep[1] >= SEP_DASH && d.sep[1] <= SEP_DOT && same_sign(d.sep[1], d.sep[2])
+        let signs = d.sep[1] == SEP_PAREN || d.sep[1] == SEP_BLANK && same_sign(d.sep[2], SEP_DASH) || d.sep[1] >= SEP_DASH && d.sep[1] <= SEP_DOT && same_sign(d.sep[1], d.sep[2])
         sure = if open || first == 1 && signs || plus { SURE_HIGH } else if signs { SURE_MEDIUM } else { SURE_LOW }
     } else if plus && g.n >= 2 {
         // another country: 8 to 15 digits
@@ -315,6 +321,25 @@ priv fn PiiText.immigration(t: PiiText, at: u64, labelled: bool) -> Option<u64> 
         }
     }
     .None
+}
+
+/// The end of a Medicare number that begins at a place, in one piece or in three with blanks or dashes.
+pub fn PiiText.beneficiary(t: PiiText, at: u64) -> Option<u64> {
+    if !is_digit(t.byte_at(at)) {
+        return .None
+    }
+    let packed: Vec<u8> = []
+    let i = at
+    while packed.len() < 11 && i < at + 16 {
+        let b = t.byte_at(i)
+        if is_letter_or_digit(b) {
+            packed.push(if b >= 'a' && b <= 'z' { b - 32 } else { b })
+        } else if b != ' ' && b != '-' && b != '\n' {
+            return .None
+        }
+        i += 1
+    }
+    if packed.len() == 11 && is_mbi(packed.view_of()) && t.clear_after(i) { .Some(i) } else { .None }
 }
 
 /// Letters and digits of a plate: up to eight, in at most three pieces, a digit among them.
@@ -420,6 +445,9 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         return if !has_dea_form(p.view_of()) { .None } else if is_dea(p.view_of()) { hit(at, end, kind, SURE_HIGH, HOW_CHECK) } else { hit(at, end, kind, SURE_MEDIUM, HOW_WRONG) }
     }
     if kind == PII_MEDICARE {
+        if t.beneficiary(at) is .Some(end) {
+            return hit(at, end, kind, SURE_HIGH, HOW_FORM)
+        }
         let end = t.id_end(at, IdForm { least: 9, most: 12, digits: 5 })
         if end == 0 {
             return .None
@@ -456,10 +484,11 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     }
     if kind == PII_BIRTH || kind == PII_DATE {
         let .Some(d) = x.date(t, at, true) else { return .None }
-        if l.strength == LABEL_WEAK {
+        // a date by itself is somebody's where the page is about people
+        if l.strength == LABEL_WEAK && !s.personal {
             return .None
         }
-        return hit(at, d.to, kind, SURE_HIGH, 0)
+        return hit(at, d.to, kind, if l.strength == LABEL_WEAK { SURE_MEDIUM } else { SURE_HIGH }, 0)
     }
     if kind == PII_AGE {
         let g = t.digits(at, SEP_NONE)
@@ -519,7 +548,8 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
     if k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
         return .None
     }
-    let named = phrase.contains("name") && l.strength == LABEL_STRONG
+    k = s.pass_number(k, s.t.norm.len())
+    let named = phrase.contains("name") && l.strength == LABEL_STRONG || phrase_is_one_of(phrase, PART_PHRASES)
     let title = phrase_is_one_of(phrase, TITLE_PHRASES)
     if title {
         if way.cell || way.line || way.colon {
@@ -848,13 +878,9 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
                 s.shape(mut hits, from, i, PII_IBAN, SURE_HIGH, HOW_CHECK)
             }
         }
-        if is_digit(first) && (long == 11 || long == 4 && t.byte_at(to) == '-') {
-            let end = if long == 11 { to } else { from + 13 }
-            if end <= t.norm.len() && t.clear_after(end) && (long == 11 || t.byte_at(from + 8) == '-') {
-                let p = t.packed(from, end)
-                if is_mbi(p.view_of()) {
-                    s.shape(mut hits, from, end, PII_MEDICARE, SURE_MEDIUM, HOW_FORM)
-                }
+        if is_digit(first) && (long == 11 || long == 4) {
+            if t.beneficiary(from) is .Some(end) {
+                s.shape(mut hits, from, end, PII_MEDICARE, SURE_MEDIUM, HOW_FORM)
             }
         }
         if long == 9 && t.clear_after(to) && has_dea_form(t.norm.view_of()[from..to]) && is_dea(t.norm.view_of()[from..to]) {

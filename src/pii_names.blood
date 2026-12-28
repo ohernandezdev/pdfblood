@@ -6,11 +6,13 @@ const NAME_WORDS: u64 = 5
 /// Words that end the name of an organisation.
 const FIRM_WORDS: [str; 43] = ["gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church"]
 /// Parties of a case: the name can stand before the word.
+/// Words that are heads of a column or a box and nothing else.
+pub const HEAD_PHRASES: [str; 12] = ["last", "first", "middle", "subject", "born", "party", "person", "individual", "date", "from", "to", "through"]
 const PARTY_WORDS: [str; 17] = ["plaintiffs", "defendants", "petitioners", "respondents", "appellant", "appellee", "plaintiff", "defendant", "petitioner", "respondent", "claimant", "debtor", "affiant", "deponent", "declarant", "decedent", "minor"]
 /// Phrases of one word after which a surname alone is a name.
 const TITLE_PHRASES: [str; 7] = ["mr", "mrs", "ms", "miss", "dr", "hon", "honorable"]
 /// Phrases that ask for one part of a name.
-const PART_PHRASES: [str; 14] = ["first name", "last name", "middle name", "surname", "family name", "maiden name", "given name", "given names", "mothers maiden name", "your first name and middle initial", "your first name and initial", "employees first name and initial", "spouses first name", "maiden"]
+const PART_PHRASES: [str; 22] = ["forename", "forenames", "last", "first", "middle", "lname", "fname", "last names", "first name", "last name", "middle name", "surname", "family name", "maiden name", "given name", "given names", "mothers maiden name", "your first name and middle initial", "your first name and initial", "employees first name and initial", "spouses first name", "maiden"]
 /// Common words that are followed only where a colon stands after them.
 const PROSE_PHRASES: [str; 16] = ["by", "from", "to", "cc", "re", "parent", "child", "member", "son", "daughter", "brother", "sister", "husband", "wife", "beneficiary", "recipient"]
 const CLOSING_PHRASES: [str; 10] = ["sincerely", "respectfully", "respectfully submitted", "very truly yours", "yours truly", "sincerely yours", "regards", "best regards", "kind regards", "signature"]
@@ -103,6 +105,10 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
         }
         if long > 1 {
             if is_one_of(w.hash, FIRM_WORDS) {
+                return .None
+            }
+            // "Cannery Ave"
+            if words > 0 && x.streets.lookup(w.hash) == .Some(true) && !x.common.contains(w.hash) && !x.surnames.contains(w.hash) && s.tokens[k].form & TOKEN_ALL_CAPITALS == 0 {
                 return .None
             }
             if j > k && s.begins_label(j) {
@@ -212,11 +218,14 @@ pub fn PiiSheet.signatures(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
 }
 
 /// Names over a street address or a post office box, as on an envelope: all of the line is the name.
-pub fn PiiSheet.addressees(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+pub fn PiiSheet.addressees(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if s.t.cells.len() == 0 {
+        return
+    }
     let n = hits.len()
     for i in 0..n {
         let h = hits[i]
-        if h.kind != PII_ADDRESS || h.sure < SURE_MEDIUM || h.from < 4 {
+        if h.kind != PII_ADDRESS || h.sure < SURE_MEDIUM {
             continue
         }
         let first = s.token_at(h.from.to_u64())
@@ -224,20 +233,40 @@ pub fn PiiSheet.addressees(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         if first >= s.tokens.len() || s.tokens[first].form & TOKEN_DIGITS == 0 && s.tokens[first].hash != word_hash("p") && s.tokens[first].hash != word_hash("po") {
             continue
         }
-        if s.t.norm[h.from.to_u64() - 1] != '\n' {
-            continue
+        let c = s.cell_at(h.from.to_u64())
+        let cell = s.t.cells[c]
+        let from: u64 = 0
+        let end = h.from.to_u64()
+        if h.from > cell.from {
+            if s.t.norm[end - 1] != '\n' {
+                continue
+            }
+            // the line before it in the same cell
+            end -= 1
+            from = end
+            while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+                from -= 1
+            }
+        } else {
+            let .Some(over) = s.cell_over(cell, 1.3 * cell.height) else { continue }
+            let o = s.t.cells[over]
+            if std.f32.abs(o.u0 - cell.u0) > 2.0 * cell.height {
+                continue
+            }
+            end = o.to.to_u64()
+            from = end
+            while from > o.from.to_u64() && s.t.norm[from - 1] != '\n' {
+                from -= 1
+            }
         }
-        let line = s.t.runs[s.t.run_at(h.from.to_u64() - 2)]
-        // in a page read by lines the line before can be one of another column
-        if s.t.home.len() == 0 && s.t.boxes.len() > 0 {
-            continue
-        }
-        let k = s.token_at(line.from.to_u64())
-        while k < first && x.titles.contains(s.tokens[k].hash) {
+        let k = s.token_at(from)
+        while k + 1 < s.tokens.len() && x.titles.contains(s.tokens[k].hash) && s.tokens[k].to.to_u64() < end {
             k += 1
         }
-        if k + 1 < first && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) && last + 1 == first {
-            hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+        if k < s.tokens.len() && s.tokens[k].from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
+            if s.tokens[last].to.to_u64() <= end && s.t.first_letter(s.tokens[last].to.to_u64(), end) is .None {
+                hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+            }
         }
     }
 }

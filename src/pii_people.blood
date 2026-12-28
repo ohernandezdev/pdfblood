@@ -157,6 +157,10 @@ pub fn PiiSheet.read_columns(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         if column.len() >= COLUMN_CELLS {
             s.judge_column(x, column, mut hits)
         }
+        // the entries of a list are the lines of one cell
+        for i in column {
+            s.judge_list(x, s.t.cells[i.to_u64()], mut hits)
+        }
     }
 }
 
@@ -219,6 +223,36 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
     }
     // a column of names: most cells are such words, and enough of them known ones
     if named.len() >= COLUMN_CELLS && named.len() * 10 >= column.len() * 6 && known * 10 >= named.len() * 4 {
+        for n in named {
+            hits.push(PiiHit { from: s.tokens[n.0].from, to: s.tokens[n.1].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+        }
+    }
+}
+
+/// Names line by line in one cell, with their numbers before them and what a comma parts from them.
+priv fn PiiSheet.judge_list(s: PiiSheet, x: PiiLexicon, c: PiiCell, mut hits: Vec<PiiHit>) {
+    let named: Vec<(u64, u64)> = []
+    let known: u64 = 0
+    let lines: u64 = 0
+    let i = c.from.to_u64()
+    let end = c.to.to_u64()
+    while i < end {
+        let to = std.bytes.find_byte(s.t.norm.view_of(), i, end, '\n')
+        if to > i {
+            lines += 1
+            let k = s.pass_number(s.token_at(i), to)
+            if k < s.tokens.len() && s.tokens[k].from.to_u64() < to && s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
+                let stop = s.tokens[last].to.to_u64()
+                let sum = s.person(x, k, last)
+                if stop <= to && sum >= 0 && (s.t.first_letter(stop, to) is .None || s.t.byte_at(stop) == ',' || s.t.byte_at(stop) == ' ' && !is_letter_or_digit(s.t.byte_at(stop + 1))) {
+                    named.push((k, last))
+                    known += if sum >= 3 { 1 } else { 0 }
+                }
+            }
+        }
+        i = to + 1
+    }
+    if named.len() >= COLUMN_CELLS && named.len() * 10 >= lines * 8 && known * 10 >= named.len() * 4 {
         for n in named {
             hits.push(PiiHit { from: s.tokens[n.0].from, to: s.tokens[n.1].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
         }

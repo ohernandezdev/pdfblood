@@ -16,8 +16,8 @@ def names(file: str, least: float) -> list[tuple[float, str]]:
     return [(float(r[1]), r[0].lower()) for r in rows if float(r[1]) >= least and len(r[0]) > 2]
 
 
-# nine of ten people have one of these first names; and half of them one of these surnames
-first = {n for f, n in names("dist.female.first", 0.008) + names("dist.male.first", 0.008)}
+# rarer ones too, as they are what tells a name in a list; and surnames of half of all people
+first = {n for f, n in names("dist.female.first", 0.002) + names("dist.male.first", 0.002)}
 last = {n for f, n in names("dist.all.last", 0.008)}
 out = f'''// Written by scripts/gen_name_data.py from the files of the 1990 census (census.gov, public domain). Do not edit.
 namespace pdfblood
