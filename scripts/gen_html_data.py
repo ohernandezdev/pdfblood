@@ -109,7 +109,7 @@ viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry fx fy fr points tran
 offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
 checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
-rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link"""
+rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link bordercolor data poster style"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
@@ -197,7 +197,9 @@ bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pa
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
 grad rad turn dpi dpcm dppx ms hz khz important swap fallback woff2 woff truetype opentype embedded-opentype collection format tech
 canvastext graytext linktext buttonface buttontext highlight highlighttext mark-color marktext
-from auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
+from -internal-center browser color-index device-aspect-ratio device-pixel-ratio display-mode false font-feature-values font-palette-values forced-colors
+inverted-colors max-device-height min-device-height max-device-pixel-ratio min-device-pixel-ratio prefers-reduced-data
+prefers-reduced-transparency selector view-transition -webkit-keyframes auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
 -webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available
 -webkit-fit-content -webkit-min-content -webkit-max-content -webkit-flex -webkit-inline-flex -webkit-isolate -webkit-sticky
 -webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
@@ -242,6 +244,7 @@ def atoms() -> str:
         if word in names:
             sys.exit(f"{word} is there twice")
         names.append(word)
+        constants["W_" + re.sub("[^A-Z0-9]", "_", word.upper().lstrip("-"))] = len(names)
     constants["HARMLESS_FIRST"], constants["HARMLESS_LAST"] = first, len(names)
     first = len(names) + 1
     pairs = COLORS.split()

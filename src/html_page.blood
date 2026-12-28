@@ -1,0 +1,203 @@
+// From the bytes of a page to its tree with styles: what comes before layout.
+namespace pdfblood.html
+
+/// What the user may say about the paper and the files.
+pub struct PageOptions {
+    /// The sheet in pixels. The page's own `@page size` wins unless `fixed_paper`.
+    width: f32 = 793.7008
+    height: f32 = 1122.5197
+    fixed_paper: bool = false
+    /// Pixels; the page's own margins win unless `fixed_margin`.
+    margin: [f32; 4] = [DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN]
+    fixed_margin: bool = false
+    /// The folder of the page, where relative addresses begin.
+    folder: str = ""
+    /// More folders that may be read.
+    allowed: Vec<str> = []
+}
+
+/// A page ready for layout.
+pub struct ReadyPage {
+    doc: Doc
+    styles: Styles
+    images: Images
+    loader: Loader
+    fonts: Fonts
+    info: DocInfo
+}
+
+/// Reads a page, its style sheets, pictures and fonts, and works out every style.
+pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage needs { std.sys.Fs, std.sys.Env } {
+    let known = true
+    let text = decode_text(input, .None, false, mut known)
+    if !known {
+        notes.add(.Lost, "the encoding that the page names is not supported; some letters may be wrong", "", 0)
+    }
+    // scripts are not run, so what stands in for them shows
+    let doc = parse_html(text, false)
+    let loader = Loader.new(options.folder, options.allowed)
+    let css = Css.new()
+    let rules = Rules.new(doc.quirks)
+    rules.paper_width = options.width
+    rules.paper_height = options.height
+    rules.paper_fixed = options.fixed_paper
+    rules.paper_margin = options.margin
+    rules.margin_fixed = options.fixed_margin
+    rules.media_width = options.width - options.margin[LEFT] - options.margin[RIGHT]
+    rules.media_height = options.height - options.margin[TOP] - options.margin[BOTTOM]
+    rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
+    if doc.quirks {
+        rules.add_sheet(QUIRKS_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
+    }
+    let info = DocInfo {}
+    read_head(mut doc, mut rules, mut css, mut loader, mut info, mut notes)
+    let images = Images {}
+    let fonts = Fonts.new()
+    let faces = load_faces(rules, mut loader, mut notes)
+    fonts.add_faces(faces, loader, mut notes)
+    let styles = cascade(mut doc, mut css, move rules, mut loader, mut images, mut fonts, mut notes)
+    ReadyPage { doc, styles, images, loader, fonts, info }
+}
+
+/// The text inside an element, with blanks collapsed.
+priv fn plain_text(doc: Doc, n: u32) -> str {
+    let out: Vec<u8> = []
+    let at = doc.nodes[n.to_u64()].first
+    while at != 0 {
+        for c in doc.text_of(at) {
+            if !is_blank(c) {
+                out.push(c)
+            } else if out.len() > 0 && out[out.len() - 1] != ' ' {
+                out.push(' ')
+            }
+        }
+        at = if doc.nodes[at.to_u64()].first != 0 { doc.nodes[at.to_u64()].first } else { doc.after(at, n) }
+    }
+    std.text.from_utf8_lossy(out).trim()
+}
+
+/// Whether one of the words of `rel` is this one.
+priv fn has_word(value: [u8], word: str) -> bool {
+    let from: u64 = 0
+    while from < value.len() {
+        let to = from
+        while to < value.len() && !is_blank(value[to]) {
+            to += 1
+        }
+        if same_letters(value[from..to], word) {
+            return true
+        }
+        from = to + 1
+    }
+    false
+}
+
+/// Goes through the page once for what it says about itself: title, language, base address, style sheets.
+priv fn read_head(mut doc: Doc, mut rules: Rules, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) needs { std.sys.Fs } {
+    let based = false
+    let scripts = false
+    let at = doc.nodes[0].first
+    while at != 0 {
+        let node = doc.nodes[at.to_u64()]
+        if node.kind == .Element {
+            match node.tag {
+                TAG_HTML => {
+                    info.lang = std.text.from_utf8_lossy(doc.attr(at, ATTR_LANG)).trim()
+                    if info.lang.len() == 0 {
+                        info.lang = std.text.from_utf8_lossy(doc.attr(at, ATTR_XML_LANG)).trim()
+                    }
+                }
+                TAG_TITLE => {
+                    if info.title.len() == 0 && node.space == .Html {
+                        info.title = plain_text(doc, at)
+                    }
+                }
+                TAG_META => {
+                    let name = doc.attr(at, ATTR_NAME)
+                    let value = std.text.from_utf8_lossy(doc.attr(at, ATTR_CONTENT)).trim()
+                    if same_letters(name, "author") {
+                        info.author = value
+                    } else if same_letters(name, "description") {
+                        info.subject = value
+                    } else if same_letters(name, "keywords") {
+                        info.keywords = value
+                    }
+                }
+                TAG_BASE => {
+                    if !based && doc.has_attr(at, ATTR_HREF) {
+                        based = true
+                        loader.set_base(doc.attr(at, ATTR_HREF))
+                    }
+                }
+                TAG_STYLE => {
+                    let kind = doc.attr(at, ATTR_TYPE)
+                    if (kind.len() == 0 || same_letters(kind, "text/css")) && node.first != 0 {
+                        let text = doc.text_of(node.first).to_vec()
+                        let media = doc.attr(at, ATTR_MEDIA).to_vec()
+                        rules.add_sheet(text, "", doc.nodes[node.first.to_u64()].line, 0, ORIGIN_PAGE, media, mut css, mut doc.atoms, mut loader, mut notes)
+                    }
+                }
+                TAG_LINK => {
+                    let rel = doc.attr(at, ATTR_REL)
+                    if has_word(rel, "stylesheet") && !has_word(rel, "alternate") && !doc.has_attr(at, ATTR_DISABLED) {
+                        let media = doc.attr(at, ATTR_MEDIA).to_vec()
+                        let href = doc.attr(at, ATTR_HREF).to_vec()
+                        // one for screens is not even opened
+                        let m = css.cut(media, mut doc.atoms)
+                        if rules.media_holds(css, css.trimmed(m)) {
+                            let id = loader.open(href, 0, "", node.line, mut notes)
+                            if id != 0 {
+                                let known = true
+                                let text = decode_text(loader.bytes(id), .None, true, mut known)
+                                rules.add_sheet(text, loader.name(id).to_owned(), 1, id, ORIGIN_PAGE, "", mut css, mut doc.atoms, mut loader, mut notes)
+                            }
+                        }
+                    }
+                }
+                TAG_SCRIPT => {
+                    let kind = doc.attr(at, ATTR_TYPE)
+                    // data is no program
+                    if !scripts && (kind.len() == 0 || same_letters(kind, "module") || same_letters(kind, "text/javascript") || same_letters(kind, "application/javascript")) {
+                        scripts = true
+                        notes.add(.Unsupported, "scripts are not run", "", node.line)
+                    }
+                }
+                _ => {}
+            }
+        }
+        at = if node.first != 0 && node.tag != TAG_TEMPLATE { node.first } else { doc.after(at, 0) }
+    }
+}
+
+/// The font faces whose family some sheet or attribute asks for, with their files loaded: the first of each that can be had.
+priv fn load_faces(rules: Rules, mut loader: Loader, mut notes: Notes) -> Vec<FontFace> needs { std.sys.Fs } {
+    let out: Vec<FontFace> = []
+    for i in 0..rules.faces.len() {
+        let face = rules.faces[i].clone()
+        let asked = false
+        for f in rules.declarer.spare.families {
+            for n in f.names {
+                asked = asked || same_letters(n.name, face.family)
+            }
+        }
+        if !asked {
+            continue
+        }
+        let got = false
+        for k in 0..face.sources.len() {
+            if face.sources[k].local.len() == 0 && !got && readable_format(face.sources[k].format) {
+                let s = face.sources[k].clone()
+                face.sources[k].resource = loader.open(s.address, s.base, s.file, face.line, mut notes)
+                // others are for programs that cannot read this one
+                got = face.sources[k].resource != 0
+            }
+        }
+        out.push(face.clone())
+    }
+    out
+}
+
+/// Formats named here are worth loading; WOFF 2 is told apart from the others by the one who reads it.
+priv fn readable_format(format: str) -> bool {
+    !(same_letters(format, "embedded-opentype") || same_letters(format, "svg"))
+}

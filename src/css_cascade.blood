@@ -1,0 +1,1066 @@
+// The cascade: which declarations an element has, in which order, and the style that comes out of them. On the way through the
+// page it also counts, and makes the elements that only the style asks for: markers of lists, `::before` and `::after`.
+//
+// Elements with the same rules under the same style share one computed style, so a table of fifty thousand rows has a handful.
+namespace pdfblood.html
+
+/// Custom properties of one style; the others are those of `parent`.
+@derive(Copy)
+pub struct Scope {
+    parent: u32
+    from: u32
+    to: u32
+}
+
+@derive(Copy)
+pub struct Variable {
+    name: u32
+    value: Span
+}
+
+/// What the cascade has to know of a style and nobody else.
+pub struct Extra {
+    /// The kind of layout its children are in: its own display, or that of its parent for `display: contents`.
+    inside: Display = Display.Block
+    scope: u32 = 0
+    content: Span = Span {}
+    counter_reset: Span = Span {}
+    counter_increment: Span = Span {}
+    counter_set: Span = Span {}
+    lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+    line_bits: u8 = 0
+}
+
+@derive(Copy)
+pub struct Match {
+    /// Origin, layer, weight of the selector and place of the rule, from the high bits to the low ones.
+    key: u64
+    rule: u32
+    aspect: Aspect
+}
+
+@derive(Copy)
+pub struct Known {
+    hash: u64
+    from: u32
+    len: u32
+    value: Span
+    next: u32
+}
+
+/// A table from lists of numbers to a result.
+pub struct Shared {
+    keys: Vec<u32> = []
+    list: Vec<Known> = [Known { hash: 0, from: 0, len: 0, value: Span {}, next: 0 }]
+    heads: Vec<u32>
+}
+
+@overflow(wrap)
+priv fn key_hash(key: [u32]) -> u64 {
+    let h: u64 = 0x9e37_79b9_7f4a_7c15
+    for k in key {
+        h = (h ^ k.to_u64()) * 0xff51_afd7_ed55_8ccd
+        h = h ^ (h >> 32)
+    }
+    h
+}
+
+pub fn Shared.find(s: Shared, key: [u32]) -> Option<Span> {
+    let hash = key_hash(key)
+    let at = s.heads[hash % s.heads.len()]
+    while at != 0 {
+        let k = s.list[at.to_u64()]
+        if k.hash == hash && k.len.to_u64() == key.len() && s.keys.view_of()[k.from.to_u64()..(k.from + k.len).to_u64()].eq(key) {
+            return .Some(k.value)
+        }
+        at = k.next
+    }
+    .None
+}
+
+pub fn Shared.add(mut s: Shared, key: [u32], value: Span) {
+    let hash = key_hash(key)
+    let slot = hash % s.heads.len()
+    let from = s.keys.len().to_u32()
+    for k in key {
+        s.keys.push(k)
+    }
+    s.list.push(Known { hash, from, len: key.len().to_u32(), value, next: s.heads[slot] })
+    s.heads[slot] = s.list.len().to_u32() - 1
+}
+
+@derive(Copy)
+pub struct Counter {
+    name: u32
+    value: i64
+    /// The parent of the element that made it: it ends with that parent.
+    owner: u32
+}
+
+pub struct Cascade {
+    rules: Rules
+    facts: Facts
+    styles: Styles
+    extras: Vec<Extra>
+    scopes: Vec<Scope> = [Scope { parent: 0, from: 0, to: 0 }]
+    variables: Vec<Variable> = []
+    shared: Shared
+    /// Declarations of `style` attributes and of hints, by the atoms of their text.
+    written: Shared
+    matches: Vec<Match> = []
+    key: Vec<u32> = []
+    hints: Vec<Hint> = []
+    applied: Vec<Decl> = []
+    /// For each property, 1 past the declaration that wins, when `stamp` is that of the element in hand.
+    winner: Vec<u32>
+    stamps: Vec<u32>
+    stamp: u32 = 0
+    counters: Vec<Counter> = []
+    quotes: u64 = 0
+    root_size: f32 = 16.0
+    root_line: f32 = 18.0
+    ids: Map<u32, u32>
+    ids_known: bool = false
+    /// Tokens that `var()` may still produce.
+    room: u64 = MOST_VAR_TOKENS
+}
+
+const MOST_VAR_TOKENS: u64 = 50_000_000
+/// The most tokens the value of one property may grow to.
+const LONGEST_VALUE: u64 = 65_536
+const MOST_COUNTERS: u64 = 1000
+
+/// Works out the style of every element of the page. The rules come with all sheets read, the default one first.
+pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> Styles needs { std.sys.Fs } {
+    rules.rank_layers()
+    let facts = Facts.of(doc, rules.selectors.counting)
+    let styles = Styles.new()
+    // the lists that the reader of declarations filled are of no use here, but for the families
+    let c = Cascade { rules, facts, styles, extras: [Extra {}], shared: Shared { heads: Vec.filled(4096, 0) }, written: Shared { heads: Vec.filled(1024, 0) }, winner: Vec.filled(COLOR_FIRST.to_u64(), 0), stamps: Vec.filled(COLOR_FIRST.to_u64(), 0), ids: Map.new() }
+    c.styles.of_node = Vec.filled(doc.nodes.len(), 0)
+    // the size of the first page is what `vw` and `vh` are parts of
+    c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut notes)
+    let first = c.styles.page_style(0, 1, false)
+    c.rules.width = std.f32.max(first.width - first.margin[LEFT] - first.margin[RIGHT], 0.0)
+    c.rules.height = std.f32.max(first.height - first.margin[TOP] - first.margin[BOTTOM], 0.0)
+    let at = doc.nodes[0].first
+    while at != 0 {
+        let below = c.enter(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
+        let first = doc.nodes[at.to_u64()].first
+        if below && first != 0 {
+            at = first
+            continue
+        }
+        if below {
+            c.leave(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
+        }
+        while at != 0 && doc.nodes[at.to_u64()].next == 0 {
+            at = doc.nodes[at.to_u64()].parent
+            if at != 0 {
+                c.leave(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
+            }
+        }
+        if at != 0 {
+            at = doc.nodes[at.to_u64()].next
+        }
+    }
+    if c.facts.budget == 0 {
+        notes.add(.Lost, "the selectors of the style sheets need too much work; some rules were left out", "", 0)
+    }
+    let Cascade { styles: out, .. } = move c
+    out
+}
+
+priv fn is_made(tag: u32) -> bool {
+    tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER
+}
+
+/// Gives one node its style, on the way down. True when its children are to be visited.
+pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> bool needs { std.sys.Fs } {
+    let node = doc.nodes[n.to_u64()]
+    let parent = c.styles.of_node[node.parent.to_u64()]
+    if node.kind == .Text {
+        c.styles.of_node[n.to_u64()] = parent
+        return false
+    }
+    if node.kind != .Element || is_made(node.tag) && node.space == .Html {
+        return false
+    }
+    c.collect(doc, css, n)
+    let index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+    c.styles.of_node[n.to_u64()] = index
+    let style = c.styles.list[index.to_u64()]
+    if node.parent == 0 {
+        c.root_size = c.styles.text(style).size
+        c.root_line = line_pixels(c.styles.text(style).line_height, c.root_size)
+    }
+    if style.display == .None {
+        return false
+    }
+    if node.space == .Svg && node.parent != 0 && doc.nodes[node.parent.to_u64()].space == .Svg {
+        return true
+    }
+    c.tally(mut doc, n, node.parent, index, css)
+    if node.space == .Html {
+        c.fill(mut doc, n, index, css, mut loader, mut images, mut notes)
+    }
+    // the boxes in front of the content
+    let has_marker = style.display == .ListItem
+    let before = c.has_aspect(.Before)
+    if has_marker {
+        c.make_marker(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
+    }
+    if before {
+        c.make_aspect(mut doc, n, index, .Before, mut css, mut loader, mut images, mut fonts, mut notes)
+    }
+    true
+}
+
+/// On the way up: what comes after the content, and the counters that end here.
+pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let node = doc.nodes[n.to_u64()]
+    if node.kind != .Element || c.rules.entries.len() == 0 {
+        return
+    }
+    if node.space == .Html && !is_made(node.tag) && c.rules.any_after {
+        c.collect(doc, css, n)
+        if c.has_aspect(.After) {
+            let index = c.styles.of_node[n.to_u64()]
+            c.make_aspect(mut doc, n, index, .After, mut css, mut loader, mut images, mut fonts, mut notes)
+        }
+    }
+    let i = c.counters.len()
+    while i > 0 && c.counters[i - 1].owner == n {
+        i -= 1
+    }
+    c.counters.truncate(i)
+}
+
+// ---------------------------------------------------------------- which rules
+
+pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
+    c.matches.clear()
+    let node = doc.nodes[n.to_u64()]
+    let id = c.facts.ids[n.to_u64()].to_u64()
+    if id != 0 && id < c.rules.by_id.len() {
+        c.collect_from(doc, css, n, c.rules.by_id[id])
+    }
+    for k in c.facts.class_at[n.to_u64()].to_u64()..c.facts.class_at[n.to_u64() + 1].to_u64() {
+        let class = c.facts.classes[k].to_u64()
+        if class < c.rules.by_class.len() {
+            c.collect_from(doc, css, n, c.rules.by_class[class])
+        }
+    }
+    let tag = node.tag.to_u64()
+    if node.space != .Html {
+        // rules are filed under the name in small letters
+        tag = known_name(doc.atoms.name(node.tag), doc.atoms, true).to_u64()
+    }
+    if tag != 0 && tag < c.rules.by_tag.len() {
+        c.collect_from(doc, css, n, c.rules.by_tag[tag])
+    }
+    c.collect_from(doc, css, n, c.rules.for_all)
+    if c.matches.len() > 1 {
+        c.matches.sort_by { a, b => a.key.cmp(b.key) }
+    }
+}
+
+pub fn Cascade.collect_from(mut c: Cascade, doc: Doc, css: Css, n: u32, first: u32) {
+    let at = first
+    while at != 0 {
+        let e = c.rules.entries[at.to_u64()]
+        let s = c.rules.selectors.list[e.selector.to_u64()]
+        if c.facts.matches(doc, css, c.rules.selectors, s, n) {
+            let rule = c.rules.rules[e.rule.to_u64()]
+            let rank = std.num.min(c.rules.layers[rule.layer.to_u64()].rank, 2047)
+            let key = (rule.origin.to_u64() << 63) | (rank.to_u64() << 52) | (s.weight.to_u64() << 22) | (e.rule & 0x3f_ffff).to_u64()
+            c.matches.push(Match { key, rule: e.rule, aspect: s.aspect })
+        }
+        at = e.next
+    }
+}
+
+pub fn Cascade.has_aspect(c: Cascade, aspect: Aspect) -> bool {
+    for m in c.matches {
+        if m.aspect == aspect {
+            return true
+        }
+    }
+    false
+}
+
+/// The style of an element or of a box it makes, shared with all that have the same rules.
+pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspect: Aspect, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    c.key.clear()
+    let node = doc.nodes[n.to_u64()]
+    let itself = aspect == .Itself
+    let hinted = Span {}
+    let inline_ = Span {}
+    let lang: u32 = 0
+    if itself && node.b > 0 {
+        c.hints.clear()
+        collect_hints(mut doc, n, mut c.hints)
+        if c.hints.len() > 0 {
+            hinted = c.hint_decls(mut doc, n, mut css)
+        }
+        if doc.has_attr(n, ATTR_STYLE) {
+            inline_ = c.inline_decls(mut doc, n, mut css)
+        }
+        let language = if doc.has_attr(n, ATTR_LANG) { doc.attr(n, ATTR_LANG).to_vec() } else { doc.attr(n, ATTR_XML_LANG).to_vec() }
+        if language.len() > 0 {
+            lang = doc.atoms.add(language)
+        }
+    }
+    let kind: u32 = match aspect {
+        .Itself => if node.space == .Svg { 1 } else { 0 }
+        .Before => 2
+        .After => 3
+        _ => 4
+    }
+    let auto = if itself && node.b > 0 && same_letters(doc.attr(n, ATTR_DIR), "auto") { if runs_left(doc, n) { 2u32 } else { 1u32 } } else { 0u32 }
+    for k in [kind + 8 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang] {
+        c.key.push(k)
+    }
+    for m in c.matches {
+        if m.aspect == aspect {
+            c.key.push(m.rule)
+        }
+    }
+    if c.shared.find(c.key) is .Some(found) {
+        return found.from
+    }
+    // in the order of the cascade
+    c.applied.clear()
+    let any_important = false
+    for m in c.matches {
+        if m.aspect == aspect && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_BROWSER {
+            any_important = c.apply_rule(m.rule, false) || any_important
+        }
+    }
+    let from_browser = c.applied.len()
+    for i in hinted.from..hinted.to {
+        c.applied.push(c.rules.decls[i.to_u64()])
+    }
+    for m in c.matches {
+        if m.aspect == aspect && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_PAGE {
+            any_important = c.apply_rule(m.rule, false) || any_important
+        }
+    }
+    for i in inline_.from..inline_.to {
+        let d = c.rules.decls[i.to_u64()]
+        any_important = any_important || d.important
+        if !d.important {
+            c.applied.push(d)
+        }
+    }
+    if any_important {
+        // of important ones the earlier layer wins
+        let list: Vec<Match> = []
+        for m in c.matches {
+            if m.aspect == aspect {
+                let rank = (m.key >> 52) & 2047
+                list.push(Match { key: (m.key & ~(2047u64 << 52)) | ((2047 - rank) << 52), ..m })
+            }
+        }
+        if c.rules.layers.len() > 1 {
+            list.sort_by { a, b => a.key.cmp(b.key) }
+        }
+        for m in list {
+            let _ = c.apply_rule(m.rule, true)
+        }
+        for i in inline_.from..inline_.to {
+            if c.rules.decls[i.to_u64()].important {
+                c.applied.push(c.rules.decls[i.to_u64()])
+            }
+        }
+    }
+    let index = c.compute(mut doc, parent, from_browser, lang, auto, node.space == .Svg, node.parent == 0 && itself, itself, mut css, mut loader, mut images, mut fonts, mut notes)
+    c.shared.add(c.key, Span { from: index, to: index })
+    index
+}
+
+/// Appends the declarations of a rule that are important, or those that are not. True when it has important ones.
+pub fn Cascade.apply_rule(mut c: Cascade, rule: u32, important: bool) -> bool {
+    let decls = c.rules.rules[rule.to_u64()].decls
+    let any = false
+    for i in decls.from..decls.to {
+        let d = c.rules.decls[i.to_u64()]
+        any = any || d.important
+        if d.important == important {
+            c.applied.push(d)
+        }
+    }
+    any
+}
+
+/// Whether the first letter with a direction runs from right to left, for `dir=auto`.
+priv fn runs_left(doc: Doc, n: u32) -> bool {
+    let at = doc.nodes[n.to_u64()].first
+    while at != 0 && at != n {
+        let node = doc.nodes[at.to_u64()]
+        if node.kind == .Text {
+            let d = doc.text_of(at)
+            for i in 0..d.len() {
+                if is_letter(d[i]) || d[i] >= 0xc3 && d[i] < 0xd6 {
+                    return false
+                }
+                // Hebrew, Arabic and their neighbours, U+0590 to U+08FF
+                if d[i] >= 0xd6 && d[i] < 0xe0 || d[i] == 0xe0 && i + 1 < d.len() && d[i + 1] < 0xa4 {
+                    return true
+                }
+            }
+        }
+        at = if node.first != 0 && node.tag != TAG_SCRIPT && node.tag != TAG_STYLE { node.first } else { doc.after(at, n) }
+    }
+    false
+}
+
+pub fn Cascade.hint_decls(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> Span {
+    let node = doc.nodes[n.to_u64()]
+    let key: Vec<u32> = [node.tag, if node.space == .Svg { 1 } else { 0 }]
+    for h in c.hints {
+        key.push(h.whose)
+        key.push(h.name)
+        key.push(h.value)
+    }
+    if c.written.find(key) is .Some(s) {
+        return s
+    }
+    let text = hint_sheet(doc, node.tag, node.space == .Svg, c.hints)
+    // lengths of SVG need no unit
+    let strict = c.rules.declarer.quirks
+    c.rules.declarer.quirks = node.space == .Svg || strict
+    let s = c.read_style(text, node.line, mut css, mut doc.atoms, false)
+    c.rules.declarer.quirks = strict
+    c.written.add(key, s)
+    s
+}
+
+pub fn Cascade.inline_decls(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> Span {
+    let text = doc.attr(n, ATTR_STYLE).to_vec()
+    let atom = doc.atoms.add(text)
+    if atom == 0 {
+        return Span {}
+    }
+    let key: [u32; 1] = [atom]
+    if c.written.find(key) is .Some(s) {
+        return s
+    }
+    let s = c.read_style(std.text.from_utf8_lossy(text), doc.nodes[n.to_u64()].line, mut css, mut doc.atoms, true)
+    c.written.add(key, s)
+    s
+}
+
+/// Reads declarations that stand in the page itself.
+pub fn Cascade.read_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms, said: bool) -> Span {
+    c.rules.sheets.push(Sheet { from: css.text.len(), name: "", line, base: 0 })
+    let range = css.cut(text, mut atoms)
+    let decls: Vec<Decl> = []
+    let nested: Vec<Span> = []
+    c.rules.read_declarations(range, mut css, mut atoms, mut decls, mut nested)
+    let from = c.rules.decls.len().to_u32()
+    for d in decls {
+        // attributes hold odd values, and nobody reads messages about them
+        if said || d.how != .Unsupported {
+            c.rules.decls.push(d)
+        }
+    }
+    Span { from, to: c.rules.decls.len().to_u32() }
+}
+
+// ---------------------------------------------------------------- custom properties
+
+pub fn Cascade.variable(c: Cascade, name: u32, scope: u32, mut found_in: u32) -> Option<Span> {
+    let at = scope
+    let own_only = false
+    for r in c.rules.registered {
+        own_only = own_only || r.name == name && !r.inherits
+    }
+    while at != 0 {
+        let s = c.scopes[at.to_u64()]
+        let i = s.to
+        while i > s.from {
+            i -= 1
+            if c.variables[i.to_u64()].name == name {
+                found_in = at
+                let v = c.variables[i.to_u64()].value
+                return if v.from == v.to && v.from == 0 { .None } else { .Some(v) }
+            }
+        }
+        if own_only {
+            break
+        }
+        at = s.parent
+    }
+    for r in c.rules.registered {
+        if r.name == name && r.initial.len() > 0 {
+            found_in = 0
+            return .Some(r.initial)
+        }
+    }
+    .None
+}
+
+/// Appends the tokens of a value with each `var()` replaced by what it stands for. False when one stands for nothing.
+pub fn Cascade.replace_vars(mut c: Cascade, value: Span, scope: u32, start: u64, depth: u64, mut css: Css, mut atoms: Atoms) -> bool {
+    let i = value.from
+    if depth > DEEPEST_RULE {
+        // a property that depends on itself
+        return false
+    }
+    while i < value.to {
+        let t = css.token(i)
+        if css.tokens.len() - start > LONGEST_VALUE || c.room == 0 {
+            return false
+        }
+        if t.kind == .Function && (t.word == TAG_VAR || t.word == W_ENV) {
+            let end = css.skip(i, value.to)
+            let inside = css.trimmed(Span { from: i + 1, to: if css.token(end - 1).kind == .CloseParen { end - 1 } else { end } })
+            let comma = list_end(css, inside.from, inside.to)
+            let name = css.token(inside.from)
+            i = end
+            if name.kind != .Ident {
+                return false
+            }
+            let done = false
+            if t.word == TAG_VAR {
+                let found_in: u32 = 0
+                let atom = css.exact(name, mut atoms)
+                if c.variable(atom, scope, mut found_in) is .Some(v) {
+                    let before = css.tokens.len()
+                    // a value is what it was where it was given
+                    done = c.replace_vars(v, found_in, start, depth + 1, mut css, mut atoms)
+                    if !done {
+                        css.tokens.truncate(before)
+                    }
+                }
+            }
+            if !done {
+                if comma >= inside.to {
+                    return false
+                }
+                if !c.replace_vars(css.trimmed(Span { from: comma + 1, to: inside.to }), scope, start, depth + 1, mut css, mut atoms) {
+                    return false
+                }
+            }
+            continue
+        }
+        css.tokens.push(t)
+        c.room -= 1
+        i += 1
+    }
+    true
+}
+
+/// Replaces the declarations that hold `var()` by what they come to.
+pub fn Cascade.settle_vars(mut c: Cascade, scope: u32, from_browser: u64, mut css: Css, mut atoms: Atoms) {
+    let any = false
+    for d in c.applied {
+        any = any || d.how == .Vars
+    }
+    if !any {
+        return
+    }
+    let list = std.mem.take(mut c.applied)
+    for d in list {
+        if d.how != .Vars {
+            c.applied.push(d)
+            continue
+        }
+        let start = css.tokens.len()
+        let good = c.replace_vars(d.value, scope, start, 0, mut css, mut atoms)
+        let value = css.trimmed(Span { from: start.to_u32(), to: css.tokens.len().to_u32() })
+        let out: Vec<Decl> = []
+        if good && value.len() > 0 {
+            c.rules.declarer.expand(mut css, d.prop, value, d.important, d.at, mut atoms, mut out)
+        }
+        if out.len() == 0 || out[0].how == .Unsupported {
+            // it is as if nothing had been said, not as if the one before held
+            let unknown = out.len() > 0
+            if unknown {
+                c.applied.push(out[0])
+            }
+            let parts = longhands(d.prop)
+            if parts.len() == 0 {
+                c.applied.push(Decl { how: .Unset, ..d })
+            }
+            for p in parts {
+                c.applied.push(Decl { prop: p, how: .Unset, ..d })
+            }
+        } else {
+            for o in out {
+                c.applied.push(o)
+            }
+        }
+    }
+}
+
+/// The scope of the custom properties of an element, that of its parent when it has none of its own.
+pub fn Cascade.scope_with(mut c: Cascade, parent: u32) -> u32 {
+    let from = c.variables.len().to_u32()
+    for d in c.applied {
+        if d.how == .Custom {
+            c.variables.push(Variable { name: d.prop, value: d.value })
+        }
+    }
+    let to = c.variables.len().to_u32()
+    if to == from {
+        return parent
+    }
+    c.scopes.push(Scope { parent, from, to })
+    c.scopes.len().to_u32() - 1
+}
+
+// ---------------------------------------------------------------- the computed style
+
+priv fn line_pixels(line: f32, size: f32) -> f32 {
+    if line < 0.0 { 1.15 * size } else { line }
+}
+
+/// A style as a draft, for `inherit`.
+pub fn Cascade.draft_of(c: Cascade, index: u32) -> Draft {
+    let s = c.styles.list[index.to_u64()]
+    Draft {
+        style: s,
+        text: c.styles.texts[s.text.to_u64()],
+        box: c.styles.boxes[s.box.to_u64()],
+        edge: c.styles.edges[s.edge.to_u64()],
+        ground: c.styles.grounds[s.ground.to_u64()],
+        item: c.styles.items[s.item.to_u64()],
+        svg: c.styles.svgs[s.svg.to_u64()],
+        colored: 31,
+        lists: c.extras[index.to_u64()].lists,
+        line_bits: c.extras[index.to_u64()].line_bits,
+        content: c.extras[index.to_u64()].content,
+    }
+}
+
+pub fn Cascade.say_unsupported(c: Cascade, d: Decl, css: Css, atoms: Atoms, mut notes: Notes) {
+    let place = c.rules.place(css, d.at)
+    let name = pdfblood.quoted(std.text.from_utf8_lossy(atoms.name(d.prop)))
+    let words = if is_property(d.prop) && !always_unsupported(d.prop) { "a value of the property $name is not supported" } else { "the property $name is not supported" }
+    notes.add(.Unsupported, words, place.0, place.1)
+}
+
+priv fn always_unsupported(prop: u32) -> bool {
+    match prop {
+        W_COLUMNS | W_COLUMN_COUNT | W_COLUMN_WIDTH | W_COLUMN_RULE | W_COLUMN_FILL | W_COLUMN_SPAN | W_FILTER | W_BACKDROP_FILTER | W_MIX_BLEND_MODE | W_BACKGROUND_BLEND_MODE | W_BORDER_IMAGE | W_BORDER_IMAGE_SOURCE | W_PERSPECTIVE | W_WRITING_MODE | W_CLIP | W_BOX_DECORATION_BREAK | W_FONT_VARIATION_SETTINGS => true
+        _ => false
+    }
+}
+
+/// Applies one declaration.
+pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Sizing, parent: u32, from_browser: u64, css: Css, mut atoms: Atoms) {
+    let how = decl.how
+    if how == .Unset {
+        how = if is_inherited(prop) { .Inherit } else { .Initial }
+    }
+    let what = decl
+    if how == .Revert {
+        // back to the default sheet
+        how = if is_inherited(prop) { .Inherit } else { .Initial }
+        for i in 0..std.num.min(from_browser, c.applied.len()) {
+            if physical(c.applied[i].prop, d.text.rtl) == prop && c.applied[i].how != .Revert {
+                what = c.applied[i]
+                how = what.how
+            }
+        }
+    }
+    let pstyle = c.styles.list[parent.to_u64()]
+    match how {
+        .Value => {
+            let ptext = c.styles.texts[pstyle.text.to_u64()]
+            let _ = d.set(prop, css, what.value, z, ptext, mut c.styles, mut atoms)
+        }
+        .Inherit => {
+            let from = c.draft_of(parent)
+            d.take(prop, from)
+        }
+        .Initial => {
+            let from = Draft {}
+            d.take(prop, from)
+        }
+        _ => {}
+    }
+}
+
+priv fn as_block(display: Display) -> Display {
+    match display {
+        .Inline | .InlineBlock | .RowGroup | .HeaderGroup | .FooterGroup | .Row | .Cell | .Column | .ColumnGroup | .Caption => .Block
+        .InlineFlex => .Flex
+        .InlineGrid => .Grid
+        .InlineTable => .Table
+        _ => display
+    }
+}
+
+/// Works out a style from `applied`, of which the first `from_browser` are from the default sheet.
+pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: u64, lang: u32, auto: u32, svg: bool, root: bool, itself: bool, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let pstyle = c.styles.list[parent.to_u64()]
+    let ptext = c.styles.texts[pstyle.text.to_u64()]
+    let pline = c.styles.of_line(ptext)
+    let scope = c.scope_with(c.extras[parent.to_u64()].scope)
+    c.settle_vars(scope, from_browser, mut css, mut doc.atoms)
+    let d = Draft { text: ptext }
+    if svg {
+        // of the paint of SVG all is inherited but these
+        let first = SvgStyle {}
+        d.svg = SvgStyle { clip_path: 0, mask: 0, stop_color: first.stop_color, stop_opacity: 1.0, baseline: 0, ..c.styles.svgs[pstyle.svg.to_u64()] }
+        d.touched = TOUCHED_SVG
+    }
+    if lang != 0 && lang != ptext.lang {
+        d.text.lang = lang
+        d.touched |= TOUCHED_TEXT
+    }
+    if auto != 0 && d.text.rtl != (auto == 2) {
+        d.text.rtl = auto == 2
+        d.touched |= TOUCHED_TEXT
+    }
+    // the last one of each property wins; logical ones wait for the direction
+    c.stamp += 1
+    let all: u64 = 0
+    for i in 0..c.applied.len() {
+        let p = c.applied[i]
+        if p.how == .Unsupported {
+            c.say_unsupported(p, css, doc.atoms, mut notes)
+        } else if p.how != .Custom && p.prop < COLOR_FIRST && p.prop != W_ALL {
+            c.winner[p.prop.to_u64()] = i.to_u32() + 1
+            c.stamps[p.prop.to_u64()] = c.stamp
+        }
+        if p.prop == W_ALL && p.how != .Unsupported {
+            all = i + 1
+        }
+    }
+    if all > 0 {
+        d = c.reset_all(c.applied[all - 1], parent, all, from_browser, css, mut doc.atoms, d)
+    }
+    let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
+    if css.asks_font {
+        c.ask_font(mut z, pstyle.text, mut fonts, mut notes)
+    }
+    let sized = false
+    let lined = false
+    for prop in [W_DIRECTION, W_COLOR, W_FONT_FAMILY, W_FONT_SIZE, W_FONT_WEIGHT, W_FONT_STYLE, W_FONT_STRETCH] {
+        if c.stamps[prop.to_u64()] == c.stamp && c.winner[prop.to_u64()].to_u64() > all {
+            let decl = c.applied[c.winner[prop.to_u64()].to_u64() - 1]
+            c.apply(mut d, decl, prop, z, parent, from_browser, css, mut doc.atoms)
+            sized = sized || prop == W_FONT_SIZE
+        }
+    }
+    if !sized && d.text.fixed != ptext.fixed {
+        // `monospace` alone is set smaller, and what is in it again larger
+        if d.text.size_word > 0 {
+            d.text.size = keyword_size(d.text.size_word, d.text.fixed)
+        } else {
+            d.text.size = if d.text.fixed { d.text.size * 0.8125 } else { d.text.size / 0.8125 }
+        }
+    }
+    z.font = d.text.size
+    z.color = d.text.color
+    z.ex = 0.5 * z.font
+    z.ch = 0.5 * z.font
+    z.cap = 0.7 * z.font
+    if root {
+        z.root = d.text.size
+    }
+    if css.asks_font {
+        c.styles.texts.push(d.text)
+        c.ask_font(mut z, c.styles.texts.len().to_u32() - 1, mut fonts, mut notes)
+        c.styles.texts.truncate(c.styles.texts.len() - 1)
+    }
+    if c.stamps[W_LINE_HEIGHT.to_u64()] == c.stamp && c.winner[W_LINE_HEIGHT.to_u64()].to_u64() > all {
+        let decl = c.applied[c.winner[W_LINE_HEIGHT.to_u64()].to_u64() - 1]
+        c.apply(mut d, decl, W_LINE_HEIGHT, z, parent, from_browser, css, mut doc.atoms)
+    }
+    if d.text.line_factor > 0.0 {
+        d.text.line_height = d.text.line_factor * d.text.size
+    }
+    z.line = line_pixels(d.text.line_height, d.text.size)
+    for i in all..c.applied.len() {
+        let decl = c.applied[i]
+        if decl.how == .Custom || decl.how == .Unsupported || decl.prop >= COLOR_FIRST || is_early(decl.prop) || c.winner[decl.prop.to_u64()] != i.to_u32() + 1 || c.stamps[decl.prop.to_u64()] != c.stamp {
+            continue
+        }
+        let prop = physical(decl.prop, d.text.rtl)
+        c.apply(mut d, decl, prop, z, parent, from_browser, css, mut doc.atoms)
+    }
+    c.finish(mut doc, mut d, parent, scope, svg, root, z, css, mut loader, mut images, mut notes)
+}
+
+/// `all: ...`: every property but the direction, as far as declarations before it reached.
+pub fn Cascade.reset_all(mut c: Cascade, decl: Decl, parent: u32, before: u64, from_browser: u64, css: Css, mut atoms: Atoms, start: Draft) -> Draft {
+    let d = start.clone()
+    let from = c.draft_of(parent)
+    match decl.how {
+        .Inherit => {
+            d = from.clone()
+            d.touched = 63
+        }
+        .Initial => {
+            d = Draft {}
+            d.touched = 63
+        }
+        .Revert => {
+            let z = Sizing { font: d.text.size, root: c.root_size, color: d.text.color }
+            for i in 0..from_browser {
+                let b = c.applied[i]
+                if b.how != .Custom && b.how != .Unsupported {
+                    c.apply(mut d, b, physical(b.prop, d.text.rtl), z, parent, 0, css, mut atoms)
+                }
+            }
+        }
+        _ => {}
+    }
+    d.text.rtl = start.text.rtl
+    d
+}
+
+priv fn Styles.of_line(s: Styles, t: TextStyle) -> f32 {
+    line_pixels(t.line_height, t.size)
+}
+
+/// Units that depend on the font.
+pub fn Cascade.ask_font(mut c: Cascade, mut z: Sizing, text: u32, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let m = fonts.metrics(c.styles, text)
+    z.ex = m.x_height
+    z.ch = m.zero
+    z.cap = m.cap_height
+    let t = c.styles.texts[text.to_u64()]
+    if t.line_height < 0.0 {
+        z.line = m.ascent + m.descent + m.line_gap
+    }
+}
+
+/// Settles what depends on other properties, and stores the style.
+pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, scope: u32, svg: bool, root: bool, z: Sizing, css: Css, mut loader: Loader, mut images: Images, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let pstyle = c.styles.list[parent.to_u64()]
+    let around = c.extras[parent.to_u64()].inside
+    let s = d.style
+    // ---- the kind of box
+    if s.display != .None && s.display != .Contents {
+        let inline_ = match s.display {
+            .Inline | .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable => true
+            _ => false
+        }
+        if s.position == .Absolute || s.position == .Fixed {
+            s.float = .None
+            s.was_inline = inline_
+            s.display = as_block(s.display)
+        } else if around == .Flex || around == .InlineFlex || around == .Grid || around == .InlineGrid {
+            s.float = .None
+            s.clear = .None
+            s.display = as_block(s.display)
+        } else if s.float != .None || root {
+            s.display = as_block(s.display)
+        }
+    }
+    if s.overflow_x != s.overflow_y {
+        if s.overflow_x == .Visible && s.overflow_y != .Clip {
+            s.overflow_x = .Auto
+        } else if s.overflow_y == .Visible && s.overflow_x != .Clip {
+            s.overflow_y = .Auto
+        }
+    }
+    if s.page == 0 {
+        s.page = pstyle.page
+    }
+    // ---- text
+    if d.touched & TOUCHED_TEXT != 0 || d.text.line_height != c.styles.texts[pstyle.text.to_u64()].line_height {
+        s.text = c.styles.texts.len().to_u32()
+        c.styles.texts.push(d.text)
+    } else {
+        s.text = pstyle.text
+    }
+    // underlines go through to what is inside, but not into boxes of their own
+    let carries = s.float == .None && s.position != .Absolute && s.position != .Fixed && s.display != .InlineBlock && s.display != .InlineTable && s.display != .InlineFlex && s.display != .InlineGrid
+    if carries {
+        s.decorations = pstyle.decorations
+        s.decoration_count = pstyle.decoration_count
+    } else {
+        s.decorations = 0
+        s.decoration_count = 0
+    }
+    if d.line_bits != 0 {
+        let from = c.styles.decorations.len().to_u32()
+        for i in s.decorations.to_u64()..(s.decorations + s.decoration_count).to_u64() {
+            let one = c.styles.decorations[i]
+            c.styles.decorations.push(one)
+        }
+        c.styles.decorations.push(Decoration { lines: d.line_bits, style: d.line_style, color: d.line_color ?? d.text.color, thickness: d.line_thickness, offset: d.line_offset, text: s.text })
+        s.decorations = from
+        s.decoration_count = c.styles.decorations.len().to_u32() - from
+    }
+    // ---- the other groups
+    if d.touched & TOUCHED_BOX != 0 {
+        s.box = c.styles.boxes.len().to_u32()
+        c.styles.boxes.push(d.box)
+    }
+    if d.touched & TOUCHED_EDGE != 0 {
+        for k in 0u64..4 {
+            if d.edge.style[k] == .None || d.edge.style[k] == .Hidden {
+                d.edge.width[k] = 0.0
+            } else if d.edge.width[k] < 0.0 {
+                d.edge.width[k] = 3.0
+            }
+            if d.colored & (1u8 << k.to_u8()) == 0 {
+                d.edge.color[k] = d.text.color
+            }
+        }
+        if d.edge.outline_style == .None || d.edge.outline_style == .Hidden {
+            d.edge.outline_width = 0.0
+        } else if d.edge.outline_width < 0.0 {
+            d.edge.outline_width = 3.0
+        }
+        if d.colored & 16 == 0 {
+            d.edge.outline_color = d.text.color
+        }
+        s.edge = c.styles.edges.len().to_u32()
+        c.styles.edges.push(d.edge)
+    }
+    if d.touched & TOUCHED_GROUND != 0 {
+        c.finish_ground(mut d, z, css, mut loader, mut images, mut notes)
+        s.ground = c.styles.grounds.len().to_u32()
+        c.styles.grounds.push(d.ground)
+    }
+    let pitem = c.styles.items[pstyle.item.to_u64()]
+    if d.touched & TOUCHED_ITEM != 0 || pitem.align_items != .Normal || pitem.justify_items != .Normal {
+        if d.item.align_self == .Normal {
+            d.item.align_self = pitem.align_items
+        }
+        if d.item.justify_self == .Normal {
+            d.item.justify_self = pitem.justify_items
+        }
+        for k in 0u64..4 {
+            if d.line_names[k] != 0 {
+                c.find_line(mut d, k, pitem)
+            }
+        }
+        s.item = c.styles.items.len().to_u32()
+        c.styles.items.push(d.item)
+    }
+    if svg && d.touched & TOUCHED_SVG != 0 {
+        for k in 0u64..7 {
+            if d.names[k] != 0 {
+                let node = c.node_with(doc, d.names[k])
+                match k {
+                    0 => d.svg.fill = server(d.svg.fill, node)
+                    1 => d.svg.stroke = server(d.svg.stroke, node)
+                    2 => d.svg.clip_path = node
+                    3 => d.svg.mask = node
+                    4 => d.svg.marker_start = node
+                    5 => d.svg.marker_mid = node
+                    _ => d.svg.marker_end = node
+                }
+            }
+        }
+        s.svg = c.styles.svgs.len().to_u32()
+        c.styles.svgs.push(d.svg)
+    } else if !svg {
+        s.svg = 0
+    }
+    c.styles.list.push(s)
+    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits })
+    c.styles.list.len().to_u32() - 1
+}
+
+priv fn server(paint: SvgPaint, node: u32) -> SvgPaint {
+    let color: u32 = if paint is .Color { color } { color } else { TRANSPARENT }
+    if node == 0 { .Color { color } } else { .Server { node, color } }
+}
+
+/// The element with an identifier.
+pub fn Cascade.node_with(mut c: Cascade, doc: Doc, id: u32) -> u32 {
+    if !c.ids_known {
+        c.ids_known = true
+        for i in 1..doc.nodes.len() {
+            if doc.nodes[i].kind == .Element && doc.nodes[i].b > 0 && doc.has_attr(i.to_u32(), ATTR_ID) {
+                let atom = doc.atoms.find(doc.attr(i.to_u32(), ATTR_ID))
+                if atom != 0 && !c.ids.contains(atom) {
+                    c.ids.insert(atom, i.to_u32())
+                }
+            }
+        }
+    }
+    c.ids.lookup(id) ?? 0
+}
+
+/// Looks up a grid line by its name: an area of the parent, or a name between its tracks.
+pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle) {
+    let name = d.line_names[k]
+    let column = k < 2
+    let end = k % 2 == 1
+    let nth: i32 = 1
+    let old = match k {
+        0 => d.item.column_start
+        1 => d.item.column_end
+        2 => d.item.row_start
+        _ => d.item.row_end
+    }
+    if old is .Line { n } {
+        nth = n
+    } else {
+        // a span up to a name is rare; it counts as a span of that many tracks
+        return
+    }
+    let line: i32 = 0
+    for i in grid.areas.to_u64()..(grid.areas + grid.area_count).to_u64() {
+        let a = c.styles.areas[i]
+        if a.name == name {
+            line = (if column { if end { a.column_end } else { a.column_start } } else if end { a.row_end } else { a.row_start }).to_i32()
+        }
+    }
+    if line == 0 {
+        let from = if column { grid.column_names } else { grid.row_names }
+        let count = if column { grid.column_name_count } else { grid.row_name_count }
+        let seen: i32 = 0
+        for i in from.to_u64()..(from + count).to_u64() {
+            if c.styles.grid_names[i].name == name {
+                seen += 1
+                if seen == nth {
+                    line = c.styles.grid_names[i].line.to_i32()
+                }
+            }
+        }
+    }
+    let found: GridLine = if line == 0 { .Auto } else { .Line { n: line } }
+    match k {
+        0 => d.item.column_start = found
+        1 => d.item.column_end = found
+        2 => d.item.row_start = found
+        _ => d.item.row_end = found
+    }
+}
+
+/// Puts the background together, loads its pictures, and joins the four ways to transform.
+pub fn Cascade.finish_ground(mut c: Cascade, mut d: Draft, z: Sizing, css: Css, mut loader: Loader, mut images: Images, mut notes: Notes) needs { std.sys.Fs } {
+    ground_layers(css, d.lists, z, mut d.ground, mut c.styles)
+    for i in d.ground.layers.to_u64()..(d.ground.layers + d.ground.layer_count).to_u64() {
+        if c.styles.layers[i].kind == .Image {
+            let token = c.styles.layers[i].image
+            c.styles.layers[i].image = c.picture(token, css, mut loader, mut images, mut notes)
+        }
+    }
+    if d.turn != 0.0 || d.grow_x != 1.0 || d.grow_y != 1.0 || d.shift_x != ZERO || d.shift_y != ZERO {
+        let from = c.styles.transforms.len().to_u32()
+        c.styles.transforms.push(Transform.Move { x: d.shift_x, y: d.shift_y })
+        c.styles.transforms.push(turned(d.turn))
+        c.styles.transforms.push(Transform.Matrix { a: d.grow_x, b: 0.0, c: 0.0, d: d.grow_y, e: 0.0, f: 0.0 })
+        for i in d.ground.transforms.to_u64()..(d.ground.transforms + d.ground.transform_count).to_u64() {
+            let t = c.styles.transforms[i]
+            c.styles.transforms.push(t)
+        }
+        d.ground.transforms = from
+        d.ground.transform_count = c.styles.transforms.len().to_u32() - from
+    }
+}
+
+/// The picture that the address at a token names, 0 when it cannot be had.
+pub fn Cascade.picture(mut c: Cascade, token: u32, css: Css, mut loader: Loader, mut images: Images, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let place = c.rules.place(css, token)
+    let name = address_token(css, token)
+    if name.kind == .End {
+        return 0
+    }
+    let resource = loader.open(css.name(name), c.rules.base_of(css, token), place.0, place.1, mut notes)
+    if resource == 0 { 0 } else { images.add(loader, resource, mut notes) }
+}

@@ -1,0 +1,210 @@
+// The style of pages: `@page` with its size, margins and margin boxes.
+namespace pdfblood.html
+
+/// Works out the style of every kind of page: for each name, and for first, left, right and blank ones.
+pub fn Cascade.make_pages(mut c: Cascade, mut doc: Doc, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    if c.rules.pages.len() == 0 {
+        c.styles.pages[0].width = c.rules.paper_width
+        c.styles.pages[0].height = c.rules.paper_height
+        c.styles.pages[0].margin = c.rules.paper_margin
+        return
+    }
+    for i in 0..c.rules.pages.len() {
+        let name = c.rules.pages[i].name
+        if name != 0 && !c.styles.page_names.contains(name) {
+            c.styles.page_names.push(name)
+        }
+    }
+    c.styles.pages = []
+    c.styles.page_of = []
+    for k in 0..c.styles.page_names.len() {
+        let name = c.styles.page_names[k]
+        // kinds that no rule tells apart share one
+        let seen: Vec<(u32, u32)> = []
+        for kind in 0u32..8 {
+            let first = kind & 1 != 0
+            let left = kind & 2 != 0
+            let blank = kind & 4 != 0
+            let bits: u32 = (if first { 1u32 } else { 0u32 }) | (if left { 2u32 } else { 4u32 }) | (if blank { 8u32 } else { 0u32 })
+            let which: Vec<(u64, u64)> = []
+            let mask: u32 = 0
+            for i in 0..c.rules.pages.len() {
+                let p = c.rules.pages[i].clone()
+                if (p.name == 0 || p.name == name) && p.sides.to_u32() & bits == p.sides.to_u32() {
+                    // a name counts most, then first and blank, then the side
+                    let weight = (if p.name != 0 { 100u64 } else { 0u64 }) + (if p.sides & 9 != 0 { 10u64 } else { 0u64 }) + if p.sides & 6 != 0 { 1u64 } else { 0u64 }
+                    which.push((weight, i))
+                    mask = mask * 31 + i.to_u32() + 1
+                }
+            }
+            let found: Option<u32> = .None
+            for s in seen {
+                if s.0 == mask {
+                    found = .Some(s.1)
+                }
+            }
+            if found is .Some(index) {
+                c.styles.page_of.push(index)
+                continue
+            }
+            // stable: rules of the same weight stay in their order
+            which.sort_by { a, b => a.0.cmp(b.0) }
+            let page = c.page_style(which, mut doc, mut css, mut loader, mut images, mut fonts, mut notes)
+            c.styles.pages.push(page.clone())
+            let index = c.styles.pages.len().to_u32() - 1
+            seen.push((mask, index))
+            c.styles.page_of.push(index)
+        }
+    }
+}
+
+pub fn Cascade.page_style(mut c: Cascade, which: Vec<(u64, u64)>, mut doc: Doc, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> PageStyle needs { std.sys.Fs } {
+    let page = PageStyle { width: c.rules.paper_width, height: c.rules.paper_height, margin: c.rules.paper_margin }
+    c.applied.clear()
+    for w in which {
+        let decls = c.rules.pages[w.1].decls
+        for pass in [false, true] {
+            for i in decls.from..decls.to {
+                let d = c.rules.decls[i.to_u64()]
+                if d.important != pass {
+                    continue
+                }
+                if d.prop == ATTR_SIZE {
+                    if !c.rules.paper_fixed && !read_page_size(css, d.value, mut page.width, mut page.height) {
+                        let place = c.rules.place(css, d.at)
+                        notes.add(.Unsupported, "a value of 'size' in @page is not understood", place.0, place.1)
+                    }
+                } else if d.how != .Unsupported || d.prop != W_MARKS && d.prop != W_BLEED {
+                    c.applied.push(d)
+                }
+            }
+        }
+    }
+    let decls = c.applied.clone()
+    let index = c.compute(mut doc, 0, 0, 0, 0, false, false, false, mut css, mut loader, mut images, mut fonts, mut notes)
+    page.style = index
+    let style = c.styles.list[index.to_u64()]
+    let box = c.styles.boxes[style.box.to_u64()]
+    if !c.rules.margin_fixed {
+        for side in 0u64..4 {
+            let given = false
+            for d in decls {
+                given = given || physical(d.prop, false) == margin_of(side)
+            }
+            if given {
+                // percentages are of the width or the height of the sheet
+                let base = if side == LEFT || side == RIGHT { page.width } else { page.height }
+                page.margin[side] = c.styles.resolve(box.margin[side], base) ?? 0.0
+            }
+        }
+    }
+    // a page with no room left for text gets its margins cut
+    if page.margin[LEFT] + page.margin[RIGHT] >= page.width || page.margin[TOP] + page.margin[BOTTOM] >= page.height {
+        notes.add(.Unsupported, "the margins of @page leave no room and are not used", "", 0)
+        page.margin = [0.0, 0.0, 0.0, 0.0]
+    }
+    // margin boxes: the rules that say something about the same one are put together
+    let done: Vec<MarginPlace> = []
+    for w in which {
+        for k in 0..c.rules.pages[w.1].boxes.len() {
+            let place = c.rules.pages[w.1].boxes[k].place
+            if done.contains(place) {
+                continue
+            }
+            done.push(place)
+            c.applied.clear()
+            for v in which {
+                for b in c.rules.pages[v.1].boxes {
+                    if b.place == place {
+                        for i in b.decls.from..b.decls.to {
+                            c.applied.push(c.rules.decls[i.to_u64()])
+                        }
+                    }
+                }
+            }
+            let of = c.compute(mut doc, index, 0, 0, 0, false, false, false, mut css, mut loader, mut images, mut fonts, mut notes)
+            let content = c.extras[of.to_u64()].content
+            let first = css.token(content.from)
+            if content.len() == 0 || first.kind == .Ident && (first.word == W_NONE || first.word == W_NORMAL) {
+                continue
+            }
+            c.styles.list[of.to_u64()].display = .Block
+            c.place_text(place, of)
+            let words = c.margin_words(content, css, mut doc.atoms, mut notes)
+            page.boxes.push(MarginBox { place, style: of, content: words })
+        }
+    }
+    page
+}
+
+priv fn margin_of(side: u64) -> u32 {
+    if side == TOP { W_MARGIN_TOP } else if side == RIGHT { W_MARGIN_RIGHT } else if side == BOTTOM { W_MARGIN_BOTTOM } else { W_MARGIN_LEFT }
+}
+
+/// Margin boxes have alignments of their own when the sheet says nothing: towards their corner, in the middle of their edge.
+pub fn Cascade.place_text(mut c: Cascade, place: MarginPlace, of: u32) {
+    let aligned = false
+    let raised = false
+    for d in c.applied {
+        aligned = aligned || d.prop == W_TEXT_ALIGN
+        raised = raised || d.prop == W_VERTICAL_ALIGN
+    }
+    if !aligned {
+        let text = c.styles.texts[c.styles.list[of.to_u64()].text.to_u64()]
+        text.align = match place {
+            .TopLeftCorner | .TopRight | .BottomRight | .BottomLeftCorner => .Right
+            .TopLeft | .BottomLeft | .TopRightCorner | .BottomRightCorner => .Left
+            _ => .Center
+        }
+        c.styles.list[of.to_u64()].text = c.styles.texts.len().to_u32()
+        c.styles.texts.push(text)
+    }
+    if !raised {
+        c.styles.list[of.to_u64()].align = match place {
+            .LeftTop | .RightTop => .Top
+            .LeftBottom | .RightBottom => .Bottom
+            _ => .Middle
+        }
+    }
+}
+
+pub fn Cascade.margin_words(mut c: Cascade, content: Span, css: Css, mut atoms: Atoms, mut notes: Notes) -> Vec<MarginText> {
+    let out: Vec<MarginText> = []
+    let i = content.from
+    while i < content.to {
+        let t = css.token(i)
+        let end = css.skip(i, content.to)
+        if t.kind == .String {
+            let from = c.styles.words.len().to_u32()
+            c.styles.words.push_bytes(css.name(t))
+            out.push(MarginText.Words { from, len: t.len })
+        } else if t.kind == .Function && (t.word == W_COUNTER || t.word == W_COUNTERS) {
+            let r = css.trimmed(Span { from: i + 1, to: end - 1 })
+            let name = css.token(r.from)
+            let how = CounterStyle.Decimal
+            let k = r.from
+            while k < r.to {
+                if css.token(k).kind == .Ident && k > r.from {
+                    how = counter_style(css.token(k).word) ?? .Decimal
+                }
+                k += 1
+            }
+            if name.word == W_PAGE {
+                out.push(MarginText.Page { style: how })
+            } else if name.word == W_PAGES {
+                out.push(MarginText.PageCount { style: how })
+            } else {
+                let from = c.styles.words.len().to_u32()
+                counter_text(how, 0, mut c.styles.words)
+                out.push(MarginText.Words { from, len: c.styles.words.len().to_u32() - from })
+            }
+        } else if t.kind == .Url || t.kind == .Function {
+            let place = c.rules.place(css, i)
+            notes.add(.Unsupported, "only text and page numbers are supported in the margins of a page", place.0, place.1)
+        } else if t.kind == .Delim {
+            break
+        }
+        i = end
+    }
+    out
+}

@@ -1,4 +1,5 @@
-// Everything the page brings in from outside: style sheets, pictures, fonts.
+// Everything the page brings in from outside: style sheets, pictures, fonts. Only `data:` addresses and files in the folder of
+// the page or below it (or in folders the user allows) are read; anything else is refused by name. There is no network.
 namespace pdfblood.html
 
 /// One file or `data:` address. Entry 0 of the loader stands for one that was refused or could not be read.
@@ -8,11 +9,24 @@ pub struct Resource {
     /// The type a `data:` address gives, else empty.
     media: str = ""
     bytes: Vec<u8> = []
+    /// Where relative addresses inside it begin.
+    folder: str = ""
 }
 
 pub struct Loader {
     list: Vec<Resource> = [Resource {}]
+    /// Folders that may be read, with links resolved. The first is that of the page.
+    allowed: Vec<str> = []
+    known: Map<str, u32>
+    /// The page has its base on the network.
+    remote: bool = false
+    /// The most bytes that all of them may take.
+    room: u64 = MOST_LOADED
 }
+
+/// Larger pages do not come from a program that makes invoices.
+const MOST_LOADED: u64 = 2_000_000_000
+const MOST_RESOURCES: u64 = 100_000
 
 pub fn Loader.bytes(l: Loader, resource: u32) -> [u8] from { l } {
     l.list[resource.to_u64()].bytes.view_of()
@@ -20,4 +34,215 @@ pub fn Loader.bytes(l: Loader, resource: u32) -> [u8] from { l } {
 
 pub fn Loader.name(l: Loader, resource: u32) -> view str from { l } {
     l.list[resource.to_u64()].name
+}
+
+/// A loader for a page in `folder`, which may read `more` folders too. `folder` is empty for the one the program runs in.
+pub fn Loader.new(folder: str, more: Vec<str>) -> Loader needs { std.sys.Fs } {
+    let l = Loader { known: Map.new() }
+    let page = real_path(if folder.len() == 0 { "." } else { folder })
+    l.list[0].folder = page.clone()
+    l.allowed.push(page)
+    for m in more {
+        l.allowed.push(real_path(m))
+    }
+    l
+}
+
+priv fn real_path(p: str) -> str needs { std.sys.Fs } {
+    std.path.resolve(p) ?? std.path.normalize(p)
+}
+
+/// Whether an address begins with a scheme such as `https:`. One letter and a colon is a drive.
+priv fn has_scheme(url: [u8]) -> bool {
+    for i in 0..url.len() {
+        let c = url[i]
+        if c == ':' {
+            return i > 1
+        }
+        if !is_letter(c) && !(i > 0 && (is_figure(c) || c == '+' || c == '-' || c == '.')) {
+            return false
+        }
+    }
+    false
+}
+
+/// An address without blanks at its ends and line feeds inside.
+priv fn clean_address(url: [u8]) -> Vec<u8> {
+    let a: u64 = 0
+    let b = url.len()
+    while a < b && url[a] <= ' ' {
+        a += 1
+    }
+    while b > a && url[b - 1] <= ' ' {
+        b -= 1
+    }
+    let out: Vec<u8> = Vec.with_capacity(b - a)
+    for c in url[a..b] {
+        if c != '\n' && c != '\t' && c != '\r' {
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn unescaped(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] == '%' && i + 2 < text.len() && hex_value(text[i + 1]) < 16 && hex_value(text[i + 2]) < 16 {
+            out.push((hex_value(text[i + 1]) * 16 + hex_value(text[i + 2])).to_u8())
+            i += 3
+        } else {
+            out.push(text[i])
+            i += 1
+        }
+    }
+    out
+}
+
+/// Bytes in base 64, with whatever does not belong to it left out.
+priv fn base64_bytes(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 4 * 3 + 3)
+    let bits: u32 = 0
+    let n: u32 = 0
+    for c in text {
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if is_figure(c) { (c - '0').to_u32() + 52 } else if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else { continue }
+        bits = ((bits & 0x3ffff) << 6) | v
+        n += 6
+        if n >= 8 {
+            n -= 8
+            out.push(((bits >> n) & 255).to_u8())
+        }
+    }
+    out
+}
+
+/// `<base href>`: where relative addresses of the page begin. One on the network makes all of them so.
+pub fn Loader.set_base(mut l: Loader, address: [u8]) needs { std.sys.Fs } {
+    let url = clean_address(address)
+    if starts_with_letters(url, "file:") || !has_scheme(url) && !(url.len() > 1 && url[0] == '/' && url[1] == '/') {
+        let text = std.text.from_utf8_lossy(unescaped(if starts_with_letters(url, "file://") { url.view_of()[7..] } else { url.view_of() }))
+        // up to the last slash it is a folder
+        let whole = std.path.join(l.list[0].folder, text)
+        l.list[0].folder = if text.ends_with("/") { whole } else { std.path.parent_in(std.path.host_flavor(), whole) ?? whole }
+    } else {
+        l.remote = true
+    }
+}
+
+/// Reads what an address names. `base` is the resource that the address stands in, 0 for the page; `file` and `line` say where,
+/// for messages. 0 when it cannot be had, which is said.
+pub fn Loader.open(mut l: Loader, address: [u8], base: u32, file: str, line: u32, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    let url = clean_address(address)
+    if url.len() == 0 {
+        return 0
+    }
+    let key: str = ""
+    if starts_with_letters(url, "data:") {
+        key = std.text.from_utf8_lossy(url)
+    } else {
+        let shown = pdfblood.quoted(std.text.from_utf8_lossy(url))
+        let path: Vec<u8> = []
+        let v = url.view_of()
+        if starts_with_letters(v, "file:") {
+            let from: u64 = 5
+            if v.len() > 7 && v[5] == '/' && v[6] == '/' {
+                // the name of a host, mostly empty
+                from = std.bytes.find_byte(v, 7, v.len(), '/')
+            }
+            path = v[from..].to_vec()
+        } else if has_scheme(v) || v.len() > 1 && v[0] == '/' && v[1] == '/' || l.remote && base == 0 {
+            notes.add(.Lost, "$shown was not loaded: there is no access to the network", file, line)
+            return 0
+        } else {
+            path = url.clone()
+        }
+        // a question or a place in the file is not part of its name
+        let end = std.bytes.find_byte2(path, 0, path.len(), '?', '#')
+        path.truncate(end)
+        let name = std.text.from_utf8_lossy(unescaped(path))
+        if name.len() == 0 {
+            return 0
+        }
+        let whole = std.path.join(l.list[base.to_u64()].folder, name)
+        let real = try std.path.resolve(whole)
+        match real {
+            .Err(_) => {
+                notes.add(.Lost, "$shown was not loaded: no such file", file, line)
+                return 0
+            }
+            .Ok(p) => key = p.clone()
+        }
+        let inside = false
+        for dir in l.allowed {
+            inside = inside || std.path.is_under_in(std.path.host_flavor(), key, dir)
+        }
+        if !inside {
+            notes.add(.Lost, "$shown was not loaded: it is outside the folder of the page (--allow DIR lets a folder in)", file, line)
+            return 0
+        }
+    }
+    if l.known.lookup(key) is .Some(id) {
+        return id
+    }
+    if l.list.len() >= MOST_RESOURCES {
+        notes.add(.Lost, "more than 100000 files; the rest are not loaded", file, line)
+        return 0
+    }
+    let id: u32 = 0
+    if starts_with_letters(url, "data:") {
+        let r = data_resource(url)
+        if r.bytes.len() <= l.room {
+            l.room -= r.bytes.len()
+            id = l.list.len().to_u32()
+            l.list.push(Resource { folder: l.list[base.to_u64()].folder.clone(), ..r })
+        }
+    } else {
+        let shown = pdfblood.quoted(std.path.file_name_in(std.path.host_flavor(), key) ?? "")
+        let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(key))
+        let plain = false
+        let size: u64 = 0
+        if stat is .Ok(s) {
+            // a pipe or a device could keep us waiting for ever
+            plain = s.kind is .File
+            size = s.len
+        }
+        if !plain {
+            notes.add(.Lost, "$shown was not loaded: not a file", file, line)
+        } else if size > l.room {
+            notes.add(.Lost, "$shown was not loaded: too large", file, line)
+        } else {
+            let read = try std.sys.Fs.read(key)
+            match read {
+                .Ok(bytes) => {
+                    l.room -= std.num.min(bytes.len(), l.room)
+                    id = l.list.len().to_u32()
+                    let folder = std.path.parent_in(std.path.host_flavor(), key) ?? "."
+                    l.list.push(Resource { name: std.path.file_name_in(std.path.host_flavor(), key) ?? "", bytes: bytes.clone(), folder })
+                }
+                .Err(_) => notes.add(.Lost, "$shown was not loaded: it cannot be read", file, line)
+            }
+        }
+    }
+    l.known.insert(key, id)
+    id
+}
+
+/// `data:image/png;base64,...`
+priv fn data_resource(url: [u8]) -> Resource {
+    let comma = std.bytes.find_byte(url, 0, url.len(), ',')
+    let head = url[5..comma]
+    let body = if comma < url.len() { url[comma + 1..] } else { url[0..0] }
+    let base64 = head.len() >= 7 && same_letters(head[head.len() - 7..], ";base64")
+    let end = std.bytes.find_byte(head, 0, head.len(), ';')
+    let plain = unescaped(body)
+    Resource { name: "a data: address", media: std.text.from_utf8_lossy(head[0..end]), bytes: if base64 { base64_bytes(plain) } else { plain } }
+}
+
+test "data addresses" {
+    let r = data_resource("data:text/css;base64,YXt9")
+    assert r.media == "text/css" && r.bytes.view_of().eq("a{}")
+    assert data_resource("data:,a%20b").bytes.view_of().eq("a b")
+    assert base64_bytes("QUI=").view_of().eq("AB")
+    assert has_scheme("https://a") && !has_scheme("a/b:c") && !has_scheme("C:/x")
 }
