@@ -5376,6 +5376,12 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
         take_atoms(ink, found.tables[found.tables.len() - 1].box, mut taken)
     }
     accept(page, leaders, mut centres, shaded, nothing, false, settings, rules, mut found, mut work)?
+    for list in captioned_lists(ink, area, prose, lined.horizontal) {
+        if !overlaps_table(found, box_of(list.0.view_of())) {
+            fill_table(page, leaders, mut centres, list.0.view_of(), list.1, settings, rules, mut found, mut work)?
+            found.tables[found.tables.len() - 1].sure = true
+        }
+    }
     found.tables.sort_by { a, b => if a.box.y0 != b.box.y0 { order_of(a.box.y0, b.box.y0) } else { order_of(a.box.x0, b.box.x0) } }
     join_parts(ink, mut found)
     part_at_repeats(mut found)
@@ -5406,6 +5412,121 @@ priv fn names_years(text: Vec<u8>, t: Table, r: u64) -> bool {
         years += 1
     }
     years >= 2
+}
+
+/// Tables of one column, which only their caption tells from a text in a frame: three rules of one width, a single line between the
+/// first two, short lines between the others, and `Table 8` right above or below. A line that is set in, or that begins in lower
+/// case, goes on from one that nearly fills the width.
+priv fn captioned_lists(ink: Ink, area: Region, prose: Vec<bool>, horizontal: Vec<Edge>) -> Vec<(Vec<Member>, Vec<(u32, u32)>)> {
+    let out: Vec<(Vec<Member>, Vec<(u32, u32)>)> = []
+    let captions: Vec<Seg> = []
+    for l in area.lines {
+        for k in l.0..l.1 {
+            if opens_numbered(ink, area, area.segs[k]) {
+                captions.push(area.segs[k])
+            }
+        }
+    }
+    if captions.len() == 0 || horizontal.len() < 3 || horizontal.len() * area.segs.len() > MAX_REGION_WORK {
+        return out
+    }
+    let order = horizontal.clone()
+    order.sort_by { a, b => order_of(a.pos, b.pos) }
+    for i in 0..order.len() {
+        let first = order[i]
+        if first.end - first.start < 60.0 {
+            continue
+        }
+        // the next two of its width, if nothing else lies between
+        let rest: Vec<Edge> = []
+        for j in i + 1..order.len() {
+            let o = order[j]
+            if rest.len() == 2 || o.pos > first.pos + 1.0 && o.start < first.end && o.end > first.start && !is_as_wide(first, o) {
+                break
+            }
+            if is_as_wide(first, o) && o.pos > (if rest.len() == 0 { first.pos } else { rest[rest.len() - 1].pos }) + 3.0 {
+                rest.push(o)
+            }
+        }
+        if rest.len() < 2 {
+            continue
+        }
+        let captioned = false
+        for c in captions {
+            let height = c.bottom - c.top
+            let near = c.bottom <= first.pos + 1.0 && first.pos - c.bottom < 3.0 * height || c.top >= rest[1].pos - 1.0 && c.top - rest[1].pos < 3.0 * height
+            captioned = captioned || near && c.x0 < first.end && c.x1 > first.start
+        }
+        if captioned && one_text_a_line(ink, area, prose, first, rest[0], rest[1]) is .Some(list) {
+            out.push(list)
+        }
+    }
+    out
+}
+
+priv fn is_as_wide(a: Edge, b: Edge) -> bool {
+    std.f64.abs(a.start - b.start) < 4.0 && std.f64.abs(a.end - b.end) < 4.0
+}
+
+/// The cells of a table of one column between three rules, or none when its lines are not single short texts.
+priv fn one_text_a_line(ink: Ink, area: Region, prose: Vec<bool>, first: Edge, second: Edge, third: Edge) -> Option<(Vec<Member>, Vec<(u32, u32)>)> {
+    let rows: Vec<Vec<Seg>> = []
+    let heads: u64 = 0
+    let left = first.end
+    for l in area.lines {
+        let mine: Vec<u64> = []
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            if y > first.pos && y < third.pos && s.x1 > first.start && s.x0 < first.end {
+                mine.push(k)
+            }
+        }
+        if mine.len() == 0 {
+            continue
+        }
+        let s = area.segs[mine[0]]
+        if mine.len() > 1 || s.to - s.from > 8 || prose[mine[0]] || s.x0 < first.start - 3.0 || s.x1 > first.end + 3.0 {
+            return .None
+        }
+        if (s.top + s.bottom) * 0.5 < second.pos {
+            heads += 1
+            rows.push([s])
+            continue
+        }
+        left = std.f64.min(left, s.x0)
+        let height = s.bottom - s.top
+        let goes = if rows.len() > heads {
+            let above = rows[rows.len() - 1][rows[rows.len() - 1].len() - 1]
+            above.x1 > first.start + 0.75 * (first.end - first.start) && (s.x0 > left + 0.5 * height || goes_on(ink, area.atoms[s.from])) && !(s.x0 <= left + 0.5 * height && s.to - s.from == 1)
+        } else {
+            false
+        }
+        if goes {
+            rows[rows.len() - 1].push(s)
+        } else {
+            rows.push([s])
+        }
+    }
+    if heads != 1 || rows.len() < 4 {
+        return .None
+    }
+    let members: Vec<Member> = []
+    let chars_of: Vec<(u32, u32)> = []
+    for r in 0..rows.len() {
+        let top = if r == 0 { first.pos } else if r == 1 { second.pos } else { members[r - 1].bottom }
+        let bottom = if r == 0 { second.pos } else if r + 1 == rows.len() { third.pos } else { (rows[r][rows[r].len() - 1].bottom + rows[r + 1][0].top) * 0.5 }
+        members.push(Member { group: r.to_u32(), x0: first.start, top, x1: first.end, bottom })
+        for s in rows[r] {
+            for i in s.from..s.to {
+                let a = area.atoms[i]
+                for j in a.first..a.first + a.count {
+                    chars_of.push((ink.members[j], r.to_u32()))
+                }
+            }
+        }
+    }
+    .Some((members, chars_of))
 }
 
 /// Parts a table where the row of its headings comes again: another table with the same columns
