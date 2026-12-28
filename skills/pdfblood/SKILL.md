@@ -1,6 +1,6 @@
 ---
 name: pdfblood
-description: Read and edit PDF files with the pdfblood command - text, tables, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields. Use whenever a task needs what is inside a PDF, or a new PDF made from others.
+description: Read and edit PDF files with the pdfblood command - text, tables, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields; make a PDF from HTML and CSS. Use whenever a task needs what is inside a PDF, a new PDF made from others, or an invoice, report or letter as PDF.
 ---
 
 # pdfblood
@@ -49,6 +49,20 @@ pdfblood form FILE --set "NAME=VALUE" -o OUT.pdf     # fills them; --fill DATA.j
 
 List the fields before you fill them, and use their names as they are given. Tell the user what the notes on standard error
 say was left out, and that signatures of the original do not hold for the new file.
+
+## A PDF from HTML
+
+For an invoice, a report, a letter or any other document that you write yourself:
+
+```sh
+pdfblood from-html page.html -o OUT.pdf              # --paper letter, --landscape, --margin 20mm; - reads standard input
+```
+
+- Write HTML and CSS for print: `@page { size: A4; margin: 20mm }`, page numbers with `@bottom-center { content: counter(page) }`,
+  `break-before: page`, tables with `<thead>`, which is repeated on each page. Flex, grid, SVG and `@font-face` work.
+- Scripts do not run and nothing comes from the network: put style sheets, pictures and fonts beside the page, or in `data:` addresses.
+- Read what standard error says. A `warning` names something that is missing from the PDF (status 6), a `note` something that looks different.
+  Then check the result with `pdfblood read OUT.pdf`, and look at it if you can.
 
 Exit status 6 means that something is missing or damaged and says what. `pdfblood --help` has the rest.
 

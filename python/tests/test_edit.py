@@ -231,6 +231,44 @@ class Test(unittest.TestCase):
 
     # ---- What the caller hears ----
 
+    def test_from_html(self) -> None:
+        folder = pathlib.Path(self.folder)
+        (folder / "site").mkdir()
+        page = "<!doctype html><title>t</title><style>@page{size:300pt 200pt}</style><p>Zoë € <b>17</b><p style='break-before:page'>two"
+        (folder / "site" / "page.html").write_bytes(page.encode())
+        made = pdfblood.from_html(folder / "site" / "page.html", folder / "made.pdf")
+        self.assertEqual((made, texts(made)), (folder / "made.pdf", ["Zoë € 17", "two"]))
+        self.assertEqual(pdfblood.from_html(page.encode()), made.read_bytes())
+        self.assertEqual(pdfblood.from_html(io.BytesIO(page.encode())), made.read_bytes())
+        with self.assertRaises(pdfblood.OutputExistsError):
+            pdfblood.from_html(page.encode(), made)
+        self.assertEqual(pdfblood.from_html(page.encode(), str(made), overwrite=True), made)
+        with pdfblood.open(pdfblood.from_html(page.encode(), paper="A5", landscape=True, margin="10mm 20mm")) as pdf:
+            self.assertEqual([round(x) for x in (pdf.pages[0].width, pdf.pages[0].height)], [595, 420])
+        # a string is a path, and never the page by mistake
+        with self.assertRaises(TypeError):
+            pdfblood.from_html(page)
+        with self.assertRaises(FileNotFoundError):
+            pdfblood.from_html("no such page.html")
+        for wrong in ({"paper": "huge"}, {"margin": "9in"}):
+            with self.assertRaises(pdfblood.UsageError):
+                pdfblood.from_html(page.encode(), **wrong)
+        # files: beside the page, below `base`, in a folder that is let in; what is missing is told as that
+        (folder / "other").mkdir()
+        (folder / "other" / "a.css").write_text("p::before{content:'styled '}")
+        linked = b"<link rel=stylesheet href=a.css><p>x"
+        self.assertEqual(texts(pdfblood.from_html(linked, base=folder / "other")), ["styled x"])
+        outside = f"<link rel=stylesheet href='{(folder / 'other' / 'a.css').as_uri()}'><p>x".encode()
+        for allow in (folder / "other", [str(folder / "other")]):
+            self.assertEqual(texts(pdfblood.from_html(outside, base=folder / "site", allow=allow)), ["styled x"])
+        with self.assertWarns(pdfblood.PartialWarning) as told:
+            self.assertEqual(texts(pdfblood.from_html(outside, base=folder / "site")), ["x"])
+        self.assertIn("outside the folder", str(told.warning))
+        with warnings.catch_warnings(record=True) as notes:
+            warnings.simplefilter("always")
+            pdfblood.from_html(b"<p style='colour:red'>x")
+        self.assertEqual([n.category for n in notes], [pdfblood.PdfbloodWarning])
+
     def test_encrypted(self) -> None:
         name = case("D7-password-latin1.pdf")
         with self.assertRaises(pdfblood.PasswordError) as caught:

@@ -1,4 +1,4 @@
-"""New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms.
+"""New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms; and from HTML.
 
 Each function is one run of the program. A source is never changed. Without an output the result comes as bytes.
 """
@@ -100,20 +100,20 @@ def _end(running: Running) -> None:
     running.stop()
 
 
-def _tell(messages: Iterable[Message]) -> None:
+def _tell(messages: Iterable[Message], lost: str = "error") -> None:
     for message in dict.fromkeys(messages):
-        warn(message)
+        warn(message._replace(kind="error") if message.kind == lost else message)
 
 
-def _write(run: _Run, arguments: Sequence[str], output: Optional[StrPath], overwrite: bool) -> Union[bytes, pathlib.Path]:
-    """Runs a command that makes one PDF."""
+def _write(run: _Run, arguments: Sequence[str], output: Optional[StrPath], overwrite: bool, lost: str = "error") -> Union[bytes, pathlib.Path]:
+    """Runs a command that makes one PDF. `lost` is the kind of message with which it says that something is missing."""
     if output is None:
         out, messages = run(*arguments, "-o", "-")
-        _tell(messages)
+        _tell(messages, lost)
         return out
     path = os.path.abspath(output)
     _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []))
-    _tell(messages)
+    _tell(messages, lost)
     return pathlib.Path(output)
 
 
@@ -322,3 +322,51 @@ def fill_form(
             else:
                 arguments += ["--fill", run.hold(data, "values.json")]
         return _write(run, ["form", file, *arguments], output, overwrite)
+
+
+@overload
+def from_html(
+    source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> bytes: ...  # fmt: skip
+
+
+@overload
+def from_html(
+    source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
+    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+) -> pathlib.Path: ...  # fmt: skip
+
+
+def from_html(
+    source: Source,
+    output: Optional[StrPath] = None,
+    *,
+    paper: Optional[str] = None,
+    landscape: bool = False,
+    margin: Optional[str] = None,
+    base: Optional[StrPath] = None,
+    allow: Union[StrPath, Iterable[StrPath]] = (),
+    overwrite: bool = False,
+) -> Union[bytes, pathlib.Path]:
+    """A PDF from a page of HTML and CSS. A string is the path of the page; the page itself is given as bytes, `page.encode()`.
+
+    `paper` is `"A4"`, `"letter"` or `"210mmx297mm"`, and `margin` one to four lengths as in CSS, `"20mm 15mm"`; both win over the
+    `@page` rules of the page. Pictures, fonts and style sheets are read from the folder of the page and below it, or from `base`
+    for a page given as bytes (without it, the current directory), and from the folders of `allow`. Nothing comes from the
+    network, and scripts do not run."""
+    if isinstance(source, str) and source.lstrip("\ufeff \t\r\n").startswith("<"):
+        raise TypeError("from_html takes the path of a page; give the page itself as bytes: page.encode()")
+    arguments: List[str] = []
+    if paper is not None:
+        arguments += ["--paper", paper]
+    if landscape:
+        arguments.append("--landscape")
+    if margin is not None:
+        arguments += ["--margin", margin]
+    if base is not None:
+        arguments += ["--base", os.path.abspath(base)]
+    for folder in [allow] if isinstance(allow, (str, os.PathLike)) else allow:
+        arguments += ["--allow", os.path.abspath(folder)]
+    with _Run(None) as run:
+        return _write(run, ["from-html", run.source(source), *arguments], output, overwrite, lost="warning")

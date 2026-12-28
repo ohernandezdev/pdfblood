@@ -26,6 +26,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Images](#images)
 - [Forms](#forms)
+- [HTML to PDF](#html-to-pdf)
 - [Errors and warnings](#errors-and-warnings)
 - [Coming from pdfplumber](#coming-from-pdfplumber)
 - [How it works](#how-it-works)
@@ -317,6 +318,34 @@ there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothin
 - `flatten=True` makes the fields part of the page, with or without values. `font="font.ttf"` helps where the fonts of the form do not
   have a letter.
 - Scripts of the form are not run, and signed files are only appended to: [reference](reference.md#form).
+
+## HTML to PDF
+
+`from_html(source, output)` makes a PDF from a page of HTML and CSS: an invoice, a report, a letter. There is no browser in it.
+
+```python
+import pdfblood
+
+rows = "".join(f"<tr><td>{name}<td>{price:.2f}" for name, price in [("Oak shelf", 129.5), ("Brackets", 12)])
+page = f"""<!doctype html><title>Invoice 17</title>
+<style>@page {{ size: A5; margin: 15mm }} td {{ border: 1px solid; padding: 4px }}</style>
+<h1>Invoice 17</h1><table>{rows}</table>"""
+
+invoice = pdfblood.from_html(page.encode(), "invoice.pdf")
+with pdfblood.open(invoice) as pdf:
+    print(invoice, len(pdf.pages), pdf.pages[0].extract_table())
+```
+
+```text
+invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
+```
+
+- A string is the path of a page; the page itself is given as bytes. Escape what you put into it: `html.escape(name)`.
+- `paper="letter"`, `landscape=True` and `margin="20mm"` win over the `@page` rules of the page.
+- Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
+  bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
+- Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a
+  `PdfbloodWarning`: [what is supported](reference.md#from-html).
 
 ## Errors and warnings
 
