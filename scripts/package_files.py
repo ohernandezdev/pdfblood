@@ -2,8 +2,9 @@
 
   package_files.py versions                      the version, once every file that names it agrees
   package_files.py make PROGRAMS OUT COMMIT      PROGRAMS/linux-x64/pdfblood, .../win32-x64/pdfblood.exe, and so on
-  package_files.py check OUT [PROGRAMS]          that a release is complete, that each package holds the program it should and
-                                                 the texts of its commit; prints the version, and on standard error the rest
+  package_files.py check OUT [PROGRAMS]          that a release is complete, and that each package holds what `make` makes of its
+                                                 commit and of the programs in the archives, and nothing else; prints the
+                                                 version, and on standard error the rest
   package_files.py unpack OUT                    puts the packages in OUT/github/registry-packages.tar where `make` had them
   package_files.py npm OUT                       the packages that npm does not have, `pdfblood` last; an error when it has others
   package_files.py pypi OUT                      the same for the files of PyPI, the source package last
@@ -38,7 +39,9 @@ import urllib.request
 import zipfile
 from typing import Dict, List, NamedTuple, Tuple
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+CHECKOUT = pathlib.Path(__file__).resolve().parent.parent
+# where the texts are taken from; `check` sets it to those of the release's commit
+ROOT = CHECKOUT
 REPOSITORY = "https://github.com/ohernandezdev/pdfblood"
 NOTICES = ["LICENSE", "THIRD_PARTY.md"]
 PACKAGES = "registry-packages.tar"
@@ -290,40 +293,52 @@ def fill(out: pathlib.Path, source: str, number: str, sums: Dict[str, str]) -> N
         (out / source / path.name).write_text(text, encoding="utf-8")
 
 
-def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
-    number = version()
-    commit = subprocess.run(["git", "rev-parse", commit], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
-    time = int(subprocess.run(["git", "show", "-s", "--format=%ct", commit], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
-    kinds, programs = [], {}
-    for kind in KINDS:
-        path = programs_at / kind.npm / kind.program
-        if not path.is_file():
-            print(f"there is no program for {kind.words}: nothing is made for it")
-            continue
-        data = path.read_bytes()
-        if kind_of(data) != kind.npm:
-            sys.exit(f"{path} is {kind_of(data)}")
-        # the ones that cannot be started here are at least searched for it
-        if number.encode() not in data:
-            sys.exit(f"{path} is not version {number}")
-        kinds.append(kind)
-        programs[kind.npm] = data
-    if not kinds:
-        sys.exit(f"there are no programs in {programs_at}")
-    if out.exists():
-        shutil.rmtree(out)
+def git(*words: str) -> bytes:
+    return subprocess.run(["git", *words], cwd=CHECKOUT, capture_output=True, check=True).stdout
+
+
+def wanted(program: bytes, kind: Kind, number: str, name: str) -> None:
+    if kind_of(program) != kind.npm:
+        sys.exit(f"{name} is {kind_of(program)}")
+    # the ones that cannot be started here are at least searched for it
+    if number.encode() not in program:
+        sys.exit(f"{name} is not version {number}")
+
+
+def fill_all(out: pathlib.Path, commit: str, programs: Dict[str, bytes], number: str, sums: "Dict[str, str] | None" = None) -> None:
+    """Everything but the packages' tar and SHA256SUMS. `sums` stand in the formula and the manifests for those of the archives."""
+    time = int(git("show", "-s", "--format=%ct", commit))
+    kinds = [kind for kind in KINDS if kind.npm in programs]
     for folder in ("github", "npm", "pypi"):
         (out / folder).mkdir(parents=True)
     (out / "commit").write_text(commit + "\n")
-    sums = github(out / "github", kinds, programs, time)
+    made = github(out / "github", kinds, programs, time)
     npm(out / "npm", kinds, programs, number)
     for kind in kinds:
         wheel(out / "pypi", kind, programs[kind.npm], number)
     no_wheel(out / "pypi", kinds, number, time)
     for source in ("homebrew", "scoop", "winget"):
-        fill(out, source, number, sums)
+        fill(out, source, number, sums or made)
+
+
+def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
+    number = version()
+    commit = git("rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    programs = {}
+    for kind in KINDS:
+        path = programs_at / kind.npm / kind.program
+        if not path.is_file():
+            print(f"there is no program for {kind.words}: nothing is made for it")
+            continue
+        programs[kind.npm] = path.read_bytes()
+        wanted(programs[kind.npm], kind, number, str(path))
+    if not programs:
+        sys.exit(f"there are no programs in {programs_at}")
+    if out.exists():
+        shutil.rmtree(out)
+    fill_all(out, commit, programs, number)
     # last: the formula and the manifests in it hold the checksums of the archives
-    (out / "github" / PACKAGES).write_bytes(tar_of(beside_github(out), time))
+    (out / "github" / PACKAGES).write_bytes(tar_of(beside_github(out), int(git("show", "-s", "--format=%ct", commit))))
     (out / "github" / "SHA256SUMS").write_text(sums_text(sums_of(out / "github")))
     for path in sorted(p for p in out.rglob("*") if p.is_file()):
         print(f"{path.stat().st_size:>9}  {path.relative_to(out)}")
@@ -344,81 +359,70 @@ def unpack(out: pathlib.Path) -> None:
 
 
 def unpacked(path: pathlib.Path) -> Dict[str, Tuple[bytes, int]]:
-    """The files of an archive with their modes."""
+    """The files of an archive with their modes. One with anything else in it, or with a name twice, is refused."""
+    held: Dict[str, Tuple[bytes, int]] = {}
+
+    def add(name: str, plain: bool, data: bytes, mode: int) -> None:
+        if not plain or name in held:
+            sys.exit(f"{path.name} holds something that does not belong there: {name!r}")
+        held[name] = (data, mode & 0o7777)
+
     if path.suffix in (".whl", ".zip"):
         with zipfile.ZipFile(path) as archive:
-            return {i.filename: (archive.read(i), i.external_attr >> 16 & 0o777) for i in archive.infolist()}
-    with tarfile.open(path) as tar:
-        return {m.name: (tar.extractfile(m).read(), m.mode & 0o777) for m in tar.getmembers() if m.isfile()}  # type: ignore[union-attr]
+            for info in archive.infolist():
+                add(info.filename, info.external_attr >> 28 == 0o10, archive.read(info), info.external_attr >> 16)
+    else:
+        with tarfile.open(path) as tar:
+            for member in tar:
+                add(member.name, member.isreg(), tar.extractfile(member).read() if member.isreg() else b"", member.mode)  # type: ignore[union-attr]
+    return held
 
 
 def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
+    """Makes the release again from its commit and the programs in its archives, and compares what is in the files: other versions
+    of zlib and npm pack the same into other bytes."""
+    global ROOT
     commit = (out / "commit").read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        sys.exit(f"{out} does not say from which commit it was made")
+    with tempfile.TemporaryDirectory() as place:
+        again, ROOT = pathlib.Path(place, "again"), pathlib.Path(place, "texts")
+        ROOT.mkdir()
+        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "README.md", *NOTICES, "npm", "python", "packaging", "scripts")
+        with tarfile.open(fileobj=io.BytesIO(texts)) as tar:
+            tar.extractall(ROOT, filter="data")
+        number = version()
+        programs = {}
+        for kind in KINDS:
+            top = f"pdfblood-{kind.release}"
+            archive = out / "github" / (top + (".zip" if kind.npm.startswith("win32") else ".tar.gz"))
+            if not archive.is_file():
+                sys.exit(f"{out} is not a complete release: there is no {archive.name}")
+            programs[kind.npm] = unpacked(archive).get(f"{top}/{kind.program}", (b"", 0))[0]
+            wanted(programs[kind.npm], kind, number, f"the program in {archive.name}")
+            if given and (given / kind.npm / kind.program).read_bytes() != programs[kind.npm]:
+                sys.exit(f"{archive.name} holds another program than {given}")
+            print(f"{hashlib.sha256(programs[kind.npm]).hexdigest()}  {kind.npm}", file=sys.stderr)
+        sums = sums_of(out / "github")
+        fill_all(again, commit, programs, number, sums)
 
-    def committed(name: str) -> bytes:
-        return subprocess.run(["git", "show", f"{commit}:{name}"], cwd=ROOT, capture_output=True, check=True).stdout
-
-    wrong: List[str] = []
-
-    def want(good: bool, what: str) -> None:
-        if not good:
-            wrong.append(what)
-
-    number = json.loads(committed("npm/package.json"))["version"]
-    notices = {name: committed(name) for name in NOTICES}
-    readme = committed("README.md")
-    expected = {"commit", "github/SHA256SUMS", "github/install.sh", "github/install.ps1", f"github/{PACKAGES}", f"npm/pdfblood-{number}.tgz", f"pypi/pdfblood-{number}.tar.gz"}
-    expected |= {"homebrew/pdfblood.rb", "scoop/pdfblood.json", *(f"winget/ohernandezdev.pdfblood{part}.yaml" for part in ("", ".installer", ".locale.en-US"))}
-    for kind in KINDS:
-        archive = f"github/pdfblood-{kind.release}." + ("zip" if kind.npm.startswith("win32") else "tar.gz")
-        expected |= {archive, f"npm/{kind.packed(number)}", f"pypi/pdfblood-{number}-py3-none-{kind.wheel}.whl"}
-    have = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
-    if have != expected:
-        sys.exit(f"{out} is not a complete release of {number}:\n  missing: {sorted(expected - have)}\n  not known: {sorted(have - expected)}")
-
-    # the archives, and their checksums everywhere they are written down
-    sums = sums_of(out / "github")
-    want((out / "github" / "SHA256SUMS").read_text() == sums_text(sums), "SHA256SUMS does not fit the files")
-    held_packages = {name: data for name, (data, _) in unpacked(out / "github" / PACKAGES).items()}
-    want(held_packages == {name: data for name, (data, _) in beside_github(out).items()}, f"{PACKAGES} holds other packages than {out}")
-    for name in ("install.sh", "install.ps1"):
-        want((out / "github" / name).read_bytes() == committed(f"scripts/{name}"), f"{name} is not that of the commit")
-    for source in ("homebrew", "scoop", "winget"):
-        for path in (out / source).iterdir():
-            text = committed(f"packaging/{source}/{path.name}").decode().replace("@VERSION@", number)
-            want(path.read_text() == re.sub(r"@SHA256:(.*?)@", lambda m: sums[m[1]], text), f"{source}/{path.name} has other checksums or words")
-
-    for kind in KINDS:
-        archive = f"pdfblood-{kind.release}"
-        files = unpacked(out / "github" / (archive + (".zip" if kind.npm.startswith("win32") else ".tar.gz")))
-        program, mode = files.get(f"{archive}/{kind.program}", (b"", 0))
-        print(f"{hashlib.sha256(program).hexdigest()}  {kind.npm}", file=sys.stderr)
-        want(kind_of(program) == kind.npm and mode == 0o755 and number.encode() in program, f"{archive} holds {kind_of(program)}")
-        if given:
-            want((given / kind.npm / kind.program).read_bytes() == program, f"{archive} holds another program than {given}")
-        want({n.rpartition("/")[2]: d for n, (d, _) in files.items()} == {kind.program: program, **notices}, f"{archive} holds other files")
-        package = unpacked(out / "npm" / kind.packed(number))
-        about = json.loads(package["package/package.json"][0])
-        want(package.get(f"package/{kind.program}") == (program, 0o755), f"npm: {kind.package} holds another program")
-        want((about["name"], about["version"], about["os"], about["cpu"]) == (kind.package, number, *([x] for x in kind.npm.split("-"))), f"npm: {kind.package} says something else")
-        held = unpacked(out / "pypi" / f"pdfblood-{number}-py3-none-{kind.wheel}.whl")
-        want(held.get(f"pdfblood-{number}.data/scripts/{kind.program}") == (program, 0o755), f"the wheel for {kind.npm} holds another program")
-        info = f"pdfblood-{number}.dist-info"
-        want(held[f"{info}/METADATA"][0].partition(b"\n\n")[2].decode() == absolute_links(readme.decode(), number), f"the wheel for {kind.npm} has another README")
-        for name, (data, _) in held.items():
-            if name.startswith("pdfblood/"):
-                want(data == committed(f"python/{name}"), f"the wheel for {kind.npm} has another {name}")
-        rows = dict(line.split(",", 1) for line in held[f"{info}/RECORD"][0].decode().split())
-        for name, (data, _) in held.items():
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-            want(rows.get(name) == ("," if name.endswith("/RECORD") else f"sha256={digest},{len(data)}"), f"the wheel for {kind.npm}: RECORD is wrong on {name}")
-    main_package = unpacked(out / "npm" / f"pdfblood-{number}.tgz")
-    about = json.loads(main_package["package/package.json"][0])
-    want(main_package["package/README.md"][0] == readme, "npm: pdfblood has another README")
-    want(main_package["package/bin/pdfblood.js"][0] == committed("npm/bin/pdfblood.js"), "npm: pdfblood has another launcher")
-    want(about["optionalDependencies"] == {k.package: number for k in KINDS} and about["version"] == number, "npm: pdfblood asks for other packages")
+        have = {p.relative_to(out).as_posix() for p in out.rglob("*") if not p.is_dir()}
+        expected = {p.relative_to(again).as_posix() for p in again.rglob("*") if p.is_file()} | {"github/SHA256SUMS", f"github/{PACKAGES}"}
+        if have != expected:
+            sys.exit(f"{out} is not a complete release of {number}:\n  missing: {sorted(expected - have)}\n  not known: {sorted(have - expected)}")
+        wrong = []
+        for name in sorted(expected - {"github/SHA256SUMS", f"github/{PACKAGES}"}):
+            if name.endswith((".tgz", ".tar.gz", ".whl", ".zip")):
+                there, should = unpacked(out / name), unpacked(again / name)
+                wrong += [f"{name}: {file}" for file in sorted(there.keys() | should.keys()) if there.get(file) != should.get(file)]
+            elif (out / name).read_bytes() != (again / name).read_bytes():
+                wrong.append(name)
+        if (out / "github" / "SHA256SUMS").read_text() != sums_text(sums):
+            wrong.append("SHA256SUMS")
+        if unpacked(out / "github" / PACKAGES) != beside_github(out):
+            wrong.append(PACKAGES)
     if wrong:
-        sys.exit("the release is not right:\n  " + "\n  ".join(wrong))
+        sys.exit("the release is not what its commit and its programs make:\n  " + "\n  ".join(wrong))
     return number
 
 

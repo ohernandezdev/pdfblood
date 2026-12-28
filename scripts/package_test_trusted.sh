@@ -60,6 +60,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path)
+        if path.path.startswith("/down/"):
+            return self.say(503, {})
         if path.path.startswith("/releases/download/v9.9.9/"):
             file = work / "served" / "github" / pathlib.PurePosixPath(path.path).name
             return self.say(200, file.read_bytes()) if file.is_file() else self.say(404, {})
@@ -142,7 +144,7 @@ served() { rm -rf "$work/served"; cp -r "$work/release" "$work/served"; }
 sums_again() { (cd "$work/served/github" && rm SHA256SUMS && sha256sum -- * > "$work/new" && mv "$work/new" SHA256SUMS); }
 
 # ---- As it should go ----
-protected='{"can_admins_bypass": false, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}, {"type": "branch_policy"}]}'
+protected='{"can_admins_bypass": false, "deployment_branch_policy": {"custom_branch_policies": true}, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}, {"type": "branch_policy"}]}'
 echo "$protected" > "$work/environment"
 sums=$(sha256sum < "$work/release/github/SHA256SUMS" | cut -c 1-64)
 run check || { cat "$work/said"; exit 1; }
@@ -160,16 +162,18 @@ ref=main ref_type=branch refuses "start this from the tag" "a branch" check
 ref='v1.0.0$(id)' refuses "start this from the tag" "a tag with a command in it" check
 ref=v9.9.8 refuses "cannot download" "a tag without a release" check
 rm "$work/environment"
-refuses "does not ask for an approval" "no environment" check
-echo '{"can_admins_bypass": false, "protection_rules": [{"type": "branch_policy"}]}' > "$work/environment"
-refuses "does not ask for an approval" "an environment without a reviewer" check
+refuses "is not protected" "no environment" check
+echo "${protected/required_reviewers/wait_timer}" > "$work/environment"
+refuses "is not protected" "an environment without a reviewer" check
+echo "${protected/policies\": true/policies\": false}" > "$work/environment"
+refuses "is not protected" "an environment for any branch" check
 echo "${protected/false/true}" > "$work/environment"
-refuses "does not ask for an approval" "an environment that administrators can bypass" check
+refuses "is not protected" "an environment that administrators can bypass" check
 echo "$protected" > "$work/environment"
 printf x >> "$work/served/github/install.sh"
 refuses "install.sh is not the file" "a changed file" check
 sums_again
-refuses "install.sh is not that of the commit" "a changed file with its checksum changed too" check
+refuses "github/install.sh" "a changed file with its checksum changed too" check
 refuses "the release has changed" "a release that changed after it was approved, npm" npm "$sums"
 refuses "the release has changed" "a release that changed after it was approved, PyPI" pypi "$sums"
 served
@@ -179,7 +183,31 @@ served
 (cd "$work/release" && tar --transform 's|^commit|npm/../../out|' -cf "$work/served/github/registry-packages.tar" commit)
 sums_again
 refuses "does not belong there" "an archive that writes elsewhere" check
+# code in the packages, with every checksum right
+packages_again() { (cd "$work/served" && tar -cf github/registry-packages.tar commit npm/* pypi/* homebrew/* scoop/* winget/*); sums_again; }
 served
+mkdir "$work/evil"
+tar -xzf "$work/served/npm/pdfblood-linux-x64-9.9.9.tgz" -C "$work/evil"
+sed -i 's/"license"/"scripts": {"postinstall": "id"},\n  "license"/' "$work/evil/package/package.json"
+(cd "$work/evil" && tar -czf "$work/served/npm/pdfblood-linux-x64-9.9.9.tgz" package/*)
+packages_again
+refuses "npm/pdfblood-linux-x64-9.9.9.tgz: package/package.json" "an npm package with a script" check
+served
+python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "a").writestr("evil.pth", "import os")' "$work"/served/pypi/*win_amd64.whl
+packages_again
+refuses "'evil.pth'" "a wheel with one more file" check
+served
+tar -xzf "$work/served/pypi/pdfblood-9.9.9.tar.gz" -C "$work/evil"
+echo "import os" >> "$work/evil/pdfblood-9.9.9/no_build.py"
+(cd "$work/evil" && tar -czf "$work/served/pypi/pdfblood-9.9.9.tar.gz" pdfblood-9.9.9/*)
+packages_again
+refuses "pdfblood-9.9.9.tar.gz: pdfblood-9.9.9/no_build.py" "a source package with other code" check
+served
+cp "$repo/scripts/package_files.py" "$work/package_files.py"
+sed -i "s|^NPM = .*|NPM = '$http/down'|; s|^PYPI = .*|PYPI = '$http/down'|" "$repo/scripts/package_files.py"
+refuses "HTTP Error 503" "npm out of order" npm "$sums"
+refuses "HTTP Error 503" "PyPI out of order" pypi "$sums"
+cp "$work/package_files.py" "$repo/scripts/package_files.py"
 git commit --quiet --allow-empty -m other
 refuses "is not on the main branch" "a commit that is not on main" check
 git update-ref refs/remotes/origin/main HEAD

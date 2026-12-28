@@ -50,33 +50,36 @@ check)
   git merge-base --is-ancestor "$commit" origin/main || stop "$commit is not on the main branch"
   # GitHub makes an environment that is not there, without any protection, and the other jobs would run without asking anybody
   curl --fail --silent --show-error --retry 3 --header "Authorization: Bearer ${GH_TOKEN:?}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/release" |
-    jq --exit-status '.can_admins_bypass == false and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' > /dev/null ||
-    stop "the environment release does not ask for an approval: set it up as docs/releasing.md says"
+    jq --exit-status '.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' > /dev/null ||
+    stop "the environment release is not protected: set it up as docs/releasing.md says"
   mapfile -t names < <(cut -c 67- "$release/github/SHA256SUMS")
   for name in "${names[@]}"; do [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || stop "SHA256SUMS names something that is no file of a release"; done
   get "${names[@]}"
   python3 -I scripts/package_files.py unpack "$release"
+  [ "$(cat "$release/commit")" = "$commit" ] || stop "the release was made from $(cat "$release/commit"), and $tag is $commit"
   version=$(python3 -I scripts/package_files.py check "$release" 2> "$work/programs") || stop "$(cat "$work/programs")"
   [ "v$version" = "$tag" ] || stop "the release at $tag is version $version"
-  [ "$(cat "$release/commit")" = "$commit" ] || stop "the release was made from $(cat "$release/commit"), and $tag is $commit"
   npm=$(python3 -I scripts/package_files.py npm "$release")
   pypi=$(python3 -I scripts/package_files.py pypi "$release")
   sums=$(sha256sum < "$release/github/SHA256SUMS" | cut -c 1-64)
   { echo "sums=$sums"; echo "npm=$(grep -c . <<< "$npm")"; echo "pypi=$(grep -c . <<< "$pypi")"; } >> "${GITHUB_OUTPUT:-/dev/null}" || true
   {
-    printf '## pdfblood %s\n\nThe checksum of `SHA256SUMS`. Approve only when `scripts/publish.sh` printed the same:\n\n    %s\n\n' "$version" "$sums"
-    printf 'The files fit each other and the texts of commit %s. Nobody but the owner can say that the programs were built from it.\n' "$commit"
+    printf '## pdfblood %s\n\nThe checksum of `SHA256SUMS`. Approve only a run that you started, and only when `scripts/publish.sh` printed the same:\n\n    %s\n\n' "$version" "$sums"
+    printf 'The packages are what commit %s makes of these programs. Nobody but the owner can say that the programs were built from it.\n' "$commit"
     for place in npm pypi; do
       printf '\nTo go out on %s:\n\n' "$place"
       if [ -z "${!place}" ]; then echo "    nothing"; else (cd "$release/$place" && sed 's|.*/||' <<< "${!place}" | xargs sha256sum | sed 's/^/    /'); fi
     done
+    printf '\nWhat npm has to show as SHASUM before you approve there:\n\n'
+    (cd "$release/npm" && sha1sum -- *.tgz | sed 's/^/    /')
     printf '\nThe programs in them:\n\n'
     sed 's/^/    /' "$work/programs"
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   ;;
 npm)
   approved "${2:?}"
-  mapfile -t files < <(python3 -I scripts/package_files.py npm "$release")
+  list=$(python3 -I scripts/package_files.py npm "$release")
+  mapfile -t files < <(printf '%s' "$list")
   fetch "https://nodejs.org/dist/$(cut -d - -f 2 <<< "$node")/$node.tar.xz" "$work/node.tar.xz"
   echo "$node_sha256  $work/node.tar.xz" | sha256sum --check --strict --quiet
   tar -xJf "$work/node.tar.xz" -C "$work"
@@ -85,12 +88,13 @@ npm)
   # Provenance would say that GitHub built these files. It did not.
   # npm says why it was not trusted at this level of its log only
   for file in ${files[@]+"${files[@]}"}; do npm stage publish "$file" --access public --provenance=false --loglevel verbose || failed+=("${file##*/}"); done
-  [ ${#failed[@]} = 0 ] || stop "npm did not take: ${failed[*]}" "One that waits for approval already is refused too: look at Staged Packages on npmjs.com."
-  echo "staged: ${#files[@]}. Now approve them on npmjs.com, the four with the programs before pdfblood" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  [ ${#failed[@]} = 0 ] || stop "npm did not take: ${failed[*]}" "One that waits for approval already is refused too: look at Staged Packages on npmjs.com, and reject what has another SHASUM."
+  echo "staged: ${#files[@]}. Now compare the SHASUMs and approve them on npmjs.com, the four with the programs before pdfblood" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   ;;
 pypi)
   approved "${2:?}"
-  mapfile -t files < <(python3 -I scripts/package_files.py pypi "$release")
+  list=$(python3 -I scripts/package_files.py pypi "$release")
+  mapfile -t files < <(printf '%s' "$list")
   [ ${#files[@]} -gt 0 ] || { echo "PyPI has all files"; exit; }
   mkdir "$work/dist"
   cp "${files[@]}" "$work/dist/"

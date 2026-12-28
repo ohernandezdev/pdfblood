@@ -42,6 +42,11 @@ case $address in *@users.noreply.github.com) ;; *) stop "the author of $commit h
 tagged=$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)
 [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || stop "the tag v$version is there already, on another commit: $tagged"
 gh auth status > /dev/null 2>&1 || stop "log in first: gh auth login"
+# The workflow runs what the tag holds, so nobody may move it. A token that may not ask gets no answer; the release is looked at below
+if [ -n "$trusted" ] && [ "$(gh api "repos/$repository/immutable-releases" --jq .enabled 2> /dev/null || true)" = false ]; then
+  [ -n "$dry" ] || stop "releases can still be changed: enable release immutability first, as docs/releasing.md says"
+  echo "NOT YET: releases can still be changed; enable release immutability first"
+fi
 if [ -z "$trusted" ] && ! npm whoami > /dev/null 2>&1; then
   [ -n "$dry" ] || stop "log in first: npm login"
   echo "NOT YET: npm is not logged in; run npm login first"
@@ -79,6 +84,10 @@ if [ -z "$dry" ]; then
   rm -f "${TMPDIR:-/tmp}/pdfblood-assets.$$"
 fi
 if [ "$state" = true ]; then run gh release edit "v$version" --repo $repository --draft=false --latest; else echo "the release v$version is out already, with these files"; fi
+if [ -n "$trusted" ] && [ -z "$dry" ]; then
+  [ "$(gh release view "v$version" --repo $repository --json isImmutable --jq .isImmutable)" = true ] || stop "the release v$version can still be changed: do not start the workflow, and run this without --trusted"
+  [ "$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)" = "$commit" ] || stop "the tag v$version is not on $commit: do not start the workflow"
+fi
 
 if [ -z "$trusted" ]; then
   # ---- npm: the packages with the programs before the one that asks for them ----
@@ -123,6 +132,8 @@ if [ -n "$trusted" ]; then
   echo "https://github.com/$repository/actions/workflows/release.yml"
   echo "Run workflow, from the tag v$version, with Publish ticked. Approve it only when its summary shows this checksum:"
   sha256sum < "$release/github/SHA256SUMS" | cut -c 1-64
+  echo "On npmjs.com approve only what has these SHASUMs, and reject anything else:"
+  (cd "$release/npm" && sha1sum -- *.tgz)
 fi
 
 step "By hand, when you like"
