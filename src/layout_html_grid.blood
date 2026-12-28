@@ -159,6 +159,8 @@ priv fn line_number(l: GridLine, count: i64) -> Option<i64> {
 /// Which cells are taken; `across` cells in each line of the flow.
 priv struct Taken {
     across: u64
+    /// Room for so many in `cells`, as `across` may grow.
+    stride: u64
     cells: Vec<bool> = []
 }
 
@@ -168,7 +170,7 @@ priv fn Taken.fits(t: Taken, major: u64, minor: u64, high: u64, wide: u64) -> bo
     }
     for r in major..major + high {
         for c in minor..minor + wide {
-            let at = r * t.across + c
+            let at = r * t.stride + c
             if at < t.cells.len() && t.cells[at] {
                 return false
             }
@@ -178,18 +180,39 @@ priv fn Taken.fits(t: Taken, major: u64, minor: u64, high: u64, wide: u64) -> bo
 }
 
 priv fn Taken.take(mut t: Taken, major: u64, minor: u64, high: u64, wide: u64) {
-    let end = std.num.min((major + high) * t.across, MOST_CELLS)
+    let end = std.num.min((major + high) * t.stride, MOST_CELLS)
     while t.cells.len() < end {
         t.cells.push(false)
     }
     for r in major..major + high {
         for c in minor..std.num.min(minor + wide, t.across) {
-            let at = r * t.across + c
+            let at = r * t.stride + c
             if at < t.cells.len() {
                 t.cells[at] = true
             }
         }
     }
+}
+
+/// Makes lines of the flow longer, for an item that must stand in one that is full.
+priv fn Taken.grow(mut t: Taken, across: u64) {
+    if across > t.stride {
+        let wider = across * 2
+        let cells: Vec<bool> = []
+        for i in 0..t.cells.len() {
+            let to = i / t.stride * wider + i % t.stride
+            if to >= MOST_CELLS {
+                break
+            }
+            while cells.len() < to {
+                cells.push(false)
+            }
+            cells.push(t.cells[i])
+        }
+        t.cells = cells
+        t.stride = wider
+    }
+    t.across = across
 }
 
 /// Gives every item its place. Returns the first column and row, 0 or below, and how many there are.
@@ -228,7 +251,7 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
         wides.push(wide)
     }
     let across = std.num.max(last_minor - first_minor, 1)
-    let taken = Taken { across: across.to_u64() }
+    let taken = Taken { across: across.to_u64(), stride: across.to_u64() }
     let at_major: Vec<i64> = Vec.filled(items.len(), 0)
     let at_minor: Vec<i64> = Vec.filled(items.len(), 0)
     // both known
@@ -241,14 +264,26 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
             }
         }
     }
-    // the line of the flow known
+    // the line of the flow known: there after those before it, in a new track if the line is full
+    let next: Vec<u64> = Vec.filled(if it.dense { 0 } else { (last_major - first_major).to_u64() + 1 }, 0)
     for i in 0..items.len() {
         if majors[i] is .Some(a) {
             if minors[i] is .None {
                 let row = (a - first_major).to_u64()
-                let c: u64 = 0
-                while c + wides[i].to_u64() < taken.across && !taken.fits(row, c, highs[i].to_u64(), wides[i].to_u64()) {
+                let wide = wides[i].to_u64()
+                let c: u64 = if it.dense { 0 } else { next[row] }
+                while c + wide <= taken.across && !taken.fits(row, c, highs[i].to_u64(), wide) {
                     c += 1
+                }
+                if c + wide > taken.across {
+                    // what stands at the end of the line may leave room for a part of it
+                    while c > 0 && taken.is_free(row, c - 1, highs[i].to_u64()) && (it.dense || c > next[row]) {
+                        c -= 1
+                    }
+                    taken.grow(c + wide)
+                }
+                if !it.dense {
+                    next[row] = c + wide
                 }
                 at_major[i] = row.to_i64()
                 at_minor[i] = c.to_i64()
@@ -268,7 +303,7 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
         let high = highs[i].to_u64()
         let wide = wides[i].to_u64()
         if it.dense {
-            while (full + 1) * taken.across <= taken.cells.len() && !any_free(taken, full) {
+            while (full + 1) * taken.stride <= taken.cells.len() && !any_free(taken, full) {
                 full += 1
             }
             r = full
@@ -311,11 +346,23 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
             items[i].c1 = at_minor[i] + wides[i]
         }
     }
-    if column { (first_major, first_minor, end_major, across) } else { (first_minor, first_major, across, end_major) }
+    let wide = taken.across.to_i64()
+    if column { (first_major, first_minor, end_major, wide) } else { (first_minor, first_major, wide, end_major) }
+}
+
+/// Whether one cell in each of these lines is free.
+priv fn Taken.is_free(t: Taken, major: u64, minor: u64, high: u64) -> bool {
+    for r in major..major + high {
+        let at = r * t.stride + minor
+        if at < t.cells.len() && t.cells[at] {
+            return false
+        }
+    }
+    true
 }
 
 priv fn any_free(t: Taken, row: u64) -> bool {
-    for i in row * t.across..(row + 1) * t.across {
+    for i in row * t.stride..row * t.stride + t.across {
         if !t.cells[i] {
             return true
         }
@@ -906,7 +953,7 @@ pub fn Layout.grid_across(mut l: Layout, s: Styles, mut x: GridItem, area: f64) 
         }
         x.w = if place == .Stretch && s.box(st).width.kind == .Auto && is_set(m.left) && is_set(m.right) { l.clamp_width(s, x.box, area - m.left - m.right, area, frame) } else { l.picture_size(s, x.box, Ask { room: area }, frame).w }
     } else {
-        let stretch = place == .Stretch && is_set(m.left) && is_set(m.right) && s.box(st).ratio == 0.0
+        let stretch = place == .Stretch && is_set(m.left) && is_set(m.right)
         x.w = l.block_width(s, x.box, Ask { room: area, shrink: !stretch }, frame)
     }
     let free = area - x.w - or_zero(m.left) - or_zero(m.right)
@@ -934,7 +981,8 @@ pub fn Layout.grid_down(mut l: Layout, s: Styles, mut x: GridItem, room: f64, ar
     let place = grid_place(how)
     let own = Ask { room, w: x.w, tall: area }
     let auto = !is_set(l.asked_height(s, x.box, s.box(st).height, area, frame))
-    if place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && box.kind != .Picture && s.box(st).ratio == 0.0 {
+    if place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && box.kind != .Picture && (how != .Normal || s.box(st).ratio == 0.0) {
+        // a box that keeps a ratio gets its height from its width, unless it is told to stretch
         let h = l.clamp_height(s, x.box, std.f64.max(area - m.top - m.bottom, 0.0), area, frame)
         x.frag = l.set_height(s, x.box, x.frag, h, own)
     } else if box.kind == .Picture && place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && (how != .Normal || l.ratio_of(s, x.box) == 0.0 && l.pictures[box.extra.to_u64()].height == 0.0) {

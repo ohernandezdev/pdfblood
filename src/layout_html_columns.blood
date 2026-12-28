@@ -124,7 +124,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             let mid = (low + high) / 2.0
             try_heights[before] = mid
             let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
-            if count <= rows * n && !overflows(l, g, count) && !cuts_solid(l, s, g) {
+            if count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g) == 0 {
                 high = mid
                 last_good = mid
             } else {
@@ -205,21 +205,17 @@ priv fn overflows(l: Layout, f: u32, count: u64) -> bool {
     false
 }
 
-/// A box that is to stay whole was cut, as nothing better was possible in columns this low.
-priv fn cuts_solid(l: Layout, s: Styles, f: u32) -> bool {
+/// How many boxes that are to stay whole were cut, as nothing better was possible.
+pub fn Layout.cut_solids(l: Layout, s: Styles, f: u32) -> u64 {
     let frag = l.frags[f.to_u64()]
     if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
-        return false
+        return 0
     }
-    if l.style(s, frag.of).break_inside == .Avoid {
-        return true
-    }
+    let out: u64 = if l.style(s, frag.of).break_inside == .Avoid { 1 } else { 0 }
     for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
-        if cuts_solid(l, s, l.kids[i].frag) {
-            return true
-        }
+        out += l.cut_solids(s, l.kids[i].frag)
     }
-    false
+    out
 }
 
 /// How far down the lines and solid boxes reach that begin between `y0` and `y1` of a fragment.
@@ -229,8 +225,11 @@ pub fn Layout.content_end(l: Layout, f: u32, y0: f64, y1: f64) -> f64 {
         return if y0 <= CLOSE && y1 > CLOSE { frag.h } else { 0.0 }
     }
     let out = if frag.h <= y1 { frag.h } else { 0.0 }
-    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+    for i in l.first_from(frag, y0)..(frag.first + frag.count).to_u64() {
         let k = l.kids[i]
+        if k.y >= y1 && frag.flags & FRAG_ROWS != 0 {
+            break
+        }
         if k.y < y1 - CLOSE {
             let e = l.content_end(k.frag, y0 - k.y, y1 - k.y)
             if e > 0.0 {
@@ -239,6 +238,32 @@ pub fn Layout.content_end(l: Layout, f: u32, y0: f64, y1: f64) -> f64 {
         }
     }
     out
+}
+
+/// The first child that may reach below `y`. Without a search each column would go through all children of a long strip.
+priv fn Layout.first_from(l: Layout, frag: Frag, y: f64) -> u64 {
+    let first = frag.first.to_u64()
+    if frag.flags & FRAG_ROWS == 0 {
+        return first
+    }
+    // the last child that begins above `y`, then the first one of its row
+    let at = first_at(l, first, first + frag.count.to_u64(), y - CLOSE)
+    if at == first { first } else { first_at(l, first, at, l.kids[at - 1].y) }
+}
+
+/// The first of these children that begins at `y` or below.
+priv fn first_at(l: Layout, from: u64, to: u64, y: f64) -> u64 {
+    let low = from
+    let high = to
+    while low < high {
+        let mid = (low + high) / 2
+        if l.kids[mid].y < y {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    low
 }
 
 pub const NO_PIECE: u32 = 0xffff_ffff
@@ -256,8 +281,11 @@ pub fn Layout.cut_strip(mut l: Layout, f: u32, y0: f64, y1: f64) -> (u32, f64) {
         return (NO_PIECE, 0.0)
     }
     let mark = l.stack.len()
-    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+    for i in l.first_from(frag, y0)..(frag.first + frag.count).to_u64() {
         let k = l.kids[i]
+        if k.y >= y1 && frag.flags & FRAG_ROWS != 0 {
+            break
+        }
         let piece = l.cut_strip(k.frag, y0 - k.y, y1 - k.y)
         if piece.0 != NO_PIECE {
             l.put(piece.0, k.x.to_f64(), k.y + piece.1 - top)

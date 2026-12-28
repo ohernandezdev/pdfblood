@@ -7,7 +7,13 @@ pub struct Around {
     /// The box that boxes out of the flow are placed against.
     holder: u32
     depth: u32
+    /// How many boxes with columns it is in.
+    columns: u32 = 0
 }
+
+/// Columns inside columns deeper than this are set as plain blocks: each level tries many heights for the one inside, and
+/// nobody reads the eighth part of a line.
+priv const DEEPEST_COLUMNS: u32 = 3
 
 /// The paragraph being gathered.
 pub struct Gather {
@@ -29,6 +35,8 @@ pub struct Gather {
     tabs: bool = false
     floats: bool = false
     blocks: bool = false
+    /// Empty inline elements that a link leads to: their place is that of what comes next.
+    anchors: Vec<u32> = []
 }
 
 pub fn Layout.add(mut l: Layout, box: LayBox) -> u32 {
@@ -53,6 +61,12 @@ pub fn Layout.join(mut l: Layout, parent: u32, b: u32) {
     l.boxes[p].last = b
     l.boxes[b.to_u64()].parent = parent
     l.tell(parent, b)
+}
+
+/// The element `node` has no box and begins where the box `b` does.
+pub fn Layout.anchor(mut l: Layout, b: u32, node: u32) {
+    l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | LAY_ANCHORS
+    l.anchors.push((b, node))
 }
 
 /// What a box must know of the ones inside.
@@ -220,7 +234,26 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     if kind == .Block && (size.columns > 0 || size.column_width > 0.0) {
         flags = flags | LAY_ROOT
     }
+    if kind == .Block && n.space == .Html && n.tag == TAG_FIELDSET {
+        flags = flags | LAY_ROOT | LAY_FIELDSET
+    } else if kind == .Block && n.space == .Html && n.tag == TAG_LEGEND && flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE) == 0 && is_first_legend(doc, node) {
+        flags = flags | LAY_ROOT | LAY_LEGEND
+    }
     l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else { around.holder } })
+}
+
+priv fn is_first_legend(doc: Doc, node: u32) -> bool {
+    if doc.nodes[doc.nodes[node.to_u64()].parent.to_u64()].tag != TAG_FIELDSET {
+        return false
+    }
+    let at = doc.nodes[node.to_u64()].prev
+    while at != 0 {
+        if doc.nodes[at.to_u64()].tag == TAG_LEGEND {
+            return false
+        }
+        at = doc.nodes[at.to_u64()].prev
+    }
+    true
 }
 
 /// The box begins a stacking context, or is painted out of the order of the text.
@@ -260,7 +293,7 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
     }
     let st = styles.of(node)
     let holds = st.position != .Static || styles.ground(st).transform_count > 0
-    let inside = Around { holder: if holds { b } else { around.holder }, depth: around.depth + 1 }
+    let inside = Around { holder: if holds { b } else { around.holder }, depth: around.depth + 1, columns: around.columns }
     let kids = shown_children(doc, styles, node)
     l.fill(doc, styles, images, mut fonts, mut notes, b, kids, inside)
     b
@@ -278,7 +311,7 @@ pub fn Layout.make_around(mut l: Layout, doc: Doc, styles: Styles, images: Image
 pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
     match l.boxes[b.to_u64()].kind {
         .Block | .Cell | .Caption => {
-            if l.has_columns(styles, b) {
+            if around.columns < DEEPEST_COLUMNS && l.has_columns(styles, b) {
                 l.fill_columns(doc, styles, images, mut fonts, mut notes, b, kids, around)
                 return
             }
@@ -287,6 +320,9 @@ pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut 
                 l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, around)
             }
             l.finish(styles, mut fonts, mut notes, mut g, true)
+            for a in g.anchors {
+                l.anchor(b, a)
+            }
         }
         .Flex | .Grid => l.fill_items(doc, styles, images, mut fonts, mut notes, b, kids, around)
         .Table | .Group | .Row | .ColumnGroup => l.fill_table(doc, styles, images, mut fonts, mut notes, b, kids, around)
@@ -320,7 +356,7 @@ priv fn Layout.fill_columns(mut l: Layout, doc: Doc, styles: Styles, images: Ima
             let c = l.add(LayBox { kind: .Block, flags: LAY_ROOT | LAY_COLUMNS, text: l.boxes[b.to_u64()].text, parent: b })
             let g = Gather { box: c }
             for k in kids[from..i] {
-                l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, Around { depth: around.depth + 1, ..around })
+                l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, Around { depth: around.depth + 1, columns: around.columns + 1, ..around })
             }
             l.finish(styles, mut fonts, mut notes, mut g, true)
             l.join(b, c)
@@ -511,14 +547,14 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         }
         let edges = has_side_edges(styles, st)
         let open = Inline { kind: .Open, at: 0, node, style: styles.of_node[node.to_u64()], text: st.text }
-        if edges || g.used {
+        if edges || g.used || l.all || l.wanted(node) {
             l.begin(styles, mut fonts, mut notes, mut g)
             g.inlines.push(Inline { at: g.text.len().to_u32(), ..open })
             g.push_text(bidi_start(styles, st), st.text)
             g.shows = g.shows || edges
         }
         g.open.push(open)
-        let inside = Around { holder: if st.position != .Static { node | HOLDER_INLINE } else { around.holder }, depth: around.depth + 1 }
+        let inside = Around { holder: if st.position != .Static { node | HOLDER_INLINE } else { around.holder }, depth: around.depth + 1, columns: around.columns }
         let kids = shown_children(doc, styles, node)
         for k in kids {
             l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, inside)
@@ -564,6 +600,10 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
     }
     let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
     l.join(g.box, c)
+    for a in g.anchors {
+        l.anchor(c, a)
+    }
+    g.anchors.clear()
 }
 
 /// Rows and cells that were added one by one, each in a group of its own, come together: the last group of `table` goes into
@@ -764,9 +804,17 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
             }
             l.join(g.box, c)
         }
+        let place = if l.boxes[g.box.to_u64()].para != 0 { g.box } else { l.boxes[g.box.to_u64()].last }
+        for n in g.anchors {
+            l.anchor(place, n)
+        }
+        g.anchors.clear()
     } else {
         // white space only: no line, but floats in it still count
         for x in g.inlines {
+            if x.kind == .Open && l.wanted(x.node) {
+                g.anchors.push(x.node)
+            }
             if x.kind is .Float | .Out {
                 l.join(g.box, x.box)
             }

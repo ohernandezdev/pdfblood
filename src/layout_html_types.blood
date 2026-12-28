@@ -61,6 +61,16 @@ pub const LAY_COLUMNS: u32 = 131072
 /// An item of a flex container or a grid with a `z-index`: it is a stacking context without being positioned.
 pub const LAY_ITEM_LAYER: u32 = 262144
 
+/// A `<fieldset>`, and the `<legend>` that stands on its upper border.
+pub const LAY_FIELDSET: u32 = 2097152
+pub const LAY_LEGEND: u32 = 4194304
+
+/// It stands in `Layout.anchors`.
+pub const LAY_ANCHORS: u32 = 524288
+
+/// An item of a flex row that stands in its lowest line. Known once the row is laid out.
+pub const LAY_LAST_LINE: u32 = 1048576
+
 @derive(Copy)
 pub struct LayBox {
     kind: LayKind
@@ -222,6 +232,8 @@ pub const FRAG_CUT: u8 = 4
 /// A piece of a box that goes on from the column before, and into the next one.
 pub const FRAG_OPEN_TOP: u8 = 8
 pub const FRAG_OPEN_BOTTOM: u8 = 16
+/// Its children lie in rows from top to bottom, none beginning before the row above it ends: they can be searched by place.
+pub const FRAG_ROWS: u8 = 32
 
 /// A strip longer than this many pages ends in an error: nobody prints them, and a hostile page could ask for millions.
 pub const MOST_PAGES: u64 = 100_000
@@ -358,14 +370,18 @@ pub struct Inset {
     top: f64
     bottom: f64
     from: f64
+    /// Only the page of this place is shorter, not every one.
+    only: f64 = -1.0e30
 }
 
 /// A page on the strip.
 @derive(Copy)
 pub struct PageSheet {
     top: f64
-    /// Of the area for content.
+    /// Of the area for content: where content must end.
     height: f64
+    /// What percentages and the lower edges of boxes out of the flow go by, which is a little less.
+    tall: f64 = 0.0
     width: f64
     name: u32
     blank: bool
@@ -400,6 +416,8 @@ pub struct Layout {
     /// BREAK_ bits for each byte of each paragraph, and one more at its end.
     breaks: Vec<u8> = []
     pictures: Vec<LayPicture> = []
+    /// Boxes, and elements without a box of their own that begin where they do.
+    anchors: Vec<(u32, u32)> = []
     edges: Vec<Sides> = [Sides {}]
     /// By run of `Pages.runs`: ascent, descent and line gap of the font that it is really set in, in whole pixels. Runs made for
     /// other ends have none.
@@ -464,6 +482,9 @@ pub struct Layout {
     line_top: f64 = 0.0
     /// Elements that a link or a bookmark leads to, or that are links: a bit for each node.
     marked: Vec<bool> = []
+    /// For tests: when the boxes were ready with their text shaped, and when all had its place, in nanoseconds.
+    built_at: u64 = 0
+    placed_at: u64 = 0
     /// For tests: every character is a square.
     square: bool = false
     segs: Vec<Seg> = []
@@ -478,9 +499,8 @@ pub struct Layout {
     /// Continuous, as on a screen: no pages.
     endless: bool = false
     quirks: bool = false
-    /// How deep the call is, and how much work was done: see `MOST_DEPTH` and `Layout.spend`.
-    depth: u32 = 0
-    work: u64 = 0
+    /// How many breaks were made between boxes that should stay together, as nothing better was possible.
+    torn: u64 = 0
     /// The strip has as many pages as there may be; everything more is put on the last one.
     too_long: bool = false
     /// The strip is that of columns: the heights of the first ones, and the one of all others.

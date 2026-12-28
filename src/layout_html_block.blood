@@ -368,7 +368,30 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
         if own == .Avoid {
             out = .Avoid
         }
-        if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
+        if box.kind == .Flex && box.flags & (LAY_FLOAT | LAY_OUT) == 0 {
+            // items beside each other begin and end together, so what any of them asks for holds for the row
+            let it = s.item(st)
+            if it.direction is .Row | .RowReverse {
+                let whole = it.wrap == .NoWrap
+                let c = box.first
+                while c != 0 {
+                    // of a row in several lines, only the lowest is known: after it is laid out
+                    let flags = l.boxes[c.to_u64()].flags
+                    if flags & LAY_OUT == 0 && (whole || !before && flags & LAY_LAST_LINE != 0) {
+                        let one = s.list[l.boxes[c.to_u64()].style.to_u64()]
+                        let asks = if before { one.break_before } else { one.break_after }
+                        if asks is .Page | .Left | .Right {
+                            return asks
+                        }
+                        if asks == .Avoid {
+                            out = .Avoid
+                        }
+                    }
+                    c = l.boxes[c.to_u64()].next
+                }
+                break
+            }
+        } else if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
             break
         }
         let next: u32 = 0
@@ -447,6 +470,38 @@ pub fn Layout.break_between(l: Layout, s: Styles, a: u32, b: u32) -> Break {
 
 // ---------------------------------------------------------------- blocks
 
+/// The legend of a fieldset: where it stands in the box of the fieldset, across from the inner edge.
+@derive(Copy)
+pub struct Legend {
+    frag: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+/// Lays out the legend, which has its middle on the upper border; the content of the fieldset begins below both.
+pub fn Layout.lay_legend(mut l: Layout, s: Styles, b: u32, room: f64, mut frame: Frame) -> Legend {
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 && l.boxes[c.to_u64()].flags & LAY_LEGEND == 0 {
+        c = l.boxes[c.to_u64()].next
+    }
+    if c == 0 {
+        return Legend {}
+    }
+    let m = margins_of(s, l.style(s, c), room)
+    let f = l.lay(s, c, Ask { room: std.f64.max(room - or_zero(m.left) - or_zero(m.right), 0.0), shrink: true })
+    let free = room - l.wide(f) - or_zero(m.left) - or_zero(m.right)
+    let x = or_zero(m.left)
+    if !is_set(m.left) && free > 0.0 {
+        x += if is_set(m.right) { free } else { snap(free / 2.0) }
+    } else if is_set(m.left) && is_set(m.right) && s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl {
+        x += free
+    }
+    let line = frame.border.top
+    let high = l.high(f)
+    frame.border.top = std.f64.max(line, high + or_zero(m.bottom))
+    Legend { frag: f, x, y: std.f64.max(snap((line - high) / 2.0), 0.0) }
+}
+
 /// A block container with its lines or its children.
 pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) -> BlockOut {
     if !ask.paged {
@@ -478,6 +533,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
+    let legend = if box.flags & LAY_FIELDSET != 0 { l.lay_legend(s, b, room, mut frame) } else { Legend {} }
     let by_ratio = false
     if !is_set(asked) && st.box != 0 && s.box(st).ratio > 0.0 {
         asked = l.down_ratio(s, st, w, frame)
@@ -504,6 +560,9 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         return BlockOut {}
     }
     let mark = l.stack.len()
+    if legend.frag != 0 {
+        l.put(legend.frag, frame.left() + legend.x, legend.y)
+    }
     let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
     let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
     let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
@@ -550,6 +609,14 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     }
     if box.extra != 0 && box.kind == .Block {
         l.put_marker(s, b, box.extra, frame, frame.left() + room, state)
+        // it is read before the text of its item, though it is placed by its first line
+        let last = l.stack[l.stack.len() - 1]
+        let k = l.stack.len() - 1
+        while k > mark {
+            l.stack[k] = l.stack[k - 1]
+            k -= 1
+        }
+        l.stack[mark] = last
         h = std.f64.max(h, if is_set(asked) { 0.0 } else { l.marker_line(s, b, frame, state) })
     }
     let out = BlockOut {}
@@ -596,6 +663,17 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     let place = BreakPlace { child: 0, state, stack: 0, floats: 0, y: 0.0 }
     // set when a child must begin a page: where
     let forced_y = UNSET
+    // the box before, to lay it out once more on a shorter page; for which box that was done, and with what inset
+    let prior = BreakPlace { child: 0, state, stack: 0, floats: 0, y: UNSET }
+    let retried: u32 = 0
+    let short: u32 = 0
+    // what was torn or cut before that, inside and around the box before
+    let torn: u64 = 0
+    let cut: u64 = 0
+    let prior_frag: u32 = 0
+    // and all there was, to put it back without laying it out a third time
+    let undo_state = state
+    let undo_kids: Vec<Kid> = []
     // the last box in the flow: what follows its end stays with it
     let last: u32 = 0
     let c = l.boxes[b.to_u64()].first
@@ -609,6 +687,11 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     while c != 0 {
         let box = l.boxes[c.to_u64()]
         let st = s.list[box.style.to_u64()]
+        if box.flags & LAY_LEGEND != 0 && l.boxes[b.to_u64()].flags & LAY_FIELDSET != 0 {
+            // it has its place on the border
+            c = box.next
+            continue
+        }
         if box.flags & LAY_OUT != 0 {
             let y = if state.top { 0.0 } else { state.y + state.margin.sum() }
             let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
@@ -623,7 +706,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             c = box.next
             continue
         }
-        l.work += 1
+        let from = BreakPlace { child: c, state, stack: l.stack.len(), floats: l.flows[flow].list.len(), y: forced_y }
         // where it would begin
         let top = l.top_margin(s, c, ask.room, l.flows[flow].list.len() > l.flows[flow].done)
         let y = 0.0
@@ -686,6 +769,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             // the page ends just here, where it should not
             let near = ask.y + state.y - CLOSE * 8.0
             if place.child != 0 && !l.page_between(s, place.y, near) && !l.starts_page(s, place.y, ask.inset) {
+                short = 0
                 forced_y = l.next_start(s, place.y, ask.inset) - ask.y
                 state = place.state
                 l.stack.truncate(place.stack)
@@ -698,6 +782,25 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 l.push = true
                 return state
             }
+            if short == 0 && prior.child != 0 && retried != c && prior.floats == floats {
+                retried = c
+                short = l.shorten_page(s, ask.y + state.y, ask.inset)
+                if short != 0 {
+                    undo_state = state
+                    undo_kids = l.stack.slice(prior.stack, l.stack.len())
+                    torn = l.torn
+                    cut = l.cut_solids(s, prior_frag)
+                    forced_y = prior.y
+                    state = prior.state
+                    l.stack.truncate(prior.stack)
+                    l.flows[flow].cut(prior.floats)
+                    c = prior.child
+                    continue
+                }
+            }
+        }
+        if ask.paged && state.before != 0 && l.page_between(s, ask.y + state.y, ask.y + y) && l.break_between(s, state.before, c) == .Avoid {
+            l.torn += 1
         }
         if ask.paged && state.before != 0 && !(l.break_between(s, state.before, c) == .Avoid) {
             place = BreakPlace { child: c, state, stack: l.stack.len(), floats, y: ask.y + y }
@@ -713,7 +816,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             if ask.follows && ask.paged {
                 room = std.f64.max(room + l.sheets[l.sheet_at(s, child_strip)].width - l.sheets[l.sheet_at(s, strip)].width, 0.0)
             }
-            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, foot: if c == last { ask.foot } else { 0.0 }, inset: ask.inset, follows: ask.follows }
+            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, foot: if c == last { ask.foot } else { 0.0 }, inset: if short != 0 { short } else { ask.inset }, follows: ask.follows }
             if box.flags & LAY_ROOT != 0 {
                 let set = l.beside_floats(s, c, child, within, y, rtl, align)
                 out = BlockOut { frag: set.frag, end: Margin {}.with(plain_margins(s, st, ask.room).bottom) }
@@ -740,6 +843,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             if tries < 2 && state.before != 0 && l.break_between(s, state.before, c) == .Avoid {
                 if place.child != 0 && l.sheet_at(s, place.y) == page && !l.starts_page(s, place.y, ask.inset) {
+                    short = 0
                     rewound = true
                     break
                 }
@@ -747,13 +851,29 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     l.push = true
                     return state
                 }
+                if short == 0 && prior.child != 0 && retried != c && prior.floats == floats && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page {
+                    retried = c
+                    short = l.shorten_page(s, ask.y + state.y, ask.inset)
+                    if short != 0 {
+                        torn = l.torn
+                        cut = l.cut_solids(s, prior_frag)
+                        undo_state = state
+                        undo_kids = l.stack.slice(prior.stack, l.stack.len())
+                        place = prior
+                        rewound = true
+                        break
+                    }
+                }
+            }
+            if state.before != 0 && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page && l.break_between(s, state.before, c) == .Avoid {
+                l.torn += 1
             }
             y = l.next_start(s, ask.y + y, ask.inset) - ask.y
             state.top = false
         }
         if rewound {
             // back to the last place where the page may end
-            forced_y = l.next_start(s, place.y, ask.inset) - ask.y
+            forced_y = if short != 0 { place.y } else { l.next_start(s, place.y, ask.inset) - ask.y }
             state = place.state
             l.stack.truncate(place.stack)
             l.flows[flow].cut(place.floats)
@@ -761,6 +881,22 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             place.child = 0
             continue
         }
+        if short != 0 {
+            short = 0
+            if l.torn > torn || l.cut_solids(s, out.frag) > cut {
+                // that only moved the trouble: as it was
+                state = undo_state
+                l.stack.truncate(from.stack)
+                l.flows[flow].cut(from.floats)
+                for k in undo_kids {
+                    l.stack.push(k)
+                }
+                c = retried
+                continue
+            }
+        }
+        prior = from
+        prior_frag = out.frag
         let moved = relative_shift(s, st, ask.room, ask.tall, rtl)
         l.put(out.frag, frame.left() + x + moved.w, frame.top() + y + moved.h)
         let f = l.frags[out.frag.to_u64()]
@@ -889,6 +1025,9 @@ pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: F
     let own = l.frags[f.to_u64()].base.to_f64()
     l.put(f, if rtl { right } else { frame.left() + x }, base - if is_set(own) { own } else { face.above })
 }
+
+/// The triangle beside a `<summary>`, in parts of the font size.
+pub const TRIANGLE: f64 = 0.66
 
 /// The size of a disc, circle or square, and how far it lies below the top of the letters, as browsers draw them.
 pub fn bullet_size(face: LineFont) -> f64 {
