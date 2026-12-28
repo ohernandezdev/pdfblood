@@ -370,35 +370,23 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     let n = to - from
     let rtl = run.level & 1 == 1
     let chars: Vec<u32> = []
-    // a step below this is none
-    let least = size.to_f64() * 0.000499
     let before: u32 = 0xffffffff
+    let skip: u64 = 0
     for k in 0..n {
+        if skip > 0 {
+            skip -= 1
+            continue
+        }
         let i = (if rtl { to - 1 - k } else { from + k }).to_u64()
         let g = pages.glyphs[i]
-        // plain text: one glyph for one character that goes on in the open string
-        if string && !rtl && g.at != before && k + 1 < n && g.flags & GLYPH_BLANK == 0 && g.dy == rise {
-            let next = pages.glyphs[i + 1].at
-            let len = if next > g.at { (next - g.at).to_u64() } else { 0 }
-            let step = shown - pen - g.dx.to_f64()
-            if len < 4 && len > 0 && step < least && step > 0.0 - least && g.id.to_u64() < p.fonts[f].quick.len() {
-                let at = g.at.to_u64()
-                let t: [u8] = pages.text.view_of()[at..at + len]
-                let key = len.to_u32() << 24 | t[0].to_u32() << 16
-                if len > 1 {
-                    key |= t[1].to_u32() << 8
-                    if len > 2 {
-                        key |= t[2].to_u32()
-                    }
-                }
-                let q = p.fonts[f].quick[g.id.to_u64()]
-                if q.text == key && q.bare {
-                    p.ink.out.push_u16_be(q.cid)
-                    pen += g.advance.to_f64()
-                    shown += q.width.to_f64() * size.to_f64() / 1000.0
-                    before = g.at
-                    continue
-                }
+        if string && !rtl && g.at != before {
+            // nearly all text is plain, and then nothing below is asked
+            let all = pages.glyphs.view_of()[i..to.to_u64()]
+            let done = plain_stretch(all, pages.text.view_of(), p.fonts[f].quick.view_of(), rise, size.to_f64(), mut p.ink.out, mut shown, mut pen)
+            if done > 0 {
+                skip = done - 1
+                before = pages.glyphs[i + skip].at
+                continue
             }
         }
         before = g.at
@@ -481,6 +469,45 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     if rise != 0.0 {
         p.ink.word("0 Ts")
     }
+}
+
+/// Writes glyphs that each stand for one character and go on in the open string without a step, up to the first that does not or the
+/// last of `glyphs`. Returns how many.
+priv fn plain_stretch(glyphs: [Glyph], text: [u8], quick: [Quick], rise: f32, size: f64, mut out: Vec<u8>, mut shown: f64, mut pen: f64) -> u64 {
+    // a step below this is none
+    let least = size * 0.000499
+    let at_pen = pen
+    let at_shown = shown
+    let done: u64 = 0
+    let g = glyphs[0]
+    while done + 1 < glyphs.len() {
+        let next = glyphs[done + 1]
+        let step = at_shown - at_pen - g.dx.to_f64()
+        if g.flags & GLYPH_BLANK != 0 || g.dy != rise || next.at <= g.at || next.at - g.at > 3 || step >= least || step <= 0.0 - least || g.id.to_u64() >= quick.len() {
+            break
+        }
+        let at = g.at.to_u64()
+        let len = next.at - g.at
+        let key = len << 24 | text[at].to_u32() << 16
+        if len > 1 {
+            key |= text[at + 1].to_u32() << 8
+            if len > 2 {
+                key |= text[at + 2].to_u32()
+            }
+        }
+        let q = quick[g.id.to_u64()]
+        if q.text != key || !q.bare {
+            break
+        }
+        out.push_u16_be(q.cid)
+        at_pen += g.advance.to_f64()
+        at_shown += q.width.to_f64() * size / 1000.0
+        g = next
+        done += 1
+    }
+    pen = at_pen
+    shown = at_shown
+    done
 }
 
 priv fn put_code(mut out: Vec<u8>, c: u8) {
