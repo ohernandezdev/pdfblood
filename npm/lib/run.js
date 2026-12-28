@@ -1,6 +1,6 @@
 // Runs the program, beside this process and never through a shell, and reads what it gives.
 'use strict'
-const { PdfbloodError, UsageError, PartialError, parse, errorOfAll } = require('./messages.js')
+const { PdfbloodError, UsageError, PartialError, parse, errorOf, errorOfAll } = require('./messages.js')
 const { programs: programsOf, kinds } = require('./program.js')
 
 /** @typedef {import('./core').Builtins} Builtins */
@@ -86,8 +86,14 @@ module.exports = (node) => {
 
       // The password goes through the environment: the arguments of a process can be read by every user. That of the command is not ours.
       const env = { ...process.env }
-      delete env.PDFBLOOD_PASSWORD
-      if (password) env.PDFBLOOD_PASSWORD = password
+      // Windows takes a name in small letters for the same one
+      for (const name of Object.keys(env)) if (name.toUpperCase() === 'PDFBLOOD_PASSWORD') delete env[name]
+      if (password) {
+        // Node.js would refuse it with an error that holds it
+        if (password.includes('\0')) throw errorOf('encrypted', 'the password does not open the document')
+        env.PDFBLOOD_PASSWORD = password
+      }
+      if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       const program = findProgram()
       try {
         this.child = childProcess.spawn(program, args, { stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })

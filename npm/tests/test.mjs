@@ -12,6 +12,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { inspect } from 'node:util'
 import { form, line, manyPages } from './files.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -256,6 +257,10 @@ test('password', async () => {
     assert.equal(await pdf.pages[0].extractText() + '\n', command(['text', name], { PDFBLOOD_PASSWORD: 'contraseña' }).toString())
   }))
   assert(!JSON.stringify(args).includes('contrase'))
+  // one that no environment can hold opens nothing, and is not told to whoever reads the errors
+  for (const call of [(options) => open(name, options), (options) => pdfblood.rotate(name, 90, options)]) {
+    await assert.rejects(call({ password: 'secret\0word' }), (error) => error instanceof PasswordError && !inspect(error).includes('secret'))
+  }
   // that of the command is not taken
   process.env.PDFBLOOD_PASSWORD = 'contraseña'
   try {
@@ -647,6 +652,7 @@ test('from HTML', async () => {
   await pdfblood.fromHtml("<p style='colour:red'>x", { strict: true, onWarning: (m) => told.push(m.partial) })
   assert.deepEqual(told, [false])
   await assert.rejects(pdfblood.fromHtml(linked, { strict: true }), PartialError)
+  await assert.rejects(pdfblood.fromHtml(page, { paper: 'A4\0' }), UsageError)
 })
 
 function scriptsOf () {
