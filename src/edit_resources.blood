@@ -20,6 +20,9 @@ const WORTH_KEEPING: u64 = 65_536
 /// Lists with more entries than this are searched by a table.
 const SMALL_LIST: u64 = 64
 
+/// Values longer than this that many objects have in common are written once.
+pub const SMALL_VALUE: u64 = 256
+
 /// Different names that one page may use. No real one comes near it.
 const MOST_NAMES: u64 = 100_000
 
@@ -229,6 +232,7 @@ priv fn Source.look_into(mut s: Source, num: u32, depth: u64) {
     }
     // one that draws itself is met again before this is known; no viewer draws it
     s.needs.insert(num, Needs {})
+    s.mark_part(num, DRAWN_ELSEWHERE)
     if depth > MOST_FORM_DEPTH {
         return
     }
@@ -241,7 +245,10 @@ priv fn Source.look_into(mut s: Source, num: u32, depth: u64) {
     } else if s.doc.objs.is_name(subtype, "Type3") {
         let letters = s.doc.get(h, "CharProcs")
         for i in 0..s.doc.objs.dict_len(letters) {
-            known = known && s.names_of(s.doc.objs.dict_value(letters, i), mut names)
+            let letter = s.doc.objs.dict_value(letters, i)
+            let drawn = s.number_of(letter)
+            s.mark_part(drawn, DRAWN_ELSEWHERE)
+            known = known && s.names_of(letter, mut names)
         }
     }
     let resources = s.doc.get(h, "Resources")
@@ -352,7 +359,7 @@ pub fn Assembly.resources_of_page(mut a: Assembly, mut s: Source, page: PageRef)
 pub fn Assembly.trim(mut a: Assembly, mut s: Source, num: u32) {
     s.look_into(num, 0)
     let used: Option<NameSet> = .None
-    if s.needs.get_view(num) is .Some(needs) && needs.known {
+    if s.needs.get_view(num) is .Some(needs) && needs.known && 4 * needs.names.len() <= s.list_room {
         let names = NameSet { seed: s.seed }
         names.add_all(needs.names)
         used = .Some(names)
@@ -364,8 +371,60 @@ pub fn Assembly.trim(mut a: Assembly, mut s: Source, num: u32) {
     s.c.settled = num
 }
 
-/// Writes a dictionary of resources with those that are used; all of them when that is not known.
+/// Writes a dictionary of resources with those that are used. When that is not known, or when the lists would grow out of
+/// proportion, it stays what it was: one list for all that name it.
 priv fn Assembly.put_used(mut a: Assembly, mut s: Source, h: u32, used: Option<NameSet>, mut out: Vec<u8>) {
+    if used is .Some(names) && 4 * names.seen.len() <= s.list_room {
+        let list: Vec<u8> = []
+        a.put_some(mut s, h, names, mut list)
+        if list.len() <= s.list_room {
+            s.list_room -= list.len()
+            if list.len() <= SMALL_VALUE {
+                out.push_bytes(list.view_of())
+                return
+            }
+            // many pages and drawings use the same
+            let digest = std.hash.xxh64(list.view_of(), s.seed)
+            if !s.same_lists.contains(digest) {
+                let num = a.w.reserve()
+                a.w.add(num, list.view_of())
+                s.same_lists.insert(digest, num)
+            }
+            put_ref(mut out, s.same_lists.lookup(digest) ?? 0)
+            return
+        }
+    }
+    if s.doc.objs.dict_len(s.doc.resolve(h)) > 0 {
+        a.dropped.unsure = true
+    }
+    if s.doc.objs.node(h).kind == .Dict {
+        a.put_shared(mut s, h, mut out)
+        return
+    }
+    if s.doc.objs.kind(s.doc.resolve(h)) != .Dict {
+        // it is lost
+        put(mut out, "<<>>")
+        return
+    }
+    s.c.role = ROLE_RESOURCES
+    s.c.value(mut a.w, mut s.doc, h, mut out)
+}
+
+/// Writes a list of resources that stands in its place, but may do so for many, as one object.
+pub fn Assembly.put_shared(mut a: Assembly, mut s: Source, h: u32, mut out: Vec<u8>) {
+    if !s.shared_lists.contains(h) {
+        let list: Vec<u8> = []
+        s.c.role = ROLE_RESOURCES
+        s.c.value(mut a.w, mut s.doc, h, mut list)
+        let num = a.w.reserve()
+        a.w.add(num, list.view_of())
+        s.shared_lists.insert(h, num)
+    }
+    put_ref(mut out, s.shared_lists.lookup(h) ?? 0)
+}
+
+/// Writes the resources with these names, in the order in which they are listed.
+priv fn Assembly.put_some(mut a: Assembly, mut s: Source, h: u32, names: NameSet, mut out: Vec<u8>) {
     let resources = s.doc.resolve(h)
     put(mut out, "<<")
     let sets = s.doc.objs.lookup(resources, "ProcSet")
@@ -373,29 +432,16 @@ priv fn Assembly.put_used(mut a: Assembly, mut s: Source, h: u32, used: Option<N
         put_key(mut out, "ProcSet")
         s.c.value(mut a.w, mut s.doc, sets, mut out)
     }
-    if used is .None && s.doc.objs.dict_len(resources) > 0 {
-        a.dropped.unsure = true
-    }
     for kind in NAMED_RESOURCES.split(" ") {
         let list = s.doc.get(resources, kind)
-        let places: Vec<u64> = []
-        if used is .Some(names) {
-            places = s.listed(list, names, 0)
-            if kind == "ColorSpace" {
-                let implied = NameSet { seed: s.seed }
-                for name in IMPLIED_SPACES.split(" ") {
-                    implied.add(std.bytes.of_str(name).view_of())
-                }
-                for i in s.listed(list, implied, 0) {
-                    places.push(i)
-                }
+        let places = s.listed(list, names, 0)
+        if kind == "ColorSpace" {
+            let implied = NameSet { seed: s.seed }
+            for name in IMPLIED_SPACES.split(" ") {
+                implied.add(std.bytes.of_str(name).view_of())
             }
-        } else {
-            let counts = last_ones(s.doc.objs, list)
-            for i in 0..counts.len() {
-                if counts[i] {
-                    places.push(i)
-                }
+            for i in s.listed(list, implied, 0) {
+                places.push(i)
             }
         }
         let start = out.len()

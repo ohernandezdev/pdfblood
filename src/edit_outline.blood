@@ -147,6 +147,7 @@ pub fn Assembly.add_outline(mut a: Assembly, mut s: Source, picks: Vec<Pick>, wh
     let before = a.outline.marks.len().to_u32()
     for i in 0..found.len() {
         let at = a.outline.text.len()
+        s.c.role = ROLE_BOOKMARK
         s.c.entries(mut a.w, mut s.doc, found[i].dict, 0, "Parent Prev Next First Last Count", mut a.outline.text)
         let count = s.doc.get_int(found[i].dict, "Count") ?? 0
         let parent = if found[i].parent == 0 { 0 } else { before + found[i].parent }
@@ -387,7 +388,11 @@ pub fn Assembly.add_names(mut a: Assembly, mut s: Source, whole: bool) {
             }
             continue
         }
-        if !whole && s.times == 1 {
+        if !whole && s.times > 1 {
+            // they are there already
+            continue
+        }
+        if !whole {
             let n = counts[1]
             a.tell(s.name, false, if n == 1 { "1 attachment of the document was kept, whichever page it belongs to" } else { "$n attachments of the document were kept, whichever pages they belong to" })
         }
@@ -408,6 +413,7 @@ priv fn Assembly.add_name(mut a: Assembly, mut s: Source, tree: u8, name: [u8], 
         // this one may count pages
         s.c.place(mut a.w, mut s.doc, value, mut a.names.text)
     } else {
+        s.c.role = if NAME_TREES[tree.to_u64()] == "JavaScript" { ROLE_ACTION } else { ROLE_PLAIN }
         s.c.value(mut a.w, mut s.doc, value, mut a.names.text)
     }
     if a.names.text.len() == from || ends_in_null(a.names.text.view_of()[from..]) {
@@ -524,7 +530,15 @@ pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: 
                 written = low
                 let spec = ranges[low - 1].1
                 let at = a.labels.text.len()
-                s.c.entries(mut a.w, mut s.doc, spec, 0, "St Type", mut a.labels.text)
+                s.c.entries(mut a.w, mut s.doc, spec, 0, "St Type P", mut a.labels.text)
+                // a range can come back for every page, and its text with it
+                let prefix = s.doc.objs.lookup(spec, "P")
+                if !s.doc.objs.is_null(s.doc.resolve(prefix)) {
+                    let value: Vec<u8> = []
+                    s.c.value(mut a.w, mut s.doc, prefix, mut value)
+                    put_key(mut a.labels.text, "P")
+                    put_value(mut a.labels.text, a.w.once(value).view_of())
+                }
                 run = LabelRun { first: ranges[low - 1].0, at, len: a.labels.text.len() - at, number: s.doc.get_int(spec, "St") ?? 1 }
             }
             a.labels.runs.push(LabelRun { first: places[i], at: run.at, len: run.len, number: std.i64.wrapping_add(run.number, (picks[i].page - run.first).to_i64()) })

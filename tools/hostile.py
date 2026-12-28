@@ -388,6 +388,20 @@ def said_losses() -> dict[str, bytes]:
     return out
 
 
+def beside(action):
+    """Does something while the program reads; what comes back waits for its end. A process of its own, but on Windows, which
+    cannot copy one: a thread and the fork of `run` would not go together."""
+    if WINDOWS:
+        other = threading.Thread(target=action)
+        other.start()
+        return other.join
+    pid = os.fork()
+    if pid == 0:
+        action()
+        os._exit(0)
+    return lambda: os.waitpid(pid, 0)
+
+
 def grows_while_read(work: pathlib.Path, check_one) -> None:
     """Appends to a file from another process while the command reads it."""
     target = work / "growing.pdf"
@@ -400,10 +414,9 @@ def grows_while_read(work: pathlib.Path, check_one) -> None:
                 for _ in range(200):
                     f.write(b"9 0 obj\n<< /Growing true >>\nendobj\n" * 5000)
 
-        other = threading.Thread(target=grow)
-        other.start()
+        done = beside(grow)
         check_one(f"growing-{i}", target)
-        other.join()
+        done()
     target.unlink()
 
 
@@ -558,10 +571,14 @@ def truncated_while_read(binary: str, work: pathlib.Path, check_one) -> None:
                  stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET"), stream(os.urandom(200 << 20), flate=False)])
     for i, delay in enumerate(range(0, 170, 8)):
         big.write_bytes(whole)
-        other = threading.Timer(delay / 1000, os.truncate, (big, len(whole) // (2 + i % 5)))
-        other.start()
+
+        def cut() -> None:
+            time.sleep(delay / 1000)
+            os.truncate(big, len(whole) // (2 + i % 5))
+
+        done = beside(cut)
         check_one(f"truncated-after-{delay}ms", big)
-        other.join()
+        done()
     big.unlink()
 
 

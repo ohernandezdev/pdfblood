@@ -64,7 +64,8 @@ def answers(path: str) -> dict:
 
 
 def limit() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
+    if sys.platform != "darwin":  # macOS has no such limit
+        resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
 
 
 def main() -> None:

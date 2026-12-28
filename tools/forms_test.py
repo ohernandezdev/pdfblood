@@ -114,8 +114,15 @@ def combs() -> None:
         check(f"cells on side {side}", [int(v // 20) for v in x], [first, first + 1, first + 2])
     drawn, _ = filled("comb", simple([f"/T (a) {comb} /MK << /BC [1 0 0] /BG [0.5] >>"]), "--set", "a=5")
     check("lines between cells", (re.findall(r"([\d.]+) 19\.5 m ([\d.]+) 0\.5 l", drawn), "0.5 g" in drawn, "1 0 0 RG" in drawn), ([(f"{20 * i}",) * 2 for i in range(1, 10)], True, True))
-    drawn, _ = filled("comb", simple([f"/T (a) {comb} /MK << /BC [0] >> /BS << /W 0 >>"]), "--set", "a=")
-    check("a border as thin as can be, and no value", (" 0 w " in drawn, len(re.findall(r" l ", drawn)) >= 9), (True, True))
+    bare = f"/T (a) {comb} /MK << /BC [0] >> /BS << /W 0 >>"
+    drawn, _ = filled("comb", simple([bare]), "--set", "a=5")
+    check("a width of 0 is no border", (" re S" in drawn, " l " in drawn), (False, False))
+    for old, want in ((b"q 0 G 0.5 w 0.25 0.25 199 19 re s Q /Tx BMC EMC", " 0.5 w "), (b"0 G 0 w 0 0 200 20 re s /Tx BMC EMC", " 0 w "), (b"0.3 w /Tx BMC 0 0 9 9 re S EMC", "")):
+        look = stream(old, b"/Type /XObject /Subtype /Form /BBox [0 0 200 20] ")
+        drawn, _ = filled("comb", simple([bare + " /AP << /N 7 0 R >>"], more=[look]), "--set", "a=5")
+        check(f"but what the file has drawn stays: {old[:14]}", (bool(want) and want in drawn, len(re.findall(r" l ", drawn))), (bool(want), 9 if want else 0))
+    drawn, _ = filled("comb", simple([f"/T (a) {comb} /MK << /BC [0] >> /BS << /W 3 /S /B >>"]), "--set", "a=1234567890")
+    check("cells inside a thick edge", (starts(drawn)[0] > 6, starts(drawn)[-1] < 194 - 6.6), (True, True))
     drawn, _ = filled("comb", simple([f"/T (a) {comb} /MK << /BC [0] >> /BS << /W 2 /S /U >>"]), "--set", "a=5")
     check("an underlined one has no cells to see", len(re.findall(r" m ", drawn)), 1)
     kids = [f"<< /Type /Annot /Subtype /Widget /P 3 0 R /F 4 /Parent 6 0 R /Rect [20 {y} 220 {y + 20}] {side} >>".encode() for y, side in ((100, ""), (130, "/Q 2"))]
@@ -229,8 +236,61 @@ def fonts() -> None:
         _, err = filled("font", data, "--set", "a=\u0141", "--font", str(path), status=2)
         check(f"a font that starts with {bad[:4]}", ("own.ttf" in err, words in err), (True, True))
     path.write_bytes(font())
+    _, err = filled("font", data, "--set", "a=\U0001e900", "--font", str(path), status=2)
+    check("Adlam is written from the right", "letters of its script change with their neighbours" in err, True)
     _, err = filled("font", data, "--set", "a=\u10d0", "--font", str(path), status=2)
     check("Georgian letters stand alone", "--font FILE.ttf" in err, True)
+
+
+def bounded() -> None:
+    """The size of what is drawn is not for a number in the file to decide."""
+    import time
+    n = 2000
+    def run(name: str, data: bytes, *args: str, status: int, most: int) -> None:
+        source, out = WORK / "bounded.pdf", WORK / "bounded-out.pdf"
+        source.write_bytes(data)
+        out.unlink(missing_ok=True)
+        started = time.monotonic()
+        r = subprocess.run([BIN, "form", str(source), *args, "-o", str(out)], capture_output=True, text=True, timeout=120)
+        check(f"{name}: status", (r.returncode, r.stderr if r.returncode != status else ""), (status, ""))
+        check(f"{name}: time", time.monotonic() - started < 10, True)
+        check(f"{name}: size", (out.stat().st_size if out.exists() else 0) <= most, True)
+    cells = "/T (f{}) /FT /Tx /Ff 16777216 /MaxLen {} /MK << /BC [0] >> /Rect [0 0 {} 20]"
+    run("very many cells", simple([cells.format(i, 32000, 40000) for i in range(n)]), "--flatten", status=0, most=3_000_000)
+    run("a hundred million cells", simple([cells.format(0, 100_000_000, 999_999_999)]), "--set", "f0=1", status=0, most=5000)
+    drawn, _ = filled("comb", simple([cells.format(0, 100, 200)]), "--set", "f0=1")
+    check("lines too close to be seen", " l " in drawn, False)
+    long = stream(zlib.compress(b"word " * 200_000, 9), b"/Filter /FlateDecode ")
+    run("one value in many fields", simple([f"/T (f{i}) /FT /Tx /Ff 4096 /V {6 + n} 0 R /Rect [0 0 500 700]" for i in range(n)], more=[long]), "--flatten", status=4, most=0)
+    kids = "/Kids [" + " ".join(f"{8 + i} 0 R" for i in range(n)) + "]"
+    lined = [b"<< /Type /Annot /Subtype /Widget /F 4 /Parent 6 0 R /MK 7 0 R /Rect [0 0 40000 20] >>"] * n
+    run("very many lines in all", simple([f"/T (f) /FT /Tx /Ff 16777216 /MaxLen 1000 {kids}"], more=[b"<< /BC [0] >>", *lined]), "--set", "f=1", status=4, most=0)
+    places = [b"<< /Type /Annot /Subtype /Widget /F 4 /Parent 6 0 R /Rect [0 0 100 8000] >>"] * n
+    choices = b"[" + b" ".join(b"(option %d)" % i for i in range(20_000)) + b"]"
+    run("one list in many places", simple([f"/T (f) /FT /Ch /DA (/Helv 0.01 Tf 0 g) /Opt 7 0 R {kids}"], more=[choices, *places]), "--set", "f=option 7", status=4, most=0)
+    fields = " ".join(f"{4 + i} 0 R" for i in range(3000))
+    pages = " ".join(f"{3004 + i} 0 R" for i in range(3000))
+    shared = [f"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields 3 0 R >> >>", f"<< /Type /Pages /Kids [{pages}] /Count 3000 /MediaBox [0 0 600 800] >>", f"[{fields}]"]
+    shared += [f"<< /Type /Annot /Subtype /Widget /F 4 /T (a{i}) /FT /Tx /V (x) /Rect [20 100 90 110] >>" for i in range(3000)] + ["<< /Type /Page /Parent 2 0 R /Annots 3 0 R >>"] * 3000
+    run("pages that share their fields", pdf([o.encode() for o in shared]), "--flatten", status=4, most=0)
+    def book(pages: int, page: str, shared: list[bytes]) -> bytes:
+        """Pages that are all alike, with one field each; `shared` are the objects from 5 on, and 4 is a stream."""
+        first = 5 + len(shared)
+        field = "<< /Type /Annot /Subtype /Widget /F 4 /T (a{}) /FT /Tx /V (x) /Rect [10 10 90 30] >>"
+        return pdf([
+            f"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{' '.join(f'{first + i} 0 R' for i in range(pages))}] >> >>".encode(),
+            f"<< /Type /Pages /Kids [{' '.join(f'{first + pages + i} 0 R' for i in range(pages))}] /Count {pages} /MediaBox [0 0 100 100] >>".encode(),
+            b"null", stream(b"0 0 1 1 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] "), *shared,
+            *[field.format(i).encode() for i in range(pages)],
+            *[f"<< /Type /Page /Parent 2 0 R /Annots [{first + i} 0 R] {page} >>".encode() for i in range(pages)],
+        ])
+    drawings = b"<< " + b" ".join(b"/X%d 4 0 R" % i for i in range(1000)) + b" >>"
+    content = b"[" + b"4 0 R " * 5000 + b"]"
+    run("pages that share their drawings", book(8000, "/Resources << /XObject 5 0 R >>", [drawings]), "--flatten", status=4, most=0)
+    run("pages that share their resources", book(8000, "/Resources 5 0 R", [b"<< /Font " + drawings + b" >>"]), "--flatten", status=4, most=0)
+    run("pages that share their content", book(5000, "/Contents 5 0 R", [content]), "--flatten", status=4, most=0)
+    run("a book of pages that share a little", book(1000, "/Contents [4 0 R 4 0 R] /Resources << /XObject << /X 4 0 R >> >>", []), "--flatten", status=0, most=2_000_000)
+    run("a long value in one field", simple(["/T (f) /FT /Tx /Ff 4096 /Rect [0 0 500 700]"]), "--set", "f=" + "word " * 20_000, status=0, most=200_000)
 
 
 def many() -> None:
@@ -354,7 +414,7 @@ def main() -> int:
     r = call(str(xfa), "--set", "name=Ada", "-o", str(WORK / "no-xfa.pdf"))
     check("XFA is left out and that is said", ("XFA" in r.stderr, b"/XFA" in WORK.joinpath("no-xfa.pdf").read_bytes()), (True, False))
 
-    for part in (combs, groups, flattened, needed, labels, fonts, many):
+    for part in (combs, groups, flattened, needed, labels, fonts, bounded, many):
         part()
     print("\n".join(failures) or f"form: {checks} checks, all as expected")
     return 1 if failures else 0

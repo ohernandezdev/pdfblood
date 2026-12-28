@@ -87,7 +87,8 @@ def damage(data, rng):
 
 def limits():
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (8_000_000_000, 8_000_000_000))
+    if sys.platform != "darwin":  # macOS has no such limit
+        resource.setrlimit(resource.RLIMIT_AS, (8_000_000_000, 8_000_000_000))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
