@@ -43,7 +43,7 @@ The page is made into a PDF by a second process, with a ceiling for its memory a
 What a page can ask for is bounded. Elements are kept 512 deep, as in browsers, and nothing of what is deeper is lost. Selectors get 200 million
 tests, about two seconds; then the rest of the rules does not count. Columns more than three deep become one. There are at most 100,000
 pages and 100,000 files. All but the first are said when they happen, and a page that asks for more pages or memory than there is
-ends with status 4.
+ends with status 4. So does one that takes more than ten minutes, the last resort against work without an end.
 
 `tools/html_fuzz.py` makes pages of random elements, rules and values, some of them thousands deep, breaks bytes in them, and breaks the fonts and
 pictures that they use. It fails on a crash, on more than 1 GB, and on what takes more than 20 seconds.

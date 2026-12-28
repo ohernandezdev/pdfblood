@@ -12,6 +12,12 @@ pub struct Guard {
     first: Option<i32> = Option.None
 }
 
+/// The last resort against work without an end. The largest documents we know take a few seconds, the worst hostile pages half a
+/// minute on a busy computer.
+const LONGEST: u64 = 600
+/// How the second process ends then.
+const OUT_OF_TIME: i32 = 103
+
 /// Says on standard error why nothing was made, and what to do.
 pub fn say_failure(e: PdfError, program: str) needs { std.sys.Stdio } {
     let err = std.bytes.Bytes.new()
@@ -42,12 +48,14 @@ pub fn Guard.hand_over(mut g: Guard) -> Option<u8> needs { std.sys.Fs, std.sys.S
             let status = wait_for(pid) ?? 1
             let signal = status & 127
             let code = status >> 8 & 255
-            if signal == 0 && code != FAULT && code != AT_CEILING {
+            if signal == 0 && code != FAULT && code != AT_CEILING && code != OUT_OF_TIME {
                 return .Some(code.to_u8())
             }
             g.place.sweep()
             let e = if signal == 0 && code == AT_CEILING {
                 PdfError.new(.LimitExceeded, "this takes more than ${size_text(g.room)} of memory; nothing was written (--max-memory allows more)")
+            } else if signal == 0 && code == OUT_OF_TIME {
+                PdfError.new(.LimitExceeded, "this takes more than ${LONGEST / 60} minutes; nothing was written")
             } else {
                 PdfError.new(.Internal, "pdfblood itself failed on this; nothing was written. Please report it")
             }
@@ -73,8 +81,9 @@ pub fn widen_stack() needs { AddressSpace } {
 const LINUX_STACK: i32 = 3
 const WIDE_STACK: u64 = 67_108_864
 
-/// Watches the memory and the first process until `done` is closed.
+/// Watches the memory, the time and the first process until `done` is closed.
 pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, Processes, Darwin } {
+    let begun = std.perf.now_ns()
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
@@ -87,6 +96,10 @@ pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, st
         if g.room > 0 && (memory_used() ?? 0) > g.room {
             g.place.sweep()
             Processes.leave(AT_CEILING)
+        }
+        if (std.perf.now_ns() - begun) / 1_000_000_000 >= LONGEST {
+            g.place.sweep()
+            Processes.leave(OUT_OF_TIME)
         }
         continue(i + 1)
     }
