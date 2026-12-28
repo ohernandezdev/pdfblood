@@ -41,6 +41,10 @@ pub struct FlowState {
     /// The last box in the flow, and where it began on the strip.
     before: u32 = 0
     before_y: f64 = 0.0
+    /// The break that was asked for after that box is made already.
+    over: bool = false
+    /// Some box with a height came already.
+    solid: bool = false
     base: f64 = -1.0e30
     base_last: f64 = -1.0e30
 }
@@ -757,6 +761,20 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             c = box.next
             continue
         }
+        if ask.paged && box.flags & (LAY_OUT | LAY_FLOAT) != 0 && state.before != 0 && !state.over && l.boxes[state.before.to_u64()].flags & LAY_FORCED != 0 {
+            // a break after the box before holds for what is out of the flow as well
+            let kind = l.edge_break(s, state.before, false)
+            if kind is .Page | .Left | .Right {
+                let here = ask.y + state.y
+                let to = l.force_page(s, here, false, kind, l.sheets[l.sheet_at(s, here)].name, ask.inset)
+                l.last_forced = if l.column_heights.len() == 0 { to } else { l.last_forced }
+                state.y = to - ask.y
+                state.margin = Margin {}
+                state.top = false
+                state.over = true
+                place.child = 0
+            }
+        }
         if box.flags & LAY_OUT != 0 {
             let y = if state.top { 0.0 } else { state.y + state.margin.sum() }
             let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
@@ -787,13 +805,16 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         } else {
             if ask.paged && state.before != 0 && (box.flags & LAY_FORCED != 0 || l.boxes[state.before.to_u64()].flags & LAY_FORCED != 0 || l.names) {
                 let kind = l.break_between(s, state.before, c)
-                if kind is .Page | .Left | .Right {
+                turned = state.over
+                if kind is .Page | .Left | .Right && !state.over {
                     let here = ask.y + state.y
                     // at the top of a page nothing more is needed, but on the first one
-                    let clean = l.sheet_at(s, here) > 0 && l.starts_page(s, here, ask.inset)
+                    // but an empty box may stand there, which then has that page
+                    let clean = l.sheet_at(s, here) > 0 && l.starts_page(s, here, ask.inset) && !(state.solid && l.sheet_at(s, state.before_y) == l.sheet_at(s, here))
                     let name = if l.names { l.edge_name(s, c, true) } else { 0 }
                     let to = l.force_page(s, here, clean, kind, name, ask.inset)
                     state.y = to - ask.y
+                    l.last_forced = if l.column_heights.len() == 0 { to } else { l.last_forced }
                     turned = true
                     state.margin = Margin {}
                     state.top = false
@@ -1005,6 +1026,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             state.margin = out.end
             state.top = false
         }
+        state.over = false
+        state.solid = state.solid || f.h > 0.0
         state.before = c
         state.before_y = ask.y + y
         if is_set(f.base.to_f64()) {
