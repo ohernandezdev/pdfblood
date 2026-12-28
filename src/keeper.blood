@@ -39,10 +39,12 @@ pub struct Keeper {
     held: std.sync.Atomic<u64>
     /// A file that is being written, if the command writes any: it goes when this process ends too early.
     temporary: std.path.OsPath
+    /// All that it makes goes to standard output.
+    speaks: bool
 }
 
 pub fn Keeper.new(o: Options, machine: u64, first: Option<(i32, i32)>, temporary: std.path.OsPath) -> Keeper {
-    Keeper { temporary: temporary.clone(), asked: o.max_memory, machine, size: std.sync.Atomic<u64>.new(0), first, whole_pages: holds_pages(o), held: std.sync.Atomic<u64>.new(0) }
+    Keeper { temporary: temporary.clone(), speaks: o.command != COMMAND_IMAGES, asked: o.max_memory, machine, size: std.sync.Atomic<u64>.new(0), first, whole_pages: holds_pages(o), held: std.sync.Atomic<u64>.new(0) }
 }
 
 /// Whether a page that is written in part spoils the output.
@@ -129,16 +131,18 @@ pub fn end_in_order(pipe: Option<i32>) needs { Processes } {
 /// Looks at the memory until `done` is closed, and ends the process at the ceiling, or when the first process is gone, for
 /// then nobody waits for the work.
 pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Signals, Processes } {
-    let writes = k.first is .Some(_) && k.temporary.len() > 0
-    let console = if writes { watch_console() } else { Option<std.sys.SignalWatcher>.None }
+    let requests = if k.clears_up() { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
             break
         }
-        if told_to_end(console) {
+        if told_to_end(requests) is .Some(status) {
             sweep_file(k.temporary)
-            leave_as_told()
+            leave(status)
+        }
+        if k.speaks && is_unheard() {
+            leave(if k.first is .None { 0 } else { UNHEARD })
         }
         if k.first is .Some(first) && left_alone(first.1) {
             sweep_file(k.temporary)
@@ -155,7 +159,12 @@ pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Fs, 
         }
         continue(i + 1)
     }
-    heed(move console)
+    heed_no_more(move requests)
+}
+
+/// Whether there is a file that must not stay when this process ends too early, and a first process that it need not end with.
+pub fn Keeper.clears_up(k: Keeper) -> bool {
+    k.first is .Some(_) && k.temporary.len() > 0
 }
 
 /// `512 MB`, `2 GB`.
@@ -430,6 +439,8 @@ priv fn go_on(ended: Ending, state: u8, inputs: Inputs, o: Options, machine: u64
     }
     let fault = match ended {
         .Unknown => return .Some(1)
+        // the reader of the output has what it wanted
+        .Unheard => return .Some(0)
         .Status { code } => return .Some(code)
         .Stopped { signal } => return .Some(128 + signal)
         .AtCeiling => false

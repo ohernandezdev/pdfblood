@@ -176,6 +176,13 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
                 return .Some(code)
             }
             p.place.sweep()
+            if ending is .Unheard {
+                if !p.place.stdout {
+                    return .Some(0)
+                }
+                stop(write_problem("the output", .BrokenPipe), "", p.program)
+                return .Some(exit_status(.CannotWrite))
+            }
             if ending is .Stopped { signal } {
                 return .Some(128 + signal)
             }
@@ -210,22 +217,25 @@ priv fn follow(pipe: i32) -> bool needs { Processes } {
 pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Signals, Processes } {
     let room = p.room
     limit_addresses(room)
-    if p.first is .Some(_) {
-        outlast_first()
-    }
+    let requests = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
+    // what is made goes to standard output, and not to a file that is wanted whoever listens
+    let speaks = p.place.stdout || (p.o.command == EDIT_FORM && p.o.output.len() == 0)
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
         let watch = fork {
-            let console = if p.first is .Some(_) { watch_console() } else { Option<std.sys.SignalWatcher>.None }
+            let asked = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
             loop (i: u64 = 0) {
                 let got = done.recv_timeout(5_000_000)
                 if !(got is .Err(e) && e is .Timeout) {
                     break
                 }
-                if told_to_end(console) {
+                if told_to_end(asked) is .Some(status) {
                     p.place.sweep()
-                    leave_as_told()
+                    leave(status)
+                }
+                if speaks && is_unheard() {
+                    leave(if p.first is .None { 0 } else { UNHEARD })
                 }
                 if p.first is .Some(first) && left_alone(first.1) {
                     p.place.sweep()
@@ -237,13 +247,14 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
                 }
                 continue(i + 1)
             }
-            heed(move console)
+            heed_no_more(move asked)
         }
         status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else { p.work(p.o, password, p.program) }
         done.close()
         std.tasks.Task.join_ok(move watch)
     }
     done.close_drain { move _n => () }
+    heed_no_more(move requests)
     end_in_order(if p.first is .Some(first) { .Some(first.0) } else { .None })
     status
 }

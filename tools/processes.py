@@ -48,7 +48,7 @@ def processes() -> dict[int, tuple[int, bool, float]]:
         more = kernel32.Process32FirstW(shot, ctypes.byref(entry))
         while more:
             # the others are not ours to ask, and there are many
-            if entry.name.lower().startswith("pdfblood") and (process := kernel32.OpenProcess(ALL_ACCESS, False, entry.pid)):
+            if entry.name.lower().startswith(("pdfblood", "python")) and (process := kernel32.OpenProcess(ALL_ACCESS, False, entry.pid)):
                 times = [ctypes.c_uint64() for _ in range(4)]
                 kernel32.GetProcessTimes(process, *map(ctypes.byref, times))
                 kernel32.CloseHandle(process)
@@ -108,6 +108,11 @@ def end(pid: int, by_fault: bool = False) -> None:
     else:
         # macOS keeps a report of every process that ends by a fault
         os.kill(pid, (signal.SIGUSR1 if sys.platform == "darwin" else signal.SIGSEGV) if by_fault else signal.SIGKILL)
+
+
+def end_softly(pid: int) -> None:
+    """Asks a process to end, as `kill` and time limits do. Windows has no such request."""
+    end(pid) if WINDOWS else os.kill(pid, signal.SIGTERM)
 
 
 def interrupt(p: subprocess.Popen) -> None:

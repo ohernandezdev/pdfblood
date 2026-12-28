@@ -41,6 +41,7 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn close(end: i32) -> i32 = "close"
     @target(os: "linux", os: "macos") fn read(end: i32, @ptr mut into: [u8], n: u64) -> i64 fails { std.os.Errno } = "read"
     @target(os: "linux", os: "macos") fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
+    @target(os: "linux", os: "macos") fn poll(@ptr mut set: [u32], n: u64, milliseconds: i32) -> i32 = "poll"
 
     @target(os: "linux") fn getrlimit(kind: i32, mut limit: AddressLimit) -> i32 = "getrlimit"
     @target(os: "linux") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
@@ -54,6 +55,7 @@ shareable extern service Processes {
     @target(os: "windows") fn set_handle(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
     @target(os: "windows") fn copy_handle(from: Option<Handle>, handle: u64, to: Option<Handle>, mut copy: u64, access: u32, inherit: i32, options: u32) -> i32 = "DuplicateHandle"
     @target(os: "windows") fn file_type(handle: u64) -> u32 = "GetFileType"
+    @target(os: "windows") fn query_file(handle: u64, @ptr mut status: [u64], @ptr mut info: [u64], size: u32, class: u32) -> i32 = "NtQueryInformationFile"
     @target(os: "windows") fn standard_handle(which: i32) -> Option<Handle> = "GetStdHandle"
     @target(os: "windows") fn read_file(handle: Option<Handle>, @ptr mut into: [u8], n: u32, mut got: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "ReadFile"
     @target(os: "windows") fn write_file(handle: Option<Handle>, @ptr from: [u8], n: u32, mut sent: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "WriteFile"
@@ -74,8 +76,9 @@ shareable extern service Processes {
 
 const INTERRUPTED: i32 = 4
 
-/// How the reading process ends at the ceiling. A fault ends it with 101.
+/// How the reading process ends at the ceiling, and when nobody can read the output. A fault ends it with 101.
 pub const AT_CEILING: i32 = 102
+pub const UNHEARD: i32 = 103
 const FAULT: i32 = 101
 
 /// How the reading process ended.
@@ -85,6 +88,7 @@ pub enum Ending {
     /// By a signal that is meant for the whole program.
     Stopped { signal: u8 },
     AtCeiling,
+    Unheard,
     Fault,
     /// The system does not say.
     Unknown,
@@ -169,6 +173,8 @@ pub fn wait_for(second: Second, orderly: bool) -> Ending needs { Processes } {
         .Fault
     } else if code == AT_CEILING {
         .AtCeiling
+    } else if code == UNHEARD {
+        .Unheard
     } else {
         .Status { code: code.to_u8() }
     }
@@ -189,52 +195,61 @@ pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
 }
 
-/// Lets hang-ups, interrupts and requests to end pass this process by. They end the first one, and this one asks `left_alone`.
-/// On Windows `watch_console` is for that.
-pub fn outlast_first() needs { Processes } {
-    if !(std.os.target() is .Windows) {
-        for number in [1i32, 2, 15] {
-            let _ = Processes.signal(number, 1)
-        }
+/// Keeps hang-ups, interrupts and requests to end from ending this process before it has cleared up: whoever has the value asks
+/// `told_to_end`. It cannot go from one thread to another, so the thread that asks calls this for itself, and the first thread too
+/// before there are others, which then leave these signals alone as well. On Windows all processes of a console are told, in any order, so this
+/// one must not wait for the first to go.
+pub fn heed_requests() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    let all: Vec<std.sys.Signal> = if std.os.target() is .Windows { [.Int, .Quit, .Term, .Hup] } else { [.Int, .Term, .Hup] }
+    let watched = try std.sys.Signals.open(all)
+    match move watched {
+        .Ok(w) => .Some(move w)
+        .Err(_) => .None
     }
 }
 
-/// On Windows, keeps Ctrl+C, Ctrl+Break and the end of the console from ending this process before it has cleared up. All
-/// processes of the console are told, in any order, so this one must not wait for the first to go.
-pub fn watch_console() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
-    if std.os.target() is .Windows {
-        let all: Vec<std.sys.Signal> = [.Int, .Quit, .Term, .Hup]
-        let watched = try std.sys.Signals.open(all)
-        return match move watched {
-            .Ok(w) => .Some(move w)
-            .Err(_) => .None
+/// The status to end with when somebody has asked this process to end.
+pub fn told_to_end(watched: Option<std.sys.SignalWatcher>) -> Option<i32> needs { std.sys.Signals } {
+    let .Some(w) = watched else { return .None }
+    let got = try std.sys.Signals.try_recv(w)
+    if got is .Ok(.Some(signal)) {
+        if std.os.target() is .Windows {
+            return .Some(CONTROL_C.to_i32())
         }
+        return .Some(if signal is .Int { 130 } else if signal is .Hup { 129 } else { 143 })
     }
     .None
 }
 
-/// Whether the console has told this process to end.
-pub fn told_to_end(watched: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
-    if watched is .Some(w) {
-        let got = try std.sys.Signals.try_recv(w)
-        return got is .Ok(.Some(_))
-    }
-    false
-}
-
-/// Ends this process as the console would have.
-pub fn leave_as_told() needs { Processes } {
-    leave(CONTROL_C.to_i32())
-}
-
-/// The end of `watch_console`.
-pub fn heed(move watched: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+/// The end of `heed_requests`.
+pub fn heed_no_more(move watched: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
     if move watched is .Some(w) {
         let closed = try std.sys.Signals.close(move w)
         if closed is .Err(_) {
             // this process is about to end
         }
     }
+}
+
+const POLL_ERROR: u32 = 0x8
+const POLL_HANG_UP: u32 = 0x10
+
+/// Whether nobody can read standard output any more. A process that computes for long and writes only then would not find out:
+/// when a program that waits for it is killed, it would go on for nobody.
+pub fn is_unheard() -> bool needs { Processes } {
+    if std.os.target() is .Windows {
+        if Processes.standard_handle(-11) is .Some(h) && Processes.file_type(h.raw) == PIPE_TYPE {
+            let status: [u64; 2] = [0, 0]
+            // FILE_PIPE_LOCAL_INFORMATION: ten numbers of four bytes, of which the ninth is the state of the pipe
+            let info: [u64; 5] = [0, 0, 0, 0, 0]
+            let known = Processes.query_file(h.raw, mut status, mut info, 40, FILE_PIPE_LOCAL)
+            return known == 0 && info[4] & 0xffff_ffff == PIPE_CLOSING
+        }
+        return false
+    }
+    // struct pollfd: the descriptor, then what is asked and what is answered in two bytes each
+    let set: [u32; 2] = [1, 0]
+    Processes.poll(mut set, 1, 0) > 0 && (set[1] >> 16) & (POLL_ERROR | POLL_HANG_UP) != 0
 }
 
 // ---- The pipe ----
@@ -429,6 +444,10 @@ const JOB_SPARE: u64 = 268_435_456
 const JOB_EVENTS: u32 = 7
 const EVENT_MEMORY: u32 = 9
 
+/// FilePipeLocalInformation, and FILE_PIPE_CLOSING_STATE: the other end is gone.
+const FILE_PIPE_LOCAL: u32 = 24
+const PIPE_CLOSING: u64 = 4
+
 const CONTROL_C: u32 = 0xc000_013a
 
 /// Windows gives handles in 64 bits, of which only the lower 32 count.
@@ -558,6 +577,8 @@ priv fn end_of(second: Second, orderly: bool) -> Ending needs { Processes } {
         .Status { code: code.to_u8() }
     } else if short || code == AT_CEILING.to_u32() {
         .AtCeiling
+    } else if code == UNHEARD.to_u32() {
+        .Unheard
     } else {
         .Fault
     }

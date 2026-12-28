@@ -14,7 +14,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, end, go_on, may_link, pause, processes, second_process
+from processes import BIN, ROOT, WINDOWS, end, end_softly, go_on, may_link, pause, processes, second_process
 
 WORK = ROOT / "build" / "cli"
 
@@ -334,6 +334,64 @@ def faults() -> None:
         check("the second process ends with the first", False, pid)
 
 
+def abandoned() -> None:
+    """Whoever waits for the program may go in many ways; both processes end then, also in the middle of a long computation."""
+    words = lambda n: stream(zlib.compress(b"BT /F1 2 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%d) Tj " % (i * 7 % 200, i * 13 % 199, i % 97) for i in range(n)) + b"ET"), b"/Filter /FlateDecode ")
+    # neither writes anything before all of it is read
+    long = write("abandoned.pdf", document([words(200_000)] * 60))
+    fields = 4000
+    kids = b" ".join(b"%d 0 R" % (5 + i) for i in range(fields))
+    form = write("abandoned-form.pdf", pdf([b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [%s] /DA (/Helv 0 Tf 0 g) >> >>" % kids, b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                                            b"<< /Type /Page /Parent 2 0 R /Annots [%s] >>" % kids, b"<< >>"]
+                                           + [b"<< /FT /Tx /T (f%d) /Type /Annot /Subtype /Widget /Rect [1 1 9 9] /P 3 0 R >>" % i for i in range(fields)]))
+    commands = {"read": ["read", long, "--find", "nowhere"], "merge": ["merge", *[long, form] * 150, "-o", "-"], "text": ["text", "--layout", "--jobs", "1", long]}
+    # a program between, as `time` and shells are, is all that gets the signal
+    between = [sys.executable, "-c", "import subprocess, sys; subprocess.call(sys.argv[1:])"]
+    ways = {
+        "a request": lambda p, first, second: end_softly(first), "a kill": lambda p, first, second: end(first),
+        "a request to the second": lambda p, first, second: end_softly(second), "a closed pipe": lambda p, first, second: p.stdout.close(),
+        "a kill of the program between": lambda p, first, second: (end(p.pid), p.stdout.close()),
+    }
+    env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
+    slowest = 0.0
+    for name, command in commands.items():
+        for way, stop in ways.items():
+            p = subprocess.Popen([*(between if "between" in way else []), BIN, *command], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+            first = p.pid
+            for _ in range(2000):
+                now = processes()
+                if "between" not in way:
+                    break
+                first = next((pid for pid, (parent, _, _) in now.items() if parent == p.pid), 0)
+                if first:
+                    break
+                time.sleep(0.002)
+            second = second_process(first, 0.05)
+            check(f"{name} is still at work, {way}", second is not None, (first, processes().get(first)))
+            stop(p, first, second)
+            began = time.time()
+            runs = lambda pid: processes().get(pid, (0, False, 0))[1]
+            while (runs(first) or runs(second)) and time.time() - began < 5:
+                time.sleep(0.005)
+            took = time.time() - began
+            slowest = max(slowest, took)
+            left = [pid for pid in (first, second) if runs(pid)]
+            for pid in left:
+                end(pid)
+            if not p.stdout.closed:
+                p.stdout.close()
+            p.wait(10)
+            check(f"{name} ends after {way}", not left and took < 1.5, (left, took))
+    # what goes to a file is wanted, whoever listens to what is said about it
+    out = WORK / "unheard.pdf"
+    out.unlink(missing_ok=True)
+    p = subprocess.Popen([BIN, "merge", *[long] * 40, "-o", str(out)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    p.stdout.close()
+    p.wait(60)
+    check("a file is made though nobody listens", out.exists(), p.returncode)
+    print(f"abandoned: the slowest took {slowest:.2f} s to end")
+
+
 def unreadable(folder: pathlib.Path) -> None:
     """Why a file cannot be read, with its name, and what to try as a plain line."""
     (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
@@ -612,6 +670,7 @@ def main() -> None:
     faults()
     halves()
     blame()
+    abandoned()
     print(f"cli tests: {passed} passed")
 
 
