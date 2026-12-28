@@ -483,6 +483,9 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
             dx, dy = i.get("move", [0, 0])
             c.stack.append(("layer", c.px, i["opacity"]))
             c.px = c.px.copy()
+        elif k == "scale":
+            # wide content on paper: test and reference are compared before they are made smaller
+            c.stack.append(("clip", c.clip))
         elif k == "end" and c.stack:
             top = c.stack.pop()
             if top[0] == "clip":

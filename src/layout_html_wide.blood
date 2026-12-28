@@ -1,0 +1,101 @@
+// Content wider than the page. Browsers then lay the document out again on a larger area, and print that area smaller. Measured in
+// Chromium: the widest overflow to the right of any page counts, from boxes that are not empty and from text, transformed as
+// they are painted; not from fixed boxes, margins, shadows and outlines, nor what a box on the way cuts off.
+namespace pdfblood.html
+
+/// Nothing is made smaller than this; what still sticks out of the paper is lost.
+pub const MOST_SHRINK: f64 = 1.5
+
+/// The rectangle around what counts, from its left, top, right and bottom edge. Nothing when the right edge is left of the left one.
+@derive(Copy)
+priv struct Bounds {
+    x0: f64 = 1.0e30
+    y0: f64 = 1.0e30
+    x1: f64 = -1.0e30
+    y1: f64 = -1.0e30
+}
+
+priv fn Bounds.is_empty(a: Bounds) -> bool {
+    !(a.x1 > a.x0)
+}
+
+priv fn Bounds.with(a: Bounds, b: Bounds, x: f64, y: f64) -> Bounds {
+    if b.is_empty() {
+        return a
+    }
+    Bounds { x0: std.f64.min(a.x0, b.x0 + x), y0: std.f64.min(a.y0, b.y0 + y), x1: std.f64.max(a.x1, b.x1 + x), y1: std.f64.max(a.y1, b.y1 + y) }
+}
+
+/// How far to the right the document reaches on its strip. With `seen` only text and pictures count.
+pub fn Layout.widest(l: Layout, s: Styles, seen: bool) -> f64 {
+    let all = l.span_of(s, l.root, seen)
+    for p in l.placed {
+        if !p.fixed && !l.is_cut_off(s, p.box) {
+            all = all.with(l.span_of(s, p.frag, seen), p.x, p.y)
+        }
+    }
+    if all.is_empty() { 0.0 } else { all.x1 }
+}
+
+/// A box around it, of those that it is placed against, cuts off its overflow or is fixed.
+priv fn Layout.is_cut_off(l: Layout, s: Styles, b: u32) -> bool {
+    let at = b
+    loop {
+        let box = l.boxes[at.to_u64()]
+        at = if box.flags & LAY_OUT != 0 && box.holder & HOLDER_INLINE == 0 { box.holder } else { box.parent }
+        if at == 0 {
+            return false
+        }
+        if l.cuts_overflow(s, at) || l.boxes[at.to_u64()].flags & LAY_FIXED != 0 {
+            return true
+        }
+    }
+}
+
+priv fn Layout.span_of(l: Layout, s: Styles, f: u32, seen: bool) -> Bounds {
+    let frag = l.frags[f.to_u64()]
+    let w = frag.w.to_f64()
+    let own = Bounds { x0: 0.0, y0: 0.0, x1: w, y1: frag.h }
+    if frag.kind == .Text {
+        return own
+    }
+    if frag.kind is .Out | .Rule | .Again {
+        return Bounds {}
+    }
+    let out = Bounds {}
+    if frag.kind == .Inline {
+        if !seen && frag.h > 0.0 {
+            out = own
+        }
+        return out
+    }
+    let box: u32 = if frag.kind == .Box { frag.of } else { 0 }
+    if box != 0 {
+        if frag.h > 0.0 && (!seen || l.boxes[box.to_u64()].kind == .Picture) {
+            out = own
+        }
+    }
+    if box == 0 || !l.cuts_overflow(s, box) {
+        for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+            let kid = l.kids[k]
+            out = out.with(l.span_of(s, kid.frag, seen), kid.x.to_f64(), kid.y)
+        }
+    } else if seen && w > 0.0 {
+        // what shows of it is inside its box
+        out = own
+    }
+    if box != 0 && l.boxes[box.to_u64()].style != 0 && !out.is_empty() {
+        let g = s.ground(l.style(s, box))
+        if g.transform_count > 0 {
+            let m = s.transform_matrix(g, Rect { x: 0.0, y: 0.0, w: frag.w, h: frag.h.to_f32() })
+            let turned = Bounds {}
+            for (x, y) in [(out.x0, out.y0), (out.x1, out.y0), (out.x0, out.y1), (out.x1, out.y1)] {
+                let px = x * m.a + y * m.c + m.e
+                let py = x * m.b + y * m.d + m.f
+                turned = Bounds { x0: std.f64.min(turned.x0, px), y0: std.f64.min(turned.y0, py), x1: std.f64.max(turned.x1, px), y1: std.f64.max(turned.y1, py) }
+            }
+            out = turned
+        }
+    }
+    out
+}
