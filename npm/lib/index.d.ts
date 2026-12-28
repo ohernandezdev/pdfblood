@@ -449,7 +449,7 @@ export function readForm(source: Source, options?: RunOptions): Promise<Form>
 
 export interface FillOptions extends RunOptions {
   /** A TrueType file for letters that the fonts of the form do not have. */
-  font?: string | URL | undefined
+  font?: string | URL | Uint8Array | ArrayBuffer | undefined
   /** Makes the fields part of the page. */
   flatten?: boolean | undefined
 }
@@ -469,6 +469,10 @@ export interface HtmlOptions {
   base?: string | URL | undefined
   /** More folders that the page may read files from. */
   allow?: string | URL | Iterable<string | URL> | undefined
+  /** Files of the page by their names, as bytes or as text: `{ 'style.css': css, 'images/logo.png': bytes }`. They take the place of `base`. */
+  files?: Record<string, string | Uint8Array | ArrayBuffer> | undefined
+  /** Fonts as bytes, instead of those of the computer: the page names them by their families. */
+  fonts?: Iterable<Uint8Array | ArrayBuffer> | undefined
 }
 
 /** A PDF from a page of HTML and CSS: the page itself, or `{ file: 'invoice.html' }`. Scripts do not run, and nothing comes

@@ -17,7 +17,9 @@ const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts 
  * @param {ReturnType<typeof import('./run.js')>} runs
  * @param {(pages: PageSpec) => string} pagesOf
  */
-module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }, pagesOf) => {
+module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere }, pagesOf) => {
+  const encoder = new TextEncoder()
+
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
   class Call {
     /** @param {RunOptions} options */
@@ -28,6 +30,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       /** @type {string | null} */
       this.folder = null
       this.held = 0
+      /** @type {string | null} the folder with the fonts that the caller gave */
+      this.fonts = null
       /** @type {((text: string) => string) | null} puts a message into the words of this library */
       this.explain = null
     }
@@ -41,8 +45,22 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     /** @param {Uint8Array} data @param {string} name */
     async hold (data, name) {
       const file = await this.place(name)
+      await fs.promises.mkdir(path.dirname(file), { recursive: true })
       await fs.promises.writeFile(file, data)
       return file
+    }
+
+    /** Files that the caller gives as bytes, in a folder of their own; its path.
+     * @param {string} folder @param {Iterable<[string, unknown]>} files @param {string} what */
+    async holdAll (folder, files, what) {
+      for (const [name, data] of files) {
+        const parts = name.split('/')
+        if (name.includes('\0') || name.includes('\\') || parts.some((part) => part === '' || part === '.' || part === '..' || part.includes(':'))) {
+          throw new UsageError(`${what}: '${name}' is no name inside a folder, such as 'images/logo.png'`, 'usage')
+        }
+        await this.hold(bytesOf(data, `${what}: '${name}'`), path.join(folder, ...parts))
+      }
+      return await this.place(folder)
     }
 
     /** @param {unknown} source */
@@ -63,7 +81,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     async run (args, lost) {
       const { signal, password } = this.options
       signal?.throwIfAborted()
-      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes: true })
+      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes: true, fonts: this.fonts })
       const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
@@ -82,6 +100,17 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       return { out: done.out, messages: messagesOf(done.said, lost) }
     }
   }
+
+  /** What a file holds, given as bytes or as text. @param {unknown} data @param {string} what @returns {Uint8Array} */
+  function bytesOf (data, what) {
+    if (typeof data === 'string') return encoder.encode(data)
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    if (Object.prototype.toString.call(data) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (data))
+    throw new TypeError(`${what} is given as bytes, or as text`)
+  }
+
+  /** @param {unknown} value */
+  const isPath = (value) => typeof value === 'string' || value instanceof URL
 
   /** @template T @param {RunOptions} options @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[] }>} work */
   async function calling (options, work) {
@@ -120,7 +149,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       const file = await call.source(source)
       const into = full ?? await call.place('new')
       const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])])
-      const value = fromJson(out.toString('utf8'))[list]
+      const value = fromJson(textOf(out))[list]
       for (const one of value) {
         // in the JSON, odd characters of the caller's own folder are written as escapes; the name of a file has none
         const name = one[key] === null ? null : path.basename(one[key])
@@ -190,18 +219,20 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   async function readForm (source, options = {}) {
     return await calling(options, async (call) => {
       const { out, messages } = await call.run(['form', await call.source(source), '--json'])
-      return { value: fromJson(out.toString('utf8')), messages }
+      return { value: fromJson(textOf(out)), messages }
     })
   }
 
-  /** @param {Source} source @param {object | null | undefined} values @param {RunOptions & Output & { font?: string | URL | undefined, flatten?: boolean | undefined }} [options] */
+  /** @param {Source} source @param {object | null | undefined} values @param {RunOptions & Output & { font?: string | URL | Uint8Array | ArrayBuffer | undefined, flatten?: boolean | undefined }} [options] */
   async function fillForm (source, values, options = {}) {
     const args = options.flatten ? ['--flatten'] : []
-    if (options.font !== undefined) args.push('--font', path.resolve(pathOf(options.font, 'font')))
+    const { font } = options
+    if (isPath(font)) args.push('--font', path.resolve(pathOf(font, 'font')))
     // not as arguments, which every user of the computer can read
-    const data = values === undefined || values === null ? null : Buffer.from(JSON.stringify(values))
+    const data = values === undefined || values === null ? null : encoder.encode(JSON.stringify(values))
     return await write(options, async (call) => {
       const file = await call.source(source)
+      if (font !== undefined && !isPath(font)) args.push('--font', await call.hold(bytesOf(font, 'font'), 'font.ttf'))
       if (data === null) return ['form', file, ...args]
       if (call.input === null) {
         call.input = data
@@ -211,22 +242,28 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     })
   }
 
+  /** A collection of fonts is known by its first letters, and looked for by the ending of its name. @param {unknown} font */
+  function fontEnding (font) {
+    return textOf(bytesOf(font, 'fonts').subarray(0, 4)) === 'ttcf' ? 'ttc' : 'ttf'
+  }
+
   /** @param {string | Uint8Array | { file: string | URL }} page @param {RunOptions & Output & import('./index').HtmlOptions} [options] */
   async function fromHtml (page, options = {}) {
     if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
-    const { paper, landscape, margin, base, allow } = options
+    const { paper, landscape, margin, base, allow, files, fonts } = options
     /** @type {Source} */
-    const source = typeof page === 'string' ? Buffer.from(page) : 'file' in page ? page.file : page
+    const source = typeof page === 'string' ? encoder.encode(page) : 'file' in page ? page.file : page
+    if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
     /** @type {string[]} */
     const args = []
     if (paper !== undefined) args.push('--paper', paper)
     if (landscape) args.push('--landscape')
     if (margin !== undefined) args.push('--margin', margin)
     // A page that is not a file has no folder. Without one that the caller names it gets none, not the one this process
-    // happens to be in: nothing can lie below something that is a file itself.
-    const nowhere = base === undefined && !(typeof page === 'object' && 'file' in page)
+    // happens to be in.
+    const lost = base === undefined && files === undefined && !(typeof page === 'object' && 'file' in page)
     if (base !== undefined) args.push('--base', path.resolve(pathOf(base, 'base')))
-    else if (nowhere) args.push('--base', path.join(process.execPath, 'none'))
+    else if (lost) args.push('--base', nowhere)
     for (const folder of allow === undefined ? [] : typeof allow === 'string' || allow instanceof URL ? [allow] : allow) args.push('--allow', path.resolve(pathOf(folder, 'allow')))
     /** @type {import('./index').Message[]} */
     const more = []
@@ -234,8 +271,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       const file = await call.source(source)
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
-      if (waitsForScripts(Buffer.from(text.buffer, text.byteOffset, text.byteLength).toString('utf8'))) more.push({ partial: true, code: null, text: FINISH_FIRST })
-      if (nowhere) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
+      if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })
+      if (files !== undefined) args.push('--base', await call.holdAll('page', Object.entries(files), 'files'))
+      if (fonts !== undefined) call.fonts = await call.holdAll('fonts', [...fonts].map((font, i) => [`${i}.${fontEnding(font)}`, font]), 'fonts')
+      if (lost) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
       return ['from-html', file, ...args]
     }, 'warning', more)
   }
@@ -250,7 +289,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     if (maxBytes !== undefined) args.push('--max-bytes', String(maxBytes))
     return await calling(options, async (call) => {
       const { out, messages } = await call.run(['read', await call.source(source), ...args])
-      return { value: out.toString('utf8'), messages }
+      return { value: textOf(out), messages }
     })
   }
 

@@ -43,11 +43,11 @@ const inOurWords = (text) => text.replace(OPTION, (all, name) => name === undefi
 /** @param {string} name */
 const camel = (name) => name.replace(/[-_]([a-z])/g, (_, letter) => letter.toUpperCase())
 
-/** @param {Buffer} errors @returns {Said[]} */
+/** @param {string} errors @returns {Said[]} */
 function parse (errors) {
   const found = []
   if (errors.length > 0) {
-    for (const line of errors.toString('utf8').split(/\r?\n/)) {
+    for (const line of errors.split(/\r?\n/)) {
       const match = LINE.exec(line)
       if (match) found.push({ kind: /** @type {string} */ (match[1]), code: /** @type {ErrorCode | undefined} */ (match[2]) ?? null, text: inOurWords(/** @type {string} */ (match[3])) })
     }

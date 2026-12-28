@@ -69,7 +69,7 @@ function settingsOf (settings) {
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
-  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll } = runs
+  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf } = runs
 
   /** Runs the program on one file, and keeps what is needed to do that seldom. */
   class File {
@@ -152,7 +152,7 @@ module.exports = (runs) => {
         }
       })
       this.tell(messagesOf(said))
-      return out.toString('utf8')
+      return textOf(out)
     }
 
     /** What the program gave for one page. With `afterPrevious`, by one that knows how the page before ended.

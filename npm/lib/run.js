@@ -62,10 +62,11 @@ module.exports = (node) => {
   class Run {
     /**
      * @param {string[]} args
-     * @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean }} [options] `writes`: it makes files, and
-     *   is asked to end instead of being killed, so that it can take back what it has begun
+     * @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null }} [options] `writes`:
+     *   it makes files, and is asked to end instead of being killed, so that it can take back what it has begun; `fonts`: a folder that
+     *   takes the place of the fonts of the computer
      */
-    constructor (args, { input = null, password, writes = false } = {}) {
+    constructor (args, { input = null, password, writes = false, fonts = null } = {}) {
       this.writes = writes
       this.ended = false
       this.held = true
@@ -93,6 +94,7 @@ module.exports = (node) => {
         if (password.includes('\0')) throw errorOf('encrypted', 'the password does not open the document')
         env.PDFBLOOD_PASSWORD = password
       }
+      if (fonts !== null) env.PDFBLOOD_FONTS = fonts
       if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       const program = findProgram()
       try {
@@ -175,7 +177,7 @@ module.exports = (node) => {
       this.parts = []
       for (let part = await this.more(); part !== null; part = await this.more()) parts.push(part)
       if (this.failure) throw this.failure
-      return { out: joined(parts), said: parse(Buffer.concat(this.errors)), status: this.status, signal: this.signal }
+      return { out: joined(parts), said: parse(Buffer.concat(this.errors).toString('utf8')), status: this.status, signal: this.signal }
     }
 
     /** Whether this process waits for it. One that has read ahead must not keep a process alive that is done.
@@ -329,5 +331,10 @@ module.exports = (node) => {
     return [...seen.values()]
   }
 
-  return { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }
+  /** @param {Uint8Array} bytes */
+  const textOf = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+  /** A folder that is not there and never will be: nothing can lie below something that is a file itself. */
+  const nowhere = path.join(process.execPath, 'none')
+
+  return { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere }
 }
