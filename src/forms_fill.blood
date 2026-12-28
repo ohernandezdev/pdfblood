@@ -869,17 +869,27 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
     }
     for p in 0..tree.pages.len() {
         let page = tree.pages[p]
-        let number = free_number(mut doc, page)
         let list = doc.get(page.dict, "Annots")
         let count = std.num.min(doc.objs.array_len(list), MAX_ANNOTATIONS)
         let kept: Vec<u8> = [ '[' ]
         let content: Vec<u8> = []
         let names: Vec<(str, u32)> = []
         let any = false
-        // pages can share one list
-        if !l.pay(100 * count) {
+        if count == 0 {
+            continue
+        }
+        // pages can share one list of annotations, one of content and one of drawings; what is written of them is paid for
+        // below, page by page
+        let own = doc.resolve(page.resources)
+        let shared = count + doc.objs.array_len(doc.get(page.dict, "Contents")) + doc.objs.dict_len(doc.get(own, "XObject"))
+        for i in 0..doc.objs.dict_len(own) {
+            // what stands in the resources themselves is written out for each page
+            shared += 1 + doc.objs.dict_len(doc.objs.dict_value(own, i))
+        }
+        if !l.pay(100 * shared) {
             return
         }
+        let number = free_number(mut doc, page)
         // what stays an annotation is shown over the page, so what lies on top of that has to be one too
         let below: Vec<Box4> = []
         for i in 0..count {
@@ -933,6 +943,9 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
             put(mut content, " cm /$name Do Q\n")
             names.push((name, found.0))
         }
+        if !l.pay(kept.len() + content.len()) {
+            return
+        }
         if !any {
             continue
         }
@@ -971,6 +984,9 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
         }
         put_ref(mut parts, tail)
         parts.push(']')
+        if !l.pay(parts.len()) {
+            return
+        }
         l.c.set(page.num, "Contents", parts.view_of())
         l.add_names(mut doc, page, names)
     }
@@ -1031,7 +1047,9 @@ priv fn Filler.add_names(mut l: Filler, mut doc: Document, page: PageRef, names:
         put_ref(mut body, n.1)
     }
     put(mut body, ">>>>")
-    l.c.set(page.num, "Resources", body.view_of())
+    if l.pay(body.len()) {
+        l.c.set(page.num, "Resources", body.view_of())
+    }
 }
 
 /// The form that shows a widget as it is now, and where it goes.
