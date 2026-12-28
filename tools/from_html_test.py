@@ -239,9 +239,10 @@ def main() -> None:
 
         photo = (ROOT / "tests/paint/photo.jpg").read_bytes()
         tile = (ROOT / "tests/paint/tile.png").read_bytes()
-        for name, data in (("jpg", photo), ("png", tile), ("gif", html_fuzz.files()["gif"][0])):
+        for name, data in (("jpg", photo), ("png", tile), ("gif", html_fuzz.files()["gif"][0]), *(("webp", d) for d in html_fuzz.files()["webp"])):
             (folder / f"good.{name}").write_bytes(data)
-            (folder / f"cut.{name}").write_bytes(data[: len(data) * 2 // 3])
+            # of so small a WebP the first row comes near the end
+            (folder / f"cut.{name}").write_bytes(data[: len(data) * 19 // 20 if name == "webp" else len(data) * 2 // 3])
             (folder / f"broken.{name}").write_bytes(data[:40] + b"\0" * 40)
             p = Page(binary, folder, f"<img src=good.{name}>", f"good {name}")
             p.check("it goes in without a word", p.status == 0 and not p.said and b"/Subtype/Image" in p.content + p.raw)

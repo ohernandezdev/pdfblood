@@ -701,6 +701,7 @@ def main() -> None:
         ),
         ("Arimo and Noto Sans Symbols 2 (SIL Open Font License 1.1)", (ROOT / "third_party" / "fonts.txt").read_text()),
         ("Brotli: static dictionary and word transformations (RFC 7932, Simplified BSD License)", (ROOT / "third_party" / "brotli.txt").read_text()),
+        ("WebP: probabilities and quantizer steps of VP8 (RFC 6386, 3-clause BSD License)", (ROOT / "third_party" / "webp.txt").read_text()),
         ("Unicode data: normalisation tables, character properties, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("WHATWG: named character references and single-byte encodings (HTML and Encoding standards)", (ROOT / "third_party" / "whatwg.txt").read_text()),
         ("Blood standard library", (ROOT / "third_party" / "blood.txt").read_text()),

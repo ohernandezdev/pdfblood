@@ -8,12 +8,14 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from processes import BIN, ROOT, WINDOWS, interrupt, may_link  # noqa: E402
@@ -56,6 +58,48 @@ def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
 
 
+def wrong_widths(data):
+    """Compares the widths that the fonts of a file of ours have in the PDF with those in the TrueType files in it. Returns those that
+    differ by more than a thousandth of the size, the most that PDF/UA and PDF/A allow, and how many were compared."""
+    objects = {}
+    streams = {}
+    for m in re.finditer(rb"(\d+) 0 obj\s*(<<.*?>>)\s*stream\r?\n", data, re.S):
+        inside = data[m.end():m.end() + int(re.search(rb"/Length (\d+)", m[2])[1])]
+        streams[int(m[1])] = zlib.decompress(inside) if b"/FlateDecode" in m[2] else inside
+        if b"/ObjStm" in m[2]:
+            body = streams[int(m[1])]
+            first = int(re.search(rb"/First (\d+)", m[2])[1])
+            heads = [int(x) for x in body[:first].split()]
+            ends = heads[3::2] + [len(body) - first]
+            for number, start, end in zip(heads[::2], heads[1::2], ends):
+                objects[number] = body[first + start:first + end]
+    wrong, count = [], 0
+    for head in objects.values():
+        if b"/Type0" not in head:
+            continue
+        body = objects[int(re.search(rb"/DescendantFonts\[(\d+) 0 R", head)[1])]
+        if b"/CIDFontType2" not in body:
+            continue
+        # behind the glyphs with a text stand the parts that some are made of
+        used = [int(x, 16) for x in re.findall(rb"\n<(\w{4})><", streams[int(re.search(rb"/ToUnicode (\d+) 0 R", head)[1])]) if x != b"0000"]
+        descriptor = objects[int(re.search(rb"/FontDescriptor (\d+) 0 R", body)[1])]
+        font = streams[int(re.search(rb"/FontFile2 (\d+) 0 R", descriptor)[1])]
+        tables = {font[12 + 16 * i:16 + 16 * i]: int.from_bytes(font[20 + 16 * i:24 + 16 * i], "big") for i in range(font[5])}
+        em = int.from_bytes(font[tables[b"head"] + 18:tables[b"head"] + 20], "big")
+        usual = re.search(rb"/DW ([\d.]+)", body)
+        widths = dict.fromkeys(used, float(usual[1]) if usual else 1000.0)
+        for start, row in re.findall(rb"(\d+)\[([^\]]*)\]", body.split(b"/W[")[1]):
+            widths.update(enumerate(map(float, row.split()), int(start)))
+        for glyph in used:
+            width = widths[glyph]
+            at = tables[b"hmtx"] + 4 * glyph
+            own = int.from_bytes(font[at:at + 2], "big") * 1000 / em
+            count += 1
+            if abs(width - own) > 1:
+                wrong.append((glyph, width, own))
+    return wrong, count
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=BIN)
@@ -75,6 +119,8 @@ def main():
             if done.returncode:
                 continue
             check(name, json.loads(done.stdout)["bytes"] == out.stat().st_size, "the size told is not that of the file")
+            wrong, count = wrong_widths(out.read_bytes())
+            check(f"widths in {name}", not wrong and count > 0, (count, wrong[:5]))
             text = run(args.binary, "text", out).stdout.decode()
             at = 0
             for t in texts:
@@ -258,6 +304,20 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
+        good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
+        out = folder / "tagged.pdf"
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", data=good)
+        check("no tags unless asked for", done.returncode == 0 and b"StructTreeRoot" not in out.read_bytes() and b"pdfuaid" not in out.read_bytes())
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", "--pdf-ua", data=good)
+        said = done.stderr.decode()
+        check("PDF/UA", done.returncode == 0 and b"<pdfuaid:part>1<" in out.read_bytes() and b"<rdf:li xml:lang=\"x-default\">A title<" in out.read_bytes() and "numbered by their depth" in said, said)
+        out.unlink()
+        done = run(args.binary, "from-html", "-", "-o", out, "--pdf-ua", data=b"<html lang='en, id'><p>x</p>\n<svg width=9 height=9></svg>")
+        said = done.stderr.decode()
+        check("what PDF/UA lacks", done.returncode == 4 and not out.exists() and "no title" in said and "language" in said and "(line 2)" in said and "nothing was written" in said, said)
+        done = run(args.binary, "from-html", "-", "-o", out, "--tagged", data=b"<p>x</p><svg width=9 height=9></svg>")
+        check("tags without all that", done.returncode == 0 and out.exists() and not done.stderr, done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)

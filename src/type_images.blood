@@ -10,7 +10,7 @@ pub struct ImageSize {
 }
 
 @derive(Copy, Eq)
-pub enum ImageKind { None, Png, Jpeg, Gif, Svg }
+pub enum ImageKind { None, Png, Jpeg, Gif, Webp, Svg }
 
 /// A picture in SVG: a document of its own, with its own styles. `root` is its `<svg>` element.
 pub struct Drawing {
@@ -30,9 +30,27 @@ pub struct Images {
     /// For each JPEG, how much of its file is the picture, and a mended file that stands for it when it was damaged.
     ends: Vec<u64> = [0]
     mended: Vec<Vec<u8>> = [[]]
+    /// Places that pictures of the document may still have beyond what the size of their files makes likely.
+    room: u64 = MOST_EMPTY_PLACES
 }
 
-/// Takes in a resource of the loader that a page uses as a picture: PNG, JPEG, GIF or SVG by its content. 0 and a note when it cannot
+/// A GIF or a WebP of one colour is a few bytes long however large it is. These many places may come out of nothing in a document, and
+/// for each byte of a file so many are believed: more than either packing reaches in pictures of something.
+priv const MOST_EMPTY_PLACES: u64 = 40_000_000
+priv const PLACES_PER_BYTE: u64 = 4000
+
+/// Whether a picture of this size may come from a file of `len` bytes.
+priv fn Images.has_room(mut im: Images, w: u32, h: u32, len: u64) -> bool {
+    let places = w.to_u64() * h.to_u64()
+    let more = places - std.num.min(places, PLACES_PER_BYTE * len)
+    if places > MOST_PIXELS || more > im.room {
+        return false
+    }
+    im.room -= more
+    true
+}
+
+/// Takes in a resource of the loader that a page uses as a picture: PNG, JPEG, GIF, WebP or SVG by its content. 0 and a note when it cannot
 /// be shown. The same resource gives the same number.
 pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Notes) -> u32 {
     if resource == 0 {
@@ -46,7 +64,7 @@ pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Note
     let d = loader.bytes(resource)
     let size = ImageSize {}
     let kind = ImageKind.None
-    let why: str = "is not a picture that can be shown: PNG, JPEG, GIF and SVG are"
+    let why: str = "is not a picture that can be shown: PNG, JPEG, GIF, WebP and SVG are"
     let drawing: u32 = 0
     let end: u64 = d.len()
     let mended: Vec<u8> = []
@@ -67,7 +85,18 @@ pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Note
         }
         size = if h.turn >= 5 { pixels(h.height, h.width) } else { pixels(h.width, h.height) }
     } else if gif_head(d) is .Some(h) {
-        kind = .Gif
+        if im.has_room(h.width, h.height, d.len()) {
+            kind = .Gif
+        } else {
+            why = "is too large for what is in its file"
+        }
+        size = pixels(h.width, h.height)
+    } else if pdfblood.webp.read_head(d) is .Some(h) {
+        if im.has_room(h.width, h.height, d.len()) {
+            kind = .Webp
+        } else {
+            why = "is too large for what is in its file"
+        }
         size = pixels(h.width, h.height)
     } else if read_drawing(d) is .Some(r) {
         kind = .Svg
@@ -80,7 +109,7 @@ pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Note
     } else if d.len() >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F' {
         why = "is damaged"
     } else if d.len() >= 12 && std.bytes.eq(d[8..12], b"WEBP") {
-        why = "is WebP, which is not supported"
+        why = "is damaged"
     } else if d.len() >= 12 && std.bytes.eq(d[4..11], b"ftypavi") {
         why = "is AVIF, which is not supported"
     }

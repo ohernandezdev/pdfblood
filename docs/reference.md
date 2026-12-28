@@ -68,7 +68,7 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -525,7 +525,7 @@ place of a file that the page uses, not even with `--force`.
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG, GIF and SVG, with HTML inside it (`foreignObject`).
+transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 
 - Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of A4 or of `--paper`, less
   the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
@@ -541,7 +541,7 @@ transforms; PNG, JPEG, GIF and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
-- Not supported: scripts, frames, filters, blend modes, pictures as borders, `text-wrap: balance`. The readings of
+- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds
@@ -562,9 +562,20 @@ Installed fonts are those of all users and those that you installed for yourself
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
 
-**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF and SVG pictures inside it. Of a GIF the first frame is shown. A picture in SVG has to hold what it shows, in
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
-supported: WebP, AVIF, and in SVG filters and `<use>` of another file.
+supported: AVIF, and in SVG filters and `<use>` of another file.
+
+**For screen readers.** `--tagged` writes the structure of the page into the PDF: headings, paragraphs, lists, tables with their head cells, links, quotations,
+code, pictures with their `alt`, fields of forms with their names, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
+borders, heads of tables that come again and pictures with an empty `alt` are marked as decoration. A table that only places things side by side is read cell by
+cell and not told as a table, by the rules that browsers use; `role=presentation` says so for sure.
+
+`--pdf-ua` does the same and makes a PDF/UA-1 file, the standard that laws on accessibility ask for. The page has to have a `<title>`, a language
+(`<html lang="en">`) and an `alt` for each picture. When something lacks, each thing is said with its line, nothing is written and the exit status is 4. Headings are
+numbered by their depth, as the standard has no gaps between levels. The words of an `alt` and the order of the page remain for a person to judge.
+
+A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

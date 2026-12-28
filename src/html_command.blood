@@ -5,7 +5,7 @@ const HTML_FORM: str = "pdfblood from-html FILE.html -o out.pdf"
 
 pub const HTML_HELP: str = """
     usage: pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS]
-                              [--base DIR] [--allow DIR]...
+                              [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua]
 
     Makes a PDF from a page of HTML and CSS: an invoice, a report, a letter. No browser, no scripts, no network.
 
@@ -14,6 +14,8 @@ pub const HTML_HELP: str = """
       --margin LENGTHS       one to four lengths as in CSS: 20mm, or '20mm 15mm'
       --allow DIR            lets the page use the files in one more folder; can be given again. Without it only its
                              own folder and those below it are read
+      --tagged               with the structure of the page, for screen readers: headings, lists, tables, links
+      --pdf-ua               the same, and keeps to PDF/UA-1; refuses a page that lacks what this needs
       --base DIR             where relative addresses begin (default: the folder of the page)
       -o, --output FILE      the new file; - is standard output
       --force                replace a file that is there; one that the page uses is never changed
@@ -31,6 +33,7 @@ pub struct HtmlOptions {
     replace: bool = false
     json: bool = false
     page: html.PageOptions = html.PageOptions {}
+    accessible: bool = false
     max_memory: Option<u64> = Option.None
 }
 
@@ -128,6 +131,15 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
         }
         if arg == "--landscape" {
             turned = true
+            continue
+        }
+        if arg == "--tagged" {
+            o.page.tags = true
+            continue
+        }
+        if arg == "--pdf-ua" {
+            o.page.tags = true
+            o.accessible = true
             continue
         }
         let valued: [str; 7] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory"]
@@ -300,6 +312,15 @@ priv fn Guard.spare_inputs(g: Guard, files: Vec<std.sys.Stat>, o: HtmlOptions) n
     }
 }
 
+/// Says what a page lacks for `--pdf-ua`, and that nothing is written.
+priv fn refuse_page(lacks: html.Notes) -> PdfError needs { std.sys.Stdio } {
+    let err = std.bytes.Bytes.new()
+    let said: Vec<str> = []
+    let _ = note_lines(lacks, mut err, mut said)
+    write_errors(err.view_of())
+    PdfError.new(.UnsupportedFeature, "this page cannot be a PDF/UA file as it is; nothing was written. '--tagged' writes it with its structure all the same")
+}
+
 priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
     let input = o.input()
     let data = std.bytes.Bytes.new()
@@ -318,9 +339,34 @@ priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.St
         fail PdfError.new(.LimitExceeded, "this page would make more than 100000 pages of paper; nothing was written")
     }
     let count = pages.pages.len()
+    if o.page.tags {
+        html.settle_language(ready.doc, mut ready.info)
+    }
+    if o.accessible {
+        pages.tags.accessible = true
+        if html.close_headings(mut pages.tags) {
+            notes.add(.Unsupported, "headings are numbered by their depth, as PDF/UA has no gaps between levels", "", 0)
+        }
+        let lacks = html.Notes {}
+        if !html.check_tags(ready.doc, pages, ready.info, mut lacks) {
+            fail refuse_page(lacks)
+        }
+    }
     let file = g.begin_file()?
     let painted = html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
     let (w, root, info) = painted
+    if o.accessible {
+        let lacks = html.Notes {}
+        for n in notes.list {
+            if n.text.starts_with("no font has") {
+                lacks.add(.Lost, n.text, "", 0)
+            }
+        }
+        if lacks.list.len() > 0 {
+            file.abandon()
+            fail refuse_page(lacks)
+        }
+    }
     w.finish(root, info, [])
     let bytes = file.commit(mut w, [])?
     let err = std.bytes.Bytes.new()

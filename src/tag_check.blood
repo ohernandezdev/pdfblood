@@ -1,0 +1,65 @@
+// What a page needs to become a PDF/UA-1 file: an accessible PDF as laws ask for it. What the page lacks is said and not made up.
+namespace pdfblood.html
+
+/// Gives a tagged PDF its language: that of `<html>`, or else of `<body>`, when it has the form of one.
+pub fn settle_language(doc: Doc, mut info: DocInfo) {
+    let name = language_name(info.lang)
+    let at = doc.node(0).first
+    while name.len() == 0 && at != 0 {
+        let node = doc.node(at)
+        if node.tag == TAG_BODY {
+            name = language_name(std.text.from_utf8_lossy(doc.attr(at, ATTR_LANG)))
+            break
+        }
+        at = if node.tag == TAG_HTML { node.first } else { node.next }
+    }
+    info.lang = name
+}
+
+/// Numbers the headings by their depth: PDF/UA allows no level to be left out, and the first one is 1. Pages choose `<h3>` under `<h1>` for
+/// its looks. True when one has another number now.
+pub fn close_headings(mut tags: Tags) -> bool {
+    let changed = false
+    let open: Vec<u8> = []
+    for i in 0..tags.list.len() {
+        if tags.list[i].role != .Heading {
+            continue
+        }
+        let level = tags.list[i].level
+        while open.len() > 0 && open[open.len() - 1] >= level {
+            open.truncate(open.len() - 1)
+        }
+        open.push(level)
+        let depth = open.len().to_u8()
+        changed = changed || depth != level
+        tags.list[i].level = depth
+    }
+    changed
+}
+
+/// Says what the page lacks for PDF/UA-1. True when it lacks nothing.
+pub fn check_tags(doc: Doc, pages: Pages, info: DocInfo, mut lacks: Notes) -> bool {
+    if info.title.len() == 0 {
+        lacks.add(.Lost, "the page has no title: a '<title>' in its head", "", 0)
+    }
+    if info.lang.len() == 0 {
+        lacks.add(.Lost, "the page does not say its language, as '<html lang=\"en\">' does", "", 0)
+    }
+    let shown: Vec<bool> = Vec.filled(pages.tags.list.len(), false)
+    for m in pages.marks {
+        if m.to_u64() < shown.len() {
+            shown[m.to_u64()] = true
+        }
+    }
+    for i in 1..shown.len() {
+        let t = pages.tags.list[i]
+        if t.role != .Content || !shown[i] {
+            continue
+        }
+        let up = pages.tags.list[t.parent.to_u64()]
+        if up.role == .Figure && up.alt == 0 {
+            lacks.add(.Lost, "a picture has no words that stand for it: 'alt', or an empty 'alt' when it is only decoration", "", doc.node(up.node).line)
+        }
+    }
+    lacks.list.len() == 0
+}

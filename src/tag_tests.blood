@@ -1,0 +1,121 @@
+// Tests of the structure of tagged PDF files.
+namespace pdfblood.html
+
+/// The tags of a body in brackets, such as `Document(H1 P(Link))`; what has nothing but a text or a picture ends
+/// in a dot, beside others that is a dash.
+priv fn tags_of(body: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let notes = Notes {}
+    let page = prepare("<!DOCTYPE html><html lang=en><title>t</title>$body", PageOptions {}, mut notes)
+    let m = make_tags(page.doc, page.styles)
+    let out: str = ""
+    put_outline(m.tags, 1, mut out)
+    out
+}
+
+priv fn put_outline(tags: Tags, i: u32, mut out: str) {
+    let t = tags.list[i.to_u64()]
+    let depth: str = if t.role == .Heading { "H${t.level}" } else { "${t.role}".replace("Role.", "") }
+    out.push(depth)
+    if t.scope != .None {
+        let scope = "${t.scope}".replace("HeadScope.", "")
+        out.push(":$scope")
+    }
+    if t.columns > 1 {
+        out.push(":c${t.columns}")
+    }
+    if t.rows > 1 && t.role != .Row {
+        out.push(":r${t.rows}")
+    }
+    if t.alt != 0 {
+        out.push("'${tags.words[(t.alt - 1).to_u64()]}'")
+    }
+    if t.lang != 0 {
+        out.push("[${tags.words[(t.lang - 1).to_u64()]}]")
+    }
+    let inner: str = ""
+    let c = t.first
+    while c != 0 {
+        if inner.len() > 0 {
+            inner.push(" ")
+        }
+        if tags.list[c.to_u64()].role == .Content {
+            inner.push("-")
+        } else {
+            put_outline(tags, c, mut inner)
+        }
+        c = tags.list[c.to_u64()].next
+    }
+    if inner == "-" {
+        out.push(".")
+    } else if inner.len() > 0 {
+        out.push("($inner)")
+    }
+}
+
+test "elements with a meaning become tags, others vanish" {
+    provide { std.sys.Host } {
+        assert tags_of("<h1>a</h1><p>b <b>c</b></p>")? == "Document(H1. Paragraph(- -))"
+        assert tags_of("<div>a<span>b</span><div>c</div>d</div>")? == "Document(Paragraph(- -) Paragraph. Paragraph.)"
+        assert tags_of("<section><h2>a</h2></section><article>b</article><nav>c</nav>")? == "Document(Section(H2.) Article(Paragraph.) Section(Paragraph.))"
+        assert tags_of("<p>a <a href=#x>b</a> c</p>")? == "Document(Paragraph(- Link. -))"
+        assert tags_of("<a href=#x><h2>a</h2><p>b</p></a>")? == "Document(Link(H2. Paragraph.))"
+        assert tags_of("<blockquote>a</blockquote><p><q>b</q><code>c</code></p>")? == "Document(Quotation(Paragraph.) Paragraph(Quote(- - -) Code.))"
+        assert tags_of("<div role=heading aria-level=3>a</div><div role=note>b</div>")? == "Document(H3. Note(Paragraph.))"
+    }
+}
+
+test "lists have items with a label and a body" {
+    provide { std.sys.Host } {
+        assert tags_of("<ul><li>a<li><p>b</p></ul>")? == "Document(List(Item(Label. Body.) Item(Label. Body(Paragraph.))))"
+        assert tags_of("<ol><li>a<ul><li>b</ul></ol>")? == "Document(List(Item(Label. Body(- List(Item(Label. Body.))))))"
+        assert tags_of("<dl><dt>a<dt>b<dd>c<dd>d<dt>e<dd>f</dl>")? == "Document(List(Item(Label. Label. Body(- Paragraph.)) Item(Label. Body.)))"
+        // items without a list get one, side by side one for all
+        assert tags_of("<li>a</li><li>b</li>")? == "Document(List(Item(Label. Body.) Item(Label. Body.)))"
+    }
+}
+
+test "tables of data are regular, others are only read" {
+    provide { std.sys.Host } {
+        assert tags_of("<table><caption>c</caption><tr><th>a<th>b<tr><th>x<td>1</table>")? == "Document(Table(Caption. Row(HeadCell:Column. HeadCell:Column.) Row(HeadCell:Row. Cell.)))"
+        // a row that is too short, and a cell that reaches out of its group
+        assert tags_of("<table><thead><tr><th>a<th>b<th>c</thead><tr><td rowspan=9>1<td>2</table>")? == "Document(Table(Row(HeadCell:Column. HeadCell:Column. HeadCell:Column.) Row(Cell. Cell. Cell)))"
+        assert tags_of("<table><tr><th>a<th>b<tr><td rowspan=2>1<td>2<tr><td>3</table>")? == "Document(Table(Row(HeadCell:Column. HeadCell:Column.) Row(Cell:r2. Cell.) Row(Cell.)))"
+        assert tags_of("<table><tr><td>a<td>b<tr><td>c<td>d</table>")? == "Document(Paragraph. Paragraph. Paragraph. Paragraph.)"
+        assert tags_of("<table><tr style='border:0'><td style='border-bottom:1px solid'>a<td style='border-bottom:1px solid'>b</table>")? == "Document(Table(Row(Cell. Cell.)))"
+        assert tags_of("<table role=presentation><tr><th>a<td>b</table>")? == "Document(Paragraph. Paragraph.)"
+    }
+}
+
+test "pictures have words, decoration has no tag" {
+    provide { std.sys.Host } {
+        let svg = "<svg width=9 height=9 aria-label='a square'><rect width=9 height=9 /></svg>"
+        assert tags_of("<p>$svg</p>")? == "Document(Paragraph(Figure'a square'.))"
+        assert tags_of("<svg width=9 height=9><title>a  dot</title></svg>")? == "Document(Paragraph(Figure'a dot'.))"
+        assert tags_of("<svg width=9 height=9 role=img><text>x</text></svg>")? == "Document(Paragraph(Figure.))"
+        assert tags_of("<div aria-hidden=true>$svg text</div><p>\u{f005} </p><p>a</p>")? == "Document(Paragraph Paragraph.)"
+        assert tags_of("<p id=n>name</p><div role=img aria-labelledby='n n'>x</div>")? == "Document(Paragraph. Figure'name name'.)"
+        assert tags_of("<p>a <i lang=pt_BR>b</i> <i lang='en, id'>c</i></p>")? == "Document(Paragraph(- Span[pt-BR]. - -))"
+    }
+}
+
+test "headings for PDF/UA are numbered by their depth" {
+    let tags = Tags { list: [TagNode { role: .Content, parent: 0 }] }
+    for level in [2u8, 4, 4, 3, 1, 6] {
+        tags.list.push(TagNode { role: .Heading, parent: 0, level })
+    }
+    assert close_headings(mut tags)
+    let out: Vec<u8> = []
+    for t in tags.list {
+        out.push(t.level)
+    }
+    assert out == [0u8, 1, 2, 2, 2, 1, 2]
+    assert !close_headings(mut tags)
+    assert language_name("en") == "en" && language_name(" zh_Hant ") == "zh-Hant" && language_name("en, id") == "" && language_name("e") == ""
+}
+
+test "fields of forms say what they are called and hold" {
+    provide { std.sys.Host } {
+        assert tags_of("<p><label>Name <input value=Ann></label> <input type=checkbox id=c checked><label for=c>Yes</label></p>")? == "Document(Paragraph(- Field'Name'(-) - Field'Yes'. -))".replace("'(-)", "'.")
+        assert tags_of("<button>Send</button><select aria-label=Size><option>S<option selected>M</select>")? == "Document(Paragraph(Field'Send'. Field'Size'(- -)))".replace("'Send'", "")
+    }
+}

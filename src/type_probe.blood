@@ -401,6 +401,34 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if args[0] == "fuzz" && args.len() > 3 {
         return probe_fuzz(args)
     }
+    if args[0] == "webp" && args.len() >= 2 {
+        // webp FILE [OUT.pam]: decodes a picture and tells how long it took
+        let d = std.sys.Fs.read(args[1]) catch { _ => return 1 }
+        let start = std.perf.now_ns()
+        let .Some(h) = pdfblood.webp.read_head(d) else {
+            std.sys.Stdio.eprintln("no picture")
+            return 1
+        }
+        if h.width.to_u64() * h.height.to_u64() > 10_000_000 + 4000 * d.len() {
+            std.sys.Stdio.eprintln("too large")
+            return 1
+        }
+        let .Some(p) = pdfblood.webp.read(d, h) else {
+            std.sys.Stdio.eprintln("damaged")
+            return 1
+        }
+        let took = (std.perf.now_ns() - start) / 1000
+        std.sys.Stdio.eprintln("${p.width}x${p.height} ${if h.lossless { "lossless" } else { "lossy" }}${if p.partial { " partial" } else { "" }} $took us")
+        if args.len() > 2 {
+            let out = std.bytes.of_str("P7\nWIDTH ${p.width}\nHEIGHT ${p.height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n")
+            for i in 0..p.colors.len() / 3 {
+                out.push_bytes(p.colors.view_of()[3 * i..3 * i + 3])
+                out.push(if p.alpha.len() > 0 { p.alpha[i] } else { 255 })
+            }
+            std.sys.Fs.write(args[2], out) catch { _ => return 1 }
+        }
+        return 0
+    }
     if args[0] == "ready" && args.len() >= 4 {
         // ready FAMILY SPACING FILE...: shapes every line from ready words and the full way, and counts lines that differ
         let doc = pdfblood.html.Doc.new()

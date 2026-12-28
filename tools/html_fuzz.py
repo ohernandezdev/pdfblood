@@ -32,12 +32,12 @@ flex flex-direction flex-wrap flex-basis flex-grow flex-shrink justify-content a
 grid-template grid-template-columns grid-template-rows grid-template-areas grid-column grid-row grid-auto-flow grid-auto-rows content
 counter-reset counter-increment counter-set quotes list-style list-style-type break-before break-after break-inside page widows orphans
 box-sizing object-fit aspect-ratio direction unicode-bidi writing-mode table-layout caption-side empty-cells tab-size word-break
-overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate appearance accent-color paint-order vector-effect transform-box x y cx cy r rx ry""".split()
+overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mix-blend-mode isolation box-decoration-break mask rotate scale translate appearance accent-color paint-order vector-effect transform-box x y cx cy r rx ry""".split()
 VALUES = """0 1 -1 auto none normal inherit initial unset revert 1px -5px 1e9px 1e38px -1e38px 0.001px 100% -50% 1000% 1e9% 2em 1e6em 50vw 3ch 1fr
 0fr 1e9fr block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-row-group table-caption
 table-column list-item contents flow-root absolute relative fixed sticky left right both center justify hidden scroll page avoid always
 nowrap pre pre-wrap break-all anywhere red transparent currentColor #123 #12345678 rgb(1,2,3) hsl(1e9,50%,50%) oklch(.5_.2_1e9)
-url(x.png) url(data:image/png;base64,iVBORw0KGgo=) linear-gradient(red,blue) radial-gradient(circle_at_1e9px_0,red,blue_0%)
+url(x.png) url(data:image/png;base64,iVBORw0KGgo=) circle(40%) inset(1px_2px_round_3px) polygon(0_0,1e9px_0,50%_90%) ellipse(closest-side_9px_at_top) path("M0_0L9_9") multiply luminosity isolate clone slice linear-gradient(red,blue) radial-gradient(circle_at_1e9px_0,red,blue_0%)
 conic-gradient(red,blue) repeating-linear-gradient(red_0,blue_0.0001px) var(--a) var(--b) var(--a,var(--b)) calc(1px_+_1e30%) calc(1/0)
 min(1px,50%) clamp(1px,50%,3px) max(1e30px,1%) repeat(9999,1px) repeat(auto-fill,1px) repeat(auto-fill,minmax(0,1fr)) minmax(1px,1fr)
 minmax(100px,auto) span_9999 1/-1 -9999 9999999 "a_b"_"c_a" "a_a"_"b_c" counter(c) counters(c,".") "q" "q" open-quote close-quote attr(class) "x"
@@ -110,6 +110,10 @@ def files():
     blocks = b"".join(bytes([len(bits[i:i + 50])]) + bits[i:i + 50] for i in range(0, len(bits), 50))
     out["gif"] = [b"GIF89a" + struct.pack("<HHBBB", 16, 16, 0xa2, 0, 0) + bytes(range(0, 240, 10)) + b"!\xf9\4\1\0\0\3\0" + b"," + struct.pack("<HHHHB", 2, 3, 12, 12, 0x40)
                   + b"\3" + blocks + b"\0;"]
+    # 18 by 17 places with opacity, lossy and lossless
+    out["webp"] = [base64.b64decode("UklGRqoAAABXRUJQVlA4WAoAAAAQAAAAEQAAEAAAQUxQSBsAAAABD/Ct/4iIQJBts+QA87c8xRgi+h+ewDoLTyAAVlA4IGgAAACQBACdASoSABEAPu1kq02pr6SiMBgMAfAdi"
+                                    "WoAsR7jfjDgGAN/JCkCMvMEgNAA/vERAZvBX58Oc5i6WYaFZOrpeVk+5KzQxqubRhKa8IHQsjpNelrRZjt2WsF4KSFKoosoL0IRujcAAA=="),
+                   base64.b64decode("UklGRmIAAABXRUJQVlA4TFYAAAAvEQAEELkyRPQ/BmLBZP7Q3SHUP/ofwYOCtm0kMyh/vtvuBTAOE0CQbVPP8Z3zatu2YeQpvZyBzMyzKldqI1rrDnENRkT8jnGTRQURe+aO9Yph3Df/JA==")]
     # the first picture inside a PDF of the tests
     for pdf in sorted((root / "tests").rglob("*jpeg.pdf")):
         data = pdf.read_bytes()
@@ -144,7 +148,7 @@ def broken(r, kind):
 
 
 def resources(r):
-    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
+    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'webp', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
     if r.random() < .6:
         text += f"<style>@font-face{{font-family:F;src:url({broken(r, 'font')})}}</style><p style='font:20px F'>Wort AV fi 123 {element(r, 1)}</p>"
     return text + f"<div style=\"width:50px;height:50px;background:url({broken(r, 'png')}) {value(r)}\">x</div>"
