@@ -310,6 +310,8 @@ pub struct Given {
     family: str
     weight_low: u32
     weight_high: u32
+    /// The page did not say which weights it has.
+    any_weight: bool = false
     stretch_low: u32
     stretch_high: u32
     italic: bool
@@ -532,8 +534,16 @@ priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs 
                 s.open_given_font(k)
                 if s.given[k].font != 0 {
                     some = true
-                    let font = s.at_place(s.given[k].font, wish)
-                    s.choices[c].fonts.push(FontUse { font, slant: wish.italic && !s.given[k].italic, embolden: wish.weight >= 600 && s.given[k].weight_high < 600 })
+                    // a variable font goes no further than its rule says, or than it can
+                    let low = s.given[k].weight_low
+                    let high = s.given[k].weight_high
+                    if s.given[k].any_weight && s.open[s.given[k].font.to_u64()].layout.face.weights(s.open[s.given[k].font.to_u64()].data) is .Some(range) {
+                        low = range.0
+                        high = range.1
+                    }
+                    let near = Wish { weight: std.num.clamp(wish.weight, low, high), ..wish }
+                    let font = s.at_place(s.given[k].font, near)
+                    s.choices[c].fonts.push(FontUse { font, slant: wish.italic && !s.given[k].italic, embolden: wish.weight >= 600 && high < 600 })
                     s.choices[c].given.push((k + 1).to_u32())
                 }
             }
@@ -675,11 +685,12 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         }
         s.store.read_all()
     }
-    // any font at all
+    // Any font at all, but not for a character of private use: each font has another sign there.
+    let own = (char >= 0xe000 && char <= 0xf8ff) || char >= 0xf0000
     s.map_blocks()
     let near: Vec<u32> = []
     for i in 0..s.store.faces.len() {
-        if s.may_have(i, char) {
+        if !own && s.may_have(i, char) {
             near.push(i.to_u32())
         }
     }

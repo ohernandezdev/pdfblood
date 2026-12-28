@@ -540,8 +540,10 @@ the same on every computer.
 `monospace` the one that the rules of fontconfig name; on a Mac Times, Helvetica and Menlo.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. A note says when a page has text in another script, such as Devanagari
-  or Khmer: its letters may stand wrongly.
+  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
+  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+- Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
+  drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.

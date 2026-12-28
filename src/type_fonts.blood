@@ -67,6 +67,7 @@ pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut n
             family: plain_family(FamilyName { name: face.family.clone() }),
             weight_low: face.weight_low.to_u32(),
             weight_high: face.weight_high.to_u32(),
+            any_weight: !face.weighed,
             stretch_low: face.stretch_low.to_u32(),
             stretch_high: face.stretch_high.to_u32(),
             italic: face.slope != .Normal,
@@ -376,7 +377,8 @@ priv fn Fonts.find_scripts(mut f: Fonts, mut notes: Notes) {
             if answer != 0 && !f.said.contains(script.to_u32()) {
                 f.said.push(script.to_u32())
                 let name = pdfblood.fonts.script_name(script)
-                notes.add(.Unsupported, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
+                // letters in the wrong places can make other words
+                notes.add(if answer == 1 { .Unsupported } else { .Lost }, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
             }
         }
     }
@@ -712,10 +714,36 @@ priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
     if f.set.missing.len() == 0 {
         return
     }
+    // a page without a font for its script would give a line for every character of it
+    let scripts: Vec<u8> = []
     for c in f.set.missing {
-        let code = std.bytes.Bytes.new()
-        code.push_hex(c.to_u64(), if c > 0xffff { 5 } else { 4 }, .Upper)
-        notes.add(.Lost, "no font has the character U+${std.text.from_utf8_lossy(code.view_of())}", "", 0)
+        let script = pdfblood.char_info(c).script
+        if !scripts.contains(script) {
+            scripts.push(script)
+        }
+    }
+    for script in scripts {
+        let list = std.bytes.Bytes.new()
+        let count: u64 = 0
+        for c in f.set.missing {
+            if pdfblood.char_info(c).script == script {
+                count += 1
+                if count <= 5 {
+                    list.push_str(if count > 1 { ", U+" } else { "U+" })
+                    list.push_hex(c.to_u64(), if c > 0xffff { 5 } else { 4 }, .Upper)
+                }
+            }
+        }
+        let shown = std.text.from_utf8_lossy(list.view_of())
+        if count == 1 {
+            notes.add(.Lost, "no font has the character $shown", "", 0)
+        } else {
+            // the first two stand for signs of many scripts
+            let of = if script > 2 { " of the script ${pdfblood.fonts.script_name(script)}" } else { "" }
+            // the list of what is missing ends at a thousand
+            let least = if f.set.missing.len() >= 1000 { "at least " } else { "" }
+            notes.add(.Lost, "no font has $least$count characters$of, such as $shown", "", 0)
+        }
     }
     f.set.missing.clear()
 }
