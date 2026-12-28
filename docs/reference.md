@@ -68,7 +68,7 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -563,6 +563,17 @@ Installed fonts are those of all users and those that you installed for yourself
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF and SVG pictures inside it. Of a GIF the first frame is shown. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
 supported: WebP, AVIF, and in SVG filters and `<use>` of another file.
+
+**For screen readers.** `--tagged` writes the structure of the page into the PDF: headings, paragraphs, lists, tables with their head cells, links, quotations,
+code, pictures with their `alt`, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
+borders, heads of tables that come again and pictures with an empty `alt` are marked as decoration. A table that only places things side by side is read cell by
+cell and not told as a table, by the rules that browsers use; `role=presentation` says so for sure.
+
+`--pdf-ua` does the same and makes a PDF/UA-1 file, the standard that laws on accessibility ask for. The page has to have a `<title>`, a language
+(`<html lang="en">`) and an `alt` for each picture. When something lacks, each thing is said with its line, nothing is written and the exit status is 4. Headings are
+numbered by their depth, as the standard has no gaps between levels. The words of an `alt` and the order of the page remain for a person to judge.
+
+A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a
