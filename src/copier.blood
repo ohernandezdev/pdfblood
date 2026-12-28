@@ -15,9 +15,27 @@ priv struct Change {
     value: Vec<u8>
 }
 
+/// A named destination of the document, and what becomes of it.
+pub struct NamedPlace {
+    /// Its name, a name or a string of the document, and where it leads.
+    name: u32
+    place: u32
+    /// It leads to a page that is not copied.
+    lost: bool = false
+    /// Its name in the new file.
+    renamed: Option<Vec<u8>> = Option.None
+}
+
+/// What happens to the tags (structure) of a document whose objects are copied.
+pub const TAGS_KEPT: u8 = 0
+pub const TAGS_SHIFTED: u8 = 1
+pub const TAGS_DROPPED: u8 = 2
+
 pub struct Copier {
     /// By number in the document: the number in the new file, 0 while nothing has asked for the object.
     numbers: Vec<u32> = []
+    /// The objects whose number has been set, for going back to the beginning.
+    given: Vec<u32> = []
     /// Numbers in the document of objects that were asked for and are not written yet, from `next` on.
     waiting: Vec<u32> = []
     next: u64 = 0
@@ -34,6 +52,24 @@ pub struct Copier {
     info: u32 = 0
     body: Vec<u8> = []
     held: Vec<u8> = []
+    /// Set when some pages stay behind or several documents come together: links are looked at one by one.
+    checks_links: bool = false
+    /// The objects of the pages in their order, for destinations that count pages.
+    pages: Vec<u32> = []
+    /// The named destinations, in the order of their names: those of the name tree and those of the older dictionary.
+    places: Vec<NamedPlace> = []
+    old_places: Vec<NamedPlace> = []
+    /// Links whose page is not copied.
+    lost_links: u64 = 0
+    tags: u8 = 0
+    /// What is added to the numbers by which pages and tags find each other.
+    tag_shift: i64 = 0
+    /// Arrays are written without the objects that are not copied, instead of with a null in their place.
+    closes_gaps: bool = false
+    /// Fonts of the form that have another name in the new file.
+    font_names: Vec<(Vec<u8>, Vec<u8>)> = []
+    /// Which objects are streams, as far as they have been copied.
+    streams: Vec<bool> = []
 }
 
 /// For a new file with objects of `doc`.
@@ -64,9 +100,15 @@ pub fn Copier.reference(mut c: Copier, mut w: PdfWriter, num: u32) -> u32 {
         return known
     }
     let new = w.reserve()
-    c.numbers[i] = new
+    c.give(num, new)
     c.waiting.push(num)
     new
+}
+
+/// Sets what `numbers` says of an object.
+pub fn Copier.give(mut c: Copier, num: u32, new: u32) {
+    c.numbers[num.to_u64()] = new
+    c.given.push(num)
 }
 
 /// Gives `key` of object `num` of the document another value, written with the `put_` functions. The references in it are
@@ -128,13 +170,16 @@ pub fn Copier.value(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, 
             out.push('[')
             for i in 0..node.b.to_u64() {
                 let item = doc.objs.item(h, i)
+                if c.closes_gaps && c.stays_behind(doc, item) {
+                    continue
+                }
                 c.value(mut w, mut doc, item, mut out)
             }
             out.push(']')
         }
         .Dict => {
             put(mut out, "<<")
-            c.entries(mut w, mut doc, h, 0, false, mut out)
+            c.entries(mut w, mut doc, h, 0, "", mut out)
             put(mut out, ">>")
         }
         // only an object of its own can be a stream
@@ -148,6 +193,16 @@ pub fn Copier.value(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, 
             }
         }
     }
+}
+
+/// Whether `h` refers to an object that is not to be copied.
+priv fn Copier.stays_behind(c: Copier, doc: Document, h: u32) -> bool {
+    let node = doc.objs.node(h)
+    node.kind == .Ref && node.a.to_u64() < c.numbers.len() && c.numbers[node.a.to_u64()] == NOT_COPIED
+}
+
+pub fn ends_in_null(written: [u8]) -> bool {
+    same_bytes(written, "null") || same_bytes(written, " null")
 }
 
 /// Which entries of a dictionary count: of a key that is there more than once, the last.
@@ -179,21 +234,49 @@ priv fn last_ones(o: Objects, h: u32) -> Vec<bool> {
     out
 }
 
+/// Whether `key` is one of the words of `list`.
+pub fn is_listed(key: [u8], list: str) -> bool {
+    let from: u64 = 0
+    let n = list.len()
+    while from < n {
+        let to = from
+        while to < n && list.byte(to) != ' ' {
+            to += 1
+        }
+        if to - from == key.len() {
+            let same = for i in 0..key.len() {
+                if list.byte(from + i) != key[i] {
+                    break false
+                }
+            } else {
+                true
+            }
+            if same {
+                return true
+            }
+        }
+        from = to + 1
+    }
+    false
+}
+
 /// Writes the entries of a dictionary, or of the dictionary of a stream, with the changes to object `num`; 0 for a
-/// dictionary inside another object. `/Length` of a stream is left out, and its filters with `plain`.
-priv fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, num: u32, plain: bool, mut out: Vec<u8>) {
+/// dictionary inside another object. The keys in `leave` are left out, and `/Length` of a stream.
+pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, num: u32, leave: str, mut out: Vec<u8>) {
     let is_stream = doc.objs.kind(h) == .Stream
     let counts = last_ones(doc.objs, h)
     let changed: Vec<Change> = []
     if num != 0 && c.changes.remove(num) is .Some(list) {
         changed = list
     }
+    let special = c.checks_links || c.tags != TAGS_KEPT || c.font_names.len() > 0
+    let jumps = c.checks_links && doc.objs.is_name(doc.objs.lookup(h, "S"), "GoTo")
     for i in 0..counts.len() {
         if !counts[i] {
             continue
         }
         let key = doc.objs.dict_key(h, i)
-        if is_stream && (same_bytes(key, "Length") || (plain && (same_bytes(key, "Filter") || same_bytes(key, "DecodeParms") || same_bytes(key, "DP")))) {
+        if (is_stream && same_bytes(key, "Length")) || (leave.len() > 0 && is_listed(key, leave)) {
             continue
         }
         let replaced = false
@@ -208,20 +291,205 @@ priv fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u3
         let start = out.len()
         put_name(mut out, key)
         let after = out.len()
-        c.value(mut w, mut doc, value, mut out)
-        if same_bytes(out.view_of()[after..], " null") {
+        let what = if special { special_key(key, jumps) } else { KEY_PLAIN }
+        if what == KEY_PLAIN {
+            c.value(mut w, mut doc, value, mut out)
+        } else {
+            c.special(mut w, mut doc, what, value, mut out)
+        }
+        let written: [u8] = out.view_of()[after..]
+        if written.len() == 0 || same_bytes(written, " null") {
             out.truncate(start)
         }
     }
     for change in changed {
         if change.value.len() > 0 {
             put_name(mut out, std.bytes.of_str(change.key).view_of())
-            if !is_delimiter(change.value[0]) {
-                put_gap(mut out)
-            }
-            out.push_bytes(change.value.view_of())
+            put_value(mut out, change.value.view_of())
         }
     }
+}
+
+const KEY_PLAIN: u8 = 0
+const KEY_PLACE: u8 = 1
+const KEY_ACTION: u8 = 2
+const KEY_TAG_NUMBER: u8 = 3
+const KEY_TAG: u8 = 4
+const KEY_FONT: u8 = 5
+
+/// Whether the value of a key may need more than copying.
+priv fn special_key(key: [u8], jumps: bool) -> u8 {
+    if same_bytes(key, "Dest") || (jumps && same_bytes(key, "D")) {
+        KEY_PLACE
+    } else if same_bytes(key, "A") {
+        KEY_ACTION
+    } else if same_bytes(key, "StructParent") || same_bytes(key, "StructParents") {
+        KEY_TAG_NUMBER
+    } else if same_bytes(key, "SE") || (jumps && same_bytes(key, "SD")) {
+        KEY_TAG
+    } else if same_bytes(key, "DA") {
+        KEY_FONT
+    } else {
+        KEY_PLAIN
+    }
+}
+
+/// Writes a value that depends on what else is copied; nothing when it goes.
+priv fn Copier.special(mut c: Copier, mut w: PdfWriter, mut doc: Document, what: u8, value: u32, mut out: Vec<u8>) {
+    if what == KEY_PLACE && c.checks_links {
+        c.place(mut w, mut doc, value, mut out)
+        return
+    }
+    if what == KEY_ACTION && c.checks_links {
+        let action = doc.resolve(value)
+        if doc.objs.is_name(doc.get(action, "S"), "GoTo") && c.is_lost(mut doc, doc.objs.lookup(action, "D")) {
+            c.lost_links += 1
+            return
+        }
+    }
+    if what == KEY_TAG_NUMBER && c.tags != TAGS_KEPT {
+        if c.tags == TAGS_SHIFTED && doc.objs.int(doc.resolve(value)) is .Some(n) {
+            put_int(mut out, n + c.tag_shift)
+        }
+        return
+    }
+    if what == KEY_TAG && c.tags == TAGS_DROPPED {
+        return
+    }
+    if what == KEY_FONT && c.font_names.len() > 0 {
+        let style = doc.resolve(value)
+        if doc.objs.kind(style) == .Text {
+            put_string(mut out, rename_fonts(doc.objs.bytes(style), c.font_names).view_of())
+            return
+        }
+    }
+    c.value(mut w, mut doc, value, mut out)
+}
+
+/// `/Helv 12 Tf 0 g` with the names of fonts exchanged.
+priv fn rename_fonts(style: [u8], names: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < style.len() {
+        if style[i] != '/' {
+            out.push(style[i])
+            i += 1
+            continue
+        }
+        let name: Vec<u8> = []
+        let end = read_name(style, i + 1, mut name)
+        let found = false
+        for pair in names {
+            if !found && std.bytes.eq(pair.0.view_of(), name.view_of()) {
+                put_name(mut out, pair.1.view_of())
+                found = true
+            }
+        }
+        if !found {
+            out.push_bytes(style[i..end])
+        }
+        i = end
+    }
+    out
+}
+
+/// The named destination `h`, a name or a string, among those of the document.
+priv fn Copier.named(c: Copier, doc: Document, h: u32) -> Option<u64> {
+    let old = doc.objs.kind(h) == .Name
+    let wanted = doc.objs.bytes(h)
+    let low: u64 = 0
+    let high = if old { c.old_places.len() } else { c.places.len() }
+    while low < high {
+        let mid = (low + high) / 2
+        let name = doc.objs.bytes(if old { c.old_places[mid].name } else { c.places[mid].name })
+        match std.bytes.cmp(name, wanted) {
+            .Less => low = mid + 1
+            .Equal => return .Some(mid)
+            .Greater => high = mid
+        }
+    }
+    .None
+}
+
+/// Whether a destination leads to a page that is not copied. One that never led anywhere is not lost.
+pub fn Copier.is_lost(mut c: Copier, mut doc: Document, value: u32) -> bool {
+    let place = doc.resolve(value)
+    if doc.objs.kind(place) == .Dict {
+        place = doc.get(place, "D")
+    }
+    let kind = doc.objs.kind(place)
+    if kind == .Array {
+        return c.page_of_place(doc, place) == NOT_COPIED
+    }
+    if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
+        return if kind == .Name { c.old_places[i].lost } else { c.places[i].lost }
+    }
+    false
+}
+
+/// Whether a destination leads to a page that is copied.
+pub fn Copier.leads(mut c: Copier, mut doc: Document, value: u32) -> bool {
+    let place = doc.resolve(value)
+    if doc.objs.kind(place) == .Dict {
+        place = doc.get(place, "D")
+    }
+    let kind = doc.objs.kind(place)
+    if kind == .Array {
+        let page = c.page_of_place(doc, place)
+        return page != 0 && page != NOT_COPIED
+    }
+    if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
+        return if kind == .Name { !c.old_places[i].lost } else { !c.places[i].lost }
+    }
+    false
+}
+
+/// The number in the new file of the page that an explicit destination names; 0 when it names none.
+priv fn Copier.page_of_place(c: Copier, doc: Document, place: u32) -> u32 {
+    let node = doc.objs.node(doc.objs.item(place, 0))
+    let num: u32 = 0
+    if node.kind == .Ref {
+        num = node.a
+    } else if node.kind == .Int && node.v < c.pages.len() {
+        // pages are counted only in links to other files, but some programs do it here too, and viewers follow them
+        num = c.pages[node.v]
+    }
+    if num != 0 && num.to_u64() < c.numbers.len() { c.numbers[num.to_u64()] } else { 0 }
+}
+
+/// Writes a destination; nothing when its page is not copied.
+priv fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u32, mut out: Vec<u8>) {
+    if c.is_lost(mut doc, value) {
+        c.lost_links += 1
+        return
+    }
+    let place = doc.resolve(value)
+    let kind = doc.objs.kind(place)
+    if kind == .Array && doc.objs.kind(doc.objs.item(place, 0)) == .Int {
+        let page = c.page_of_place(doc, place)
+        if page != 0 {
+            out.push('[')
+            put_ref(mut out, page)
+            for i in 1..doc.objs.array_len(place) {
+                let item = doc.objs.item(place, i)
+                c.value(mut w, mut doc, item, mut out)
+            }
+            out.push(']')
+            return
+        }
+    }
+    if kind == .Name || kind == .Text {
+        if c.named(doc, place) is .Some(i) {
+            let renamed = if kind == .Name { c.old_places[i].renamed.clone() } else { c.places[i].renamed.clone() }
+            if renamed is .Some(name) {
+                put_string(mut out, name.view_of())
+                return
+            }
+        }
+        put_string(mut out, doc.objs.bytes(place))
+        return
+    }
+    c.value(mut w, mut doc, value, mut out)
 }
 
 /// Copies the next object that was asked for; false when there is none left.
@@ -253,10 +521,13 @@ pub fn Copier.step(mut c: Copier, mut w: PdfWriter, mut doc: Document) -> bool {
     let body = std.mem.take(mut c.body)
     body.clear()
     if doc.objs.kind(h) == .Stream {
+        if c.streams.len() > num.to_u64() {
+            c.streams[num.to_u64()] = true
+        }
         c.stream(mut w, mut doc, h, num, new, mut body)
     } else if doc.objs.kind(h) == .Dict {
         put(mut body, "<<")
-        c.entries(mut w, mut doc, h, num, false, mut body)
+        c.entries(mut w, mut doc, h, num, "", mut body)
         put(mut body, ">>")
         w.add(new, body.view_of())
     } else {
@@ -276,7 +547,7 @@ priv fn Copier.stream(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
     // metadata is meant to be found by programs that do not know PDF
     let open = doc.objs.is_name(doc.get(h, "Type"), "Metadata") || w.options.level == 0
     if !open && doc.unwrap_stream(h, MOST_RECOMPRESSED) is .Some(plain) {
-        c.entries(mut w, mut doc, h, num, true, mut body)
+        c.entries(mut w, mut doc, h, num, "Filter DecodeParms DP", mut body)
         if plain.left is .Some(first) {
             c.filters_from(mut w, mut doc, h, first, mut body)
             w.add_encoded(new, body.view_of(), plain.data.view_of())
@@ -285,7 +556,7 @@ priv fn Copier.stream(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
         }
         return
     }
-    c.entries(mut w, mut doc, h, num, false, mut body)
+    c.entries(mut w, mut doc, h, num, "", mut body)
     let held = std.mem.take(mut c.held)
     match doc.encoded_stream(h, mut held) {
         .Some((start, len)) => w.add_piece(new, body.view_of(), doc.data.view_of(), start, len)

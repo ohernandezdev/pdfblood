@@ -1,0 +1,529 @@
+// The parts of a document that hold for all of its pages, in a file put together from others: the form with its fields,
+// the layers, and the tags.
+namespace pdfblood
+
+/// Trees of names that are not written, only kept apart: see `NameLists.take`.
+const NAMES_OF_FIELDS: u8 = 100
+const NAMES_OF_FONTS: u8 = 101
+/// The description of a font that is compared with others, at most.
+const MOST_DESCRIBED: u64 = 65_536
+
+/// A font or another resource of the form, for the fields that a program fills later.
+priv struct FormResource {
+    kind: str
+    name: Vec<u8>
+    /// What it is, without object numbers; empty when it holds a stream and cannot be told from others.
+    about: Vec<u8>
+    value: Vec<u8>
+}
+
+pub struct FormParts {
+    present: bool = false
+    /// References to the fields, and to those that are calculated, in their order.
+    fields: Vec<u8> = []
+    calculated: Vec<u8> = []
+    resources: Vec<FormResource> = []
+    /// How text is set in fields that do not say it: what the first form has.
+    style: Vec<u8> = []
+    quadding: i64 = 0
+    draws_anew: bool = false
+    signed: bool = false
+}
+
+/// Prepares the fields of a document before its pages are copied: names that another document uses already are changed, and
+/// what a field takes from its form is written into the field where the forms differ.
+pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
+    s.c.font_names = []
+    s.c.closes_gaps = !whole
+    let form = s.doc.get(s.doc.catalog(), "AcroForm")
+    if s.doc.objs.kind(form) != .Dict || s.roots.len() == 0 {
+        return
+    }
+    // two fields of one name in one document are one field to viewers, and stay so
+    let names: Vec<(Vec<u8>, Vec<u8>)> = []
+    let first = !a.form.present
+    let style = s.doc.objs.bytes(s.doc.get(form, "DA")).to_vec()
+    let quadding = s.doc.get_int(form, "Q") ?? 0
+    a.form.present = true
+    a.take_form_resources(mut s, form)
+    let style = rename_fonts(style.view_of(), s.c.font_names)
+    if first {
+        a.form.style = style.clone()
+        a.form.quadding = quadding
+    }
+    for k in 0..s.roots.len() {
+        let num = s.roots[k]
+        if s.c.numbers[num.to_u64()] == NOT_COPIED {
+            continue
+        }
+        let scanned = s.doc.scanned
+        let mark = s.doc.pass_by()
+        let field = s.doc.load(num.to_u64())
+        let name = s.doc.objs.bytes(s.doc.get(field, "T")).to_vec()
+        let own_style = s.doc.objs.lookup(field, "DA") != 0
+        let own_quadding = s.doc.objs.lookup(field, "Q") != 0
+        s.doc.let_go(mark, scanned)
+        if name.len() > 0 {
+            let new: Option<Vec<u8>> = .None
+            for pair in names {
+                if std.bytes.eq(pair.0.view_of(), name.view_of()) {
+                    new = .Some(pair.1.clone())
+                    break
+                }
+            }
+            if new is .None {
+                let taken = a.names.take(NAMES_OF_FIELDS, name.view_of())
+                // a short list is searched faster than a table is built; a form has few fields at its root
+                if s.roots.len() < 5000 {
+                    names.push((name.clone(), taken.clone()))
+                }
+                new = .Some(taken)
+            }
+            if new is .Some(n) && !std.bytes.eq(n.view_of(), name.view_of()) {
+                let value: Vec<u8> = []
+                put_string(mut value, n.view_of())
+                s.c.set(num, "T", value.view_of())
+                a.renamed_fields += 1
+            }
+        }
+        if !own_style && !std.bytes.eq(style.view_of(), a.form.style.view_of()) {
+            let value: Vec<u8> = []
+            put_string(mut value, style.view_of())
+            s.c.set(num, "DA", value.view_of())
+        }
+        if !own_quadding && quadding != a.form.quadding {
+            let value: Vec<u8> = []
+            put_int(mut value, quadding)
+            s.c.set(num, "Q", value.view_of())
+        }
+    }
+}
+
+/// Adds the resources of a form to those of the others. A font whose name stands for another font gets a new name.
+priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) {
+    let all = s.doc.get(form, "DR")
+    for i in 0..s.doc.objs.dict_len(all) {
+        let kind = std.text.from_utf8_lossy(s.doc.objs.dict_key(all, i))
+        if !is_listed(std.bytes.of_str(kind).view_of(), "ExtGState ColorSpace Pattern Shading XObject Font Properties Encoding") {
+            continue
+        }
+        let list = s.doc.resolve(s.doc.objs.dict_value(all, i))
+        for k in 0..s.doc.objs.dict_len(list) {
+            let name = s.doc.objs.dict_key(list, k).to_vec()
+            let entry = s.doc.objs.dict_value(list, k)
+            let about: Vec<u8> = []
+            if !s.doc.describe(entry, 0, mut about) {
+                about.clear()
+            }
+            let clash = false
+            let same = false
+            for known in a.form.resources {
+                if known.kind == kind && std.bytes.eq(known.name.view_of(), name.view_of()) {
+                    clash = true
+                    same = about.len() > 0 && std.bytes.eq(known.about.view_of(), about.view_of())
+                    break
+                }
+            }
+            if same || (clash && kind != "Font") {
+                continue
+            }
+            let new = name.clone()
+            if kind == "Font" {
+                new = a.names.take(NAMES_OF_FONTS, name.view_of())
+                if clash {
+                    s.c.font_names.push((name.clone(), new.clone()))
+                }
+            }
+            let value: Vec<u8> = []
+            s.c.value(mut a.w, mut s.doc, entry, mut value)
+            a.form.resources.push(FormResource { kind: kind.clone(), name: new, about, value })
+        }
+    }
+}
+
+/// Writes a value with what it refers to in place, so that two of them can be compared. False when it holds a stream or
+/// is too large.
+priv fn Document.describe(mut doc: Document, h: u32, depth: u64, mut out: Vec<u8>) -> bool {
+    let value = doc.resolve(h)
+    if depth > 8 || out.len() > MOST_DESCRIBED {
+        return false
+    }
+    match doc.objs.kind(value) {
+        .Null => put_null(mut out)
+        .Bool => put_bool(mut out, doc.objs.boolean(value) ?? false)
+        .Int | .Real => put_number(mut out, doc.objs.number(value) ?? 0.0)
+        .Name => put_name(mut out, doc.objs.bytes(value))
+        .Text => put_string(mut out, doc.objs.bytes(value))
+        .Array => {
+            out.push('[')
+            for i in 0..doc.objs.array_len(value) {
+                if !doc.describe(doc.objs.item(value, i), depth + 1, mut out) {
+                    return false
+                }
+            }
+            out.push(']')
+        }
+        .Dict => {
+            put(mut out, "<<")
+            for i in 0..doc.objs.dict_len(value) {
+                put_name(mut out, doc.objs.dict_key(value, i))
+                if !doc.describe(doc.objs.dict_value(value, i), depth + 1, mut out) {
+                    return false
+                }
+            }
+            put(mut out, ">>")
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Adds the fields of a document whose pages are in.
+pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
+    let form = s.doc.get(s.doc.catalog(), "AcroForm")
+    if s.doc.objs.kind(form) != .Dict {
+        return
+    }
+    let fields = s.doc.get(form, "Fields")
+    for i in 0..s.doc.objs.array_len(fields) {
+        let item = s.doc.objs.item(fields, i)
+        let value: Vec<u8> = []
+        s.c.value(mut a.w, mut s.doc, item, mut value)
+        if ends_in_null(value.view_of()) {
+            continue
+        }
+        if s.doc.objs.kind(item) == .Ref {
+            put_value(mut a.form.fields, value.view_of())
+        } else if whole {
+            let num = a.w.reserve()
+            a.w.add(num, value.view_of())
+            put_ref(mut a.form.fields, num)
+        }
+    }
+    let order = s.doc.get(form, "CO")
+    for i in 0..s.doc.objs.array_len(order) {
+        let start = a.form.calculated.len()
+        s.c.value(mut a.w, mut s.doc, s.doc.objs.item(order, i), mut a.form.calculated)
+        if ends_in_null(a.form.calculated.view_of()[start..]) {
+            a.form.calculated.truncate(start)
+        }
+    }
+    a.form.draws_anew = a.form.draws_anew || (s.doc.objs.boolean(s.doc.get(form, "NeedAppearances")) ?? false)
+    a.form.signed = a.form.signed || (s.doc.get_int(form, "SigFlags") ?? 0) % 2 == 1
+    if !s.doc.objs.is_null(s.doc.get(form, "XFA")) {
+        a.dropped.xfa = true
+    }
+}
+
+pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
+    if f.fields.len() == 0 {
+        return
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Fields[")
+    body.push_bytes(f.fields.view_of())
+    put(mut body, "]")
+    if f.calculated.len() > 0 {
+        put(mut body, "/CO[")
+        body.push_bytes(f.calculated.view_of())
+        put(mut body, "]")
+    }
+    if f.style.len() > 0 {
+        put(mut body, "/DA")
+        put_string(mut body, f.style.view_of())
+    }
+    if f.quadding != 0 {
+        put(mut body, "/Q")
+        put_int(mut body, f.quadding)
+    }
+    if f.draws_anew {
+        put(mut body, "/NeedAppearances true")
+    }
+    if f.signed {
+        put(mut body, "/SigFlags 1")
+    }
+    if f.resources.len() > 0 {
+        put(mut body, "/DR<<")
+        for i in 0..f.resources.len() {
+            // the first of its kind opens the list for all of them
+            let earlier = for k in 0..i {
+                if f.resources[k].kind == f.resources[i].kind {
+                    break true
+                }
+            } else {
+                false
+            }
+            if earlier {
+                continue
+            }
+            put_name(mut body, std.bytes.of_str(f.resources[i].kind).view_of())
+            put(mut body, "<<")
+            for k in i..f.resources.len() {
+                if f.resources[k].kind == f.resources[i].kind {
+                    put_name(mut body, f.resources[k].name.view_of())
+                    put_value(mut body, f.resources[k].value.view_of())
+                }
+            }
+            put(mut body, ">>")
+        }
+        put(mut body, ">>")
+    }
+    put(mut body, ">>")
+    let num = w.reserve()
+    w.add(num, body.view_of())
+    put_link(mut catalog, "AcroForm", num)
+}
+
+// ---- Layers ----
+
+pub struct LayerParts {
+    /// References to the layers, and what the lists of the configuration hold, each without its brackets.
+    all: Vec<u8> = []
+    order: Vec<u8> = []
+    off: Vec<u8> = []
+    locked: Vec<u8> = []
+    radio: Vec<u8> = []
+    usage: Vec<u8> = []
+}
+
+/// Adds the layers of a document: all of them, or those that the pages use.
+pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
+    let properties = s.doc.get(s.doc.catalog(), "OCProperties")
+    let groups = s.doc.get(properties, "OCGs")
+    let n = s.doc.objs.array_len(groups)
+    if n == 0 {
+        return
+    }
+    let config = s.doc.get(properties, "D")
+    let off_by_default = s.doc.objs.is_name(s.doc.get(config, "BaseState"), "OFF")
+    let on: Map<u32, bool> = []
+    if off_by_default {
+        let list = s.doc.get(config, "ON")
+        for i in 0..s.doc.objs.array_len(list) {
+            on.insert(s.doc.objs.node(s.doc.objs.item(list, i)).a, true)
+        }
+    }
+    for i in 0..n {
+        let node = s.doc.objs.node(s.doc.objs.item(groups, i))
+        if node.kind != .Ref || node.a.to_u64() >= s.c.numbers.len() {
+            continue
+        }
+        if !whole && s.c.numbers[node.a.to_u64()] == 0 {
+            s.c.give(node.a, NOT_COPIED)
+        }
+        let new = s.c.reference(mut a.w, node.a)
+        if new == 0 {
+            continue
+        }
+        put_ref(mut a.layers.all, new)
+        if off_by_default && !on.contains(node.a) {
+            put_ref(mut a.layers.off, new)
+        }
+    }
+    s.c.closes_gaps = true
+    add_items(mut a.w, mut s, config, "Order", mut a.layers.order)
+    if !off_by_default {
+        add_items(mut a.w, mut s, config, "OFF", mut a.layers.off)
+    }
+    add_items(mut a.w, mut s, config, "Locked", mut a.layers.locked)
+    add_items(mut a.w, mut s, config, "RBGroups", mut a.layers.radio)
+    add_items(mut a.w, mut s, config, "AS", mut a.layers.usage)
+    s.c.closes_gaps = false
+}
+
+pub fn LayerParts.write(l: LayerParts, mut catalog: Vec<u8>) {
+    if l.all.len() == 0 {
+        return
+    }
+    put(mut catalog, "/OCProperties<</OCGs[")
+    catalog.push_bytes(l.all.view_of())
+    put(mut catalog, "]/D<<")
+    put_list(mut catalog, "Order", l.order)
+    put_list(mut catalog, "OFF", l.off)
+    put_list(mut catalog, "Locked", l.locked)
+    put_list(mut catalog, "RBGroups", l.radio)
+    put_list(mut catalog, "AS", l.usage)
+    put(mut catalog, ">>>>")
+}
+
+priv fn put_list(mut out: Vec<u8>, key: str, items: Vec<u8>) {
+    if items.len() > 0 {
+        put_name(mut out, std.bytes.of_str(key).view_of())
+        out.push('[')
+        out.push_bytes(items.view_of())
+        out.push(']')
+    }
+}
+
+// ---- Tags ----
+
+pub struct TagParts {
+    /// The root of the new tree; 0 without tags.
+    root: u32 = 0
+    kids: Vec<u8> = []
+    /// Which tags belong to a page or an annotation, by the number it has for them: key, and value in `text`.
+    parents: Vec<(i64, u64, u64)> = []
+    text: Vec<u8> = []
+    /// The first number that is still free.
+    next: i64 = 0
+    /// Entries of the maps of roles and classes, with the names in them.
+    roles: Vec<u8> = []
+    classes: Vec<u8> = []
+    spaces: Vec<u8> = []
+    marked: bool = false
+    /// A tag name has another meaning in a later document.
+    mixed: bool = false
+}
+
+/// Prepares the tags of a document before its pages are copied.
+pub fn Assembly.begin_tags(mut a: Assembly, mut s: Source, whole: bool) {
+    if !s.tagged {
+        return
+    }
+    let node = s.doc.objs.node(s.doc.objs.lookup(s.doc.catalog(), "StructTreeRoot"))
+    if !whole {
+        a.dropped.tags = true
+        if node.kind == .Ref {
+            s.c.give(node.a, NOT_COPIED)
+        }
+        return
+    }
+    if a.tags.root == 0 {
+        a.tags.root = a.w.reserve()
+    }
+    s.c.tag_shift = a.tags.next
+    if node.kind == .Ref {
+        // the tags at the top name it as the one above them
+        s.c.give(node.a, a.tags.root)
+    }
+}
+
+/// Adds the tags of a document that is there with every page.
+pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
+    if !s.tagged || !whole {
+        return
+    }
+    let catalog = s.doc.catalog()
+    let root = s.doc.get(catalog, "StructTreeRoot")
+    let kids = s.doc.objs.lookup(root, "K")
+    if s.doc.objs.kind(s.doc.resolve(kids)) == .Array {
+        add_items(mut a.w, mut s, root, "K", mut a.tags.kids)
+    } else if kids != 0 {
+        s.c.value(mut a.w, mut s.doc, kids, mut a.tags.kids)
+    }
+    let shift = s.c.tag_shift
+    let next = s.doc.get_int(root, "ParentTreeNextKey") ?? 0
+    let pairs = s.doc.tree_pairs(s.doc.objs.lookup(root, "ParentTree"), "Nums")
+    for pair in pairs {
+        let key = s.doc.objs.int(pair.0) ?? -1
+        if key < 0 || key > 2_000_000_000 {
+            continue
+        }
+        next = std.num.max(next, key + 1)
+        let at = a.tags.text.len()
+        s.c.value(mut a.w, mut s.doc, pair.1, mut a.tags.text)
+        a.tags.parents.push((key + shift, at, a.tags.text.len() - at))
+    }
+    a.tags.next += std.num.clamp(next, 0, 2_000_000_001)
+    for i in 0u64..2 {
+        let map = s.doc.get(root, if i == 0 { "RoleMap" } else { "ClassMap" })
+        for k in 0..s.doc.objs.dict_len(map) {
+            let name = s.doc.objs.dict_key(map, k).to_vec()
+            let value: Vec<u8> = []
+            s.c.value(mut a.w, mut s.doc, s.doc.objs.dict_value(map, k), mut value)
+            let taken = a.names.take(NAMES_OF_TAGS + i.to_u8(), name.view_of())
+            if !std.bytes.eq(taken.view_of(), name.view_of()) {
+                // the first document that gives a name its meaning settles it
+                let entry: Vec<u8> = []
+                put_name(mut entry, name.view_of())
+                put_value(mut entry, value.view_of())
+                let list: [u8] = if i == 0 { a.tags.roles.view_of() } else { a.tags.classes.view_of() }
+                a.tags.mixed = a.tags.mixed || std.bytes.find(list, 0, list.len(), entry.view_of()) >= list.len()
+                continue
+            }
+            if i == 0 {
+                put_name(mut a.tags.roles, name.view_of())
+                put_value(mut a.tags.roles, value.view_of())
+            } else {
+                put_name(mut a.tags.classes, name.view_of())
+                put_value(mut a.tags.classes, value.view_of())
+            }
+        }
+    }
+    add_items(mut a.w, mut s, root, "Namespaces", mut a.tags.spaces)
+    let info = s.doc.get(catalog, "MarkInfo")
+    a.tags.marked = a.tags.marked || (s.doc.objs.boolean(s.doc.get(info, "Marked")) ?? false)
+}
+
+/// Adds the items of the list under `key` to `out`.
+priv fn add_items(mut w: PdfWriter, mut s: Source, dict: u32, key: str, mut out: Vec<u8>) {
+    let list = s.doc.get(dict, key)
+    for i in 0..s.doc.objs.array_len(list) {
+        let start = out.len()
+        s.c.value(mut w, mut s.doc, s.doc.objs.item(list, i), mut out)
+        if ends_in_null(out.view_of()[start..]) || same_bytes(out.view_of()[start..], "[]") {
+            out.truncate(start)
+        }
+    }
+}
+
+const NAMES_OF_TAGS: u8 = 102
+
+pub fn TagParts.write(t: TagParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
+    if t.root == 0 {
+        return
+    }
+    let parents = t.parents.clone()
+    parents.sort_by { a, b => a.0.cmp(b.0) }
+    let text: [u8] = t.text.view_of()
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/StructTreeRoot/K[")
+    body.push_bytes(t.kids.view_of())
+    put(mut body, "]")
+    if parents.len() > 0 {
+        let kids: Vec<u8> = []
+        let i: u64 = 0
+        while i < parents.len() {
+            let end = std.num.min(i + NAMES_PER_NODE, parents.len())
+            let leaf: Vec<u8> = []
+            put(mut leaf, "<</Limits[")
+            put_int(mut leaf, parents[i].0)
+            put_int(mut leaf, parents[end - 1].0)
+            put(mut leaf, "]/Nums[")
+            for k in i..end {
+                put_int(mut leaf, parents[k].0)
+                let value = text[parents[k].1..parents[k].1 + parents[k].2]
+                put_value(mut leaf, value)
+            }
+            put(mut leaf, "]>>")
+            let num = w.reserve()
+            w.add(num, leaf.view_of())
+            put_ref(mut kids, num)
+            i = end
+        }
+        let num = w.reserve()
+        let top: Vec<u8> = []
+        put(mut top, "<</Kids[")
+        top.push_bytes(kids.view_of())
+        put(mut top, "]>>")
+        w.add(num, top.view_of())
+        put_link(mut body, "ParentTree", num)
+        put(mut body, "/ParentTreeNextKey ")
+        put_int(mut body, t.next)
+    }
+    for entry in [("RoleMap", t.roles.clone()), ("ClassMap", t.classes.clone())] {
+        if entry.1.len() > 0 {
+            put_name(mut body, std.bytes.of_str(entry.0).view_of())
+            put(mut body, "<<")
+            body.push_bytes(entry.1.view_of())
+            put(mut body, ">>")
+        }
+    }
+    put_list(mut body, "Namespaces", t.spaces)
+    put(mut body, ">>")
+    w.add(t.root, body.view_of())
+    put_link(mut catalog, "StructTreeRoot", t.root)
+    if t.marked {
+        put(mut catalog, "/MarkInfo<</Marked true>>")
+    }
+}

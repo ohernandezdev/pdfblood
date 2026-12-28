@@ -1,0 +1,509 @@
+// What leads to pages from outside them, in a file put together from others: bookmarks, named destinations, page labels.
+namespace pdfblood
+
+/// Bookmarks of one document that are read, and how deep they may be nested.
+const MOST_BOOKMARKS: u64 = 1_000_000
+const MOST_BOOKMARK_DEPTH: u64 = 200
+
+/// One bookmark of the new file.
+@derive(Copy)
+priv struct Bookmark {
+    /// The one it stands under, from 1; 0 at the top.
+    parent: u32
+    /// Its entries but for those that link it to others, in `Outline.text`.
+    at: u64
+    len: u64
+    open: bool
+}
+
+pub struct Outline {
+    marks: Vec<Bookmark> = []
+    text: Vec<u8> = []
+}
+
+/// A bookmark of a document.
+@derive(Copy)
+pub struct FoundMark {
+    dict: u32
+    /// The one above it, from 1; 0 at the top.
+    parent: u32
+    depth: u32
+}
+
+/// The bookmarks of a document in the order in which they are read.
+pub fn Document.bookmarks(mut doc: Document) -> Vec<FoundMark> {
+    let out: Vec<FoundMark> = []
+    let seen: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    let catalog = doc.catalog()
+    let top = doc.get(catalog, "Outlines")
+    // what comes next: a handle, the bookmark above it, and its depth
+    let stack: Vec<(u32, u32, u32)> = [(doc.objs.lookup(top, "First"), 0, 1)]
+    while (try stack.pop()).ok() is .Some(next) {
+        let node = doc.objs.node(next.0)
+        if node.kind == .Ref {
+            if node.a.to_u64() >= seen.len() || seen[node.a.to_u64()] {
+                continue
+            }
+            seen[node.a.to_u64()] = true
+        }
+        let dict = doc.resolve(next.0)
+        if doc.objs.kind(dict) != .Dict {
+            continue
+        }
+        if out.len() >= MOST_BOOKMARKS || next.2.to_u64() > MOST_BOOKMARK_DEPTH {
+            doc.limit_hits += 1
+            continue
+        }
+        out.push(FoundMark { dict, parent: next.1, depth: next.2 })
+        stack.push((doc.objs.lookup(dict, "Next"), next.1, next.2))
+        stack.push((doc.objs.lookup(dict, "First"), out.len().to_u32(), next.2 + 1))
+    }
+    out
+}
+
+/// Where a bookmark leads: its destination, or that of its action; 0 when it does something else.
+pub fn Document.mark_place(mut doc: Document, dict: u32) -> u32 {
+    let place = doc.objs.lookup(dict, "Dest")
+    if place != 0 {
+        return place
+    }
+    let action = doc.get(dict, "A")
+    if doc.objs.is_name(doc.get(action, "S"), "GoTo") { doc.objs.lookup(action, "D") } else { 0 }
+}
+
+/// Adds the bookmarks of a document. Of single pages those stay that lead to them, with the ones they stand under.
+pub fn Assembly.add_outline(mut a: Assembly, mut s: Source, whole: bool) {
+    let found = s.doc.bookmarks()
+    if found.len() == 0 {
+        return
+    }
+    let stays: Vec<bool> = Vec.filled(found.len(), whole)
+    if !whole {
+        let i = found.len()
+        while i > 0 {
+            i -= 1
+            let place = s.doc.mark_place(found[i].dict)
+            if place != 0 && s.c.leads(mut s.doc, place) {
+                stays[i] = true
+            }
+            if stays[i] && found[i].parent > 0 {
+                stays[found[i].parent.to_u64() - 1] = true
+            }
+        }
+    }
+    let lost = s.c.lost_links
+    // the place of each in the new file, from 1
+    let numbers: Vec<u32> = Vec.filled(found.len(), 0u32)
+    for i in 0..found.len() {
+        if !stays[i] {
+            continue
+        }
+        let at = a.outline.text.len()
+        s.c.entries(mut a.w, mut s.doc, found[i].dict, 0, "Parent Prev Next First Last Count", mut a.outline.text)
+        let count = s.doc.get_int(found[i].dict, "Count") ?? 0
+        let parent = if found[i].parent == 0 { 0 } else { numbers[found[i].parent.to_u64() - 1] }
+        a.outline.marks.push(Bookmark { parent, at, len: a.outline.text.len() - at, open: count > 0 })
+        numbers[i] = a.outline.marks.len().to_u32()
+    }
+    // a title that stands over others and has lost its own page is no link that somebody misses
+    s.c.lost_links = lost
+}
+
+/// Writes the bookmarks and names them in the catalog.
+pub fn Outline.write(o: Outline, mut w: PdfWriter, mut catalog: Vec<u8>) {
+    let n = o.marks.len()
+    if n == 0 {
+        return
+    }
+    let root = w.reserve()
+    let numbers: Vec<u32> = [root]
+    for _ in 0..n {
+        numbers.push(w.reserve())
+    }
+    // by bookmark, and 0 for the root: the first and the last below it, the ones beside it, and how many show below it
+    let first: Vec<u64> = Vec.filled(n + 1, 0u64)
+    let last: Vec<u64> = Vec.filled(n + 1, 0u64)
+    let before: Vec<u64> = Vec.filled(n + 1, 0u64)
+    let after: Vec<u64> = Vec.filled(n + 1, 0u64)
+    let shown: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for i in 1..n + 1 {
+        let parent = o.marks[i - 1].parent.to_u64()
+        if last[parent] == 0 {
+            first[parent] = i
+        } else {
+            before[i] = last[parent]
+            after[last[parent]] = i
+        }
+        last[parent] = i
+    }
+    let i = n
+    while i > 0 {
+        let m = o.marks[i - 1]
+        shown[m.parent.to_u64()] += 1 + (if m.open { shown[i] } else { 0 })
+        i -= 1
+    }
+    for i in 0..n + 1 {
+        let body: Vec<u8> = []
+        put(mut body, "<<")
+        if i == 0 {
+            put(mut body, "/Type/Outlines")
+        } else {
+            let m = o.marks[i - 1]
+            body.push_bytes(o.text.view_of()[m.at..m.at + m.len])
+            put_link(mut body, "Parent", numbers[m.parent.to_u64()])
+            if before[i] != 0 {
+                put_link(mut body, "Prev", numbers[before[i]])
+            }
+            if after[i] != 0 {
+                put_link(mut body, "Next", numbers[after[i]])
+            }
+        }
+        if first[i] != 0 {
+            put_link(mut body, "First", numbers[first[i]])
+            put_link(mut body, "Last", numbers[last[i]])
+            put(mut body, "/Count ")
+            let count = shown[i].to_i64()
+            put_int(mut body, if i == 0 || o.marks[i - 1].open { count } else { 0 - count })
+        }
+        put(mut body, ">>")
+        w.add(numbers[i], body.view_of())
+    }
+    put_link(mut catalog, "Outlines", root)
+}
+
+/// `/Key 12 0 R`.
+pub fn put_link(mut out: Vec<u8>, key: str, num: u32) {
+    put_name(mut out, std.bytes.of_str(key).view_of())
+    put_ref(mut out, num)
+}
+
+// ---- Names ----
+
+/// The trees of names that can be put together, as the catalog's `/Names` has them, the destinations first.
+const NAME_TREES: [str; 5] = ["Dests", "EmbeddedFiles", "JavaScript", "Renditions", "AlternatePresentations"]
+/// Entries in one node of a tree of names.
+const NAMES_PER_NODE: u64 = 64
+
+/// A name of the new file and what it stands for, in `NameLists.text`.
+@derive(Copy)
+priv struct Named {
+    tree: u8
+    at: u64
+    len: u64
+    value: u64
+    value_len: u64
+}
+
+pub struct NameLists {
+    list: Vec<Named> = []
+    text: Vec<u8> = []
+    /// The names in use, by a digest of tree and name.
+    taken: Map<u64, bool> = []
+    /// Keeps files from being made so that all their names fall on one place of the table.
+    seed: u64
+}
+
+priv fn NameLists.key(n: NameLists, tree: u8, name: [u8]) -> u64 {
+    std.hash.xxh64(name, n.seed + tree.to_u64())
+}
+
+/// Takes a name, or the first free one of `name-2`, `name-3` and so on.
+pub fn NameLists.take(mut n: NameLists, tree: u8, name: [u8]) -> Vec<u8> {
+    let out = name.to_vec()
+    let k: u64 = 2
+    while n.taken.contains(n.key(tree, out.view_of())) {
+        out = name.to_vec()
+        for b in std.bytes.of_str("-$k") {
+            // in UTF-16 every character has two bytes
+            if name.len() >= 2 && name[0] == 0xfe && name[1] == 0xff {
+                out.push(0)
+            }
+            out.push(b)
+        }
+        k += 1
+    }
+    n.taken.insert(n.key(tree, out.view_of()), true)
+    out
+}
+
+/// Reads the named destinations of the document, once.
+pub fn Source.read_places(mut s: Source) {
+    if s.knows_places {
+        return
+    }
+    s.knows_places = true
+    let catalog = s.doc.catalog()
+    let names = s.doc.get(catalog, "Names")
+    s.c.places = s.doc.places_in(s.doc.tree_pairs(s.doc.objs.lookup(names, "Dests"), "Names"))
+    // the older way: a dictionary in the catalog
+    let old = s.doc.get(catalog, "Dests")
+    let pairs: Vec<(u32, u32)> = []
+    for i in 0..s.doc.objs.dict_len(old) {
+        let key = s.doc.objs.dict_key(old, i).to_vec()
+        pairs.push((s.doc.objs.add_bytes(.Name, key.view_of()), s.doc.objs.dict_value(old, i)))
+    }
+    s.c.old_places = s.doc.places_in(pairs)
+}
+
+/// Reads the named destinations of a document and settles their names in the new file.
+pub fn Assembly.read_names(mut a: Assembly, mut s: Source, whole: bool) {
+    s.read_places()
+    a.settle(mut s, false, whole)
+    a.settle(mut s, true, whole)
+}
+
+/// The places in the order of their names, each name once.
+priv fn Document.places_in(doc: Document, pairs: Vec<(u32, u32)>) -> Vec<NamedPlace> {
+    let sorted = pairs.clone()
+    // the order of the file decides between two of one name
+    sorted.sort_by { a, b => std.bytes.cmp(doc.objs.bytes(a.0), doc.objs.bytes(b.0)).then(a.0.cmp(b.0)) }
+    let out: Vec<NamedPlace> = []
+    for p in sorted {
+        let n = out.len()
+        if n == 0 || !std.bytes.eq(doc.objs.bytes(out[n - 1].name), doc.objs.bytes(p.0)) {
+            out.push(NamedPlace { name: p.0, place: p.1 })
+        }
+    }
+    out
+}
+
+priv fn Assembly.settle(mut a: Assembly, mut s: Source, old: bool, whole: bool) {
+    let n = if old { s.c.old_places.len() } else { s.c.places.len() }
+    for i in 0..n {
+        let name = if old { s.c.old_places[i].name } else { s.c.places[i].name }
+        let place = if old { s.c.old_places[i].place } else { s.c.places[i].place }
+        let lost = !whole && !s.c.leads(mut s.doc, place)
+        let renamed: Option<Vec<u8>> = .None
+        if !lost {
+            let own = s.doc.objs.bytes(name).to_vec()
+            let new = a.names.take(0, own.view_of())
+            if !std.bytes.eq(own.view_of(), new.view_of()) {
+                a.renamed_places += 1
+                renamed = .Some(new)
+            }
+        }
+        if old {
+            s.c.old_places[i].lost = lost
+            s.c.old_places[i].renamed = renamed
+        } else {
+            s.c.places[i].lost = lost
+            s.c.places[i].renamed = renamed
+        }
+    }
+}
+
+/// Adds the named destinations of a document, and its other names when it goes in with every page. Attachments stay with
+/// pages that are selected, but not with the parts of a file that is split.
+pub fn Assembly.add_names(mut a: Assembly, mut s: Source, whole: bool) {
+    for old in [false, true] {
+        for i in 0..(if old { s.c.old_places.len() } else { s.c.places.len() }) {
+            let entry = if old { s.c.old_places[i].place } else { s.c.places[i].place }
+            let lost = if old { s.c.old_places[i].lost } else { s.c.places[i].lost }
+            if lost {
+                continue
+            }
+            let name = if old { s.c.old_places[i].renamed.clone() } else { s.c.places[i].renamed.clone() }
+            let own = s.doc.objs.bytes(if old { s.c.old_places[i].name } else { s.c.places[i].name }).to_vec()
+            a.add_name(mut s, 0, (name ?? own).view_of(), entry)
+        }
+    }
+    let catalog = s.doc.catalog()
+    let names = s.doc.get(catalog, "Names")
+    for tree in 1u64..NAME_TREES.len() {
+        let root = s.doc.objs.lookup(names, NAME_TREES[tree])
+        if root == 0 {
+            continue
+        }
+        let pairs = s.doc.tree_pairs(root, "Names")
+        if pairs.len() == 0 {
+            continue
+        }
+        if !whole && (tree != 1 || a.purpose == .Part) {
+            if tree == 1 {
+                a.dropped.attachments = std.num.max(a.dropped.attachments, pairs.len())
+            } else if tree == 2 {
+                a.dropped.scripts = true
+            }
+            continue
+        }
+        for pair in pairs {
+            let own = s.doc.objs.bytes(pair.0).to_vec()
+            let new = a.names.take(tree.to_u8(), own.view_of())
+            a.add_name(mut s, tree.to_u8(), new.view_of(), pair.1)
+        }
+    }
+}
+
+priv fn Assembly.add_name(mut a: Assembly, mut s: Source, tree: u8, name: [u8], value: u32) {
+    let at = a.names.text.len()
+    a.names.text.push_bytes(name)
+    let from = a.names.text.len()
+    s.c.value(mut a.w, mut s.doc, value, mut a.names.text)
+    if ends_in_null(a.names.text.view_of()[from..]) {
+        a.names.text.truncate(at)
+        return
+    }
+    a.names.list.push(Named { tree, at, len: name.len(), value: from, value_len: a.names.text.len() - from })
+}
+
+/// Writes the trees of names and names them in the catalog.
+pub fn NameLists.write(mut n: NameLists, mut w: PdfWriter, mut catalog: Vec<u8>) {
+    if n.list.len() == 0 {
+        return
+    }
+    let list = n.list.clone()
+    let text: [u8] = n.text.view_of()
+    list.sort_by { a, b => a.tree.cmp(b.tree).then(std.bytes.cmp(text[a.at..a.at + a.len], text[b.at..b.at + b.len])) }
+    put(mut catalog, "/Names<<")
+    let i: u64 = 0
+    while i < list.len() {
+        let end = i
+        while end < list.len() && list[end].tree == list[i].tree {
+            end += 1
+        }
+        put_name(mut catalog, std.bytes.of_str(NAME_TREES[list[i].tree.to_u64()]).view_of())
+        write_names(list.view_of()[i..end], text, mut w, mut catalog)
+        i = end
+    }
+    put(mut catalog, ">>")
+}
+
+/// One tree, with a root over its leaves when there are several.
+priv fn write_names(list: [Named], text: [u8], mut w: PdfWriter, mut out: Vec<u8>) {
+    let single = list.len() <= NAMES_PER_NODE
+    let kids: Vec<u8> = []
+    let i: u64 = 0
+    while i < list.len() {
+        let end = std.num.min(i + NAMES_PER_NODE, list.len())
+        let body: Vec<u8> = []
+        put(mut body, "<<")
+        if !single {
+            put(mut body, "/Limits[")
+            put_string(mut body, text[list[i].at..list[i].at + list[i].len])
+            put_string(mut body, text[list[end - 1].at..list[end - 1].at + list[end - 1].len])
+            put(mut body, "]")
+        }
+        put(mut body, "/Names[")
+        for one in list[i..end] {
+            put_string(mut body, text[one.at..one.at + one.len])
+            put_value(mut body, text[one.value..one.value + one.value_len])
+        }
+        put(mut body, "]>>")
+        let num = w.reserve()
+        w.add(num, body.view_of())
+        put_ref(mut kids, num)
+        i = end
+    }
+    if single {
+        put_value(mut out, kids.view_of())
+        return
+    }
+    let num = w.reserve()
+    let body: Vec<u8> = []
+    put(mut body, "<</Kids[")
+    body.push_bytes(kids.view_of())
+    put(mut body, "]>>")
+    w.add(num, body.view_of())
+    put_ref(mut out, num)
+}
+
+// ---- Page labels ----
+
+/// Pages of the new file whose labels count up, from `first` on.
+@derive(Copy)
+priv struct LabelRun {
+    first: u64
+    /// The entries that say how the label looks, in `PageLabels.text`.
+    at: u64
+    len: u64
+    number: i64
+}
+
+pub struct PageLabels {
+    /// Some document has labels.
+    any: bool = false
+    runs: Vec<LabelRun> = []
+    text: Vec<u8> = []
+}
+
+/// Keeps the label that each page has in its document. When no document has labels there are none.
+pub fn Assembly.label(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Vec<u64>, alone: bool) {
+    let catalog = s.doc.catalog()
+    let pairs = s.doc.tree_pairs(s.doc.objs.lookup(catalog, "PageLabels"), "Nums")
+    if alone {
+        let moved = for i in 0..picks.len() {
+            if picks[i].page != places[i] {
+                break true
+            }
+        } else {
+            false
+        }
+        // as they are they come with the catalog
+        if !moved {
+            return
+        }
+    }
+    let runs: Vec<LabelRun> = []
+    for pair in pairs {
+        let first = s.doc.objs.int(pair.0) ?? -1
+        let spec = s.doc.resolve(pair.1)
+        if first < 0 || s.doc.objs.kind(spec) != .Dict {
+            continue
+        }
+        let at = a.labels.text.len()
+        s.c.entries(mut a.w, mut s.doc, spec, 0, "St Type", mut a.labels.text)
+        runs.push(LabelRun { first: first.to_u64(), at, len: a.labels.text.len() - at, number: s.doc.get_int(spec, "St") ?? 1 })
+    }
+    a.labels.any = a.labels.any || runs.len() > 0
+    let plain = a.labels.text.len()
+    put(mut a.labels.text, "/S/D")
+    runs.sort_by { a, b => a.first.cmp(b.first) }
+    for i in 0..picks.len() {
+        let low: u64 = 0
+        let high = runs.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if runs[mid].first <= picks[i].page {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low > 0 {
+            let run = runs[low - 1]
+            a.labels.runs.push(LabelRun { first: places[i], at: run.at, len: run.len, number: std.i64.wrapping_add(run.number, (picks[i].page - run.first).to_i64()) })
+        } else {
+            // without a label a page shows its number, and beside others that have one it keeps it
+            a.labels.runs.push(LabelRun { first: places[i], at: plain, len: 4, number: picks[i].page.to_i64() + 1 })
+        }
+    }
+}
+
+/// Writes the tree of labels: a new range wherever the number does not follow from the page before.
+pub fn PageLabels.written(p: PageLabels) -> Vec<u8> {
+    let runs = p.runs.clone()
+    runs.sort_by { a, b => a.first.cmp(b.first) }
+    let text: [u8] = p.text.view_of()
+    let out: Vec<u8> = []
+    put(mut out, "<</Nums[")
+    for i in 0..runs.len() {
+        let run = runs[i]
+        if i > 0 {
+            let last = runs[i - 1]
+            let follows = run.first == last.first + 1 && run.number == std.i64.wrapping_add(last.number, 1)
+            if follows && std.bytes.eq(text[run.at..run.at + run.len], text[last.at..last.at + last.len]) {
+                continue
+            }
+        }
+        put_int(mut out, run.first.to_i64())
+        put(mut out, "<<")
+        out.push_bytes(text[run.at..run.at + run.len])
+        if run.number != 1 {
+            put(mut out, "/St")
+            put_int(mut out, run.number)
+        }
+        put(mut out, ">>")
+    }
+    put(mut out, "]>>")
+    out
+}
