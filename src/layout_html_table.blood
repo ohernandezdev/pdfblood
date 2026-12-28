@@ -1046,15 +1046,16 @@ priv fn spread(mut list: Vec<f64>, how: Vec<u8>, r0: u64, r1: u64, need: f64) {
 }
 
 /// Puts the content of a cell at its place in the height `h`: the same fragment, or a copy that is higher.
-pub fn Layout.fit_cell(mut l: Layout, s: Styles, cell: u32, f: u32, h: f64, base: f64) -> u32 {
+pub fn Layout.fit_cell(mut l: Layout, s: Styles, cell: u32, f: u32, h: f64, base: f64, cut: bool) -> u32 {
     let st = l.style(s, cell)
     let frag = l.frags[f.to_u64()]
     let free = h - frag.h
     let down = 0.0
     // the height that the cell asked for itself is part of its content height already
     match cell_align(st) {
-        .Middle => down = snap(free / 2.0)
-        .Bottom => down = free
+        // in a cell on several pages it begins at the top: elsewhere it could fall on a repeated head or foot
+        .Middle => down = if cut { 0.0 } else { snap(free / 2.0) }
+        .Bottom => down = if cut { 0.0 } else { free }
         .Baseline => {
             if is_set(base) && is_set(frag.base.to_f64()) {
                 down = base - frag.base.to_f64()
@@ -1075,7 +1076,7 @@ pub fn Layout.fit_cell(mut l: Layout, s: Styles, cell: u32, f: u32, h: f64, base
         l.stack.push(Kid { y: k.y + down, ..k })
     }
     let up = if is_set(frag.base.to_f64()) { frag.base + down.to_f32() } else { frag.base }
-    l.close(mark, Frag { h, base: up, ..frag })
+    l.close(mark, Frag { h, base: up, flags: frag.flags | if cut { FRAG_BROKEN } else { 0 }, ..frag })
 }
 
 /// Lays out one cell at its final width and height.
@@ -1092,7 +1093,8 @@ pub fn Layout.set_cell(mut l: Layout, s: Styles, cell: CellPlan, w: f64, h: f64,
             return 0
         }
     }
-    l.fit_cell(s, cell.box, f, std.f64.max(h, l.high(f)), base)
+    let high = std.f64.max(h, l.high(f))
+    l.fit_cell(s, cell.box, f, high, base, ask.paged && y + high > l.page_end(s, y, ask.inset) + CLOSE)
 }
 
 /// Places the rows from `top` on, and puts the groups on the stack. Returns where the last gap ends.
@@ -1186,9 +1188,6 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                     }
                     need = std.f64.max(need, sum)
                 }
-                if need > h && need > l.page_end(s, strip, inset) - l.page_start(s, strip, inset) {
-                    need = h
-                }
             }
             if r + 1 == rows {
                 // the lower edge of the table stays with its last row
@@ -1270,7 +1269,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                     wants = true
                     break
                 }
-                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), h, heights.base[r])
+                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), h, heights.base[r], false)
             }
             if s.texts[l.boxes[row.box.to_u64()].text.to_u64()].collapse {
                 l.frags.push(Frag { h, ..l.frags[f.to_u64()] })
@@ -1321,7 +1320,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                 let g = l.set_cell(s, cell, cw, y - x.y, heights.base[cell.row.to_u64()], own, ask.y + x.y)
                 if l.push {
                     l.push = false
-                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), y - x.y, UNSET)
+                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), y - x.y, UNSET, false)
                 }
                 let holder = l.frags[made[cell.row.to_u64()].to_u64()]
                 l.kids[(holder.first + x.kid).to_u64()].frag = g
