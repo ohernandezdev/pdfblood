@@ -37,6 +37,12 @@ pub struct Gather {
     blocks: bool = false
     /// Empty inline elements that a link leads to: their place is that of what comes next.
     anchors: Vec<u32> = []
+    /// As `Layout.pending`, for the first line in this box. Then the text of nodes is kept as it was before `text-transform`, and
+    /// where the text of each and the name of its language end.
+    head: u32 = 0
+    plain: Vec<u8> = []
+    langs: Vec<u8> = []
+    plain_ends: Vec<(u64, u64)> = []
 }
 
 pub fn Layout.add(mut l: Layout, box: LayBox) -> u32 {
@@ -320,18 +326,30 @@ pub fn Layout.make_around(mut l: Layout, doc: Doc, styles: Styles, images: Image
 pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
     match l.boxes[b.to_u64()].kind {
         .Block | .Cell | .Caption => {
+            let own = if l.boxes[b.to_u64()].node != 0 { styles.head_of.lookup(l.boxes[b.to_u64()].node) } else { Option<u32>.None }
+            if own is .Some(h) {
+                l.pending = h + 1
+            }
             if l.has_columns(styles, b) {
                 if around.columns < DEEPEST_COLUMNS {
                     l.fill_columns(doc, styles, images, mut fonts, mut notes, b, kids, around)
+                    if own is .Some(_) {
+                        l.pending = 0
+                    }
                     return
                 }
                 notes.add(.Unsupported, "columns inside three other levels of columns are set as one column", "", 0)
             }
-            let g = Gather { box: b }
+            let g = Gather { box: b, head: l.pending }
+            l.pending = 0
             for k in kids {
                 l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, around)
             }
             l.finish(styles, mut fonts, mut notes, mut g, true)
+            if own is .None {
+                // the block around may still have its first line before it
+                l.pending = g.head
+            }
             for a in g.anchors {
                 l.anchor(b, a)
             }
@@ -366,11 +384,13 @@ priv fn Layout.fill_columns(mut l: Layout, doc: Doc, styles: Styles, images: Ima
         }
         if !empty {
             let c = l.add(LayBox { kind: .Block, flags: LAY_ROOT | LAY_COLUMNS, text: l.boxes[b.to_u64()].text, parent: b })
-            let g = Gather { box: c }
+            let g = Gather { box: c, head: l.pending }
+            l.pending = 0
             for k in kids[from..i] {
                 l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, Around { depth: around.depth + 1, columns: around.columns + 1, ..around })
             }
             l.finish(styles, mut fonts, mut notes, mut g, true)
+            l.pending = g.head
             l.join(b, c)
             // a marker belongs to the item, not to its columns
             l.boxes[b.to_u64()].extra = l.boxes[c.to_u64()].extra
@@ -610,7 +630,12 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         }
         return
     }
+    if st.display is .Block | .ListItem | .FlowRoot {
+        l.pending = g.head
+    }
     let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
+    g.head = l.pending
+    l.pending = 0
     l.join(g.box, c)
     for a in g.anchors {
         l.anchor(c, a)
@@ -772,6 +797,9 @@ pub fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, st
         g.blank = false
         g.shows = true
     }
+    if g.head != 0 && plain.len() > 0 {
+        g.plain.append_copy(plain)
+    }
     if t.transform == .None {
         g.text.append_copy(plain)
         if plain.len() > 0 {
@@ -784,6 +812,10 @@ pub fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, st
     let to = g.text.len().to_u32()
     if to > from {
         g.inlines.push(Inline { kind: .Text, at: from, to, node, style, text })
+        if g.head != 0 {
+            g.langs.push_bytes(lang)
+            g.plain_ends.push((g.plain.len(), g.langs.len()))
+        }
     }
 }
 
@@ -805,6 +837,10 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
             g.inlines.push(Inline { kind: .Close, cut: true, at: g.text.len().to_u32(), ..o })
         }
         let p = l.paragraph(styles, mut fonts, mut notes, g)
+        if g.head != 0 {
+            l.make_head(styles, mut fonts, mut notes, g, p)
+            g.head = 0
+        }
         if last && !g.blocks && l.boxes[g.box.to_u64()].first == 0 {
             l.boxes[g.box.to_u64()].para = p
         } else {
@@ -833,6 +869,9 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
         }
     }
     g.text.clear()
+    g.plain.clear()
+    g.langs.clear()
+    g.plain_ends.clear()
     g.spans.clear()
     g.inlines.clear()
     g.used = false
@@ -841,6 +880,100 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
     g.shows = false
     g.tabs = false
     g.floats = false
+}
+
+/// Sets the paragraph `p` once more, as it looks on the first line.
+priv fn Layout.make_head(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, g: Gather, p: u32) needs { std.sys.Fs } {
+    let head = styles.heads[(g.head - 1).to_u64()]
+    let h = Gather { box: g.box, tabs: g.tabs, floats: g.floats, shows: g.shows }
+    let marks: Vec<(u32, u32)> = [(0, 0)]
+    if head.ground != 0 {
+        h.inlines.push(Inline { kind: .Open, at: 0, style: head.ground, text: head.text })
+    }
+    // the bytes between the texts of nodes are taken over as they are
+    let span: u64 = 0
+    let start = true
+    let texts: u64 = 0
+    let done: u32 = 0
+    for k in 0..g.inlines.len() + 1 {
+        let i = if k < g.inlines.len() { g.inlines[k] } else { Inline { kind: .Close, at: g.text.len().to_u32() } }
+        while done < i.at {
+            let s = g.spans[span]
+            let to = std.num.min(s.to, i.at)
+            let from = h.text.len().to_u32()
+            let piece = g.text.view_of()[done.to_u64()..to.to_u64()]
+            h.text.push_bytes(piece)
+            h.cover(from, head.text_for(styles, s.text))
+            for c in piece {
+                start = start || c == '\n' || c == 0xbc
+            }
+            done = to
+            if done == s.to {
+                span += 1
+            }
+        }
+        marks.push((done, h.text.len().to_u32()))
+        if k == g.inlines.len() {
+            break
+        }
+        let style = if i.style != 0 { head.style_for(i.style) } else { 0 }
+        let text = if style != i.style { styles.list[style.to_u64()].text } else { i.text }
+        l.know_face(styles, mut fonts, mut notes, text)
+        let at = h.text.len().to_u32()
+        if i.kind == .Text {
+            let before = if texts == 0 { (0u64, 0u64) } else { g.plain_ends[texts - 1] }
+            let plain = g.plain.view_of()[before.0..g.plain_ends[texts].0]
+            let lang = g.langs.view_of()[before.1..g.plain_ends[texts].1]
+            texts += 1
+            let old = styles.texts[i.text.to_u64()]
+            let new = styles.texts[text.to_u64()]
+            if old.transform == new.transform {
+                h.text.push_bytes(g.text.view_of()[i.at.to_u64()..i.to.to_u64()])
+            } else {
+                // word by word, to know which place is which
+                let was: Vec<u8> = []
+                let was_start = start
+                let a: u64 = 0
+                while a < plain.len() {
+                    let b = std.num.min(std.bytes.find_byte(plain, a, plain.len(), ' ') + 1, plain.len())
+                    transform_text(plain[a..b], old.transform, lang, mut was_start, mut was)
+                    transform_text(plain[a..b], new.transform, lang, mut start, mut h.text)
+                    marks.push((std.num.min(i.at + was.len().to_u32(), i.to), h.text.len().to_u32()))
+                    a = b
+                }
+            }
+            start = plain.len() > 0 && plain[plain.len() - 1] == ' '
+            h.cover(at, text)
+            done = i.to
+            while span < g.spans.len() && g.spans[span].to <= done {
+                span += 1
+            }
+        }
+        h.inlines.push(Inline { at, to: if i.kind == .Text { h.text.len().to_u32() } else { 0 }, style, text, ..i })
+    }
+    if head.ground != 0 {
+        h.inlines.push(Inline { kind: .Close, at: h.text.len().to_u32(), style: head.ground, text: head.text })
+    }
+    l.know_face(styles, mut fonts, mut notes, head.text)
+    let box = l.boxes[g.box.to_u64()].text
+    l.boxes[g.box.to_u64()].text = head.text
+    let q = l.paragraph(styles, mut fonts, mut notes, h)
+    l.boxes[g.box.to_u64()].text = box
+    l.paras[q.to_u64()].wrapped = if head.ground != 0 { 1 } else { 0 }
+    l.paras[q.to_u64()].marks = l.marks.len().to_u32()
+    l.paras[q.to_u64()].mark_count = marks.len().to_u32()
+    l.marks.append_copy(marks)
+    l.paras[p.to_u64()].head = q
+}
+
+/// The text style on the first line in place of `text`.
+priv fn Head.text_for(h: Head, styles: Styles, text: u32) -> u32 {
+    for x in h.styles {
+        if styles.list[x.0.to_u64()].text == text {
+            return styles.list[x.1.to_u64()].text
+        }
+    }
+    text
 }
 
 /// Shapes what was gathered and keeps it.

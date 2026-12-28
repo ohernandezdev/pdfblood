@@ -530,7 +530,7 @@ transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
-- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
+- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds

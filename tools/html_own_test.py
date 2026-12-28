@@ -157,6 +157,16 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>progress::-webkit-progress-value{{background:red}}meter::-webkit-meter-bar{{height:3px}}</style><p>one {bars} two".encode())
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("bars", done.returncode == 0 and not done.stderr and text == ["one", "two"], (done.returncode, text, done.stderr.decode()))
+        # the first line has a look of its own: other letters, more of them, larger ones; nothing is lost or doubled where it ends
+        words = "Diese Straße heißt <i>office</i> und <b>ist <u>lang genug</u></b> für viele<br>Zeilen <img width=9 height=9> mit Wör&shy;tern und noch mehr davon".encode()
+        plain = "Diese Straße heißt office und ist lang genug für viele Zeilen mit Wörtern und noch mehr davon"
+        for look in ("text-transform:uppercase", "font-size:250%;background:red", "font-variant:small-caps;letter-spacing:3px", "font:bold 9px monospace;text-decoration:underline"):
+            for block in ("width:90px", "width:300px;columns:2", "display:inline-block", "width:200px;text-align:justify;direction:rtl", "width:1px"):
+                sheet = f"<meta charset=utf-8><style>@page{{size:400px 90px;margin:9px}}div{{{block}}}div::first-line{{{look}}}p::first-letter{{color:red}}</style>"
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=sheet.encode() + b"<div>" + words + b"</div><div><p>" + words)
+                text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+                letters = sorted(c for c in text.upper().replace("SS", "ß").replace("ß", "SS") if c.isalpha())
+                check(f"first line {look} {block}", done.returncode == 0 and not done.stderr and letters == sorted(c for c in (plain * 2).upper() if c.isalpha()), (done.returncode, text, done.stderr.decode()[-300:]))
         # HTML inside a drawing, one of several alternatives, and geometry from a style sheet
         label = '<foreignObject width="80" height="20"><div style="display:flex">%s</div></foreignObject>'
         page = ("<style>rect{width:50px;height:9px;rx:4px;x:10%}circle{r:5px;cx:50%}</style><svg width=300 height=100 id=all><rect fill=red></rect><circle></circle>"

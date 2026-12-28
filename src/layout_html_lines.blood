@@ -59,10 +59,10 @@ priv struct Set {
 /// Lays out the lines of the paragraph `para` in the content box of `b`, and puts them on the stack.
 /// `ask.y` is where the content box begins on the strip, `strip` where the border box does.
 pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, within: Within, frame: Frame, strip: f64) -> LinesOut {
-    let p = l.paras[para.to_u64()]
-    let t = s.texts[p.text.to_u64()]
+    let whole = l.paras[para.to_u64()]
+    let t = s.texts[whole.text.to_u64()]
     let out = LinesOut {}
-    let cur = Cursor { inline: p.first_inline.to_u64(), run: p.first_run.to_u64(), glyph: if p.last_run > p.first_run { l.out.runs[p.first_run.to_u64()].first.to_u64() } else { 0 } }
+    let cur = l.start_of(whole)
     let y = 0.0
     // inline elements that are open where the line begins
     let open: Vec<u32> = []
@@ -72,15 +72,21 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
     let page_from: u64 = 0
     let broke = false
     let first = true
-    let strut = l.faces[p.text.to_u64()].line
     let indent = pixels_or_zero(s, t.indent, ask.room)
     let clear = Clear.None
     // `text-overflow: ellipsis`
     let st = l.style(s, b)
-    let cuts = st.box != 0 && s.box(st).ellipsis && st.overflow_x != .Visible && l.faces[p.text.to_u64()].dots != 0
+    let cuts = st.box != 0 && s.box(st).ellipsis && st.overflow_x != .Visible && l.faces[whole.text.to_u64()].dots != 0
     // line numbers that must begin a page because of `widows`
     let must = std.u64.MAX
-    while cur.inline < p.last_inline.to_u64() || cur.run < p.last_run.to_u64() {
+    while cur.inline < whole.last_inline.to_u64() || cur.run < whole.last_run.to_u64() {
+        // the first line may look different, and is then taken from a paragraph of its own
+        let p = whole
+        let begin = cur
+        if first && whole.head != 0 {
+            p = l.paras[whole.head.to_u64()]
+            begin = l.start_of(p)
+        }
         let floats = l.flows[within.flow].list.len()
         let stack = l.stack.len()
         let line_open = open.len()
@@ -98,14 +104,14 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             broke = true
             page_from = sets.len()
         }
-        let high = strut
-        let cut = Cut { end: cur, w: 0.0, low: 0.0, high: 0.0 }
+        let high = l.faces[p.text.to_u64()].line
+        let cut = Cut { end: begin, w: 0.0, low: 0.0, high: 0.0 }
         let f: u32 = 0
         let tries: u64 = 0
         loop {
-            cut = l.find_end(s, p, cur, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
+            cut = l.find_end(s, p, begin, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
             y = l.line_top
-            f = l.set_line(s, p, cur, cut, mut open, ask, within, if first { indent } else { 0.0 })
+            f = l.set_line(s, p, begin, cut, mut open, ask, within, if first { indent } else { 0.0 })
             tries += 1
             // a line that got higher than thought may meet a float further down
             if l.flows[within.flow].list.len() == floats || tries > 3 {
@@ -157,9 +163,9 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
                     open.truncate(line_open)
                     l.flows[within.flow].cut(floats)
                     l.stack.truncate(stack)
-                    cut = l.find_end(s, p, cur, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
+                    cut = l.find_end(s, p, begin, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
                     y = l.line_top
-                    f = l.set_line(s, p, cur, cut, mut open, ask, within, if first { indent } else { 0.0 })
+                    f = l.set_line(s, p, begin, cut, mut open, ask, within, if first { indent } else { 0.0 })
                     h = l.high(f)
                 }
             }
@@ -187,9 +193,20 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
         }
         clear = cut.clear
         cur = cut.end
+        if first && whole.head != 0 {
+            cur = l.past_head(whole, p, cut.end)
+            // the same elements are open, but as the other lines have them
+            let still: Vec<u32> = []
+            for i in open {
+                if i >= p.first_inline + p.wrapped {
+                    still.push(i - p.first_inline - p.wrapped + whole.first_inline)
+                }
+            }
+            open = still
+        }
         first = false
         l.flows[within.flow].pass(within.y + y)
-        let done = cur.inline >= p.last_inline.to_u64() && cur.run >= p.last_run.to_u64()
+        let done = cur.inline >= whole.last_inline.to_u64() && cur.run >= whole.last_run.to_u64()
         if done && broke && ask.paged {
             let after = sets.len() - page_from
             let want = t.widows.to_u64()
@@ -204,7 +221,7 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
                     let back = sets[from]
                     cur = back.start
                     open.truncate(0)
-                    l.reopen(p, cur, mut open)
+                    l.reopen(whole, cur, mut open)
                     l.stack.truncate(back.stack)
                     l.flows[within.flow].cut(back.floats)
                     sets.truncate(from)
@@ -225,6 +242,43 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
         }
     }
     out
+}
+
+priv fn Layout.start_of(l: Layout, p: Paragraph) -> Cursor {
+    Cursor { inline: p.first_inline.to_u64(), run: p.first_run.to_u64(), glyph: if p.last_run > p.first_run { l.out.runs[p.first_run.to_u64()].first.to_u64() } else { 0 } }
+}
+
+/// The place in `p` that is `at` in its `head`.
+priv fn Layout.past_head(l: Layout, p: Paragraph, head: Paragraph, at: Cursor) -> Cursor {
+    let done = at.inline - std.num.min(at.inline, (head.first_inline + head.wrapped).to_u64())
+    let inline = std.num.min(p.first_inline.to_u64() + done, p.last_inline.to_u64())
+    let end = Cursor { inline, run: p.last_run.to_u64(), glyph: 0 }
+    if at.run >= head.last_run.to_u64() {
+        return end
+    }
+    let there = l.out.glyphs[at.glyph].at - head.from
+    let here: u32 = 0
+    for k in head.marks..head.marks + head.mark_count {
+        let m = l.marks[k.to_u64()]
+        if m.1 > there {
+            // inside a word that other letters may have made longer
+            here = std.num.min(here, m.0)
+            break
+        }
+        here = m.0 + (there - m.1)
+    }
+    for r in p.first_run.to_u64()..p.last_run.to_u64() {
+        let run = l.out.runs[r]
+        if run.to <= p.from + here {
+            continue
+        }
+        for g in run.first.to_u64()..run.last.to_u64() {
+            if l.out.glyphs[g].at >= p.from + here {
+                return Cursor { inline, run: r, glyph: g }
+            }
+        }
+    }
+    end
 }
 
 /// The inline elements that are open at a place, found again from the start of the paragraph.

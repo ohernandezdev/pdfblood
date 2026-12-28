@@ -235,6 +235,141 @@ pub fn Cascade.make_aspect(mut c: Cascade, mut doc: Doc, n: u32, style: u32, asp
     c.fill_content(mut doc, made, n, index, content, css, mut loader, mut images, mut notes)
 }
 
+/// Nodes in which the first line of a block is looked for; what comes after them keeps its style.
+const MOST_IN_LINE: u64 = 512
+
+/// `::first-line`: what the text in a block looks like as far as it stands on its first line.
+pub fn Cascade.make_line(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let own = c.styles.of_node[n.to_u64()]
+    let block = c.styles.list[own.to_u64()]
+    if !(block.display is .Block | .ListItem | .FlowRoot | .InlineBlock | .Cell | .Caption) {
+        return
+    }
+    let line = c.styles.list[c.style_of(mut doc, n, own, .FirstLine, mut css, mut loader, mut images, mut fonts, mut notes).to_u64()]
+    let head = Head { text: c.text_on_line(block.text, block.text, line.text), ground: 0, styles: [] }
+    for i in line.decorations.to_u64()..(line.decorations + line.decoration_count).to_u64() {
+        // its lines are measured by the font that the text on it has
+        if c.styles.decorations[i].text == line.text {
+            c.styles.decorations[i].text = head.text
+        }
+    }
+    let ground = c.styles.ground(line)
+    if ground.color & 0xff != 0 || ground.layer_count > 0 {
+        // only the ground counts, not the measures of a box
+        let plain = c.styles.grounds.len().to_u32()
+        c.styles.grounds.push(GroundStyle { color: ground.color, layers: ground.layers, layer_count: ground.layer_count })
+        head.ground = c.add_style(own, Style { text: head.text, ground: plain })
+    }
+    let texts: Vec<(u32, u32)> = [(block.text, head.text)]
+    let at = n
+    for _ in 0..MOST_IN_LINE {
+        if c.line_room == 0 {
+            break
+        }
+        c.line_room -= 1
+        let style = c.styles.of_node[at.to_u64()]
+        let s = c.styles.list[style.to_u64()]
+        if (at == n || s.display != .None) && head.style_for(style) == style {
+            let text: u32 = 0
+            for t in texts {
+                if t.0 == s.text {
+                    text = t.1
+                }
+            }
+            if text == 0 {
+                text = c.text_on_line(s.text, block.text, line.text)
+                texts.push((s.text, text))
+            }
+            let on = Style { text, ..s }
+            if s.decorations == block.decorations && s.decoration_count == block.decoration_count {
+                on.decorations = line.decorations
+                on.decoration_count = line.decoration_count
+            }
+            head.styles.push((style, c.add_style(style, on)))
+        }
+        let node = doc.nodes[at.to_u64()]
+        if node.kind == .Element && node.tag == TAG_LETTER && s.float != .None {
+            // a letter beside the lines has its style from the first one too
+            let on = head.style_for(style)
+            c.styles.of_node[at.to_u64()] = on
+            c.styles.of_node[node.first.to_u64()] = on
+        }
+        at = if at == n || node.kind == .Element && node.first != 0 && s.display != .None { node.first } else { doc.after(at, n) }
+        if at == 0 {
+            break
+        }
+    }
+    c.styles.heads.push(head)
+    c.styles.head_of.insert(n, c.styles.heads.len().to_u32() - 1)
+}
+
+/// Keeps a style that is like `old` but for what `s` says.
+priv fn Cascade.add_style(mut c: Cascade, old: u32, s: Style) -> u32 {
+    c.styles.list.push(s)
+    let more = c.extras[old.to_u64()]
+    c.extras.push(more)
+    c.styles.list.len().to_u32() - 1
+}
+
+/// The text style `own` inside a block with the style `block`, on a line that `line` says is different: it takes over what it had
+/// from the block.
+priv fn Cascade.text_on_line(mut c: Cascade, own: u32, block: u32, line: u32) -> u32 {
+    let t = c.styles.texts[own.to_u64()]
+    let b = c.styles.texts[block.to_u64()]
+    let f = c.styles.texts[line.to_u64()]
+    let scale = if b.size > 0.0 { f.size / b.size } else { 1.0 }
+    if t.family == b.family {
+        t.family = f.family
+        t.fixed = f.fixed
+    }
+    if t.weight == b.weight {
+        t.weight = f.weight
+    }
+    if t.slope == b.slope {
+        t.slope = f.slope
+    }
+    if t.stretch == b.stretch {
+        t.stretch = f.stretch
+    }
+    if t.caps == b.caps {
+        t.caps = f.caps
+    }
+    if t.features == b.features && t.feature_count == b.feature_count {
+        t.features = f.features
+        t.feature_count = f.feature_count
+    }
+    if t.kerning == b.kerning {
+        t.kerning = f.kerning
+    }
+    if t.color == b.color {
+        t.color = f.color
+    }
+    if t.letter_spacing == b.letter_spacing {
+        t.letter_spacing = f.letter_spacing
+    }
+    if t.word_spacing == b.word_spacing {
+        t.word_spacing = f.word_spacing
+    }
+    if t.transform == b.transform {
+        t.transform = f.transform
+    }
+    if t.shadows == b.shadows && t.shadow_count == b.shadow_count {
+        t.shadows = f.shadows
+        t.shadow_count = f.shadow_count
+    }
+    // sizes are mostly shares of the one around them
+    t.size *= scale
+    if t.line_factor == b.line_factor && (t.line_factor > 0.0 || t.line_height == b.line_height) {
+        t.line_factor = f.line_factor
+        t.line_height = f.line_height
+    }
+    if t.line_factor > 0.0 {
+        t.line_height = t.line_factor * t.size
+    }
+    c.styles.texts.push(t)
+    c.styles.texts.len().to_u32() - 1
+}
+
 /// Whether a page gives a bar a look of its own: then it is made of plain boxes that rules may paint, else it looks as usual.
 priv fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> bool {
     let sets: Vec<Span> = []
