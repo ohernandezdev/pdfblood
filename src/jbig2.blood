@@ -1,8 +1,9 @@
 // JBIG2 pictures (ITU-T T.88) as grey: generic regions, and symbols and text coded arithmetically.
-// Huffman coding, refinement and halftones are not read: a picture that uses them gives nothing.
+// Huffman coding, refinement and halftones are read only with `full` (jbig2_full.blood), for writing the picture out:
+// for looking at a page a picture that uses them gives nothing.
 namespace pdfblood
 
-priv struct Bitmap {
+pub struct Bitmap {
     width: u64
     height: u64
     /// One byte to a sample, 1 for black.
@@ -14,7 +15,7 @@ const BITMAP_ROOM: u64 = 64
 const FREE_PLACES_WORK: u64 = 8
 const MAX_SYMBOLS: u64 = 200_000
 
-priv struct Jbig2 {
+pub struct Jbig2 {
     page: Bitmap
     started: bool = false
     /// Symbols by the number of the segment that defines them.
@@ -25,10 +26,17 @@ priv struct Jbig2 {
     cramped: bool = false
     /// Work that may still go into them.
     work: u64 = 0
+    /// All of the standard is read.
+    full: bool = false
+    /// Contexts that dictionaries leave for later ones, regions that others refine, patterns and tables, by segment.
+    kept: Vec<(u64, Vec<u8>, Vec<u8>)> = []
+    regions: Vec<(u64, Bitmap)> = []
+    patterns: Vec<(u64, Vec<Bitmap>)> = []
+    tables: Vec<(u64, CodeTable)> = []
 }
 
 /// Where the four free samples of a template lie, as (across, up).
-priv struct Template {
+pub struct Template {
     number: u8
     /// Offsets of the context's samples, lowest bit first.
     dx: Vec<i64> = []
@@ -188,7 +196,7 @@ priv fn number_bit(mut r: ArithmeticReader, d: [u8], mut contexts: Vec<u8>, mut 
 }
 
 /// Joins a bitmap to another at a place, by T.88's operators: or, and, xor, equal, replace.
-priv fn Bitmap.join(mut page: Bitmap, b: Bitmap, x: i64, y: i64, how: u8) {
+pub fn Bitmap.join(mut page: Bitmap, b: Bitmap, x: i64, y: i64, how: u8) {
     for v in 0..b.height {
         let to_y = y + v.to_i64()
         if to_y < 0 || to_y >= page.height.to_i64() {
@@ -207,7 +215,7 @@ priv fn Bitmap.join(mut page: Bitmap, b: Bitmap, x: i64, y: i64, how: u8) {
     }
 }
 
-priv fn Jbig2.spend(mut j: Jbig2, width: u64, height: u64) -> bool {
+pub fn Jbig2.spend(mut j: Jbig2, width: u64, height: u64) -> bool {
     // a bitmap without samples takes room and time too
     if width > 100_000 || height > 100_000 {
         return false
@@ -255,6 +263,9 @@ priv fn Jbig2.segments(mut j: Jbig2, d: [u8], width: u64, height: u64) -> bool {
         }
         // a cut stream gives what is there; an open length is that of the last region
         let end = if length > d.len() - at { d.len() } else { at + length }
+        if j.full && length == 0xffff_ffff && flags & 63 == 38 {
+            end = open_end(d, at)
+        }
         let body: [u8] = d[at..end]
         let kind = flags & 63
         if kind == 48 {
@@ -271,6 +282,10 @@ priv fn Jbig2.segments(mut j: Jbig2, d: [u8], width: u64, height: u64) -> bool {
             }
             j.page = Bitmap { width: w, height: h, data: Vec.filled(w * h, if body[16] & 4 != 0 { 1u8 } else { 0 }) }
             j.started = true
+        } else if j.full && kind != 50 && kind != 49 && kind != 51 && kind != 52 && kind != 62 {
+            if !j.any_segment(kind, number, refers, body, length == 0xffff_ffff) {
+                return false
+            }
         } else if kind == 0 {
             if !j.symbols(number, refers, body) {
                 return false
@@ -304,7 +319,7 @@ priv fn Jbig2.generic(mut j: Jbig2, body: [u8], w: u64, h: u64) -> Option<Bitmap
     if flags & 1 != 0 {
         // coded as fax Group 4
         let s = Shrink.new(w, 1)
-        fax_rows(body[18..], FaxOptions { k: -1, columns: w, rows: h, black_is_one: true, byte_align: false, marked: false }, mut j.work, mut s)
+        let _ = fax_rows(body[18..], FaxOptions { k: -1, columns: w, rows: h, black_is_one: true, byte_align: false, marked: false }, mut j.work, mut s)
         let map = Bitmap { width: w, height: h, data: Vec.filled(w * h, 0u8) }
         for i in 0..s.data.len() {
             if s.data[i] != 0 && i < map.data.len() {
@@ -400,7 +415,7 @@ priv fn Jbig2.symbols(mut j: Jbig2, number: u64, refers: Vec<u64>, body: [u8]) -
 }
 
 /// The symbols of the dictionaries a segment refers to, in order, as far as the samples allow.
-priv fn Jbig2.known(mut j: Jbig2, refers: Vec<u64>) -> Vec<Bitmap> {
+pub fn Jbig2.known(mut j: Jbig2, refers: Vec<u64>) -> Vec<Bitmap> {
     let out: Vec<Bitmap> = []
     for n in refers {
         for k in 0..j.dictionaries.len() {
@@ -512,7 +527,8 @@ priv fn Jbig2.text(mut j: Jbig2, refers: Vec<u64>, body: [u8], w: u64, h: u64) -
 /// Rows go to `out`, black as 0. `most` bounds the samples of all its bitmaps (`cramped` says they have more), and
 /// `left` the work.
 pub fn jbig2_rows(d: [u8], globals: [u8], width: u64, height: u64, most: u64, mut cramped: bool, mut left: u64, mut out: Shrink) -> bool {
-    let j = Jbig2 { page: Bitmap { width: 0, height: 0, data: [] }, left: most, work: left }
+    // whoever packs the rows writes the picture out
+    let j = Jbig2 { page: Bitmap { width: 0, height: 0, data: [] }, left: most, work: left, full: out.pack }
     if globals.len() > 0 {
         let _ = j.segments(globals, width, height)
     }

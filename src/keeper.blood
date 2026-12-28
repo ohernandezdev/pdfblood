@@ -117,10 +117,10 @@ pub fn Keeper.together(k: Keeper, several: bool) needs { Processes } {
     let _ = k.send(TOGETHER, if several { 1 } else { 0 }, 0, [])
 }
 
-/// Says that this process ends as it should, where its status alone does not tell.
-pub fn Keeper.done(k: Keeper) needs { Processes } {
-    if std.os.target() is .Windows {
-        let _ = k.send(ALL_ENDS, 0, 0, [])
+/// Says that this process ends as it should, where its status alone does not tell. `pipe` is the one to the first process.
+pub fn end_in_order(pipe: Option<i32>) needs { Processes } {
+    if std.os.target() is .Windows && pipe is .Some(p) {
+        let _ = push_through(p, [ALL_ENDS, 0, 0, 0, 0, 0, 0, 0])
     }
 }
 
@@ -195,6 +195,12 @@ priv struct Handover {
     counts: Vec<u64>
     states: Vec<bool>
     failure: u8
+    /// For the commands that make a file, and else empty: for each path the word that named it, and where the output goes.
+    origins: Vec<u64>
+    target: Vec<u8>
+    temporary: Vec<u8>
+    mode: u32
+    output: Vec<bool>
 }
 
 priv fn Handover.new(words: Vec<std.bytes.Bytes>, inputs: Inputs, p: Place) -> Handover {
@@ -210,6 +216,11 @@ priv fn Handover.new(words: Vec<std.bytes.Bytes>, inputs: Inputs, p: Place) -> H
         counts: [p.file, p.chunks, p.bytes, s.files, s.failed, s.partial, s.produced]
         states: [p.begun, p.whole, p.alone, p.again, s.fault]
         failure: s.first_failure
+        origins: []
+        target: []
+        temporary: []
+        mode: 0
+        output: []
     }
     for w in words {
         h.words.push(w.view_of().to_vec())
@@ -224,12 +235,27 @@ priv fn Handover.new(words: Vec<std.bytes.Bytes>, inputs: Inputs, p: Place) -> H
     h
 }
 
-/// What a process that was started to read has to go by.
+/// The same for a command that makes a file.
+pub fn hand_plan(words: Vec<std.bytes.Bytes>, inputs: Inputs, origins: Vec<u64>, d: Destination) -> Vec<u8> {
+    let h = Handover.new(words, inputs, Place {})
+    h.origins = origins.clone()
+    h.target = d.target.view_of().to_vec()
+    h.temporary = d.temporary.view_of().to_vec()
+    h.mode = d.mode
+    h.output = [d.replace, d.direct, d.stdout]
+    let out: Vec<u8> = []
+    h.pack(mut out.items)
+    out
+}
+
+/// What a process that was started for the first one has to go by.
 pub struct Taken {
     words: Vec<std.bytes.Bytes>
     inputs: Inputs
     place: Place
     first: (i32, i32)
+    origins: Vec<u64>
+    output: Option<Destination>
 }
 
 priv fn unpacked(bytes: [u8]) -> Handover fails { bind.TooLarge, std.Malformed } {
@@ -245,15 +271,19 @@ pub fn take_over(words: Vec<std.bytes.Bytes>) -> Option<Taken> needs { std.sys.S
     let .Some(got) = handed_over(words) else { return .None }
     let read: Option<Handover> = try unpacked(got.0.view_of())
     let fits = read is .Some(h) && h.names.len() == h.paths.len() && h.listed.len() == h.paths.len() && h.problems.len() == h.paths.len() && h.stdin.len() == h.paths.len() && h.counts.len() == 7 && h.states.len() == 5
+        && (h.output.len() == 0 || (h.output.len() == 3 && h.origins.len() == h.paths.len()))
     if !fits {
         // no file is to blame, so this ends all of it, in good order
         std.sys.Stdio.eprintln("pdfblood: error[internal_error]: pdfblood itself failed before it read anything. Please report it")
-        let _ = push_through(got.1, [ALL_ENDS, 0, 0, 0, 0, 0, 0, 0])
+        end_in_order(.Some(got.1))
         leave(exit_status(.Internal).to_i32())
     }
     let .Some(h) = read else { return .None }
     let n = h.paths.len()
-    let t = Taken { words: [], inputs: Inputs { named: h.named }, place: Place {}, first: (got.1, 0) }
+    let t = Taken { words: [], inputs: Inputs { named: h.named }, place: Place {}, first: (got.1, got.2), origins: h.origins.clone(), output: .None }
+    if h.output.len() == 3 {
+        t.output = .Some(Destination { target: std.path.OsPath.from_bytes(h.target.view_of()), temporary: std.path.OsPath.from_bytes(h.temporary.view_of()), mode: h.mode, replace: h.output[0], direct: h.output[1], stdout: h.output[2] })
+    }
     for w in h.words {
         t.words.push(std.bytes.Bytes.from_vec(w.clone()))
     }
@@ -276,7 +306,7 @@ pub fn keep(words: Vec<std.bytes.Bytes>, inputs: Inputs, o: Options, machine: u6
         if std.os.target() is .Windows {
             Handover.new(words, inputs, place).pack(mut handed.items)
         }
-        match split_off(handed, ceiling(o.max_memory, machine, MAX_FILE)) {
+        match split_off(handed, ceiling(o.max_memory, machine, MAX_FILE), false) {
             .Copy { pipe, first } => break .Reader { place, first: .Some((pipe, first)) }
             .First { second } => {
                 let state = pass_on(second.pipe, holds_pages(o), mut place)

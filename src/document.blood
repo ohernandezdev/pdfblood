@@ -113,6 +113,9 @@ pub struct Document {
     /// The information dictionary (unresolved).
     info: u32 = 0
     encrypt_num: u64 = 0
+    /// The object that stands in for a catalog that is not where the trailer says, once it has been looked for.
+    catalog_found: u32 = 0
+    catalog_sought: bool = false
     id0: Vec<u8> = []
     security: Option<Security> = Option.None
     string_cipher: u8 = 0
@@ -157,6 +160,12 @@ pub struct Document {
     looking: bool = false
     scanned: bool = false
     warned_scan: bool = false
+    /// Parts of the file that were not read: start and length, in order. And how often something needed them.
+    gaps: Vec<(u64, u64)> = []
+    gap_hits: u64 = 0
+    /// Set while objects are looked at that are forgotten afterwards, with the numbers of those loaded meanwhile.
+    passing: bool = false
+    passed: Vec<u32> = []
     warnings: Vec<str> = []
     rules: Rules
 }
@@ -240,6 +249,8 @@ priv fn Document.find_endstream(mut doc: Document, from: u64) -> u64 {
 }
 
 priv fn Document.forget_loaded(mut doc: Document) {
+    doc.catalog_sought = false
+    doc.catalog_found = 0
     for i in 0..doc.state.len() {
         doc.state[i] = LOAD_NONE
         doc.cache[i] = 0
@@ -400,6 +411,9 @@ pub fn Document.load(mut doc: Document, num: u64) -> u32 {
                     doc.state[num] = LOAD_DONE
                 }
                 doc.cache[num] = h
+                if doc.passing {
+                    doc.passed.push(num.to_u32())
+                }
             }
             h
         }
@@ -630,8 +644,22 @@ priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index
     .Some(value)
 }
 
+/// Whether bytes of this part of the file were not read.
+pub fn is_missing(gaps: Vec<(u64, u64)>, start: u64, len: u64) -> bool {
+    for g in gaps {
+        if g.0 < start + len && start < g.0 + g.1 {
+            return true
+        }
+    }
+    false
+}
+
 /// The encoded bytes of a stream, decrypted.
-priv fn Document.raw_stream(mut doc: Document, h: u32, info: StreamData) -> Vec<u8> {
+pub fn Document.raw_stream(mut doc: Document, h: u32, info: StreamData) -> Vec<u8> {
+    if doc.gaps.len() > 0 && is_missing(doc.gaps, info.start, info.len) {
+        doc.gap_hits += 1
+        return []
+    }
     let size = doc.data.len()
     let from = if info.start > size { size } else { info.start }
     let to = if info.len > size - from { size } else { from + info.len }
@@ -653,8 +681,68 @@ priv fn Document.raw_stream(mut doc: Document, h: u32, info: StreamData) -> Vec<
     doc.data.view_of()[from..to].to_vec()
 }
 
+/// The encoded bytes of a stream, decrypted, without copying what need not be: a part of the file, or else what `held` has
+/// afterwards.
+pub fn Document.encoded_stream(mut doc: Document, h: u32, mut held: Vec<u8>) -> Option<(u64, u64)> {
+    held.clear()
+    let .Some(info) = doc.objs.stream_data(h) else { return .None }
+    let from = std.num.min(info.start, doc.data.len())
+    let len = std.num.min(info.len, doc.data.len() - from)
+    // where the end was found by its keyword, a last byte that looks like the end of a line may belong to the data
+    if doc.scanned && doc.get_int(h, "Length") is .Some(said) {
+        let more = said.to_u64()
+        if said > 0 && more > len && more <= len + 2 && leads_to(doc.data.view_of(), from + more, "endstream") {
+            len = more
+        }
+    }
+    if doc.security is .None || doc.leaves_plain(h) {
+        return .Some((from, len))
+    }
+    held = doc.raw_stream(h, info)
+    .None
+}
+
+/// Whether a stream names the crypt filter that does nothing (ISO 32000 §7.4.10), so it is not encrypted like the others.
+priv fn Document.leaves_plain(mut doc: Document, h: u32) -> bool {
+    let filter = doc.get(h, "Filter")
+    let parms = doc.get(h, "DecodeParms")
+    if doc.objs.kind(filter) == .Array {
+        filter = doc.item(filter, 0)
+        parms = if doc.objs.kind(parms) == .Array { doc.item(parms, 0) } else { parms }
+    }
+    if !doc.objs.is_name(filter, "Crypt") {
+        return false
+    }
+    let name = doc.get(parms, "Name")
+    doc.objs.is_null(name) || doc.objs.is_name(name, "Identity")
+}
+
+/// Marks the place to go back to with `let_go`: what is loaded from here on is only looked at.
+pub fn Document.pass_by(mut doc: Document) -> ArenaMark {
+    doc.passing = true
+    doc.passed.clear()
+    doc.objs.mark()
+}
+
+/// Forgets the objects loaded since `mark`. No handle to them may be used after it.
+pub fn Document.let_go(mut doc: Document, mark: ArenaMark, scanned: bool) {
+    doc.passing = false
+    // a scan on the way has read the trailers anew, which stay
+    if doc.scanned != scanned {
+        return
+    }
+    for num in doc.passed {
+        let i = num.to_u64()
+        if i < doc.state.len() {
+            doc.state[i] = LOAD_NONE
+            doc.cache[i] = 0
+        }
+    }
+    doc.objs.rewind(mark)
+}
+
 /// The filter chain of a stream dictionary; `status` gets the unsupported or limit bits.
-priv fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec<FilterStep> {
+pub fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec<FilterStep> {
     let filter = doc.get(h, "Filter")
     if doc.objs.is_null(filter) {
         filter = doc.get(h, "F")
@@ -700,6 +788,75 @@ priv fn Document.filter_steps(mut doc: Document, h: u32, mut status: u32) -> Vec
         steps.push(step)
     }
     steps
+}
+
+/// The data of a stream without the outer filters that only make it longer or are worse than Flate.
+pub struct Unwrapped {
+    data: Vec<u8>
+    /// The first filter that is still on it; none when the data is plain.
+    left: Option<u64>
+}
+
+/// Takes the filters off a stream that are not worth keeping, or none when it is best left as it is: it begins with Flate or
+/// a codec for images, it is damaged, or something about it is not known.
+pub fn Document.unwrap_stream(mut doc: Document, h: u32, max_out: u64) -> Option<Unwrapped> {
+    let status: u32 = 0
+    let steps = doc.filter_steps(h, mut status)
+    let filter = doc.get(h, "Filter")
+    let named = if doc.objs.kind(filter) == .Array { doc.objs.array_len(filter) } else if doc.objs.is_null(filter) { 0 } else { 1 }
+    if status != 0 || named != steps.len() || doc.objs.lookup(h, "F") != 0 {
+        return .None
+    }
+    let .Some(info) = doc.objs.stream_data(h) else { return .None }
+    let n: u64 = 0
+    while n < steps.len() && steps[n].filter != FILTER_FLATE && steps[n].filter != FILTER_IMAGE {
+        n += 1
+    }
+    if info.cut || info.len > max_out || (n == 0 && steps.len() > 0) {
+        return .None
+    }
+    let left: Option<u64> = if n < steps.len() { .Some(n) } else { .None }
+    let held: Vec<u8> = []
+    let place = doc.encoded_stream(h, mut held)
+    if doc.gap_hits > 0 || (doc.gaps.len() > 0 && is_missing(doc.gaps, info.start, info.len)) {
+        doc.gap_hits += 1
+        return .None
+    }
+    let raw: [u8] = if place is .Some(p) { doc.data.view_of()[p.0..p.0 + p.1] } else { held.view_of() }
+    if n == 0 {
+        return .Some(Unwrapped { data: raw.to_vec(), left })
+    }
+    let data = decode_chain(raw, steps.view_of()[0..n], max_out, mut status)
+    if status & ~DECODE_CHECKED != 0 { .None } else { .Some(Unwrapped { data, left }) }
+}
+
+pub fn Document.state_of(doc: Document, num: u32) -> u8 {
+    if num.to_u64() < doc.state.len() { doc.state[num.to_u64()] } else { LOAD_NONE }
+}
+
+/// The generation of object `num`, as it stands in the file.
+pub fn Document.generation(doc: Document, num: u32) -> u32 {
+    let i = num.to_u64()
+    if i < doc.xref.len() && doc.xref[i].kind == ENTRY_AT {
+        if object_header(doc.data.view_of(), doc.xref[i].offset) is .Some(header) {
+            return std.num.min(header.1, 65535).to_u32()
+        }
+    }
+    0
+}
+
+/// The number of the catalog; 0 when there is none.
+pub fn Document.catalog_number(mut doc: Document) -> u32 {
+    let node = doc.objs.node(doc.root)
+    let wanted = doc.catalog()
+    if doc.objs.kind(wanted) != .Dict {
+        return 0
+    }
+    if node.kind == .Ref && doc.resolve(doc.root) == wanted {
+        return node.a
+    }
+    // it was found by looking for it, or the trailer leads to it in a roundabout way
+    doc.catalog_found
 }
 
 /// Decodes a stream to at most `max_out` bytes.
@@ -1299,15 +1456,19 @@ priv fn Document.set_id(mut doc: Document, id: u32) {
     doc.id0 = doc.objs.bytes(first).to_vec()
 }
 
-/// The first object whose /Type is /Catalog.
+/// The first object whose /Type is /Catalog. All of them are gone through once.
 priv fn Document.find_catalog(mut doc: Document) -> u32 {
-    for num in 0..doc.xref.len() {
-        let h = doc.load(num)
-        if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Catalog") {
-            return h
+    if !doc.catalog_sought {
+        doc.catalog_sought = true
+        for num in 0..doc.xref.len() {
+            let h = doc.load(num)
+            if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Catalog") {
+                doc.catalog_found = num.to_u32()
+                return h
+            }
         }
     }
-    0
+    if doc.catalog_found != 0 { doc.load(doc.catalog_found.to_u64()) } else { 0 }
 }
 
 /// The catalog dictionary, or null.
@@ -1394,6 +1555,30 @@ priv fn Document.crypt_filter(mut doc: Document, cf: u32, name: [u8]) -> Option<
 
 pub fn Document.information(mut doc: Document) -> u32 {
     doc.resolve(doc.info)
+}
+
+/// Looks again for the objects of an open document. Where the cross-reference data leads to an object of the right number
+/// it is believed; everything else is found by scanning.
+pub fn Document.read_by_scanning(mut doc: Document) {
+    doc.warn_scanned()
+    for num in 0..doc.xref.len() {
+        if doc.xref[num].kind == ENTRY_AT {
+            let header = object_header(doc.data.view_of(), std.num.min(doc.xref[num].offset, doc.data.len()))
+            if !(header is .Some(h) && h.0 == num) {
+                doc.xref[num].kind = ENTRY_UNSET
+            }
+        }
+    }
+    for num in 0..doc.xref.len() {
+        if doc.xref[num].kind == ENTRY_PACKED {
+            let container = doc.xref[num].offset
+            if container >= doc.xref.len() || doc.xref[container].kind != ENTRY_AT {
+                doc.xref[num].kind = ENTRY_UNSET
+            }
+        }
+    }
+    doc.scan(true)
+    doc.forget_loaded()
 }
 
 /// Whether the file declares encryption, whether or not it can be opened.

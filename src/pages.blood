@@ -23,10 +23,14 @@ pub struct PageRef {
     rotate: i64
     /// The page's own dictionary could only be read in part.
     damaged: bool = false
+    /// The number of its object; 0 when it stands inside another.
+    num: u32 = 0
 }
 
 pub struct PageTree {
     pages: Vec<PageRef>
+    /// The numbers of the objects between the catalog and the pages.
+    nodes: Vec<u32> = []
     /// Entries of the tree that could not be read: their pages are missing.
     lost: u64
     /// A limit was reached on the way: there may be more pages.
@@ -48,7 +52,8 @@ priv struct Pending {
     inherited: Inherited
 }
 
-priv fn Document.rectangle(mut doc: Document, h: u32) -> Option<Box4> {
+/// Four numbers, or none when `h` is anything else.
+pub fn Document.rectangle(mut doc: Document, h: u32) -> Option<Box4> {
     let array = doc.resolve(h)
     if doc.objs.array_len(array) != 4 {
         return .None
@@ -143,6 +148,7 @@ priv fn Document.lost_contents(mut doc: Document, dict: u32, media: u32) -> bool
 /// Walks the tree depth first. With no page from it, every object of type Page is one.
 pub fn Document.page_tree(mut doc: Document) -> PageTree {
     let pages: Vec<PageRef> = []
+    let nodes: Vec<u32> = []
     let lost: u64 = 0
     let catalog = doc.catalog()
     let nothing = Inherited { resources: 0, media: 0, crop: 0, rotate: 0 }
@@ -199,11 +205,15 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
             let inherited = doc.inherit(dict, pending.inherited)
             let page = doc.page_of(dict, inherited)
             page.damaged = doc.broken_hits != broken || doc.lost_contents(dict, inherited.media)
+            page.num = if node.kind == .Ref { node.a } else { 0 }
             pages.push(page)
         } else if is_pages {
             if pending.depth >= MAX_TREE_DEPTH {
                 lost += 1
                 continue
+            }
+            if node.kind == .Ref {
+                nodes.push(node.a)
             }
             let inherited = doc.inherit(dict, pending.inherited)
             let n = doc.objs.array_len(kids)
@@ -237,6 +247,7 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
                 let inherited = doc.inherit(h, nothing)
                 let page = doc.page_of(h, inherited)
                 page.damaged = damaged
+                page.num = num.to_u32()
                 pages.push(page)
             }
         }
@@ -250,5 +261,5 @@ pub fn Document.page_tree(mut doc: Document) -> PageTree {
     if better && lost == 0 && said > 0 && said.to_u64() > pages.len() {
         lost = said.to_u64() - pages.len()
     }
-    PageTree { pages, lost, limited: doc.limit_hits > 0 }
+    PageTree { pages, nodes, lost, limited: doc.limit_hits > 0 }
 }

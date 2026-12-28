@@ -4,7 +4,8 @@
 // Linux and macOS copy the first process. Windows cannot, so there the first starts the same program once more and hands
 // it what it knows already: the words of the command line, the files they name and how far the output has come. The new
 // process goes the same way through `main`, takes what it was handed instead of finding it out again, and is then where a
-// copy would be. A job object holds the memory of that process, and ends it with the first one, however that ends.
+// copy would be. A job object holds the memory of that process, and ends it with the first one, however that ends. One that
+// writes a file is not ended so: it notices that the first is gone, removes what is not complete, and ends itself.
 namespace pdfblood
 
 @repr(C)
@@ -51,6 +52,7 @@ shareable extern service Processes {
     @target(os: "windows") fn create_pipe(mut read: u64, mut write: u64, security: u64, size: u32) -> i32 = "CreatePipe"
     @target(os: "windows") fn close_handle(handle: u64) -> i32 = "CloseHandle"
     @target(os: "windows") fn set_handle(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    @target(os: "windows") fn copy_handle(from: Option<Handle>, handle: u64, to: Option<Handle>, mut copy: u64, access: u32, inherit: i32, options: u32) -> i32 = "DuplicateHandle"
     @target(os: "windows") fn file_type(handle: u64) -> u32 = "GetFileType"
     @target(os: "windows") fn standard_handle(which: i32) -> Option<Handle> = "GetStdHandle"
     @target(os: "windows") fn read_file(handle: Option<Handle>, @ptr mut into: [u8], n: u32, mut got: Option<WrittenCount>, overlapped: Option<Handle>) -> i32 = "ReadFile"
@@ -112,9 +114,10 @@ pub enum Split {
 }
 
 /// Gets a second process. `handed` is what it is to know where it cannot be a copy, and `room` the memory it may have there.
-pub fn split_off(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
+/// With `clears_up` it has something to do when the first one is gone, and asks `left_alone`.
+pub fn split_off(handed: Vec<u8>, room: u64, clears_up: bool) -> Split needs { Processes } {
     if std.os.target() is .Windows {
-        return start_again(handed, room)
+        return start_again(handed, room, clears_up)
     }
     // a parent that wants no word of its children would keep us from ours; and a write that fails is to say so
     let _ = Processes.signal(if std.os.linux() { 17 } else { 20 }, 0)
@@ -182,9 +185,36 @@ pub fn leave(status: i32) needs { Processes } {
     }
 }
 
-/// Whether the first process is gone. On Windows the job ends this one then, before it can ask.
+/// Whether the first process is gone: `first` is its number, on Windows a handle on it.
 pub fn left_alone(first: i32) -> bool needs { Processes } {
-    if std.os.target() is .Windows { false } else { Processes.parent() != first }
+    if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
+}
+
+/// Lets hang-ups, interrupts and requests to end pass this process by, until `heed`. They end the first one, and this one asks
+/// `left_alone`.
+pub fn outlast_first() -> Option<std.sys.SignalWatcher> needs { Processes, std.sys.Signals } {
+    if std.os.target() is .Windows {
+        let all: Vec<std.sys.Signal> = [.Int, .Quit, .Term, .Hup]
+        let watched = try std.sys.Signals.open(all)
+        return match move watched {
+            .Ok(w) => .Some(move w)
+            .Err(_) => .None
+        }
+    }
+    for number in [1i32, 2, 15] {
+        let _ = Processes.signal(number, 1)
+    }
+    .None
+}
+
+/// The end of `outlast_first`.
+pub fn heed(move watched: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    if move watched is .Some(w) {
+        let closed = try std.sys.Signals.close(move w)
+        if closed is .Err(_) {
+            // this process is about to end
+        }
+    }
 }
 
 // ---- The pipe ----
@@ -356,6 +386,7 @@ const READER_WORD: str = ":reader"
 
 const THIS_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 const INHERIT: u32 = 1
+const SYNCHRONIZE: u32 = 0x10_0000
 const PIPE_TYPE: u32 = 3
 const CREATE_SUSPENDED: u32 = 4
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
@@ -368,8 +399,10 @@ const JOB_LIMITS: u32 = 9
 const JOB_FLAGS: u64 = 2
 const JOB_PROCESSES: u64 = 5
 const JOB_MEMORY: u64 = 14
-/// The job ends with its last handle, it has one process, that has a limit on its memory, and a fault opens no window.
-const JOB_WANTED: u64 = 0x2000 | 0x8 | 0x100 | 0x400
+/// The job has one process, in which a fault opens no window; that has a limit on its memory; it ends with its last handle.
+const JOB_WANTED: u64 = 0x8 | 0x400
+const JOB_HOLDS_MEMORY: u64 = 0x100
+const JOB_ENDS_WITH_US: u64 = 0x2000
 /// Windows counts what a process has asked for, used or not, and a buffer that grows asks for twice what it has. So the
 /// job has a second line well above the ceiling, for what grows too fast for the watch, and never ends what keeps below it.
 const JOB_SPARE: u64 = 268_435_456
@@ -389,7 +422,7 @@ priv fn count_of(n: Option<WrittenCount>) -> u64 {
 }
 
 /// Starts this program once more, in a job, and hands it `handed`.
-priv fn start_again(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
+priv fn start_again(handed: Vec<u8>, room: u64, clears_up: bool) -> Split needs { Processes } {
     if !(std.os.target() is .Windows) {
         return .Alone
     }
@@ -421,20 +454,26 @@ priv fn start_again(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
             startup[10 + i] = h.raw
         }
     }
-    let line = std.sys.utf8_to_utf16_nul("pdfblood $READER_WORD ${orders.0} ${output.1}")
+    // a handle on this process, for the other one to see it end
+    let own: u64 = 0
+    let _ = Processes.copy_handle(.Some(Handle { raw: THIS_PROCESS }), THIS_PROCESS, .Some(Handle { raw: THIS_PROCESS }), mut own, SYNCHRONIZE, 1, 0)
+    let line = std.sys.utf8_to_utf16_nul("pdfblood $READER_WORD ${orders.0} ${output.1} $own")
     let made: [u64; 3] = [0, 0, 0]
     // without a console of our own, a new process would open one
     let flags = CREATE_SUSPENDED | if Processes.console_code_page() == 0 { CREATE_NO_WINDOW } else { 0 }
     let started = Processes.create_process(path.view_of(), mut line.view_of_mut(), 0, 0, 1, flags, 0, 0, startup, mut made) != 0
     let _ = Processes.close_handle(output.1)
     let _ = Processes.close_handle(orders.0)
+    if own != 0 {
+        let _ = Processes.close_handle(own)
+    }
     if !started {
         let _ = Processes.close_handle(output.0)
         let _ = Processes.close_handle(orders.1)
         return .Alone
     }
     let second = Second { pipe: output.0.to_i32(), process: made[0] }
-    if !hold(mut second, room) || Processes.resume(made[1]) == FOREVER {
+    if own == 0 || !hold(mut second, room, clears_up) || Processes.resume(made[1]) == FOREVER {
         // without a job nothing would hold its memory, or end it with this one
         let _ = Processes.terminate(.Some(Handle { raw: second.process }), 1)
         let _ = Processes.close_handle(made[1])
@@ -451,7 +490,7 @@ priv fn start_again(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
 }
 
 /// Puts a process that does not run yet in a job of its own.
-priv fn hold(mut second: Second, room: u64) -> bool needs { Processes } {
+priv fn hold(mut second: Second, room: u64, clears_up: bool) -> bool needs { Processes } {
     if !(std.os.target() is .Windows) {
         return false
     }
@@ -461,7 +500,7 @@ priv fn hold(mut second: Second, room: u64) -> bool needs { Processes } {
         return false
     }
     let limits: [u64; 18] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    limits[JOB_FLAGS] = if room > 0 { JOB_WANTED } else { JOB_WANTED - 0x100 }
+    limits[JOB_FLAGS] = JOB_WANTED | (if room > 0 { JOB_HOLDS_MEMORY } else { 0 }) | (if clears_up { 0 } else { JOB_ENDS_WITH_US })
     limits[JOB_PROCESSES] = 1
     limits[JOB_MEMORY] = 2 * room + JOB_SPARE
     let port: [u64; 2] = [1, second.events]
@@ -504,18 +543,19 @@ priv fn end_of(second: Second, orderly: bool) -> Ending needs { Processes } {
     }
 }
 
-/// What this process was handed by the first one, and the pipe to that; none when it is the first itself.
-pub fn handed_over(words: Vec<std.bytes.Bytes>) -> Option<(Vec<u8>, i32)> needs { Processes } {
+/// What this process was handed by the first one, the pipe to that, and the handle on it; none when it is the first itself.
+pub fn handed_over(words: Vec<std.bytes.Bytes>) -> Option<(Vec<u8>, i32, i32)> needs { Processes } {
     if !(std.os.target() is .Windows) {
         return .None
     }
-    if words.len() != 3 || !same_bytes(words[0].view_of(), READER_WORD) {
+    if words.len() != 4 || !same_bytes(words[0].view_of(), READER_WORD) {
         return .None
     }
     let orders = std.num.parse_u64(std.text.from_utf8_lossy(words[1].view_of())) ?? 0
     let output = std.num.parse_u64(std.text.from_utf8_lossy(words[2].view_of())) ?? 0
+    let first = std.num.parse_u64(std.text.from_utf8_lossy(words[3].view_of())) ?? 0
     // somebody else may have written these words
-    if orders == 0 || output == 0 || orders >= 0x8000_0000 || output >= 0x8000_0000 || Processes.file_type(orders) != PIPE_TYPE || Processes.file_type(output) != PIPE_TYPE {
+    if orders == 0 || output == 0 || first == 0 || orders >= 0x8000_0000 || output >= 0x8000_0000 || first >= 0x8000_0000 || Processes.file_type(orders) != PIPE_TYPE || Processes.file_type(output) != PIPE_TYPE {
         return .None
     }
     let all: Vec<u8> = []
@@ -529,5 +569,5 @@ pub fn handed_over(words: Vec<std.bytes.Bytes>) -> Option<(Vec<u8>, i32)> needs 
         continue(k + 1)
     }
     close_pipe(orders.to_i32())
-    .Some((all, output.to_i32()))
+    .Some((all, output.to_i32(), first.to_i32()))
 }

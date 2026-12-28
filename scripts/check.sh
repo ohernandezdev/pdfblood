@@ -16,9 +16,13 @@ $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
 $CAP python3 -I tools/read_test.py
 $CAP python3 -I tools/marks_test.py
+$CAP python3 -I tools/edit_test.py
+$CAP python3 -I tools/images_test.py
+$CAP python3 -I tools/forms_test.py
 $CAP python3 -I tools/readme_test.py
 $CAP python3 -I tools/hostile.py --mutants 2
 $CAP python3 -I tools/fuzz.py --cases 8000
+$CAP python3 -I tools/images_forms_fuzz.py --cases 2000
 $CAP .venv/bin/python -I tools/oracle.py --jobs 4 | { grep -v ' ok$' || true; }
 $CAP .venv/bin/python -I tools/parity.py --expect tools/expected.json > build/parity.log
 sed -n '3,12p' build/parity.log
