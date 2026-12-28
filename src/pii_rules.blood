@@ -16,11 +16,13 @@ namespace pdfblood
 pub const SEP_NONE: u8 = 0
 pub const SEP_BLANK: u8 = 1
 pub const SEP_DASH: u8 = 2
-pub const SEP_DOT: u8 = 3
-pub const SEP_SLASH: u8 = 4
-pub const SEP_PAREN: u8 = 5
-pub const SEP_TAB: u8 = 6
-pub const SEP_LINE: u8 = 7
+/// A dash at the end of a line.
+pub const SEP_BROKEN: u8 = 3
+pub const SEP_DOT: u8 = 4
+pub const SEP_SLASH: u8 = 5
+pub const SEP_PAREN: u8 = 6
+pub const SEP_TAB: u8 = 7
+pub const SEP_LINE: u8 = 8
 
 const MOST_GROUPS: u64 = 8
 
@@ -64,7 +66,7 @@ pub fn PiiText.digits(t: PiiText, at: u64, widest: u8) -> Digits {
                 break
             }
             dashes += if kind == SEP_DASH || kind == SEP_DOT || kind == SEP_SLASH { 1 } else { 0 }
-            sep = std.num.max(sep, kind)
+            sep = if sep == SEP_DASH && kind == SEP_LINE { SEP_BROKEN } else { std.num.max(sep, kind) }
             i += 1
         }
         if sep == SEP_NONE || sep > widest || dashes > 1 {
@@ -90,6 +92,11 @@ pub fn Digits.are(g: Digits, lengths: [u64], widest: u8) -> bool {
         }
     }
     true
+}
+
+/// Whether two gaps have the same sign, a line's end aside.
+pub fn same_sign(a: u8, b: u8) -> bool {
+    a == b || a == SEP_DASH && b == SEP_BROKEN || a == SEP_BROKEN && b == SEP_DASH
 }
 
 /// The digits from `from` to `to`, whatever stands between them.
@@ -430,7 +437,7 @@ pub fn PiiLexicon.date(x: PiiLexicon, t: PiiText, at: u64, labelled: bool) -> Op
             }
             let to = g.to[2].to_u64()
             // blanks alone hold a date together only after a label
-            let held = labelled || g.sep[1] >= SEP_DASH && g.sep[1] <= SEP_SLASH && g.sep[2] == g.sep[1]
+            let held = labelled || g.sep[1] >= SEP_DASH && g.sep[1] <= SEP_SLASH && same_sign(g.sep[1], g.sep[2])
             if held && g.len(0) == 4 && g.len(1) <= 2 && g.len(2) <= 2 && v[0] >= 1850 && v[0] < 2100 && v[1] >= 1 && v[1] <= 12 && v[2] >= 1 && v[2] <= 31 {
                 return .Some(PiiDate { to, year: v[0] })
             }
@@ -541,6 +548,22 @@ pub struct IdForm {
     digits: u64
 }
 
+/// Whether a number in a cell goes on in the next line: it has several pieces, and the line under it is a shorter rest of it.
+priv fn PiiText.goes_on(t: PiiText, from: u64, line_end: u64) -> bool {
+    if t.home.len() == 0 || !is_digit(t.byte_at(line_end + 1)) {
+        return false
+    }
+    let pieces = false
+    for i in from..line_end {
+        pieces = pieces || t.norm[i] == ' ' || t.norm[i] == '-'
+    }
+    let end = line_end + 1
+    while is_letter_or_digit(t.byte_at(end)) || t.byte_at(end) == '-' {
+        end += 1
+    }
+    pieces && end - line_end - 1 < line_end - from && (t.byte_at(end) == CELL_END || t.byte_at(end) == '\n')
+}
+
 /// The end of a number that begins at a place: pieces with digits, joined by single signs. A piece of a few capitals counts
 /// when one with digits follows it. 0 when it does not have the form.
 pub fn PiiText.id_end(t: PiiText, at: u64, form: IdForm) -> u64 {
@@ -573,7 +596,7 @@ pub fn PiiText.id_end(t: PiiText, at: u64, form: IdForm) -> u64 {
         }
         let sign = t.byte_at(to)
         let next = t.byte_at(to + 1)
-        let joined = (sign == '-' || sign == '/' || sign == '.') && is_letter_or_digit(next) || sign == ' ' && (is_digit(next) || piece == 0 && own == 0 && is_letter_or_digit(next)) || sign == '-' && next == '\n' && is_digit(t.byte_at(to + 2))
+        let joined = (sign == '-' || sign == '/' || sign == '.') && is_letter_or_digit(next) || sign == ' ' && (is_digit(next) || piece == 0 && own == 0 && is_letter_or_digit(next)) || sign == '-' && next == '\n' && (is_digit(t.byte_at(to + 2)) || t.byte_at(to + 2) >= 'A' && t.byte_at(to + 2) <= 'Z') || sign == '\n' && end > 0 && (count < form.least && is_digit(next) || t.goes_on(at, to))
         if !joined || piece > 7 {
             break
         }

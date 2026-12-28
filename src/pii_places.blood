@@ -61,10 +61,14 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
     }
     let found: Option<(u64, bool)> = .None
     let begin = j
-    while j < n && j <= begin + STREET_NAME_WORDS && s.gap(j - 1) == 0 {
+    while j < n && j <= begin + STREET_NAME_WORDS && s.gap(j - 1) <= 1 {
         let w = s.tokens[j]
         // the name of a street has capitals, or is a number: 42nd
         if w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 {
+            break
+        }
+        // 4267 beside another number is one of another column
+        if w.form & TOKEN_LETTERS == 0 {
             break
         }
         // a comma or a full stop after a word that is no short form ends the name
@@ -114,7 +118,7 @@ priv fn PiiSheet.unit(s: PiiSheet, last: u64) -> u64 {
             }
         }
         let value = s.tokens[j + 1]
-        if s.gap(j) != 0 || value.to - value.from > 5 || value.form & (TOKEN_DIGITS | TOKEN_CAPITAL) == 0 {
+        if s.gap(j) > 1 || value.to - value.from > 5 || value.form & (TOKEN_DIGITS | TOKEN_CAPITAL) == 0 {
             break
         }
         end = j + 1
@@ -143,7 +147,7 @@ priv fn PiiSheet.zip(s: PiiSheet, k: u64) -> Option<u64> {
     if w.form & TOKEN_LETTERS != 0 || w.to - w.from != 5 {
         return .None
     }
-    if k + 1 < s.tokens.len() && s.t.byte_at(w.to.to_u64()) == '-' && s.tokens[k + 1].from == w.to + 1 && s.tokens[k + 1].form & TOKEN_LETTERS == 0 && s.tokens[k + 1].to - s.tokens[k + 1].from == 4 {
+    if k + 1 < s.tokens.len() && s.t.byte_at(w.to.to_u64()) == '-' && s.tokens[k + 1].from - w.to <= (if s.t.byte_at(w.to.to_u64() + 1) == '\n' { 2 } else { 1 }) && s.tokens[k + 1].form & TOKEN_LETTERS == 0 && s.tokens[k + 1].to - s.tokens[k + 1].from == 4 {
         return .Some(k + 1)
     }
     if s.t.clear_after(w.to.to_u64()) { .Some(k) } else { .None }
@@ -205,7 +209,7 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 end = .Some(street.0)
                 sure = if street.1 { SURE_MEDIUM } else { SURE_LOW }
             }
-        } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tokens[k + 1].form & TOKEN_DIGITS != 0 && s.gap(k) == 0 {
+        } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tokens[k + 1].form & TOKEN_DIGITS != 0 && s.gap(k) <= 1 {
             // P.O. Box 12, Post Office Box 12
             let back = if k >= 2 && s.tokens[k - 1].hash == word_hash("o") && s.tokens[k - 2].hash == word_hash("p") || k >= 2 && s.tokens[k - 1].hash == word_hash("office") && s.tokens[k - 2].hash == word_hash("post") { k - 2 } else if k >= 1 && s.tokens[k - 1].hash == word_hash("po") { k - 1 } else { k }
             if back < k {
@@ -278,6 +282,12 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64>
         return .Some(last)
     }
     if s.city(x, k, false) is .Some(last) {
+        // "Birth Date, Policy ID" is no place in Idaho
+        for j in k..last + 1 {
+            if s.begins_label(j) {
+                return .None
+            }
+        }
         return .Some(last)
     }
     .None

@@ -56,11 +56,16 @@ pub struct PiiText {
     /// In a string: which character it is.
     number: Vec<u32> = []
     runs: Vec<PiiRun> = []
+    /// The same page cell by cell (`by_cells`): of each byte, its place in the text by lines. Empty for that one.
+    home: Vec<u32> = []
 }
+
+/// Between two cells of a text by cells: nothing goes on over it.
+pub const CELL_END: u8 = 12
 
 /// Bytes that it holds.
 pub fn PiiText.size(t: PiiText) -> u64 {
-    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len()
+    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len() + 4 * t.home.len()
 }
 
 const NOWHERE: SmallBox = SmallBox { x0: 0.0, top: 0.0, x1: 0.0, bottom: 0.0 }
@@ -317,19 +322,31 @@ pub fn string_pii_text(text: [u8]) -> PiiText {
 /// The text from `from` to `to` as it is, with one blank for each gap.
 pub fn PiiText.value(t: PiiText, from: u64, to: u64) -> str {
     let out: Vec<u8> = []
-    let end = if to < t.spot.len() { t.spot[to].to_u64() } else { t.whole.len() }
     let blank = false
-    for k in t.spot[from].to_u64()..end {
-        let b = t.whole[k]
-        if b == ' ' || b == '\n' || b == '\t' || b == '\r' {
+    let last = std.u32.MAX
+    for i in from..to {
+        let b = t.norm[i]
+        if b == ' ' || b == '\n' || b == '\t' || b == CELL_END {
             blank = true
             continue
         }
+        // several plain letters can stand for one character
+        let k = t.spot[i]
+        if k == last {
+            continue
+        }
+        last = k
         if blank && out.len() > 0 {
             out.push(' ')
         }
         blank = false
-        out.push(b)
+        let end = k.to_u64() + 1
+        while end < t.whole.len() && t.whole[end] >= 0x80 && t.whole[end] < 0xc0 {
+            end += 1
+        }
+        for p in k.to_u64()..end {
+            out.push(t.whole[p])
+        }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -388,4 +405,82 @@ pub fn PiiText.along(t: PiiText, i: u64, way: u8) -> (f32, f32) {
     } else {
         (b.x0, b.x1)
     }
+}
+
+/// Lines of a cell are at most this many heights apart, and rows of a table more: the frame and the room inside it lie between.
+const LINE_GAP: f32 = 0.5
+
+/// The same text with the lines of each cell one after another, where a line goes on in the one under it and not in the cell
+/// beside it. A paragraph is a cell as well.
+pub fn PiiText.by_cells(t: PiiText) -> PiiText {
+    let n = t.runs.len()
+    let order: Vec<u32> = []
+    for i in 0..n {
+        order.push(i.to_u32())
+    }
+    order.sort_by { a, b =>
+        let p = t.runs[a.to_u64()].v0
+        let q = t.runs[b.to_u64()].v0
+        if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { a.cmp(b) }
+    }
+    // for each run the one that goes on under it, and whether it is one itself
+    let below: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let above: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let steps: u64 = 2_000_000
+    for i in 0..n {
+        let index = order[i].to_u64()
+        let r = t.runs[index]
+        let height = r.v1 - r.v0
+        let k = i + 1
+        while k < n && steps > 0 {
+            steps -= 1
+            let other = order[k].to_u64()
+            let s = t.runs[other]
+            k += 1
+            if s.v0 > r.v1 + LINE_GAP * height {
+                break
+            }
+            if s.way != r.way || s.u0 >= r.u1 || s.u1 <= r.u0 || s.v0 < r.v0 + 0.5 * height {
+                continue
+            }
+            let tall = s.v1 - s.v0
+            let level = std.f32.abs(s.u0 - r.u0) < 0.6 * height || std.f32.abs(s.u0 + s.u1 - r.u0 - r.u1) < 1.2 * height || std.f32.abs(s.u1 - r.u1) < 0.6 * height
+            if level && tall < 1.3 * height && height < 1.3 * tall && above[other] == std.u32.MAX {
+                below[index] = other.to_u32()
+                above[other] = index.to_u32()
+            }
+            break
+        }
+    }
+    let out = PiiText { whole: t.whole.clone() }
+    for first in 0..n {
+        if above[first] != std.u32.MAX {
+            continue
+        }
+        let at = first
+        loop (lines: u64 = 0) {
+            let r = t.runs[at]
+            let from = out.norm.len()
+            for i in r.from.to_u64()..r.to.to_u64() {
+                out.norm.push(t.norm[i])
+                out.marks.push(t.marks[i])
+                out.spot.push(t.spot[i])
+                out.boxes.push(t.boxes[i])
+                out.home.push(i.to_u32())
+            }
+            out.runs.push(PiiRun { from: from.to_u32(), to: out.norm.len().to_u32(), u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way })
+            let next = below[at]
+            out.norm.push(if next == std.u32.MAX { CELL_END } else { '\n' })
+            out.marks.push(0)
+            out.spot.push(if r.to.to_u64() < t.spot.len() { t.spot[r.to.to_u64()] } else { t.whole.len().to_u32() })
+            out.boxes.push(NOWHERE)
+            out.home.push(std.u32.MAX)
+            if next == std.u32.MAX {
+                break
+            }
+            at = next.to_u64()
+            continue(lines + 1)
+        }
+    }
+    out
 }

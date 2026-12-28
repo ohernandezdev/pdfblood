@@ -8,7 +8,7 @@ const KEPT_TEXTS: u64 = 100_000_000
 /// A page or a string and what was found in it.
 priv struct PiiPart {
     /// Empty when there was no room to keep it.
-    sheet: Option<PiiSheet>
+    sheet: Option<PiiPage>
     hits: Vec<PiiHit>
     place: u8
     page: u64
@@ -19,10 +19,10 @@ priv struct PiiPart {
 }
 
 /// Reads a page for this: with the layers that are off and what lies outside the CropBox.
-priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiSheet {
+priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiPage {
     let page = read_page(mut doc, mut store, info)
     weigh_page(mut doc, mut page)
-    PiiSheet.new(x, page_pii_text(page, doc.rules))
+    PiiPage.new(x, page_pii_text(page, doc.rules))
 }
 
 /// The parts of a page that a person has to look at.
@@ -62,6 +62,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     for text in q.texts {
         carried.give(x, text)
     }
+    let open: [Vec<OpenColumn>; 2] = [[], []]
     for index in pages {
         let page = read_page(mut doc, mut store, tree.pages[index])
         if doc.wants_more() {
@@ -77,10 +78,10 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             out.said.add(index + 1, PageNote.error(e))
             out.problems.push(e)
         }
-        let sheet = PiiSheet.new(x, page_pii_text(page, doc.rules))
-        let hits = sheet.search(x, dates)
+        let sheet = PiiPage.new(x, page_pii_text(page, doc.rules))
+        let hits = sheet.search(x, dates, mut open)
         carried.learn(x, sheet, hits, parts.len().to_u32())
-        kept += sheet.t.size() + 32 * sheet.tokens.len() + 24 * sheet.labels.len()
+        kept += sheet.size()
         parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
     }
     let all = pages.len() >= tree.pages.len()
@@ -97,17 +98,18 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         }
         let before: str = if f.label.len() > 0 { "${f.label}: " } else { "" }
         let whole: str = if before.len() > 0 { "$before${f.text}" } else { f.text.clone() }
-        let sheet = PiiSheet.new(x, string_pii_text(std.bytes.of_str(whole).view_of()))
+        let sheet = PiiPage.new(x, string_pii_text(std.bytes.of_str(whole).view_of()))
         let skip: u64 = 0
-        while skip < sheet.t.spot.len() && sheet.t.spot[skip].to_u64() < before.len() {
+        while skip < sheet.sheets[0].t.spot.len() && sheet.sheets[0].t.spot[skip].to_u64() < before.len() {
             skip += 1
         }
-        let hits = sheet.search(x, dates)
+        let nothing: [Vec<OpenColumn>; 2] = [[], []]
+        let hits = sheet.search(x, dates, mut nothing)
         // XMP names vocabularies, versions and programs, which look like addresses
         let packet = f.place == IN_METADATA && f.path.len() == 0
         hits.retain { h => h.from.to_u64() >= skip && !(packet && (h.kind == PII_URL || h.kind == PII_IP)) }
         carried.learn(x, sheet, hits, parts.len().to_u32())
-        kept += sheet.t.size() + 32 * sheet.tokens.len()
+        kept += sheet.size()
         if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
             continue
         }
@@ -117,11 +119,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let numbers: Map<u64, u64> = Map.new()
     let follows: Vec<(u64, u64)> = []
     for i in 0..parts.len() {
-        let read: Option<PiiSheet> = .None
+        let read: Option<PiiPage> = .None
         if parts[i].sheet is .None {
             read = .Some(read_sheet(mut doc, mut store, x, tree.pages[parts[i].page]))
         }
-        let origins: Map<u32, (u32, u32)> = Map.new()
+        let origins: Map<(u32, bool), (u32, u32)> = Map.new()
         let hits = parts[i].hits.clone()
         let first = hits.clone()
         if parts[i].sheet is .Some(s) {
@@ -139,11 +141,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             }
             let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
             let number = out.list.len() + 1
-            if h.how & HOW_SAME != 0 && origins.lookup(h.from) is .Some(o) {
+            if h.how & HOW_SAME != 0 && origins.lookup((h.from, h.cells)) is .Some(o) {
                 follows.push((number - 1, (o.0.to_u64() << 32) | o.1.to_u64()))
             }
             for n in 0..first.len() {
-                if first[n].from == h.from && first[n].to == h.to {
+                if first[n].from == h.from && first[n].to == h.to && first[n].cells == h.cells {
                     numbers.insert((i << 32) | n, number)
                     break
                 }
@@ -193,7 +195,8 @@ priv fn kept_part(t: PiiText, h: PiiHit, q: PiiQuery) -> (u64, u64) {
     (to, to)
 }
 
-priv fn finding_of(x: PiiLexicon, s: PiiSheet, h: PiiHit, part: PiiPart, q: PiiQuery) -> Finding {
+priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: PiiQuery) -> Finding {
+    let s: PiiSheet = page.sheets[h.sheet()]
     let t: PiiText = s.t
     let from = h.from.to_u64()
     let to = h.to.to_u64()
@@ -222,7 +225,7 @@ priv fn finding_of(x: PiiLexicon, s: PiiSheet, h: PiiHit, part: PiiPart, q: PiiQ
         }
         let unseen = true
         for i in from..to {
-            unseen = unseen && (t.marks[i] & MARK_UNSEEN != 0 || t.norm[i] == ' ' || t.norm[i] == '\n' || t.norm[i] == '\t')
+            unseen = unseen && (t.marks[i] & MARK_UNSEEN != 0 || t.norm[i] == ' ' || t.norm[i] == '\n' || t.norm[i] == '\t' || t.norm[i] == CELL_END)
         }
         f.unseen = unseen
         return f
@@ -235,4 +238,13 @@ priv fn finding_of(x: PiiLexicon, s: PiiSheet, h: PiiHit, part: PiiPart, q: PiiQ
         }
     }
     f
+}
+
+/// Bytes that it holds.
+priv fn PiiPage.size(p: PiiPage) -> u64 {
+    let n: u64 = 0
+    for s in p.sheets {
+        n += s.t.size() + 32 * s.tokens.len() + 24 * s.labels.len()
+    }
+    n
 }

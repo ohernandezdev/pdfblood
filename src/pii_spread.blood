@@ -142,9 +142,10 @@ pub fn Carried.give(mut c: Carried, x: PiiLexicon, text: str) {
 }
 
 /// Takes what was found in one text: names, and numbers that would not be known without their label.
-pub fn Carried.learn(mut c: Carried, x: PiiLexicon, s: PiiSheet, hits: Vec<PiiHit>, part: u32) {
+pub fn Carried.learn(mut c: Carried, x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>, part: u32) {
     for i in 0..hits.len() {
         let h = hits[i]
+        let s: PiiSheet = page.sheets[h.sheet()]
         if h.sure < SURE_MEDIUM {
             continue
         }
@@ -191,12 +192,22 @@ priv fn PiiSheet.is_word(s: PiiSheet, k: u64, w: CarriedWord) -> bool {
 }
 
 /// Looks for all that is carried in one text, and adds it to its finds. `origins` gets the names that the new ones repeat.
-pub fn Carried.spread(c: Carried, x: PiiLexicon, s: PiiSheet, mut hits: Vec<PiiHit>, mut origins: Map<u32, (u32, u32)>) {
-    let n = s.tokens.len()
+pub fn Carried.spread(c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
     if c.values.len() == 0 && c.names.len() == 0 {
         return
     }
     let found: Vec<PiiHit> = []
+    for k in 0..page.sheets.len() {
+        c.spread_over(x, page.sheets[k], k == 1, mut found, mut origins)
+    }
+    for h in found {
+        hits.push(h)
+    }
+    page.settle(mut hits)
+}
+
+priv fn Carried.spread_over(c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
+    let n = s.tokens.len()
     for k in 0..n {
         let w = s.tokens[k]
         let from = w.from.to_u64()
@@ -217,7 +228,7 @@ pub fn Carried.spread(c: Carried, x: PiiLexicon, s: PiiSheet, mut hits: Vec<PiiH
                 let v = c.values[next.to_u64() - 1]
                 next = c.next_head[next.to_u64() - 1]
                 if s.value_end(k, v) is .Some(to) {
-                    found.push(PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE })
+                    found.push(PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE, cells })
                 }
             }
         }
@@ -251,23 +262,19 @@ pub fn Carried.spread(c: Carried, x: PiiLexicon, s: PiiSheet, mut hits: Vec<PiiH
                 }
             }
             if best is .Some(h) {
-                found.push(h)
+                found.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
                 if c.names[which.to_u64()].origin is .Some(o) {
-                    origins.insert(h.from, o)
+                    origins.insert((h.from, cells), o)
                 }
             }
         } else if c.firsts.lookup(w.hash) is .Some(first) {
             // a first name alone is a guess
             if w.form & TOKEN_CAPITAL != 0 {
                 let name = c.names[first.to_u64() - 1]
-                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: SURE_LOW, how: HOW_SAME, phrase: NO_PHRASE })
+                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: SURE_LOW, how: HOW_SAME, phrase: NO_PHRASE, cells })
             }
         }
     }
-    for h in found {
-        hits.push(h)
-    }
-    settle_hits(mut hits)
 }
 
 /// The end of a value that begins with word `k`, whatever signs stand between its letters.
