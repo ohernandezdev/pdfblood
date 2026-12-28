@@ -63,6 +63,7 @@ python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both print
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
 blood build pdfblood.htmlshort.main -o build/html_short
+python3 tools/html_made.py build/style_dump --cases 20000            # selectors choose the same elements with and without ::before, markers and the like
 python3 tools/html_short.py build/html_short --cases 100000         # very short ones, where the text ends in the middle of things
 ```
 

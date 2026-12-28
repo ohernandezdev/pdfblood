@@ -180,6 +180,11 @@ def main():
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<meta charset=utf-8><p>first a{piece * count} last".encode())
                 text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
                 check(f"{count} times {piece!r}", done.returncode in (0, 6) and "first" in text and "last" in text, (done.returncode, text[:80]))
+        # counting inside `:has()`, where markers and other boxes of ours stand
+        page = b"<style>body:has(:nth-child(2).z) em,body:has(li:last-child) em{color:red}p::before{content:'1'}* + b{display:none}</style><ul><li>a<li>b</ul><p><b>2</b><b>3</b><em>4"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("made boxes", done.returncode == 0 and text[-1] == "124", (done.returncode, text, done.stderr.decode()[-300:]))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

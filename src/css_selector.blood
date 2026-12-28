@@ -711,18 +711,18 @@ priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, la
         f.budget -= 1
         match p.kind {
             .Inside => {
-                let at = doc.nodes[n.to_u64()].parent
+                let at = parent_in_page(doc, n)
                 while at != 0 {
                     let r = f.fit(doc, css, s, i.to_u32(), last, at, anchor)
                     if r == FITS || r == FAILS_ABOVE {
                         return r
                     }
-                    at = doc.nodes[at.to_u64()].parent
+                    at = parent_in_page(doc, at)
                 }
                 return FAILS_ABOVE
             }
             .Child => {
-                let at = doc.nodes[n.to_u64()].parent
+                let at = parent_in_page(doc, n)
                 if at == 0 {
                     return FAILS_ABOVE
                 }
@@ -756,9 +756,47 @@ priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, la
     FITS
 }
 
+// The cascade adds boxes of its own to the tree while it matches: `::before`, `::after` and markers with what is in them, and boxes around
+// a first letter and around vertical text. No selector may see them, and `Facts` counted the elements before they were there.
+
+/// A box that the cascade made.
+priv fn is_ours(node: Node) -> bool {
+    node.kind == .Element && node.space == .Html && is_made(node.tag)
+}
+
+/// One of ours that holds what stands in the page itself; the others hold only what we put there.
+priv fn holds_page(node: Node) -> bool {
+    node.tag == TAG_LETTER || node.tag == TAG_TURNED
+}
+
+/// Whether an element holds nothing of the page; ours may stand in it.
+priv fn is_empty(doc: Doc, n: u32) -> bool {
+    let c = doc.nodes[n.to_u64()].first
+    while c != 0 {
+        let child = doc.nodes[c.to_u64()]
+        if child.kind == .Text && child.b > 0 {
+            return false
+        }
+        // the box around vertical text can hold nothing but others of ours
+        if child.kind == .Element && !(is_ours(child) && (!holds_page(child) || child.tag == TAG_TURNED && is_empty(doc, c))) {
+            return false
+        }
+        c = child.next
+    }
+    true
+}
+
+priv fn parent_in_page(doc: Doc, n: u32) -> u32 {
+    let at = doc.nodes[n.to_u64()].parent
+    while at != 0 && is_ours(doc.nodes[at.to_u64()]) {
+        at = doc.nodes[at.to_u64()].parent
+    }
+    at
+}
+
 priv fn element_before(doc: Doc, n: u32) -> u32 {
     let at = doc.nodes[n.to_u64()].prev
-    while at != 0 && doc.nodes[at.to_u64()].kind != .Element {
+    while at != 0 && (doc.nodes[at.to_u64()].kind != .Element || is_ours(doc.nodes[at.to_u64()])) {
         at = doc.nodes[at.to_u64()].prev
     }
     at
@@ -797,6 +835,9 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
                     return false
                 }
             } else {
+                if n.to_u64() >= f.index.len() {
+                    return false
+                }
                 at = match p.d {
                     0 => f.index[n.to_u64()]
                     1 => f.index_back[n.to_u64()]
@@ -821,17 +862,7 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         }
         .Lang => language_fits(doc, css, p, n)
         .Root => node.parent == 0
-        .Empty => {
-            let c = node.first
-            while c != 0 {
-                let child = doc.nodes[c.to_u64()]
-                if child.kind == .Element || child.kind == .Text && child.b > 0 {
-                    return false
-                }
-                c = child.next
-            }
-            true
-        }
+        .Empty => is_empty(doc, n)
         .Link => (node.tag == TAG_A || node.tag == TAG_AREA) && (doc.has_attr(n, ATTR_HREF) || node.space == .Svg && doc.has_attr(n, ATTR_XLINK_HREF))
         .Checked => doc.has_attr(n, ATTR_CHECKED) || node.tag == TAG_OPTION && doc.has_attr(n, ATTR_SELECTED)
         .Disabled => is_control(node.tag) && doc.has_attr(n, ATTR_DISABLED)
@@ -855,7 +886,7 @@ priv fn Facts.place_of(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, 
     let count: u32 = 0
     while k != 0 && f.budget > 0 {
         let node = doc.nodes[k.to_u64()]
-        if node.kind == .Element {
+        if node.kind == .Element && !is_ours(node) {
             let fits = f.any_of(doc, css, s, p.c, k, anchor)
             if fits {
                 count += 1
@@ -886,13 +917,14 @@ priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n:
         let at = if beside { doc.nodes[n.to_u64()].next } else { doc.nodes[n.to_u64()].first }
         while at != 0 && at != root {
             let node = doc.nodes[at.to_u64()]
-            if node.kind == .Element && f.fit(doc, css, s, sel.first, sel.last, at, n) == FITS {
+            let ours = is_ours(node)
+            if node.kind == .Element && !ours && f.fit(doc, css, s, sel.first, sel.last, at, n) == FITS {
                 return true
             }
             if f.budget == 0 {
                 return false
             }
-            at = if node.first != 0 { node.first } else { doc.after(at, root) }
+            at = if node.first != 0 && (!ours || holds_page(node)) { node.first } else { doc.after(at, root) }
         }
     }
     false
