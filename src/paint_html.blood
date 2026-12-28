@@ -60,6 +60,11 @@ pub struct Painter {
     said: Vec<str> = []
 }
 
+/// The contents of pages beyond so many bytes, some 70 pages full of text, are packed with less care: that takes half the time and
+/// makes a long file 2 to 5 % larger.
+priv const MOST_PACKED_WELL: u64 = 1_000_000
+priv const LONG_LEVEL: u8 = 6
+
 /// Writes the document into `w`, all but the end of the file: returns the numbers of the catalog and of the information
 /// dictionary for `PdfWriter.finish`. `after_page` is called when a page is complete, so that a large file can leave the memory.
 pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> (pdfblood.PdfWriter, u32, u32) needs { std.sys.Fs } {
@@ -70,9 +75,12 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         numbers.push(p.w.reserve())
     }
     let body: Vec<u8> = []
+    let level = p.w.options.level
+    let contents: u64 = 0
     for i in 0..pages.pages.len() {
         let page = pages.pages[i]
-        p.ink = Ink {}
+        // pages of one document are about equally long
+        p.ink = Ink { out: Vec.with_capacity(p.ink.out.len()) }
         p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS }
         p.ink.transform(p.page_matrix)
         p.area = page.area
@@ -87,7 +95,12 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         }
         p.end_text()
         let content = p.w.reserve()
+        contents += p.ink.out.len()
+        if contents > MOST_PACKED_WELL {
+            p.w.options.level = std.num.min(level, LONG_LEVEL)
+        }
         p.w.add_stream(content, [], p.ink.out.view_of())
+        p.w.options.level = level
         body.clear()
         pdfblood.put(mut body, "<</Type/Page/Parent")
         pdfblood.put_ref(mut body, tree)
