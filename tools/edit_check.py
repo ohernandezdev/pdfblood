@@ -27,7 +27,7 @@ def limits():
 
 def run(args, timeout=60, env=None):
     try:
-        p = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout, preexec_fn=limits,
+        p = subprocess.run([a if isinstance(a, bytes) else str(a) for a in args], capture_output=True, timeout=timeout, preexec_fn=limits,
                            env={**os.environ, **(env or {})})
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -58,6 +58,14 @@ class Checker:
         code, out, err = run([self.o.qpdf, *([f'--password={password}'] if password else []), '--check', path])
         return code, kinds(out + err)
 
+    def unlock(self, path, password):
+        """The options that open a file for Poppler, which takes the bytes of the password as they are."""
+        for form in ([] if password is None else [password.encode(), password.encode('latin1', 'replace')]):
+            options = ['-opw', form, '-upw', form]
+            if run(['pdfinfo', *options, path])[0] == 0:
+                return options
+        return []
+
     def render(self, path, first=None, last=None, password=None, keep=False):
         """A digest of each page, in order."""
         key = None
@@ -70,11 +78,11 @@ class Checker:
             if first:
                 args += ['-f', first, '-l', last]
             if password:
-                args += ['-upw', password]
+                args += self.unlock(path, password)
             run([*args, path, f'{d}/p'], timeout=120)
             pages = [hashlib.sha1(f.read_bytes()).hexdigest()[:16]
                      for f in sorted(Path(d).iterdir(), key=lambda f: int(re.findall(r'\d+', f.name)[-1]))]
-        if key:
+        if key and pages:
             key.write_text(json.dumps(pages))
         return pages
 
@@ -82,7 +90,7 @@ class Checker:
         return self.render(path, page, page, password)
 
     def text(self, path, password=None):
-        code, out, _ = run(['pdftotext', *(['-upw', password] if password else []), path, '-'])
+        code, out, _ = run(['pdftotext', *self.unlock(path, password), path, '-'])
         ours = run([self.o.binary, 'text', path], env={'PDFBLOOD_PASSWORD': password or ''})
         return out, ours[1]
 
@@ -226,7 +234,7 @@ def main():
     p.add_argument('--dpi', default='100')
     p.add_argument('--jobs', type=int, default=4)
     p.add_argument('--shard', default='0/1', help='which part of the files, as 0/8')
-    p.add_argument('--password-in-name', action='store_true', help='user/, owner/ and the like in the path tell the password')
+    p.add_argument('--password', action='append', default=[], metavar='PART=PASSWORD', help='for files with PART in their path')
     o = p.parse_args()
     files = []
     for path in map(Path, o.paths):
@@ -236,7 +244,8 @@ def main():
         digest = hashlib.sha1(f.read_bytes()).digest()
         if digest not in seen:
             seen.add(digest)
-            items.append((f.resolve(), None))
+            known = [w.split('=', 1)[1] for w in o.password if w.split('=', 1)[0] in str(f)]
+            items.append((f.resolve(), known[0] if known else None))
     i, n = map(int, o.shard.split('/'))
     sys.exit(1 if Checker(o).go(items[i::n]) else 0)
 
