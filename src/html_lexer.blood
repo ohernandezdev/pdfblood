@@ -1,0 +1,419 @@
+// Pieces of HTML text: character references, the end of raw text, and the bytes of a file as UTF-8.
+// After the tokenization chapter of the HTML standard (13.2.5) and the Encoding standard.
+namespace pdfblood.html
+
+@inline
+pub fn is_blank(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\t' || c == 12 || c == '\r'
+}
+
+@inline
+pub fn is_letter(c: u8) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+@inline
+pub fn is_figure(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+@inline
+pub fn lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// The value of a hexadecimal digit, 16 for another character.
+@inline
+pub fn hex_value(c: u8) -> u32 {
+    if is_figure(c) { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 16 }
+}
+
+/// Whether `a` and `b` are the same but for the case of ASCII letters.
+pub fn same_letters(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if lower(a[i]) != lower(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn starts_with_letters(a: [u8], b: [u8]) -> bool {
+    a.len() >= b.len() && same_letters(a[0..b.len()], b)
+}
+
+/// The place in ENTITIES of the reference with this name, without its semicolon.
+priv fn entity(name: [u8]) -> Option<u64> {
+    let low: u64 = 0
+    let high = ENTITY_COUNT
+    while low < high {
+        let mid = (low + high) / 2
+        let at = ENTITY_INDEX[2 * mid].to_u64() * 256 + ENTITY_INDEX[2 * mid + 1].to_u64()
+        let len = ENTITIES[at].to_u64()
+        // -1, 0, 1 as the name comes before, is, or comes after the entry
+        let order: i32 = 0
+        let i: u64 = 0
+        while order == 0 && i < name.len() && i < len {
+            let c = ENTITIES[at + 2 + i]
+            if name[i] != c {
+                order = if name[i] < c { -1 } else { 1 }
+            }
+            i += 1
+        }
+        if order == 0 && name.len() != len {
+            order = if name.len() < len { -1 } else { 1 }
+        }
+        if order == 0 {
+            return .Some(at)
+        }
+        if order < 0 {
+            high = mid
+        } else {
+            low = mid + 1
+        }
+    }
+    .None
+}
+
+priv fn push_entity(at: u64, mut out: Vec<u8>) {
+    let from = at + 2 + ENTITIES[at].to_u64()
+    for i in from..from + (ENTITIES[at + 1] & 127).to_u64() {
+        out.push(ENTITIES[i])
+    }
+}
+
+/// The longest name that also holds without its semicolon.
+const LONGEST_PLAIN: u64 = 6
+/// The longest name of all, `CounterClockwiseContourIntegral`.
+const LONGEST_ENTITY: u64 = 31
+
+/// Appends what the character reference at `at`, an ampersand, stands for, and returns the place after it. An ampersand
+/// that begins none is itself.
+pub fn push_reference(d: [u8], at: u64, in_attribute: bool, mut out: Vec<u8>) -> u64 {
+    let i = at + 1
+    if i < d.len() && d[i] == '#' {
+        i += 1
+        let hex = i < d.len() && (d[i] == 'x' || d[i] == 'X')
+        if hex {
+            i += 1
+        }
+        let from = i
+        let value: u32 = 0
+        while i < d.len() {
+            let digit = hex_value(d[i])
+            if digit >= 10 && !hex || digit == 16 {
+                break
+            }
+            // past the last character it stays there
+            if value <= 0x10_ffff {
+                value = value * (if hex { 16 } else { 10 }) + digit
+            }
+            i += 1
+        }
+        if i == from {
+            out.push('&')
+            return at + 1
+        }
+        if i < d.len() && d[i] == ';' {
+            i += 1
+        }
+        if value >= 0x80 && value < 0xa0 {
+            // the characters that Windows has there
+            let k = WINDOWS_1252.to_u64() - 16
+            let p = 256 * k + 2 * (value.to_u64() - 0x80)
+            value = SINGLE_BYTE[p].to_u32() * 256 + SINGLE_BYTE[p + 1].to_u32()
+        }
+        if value == 0 || value > 0x10_ffff || value >= 0xd800 && value < 0xe000 {
+            value = 0xfffd
+        }
+        let _ = out.push_scalar(value)
+        return i
+    }
+    let to = i
+    while to < d.len() && to - i <= LONGEST_ENTITY && (is_letter(d[to]) || is_figure(d[to])) {
+        to += 1
+    }
+    if to < d.len() && d[to] == ';' && to > i {
+        if entity(d[i..to]) is .Some(e) {
+            push_entity(e, mut out)
+            return to + 1
+        }
+    }
+    let n = std.num.min(to - i, LONGEST_PLAIN)
+    while n >= 2 {
+        if entity(d[i..i + n]) is .Some(e) {
+            if ENTITIES[e + 1] & 128 != 0 {
+                let next: u8 = if i + n < d.len() { d[i + n] } else { 0 }
+                if in_attribute && (next == '=' || is_letter(next) || is_figure(next)) {
+                    break
+                }
+                push_entity(e, mut out)
+                return i + n
+            }
+        }
+        n -= 1
+    }
+    out.push('&')
+    at + 1
+}
+
+/// Whether the name of a tag, in lower case, stands at `at` and ends there.
+priv fn tag_ends_at(d: [u8], at: u64, name: [u8]) -> bool {
+    let to = at + name.len()
+    to < d.len() && same_letters(d[at..to], name) && (is_blank(d[to]) || d[to] == '/' || d[to] == '>')
+}
+
+/// Where raw text, begun by the tag `name`, ends: at the `<` of its end tag, or at the end of the file.
+pub fn raw_end(d: [u8], from: u64, name: [u8]) -> u64 {
+    let i = from
+    while i < d.len() {
+        i = std.bytes.find_byte(d, i, d.len(), '<')
+        if i + 1 < d.len() && d[i + 1] == '/' && tag_ends_at(d, i + 2, name) {
+            return i
+        }
+        i += 1
+    }
+    d.len()
+}
+
+/// The same for a script, where an end tag inside `<!-- <script> ... -->` does not count.
+pub fn script_end(d: [u8], from: u64) -> u64 {
+    // 0 plain, 1 after `<!--`, 2 after a further `<script`
+    let depth: u64 = 0
+    let dashes: u64 = 0
+    let i = from
+    while i < d.len() {
+        let c = d[i]
+        if depth == 0 && c != '<' {
+            i = std.bytes.find_byte(d, i, d.len(), '<')
+            continue
+        }
+        if c == '-' {
+            dashes += 1
+        } else if c == '>' && depth > 0 && dashes >= 2 {
+            depth = 0
+            dashes = 0
+        } else {
+            dashes = 0
+            if c == '<' {
+                let end = i + 1 < d.len() && d[i + 1] == '/' && tag_ends_at(d, i + 2, "script")
+                if end && depth < 2 {
+                    return i
+                }
+                if end {
+                    depth = 1
+                } else if depth == 0 && i + 3 < d.len() && d[i + 1] == '!' && d[i + 2] == '-' && d[i + 3] == '-' {
+                    depth = 1
+                    dashes = 2
+                    i += 4
+                    continue
+                } else if depth == 1 && tag_ends_at(d, i + 1, "script") {
+                    depth = 2
+                }
+            }
+        }
+        i += 1
+    }
+    d.len()
+}
+
+// ---------------------------------------------------------------- the bytes of a file
+
+/// What a label of an encoding names: see ENCODING_KINDS. None for a word that names no encoding.
+pub fn encoding_kind(label: [u8]) -> Option<u8> {
+    let a: u64 = 0
+    let b = label.len()
+    while a < b && is_blank(label[a]) {
+        a += 1
+    }
+    while b > a && is_blank(label[b - 1]) {
+        b -= 1
+    }
+    for i in 0..ENCODING_LABELS.len() {
+        if same_letters(label[a..b], ENCODING_LABELS[i]) {
+            return .Some(ENCODING_KINDS[i])
+        }
+    }
+    .None
+}
+
+/// The value of `charset=` in the first 1024 bytes of a page, where a `<meta>` must have it; empty when there is none.
+priv fn declared_charset(d: [u8]) -> (u64, u64) {
+    let most = std.num.min(d.len(), 1024)
+    let i: u64 = 0
+    while i < most {
+        if d[i] == '<' && i + 4 <= most && d[i + 1] == '!' && d[i + 2] == '-' && d[i + 3] == '-' {
+            // a comment declares nothing
+            i = std.num.min(std.bytes.find(d, i + 2, d.len(), "-->"), most)
+            continue
+        }
+        if d[i] == '<' && i + 6 < most && same_letters(d[i + 1..i + 5], "meta") {
+            let end = std.bytes.find_byte(d, i, d.len(), '>')
+            let k = i + 5
+            while k + 7 < end {
+                if same_letters(d[k..k + 7], "charset") {
+                    let v = k + 7
+                    while v < end && is_blank(d[v]) {
+                        v += 1
+                    }
+                    if v < end && d[v] == '=' {
+                        v += 1
+                        while v < end && (is_blank(d[v]) || d[v] == '"' || d[v] == '\'') {
+                            v += 1
+                        }
+                        let to = v
+                        while to < end && !is_blank(d[to]) && d[to] != '"' && d[to] != '\'' && d[to] != ';' && d[to] != '/' {
+                            to += 1
+                        }
+                        return (v, to)
+                    }
+                }
+                k += 1
+            }
+        }
+        i += 1
+    }
+    (0, 0)
+}
+
+/// The text of a file as UTF-8 with line feeds only, and whether its encoding was one we can read. The encoding is that of a byte
+/// order mark, else `given` (a kind; from the page that includes a style sheet), else the one the file declares, else UTF-8 when
+/// that is what the bytes are, else windows-1252, which browsers take too.
+pub fn decode_text(d: [u8], given: Option<u8>, css: bool, mut known: bool) -> Vec<u8> {
+    known = true
+    let from: u64 = 0
+    let kind: u8 = 0
+    if d.len() >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf {
+        from = 3
+    } else if d.len() >= 2 && d[0] == 0xff && d[1] == 0xfe {
+        from = 2
+        kind = 1
+    } else if d.len() >= 2 && d[0] == 0xfe && d[1] == 0xff {
+        from = 2
+        kind = 2
+    } else {
+        let label: Option<u8> = given
+        if css {
+            if d.len() > 10 && d[0..10].eq("@charset \"") {
+                label = encoding_kind(d[10..std.bytes.find_byte(d, 10, d.len(), '"')])
+            }
+        } else if label.is_none() {
+            let place = declared_charset(d)
+            if place.1 > place.0 {
+                label = encoding_kind(d[place.0..place.1])
+            }
+        }
+        // a file whose declaration could be read as ASCII is not in UTF-16
+        let said = label ?? 0
+        kind = if said == 1 || said == 2 { 0 } else { said }
+        if kind == 0 && !std.bytes.is_valid_utf8(d) && label.is_none() {
+            kind = WINDOWS_1252
+        }
+        if kind == 255 {
+            known = false
+            kind = if std.bytes.is_valid_utf8(d) { 0 } else { WINDOWS_1252 }
+        }
+    }
+    let body = d[from..]
+    let out: Vec<u8> = Vec.with_capacity(body.len() + 16)
+    if kind == 1 || kind == 2 {
+        let i: u64 = 0
+        while i + 1 < body.len() {
+            let unit = utf16_unit(body, i, kind == 2)
+            i += 2
+            if unit >= 0xd800 && unit < 0xdc00 && i + 1 < body.len() {
+                let low = utf16_unit(body, i, kind == 2)
+                if low >= 0xdc00 && low < 0xe000 {
+                    unit = 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+                    i += 2
+                }
+            }
+            let _ = out.push_scalar(if unit >= 0xd800 && unit < 0xe000 { 0xfffd } else { unit })
+        }
+    } else if kind >= 16 {
+        let page = 256 * (kind.to_u64() - 16)
+        for c in body {
+            if c < 0x80 {
+                out.push(c)
+            } else {
+                let p = page + 2 * (c.to_u64() - 0x80)
+                let _ = out.push_scalar(SINGLE_BYTE[p].to_u32() * 256 + SINGLE_BYTE[p + 1].to_u32())
+            }
+        }
+    } else if std.bytes.is_valid_utf8(body) {
+        out.push_bytes(body)
+    } else {
+        out.push_str(std.text.from_utf8_lossy(body))
+    }
+    one_line_end(mut out)
+    out
+}
+
+priv fn utf16_unit(d: [u8], i: u64, big: bool) -> u32 {
+    if big { d[i].to_u32() * 256 + d[i + 1].to_u32() } else { d[i + 1].to_u32() * 256 + d[i].to_u32() }
+}
+
+/// Line ends of any kind become line feeds.
+priv fn one_line_end(mut d: Vec<u8>) {
+    let at = std.bytes.find_byte(d, 0, d.len(), '\r')
+    let to = at
+    let n = d.len()
+    while at < n {
+        let c = d[at]
+        at += 1
+        if c == '\r' {
+            d[to] = '\n'
+            if at < n && d[at] == '\n' {
+                at += 1
+            }
+        } else {
+            d[to] = c
+        }
+        to += 1
+    }
+    d.truncate(to)
+}
+
+priv fn decoded(s: str) -> str {
+    let out: Vec<u8> = []
+    let d = std.bytes.of_str(s)
+    let end = push_reference(d, 0, false, mut out)
+    out.push_bytes(d.view_of()[end..])
+    std.text.from_utf8_lossy(out)
+}
+
+test "character references" {
+    assert decoded("&amp;x") == "&x"
+    assert decoded("&notit;") == "\u{ac}it;"
+    assert decoded("&notin;") == "\u{2209}"
+    assert decoded("&#x80;") == "\u{20ac}"
+    assert decoded("&#0;") == "\u{fffd}"
+    assert decoded("&#99999999999;") == "\u{fffd}"
+    assert decoded("&#x;") == "&#x;"
+    assert decoded("&nope;") == "&nope;"
+    assert decoded("&") == "&"
+    let out: Vec<u8> = []
+    assert push_reference("&copy=1", 0, true, mut out) == 1
+}
+
+test "encodings of files" {
+    let known = true
+    assert decode_text(b"a\r\nb\rc", .None, false, mut known).view_of().eq("a\nb\nc")
+    assert decode_text(b"\xe9", .None, false, mut known).view_of().eq("\u{e9}")
+    assert decode_text(b"<meta charset=iso-8859-2>\xb1", .None, false, mut known).view_of().eq("<meta charset=iso-8859-2>\u{105}")
+    assert decode_text(b"\xff\xfeA\x00", .None, false, mut known).view_of().eq("A")
+    assert known
+    let _ = decode_text(b"<meta charset='shift_jis'>\x82\xa0", .None, false, mut known)
+    assert !known
+}
+
+test "the end of a script" {
+    assert script_end("a</script>", 0) == 1
+    assert script_end("<!--<script></script></script>", 0) == 21
+    assert script_end("<!-- </script>", 0) == 5
+    assert script_end("<!--><script></script>", 0) == 13
+    assert raw_end("a</titlex></TITLE >", 0, "title") == 10
+}
