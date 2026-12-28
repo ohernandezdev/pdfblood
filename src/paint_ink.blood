@@ -1,0 +1,296 @@
+// Writing content streams: numbers as short as they can be, and only the changes of colour, width and the like.
+namespace pdfblood.html
+
+/// Appends a number with at most `places` decimals and without trailing zeros. A blank goes before it where one is needed.
+pub fn put_short(mut out: Vec<u8>, v: f64, places: u32) {
+    let n = out.len()
+    if n > 0 {
+        let last = out[n - 1]
+        if last != ' ' && last != '\n' && last != '[' && last != ')' && last != ']' && last != '(' && last != '>' && last != '<' {
+            out.push(' ')
+        }
+    }
+    let unit: u64 = 1
+    for _ in 0..places {
+        unit *= 10
+    }
+    let size = std.f64.abs(v)
+    // no page is as large; NaN too ends here
+    if !(size < 1e12) {
+        out.push('0')
+        return
+    }
+    let whole = (size * unit.to_f64() + 0.5).to_u64()
+    if whole == 0 {
+        out.push('0')
+        return
+    }
+    if v < 0.0 {
+        out.push('-')
+    }
+    let head = whole / unit
+    let rest = whole % unit
+    if head > 0 {
+        out.push_u64(head)
+    }
+    if rest > 0 {
+        out.push('.')
+        while rest > 0 {
+            unit /= 10
+            out.push('0' + (rest / unit).to_u8())
+            rest %= unit
+        }
+    }
+}
+
+/// The state of the painter that a content stream has set.
+@derive(Copy)
+priv struct InkState {
+    fill: u32 = BLACK
+    stroke: u32 = BLACK
+    /// Alpha of fills and strokes, 0 to 255.
+    fill_alpha: u8 = 255
+    stroke_alpha: u8 = 255
+    width: f32 = 1.0
+    dashed: bool = false
+    cap: u8 = 0
+    font: u32 = 0xffffffff
+    font_size: f32 = 0.0
+    render: u8 = 0
+}
+
+/// What a content stream names: fonts, pictures and forms, graphics states, shadings and patterns.
+@derive(Copy, Eq)
+pub enum ResourceKind { Font, Object, State, Shading, Pattern }
+
+@derive(Copy, Eq)
+pub struct Named {
+    kind: ResourceKind
+    /// The number of the PDF object, which is also in its name.
+    num: u32
+}
+
+pub struct Ink {
+    out: Vec<u8> = []
+    state: InkState = InkState {}
+    saved: Vec<InkState> = []
+    named: Vec<Named> = []
+}
+
+pub fn Ink.word(mut k: Ink, op: str) {
+    let n = k.out.len()
+    if n > 0 && k.out[n - 1] != '\n' && k.out[n - 1] != ' ' {
+        k.out.push(' ')
+    }
+    k.out.push_str(op)
+    k.out.push('\n')
+}
+
+@inline
+pub fn Ink.number(mut k: Ink, v: f32) {
+    put_short(mut k.out, v.to_f64(), 2)
+}
+
+pub fn Ink.save(mut k: Ink) {
+    k.saved.push(k.state)
+    k.word("q")
+}
+
+pub fn Ink.restore(mut k: Ink) {
+    if k.saved.len() > 0 {
+        k.state = k.saved[k.saved.len() - 1]
+        k.saved.truncate(k.saved.len() - 1)
+    }
+    k.word("Q")
+}
+
+pub fn Ink.transform(mut k: Ink, m: pdfblood.Matrix) {
+    for v in [m.a, m.b, m.c, m.d] {
+        put_short(mut k.out, v, 6)
+    }
+    put_short(mut k.out, m.e, 3)
+    put_short(mut k.out, m.f, 3)
+    k.word("cm")
+}
+
+/// Appends the name of a resource and notes that the stream uses it.
+pub fn Ink.name(mut k: Ink, kind: ResourceKind, num: u32) {
+    let r = Named { kind, num }
+    if !k.named.contains(r) {
+        k.named.push(r)
+    }
+    let n = k.out.len()
+    if n > 0 && k.out[n - 1] != '\n' && k.out[n - 1] != ' ' {
+        k.out.push(' ')
+    }
+    k.out.push('/')
+    k.out.push(resource_letter(kind))
+    k.out.push_u64(num.to_u64())
+}
+
+priv fn resource_letter(kind: ResourceKind) -> u8 {
+    match kind {
+        .Font => 'F'
+        .Object => 'X'
+        .State => 'G'
+        .Shading => 'S'
+        .Pattern => 'P'
+    }
+}
+
+priv fn Ink.color(mut k: Ink, color: u32, gray: str, rgb: str) {
+    let r = color >> 24
+    let g = (color >> 16) & 255
+    let b = (color >> 8) & 255
+    put_short(mut k.out, r.to_f64() / 255.0, 3)
+    if r == g && g == b {
+        k.word(gray)
+        return
+    }
+    put_short(mut k.out, g.to_f64() / 255.0, 3)
+    put_short(mut k.out, b.to_f64() / 255.0, 3)
+    k.word(rgb)
+}
+
+/// The dictionary of the resources that a stream names.
+pub fn Ink.resources(k: Ink, mut out: Vec<u8>) {
+    pdfblood.put(mut out, "<<")
+    let kinds: [ResourceKind; 5] = [ResourceKind.Font, ResourceKind.Object, ResourceKind.State, ResourceKind.Shading, ResourceKind.Pattern]
+    let names: [str; 5] = ["/Font", "/XObject", "/ExtGState", "/Shading", "/Pattern"]
+    for i in 0u64..5 {
+        let some = false
+        for r in k.named {
+            if r.kind == kinds[i] {
+                if !some {
+                    pdfblood.put(mut out, names[i])
+                    pdfblood.put(mut out, "<<")
+                    some = true
+                }
+                out.push('/')
+                out.push(resource_letter(r.kind))
+                out.push_u64(r.num.to_u64())
+                pdfblood.put_ref(mut out, r.num)
+            }
+        }
+        if some {
+            pdfblood.put(mut out, ">>")
+        }
+    }
+    pdfblood.put(mut out, ">>")
+}
+
+// ---------------------------------------------------------------- paths
+
+pub fn Ink.move_to(mut k: Ink, x: f32, y: f32) {
+    k.number(x)
+    k.number(y)
+    k.word("m")
+}
+
+pub fn Ink.line_to(mut k: Ink, x: f32, y: f32) {
+    k.number(x)
+    k.number(y)
+    k.word("l")
+}
+
+pub fn Ink.curve_to(mut k: Ink, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    k.number(x1)
+    k.number(y1)
+    k.number(x2)
+    k.number(y2)
+    k.number(x)
+    k.number(y)
+    k.word("c")
+}
+
+pub fn Ink.rectangle(mut k: Ink, r: Rect) {
+    k.number(r.x)
+    k.number(r.y)
+    k.number(r.w)
+    k.number(r.h)
+    k.word("re")
+}
+
+/// A rectangle with rounded corners: the horizontal and vertical radius of each, from the top left clockwise.
+@derive(Copy)
+pub struct Rounded {
+    rect: Rect
+    rx: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    ry: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+}
+
+pub fn Rounded.is_square(r: Rounded) -> bool {
+    for i in 0u64..4 {
+        if r.rx[i] > 0.0 && r.ry[i] > 0.0 {
+            return false
+        }
+    }
+    true
+}
+
+/// How far the handles of a curve reach that draws a quarter of a circle, less than a thousandth of the radius off.
+const QUARTER: f32 = 0.5522847
+
+pub fn Ink.rounded(mut k: Ink, r: Rounded) {
+    if r.is_square() {
+        k.rectangle(r.rect)
+        return
+    }
+    let x0 = r.rect.x
+    let y0 = r.rect.y
+    let x1 = x0 + r.rect.w
+    let y1 = y0 + r.rect.h
+    let c = 1.0 - QUARTER
+    k.move_to(x0 + r.rx[0], y0)
+    k.line_to(x1 - r.rx[1], y0)
+    if r.rx[1] > 0.0 && r.ry[1] > 0.0 {
+        k.curve_to(x1 - c * r.rx[1], y0, x1, y0 + c * r.ry[1], x1, y0 + r.ry[1])
+    }
+    k.line_to(x1, y1 - r.ry[2])
+    if r.rx[2] > 0.0 && r.ry[2] > 0.0 {
+        k.curve_to(x1, y1 - c * r.ry[2], x1 - c * r.rx[2], y1, x1 - r.rx[2], y1)
+    }
+    k.line_to(x0 + r.rx[3], y1)
+    if r.rx[3] > 0.0 && r.ry[3] > 0.0 {
+        k.curve_to(x0 + c * r.rx[3], y1, x0, y1 - c * r.ry[3], x0, y1 - r.ry[3])
+    }
+    k.line_to(x0, y0 + r.ry[0])
+    if r.rx[0] > 0.0 && r.ry[0] > 0.0 {
+        k.curve_to(x0, y0 + c * r.ry[0], x0 + c * r.rx[0], y0, x0 + r.rx[0], y0)
+    }
+    k.word("h")
+}
+
+pub fn Ink.clip(mut k: Ink, even_odd: bool) {
+    k.word(if even_odd { "W* n" } else { "W n" })
+}
+
+pub fn Ink.dash(mut k: Ink, lengths: [f32], start: f32) {
+    if lengths.len() == 0 && !k.state.dashed {
+        return
+    }
+    k.state.dashed = lengths.len() > 0
+    k.out.push('[')
+    for l in lengths {
+        k.number(l)
+    }
+    k.out.push(']')
+    k.number(start)
+    k.word("d")
+}
+
+pub fn Ink.line_width(mut k: Ink, width: f32) {
+    if k.state.width != width {
+        k.state.width = width
+        put_short(mut k.out, width.to_f64(), 3)
+        k.word("w")
+    }
+}
+
+pub fn Ink.line_cap(mut k: Ink, cap: u8) {
+    if k.state.cap != cap {
+        k.state.cap = cap
+        k.out.push('0' + cap)
+        k.word("J")
+    }
+}
