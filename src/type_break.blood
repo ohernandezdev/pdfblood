@@ -10,10 +10,35 @@ pub const BREAK_MUST: u8 = 2
 
 /// Small kana may begin a line (CSS `line-break: normal` and `loose`).
 pub const BREAK_KANA: u32 = 1
-/// Hangul breaks at spaces only (CSS `word-break: keep-all`), and so do ideographs.
+/// Letters and digits of all scripts stay together (CSS `word-break: keep-all`). For `browser_breaks` only, like the next one.
 pub const BREAK_KEEP_ALL: u32 = 2
-/// Letters and digits break like ideographs (CSS `word-break: break-all`).
+/// Words may be cut anywhere (CSS `word-break: break-all`).
 pub const BREAK_ALL: u32 = 4
+/// The double quotation marks are brackets, as in Chinese text.
+pub const BREAK_CHINESE: u32 = 8
+
+/// Whether Chromium lets a line end between two signs of ASCII that are not blanks, measured for all pairs. `before` is the character
+/// ahead of them, 0 for none. Unlike the standard it breaks after a hyphen between a letter and a digit and in front of most opening
+/// brackets, and not after a slash, an exclamation mark or a bar.
+priv fn ascii_break(before: u32, a: u32, b: u32) -> bool {
+    let closes = b == '!' || b == ')' || b == ',' || b == '.' || b == '/' || b == ':' || b == ';' || b == '?' || b == ']' || b == '}'
+    if a == '-' {
+        // the minus of a number stays with it
+        return !closes && b != '$' && (b < '0' || b > '9' || is_ascii_word(before))
+    }
+    if a == '?' {
+        return !closes && b != '"' && b != '\''
+    }
+    if is_ascii_word(a) || a == '$' || a == '\'' || a == '(' || a == '/' || a == '<' || a == '@' || a == '[' || a == '^' || a == '_' || a == '`' || a == '{' {
+        return false
+    }
+    b == '(' || b == '<' || b == '[' || b == '{'
+}
+
+@inline
+priv fn is_ascii_word(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
 
 priv const UNIT_EAST_ASIAN: u8 = 1
 priv const UNIT_INITIAL: u8 = 2
@@ -69,12 +94,6 @@ priv fn resolved_class(info: CharInfo, options: u32) -> u8 {
     if c == LB_CJ {
         c = if options & BREAK_KANA != 0 { LB_ID } else { LB_NS }
     }
-    if options & BREAK_KEEP_ALL != 0 && (c == LB_ID || as_hangul(c)) {
-        return LB_AL
-    }
-    if options & BREAK_ALL != 0 && (c == LB_AL || c == LB_HL || c == LB_NU) {
-        return LB_ID
-    }
     c
 }
 
@@ -92,6 +111,9 @@ pub fn line_breaks(text: [u32], options: u32, mut space: BreakSpace, mut out: Ve
         out.push(BREAK_NO)
         let info = char_info(c)
         let class = resolved_class(info, options)
+        if options & BREAK_CHINESE != 0 && (c == 0x201c || c == 0x201d) {
+            class = if c == 0x201c { LB_OP } else { LB_CL }
+        }
         let after_joiner = joined
         joined = class == LB_ZWJ
         if class == LB_CM || class == LB_ZWJ {
@@ -144,6 +166,73 @@ pub fn line_breaks(text: [u32], options: u32, mut space: BreakSpace, mut out: Ve
         }
         seen.pass(b, bits[k])
     }
+}
+
+/// The places where a line may end as Chromium has them, for a page. The rules of the standard decide between most characters, but not
+/// after a blank, nor between two signs of ASCII, nor where CSS asks for something else.
+pub fn browser_breaks(text: [u32], options: u32, mut space: BreakSpace, mut out: Vec<u8>) {
+    line_breaks(text, options, mut space, mut out)
+    for i in 1..text.len() {
+        let a = text[i - 1]
+        let b = text[i]
+        if a > 0x20 && a < 0x7f && b > 0x20 && b < 0x7f {
+            out[i] = if ascii_break(if i > 1 { text[i - 2] } else { 0 }, a, b) { BREAK_MAY } else { BREAK_NO }
+        } else if a == 0x20 && b > 0x20 && out[i] == BREAK_NO {
+            // after a blank, whatever comes
+            out[i] = BREAK_MAY
+        } else if a > 0x20 && a < 0x100 && b > 0x20 && b < 0x100 && out[i] == BREAK_NO && latin_break(a, b) {
+            out[i] = BREAK_MAY
+        } else if (a == '-' || a == 0x2010) && out[i] == BREAK_MAY && out[i - 1] == BREAK_MAY && as_letter(char_info(b).line) {
+            // a hyphen that may begin a line does not end it
+            out[i] = BREAK_NO
+        }
+    }
+    if options & BREAK_ALL != 0 {
+        let a = LB_NONE
+        for i in 0..text.len() {
+            let info = char_info(text[i])
+            if info.line == LB_CM || info.line == LB_ZWJ {
+                continue
+            }
+            // the plus sign goes with the letters
+            let b = if text[i] == '+' || info.line == LB_HL || info.line == LB_NU || info.line == LB_SA { LB_AL } else { info.line }
+            if out[i] == BREAK_NO && parts_anywhere(a, b) {
+                out[i] = BREAK_MAY
+            }
+            a = b
+        }
+    } else if options & BREAK_KEEP_ALL != 0 {
+        // letters and digits of all scripts stay together, signs do not
+        let last = false
+        for i in 0..text.len() {
+            let info = char_info(text[i])
+            if is_mark_category(info.category) {
+                continue
+            }
+            let word = info.line != LB_SA && (info.category > GC_CN && info.category < GC_MN || info.category >= GC_ND && info.category <= GC_ND + 2)
+            if word && last && out[i] == BREAK_MAY {
+                out[i] = BREAK_NO
+            }
+            last = word
+        }
+    }
+}
+
+/// `word-break: break-all` parts letters, digits and the hyphens and bars between them, also from closing signs ahead of them, but does
+/// not move a closing sign to the next line. Digits count as letters here.
+priv fn parts_anywhere(a: u8, b: u8) -> bool {
+    if b == LB_AL || b == LB_HY || b == LB_BA {
+        return a == LB_AL || a == LB_BA || a == LB_CL || a == LB_CP || a == LB_EX || a == LB_IS || a == LB_PO || a == LB_SY || (a == LB_HY && b == LB_AL)
+    }
+    (b == LB_OP && (a == LB_AL || a == LB_SY)) || (b == LB_PR && (a == LB_AL || a == LB_BA || a == LB_CL || a == LB_CP || a == LB_EX || a == LB_PO || a == LB_SY)) || (b == LB_PO && (a == LB_EX || a == LB_PO))
+}
+
+/// Between signs of Latin-1 of which one is not ASCII: a sign of money or of a part holds neither to a number with a point after it
+/// nor to a bracket, as it does in the standard.
+priv fn latin_break(a: u32, b: u32) -> bool {
+    let x = char_info(a).line
+    let y = char_info(b).line
+    ((y == LB_PR || y == LB_PO) && (x == LB_IS || x == LB_SY || x == LB_CP)) || (y == LB_OP && (x == LB_PR || x == LB_PO))
 }
 
 /// What the rules remember of the units before a place.
