@@ -41,6 +41,8 @@ pub struct Cut {
     later_count: u64 = 0
     /// Glyphs were cut where the font joins them.
     joined: bool = false
+    /// What the last sign of the line gives up of its width.
+    pinch: f64 = 0.0
 }
 
 /// A line that stands on the stack, kept while its paragraph may still have to give it away to the next page.
@@ -352,6 +354,9 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                 }
                 let c = l.out.text[glyph.at.to_u64()]
                 let w = glyph.advance.to_f64()
+                if glyph.flags & GLYPH_HALF != 0 && !content {
+                    w -= glyph.dx.to_f64()
+                }
                 let blank = c == ' ' && (collapses || hangs)
                 if blank && collapses && !content {
                     // blanks at the start of a line are gone
@@ -366,6 +371,25 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                     // the place before this glyph, which still fits
                     spare = Cut { end: cur, w: x, low, high: end, later, later_count, joined: glyph.flags & GLYPH_JOINED != 0 }
                     spare_found = true
+                }
+                if glyph.flags & GLYPH_MAY_HALF != 0 && x + w > end - low + SLACK && x + w - run.size.to_f64() / 2.0 <= end - low + SLACK {
+                    // a closing bracket at the end of the line may give up its empty half
+                    let next = Cursor { glyph: cur.glyph + 1, ..cur }
+                    if next.glyph >= last {
+                        next.run += 1
+                        next.glyph = if next.run < last_run { l.out.runs[next.run].first.to_u64() } else { 0 }
+                    }
+                    let ends = next.run >= last_run
+                    let after = if ends { p.to } else { l.out.glyphs[next.glyph].at }
+                    if (ends || l.breaks[(p.breaks + (after - p.from)).to_u64()] & (BREAK_MAY | BREAK_MUST) != 0) && (cur.inline >= last_inline || !ends && l.inlines[cur.inline].at > after) {
+                        let half = run.size.to_f64() / 2.0
+                        best = Cut { end: next, w: x + w - half, low, high: end, later, later_count, last: ends, pinch: half }
+                        found = true
+                        full = true
+                        best_floats = l.flows[flow].list.len()
+                        best_stack = l.stack.len()
+                        break
+                    }
                 }
                 if c != '\n' && !blank && x + w > end - low + SLACK {
                     if found {
@@ -592,6 +616,9 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
                 a = cur.glyph + 1
             } else {
                 w += g.advance.to_f64()
+                if g.flags & GLYPH_HALF != 0 && cur.glyph == from.glyph {
+                    w -= g.dx.to_f64()
+                }
                 if g.flags & GLYPH_SPACE != 0 {
                     blanks += 1
                 }
@@ -636,7 +663,7 @@ pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, b
         let v = l.levels[level.to_u64()]
         l.levels[level.to_u64()] = Level { up: std.f64.max(v.up, up.to_f64() + half), down: std.f64.max(v.down, down.to_f64() + std.f64.round(gap.to_f64()) - half), ..v }
     }
-    l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & GLYPH_JOINED != 0 })
+    l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & (GLYPH_JOINED | GLYPH_HALF) != 0 })
 }
 
 /// Takes away the blanks at the end of the line that collapse, and adds a hyphen. Returns the width of blanks that hang: they
@@ -836,6 +863,25 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
             }
         }
     }
+    // the last sign of the line needs no room after it
+    let j = l.segs.len()
+    let last: Option<u64> = .None
+    for k in 0..j {
+        let g = l.segs[k]
+        if g.kind == .Atom || g.kind == .Text && g.b > g.a {
+            last = match last {
+                .Some(i) if l.segs[i].kind == .Text && g.kind == .Text && l.segs[i].b > g.b => last
+                _ => .Some(k)
+            }
+        }
+    }
+    if last is .Some(k) {
+        l.segs[k].w -= cut.pinch
+        let g = l.segs[k]
+        if g.kind == .Text && g.blanks > 0 && l.out.glyphs[(g.b - 1).to_u64()].flags & GLYPH_SIGN != 0 {
+            l.segs[k].blanks -= 1
+        }
+    }
     // across
     let w = 0.0
     let blanks: u64 = 0
@@ -908,7 +954,7 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
                 if g.b > g.a {
                     let run = l.out.runs[g.run.to_u64()]
                     let face = l.faces[run.text.to_u64()]
-                    let flags: u8 = (if g.frag == 1 { FRAG_HYPHEN } else { 0 }) | if g.cut || cut.joined { FRAG_CUT } else { 0 }
+                    let flags: u8 = (if g.frag == 1 { FRAG_HYPHEN } else { 0 }) | (if g.cut || cut.joined { FRAG_CUT } else { 0 }) | if g.cut { FRAG_STARTS } else { 0 }
                     let f = l.close(l.stack.len(), Frag {
                         kind: .Text,
                         flags,
