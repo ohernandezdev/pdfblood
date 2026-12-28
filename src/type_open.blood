@@ -71,7 +71,7 @@ priv fn OpenFont.read_piece(mut f: OpenFont, from: u64, to: u64) needs { std.sys
     f.data.copy_from_slice(from, piece.view_of(), 0, piece.len())
 }
 
-priv fn open_bytes(move data: Vec<u8>, index: u32) -> Option<OpenFont> {
+pub fn open_bytes(move data: Vec<u8>, index: u32) -> Option<OpenFont> {
     let .Some(face) = Face.read(data, index) else { return .None }
     let used: Vec<u64> = Vec.filled(face.glyphs.to_u64() / 64 + 1, 0)
     let layout = Layout.new(data, face)
@@ -277,6 +277,8 @@ pub struct Wish {
     weight: u32 = 400
     stretch: u32 = 100
     italic: bool = false
+    /// In whole pixels, for fonts that change with the size.
+    size: u32 = 16
 }
 
 /// A font that a document brings with `@font-face`.
@@ -319,6 +321,8 @@ pub struct FontSet {
     open: Vec<OpenFont> = []
     given: Vec<Given> = []
     choices: Vec<Choice> = []
+    /// Variable fonts at one place: the font as the file has it, the place, and the font there.
+    places: Vec<(u32, Vec<f32>, u32)> = []
     /// Characters that the fonts of a style do not have: character, place of the choice, and the font found for it.
     found: Map<u64, FontUse>
     /// Scripts and the font that served one of their characters last, by the place of the choice.
@@ -393,6 +397,7 @@ priv fn FontSet.of_names(mut s: FontSet, names: [str], wish: Wish, sure: bool) -
     while faces.len() > 0 {
         let .Some(i) = s.store.closest(faces, wish.weight, wish.stretch, wish.italic) else { return .None }
         if s.open_known(i) is .Some(font) {
+            let font = s.at_place(font, wish)
             let k = s.store.faces[i.to_u64()]
             return .Some(FontUse {
                 font,
@@ -403,6 +408,42 @@ priv fn FontSet.of_names(mut s: FontSet, names: [str], wish: Wish, sure: bool) -
         }
     }
     .None
+}
+
+/// The font at the weight, width and size of a style, when it is a variable one.
+priv fn FontSet.at_place(mut s: FontSet, font: u32, wish: Wish) -> u32 {
+    let k = font.to_u64()
+    if s.open[k].layout.face.fvar.len == 0 || s.open[k].layout.place.len() > 0 {
+        return font
+    }
+    let place = s.open[k].layout.face.place(s.open[k].data, wish.weight, wish.stretch, wish.italic, wish.size.to_f32())
+    if place.len() == 0 {
+        return font
+    }
+    for (base, other, made) in s.places {
+        if base == font && same_place(other, place) {
+            return made
+        }
+    }
+    let f = s.open[k].clone()
+    f.used = Vec.filled(f.used.len(), 0)
+    f.layout.go_to(f.data, place.clone())
+    s.open.push(f)
+    let made = (s.open.len() - 1).to_u32()
+    s.places.push((font, place, made))
+    made
+}
+
+priv fn same_place(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
 }
 
 /// The place of a choice for a list of families, plain names, and a style.
@@ -463,7 +504,8 @@ priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs 
                 s.open_given_font(k)
                 if s.given[k].font != 0 {
                     some = true
-                    s.choices[c].fonts.push(FontUse { font: s.given[k].font, slant: wish.italic && !s.given[k].italic, embolden: wish.weight >= 600 && s.given[k].weight_high < 600 })
+                    let font = s.at_place(s.given[k].font, wish)
+                    s.choices[c].fonts.push(FontUse { font, slant: wish.italic && !s.given[k].italic, embolden: wish.weight >= 600 && s.given[k].weight_high < 600 })
                     s.choices[c].given.push((k + 1).to_u32())
                 }
             }
@@ -615,6 +657,7 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
     while near.len() > 0 && tries < 32 {
         let .Some(i) = s.store.closest(near, wish.weight, wish.stretch, wish.italic) else { break }
         if s.open_known(i) is .Some(font) && s.glyph(font, char) != 0 {
+            let font = s.at_place(font, wish)
             let use = FontUse { font, slant: false, embolden: wish.weight >= 600 && s.store.faces[i.to_u64()].weight_high < 600 }
             s.recent.push((group, use))
             return use
