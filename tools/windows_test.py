@@ -464,7 +464,8 @@ def pages(home: pathlib.Path) -> None:
     for address in ("..\\..\\other\\in.css", "../../other/in.css", str(other / "in.css"), (other / "in.css").as_uri(), "..%5C..%5Cother%5Cin.css", f"{str(other)[2:]}\\in.css", "C:\\Windows\\win.ini", f"{drive}..\\..\\other\\in.css"):
         words, err = shown(address)
         check(f"outside: {address!r}", words == "x" and "was not loaded: it is outside the folder" in err, (words, err))
-        check(f"let in: {address!r}", "Windows" in address or shown(address, "--allow", str(other)) == ("styled x", ""), shown(address, "--allow", str(other)))
+        # a drive without a slash begins in a folder that the page cannot know
+        check(f"let in: {address!r}", "Windows" in address or address.startswith(f"{drive}..") or shown(address, "--allow", str(other)) == ("styled x", ""), shown(address, "--allow", str(other)))
     # another computer would be asked with the name and a proof of the password of the user, and a pipe or a device can hold us up
     for address in ("\\\\localhost\\share\\in.css", "//localhost/share/in.css", "/\\localhost\\share\\in.css", "%5C%5Clocalhost%5Cshare%5Cin.css", "%2F%2Flocalhost%2Fshare%2Fin.css", "%2F%5Clocalhost/share/in.css", "file:////localhost/share/in.css",
                     "file://localhost//localhost/share/in.css", "file:\\\\localhost.\\share\\in.css", "file:%5C%5Clocalhost%5Cshare%5Cin.css", "\\\\.\\pipe\\x", "%5C%5C.%5Cpipe%5Cx", "%5C%5C?%5CUNC%5Clocalhost%5Cshare%5Cin.css", "\\\\?\\" + str(site / "in.css")):
@@ -506,8 +507,8 @@ def pages(home: pathlib.Path) -> None:
                           ("PowerShell", shell("pdfblood from-html .\\Zoë.html -o 'from cmd.pdf' --force --margin '20mm 15mm'"))):
         p = subprocess.run(command, cwd=site, env=environment, capture_output=True, timeout=60)
         check(f"from {name}", p.returncode == 0 and call(["text", "from cmd.pdf"], site)[1].strip() == "Zoë €", p)
-    code, out, err = call(["from-html", "Zoë.html", "-o", "-"], site)
-    check("to standard output", code == 0 and out.startswith("%PDF-") and err == "", (code, err))
+    p = subprocess.run([BIN, "from-html", "Zoë.html", "-o", "-"], cwd=site, env=CLEAN, capture_output=True, timeout=30)
+    check("to standard output", p.returncode == 0 and p.stdout.startswith(b"%PDF-") and p.stdout.endswith(b"%%EOF\n") and p.stderr == b"", p.stderr)
 
 
 def main() -> None:
