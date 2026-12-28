@@ -5,7 +5,7 @@ renders side by side for looking.
   python3 -I tools/html_compare.py PDFBLOOD CHROMIUM PAGE.html... [-o DIR] [--pages 4] [--dpi 60]
 
 Needs pdftotext, pdftoppm and pdfinfo (Poppler). In the pictures, left is pdfblood and right the browser. Rows of tables are kept whole
-in both: that is our rule, and the browser gets it as a style sheet before those of the page.
+in both, and headings with what follows them: these are our rules, and the browser gets them as a style sheet before those of the page.
 """
 import argparse
 import html
@@ -21,7 +21,7 @@ import zlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from chromium import Browser
 
-ROW_RULE = b"<style>tr{break-inside:avoid}</style>"
+ROW_RULE = b"<style>tr{break-inside:avoid}h1,h2,h3,h4,h5,h6{break-after:avoid}</style>"
 
 
 def browser_print(browser, page, out, size):
