@@ -29,6 +29,70 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln("usage: type_probe breaks|bidi|shape FILE")
         return 2
     }
+    if args[0] == "find" {
+        // find FAMILY: its faces, and how long each step took
+        let start = std.perf.now_ns()
+        let store = pdfblood.fonts.FontStore {}
+        store.list()
+        let listed = std.perf.now_ns()
+        let found: Vec<u32> = []
+        store.family(pdfblood.fonts.plain_name(args[1]), false, mut found)
+        let guessed = std.perf.now_ns()
+        for i in found {
+            let f = store.faces[i.to_u64()]
+            std.sys.Stdio.eprintln("${store.files[f.file.to_u64()].path} #${f.index} ${f.weight_low}..${f.weight_high} ${f.stretch_low}..${f.stretch_high} ${f.italic}")
+        }
+        let quick = found.len()
+        let before = std.perf.now_ns()
+        store.read_all()
+        let all = std.perf.now_ns()
+        store.family(pdfblood.fonts.plain_name(args[1]), true, mut found)
+        std.sys.Stdio.eprintln("${store.files.len()} files listed in ${(listed - start) / 1000} us, family in ${(guessed - listed) / 1000} us, all names in ${(all - before) / 1000} us; $quick faces by file name, ${found.len()} of ${store.faces.len()} in all")
+        return 0
+    }
+    if args[0] == "text" {
+        // text FILE FAMILY: shapes the file as one paragraph at 16 pixels and prints its runs
+        let out = std.bytes.Bytes.new()
+        let start = std.perf.now_ns()
+        let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+        let doc = pdfblood.html.Doc.new()
+        let styles = pdfblood.html.Styles.new()
+        let names: Vec<u32> = []
+        if args.len() > 2 {
+            names.push(doc.atoms.add(std.bytes.of_str(args[2])))
+        }
+        styles.families = [pdfblood.html.Family { names }]
+        let fonts = pdfblood.html.Fonts.new()
+        let loader = pdfblood.html.Loader {}
+        let notes = pdfblood.html.Notes {}
+        fonts.prepare(doc, styles, loader, mut notes)
+        let metrics = fonts.metrics(styles, 0)
+        let ready = std.perf.now_ns()
+        let n = text.len().to_u32()
+        let pages = pdfblood.html.Pages { text }
+        let breaks: Vec<u8> = []
+        let spans: [pdfblood.html.TextSpan; 1] = [pdfblood.html.TextSpan { from: 0, to: n, text: 0 }]
+        let rtl = fonts.shape(styles, mut pages, 0, n, spans, .Auto, mut breaks, mut notes)
+        let done = std.perf.now_ns()
+        for r in pages.runs {
+            let width: f32 = 0.0
+            for g in r.first.to_u64()..r.last.to_u64() {
+                width += pages.glyphs[g].advance
+            }
+            let open = fonts.set.open[r.font.to_u64()]
+            out.push_str("run ${r.from}..${r.to} level ${r.level} glyphs ${r.last - r.first} width ${width} ${open.path} ${std.text.from_utf8_lossy(pages.text.view_of()[r.from.to_u64()..r.to.to_u64()])}\n")
+        }
+        for b in breaks {
+            out.push_byte(if b & 2 != 0 { '!' } else if b & 4 != 0 { '-' } else if b & 1 != 0 { '/' } else if b & 8 != 0 { '.' } else { ' ' })
+        }
+        out.push_byte('\n')
+        let _ = try std.sys.Stdio.write_out(out)
+        for m in notes.list {
+            std.sys.Stdio.eprintln(m.text)
+        }
+        std.sys.Stdio.eprintln("rtl $rtl ascent ${metrics.ascent} descent ${metrics.descent} gap ${metrics.line_gap}; ready in ${(ready - start) / 1000} us, shaped ${pages.glyphs.len()} glyphs in ${(done - ready) / 1000} us")
+        return 0
+    }
     let .Ok(input) = try std.sys.Fs.read(args[1]) else { return 1 }
     let out = std.bytes.Bytes.new()
     let numbers: Vec<u32> = []

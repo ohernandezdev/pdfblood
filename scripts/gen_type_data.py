@@ -58,6 +58,7 @@ JOINING = "U R L D C T".split()
 FLAG_EAST_ASIAN = 1
 FLAG_PICTOGRAPHIC = 2
 FLAG_IGNORABLE = 4
+FLAG_EMOJI = 8
 SIZE = 0x110000
 BLOCK = 64
 
@@ -143,6 +144,9 @@ def main() -> None:
         if v == "Extended_Pictographic":
             for k in range(a, b + 1):
                 flags[k] |= FLAG_PICTOGRAPHIC
+        elif v == "Emoji_Presentation":
+            for k in range(a, b + 1):
+                flags[k] |= FLAG_EMOJI
     for a, b, v in ranges(text["DerivedCoreProperties.txt"]):
         if v == "Default_Ignorable_Code_Point":
             for k in range(a, b + 1):

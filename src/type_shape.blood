@@ -21,8 +21,10 @@ pub const SLOT_WHOLE: u16 = 128
 /// Belongs to the character before it.
 pub const SLOT_FOLLOWS: u16 = 256
 pub const SLOT_DIGIT: u16 = 512
-/// Hangul letters that are to be shaped as part of a syllable.
+/// A mark without a width of its own (Mn).
 pub const SLOT_NONSPACING: u16 = 1024
+/// The text cannot be cut before this glyph without shaping both sides again.
+pub const SLOT_TIED: u16 = 2048
 
 /// A glyph while it is shaped.
 @derive(Copy)
@@ -325,7 +327,7 @@ pub fn Shaper.match_row(s: Shaper, d: [u8], q: Search, row: Row) -> Matched {
     m
 }
 
-pub fn Shaper.match_before(s: Shaper, d: [u8], q: Search, row: Row) -> bool {
+pub fn Shaper.match_before(s: Shaper, d: [u8], q: Search, row: Row, mut from: u64) -> bool {
     let p = s.left
     for k in 0..row.count {
         p = s.before(d, p, q, row, k)
@@ -333,10 +335,11 @@ pub fn Shaper.match_before(s: Shaper, d: [u8], q: Search, row: Row) -> bool {
             return false
         }
     }
+    from = p
     true
 }
 
-pub fn Shaper.match_ahead(s: Shaper, d: [u8], q: Search, row: Row, end: u64) -> bool {
+pub fn Shaper.match_ahead(s: Shaper, d: [u8], q: Search, row: Row, end: u64, mut to: u64) -> bool {
     let p = end - 1
     for k in 0..row.count {
         p = s.after(d, p, q, row, k)
@@ -344,6 +347,7 @@ pub fn Shaper.match_ahead(s: Shaper, d: [u8], q: Search, row: Row, end: u64) -> 
             return false
         }
     }
+    to = p + 1
     true
 }
 
@@ -460,11 +464,20 @@ pub fn Shaper.pass(mut s: Shaper, d: [u8], mut y: Layout, step: Step, positions:
     s.rewind()
 }
 
+/// Notes that the glyphs from `from` to `to` have been seen together by a rule.
+pub fn Shaper.tie(mut s: Shaper, from: u64, to: u64) {
+    for p in from + 1..to {
+        let i = s.index(p)
+        s.slots[i].bits |= SLOT_TIED
+    }
+}
+
 /// Applies the lookups that a contextual rule names to the glyphs it matched. Those lookups may change how many there are.
 pub fn Shaper.apply_records(mut s: Shaper, d: [u8], mut y: Layout, m: Matched, at: u64, records: u64, t: Turn, depth: u32) {
     let places = m.places
     let count = m.count
     let end = m.end
+    s.tie(s.left, end)
     if depth < DEEPEST_RULE {
         for r in 0..records {
             let k = u16_at(d, at + 4 * r).to_u64()
@@ -581,10 +594,13 @@ pub fn Shaper.chained_context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l:
         }
         let aheads_at = inputs_at + 2 + 2 * inputs
         let aheads = u16_at(d, aheads_at).to_u64()
+        let from: u64 = 0
+        let to: u64 = 0
         let m = s.match_row(d, t.input(l, true), Row { kind: .Covered, base: at, at: inputs_at + 4, count: inputs - 1 })
-        if !m.ok || !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 4, count: backs }) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, m.end) {
+        if !m.ok || !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 4, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, m.end, mut to) {
             return false
         }
+        s.tie(from, to)
         let records = aheads_at + 2 + 2 * aheads
         s.apply_records(d, mut y, m, records + 2, u16_at(d, records).to_u64(), t, depth)
         return true
@@ -619,10 +635,13 @@ pub fn Shaper.chained_context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l:
         }
         let aheads_at = inputs_at + 2 * inputs
         let aheads = u16_at(d, aheads_at).to_u64()
+        let from: u64 = 0
+        let to: u64 = 0
         let m = s.match_row(d, t.input(l, true), Row { kind, base: classes, at: inputs_at + 2, count: inputs - 1 })
-        if !m.ok || !s.match_before(d, around, Row { kind, base: back_classes, at: backs_at + 2, count: backs }) || !s.match_ahead(d, around, Row { kind, base: ahead_classes, at: aheads_at + 2, count: aheads }, m.end) {
+        if !m.ok || !s.match_before(d, around, Row { kind, base: back_classes, at: backs_at + 2, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind, base: ahead_classes, at: aheads_at + 2, count: aheads }, m.end, mut to) {
             continue
         }
+        s.tie(from, to)
         let records = aheads_at + 2 + 2 * aheads
         s.apply_records(d, mut y, m, records + 2, u16_at(d, records).to_u64(), t, depth)
         return true
@@ -675,9 +694,12 @@ pub fn Shaper.reverse_single(mut s: Shaper, d: [u8], y: Layout, at: u64, around:
     if index == NOT_COVERED || index >= u16_at(d, glyphs) {
         return false
     }
-    if !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 6, count: backs }) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, s.left + 1) {
+    let from: u64 = 0
+    let to: u64 = 0
+    if !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 6, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, s.left + 1, mut to) {
         return false
     }
+    s.tie(from, to)
     s.slots[s.right] = y.replaced(d, slot, u16_at(d, glyphs + 2 + 2 * index.to_u64()), 0)
     true
 }
