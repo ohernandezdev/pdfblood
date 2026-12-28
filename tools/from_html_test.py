@@ -90,6 +90,9 @@ def main() -> None:
         p = Page(binary, folder, "<p dir=rtl>שָׁלוֹם 12</p><p>é ế x̂ ﬁ</p>", "marks and ligatures")
         p.check("marks stay with their letters", "x̂" in p.text and "ế" in p.text)
 
+        p = Page(binary, folder, "<style>h2::before{content:'Part '}h1{text-transform:uppercase}</style><h1>a title</h1><h2>of <i>two</i> words</h2>", "bookmarks")
+        p.check("they have the words of the headings as shown, without what the style sheet adds", b"/Title(A TITLE)" in p.content and b"/Title(of two words)" in p.content)
+
         p = Page(binary, folder, "<p style='font-family:\"No Such Font\"'>a &#x10F123;</p>", "a character no font has")
         p.check("it is said", "U+10F123" in p.said and p.status == 6)
     print("from-html: all good" if not FAILED else f"{len(FAILED)} failed")
