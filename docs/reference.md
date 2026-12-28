@@ -398,6 +398,9 @@ drawings may be old; that wish stays in the output.
 left out, which is said; one that is printed and only shows something, or holds a picture, stays. Fields without a drawing, and all fields of a file that
 asks for new ones, are drawn from their values and signs, much as viewers do; colours of lists and heights of a line can differ a little.
 
+What is drawn for one file has a limit, far above what forms need: 20 MB and 200 bytes for each of the file's own. A file made to go
+beyond that, by one long value in thousands of places for instance, is refused with status 4, and nothing is written.
+
 **What is not done**, and is said when the file has it:
 
 - scripts are not run: not those that calculate a field, nor those that check or format a value;
