@@ -174,11 +174,12 @@ def wheel(out: pathlib.Path, kind: Kind, program: bytes, number: str) -> None:
     zip_file(out / f"pdfblood-{number}-{tag}.whl", files, (1980, 1, 1, 0, 0, 0))
 
 
-def no_wheel(out: pathlib.Path, number: str, time: int) -> None:
+def no_wheel(out: pathlib.Path, kinds: List[Kind], number: str, time: int) -> None:
     top = f"pdfblood-{number}"
     files = {f"{top}/PKG-INFO": (metadata(number), 0o644)}
     for name in ("pyproject.toml", "no_build.py"):
         text = (ROOT / "python" / "sdist" / name).read_text(encoding="utf-8").replace("@VERSION@", number)
+        text = text.replace("@KINDS@", ", ".join(kind.words for kind in kinds))
         files[f"{top}/{name}"] = (text.encode(), 0o644)
     for name in NOTICES:
         files[f"{top}/{name}"] = ((ROOT / name).read_bytes(), 0o644)
@@ -276,7 +277,7 @@ def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
     npm(out / "npm", kinds, programs, number)
     for kind in kinds:
         wheel(out / "pypi", kind, programs[kind.npm], number)
-    no_wheel(out / "pypi", number, time)
+    no_wheel(out / "pypi", kinds, number, time)
     for source in ("homebrew", "scoop", "winget"):
         fill(out, source, number, sums)
     for path in sorted(p for p in out.rglob("*") if p.is_file()):

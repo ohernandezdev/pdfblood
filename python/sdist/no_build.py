@@ -11,7 +11,7 @@ def refuse(*_args, **_options):
     lines = [
         "",
         f"pdfblood has no wheel for this computer ({kind}).",
-        "There are wheels for Linux (x86-64 and arm64), for macOS 15 or later on Apple silicon, and for Windows (x86-64).",
+        "There are wheels for @KINDS@.",
         "If this is one of them, an old pip may not see it: python -m pip install --upgrade pip",
         "Otherwise pdfblood can be built from source: https://github.com/ohernandezdev/pdfblood#build-it-yourself",
         "",

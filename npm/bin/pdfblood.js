@@ -4,17 +4,34 @@
 'use strict'
 const { spawn } = require('node:child_process')
 const { accessSync, chmodSync, constants } = require('node:fs')
-const { constants: { signals } } = require('node:os')
 const path = require('node:path')
 
 const kind = `${process.platform}-${process.arch}`
 const name = `pdfblood-${kind}`
-const kinds = Object.keys(require('../package.json').optionalDependencies || {}).map((n) => n.slice('pdfblood-'.length))
+const program = process.platform === 'win32' ? 'pdfblood.exe' : 'pdfblood'
 
-let binary
-try {
-  binary = path.join(path.dirname(require.resolve(`${name}/package.json`)), process.platform === 'win32' ? 'pdfblood.exe' : 'pdfblood')
-} catch {
+function find () {
+  // where npm puts it: beside this package, or inside it. To look there first costs less than to resolve a name.
+  for (const folder of [path.join(__dirname, '..', '..', name), path.join(__dirname, '..', 'node_modules', name)]) {
+    const file = path.join(folder, program)
+    try {
+      accessSync(file, constants.X_OK)
+      return file
+    } catch { /* not here */ }
+  }
+  let file
+  try {
+    file = path.join(path.dirname(require.resolve(`${name}/package.json`)), program)
+  } catch {
+    missing()
+  }
+  // some unpackers drop the executable bit
+  try { chmodSync(file, 0o755) } catch { /* starting it says what is wrong */ }
+  return file
+}
+
+function missing () {
+  const kinds = Object.keys(require('../package.json').optionalDependencies || {}).map((n) => n.slice('pdfblood-'.length))
   if (kinds.includes(kind)) {
     console.error(`pdfblood: the package ${name}, which holds the program for this computer, is not installed`)
     console.error('npm leaves it out with --omit=optional or --no-optional, and with a lock file or a node_modules folder made on another kind of computer')
@@ -26,14 +43,8 @@ try {
   }
   process.exit(1)
 }
-if (process.platform !== 'win32') {
-  try {
-    accessSync(binary, constants.X_OK)
-  } catch {
-    // some unpackers drop the executable bit
-    try { chmodSync(binary, 0o755) } catch { /* starting it says what is wrong */ }
-  }
-}
+
+const binary = find()
 
 const env = { ...process.env }
 // pdfblood offers commands to run next: they must start it the way this one did
@@ -50,5 +61,5 @@ child.on('error', (error) => {
   process.exit(1)
 })
 child.on('exit', (code, signal) => {
-  process.exit(signal ? 128 + (signals[signal] || 0) : code)
+  process.exit(signal ? 128 + (require('node:os').constants.signals[signal] || 0) : code)
 })

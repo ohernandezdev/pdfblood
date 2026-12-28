@@ -53,7 +53,7 @@ image_of() {
 prepare() {
   case $1 in
     ubuntu | debian) echo 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates curl python3 python3-venv python3-pip nodejs npm > /dev/null' ;;
-    alpine) echo 'apk add --quiet python3 py3-pip nodejs npm' ;;
+    alpine) echo 'for k in 1 2 3; do apk add --quiet --no-cache python3 py3-pip nodejs npm && break; done' ;;
     fedora) echo 'dnf -q -y install python3 python3-pip nodejs npm diffutils findutils > /dev/null' ;;
   esac
   echo 'python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv'
