@@ -30,6 +30,8 @@ const NO_PAGE: u64 = 0xffffffff
 const MOST_FIELD_NODES: u64 = 500_000
 const MOST_OPTIONS: u64 = 100_000
 const FIELD_WORK: u64 = 200
+/// For each byte of a name, value or choice that is kept for a field: many fields can share a long one.
+const HELD_WORK: u64 = 8
 
 /// One place on a page where a field shows.
 pub struct Widget {
@@ -274,7 +276,7 @@ priv fn Form.walk(mut form: Form, mut doc: Document, move stack: Vec<FieldNode>,
             let part = text_up_to(doc.objs.bytes(own), 10_000)
             name = if name.len() == 0 { part } else { "$name.$part" }
         }
-        if !doc.spend(name.len()) {
+        if !doc.spend(HELD_WORK * name.len()) {
             // a long name above many fields is written out for each of them
             form.damaged = true
             return
@@ -375,6 +377,10 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
             break
         }
         let one = doc.item(options, i)
+        if !doc.spend(HELD_WORK * (doc.objs.bytes(one).len() + doc.objs.bytes(doc.item(one, 0)).len() + doc.objs.bytes(doc.item(one, 1)).len())) {
+            form.damaged = true
+            break
+        }
         if doc.objs.array_len(one) == 2 {
             let stored = doc.item(one, 0)
             let shown = doc.item(one, 1)
@@ -386,6 +392,16 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
     }
     if f.options.len() > 0 {
         f.pick(mut doc, dict)
+    }
+    // all fields can share one long value or title
+    let length = f.label.len() + f.standard.len()
+    for v in f.values {
+        length += v.len()
+    }
+    if !doc.spend(HELD_WORK * length) {
+        form.damaged = true
+        f.values = []
+        f.picked = []
     }
     let index = form.fields.len()
     form.by_name.insert(name.clone(), index)
@@ -472,16 +488,22 @@ priv fn Form.show(mut form: Form, mut doc: Document, index: u64, h: u32, page_of
     let page = page_of.lookup(num.to_u64()) ?? NO_PAGE
     let w = Widget { dict, num, page, rect, shown: rect, hidden: !is_shown(mut doc, dict) }
     let normal = doc.get(doc.get(dict, "AP"), "N")
+    let long: u64 = 0
     if doc.objs.kind(normal) == .Dict {
         for i in 0..std.num.min(doc.objs.dict_len(normal), 100) {
             let state = doc.objs.dict_key(normal, i)
             if !same_bytes(state, "Off") {
                 w.states.push(state.to_vec())
+                long += state.len()
                 let shown = doc.resolve(doc.objs.dict_value(normal, i))
                 // a drawing that does not say how large it is shows nowhere
                 w.undrawn = w.undrawn || doc.objs.kind(shown) != .Stream || doc.objs.lookup(shown, "BBox") == 0
             }
         }
+    }
+    if !doc.spend(HELD_WORK * long) {
+        form.damaged = true
+        return
     }
     w.undrawn = w.undrawn || w.states.len() == 0
     form.fields[index].widgets.push(move w)
