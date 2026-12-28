@@ -351,6 +351,31 @@ def main():
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")
             info = run(args.binary, "info", folder / "o.pdf").stdout.decode()
             check(" ".join(extra) or "A4", size in info, info)
+
+        def places(html, *extra):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=("<!DOCTYPE html><meta charset=utf-8>" + html).encode())
+            pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+            return {w["text"]: (w["x0"] / 0.75, w["bottom"] / 0.75) for p in pages for w in p["words"]}
+
+        # paper that no rule names counts in whole points, as in browsers: A4 is 596 wide, and a margin of a centimetre 28; in rules it is as it is
+        ends = "<style>%sbody{margin:0}p{margin:0;text-align:right}</style><p>%s</p><div style='position:fixed;right:0'>\u00e9</div>"
+        flow = places(ends % ("", "e"))
+        # the area is 720.01 pixels wide: text has 721, what stands against the page 720
+        check("A4 as an option", abs(flow["e"][0] - flow["\u00e9"][0] - 1) < 0.02, flow)
+        check("the usual margins", places("<style>body{margin:0}</style>e") == places("<style>body{margin:0}</style>e", "--margin", "1cm"))
+        named = places(ends % ("@page{size:a4}", "e"))
+        check("A4 in a rule", abs(flow["e"][0] - named["e"][0] - 1) < 0.02, (flow, named))
+        # letters are kerned over the ends of elements, but not over an edge
+        whole = places("To, Av. end")
+        for apart in ("T<i style='font-style:normal'>o</i>, A<a>v</a>. end", "<b style='font-weight:400;color:red'>T</b>o, <a>Av</a>. end"):
+            check("kerning over elements", abs(places(apart)["end"][0] - whole["end"][0]) < 0.02, (places(apart), whole))
+        # a missing picture keeps 16 pixels for the sign of browsers; its words, or its title, are in a box of their own
+        found = places("<style>body{margin:0}</style><img src=no.png alt=one width=300> two<br><img src=no.png title=three><br><img src=no.png alt=''>four<br><img src=no.png>five<br><img>six")
+        begins = {k: round(v[0] - found["four"][0], 1) for k, v in found.items()}
+        check("places of missing pictures", begins["one"] == begins["three"] == begins["five"] == 16 and begins["six"] == 0 and begins["two"] < 100, begins)
+        # words in the margins stand around the area in whole pixels
+        page = places("<style>@page{size:400.5px 300.5px;margin:40.3px;@bottom-right-corner{content:'c';text-align:left}@bottom-left{content:'l'}}body{margin:0}</style>b")
+        check("margin boxes", abs(page["c"][0] - page["l"][0] - 320) < 0.02, page)
         for wrong in (["a.html"], ["a.html", "-o"], ["-o", "x.pdf"], ["a", "b", "-o", "c"], ["a", "-o", "b", "--paper", "huge"], ["a", "-o", "b", "--margin", "9in"], ["a", "-o", "b", "--what"]):
             check(" ".join(wrong), run(args.binary, "from-html", *wrong).returncode == 2, "exit status")
     for f in failures:
