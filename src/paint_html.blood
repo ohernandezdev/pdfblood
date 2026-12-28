@@ -96,7 +96,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     }
     pdfblood.put(mut body, "]>>")
     p.w.add(tree, body)
-    let outline = p.write_outline(doc, pages, numbers)
+    let outline = p.write_outline(doc, styles, pages, numbers)
     let catalog = p.w.reserve()
     body.clear()
     pdfblood.put(mut body, "<</Type/Catalog/Pages")
@@ -383,15 +383,19 @@ priv fn ascii_url(url: str) -> Vec<u8> {
     out
 }
 
-/// The words of an element, with blanks as one.
-priv fn words_of(doc: Doc, node: u32) -> str {
+/// The words of an element as they are shown, with blanks as one. What a style sheet puts before and after them does not count.
+priv fn words_of(doc: Doc, styles: Styles, node: u32) -> str {
     let out = std.bytes.Bytes.new()
     let n = doc.node(node).first
     let blank = false
+    let start = true
     while n != 0 {
         let e = doc.node(n)
-        if e.kind == .Text {
-            for c in doc.text_of(n) {
+        let made = e.tag == TAG_MARKER || e.tag == TAG_BEFORE || e.tag == TAG_AFTER
+        if e.kind == .Text && styles.of_node[n.to_u64()] != 0 {
+            let shown: Vec<u8> = []
+            transform_text(doc.text_of(n), styles.text(styles.of(n)).transform, mut start, mut shown)
+            for c in shown {
                 if c == ' ' || (c >= 9 && c <= 13) {
                     blank = out.len() > 0
                 } else {
@@ -405,7 +409,7 @@ priv fn words_of(doc: Doc, node: u32) -> str {
         } else if e.tag == TAG_BR {
             blank = out.len() > 0
         }
-        n = if e.first != 0 && e.tag != TAG_MARKER { e.first } else { doc.after(n, node) }
+        n = if e.first != 0 && !made { e.first } else { doc.after(n, node) }
         // a title is a line, not a chapter
         if out.len() > 1000 {
             break
@@ -428,7 +432,7 @@ priv struct Bookmark {
 }
 
 /// Bookmarks from the headings. Returns the number of the outline, 0 when there are no headings.
-pub fn Painter.write_outline(mut p: Painter, doc: Doc, pages: Pages, numbers: Vec<u32>) -> u32 {
+pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, numbers: Vec<u32>) -> u32 {
     // entry 0 is the outline itself
     let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0, spot: 0 }]
     let titles: Vec<str> = [""]
@@ -438,7 +442,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, pages: Pages, numbers: Ve
         if s.level == 0 || s.page.to_u64() >= numbers.len() {
             continue
         }
-        let title = words_of(doc, s.node)
+        let title = words_of(doc, styles, s.node)
         if title.len() == 0 {
             continue
         }

@@ -1,0 +1,330 @@
+// WOFF 2 fonts (W3C): one Brotli stream with all tables, of which the outlines are written in a form of their own.
+namespace pdfblood.fonts
+
+/// The tables that have a number instead of a name.
+priv const KNOWN_TABLES: str = "cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDTEBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUBEBSCJSTFMATHCBDTCBLCCOLRCPALSVG sbixacntavarbdatblocbslncvarfdscfeatfmtxfvargvarhstyjustlcarmortmorxopbdproptrakZapfSilfGlatGlocFeatSill"
+
+/// The most that a font may unpack to.
+priv const MOST_UNPACKED: u64 = 268_435_456
+
+@derive(Copy)
+priv struct PackedTable {
+    name: u32
+    /// Its length as a table, and in the stream.
+    length: u64
+    packed: u64
+    changed: bool
+    at: u64 = 0
+}
+
+/// A number in groups of seven bits. None when it is written in a way that is not allowed.
+priv fn seven_bits(d: [u8], mut at: u64) -> Option<u64> {
+    let v: u64 = 0
+    for i in 0..5 {
+        let b = u8_at(d, at)
+        if i == 0 && b == 0x80 {
+            return .None
+        }
+        at += 1
+        v = (v << 7) | (b & 127).to_u64()
+        if b & 128 == 0 {
+            return if v <= 0xffffffff { .Some(v) } else { .None }
+        }
+    }
+    .None
+}
+
+/// A 16-bit number that is mostly below 253.
+priv fn short_number(d: [u8], mut at: u64) -> u32 {
+    let b = u8_at(d, at)
+    at += 1
+    if b == 253 {
+        at += 2
+        return u16_at(d, at - 2)
+    }
+    if b == 254 || b == 255 {
+        at += 1
+        return u8_at(d, at - 1) + if b == 255 { 253 } else { 506 }
+    }
+    b
+}
+
+/// The font as an OpenType file. None when it is damaged, or a collection.
+pub fn unpack_woff2(d: [u8]) -> Option<Vec<u8>> {
+    let count = u16_at(d, 12).to_u64()
+    if d.len() < 48 || count == 0 || u32_at(d, 4) == tag("ttcf") {
+        return .None
+    }
+    let tables: Vec<PackedTable> = []
+    let at: u64 = 48
+    let sum: u64 = 0
+    for _ in 0..count {
+        let flags = u8_at(d, at)
+        at += 1
+        let name = u32_at(std.bytes.of_str(KNOWN_TABLES), 4 * (flags & 63).to_u64())
+        if flags & 63 == 63 {
+            name = u32_at(d, at)
+            at += 4
+        }
+        let .Some(length) = seven_bits(d, mut at) else { return .None }
+        let version = flags >> 6
+        // for outlines 3 means "as they are", for the others 0
+        let changed = if name == 0x676c7966 || name == 0x6c6f6361 { version != 3 } else { version != 0 }
+        let packed = length
+        if changed {
+            let .Some(n) = seven_bits(d, mut at) else { return .None }
+            packed = n
+        }
+        tables.push(PackedTable { name, length, packed, changed, at: sum })
+        sum += packed
+        if sum > MOST_UNPACKED || at >= d.len() {
+            return .None
+        }
+    }
+    let size = u32_at(d, 20).to_u64()
+    let end = if size <= d.len() - at { at + size } else { d.len() }
+    let .Some(all) = unpack_brotli(d[at..end], sum) else { return .None }
+    if all.len() != sum {
+        return .None
+    }
+    // the new tables in the order of the old ones
+    let glyf: Vec<u8> = []
+    let loca: Vec<u8> = []
+    let lefts: Vec<i32> = []
+    let long = false
+    for t in tables {
+        if t.name == 0x676c7966 && t.changed {
+            if !unpack_outlines(all.view_of()[t.at..t.at + t.packed], mut glyf, mut loca, mut lefts, mut long) {
+                return .None
+            }
+        }
+    }
+    let metrics: Vec<u8> = []
+    let wide: u32 = 0
+    for t in tables {
+        if t.name == 0x68686561 {
+            wide = u16_at(all, t.at + 34)
+        }
+    }
+    let out: Vec<u8> = []
+    out.push_u32_be(u32_at(d, 4))
+    out.push_u16_be(count.to_u16())
+    out.push_u32_be(0)
+    out.push_u16_be(0)
+    let place = 12 + 16 * count
+    let bodies: Vec<u8> = []
+    for t in tables {
+        let from = bodies.len()
+        let body = all.view_of()[t.at..t.at + t.packed]
+        if t.name == 0x676c7966 && t.changed {
+            bodies.push_bytes(glyf)
+        } else if t.name == 0x6c6f6361 && t.changed {
+            bodies.push_bytes(loca)
+        } else if t.name == 0x686d7478 && t.changed {
+            if !unpack_widths(body, wide, lefts, mut metrics) {
+                return .None
+            }
+            bodies.push_bytes(metrics)
+        } else {
+            bodies.push_bytes(body)
+            if t.name == 0x68656164 && lefts.len() > 0 && t.packed >= 54 {
+                bodies.put_u16_be(from + 50, if long { 1 } else { 0 })
+            }
+        }
+        out.push_u32_be(t.name)
+        out.push_u32_be(0)
+        out.push_u32_be((place + from).to_u32())
+        out.push_u32_be((bodies.len() - from).to_u32())
+        while bodies.len() % 4 != 0 {
+            bodies.push(0)
+        }
+    }
+    out.push_bytes(bodies)
+    .Some(out)
+}
+
+/// Bearings that are those of the outlines are left out of the table of widths.
+priv fn unpack_widths(d: [u8], wide: u32, lefts: Vec<i32>, mut out: Vec<u8>) -> bool {
+    let flags = u8_at(d, 0)
+    let n = wide.to_u64()
+    if lefts.len() == 0 || n == 0 || n > lefts.len() || flags & 3 == 0 {
+        return false
+    }
+    let at: u64 = 1 + 2 * n
+    let own: Vec<i32> = []
+    for i in 0..lefts.len() {
+        let given = if i < n { flags & 1 == 0 } else { flags & 2 == 0 }
+        if given {
+            own.push(i16_at(d, at))
+            at += 2
+        } else {
+            own.push(lefts[i])
+        }
+    }
+    if at > d.len() {
+        return false
+    }
+    for i in 0..lefts.len() {
+        if i < n {
+            out.push_u16_be(u16_at(d, 1 + 2 * i).to_u16())
+        }
+        out.push_u16_be(own[i].to_u16())
+    }
+    true
+}
+
+/// Puts the outlines together again from the streams of their parts.
+priv fn unpack_outlines(d: [u8], mut glyf: Vec<u8>, mut loca: Vec<u8>, mut lefts: Vec<i32>, mut long: bool) -> bool {
+    let count = u16_at(d, 4).to_u64()
+    if d.len() < 36 || count == 0 {
+        return false
+    }
+    let starts: [u64; 7] = [0u64; 7]
+    let at: u64 = 36
+    for k in 0u64..7 {
+        starts[k] = at
+        at += u32_at(d, 8 + 4 * k).to_u64()
+        if at > d.len() {
+            return false
+        }
+    }
+    let contours = starts[0]
+    let numbers = starts[1]
+    let flags = starts[2]
+    let coordinates = starts[3]
+    let composites = starts[4]
+    let boxed = starts[5]
+    // a bit for each glyph with a box of its own, then the boxes
+    let boxes = boxed + 4 * ((count + 31) / 32)
+    let places: Vec<u32> = [0]
+    for g in 0..count {
+        let n = i16_at(d, contours + 2 * g)
+        let own = u8_at(d, boxed + g / 8) & (0x80u32 >> (g % 8).to_u32()) != 0
+        let left: i32 = 0
+        if n == -1 {
+            // made of others: its records stand as they are
+            if !own {
+                return false
+            }
+            glyf.push_u16_be(0xffff)
+            glyf.push_bytes(slice_of(d, boxes, 8))
+            left = i16_at(d, boxes)
+            boxes += 8
+            let program = false
+            while true {
+                let kind = u16_at(d, composites)
+                let size = part_size(kind)
+                if composites + size > boxed {
+                    return false
+                }
+                program = program || kind & 0x100 != 0
+                // without the instructions
+                glyf.push_u16_be((kind & ~0x100u32).to_u16())
+                glyf.push_bytes(d[composites + 2..composites + size])
+                composites += size
+                if kind & 0x20 == 0 {
+                    break
+                }
+            }
+            if program {
+                let _ = short_number(d, mut coordinates)
+            }
+        } else if n > 0 {
+            let s = VariedShape {}
+            let points: u32 = 0
+            for _ in 0..n {
+                points += short_number(d, mut numbers)
+                if points == 0 || points > 65535 {
+                    return false
+                }
+                s.ends.push(points - 1)
+            }
+            if flags + points.to_u64() > starts[3] {
+                return false
+            }
+            let x: i32 = 0
+            let y: i32 = 0
+            for _ in 0..points {
+                let flag = u8_at(d, flags)
+                flags += 1
+                let (dx, dy, used) = triplet(d, flag & 127, coordinates)
+                coordinates += used
+                x += dx
+                y += dy
+                if x < -32768 || x > 32767 || y < -32768 || y > 32767 {
+                    return false
+                }
+                s.points.push(ShapePoint { x, y, on: flag & 128 == 0 })
+            }
+            if coordinates > starts[4] {
+                return false
+            }
+            // the length of the instructions, which are in a stream that is not needed
+            let _ = short_number(d, mut coordinates)
+            for _ in 0..4 {
+                s.points.push(ShapePoint { x: 0, y: 0 })
+            }
+            let from = glyf.len()
+            put_shape(mut glyf, s)
+            if own {
+                for k in 0u64..4 {
+                    glyf.put_u16_be(from + 2 + 2 * k, u16_at(d, boxes + 2 * k).to_u16())
+                }
+                boxes += 8
+            }
+            left = i16_at(glyf, from + 2)
+        } else if n < 0 || own {
+            return false
+        }
+        lefts.push(left)
+        while glyf.len() % 4 != 0 {
+            glyf.push(0)
+        }
+        places.push(glyf.len().to_u32())
+    }
+    long = glyf.len() > 131_070
+    for p in places {
+        if long {
+            loca.push_u32_be(p)
+        } else {
+            loca.push_u16_be((p / 2).to_u16())
+        }
+    }
+    true
+}
+
+priv fn slice_of(d: [u8], at: u64, len: u64) -> [u8] {
+    if at + len <= d.len() { d[at..at + len] } else { d[0..0] }
+}
+
+/// The step from one point to the next, in one to four bytes, as the kind says (section 5.2). Returns the bytes used.
+priv fn triplet(d: [u8], kind: u32, at: u64) -> (i32, i32, u64) {
+    let a = u8_at(d, at).to_i32()
+    let k = kind.to_i32()
+    if k < 10 {
+        return (0, signed_by(k, (k & 14) * 128 + a), 1)
+    }
+    if k < 20 {
+        return (signed_by(k, ((k - 10) & 14) * 128 + a), 0, 1)
+    }
+    if k < 84 {
+        let v = k - 20
+        return (signed_by(k, 1 + (v & 0x30) + (a >> 4)), signed_by(k >> 1, 1 + ((v & 0x0c) << 2) + (a & 15)), 1)
+    }
+    let b = u8_at(d, at + 1).to_i32()
+    if k < 120 {
+        let v = k - 84
+        return (signed_by(k, 1 + (v / 12) * 256 + a), signed_by(k >> 1, 1 + ((v % 12) >> 2) * 256 + b), 2)
+    }
+    let c = u8_at(d, at + 2).to_i32()
+    if k < 124 {
+        return (signed_by(k, (a << 4) + (b >> 4)), signed_by(k >> 1, ((b & 15) << 8) + c), 3)
+    }
+    let e = u8_at(d, at + 3).to_i32()
+    (signed_by(k, (a << 8) + b), signed_by(k >> 1, (c << 8) + e), 4)
+}
+
+@inline
+priv fn signed_by(k: i32, v: i32) -> i32 {
+    if k & 1 == 1 { v } else { 0 - v }
+}

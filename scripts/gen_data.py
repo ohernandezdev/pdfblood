@@ -700,6 +700,7 @@ def main() -> None:
             "\n".join(notices) + "\n\nFrom MustRead.html:\n\n" + paragraph,
         ),
         ("Arimo and Noto Sans Symbols 2 (SIL Open Font License 1.1)", (ROOT / "third_party" / "fonts.txt").read_text()),
+        ("Brotli: static dictionary and word transformations (RFC 7932, Simplified BSD License)", (ROOT / "third_party" / "brotli.txt").read_text()),
         ("Unicode data: normalisation tables, character properties, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("WHATWG: named character references and single-byte encodings (HTML and Encoding standards)", (ROOT / "third_party" / "whatwg.txt").read_text()),
         ("Blood standard library", (ROOT / "third_party" / "blood.txt").read_text()),

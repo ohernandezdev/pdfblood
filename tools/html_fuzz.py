@@ -7,13 +7,16 @@ that what it writes is a good PDF.
 Case N is the same on every run. Files of failures stay in build/html-fuzz.
 """
 import argparse
+import base64
 import collections
 import concurrent.futures
 import pathlib
 import random
 import resource
+import struct
 import subprocess
 import time
+import zlib
 
 TAGS = """html head body div p span a b i u em strong font table tr td th tbody thead tfoot caption col colgroup ul ol li dl dt dd h1 h2 h3 h6 pre
 code br hr img svg g path rect circle text tspan use defs linearGradient stop clipPath mask pattern marker symbol foreignObject title desc math mi
@@ -86,6 +89,57 @@ def table(r):
     return f"<table style='{declarations(r, 3)}'><thead><tr><th>{element(r, 1)}</thead>{rows}</table>"
 
 
+def files():
+    """Pictures and fonts of the tests, to be broken and put into pages."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    out = {"font": [p.read_bytes() for p in sorted((root / "tests" / "fonts").glob("*.ttf"))]}
+    grey = b"".join(b"\0" + bytes((x * 16 + y) % 256 for x in range(16)) for y in range(16))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(grey)) + chunk(b"IEND", b"")
+    out["png"] = [png]
+    # the first picture inside a PDF of the tests
+    for pdf in sorted((root / "tests").rglob("*jpeg.pdf")):
+        data = pdf.read_bytes()
+        at = data.find(b"\xff\xd8\xff")
+        if at >= 0:
+            out["jpeg"] = [data[at:data.find(b"endstream", at)][:60000]]
+    out["svg+xml"] = [b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><defs><pattern id="p" width="2" height="2"><path d="M0 0h1v1z"/></pattern>'
+                      b'<linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs><use href="#u"/><g id="u" clip-path="url(#c)"><rect width="9"'
+                      b' height="9" fill="url(#p)" transform="rotate(3) scale(2)"/><text x="1 2" dy="1em">ab<tspan fill="url(#g)">c</tspan></text></g><clipPath id="c">'
+                      b'<circle r="4"/></clipPath><path d="M1 1C2 2 3 3 4 4S5 5 6 6Q1 2 3 4T5 6A1 2 3 0 1 7 8Z" stroke-dasharray="1 2" stroke="#123"/></svg>']
+    return out
+
+
+FILES = None
+
+
+def broken(r, kind):
+    global FILES
+    FILES = FILES or files()
+    if not FILES.get(kind):
+        return "data:,"
+    data = bytearray(r.choice(FILES[kind]))
+    for _ in range(r.choice([0, 1, 3, 20])):
+        k = r.randrange(len(data))
+        if r.random() < .7:
+            data[k] = r.choice([0, 1, 127, 128, 255, r.randrange(256)])
+        else:
+            del data[k:k + r.randrange(1, 9)]
+    if r.random() < .15:
+        data = data[:r.randrange(len(data))]
+    return f"data:{'font/ttf' if kind == 'font' else 'image/' + kind};base64,{base64.b64encode(bytes(data)).decode()}"
+
+
+def resources(r):
+    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
+    if r.random() < .6:
+        text += f"<style>@font-face{{font-family:F;src:url({broken(r, 'font')})}}</style><p style='font:20px F'>Wort AV fi 123 {element(r, 1)}</p>"
+    return text + f"<div style=\"width:50px;height:50px;background:url({broken(r, 'png')}) {value(r)}\">x</div>"
+
+
 def many(r):
     one = r.choice(["<div>", "<b>", "<table><tr><td>", "<ul><li>", "<span style='display:inline-block'>", "<div style='display:flex'>", "<div style='display:grid'>",
                     "<div style='float:left'>", "<div style='position:absolute'>", "<p>x", "<a href=x><p>y", "<svg><g>", "<div style='columns:2'>", "<q>",
@@ -96,7 +150,7 @@ def many(r):
 def page(number):
     r = random.Random(number)
     css = "\n".join(rule(r) for _ in range(r.randrange(12)))
-    body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r)])() for _ in range(r.randrange(1, 5)))
+    body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r), lambda: resources(r)])() for _ in range(r.randrange(1, 5)))
     text = f"{r.choice(['<!doctype html>', ''])}<style>{css}</style>{body}"
     data = bytearray(text.encode("utf-8", "surrogatepass"))
     if r.random() < .4:
