@@ -1,0 +1,279 @@
+// A document that gives pages to a new file: its pages, and what else in it belongs to single pages, so that a page can be
+// taken without anything of the others.
+namespace pdfblood
+
+/// In `Source.owner`: shown on more than one page.
+const OF_SEVERAL: u32 = 0xffffffff
+/// Nodes of a tree of names, numbers or fields that are walked; and how deep it may be.
+const MOST_TREE_NODES: u64 = 1_000_000
+const MOST_TREE_DEPTH: u64 = 100
+
+pub struct Source {
+    doc: Document
+    tree: PageTree
+    c: Copier
+    name: str
+    /// What `Copier.numbers` holds before anything of a new file is copied.
+    base: Vec<u32> = []
+    /// The pages and what stands between them and the catalog.
+    is_tree: Vec<bool> = []
+    /// By object: the page that alone shows this annotation, from 1.
+    owner: Vec<u32> = []
+    /// The fields of the form, by object, and the roots of its tree.
+    is_field: Vec<bool> = []
+    roots: Vec<u32> = []
+    /// The facts for taking single pages are known.
+    parted: bool = false
+    /// The named destinations have been read.
+    knows_places: bool = false
+    /// The form fields and tags of the document, and whether it had been scanned when it was opened.
+    tagged: bool = false
+    /// The part of PDF/A that the document says it follows; 0 for none.
+    archive_part: u8 = 0
+    signed: bool = false
+    scanned: bool = false
+    /// How often it has been put into the new file already.
+    times: u64 = 0
+    /// What content streams name, by object: known once each has been read.
+    named_in: Map<u32, Vec<Vec<u8>>> = []
+    work: u64 = 0
+}
+
+/// Opens a document to take pages from it. `anew` reads it by scanning, whatever its cross-reference data says.
+pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, anew: bool) -> Source fails { PdfError } {
+    let doc = Document.empty()
+    open_document(move data, password, Rules.better(), mut doc)?
+    if anew && !doc.scanned {
+        doc.read_by_scanning()
+    }
+    let tree = doc.page_tree()
+    if tree.pages.len() == 0 {
+        fail PdfError.new(.InvalidPdf, "no readable pages")
+    }
+    let c = Copier.new(doc)
+    let s = Source { doc, tree, c, name: name.clone() }
+    s.scanned = s.doc.scanned
+    s.work = s.doc.work_left
+    let catalog = s.doc.catalog()
+    s.tagged = s.doc.objs.dict_of(s.doc.get(catalog, "StructTreeRoot")) != 0
+    s.archive_part = s.doc.archive_part()
+    s.base = Vec.filled(s.doc.xref.len(), 0u32)
+    s.is_tree = Vec.filled(s.base.len(), false)
+    for num in s.tree.nodes {
+        s.base[num.to_u64()] = NOT_COPIED
+        s.is_tree[num.to_u64()] = true
+    }
+    for page in s.tree.pages {
+        s.c.pages.push(page.num)
+        if page.num != 0 {
+            s.base[page.num.to_u64()] = NOT_COPIED
+            s.is_tree[page.num.to_u64()] = true
+        }
+    }
+    s.find_fields()
+    s
+}
+
+/// The version of the document, or 1.`least` when that is higher.
+pub fn Source.version(mut s: Source, least: u8) -> (u8, u8) {
+    let d: [u8] = s.doc.data.view_of()
+    let major: u8 = 1
+    let minor = least
+    let at = std.bytes.find(d, 0, std.num.min(d.len(), 1024), b"%PDF-")
+    let named = s.doc.get(s.doc.catalog(), "Version")
+    let own: Vec<u8> = []
+    if at + 8 <= d.len() {
+        own.push_bytes(d[at + 5..at + 8])
+    }
+    for text in [own, s.doc.objs.bytes(named).to_vec()] {
+        if text.len() >= 3 && text[0] >= '1' && text[0] <= '2' && text[1] == '.' && is_digit(text[2]) {
+            let a = text[0] - '0'
+            let b = text[2] - '0'
+            if a > major || (a == major && b > minor) {
+                major = a
+                minor = b
+            }
+        }
+    }
+    (major, minor)
+}
+
+/// Metadata longer than this is not searched.
+const MOST_METADATA: u64 = 4_194_304
+
+/// Which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`.
+priv fn Document.archive_part(mut doc: Document) -> u8 {
+    let metadata = doc.get(doc.catalog(), "Metadata")
+    if doc.objs.kind(metadata) != .Stream {
+        return 0
+    }
+    let text = doc.decode_stream(metadata, MOST_METADATA).data
+    let at = std.bytes.find(text.view_of(), 0, text.len(), b"pdfaid:part")
+    for i in at..std.num.min(at + 20, text.len()) {
+        if is_digit(text[i]) {
+            return text[i] - '0'
+        }
+    }
+    0
+}
+
+/// The annotations of a page, resolved, with the number of each; 0 for one that stands in the list itself.
+pub fn Source.annotations(mut s: Source, page: PageRef) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let list = s.doc.get(page.dict, "Annots")
+    for i in 0..s.doc.objs.array_len(list) {
+        let item = s.doc.objs.item(list, i)
+        let node = s.doc.objs.node(item)
+        out.push((item, if node.kind == .Ref { node.a } else { 0 }))
+    }
+    out
+}
+
+/// Finds out what belongs to which page. Not needed as long as all of them go together.
+pub fn Source.part(mut s: Source) {
+    if s.parted {
+        return
+    }
+    s.parted = true
+    s.owner = Vec.filled(s.base.len(), 0u32)
+    for i in 0..s.tree.pages.len() {
+        let page = i.to_u32() + 1
+        let info = s.tree.pages[i]
+        for note in s.annotations(info) {
+            let num = note.1.to_u64()
+            if num != 0 && num < s.owner.len() {
+                s.owner[num] = if s.owner[num] == 0 || s.owner[num] == page { page } else { OF_SEVERAL }
+            }
+        }
+    }
+    for num in 0..s.owner.len() {
+        if s.owner[num] != 0 && s.owner[num] != OF_SEVERAL {
+            s.base[num] = NOT_COPIED
+        }
+    }
+    for num in 0..s.is_field.len() {
+        if s.is_field[num] && !s.is_tree[num] {
+            s.base[num] = NOT_COPIED
+        }
+    }
+}
+
+/// Walks the tree of form fields.
+priv fn Source.find_fields(mut s: Source) {
+    let form = s.doc.get(s.doc.catalog(), "AcroForm")
+    if s.doc.objs.kind(form) != .Dict {
+        return
+    }
+    s.is_field = Vec.filled(s.base.len(), false)
+    let fields = s.doc.get(form, "Fields")
+    let stack: Vec<u32> = []
+    for i in 0..s.doc.objs.array_len(fields) {
+        let node = s.doc.objs.node(s.doc.objs.item(fields, i))
+        if node.kind == .Ref && node.a.to_u64() < s.is_field.len() && !s.is_field[node.a.to_u64()] {
+            s.is_field[node.a.to_u64()] = true
+            s.roots.push(node.a)
+            stack.push(node.a)
+        }
+    }
+    while (try stack.pop()).ok() is .Some(num) {
+        let scanned = s.doc.scanned
+        let mark = s.doc.pass_by()
+        let field = s.doc.load(num.to_u64())
+        if s.doc.objs.is_name(s.doc.get(field, "FT"), "Sig") && s.doc.objs.dict_of(s.doc.get(field, "V")) != 0 {
+            s.signed = true
+        }
+        let kids = s.doc.get(field, "Kids")
+        for i in 0..s.doc.objs.array_len(kids) {
+            let node = s.doc.objs.node(s.doc.objs.item(kids, i))
+            if node.kind == .Ref && node.a.to_u64() < s.is_field.len() && !s.is_field[node.a.to_u64()] {
+                s.is_field[node.a.to_u64()] = true
+                stack.push(node.a)
+            }
+        }
+        s.doc.let_go(mark, scanned)
+    }
+}
+
+/// Makes ready for a new file, or for the same document once more in the same file: then its streams are there already and
+/// everything else is copied again.
+pub fn Source.begin(mut s: Source, again: bool) {
+    s.doc.work_left = s.work
+    if s.c.streams.len() == 0 {
+        s.c.streams = Vec.filled(s.base.len(), false)
+        for i in 0..s.base.len() {
+            s.c.numbers[i] = s.base[i]
+        }
+    }
+    let given = std.mem.take(mut s.c.given)
+    for num in given {
+        let i = num.to_u64()
+        if again && s.c.streams[i] {
+            s.c.given.push(num)
+        } else {
+            s.c.numbers[i] = s.base[i]
+            s.c.streams[i] = false
+        }
+    }
+    s.c.waiting.clear()
+    s.c.next = 0
+}
+
+/// Lets the annotations of the page `index` be copied, with the fields they belong to.
+pub fn Source.admit(mut s: Source, index: u64) {
+    let info = s.tree.pages[index]
+    for note in s.annotations(info) {
+        let num = note.1.to_u64()
+        if num != 0 && num < s.is_tree.len() && !s.is_tree[num] && s.c.numbers[num] == NOT_COPIED {
+            s.c.give(note.1, 0)
+        }
+        // up to the root of its field; the chain is as deep as the tree that was walked
+        let scanned = s.doc.scanned
+        let mark = s.doc.pass_by()
+        let current = s.doc.resolve(note.0)
+        for _ in 0..MOST_TREE_DEPTH {
+            let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
+            let above = parent.a.to_u64()
+            if parent.kind != .Ref || above >= s.is_field.len() || !s.is_field[above] || s.c.numbers[above] != NOT_COPIED {
+                break
+            }
+            s.c.give(parent.a, 0)
+            current = s.doc.load(above)
+        }
+        s.doc.let_go(mark, scanned)
+    }
+}
+
+/// The pairs of a name tree or a number tree (`kind` is `Names` or `Nums`), as handles, unresolved values second.
+pub fn Document.tree_pairs(mut doc: Document, root: u32, kind: str) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let seen: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    let stack: Vec<(u32, u64)> = [(root, 0)]
+    let nodes: u64 = 0
+    while (try stack.pop()).ok() is .Some(top) {
+        let node = doc.objs.node(top.0)
+        if node.kind == .Ref {
+            if node.a.to_u64() >= seen.len() || seen[node.a.to_u64()] {
+                continue
+            }
+            seen[node.a.to_u64()] = true
+        }
+        nodes += 1
+        if nodes > MOST_TREE_NODES || out.len() > MOST_TREE_NODES || top.1 > MOST_TREE_DEPTH {
+            doc.limit_hits += 1
+            break
+        }
+        let dict = doc.resolve(top.0)
+        let pairs = doc.get(dict, kind)
+        for i in 0..doc.objs.array_len(pairs) / 2 {
+            let key = doc.item(pairs, 2 * i)
+            out.push((key, doc.objs.item(pairs, 2 * i + 1)))
+        }
+        let kids = doc.get(dict, "Kids")
+        let k = doc.objs.array_len(kids)
+        while k > 0 {
+            k -= 1
+            stack.push((doc.objs.item(kids, k), top.1 + 1))
+        }
+    }
+    out
+}

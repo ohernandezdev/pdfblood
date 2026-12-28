@@ -7,7 +7,7 @@
 // 1. A new file from nothing:
 //
 //        let w = PdfWriter.new(PdfWriterOptions {})
-//        let file = OutputFile.create(place)?
+//        let file = OutputFile.create(find_destination(path, false, [])?)?
 //        let pages = w.reserve()
 //        let page = w.reserve()
 //        let content = w.reserve()
@@ -19,7 +19,7 @@
 //        put_ref(mut body, content)
 //        put(mut body, ">>")
 //        w.add(page, body)
-//        file.take(mut w, [])?                                 // after every page: writes once there is enough
+//        file.take(mut w, [])                                  // after every page: writes once there is enough
 //        ...
 //        w.finish(root, info, [])
 //        file.commit(mut w, [])?
@@ -29,7 +29,7 @@
 //        let c = Copier.new(doc)
 //        let page = c.reference(mut w, number)                 // its number in the new file; it is copied when its turn comes
 //        while c.step(mut w, mut doc) {
-//            file.take(mut w, doc.data.view_of())?
+//            file.take(mut w, doc.data.view_of())
 //        }
 //
 // 3. An existing file with some objects replaced or added, written whole or as an update behind the untouched file:
@@ -41,7 +41,7 @@
 //        w.add_stream(form, entries, content)                                   // a new object
 //        c.queue_document(mut w, mut doc)
 //        while c.step(mut w, mut doc) {
-//            file.take(mut w, doc.data.view_of())?
+//            file.take(mut w, doc.data.view_of())
 //        }
 //        c.finish(mut w, doc)
 //        file.commit(mut w, doc.data.view_of())?
@@ -51,6 +51,7 @@ namespace pdfblood
 
 // ---- Values ----
 
+@inline(never)
 pub fn put(mut out: Vec<u8>, text: str) {
     for i in 0..text.len() {
         out.push(text.byte(i))
@@ -61,11 +62,13 @@ pub fn put(mut out: Vec<u8>, text: str) {
 @inline
 priv fn put_gap(mut out: Vec<u8>) {
     let n = out.len()
-    if n > 0 && !is_delimiter(out[n - 1]) && !is_space(out[n - 1]) {
+    // after the empty name, which is a slash alone, anything would become part of it
+    if n > 0 && (!is_delimiter(out[n - 1]) || out[n - 1] == '/') && !is_space(out[n - 1]) {
         out.push(' ')
     }
 }
 
+@inline(never)
 priv fn put_digits(mut out: Vec<u8>, v: u64) {
     if v >= 10 {
         put_digits(mut out, v / 10)
@@ -106,6 +109,10 @@ pub fn put_number(mut out: Vec<u8>, v: f64) {
             std.text.push_f64(mut s, v, 0)
         }
     }
+    // without a point it would be read as an integer, and be too large for one
+    if size >= 1000000000000000.0 && !s.contains(".") {
+        s.push(".0")
+    }
     put(mut out, s)
 }
 
@@ -117,6 +124,14 @@ pub fn put_bool(mut out: Vec<u8>, v: bool) {
 pub fn put_null(mut out: Vec<u8>) {
     put_gap(mut out)
     put(mut out, "null")
+}
+
+/// A value that was written into a buffer of its own.
+pub fn put_value(mut out: Vec<u8>, value: [u8]) {
+    if value.len() > 0 && !is_delimiter(value[0]) {
+        put_gap(mut out)
+    }
+    out.push_bytes(value)
 }
 
 /// A reference to object `num` of the file being written.
@@ -139,6 +154,13 @@ pub fn put_name(mut out: Vec<u8>, name: [u8]) {
             out.push(c)
         }
     }
+}
+
+/// A name that is a word of the program.
+@inline(never)
+pub fn put_key(mut out: Vec<u8>, name: str) {
+    out.push('/')
+    put(mut out, name)
 }
 
 /// A string of bytes as they are.
@@ -202,8 +224,9 @@ pub struct PdfWriterOptions {
     /// Objects go into compressed object streams, with a cross-reference stream (PDF 1.5). Off for the few readers and
     /// standards that want every object in the open, such as PDF/A-1.
     packed: bool = true
-    /// How hard to compress, 1 to 9; 0 leaves data as it is.
-    level: u8 = 6
+    /// How hard to compress, 1 to 9; 0 leaves data as it is. On fonts, images and text 8 gives files smaller than the usual
+    /// level 6 of zlib, in a quarter of its time; 9 takes half as long again for 1 % less, and 6 gives 5 % more.
+    level: u8 = 8
     major: u8 = 1
     minor: u8 = 7
 }
@@ -288,6 +311,16 @@ pub fn PdfWriter.new(options: PdfWriterOptions) -> PdfWriter {
     // object 0 is the head of the free ones
     w.spots.push(WrittenAt { at: 0, index: 0, kind: ENTRY_FREE })
     w
+}
+
+/// Changes the version in the first line, while that is still here.
+pub fn PdfWriter.set_version(mut w: PdfWriter, major: u8, minor: u8) {
+    if w.passed == 0 && w.previous == 0 && w.out.len() > 8 {
+        w.options.major = major
+        w.options.minor = minor
+        w.out[5] = '0' + major
+        w.out[7] = '0' + minor
+    }
 }
 
 /// An update of `doc`: the file as it is, and behind it the objects that are added. New objects get numbers it does not
@@ -514,9 +547,8 @@ priv fn PdfWriter.digest_of_all(mut w: PdfWriter) -> u64 {
 /// Object numbers in order with where they are: those of the document that were written again, then the new ones.
 priv fn PdfWriter.listed(mut w: PdfWriter) -> Vec<(u32, WrittenAt)> {
     let all: Vec<(u32, WrittenAt)> = []
-    w.replaced.sort_by { a, b => a.0.cmp(b.0) }
-    for r in w.replaced {
-        all.push(r)
+    for i in sorted_order(w.replaced.len(), { a, b => w.replaced[a].0 > w.replaced[b].0 }) {
+        all.push(w.replaced[i])
     }
     for i in 0..w.spots.len() {
         // a number that was reserved and never used is a free one, which a new file has to list

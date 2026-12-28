@@ -1,0 +1,449 @@
+// Putting pages of one or several documents together into a new file. Documents come one after another and only the one
+// whose pages are being copied is in memory; what they have in common (bookmarks, names, form, layers, tags) is collected
+// meanwhile and written at the end.
+//
+// A document of which every page is taken once keeps everything. When it is the only one, its catalog is copied as it is.
+// Else each page brings what belongs to it and nothing else.
+namespace pdfblood
+
+/// Pages under one node of the page tree. Readers go through it to find a page; much larger nodes make that slow in long
+/// documents, smaller ones only add objects.
+const PAGES_PER_NODE: u64 = 32
+
+/// A page to take: its index in the document, and by how much it is turned clockwise.
+@derive(Copy)
+pub struct Pick {
+    page: u64
+    turn: i64 = 0
+}
+
+/// What an assembly is for: how much of the document itself goes with single pages.
+@derive(Copy, Eq)
+pub enum Purpose {
+    /// Several documents in one.
+    Merged,
+    /// Some pages of a document, in some order.
+    Selected,
+    /// One of the parts a document is split into: only what the pages use.
+    Part,
+}
+
+/// What stays behind when not all pages are taken, to be told once.
+pub struct Dropped {
+    attachments: u64 = 0
+    scripts: bool = false
+    tags: bool = false
+    xfa: bool = false
+    threads: bool = false
+    intents: bool = false
+}
+
+/// Something to say about a document: `lost` when part of it is missing.
+pub struct Told {
+    name: str
+    lost: bool
+    text: str
+}
+
+pub struct Assembly {
+    w: PdfWriter
+    purpose: Purpose
+    version: (u8, u8)
+    packed: bool = true
+    archival: bool = false
+    /// It is not the one of the first line.
+    raised: bool = false
+    /// How many documents are put in, counting one that comes twice as two.
+    parts: u64
+    /// The pages of the new file, and the nodes right above them.
+    pages: Vec<u32> = []
+    nodes: Vec<u32> = []
+    /// Catalog and information dictionary, when they are copied from a document.
+    root: u32 = 0
+    info: u32 = 0
+    id: Vec<u8> = []
+    /// Entries of the new catalog.
+    catalog: Vec<u8> = []
+    metadata: bool = false
+    threads: Vec<u8> = []
+    outline: Outline = Outline {}
+    names: NameLists
+    labels: PageLabels = PageLabels {}
+    form: FormParts = FormParts {}
+    layers: LayerParts = LayerParts {}
+    tags: TagParts = TagParts {}
+    /// Named destinations and form fields that got another name.
+    renamed_places: u64 = 0
+    renamed_fields: u64 = 0
+    lost_links: u64 = 0
+    dropped: Dropped = Dropped {}
+    /// What to tell about the new file.
+    told: Vec<Told> = []
+    /// Something of a document could not be read.
+    incomplete: bool = false
+}
+
+/// `seed` is a number that nobody can know beforehand; nothing of it gets into the file.
+pub fn Assembly.new(purpose: Purpose, parts: u64, seed: u64) -> Assembly {
+    // object streams came with 1.5
+    Assembly { w: PdfWriter.new(PdfWriterOptions { minor: 5 }), version: (1, 5), purpose, parts, names: NameLists { seed } }
+}
+
+/// Notes the version of a document and whether it is a PDF/A. The first line of the file says the version of the first one,
+/// the catalog a later one.
+pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
+    let own = (a.w.options.major, a.w.options.minor)
+    if a.pages.len() == 0 {
+        a.archival = s.archive_part > 0
+        // the first part of PDF/A knows no object streams
+        a.w.options.packed = s.archive_part != 1
+        a.packed = a.w.options.packed
+    }
+    s.c.archival = a.archival
+    let version = s.version(if a.packed { 5 } else { 4 })
+    if a.pages.len() == 0 {
+        a.w.set_version(version.0, version.1)
+        a.version = version
+        own = version
+    } else if version.0 > a.version.0 || (version.0 == a.version.0 && version.1 > a.version.1) {
+        a.version = version
+    }
+    a.raised = a.version.0 != own.0 || a.version.1 != own.1
+}
+
+/// Copies all that was asked for.
+priv fn Assembly.drain(mut a: Assembly, mut s: Source, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } {
+    while s.c.step(mut a.w, mut s.doc) {
+        let _ = file.take(mut a.w, s.doc.data.view_of())
+    }
+}
+
+/// Puts pages of `s` into the file, in the places given. No page may come twice; for that, `s` is added again.
+pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Vec<u64>, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } {
+    let whole = picks.len() == s.tree.pages.len()
+    let catalog = s.doc.catalog_number()
+    // in a damaged file a page can stand where the catalog should be
+    let alone = whole && a.parts == 1 && catalog != 0 && !s.is_tree[catalog.to_u64()] && in_order(picks)
+    if !whole {
+        s.part()
+    }
+    s.begin(s.times > 0)
+    s.times += 1
+    s.c.checks_links = !alone
+    s.c.tags = if alone { TAGS_KEPT } else if whole && s.tagged { TAGS_SHIFTED } else { TAGS_DROPPED }
+    s.c.lost_links = 0
+    // something may name the catalog, such as a signature; the old one is not to come with it
+    if catalog != 0 {
+        if alone {
+            a.root = a.w.reserve()
+        }
+        s.c.give(catalog, if alone { a.root } else { NOT_COPIED })
+    }
+    // every page has its number before anything that may name it is copied
+    for i in 0..picks.len() {
+        while a.pages.len() <= places[i] {
+            a.pages.push(0)
+        }
+        let new = a.w.reserve()
+        a.pages[places[i]] = new
+        let num = s.tree.pages[picks[i].page].num
+        if num != 0 {
+            s.c.give(num, new)
+        }
+        while a.nodes.len() <= places[i] / PAGES_PER_NODE {
+            a.nodes.push(a.w.reserve())
+        }
+    }
+    if !whole {
+        for pick in picks {
+            s.admit(pick.page)
+        }
+    }
+    if !alone {
+        a.read_names(mut s, whole)
+        a.begin_tags(mut s, whole)
+        a.begin_form(mut s, whole)
+        a.label(mut s, picks, places)
+    }
+    for i in 0..picks.len() {
+        a.add_page(mut s, picks[i], places[i], whole)
+        a.drain(mut s, mut file)
+    }
+    if alone {
+        a.keep_catalog(mut s)
+    } else {
+        a.add_outline(mut s, whole)
+        a.add_form(mut s, whole)
+        a.add_names(mut s, whole)
+        a.add_tags(mut s, whole)
+        a.add_settings(mut s, whole)
+        a.drain(mut s, mut file)
+        // last, when it is known which layers the pages use
+        a.add_layers(mut s, whole)
+    }
+    a.drain(mut s, mut file)
+    file.let_go(mut a.w, s.doc.data.view_of())
+    a.report(mut s)
+}
+
+/// Whether the pages are taken in the order they have.
+priv fn in_order(picks: Vec<Pick>) -> bool {
+    for i in 0..picks.len() {
+        if picks[i].page != i {
+            return false
+        }
+    }
+    true
+}
+
+/// Writes one page: its own entries, and those it takes over from the nodes above it.
+priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64, whole: bool) {
+    let page = s.tree.pages[pick.page]
+    let scanned = s.doc.scanned
+    let mark = s.doc.pass_by()
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Page/Parent")
+    put_ref(mut body, a.nodes[place / PAGES_PER_NODE])
+    let own = s.doc.objs.lookup(page.dict, "Resources")
+    if own == 0 && page.resources != 0 && whole {
+        let start = body.len()
+        put(mut body, "/Resources")
+        let after = body.len()
+        s.c.value(mut a.w, mut s.doc, page.resources, mut body)
+        if ends_in_null(body.view_of()[after..]) {
+            body.truncate(start)
+        }
+    }
+    let leave: str = "Type Parent Annots Rotate"
+    if s.doc.rectangle(s.doc.objs.lookup(page.dict, "MediaBox")) is .None {
+        put_box(mut body, "MediaBox", page.media)
+        leave.push(" MediaBox")
+    }
+    if s.doc.rectangle(s.doc.objs.lookup(page.dict, "CropBox")) is .None {
+        if page.has_crop {
+            put_box(mut body, "CropBox", page.crop)
+        }
+        leave.push(" CropBox")
+    }
+    // a turn that is no right angle counts for nothing, and so do viewers take it
+    let turn = ((if page.rotate % 90 == 0 { page.rotate } else { 0 }) + pick.turn) % 360
+    if turn != 0 {
+        put(mut body, "/Rotate ")
+        put_int(mut body, turn)
+    }
+    if !whole {
+        // threads of articles and parts of a document lead to other pages
+        leave.push(" Resources B DPart")
+        put(mut body, "/Resources")
+        a.put_resources(mut s, page, mut body)
+    }
+    let start = body.len()
+    put(mut body, "/Annots[")
+    let first = body.len()
+    for note in s.annotations(page) {
+        let value = s.doc.resolve(note.0)
+        if s.doc.objs.dict_of(value) == 0 {
+            continue
+        }
+        let at = body.len()
+        s.c.value(mut a.w, mut s.doc, note.0, mut body)
+        if ends_in_null(body.view_of()[at..]) {
+            body.truncate(at)
+        }
+    }
+    if body.len() > first {
+        put(mut body, "]")
+    } else {
+        body.truncate(start)
+    }
+    s.c.entries(mut a.w, mut s.doc, page.dict, 0, leave, mut body)
+    put(mut body, ">>")
+    a.w.add(a.pages[place], body.view_of())
+    s.doc.let_go(mark, scanned)
+}
+
+priv fn put_box(mut out: Vec<u8>, key: str, box: Box4) {
+    put_key(mut out, key)
+    out.push('[')
+    put_number(mut out, box.x0)
+    put_number(mut out, box.y0)
+    put_number(mut out, box.x1)
+    put_number(mut out, box.y1)
+    out.push(']')
+}
+
+/// The only document keeps its catalog, with other pages.
+priv fn Assembly.keep_catalog(mut a: Assembly, mut s: Source) {
+    let num = s.doc.catalog_number()
+    let version = s.doc.get(s.doc.catalog(), "Version")
+    let pages: Vec<u8> = []
+    a.write_tree(mut pages)
+    s.c.set(num, "Pages", pages.view_of())
+    s.c.set(num, "Type", b"/Catalog")
+    if s.doc.objs.kind(version) != .Null {
+        // the first line of the file says it
+        s.c.set(num, "Version", [])
+    }
+    // rights and signatures over the whole file hold for the bytes it had
+    s.c.set(num, "Perms", [])
+    s.c.queue(num)
+    a.keep_info(mut s)
+}
+
+/// Title, author and the like are those of the first document.
+priv fn Assembly.keep_info(mut a: Assembly, mut s: Source) {
+    if a.id.len() == 0 {
+        a.id = s.doc.id0.clone()
+    }
+    let info = s.doc.objs.node(s.doc.info)
+    if a.info == 0 && info.kind == .Ref && s.doc.objs.kind(s.doc.resolve(s.doc.info)) == .Dict {
+        a.info = s.c.reference(mut a.w, info.a)
+    }
+}
+
+/// Writes the nodes above the pages; `out` gets the reference to the first.
+priv fn Assembly.write_tree(mut a: Assembly, mut out: Vec<u8>) {
+    // the numbers of the nodes of one level with the pages below each
+    let level: Vec<u32> = a.pages.clone()
+    let counts: Vec<u64> = Vec.filled(level.len(), 1u64)
+    let nodes: Vec<u32> = a.nodes.clone()
+    loop (round: u64 = 0) {
+        let sums: Vec<u64> = []
+        let above: Vec<u32> = []
+        if nodes.len() > 1 {
+            for _ in 0..(nodes.len() + PAGES_PER_NODE - 1) / PAGES_PER_NODE {
+                above.push(a.w.reserve())
+            }
+        }
+        for i in 0..nodes.len() {
+            let body: Vec<u8> = []
+            put(mut body, "<</Type/Pages/Kids[")
+            let sum: u64 = 0
+            for k in i * PAGES_PER_NODE..std.num.min((i + 1) * PAGES_PER_NODE, level.len()) {
+                put_ref(mut body, level[k])
+                sum += counts[k]
+            }
+            put(mut body, "]/Count ")
+            put_int(mut body, sum.to_i64())
+            if above.len() > 0 {
+                put(mut body, "/Parent")
+                put_ref(mut body, above[i / PAGES_PER_NODE])
+            }
+            put(mut body, ">>")
+            a.w.add(nodes[i], body.view_of())
+            sums.push(sum)
+        }
+        if above.len() == 0 {
+            put_ref(mut out, nodes[0])
+            break
+        }
+        level = nodes
+        counts = sums
+        nodes = above
+        continue(round + 1)
+    }
+}
+
+/// What is common to all documents and has no part in single pages is taken from the first.
+const SETTINGS: str = "Lang ViewerPreferences PageMode PageLayout URI OutputIntents Extensions"
+/// What a document keeps besides when it is the only one and all its pages are there.
+const OWN_SETTINGS: str = "AA AF Collection Legal PieceInfo Requirements SpiderInfo"
+
+priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
+    let catalog = s.doc.catalog()
+    let threads = s.doc.objs.array_len(s.doc.get(catalog, "Threads"))
+    if whole {
+        add_items(mut a.w, mut s, catalog, "Threads", mut a.threads)
+    } else if threads > 0 {
+        a.dropped.threads = true
+    }
+    if !a.metadata {
+        a.metadata = true
+        for key in (if whole && a.parts == 1 { "$SETTINGS $OWN_SETTINGS" } else { SETTINGS }).split(" ") {
+            let value = s.doc.objs.lookup(catalog, key)
+            // the profile of a printing press is often larger than the page; PDF/A needs one
+            if key == "OutputIntents" && a.purpose == .Part && !whole && !a.archival {
+                a.dropped.intents = s.doc.objs.array_len(s.doc.resolve(value)) > 0
+                continue
+            }
+            if !s.doc.objs.is_null(s.doc.resolve(value)) {
+                put_key(mut a.catalog, key)
+                s.c.value(mut a.w, mut s.doc, value, mut a.catalog)
+            }
+        }
+        let metadata = s.doc.objs.lookup(catalog, "Metadata")
+        if s.doc.objs.kind(s.doc.resolve(metadata)) == .Stream {
+            put(mut a.catalog, "/Metadata")
+            s.c.value(mut a.w, mut s.doc, metadata, mut a.catalog)
+        }
+        // where the file opens, when that is a page of it
+        let open = s.doc.objs.lookup(catalog, "OpenAction")
+        let action = s.doc.resolve(open)
+        let place = if s.doc.objs.kind(action) == .Dict { s.doc.objs.lookup(action, "D") } else { open }
+        let jumps = s.doc.objs.kind(action) == .Array || s.doc.objs.is_name(s.doc.get(action, "S"), "GoTo")
+        if (jumps && !s.c.is_lost(mut s.doc, place)) || (!jumps && whole && s.doc.objs.kind(action) == .Dict) {
+            put(mut a.catalog, "/OpenAction")
+            s.c.value(mut a.w, mut s.doc, open, mut a.catalog)
+        }
+        a.keep_info(mut s)
+    }
+}
+
+/// Ends the file, once all documents are in.
+pub fn Assembly.finish(mut a: Assembly) {
+    if a.root == 0 {
+        let body: Vec<u8> = []
+        put(mut body, "<</Type/Catalog/Pages")
+        a.write_tree(mut body)
+        if a.raised && a.pages.len() > 0 {
+            put(mut body, "/Version/${a.version.0}.${a.version.1}")
+        }
+        body.push_bytes(a.catalog.view_of())
+        if a.labels.any && a.labels.runs.len() > 0 {
+            put(mut body, "/PageLabels")
+            put_value(mut body, a.labels.written().view_of())
+        }
+        put_list(mut body, "Threads", a.threads)
+        a.outline.write(mut a.w, mut body)
+        a.names.write(mut a.w, mut body)
+        a.form.write(mut a.w, mut body)
+        a.layers.write(mut body)
+        a.tags.write(mut a.w, mut body)
+        put(mut body, ">>")
+        a.root = a.w.reserve()
+        a.w.add(a.root, body.view_of())
+    }
+    a.w.finish(a.root, a.info, a.id.view_of())
+}
+
+pub fn Assembly.tell(mut a: Assembly, name: str, lost: bool, text: str) {
+    a.incomplete = a.incomplete || lost
+    a.told.push(Told { name: name.clone(), lost, text: text.clone() })
+}
+
+/// Collects what is to be said about a document that was put in.
+priv fn Assembly.report(mut a: Assembly, mut s: Source) {
+    if s.doc.limit_hits > 0 {
+        a.tell(s.name, true, "a limit was reached; part of the file is missing")
+    }
+    if s.c.lost > 0 {
+        let n = s.c.lost
+        a.tell(s.name, true, if n == 1 { "1 object could not be read and is missing" } else { "$n objects could not be read and are missing" })
+    }
+    if s.c.doubtful > 0 {
+        let n = s.c.doubtful
+        a.tell(s.name, true, if n == 1 { "1 object is damaged; what could be read of it was kept" } else { "$n objects are damaged; what could be read of them was kept" })
+    }
+    if s.c.cut > 0 {
+        a.tell(s.name, true, "the file ends inside a stream; the part that is there was kept")
+    }
+    let links = s.c.lost_links
+    a.lost_links += links
+    if links > 0 && a.purpose != .Part {
+        a.tell(s.name, false, if links == 1 { "1 link to a page that is not in the output leads nowhere now" } else { "$links links to pages that are not in the output lead nowhere now" })
+    }
+    s.c.lost = 0
+    s.c.doubtful = 0
+    s.c.cut = 0
+    s.doc.limit_hits = 0
+}

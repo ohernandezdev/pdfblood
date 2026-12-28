@@ -137,9 +137,9 @@ font-variant-position font-variant-east-asian font-variant-alternates font-featu
 font-size-adjust font-optical-sizing font-synthesis line-height
 letter-spacing word-spacing text-align text-align-last text-indent white-space white-space-collapse text-wrap text-wrap-mode text-wrap-style
 text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
-empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-rendering
+empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
-text-underline-position text-decoration-skip-ink
+text-underline-position 
 background-color background-image background-position background-position-x background-position-y background-size background-repeat
 background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin rotate scale translate
 transform-style perspective object-fit object-position aspect-ratio box-decoration-break
@@ -160,7 +160,7 @@ caret-color accent-color appearance color-scheme print-color-adjust color-adjust
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
 interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
 scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing vector-effect enable-background
-high-contrast-adjust overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style"""
+high-contrast-adjust text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy"""
 WORDS = """inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
 inline-grid inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group
 table-caption static relative absolute fixed sticky both visible hidden collapse scroll avoid always avoid-page avoid-column
@@ -197,7 +197,7 @@ bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pa
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
 grad rad turn dpi dpcm dppx ms hz khz important swap fallback woff2 woff truetype opentype embedded-opentype collection format tech
 canvastext graytext linktext buttonface buttontext highlight highlighttext mark-color marktext
-from -internal-center browser color-index device-aspect-ratio device-pixel-ratio display-mode false font-feature-values font-palette-values forced-colors
+from -internal-table -internal-center browser color-index device-aspect-ratio device-pixel-ratio display-mode false font-feature-values font-palette-values forced-colors
 inverted-colors max-device-height min-device-height max-device-pixel-ratio min-device-pixel-ratio prefers-reduced-data
 prefers-reduced-transparency selector view-transition -webkit-keyframes auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
 -webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available

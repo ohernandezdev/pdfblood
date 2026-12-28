@@ -200,6 +200,13 @@ priv fn read_box_size(css: Css, mut r: Span, z: Sizing, limit: bool, mut styles:
     .Some(s)
 }
 
+priv fn is_font_unit(unit: u32) -> bool {
+    match unit {
+        W_EM | W_REM | W_EX | W_CH | W_CAP | W_IC | W_LH | W_RLH | W_REX | W_RCH => true
+        _ => false
+    }
+}
+
 priv fn read_display(css: Css, mut r: Span) -> Option<Display> {
     let word = read_word(css, mut r)
     let second = read_word(css, mut r)
@@ -896,6 +903,7 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 _ => 0
             }
             d.text.size_word = k
+            d.text.size_absolute = k == 0 && (parent.size_absolute || first.kind == .Function || first.kind == .Dimension && !is_font_unit(first.word))
             if k > 0 {
                 r.from = next
                 d.text.size = keyword_size(k, d.text.fixed)
@@ -1079,10 +1087,12 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
                 W_WEBKIT_RIGHT => .BlockRight
                 TAG_CENTER => .Center
                 W_WEBKIT_CENTER => .BlockCenter
+                // tables do not move because the text around them does
+                W_INTERNAL_TABLE => if parent.align == .BlockLeft || parent.align == .BlockRight || parent.align == .BlockCenter { .Start } else { parent.align }
                 // a heading cell is centred unless its row or table says something
                 W_INTERNAL_CENTER => if parent.align == .Start { .Center } else { parent.align }
                 W_JUSTIFY | W_JUSTIFY_ALL => .Justify
-                W_MATCH_PARENT => if parent.align == .Start { if parent.rtl { .Right } else { .Left } } else if parent.align == .End { if parent.rtl { .Left } else { .Right } } else { parent.align }
+                W_MATCH_PARENT => if parent.rtl == d.text.rtl { parent.align } else if parent.align == .Start { if parent.rtl { .Right } else { .Left } } else if parent.align == .End { if parent.rtl { .Left } else { .Right } } else { parent.align }
                 _ => return .None
             }
             if prop == W_TEXT_ALIGN {
@@ -1301,8 +1311,9 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             if x < 0.0 || y < 0.0 {
                 return .None
             }
-            d.text.border_spacing_x = x
-            d.text.border_spacing_y = y
+            // whole pixels, as browsers have it
+            d.text.border_spacing_x = std.f32.floor(x)
+            d.text.border_spacing_y = std.f32.floor(y)
             d.touched |= TOUCHED_TEXT
         }
         W_CAPTION_SIDE => {
