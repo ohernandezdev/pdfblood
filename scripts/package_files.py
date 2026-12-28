@@ -162,7 +162,7 @@ def metadata(number: str) -> bytes:
         "Metadata-Version: 2.4",
         "Name: pdfblood",
         f"Version: {number}",
-        "Summary: Read PDFs from Python and the command line: text, words, tables, Markdown, and what needs OCR",
+        "Summary: Read, edit and make PDFs from Python and the command line: text, tables, Markdown, forms, HTML to PDF",
         f"Author: {about['author']['name']}",
         "License-Expression: MIT",
         *(f"License-File: {name}" for name in NOTICES),
