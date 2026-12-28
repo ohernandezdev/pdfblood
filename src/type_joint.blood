@@ -1,0 +1,108 @@
+// Kerning where text goes on in another element: `<a>repository</a>,`.
+//
+// Text is shaped piece by piece, one for each style. Two pieces that differ in nothing the font knows of, a link and what follows it, are one
+// text to the reader, and browsers move the letters where they meet as inside of a word (CSS Text, "Shaping Across Element Boundaries"). For
+// that the last letter of one and the first of the other are shaped together. A ligature is not made of them.
+namespace pdfblood.html
+
+/// How many pairs are kept: a table that new pairs overwrite, so that its size stays the same.
+priv const JOINTS: u64 = 1024
+
+/// Two letters that were shaped together, and how much further apart they are than alone.
+@derive(Copy)
+pub struct Joint {
+    key: u64 = 0
+    more: f32 = 0.0
+}
+
+/// Whether fonts are asked for the same in both styles.
+priv fn same_shaping(styles: Styles, a: TextStyle, b: TextStyle) -> bool {
+    if a.family != b.family || a.size != b.size || a.weight != b.weight || a.slope != b.slope || a.stretch != b.stretch || a.kerning != b.kerning || a.lang != b.lang {
+        return false
+    }
+    // small capitals may be of two sizes, and room that is put between letters is not the font's
+    if a.caps != .Normal || b.caps != .Normal || a.letter_spacing != b.letter_spacing || a.word_spacing != b.word_spacing || a.feature_count != b.feature_count {
+        return false
+    }
+    for k in 0..a.feature_count {
+        let x = styles.features[(a.features + k).to_u64()]
+        let y = styles.features[(b.features + k).to_u64()]
+        if x.tag != y.tag || x.value != y.value {
+            return false
+        }
+    }
+    true
+}
+
+/// Moves the letters where two spans meet, in the runs from `first_run` on.
+pub fn Fonts.join_spans(mut f: Fonts, styles: Styles, mut pages: Pages, first_run: u64, spans: [TextSpan]) {
+    if spans.len() < 2 {
+        return
+    }
+    let span: u64 = 0
+    for k in first_run + 1..pages.runs.len() {
+        let a = pages.runs[k - 1]
+        let b = pages.runs[k]
+        while span + 1 < spans.len() && b.from >= spans[span].to {
+            span += 1
+        }
+        if spans[span].from != b.from || spans[span].apart || a.font != b.font || a.size != b.size || a.level != b.level || a.level & 1 != 0 || a.slant != b.slant || a.embolden != b.embolden || a.first == a.last || b.first == b.last {
+            continue
+        }
+        let i = a.to.to_u64() - 1
+        while i > a.from.to_u64() && pages.text[i] & 0xc0 == 0x80 {
+            i -= 1
+        }
+        let (c, _) = decode(pages.text.view_of()[0..a.to.to_u64()], i)
+        let (d, _) = decode(pages.text.view_of()[0..b.to.to_u64()], b.from.to_u64())
+        let last = pages.glyphs[a.last.to_u64() - 1]
+        // the letter is one glyph of its own; marks and signs that are not drawn move nothing
+        let alone = a.last - a.first < 2 || pages.glyphs[a.last.to_u64() - 2].at != last.at
+        if c < 32 || d < 32 || last.at.to_u64() != i || !alone || last.flags & GLYPH_BLANK != 0 || pages.glyphs[b.first.to_u64()].flags & GLYPH_BLANK != 0 {
+            continue
+        }
+        let s = styles.texts[a.text.to_u64()]
+        if !same_shaping(styles, s, styles.texts[b.text.to_u64()]) {
+            continue
+        }
+        pages.glyphs[a.last.to_u64() - 1].advance += f.joint(styles, a, s, c, d)
+    }
+}
+
+/// How much wider `c` is before `d` than alone.
+priv fn Fonts.joint(mut f: Fonts, styles: Styles, run: Run, style: TextStyle, c: u32, d: u32) -> f32 {
+    let key = std.hash.mix64((c.to_u64() << 32 | d.to_u64()) ^ std.hash.mix64(run.font.to_u64() << 32 | std.f32.to_bits(run.size).to_u64()) ^ std.hash.mix64(style.features.to_u64() << 40 ^ style.feature_count.to_u64() << 33 ^ style.lang.to_u64() << 1 ^ if style.kerning { 1u64 } else { 0u64 }).rotate_left(17)) | 1
+    if f.joints.len() == 0 {
+        f.joints = Vec.filled(JOINTS, Joint {})
+    }
+    let slot = (key >> 8) % JOINTS
+    if f.joints[slot].key == key {
+        return f.joints[slot].more
+    }
+    let script = pdfblood.char_info(c).script
+    if script <= 2 {
+        script = pdfblood.char_info(d).script
+    }
+    let two = f.letters_alone(styles, run, style, script, [c, d])
+    let one = f.letters_alone(styles, run, style, script, [c])
+    let more: f32 = if two.0 == one.0 { two.1 - one.1 } else { 0.0 }
+    f.joints[slot] = Joint { key, more }
+    more
+}
+
+/// The glyph and the width of the first of a few letters.
+priv fn Fonts.letters_alone(mut f: Fonts, styles: Styles, run: Run, style: TextStyle, script: u8, letters: Vec<u32>) -> (u16, f32) {
+    let scratch = std.mem.replace(mut f.ready.scratch, Pages {})
+    scratch.glyphs.clear()
+    f.part_ats.clear()
+    for k in 0..letters.len() {
+        f.part_ats.push(k.to_u32())
+    }
+    f.part = letters.clone()
+    f.halved.clear()
+    f.after_part = 0
+    f.shape_part_glyphs(styles, mut scratch, run.font, script, false, style, run.size)
+    let found = if scratch.glyphs.len() > 0 { (scratch.glyphs[0].id, scratch.glyphs[0].advance) } else { (0u16, 0.0f32) }
+    f.ready.scratch = move scratch
+    found
+}

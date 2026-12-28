@@ -511,7 +511,8 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
 - `FILE` is a page, or `-` for standard input. `-o -` writes to standard output. An output that exists is replaced only with `--force`.
 - `--paper` is `A3`, `A4`, `A5`, `A6`, `letter`, `legal` or a size such as `210mmx297mm`; `--landscape` turns it; `--margin` takes one to four
   lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
-  margins of about a centimetre.
+  margins of about a centimetre. As in browsers, the area for the text counts in whole points: paper that is not chosen in `@page` is rounded up and its
+  margins down, so `--margin 1cm` leaves 28 points.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
