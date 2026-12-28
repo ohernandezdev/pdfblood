@@ -706,7 +706,9 @@ const SHORT_KEYS: str = "BPC BitsPerComponent CS ColorSpace D Decode DP DecodePa
 
 /// A picture written inside the content, whose entries start at `from`. Returns the place after it.
 priv fn Walker.written(mut w: Walker, d: [u8], from: u64, resources: u32, mut doc: Document, mut g: Gallery) -> u64 {
+    // where both the short and the full name of an entry are there the full one counts: the last is looked up
     let entries: Vec<Entry> = []
+    let full: Vec<Entry> = []
     let i = from
     let name: Vec<u8> = []
     while true {
@@ -719,7 +721,7 @@ priv fn Walker.written(mut w: Walker, d: [u8], from: u64, resources: u32, mut do
             i += 2
             break
         }
-        if d[i] != '/' || entries.len() > 100 {
+        if d[i] != '/' || entries.len() + full.len() > 100 {
             i += 1
             continue
         }
@@ -728,7 +730,8 @@ priv fn Walker.written(mut w: Walker, d: [u8], from: u64, resources: u32, mut do
         let p = Parser.new(i)
         let value = p.value(d, mut doc.objs)
         i = std.num.max(p.pos, i)
-        if name.len() <= 3 {
+        let short = name.len() <= 3
+        if short {
             let words = SHORT_KEYS.split(" ")
             for k in 0..words.len() / 2 {
                 if same_bytes(name.view_of(), words[2 * k]) {
@@ -739,7 +742,15 @@ priv fn Walker.written(mut w: Walker, d: [u8], from: u64, resources: u32, mut do
         }
         let key = doc.objs.add_bytes(.Name, name.view_of())
         let node = doc.objs.node(key)
-        entries.push(Entry { key: node.a, key_len: node.b, val: value })
+        let entry = Entry { key: node.a, key_len: node.b, val: value }
+        if short {
+            entries.push(entry)
+        } else {
+            full.push(entry)
+        }
+    }
+    for entry in full {
+        entries.push(entry)
     }
     let dict = doc.objs.add_dict(entries.view_of())
     let filter = doc.get(dict, "Filter")
@@ -766,8 +777,8 @@ priv fn Walker.written(mut w: Walker, d: [u8], from: u64, resources: u32, mut do
     // one white space stands between `ID` and the data, or a line end of two bytes
     let start = std.num.min(i + 1, found.0)
     if at(d, i) == 13 && at(d, i + 1) == 10 {
-        let short: Option<u64> = if image.filter == 0 { image.plain_length() } else { .None }
-        let fits = short is .Some(n) && closing_mark(d, start + n) is .Some(_)
+        let plain: Option<u64> = if image.filter == 0 { image.plain_length() } else { .None }
+        let fits = plain is .Some(n) && closing_mark(d, start + n) is .Some(_)
         start = if fits { start } else { std.num.min(i + 2, found.0) }
     }
     let end = if found.0 >= start + 2 { found.0 - 2 } else { start }
