@@ -1,0 +1,854 @@
+// The boxes of a document: from elements and text to blocks, paragraphs, tables and items, with the boxes that no element makes.
+namespace pdfblood.html
+
+/// What the builder hands down.
+@derive(Copy)
+pub struct Around {
+    /// The box that boxes out of the flow are placed against.
+    holder: u32
+    depth: u32
+}
+
+/// The paragraph being gathered.
+pub struct Gather {
+    /// The box whose children are gathered.
+    box: u32
+    text: Vec<u8> = []
+    spans: Vec<TextSpan> = []
+    inlines: Vec<Inline> = []
+    /// Inline elements that are open, as their Open.
+    open: Vec<Inline> = []
+    /// Floats and boxes out of the flow before any inline content: they join the paragraph if one follows.
+    early: Vec<u32> = []
+    used: bool = false
+    /// The last character is a blank that swallows further ones.
+    blank: bool = true
+    /// For `capitalize`.
+    word_start: bool = true
+    shows: bool = false
+    tabs: bool = false
+    floats: bool = false
+    blocks: bool = false
+}
+
+pub fn Layout.add(mut l: Layout, box: LayBox) -> u32 {
+    let b = l.boxes.len().to_u32()
+    l.boxes.push(box)
+    l.kept_first.push(0)
+    l.least.push(UNSET)
+    l.most.push(UNSET)
+    l.tops.push(TopMargin { margin: Margin {}, through: false, room: UNSET })
+    b
+}
+
+/// Makes `b` the last child of `parent`.
+pub fn Layout.join(mut l: Layout, parent: u32, b: u32) {
+    let p = parent.to_u64()
+    let last = l.boxes[p].last
+    if last == 0 {
+        l.boxes[p].first = b
+    } else {
+        l.boxes[last.to_u64()].next = b
+    }
+    l.boxes[p].last = b
+    l.boxes[b.to_u64()].parent = parent
+    l.tell(parent, b)
+}
+
+/// What a box must know of the ones inside.
+pub fn Layout.tell(mut l: Layout, parent: u32, b: u32) {
+    let child = l.boxes[b.to_u64()]
+    let up = child.flags & (LAY_FORCED | LAY_LAYERS | LAY_TALL_PART)
+    if child.flags & (LAY_FLOAT | LAY_OUT | LAY_RELATIVE) != 0 {
+        up = up | LAY_LAYERS
+    }
+    if child.flags & LAY_OUT != 0 {
+        // a box out of the flow does not change the ones around it
+        up = up & LAY_LAYERS
+    }
+    if child.flags & LAY_ROOT == 0 {
+        up = up | child.flags & LAY_CLEARS
+    }
+    l.boxes[parent.to_u64()].flags = l.boxes[parent.to_u64()].flags | up
+}
+
+priv fn is_table_part(d: Display) -> bool {
+    d is .RowGroup | .HeaderGroup | .FooterGroup | .Row | .Cell | .Column | .ColumnGroup | .Caption
+}
+
+priv fn is_inline_level(d: Display) -> bool {
+    d is .Inline | .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable
+}
+
+/// The children of an element as layout sees them: without comments and what is not displayed, and with the children of an
+/// element with `display: contents` in its place.
+priv fn shown_children(doc: Doc, styles: Styles, node: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = doc.nodes[node.to_u64()].first
+    while at != 0 {
+        let n = doc.nodes[at.to_u64()]
+        let into: u32 = 0
+        if n.kind == .Text {
+            if n.b > 0 {
+                out.push(at)
+            }
+        } else if n.kind == .Element {
+            let d = styles.of(at).display
+            if d == .Contents {
+                into = n.first
+            } else if d != .None {
+                out.push(at)
+            }
+        }
+        if into != 0 {
+            at = into
+        } else {
+            while at != node && doc.nodes[at.to_u64()].next == 0 {
+                at = doc.nodes[at.to_u64()].parent
+            }
+            at = if at == node { 0 } else { doc.nodes[at.to_u64()].next }
+        }
+    }
+    out
+}
+
+priv fn is_replaced(n: Node) -> bool {
+    n.image != 0 || n.tag == TAG_IMG || n.tag == TAG_SVG
+}
+
+/// Only white space that collapses.
+priv fn only_blanks(doc: Doc, styles: Styles, node: u32) -> bool {
+    let n = doc.nodes[node.to_u64()]
+    if n.kind != .Text {
+        return false
+    }
+    let space = styles.text(styles.of(node)).space
+    if space is .Pre | .PreWrap | .BreakSpaces {
+        return false
+    }
+    for c in doc.text_of(node) {
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' && c != 12 {
+            return false
+        }
+        if c == '\n' && space == .PreLine {
+            return false
+        }
+    }
+    true
+}
+
+/// The box of an element, without its children and not yet joined to a parent.
+pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node: u32, around: Around, item: bool) -> u32 {
+    let n = doc.nodes[node.to_u64()]
+    let st = styles.of(node)
+    let size = styles.box(st)
+    let flags: u32 = 0
+    let kind = match st.display {
+        .Flex | .InlineFlex => LayKind.Flex
+        .Grid | .InlineGrid => LayKind.Grid
+        .Table | .InlineTable => LayKind.Table
+        .RowGroup | .HeaderGroup | .FooterGroup => LayKind.Group
+        .Row => LayKind.Row
+        .Cell => LayKind.Cell
+        .Column => LayKind.Column
+        .ColumnGroup => LayKind.ColumnGroup
+        .Caption => LayKind.Caption
+        _ => LayKind.Block
+    }
+    let extra: u32 = 0
+    if is_replaced(n) {
+        kind = .Picture
+        extra = l.pictures.len().to_u32()
+        let own = if n.tag == TAG_SVG && n.image == 0 { svg_size(doc, node) } else { images.size(n.image) }
+        let ratio = bounded(own.ratio.to_f64())
+        if ratio == 0.0 && own.width > 0.0 && own.height > 0.0 {
+            ratio = bounded(own.width.to_f64()) / own.height.to_f64()
+        }
+        l.pictures.push(LayPicture { image: n.image, svg: n.tag == TAG_SVG && n.image == 0, width: bounded(own.width.to_f64()), height: bounded(own.height.to_f64()), ratio })
+    }
+    if kind == .Cell && (n.tag == TAG_TD || n.tag == TAG_TH) {
+        extra = span_of(doc, node, ATTR_COLSPAN, 1000) | rows_of(doc, node) << 16
+    } else if kind == .Cell {
+        extra = 1 | 1 << 16
+    } else if kind == .Column || kind == .ColumnGroup {
+        // an atom is a name, and the attribute has the name of the element
+        extra = if n.tag == TAG_COL || n.tag == TAG_COLGROUP { span_of(doc, node, TAG_SPAN, 1000) } else { 1 }
+    }
+    if item || kind != .Block || st.float != .None || st.display is .FlowRoot | .InlineBlock {
+        flags = flags | LAY_ROOT
+    }
+    if !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip) {
+        flags = flags | LAY_ROOT
+    }
+    if st.position is .Absolute | .Fixed {
+        flags = flags | LAY_ROOT | LAY_OUT
+        if st.was_inline {
+            flags = flags | LAY_WAS_INLINE
+        }
+        if st.position == .Fixed {
+            flags = flags | LAY_FIXED
+        }
+    } else if st.float != .None && !item {
+        flags = flags | LAY_FLOAT
+    }
+    if st.position is .Relative | .Sticky {
+        flags = flags | LAY_RELATIVE
+    }
+    if is_inline_level(st.display) {
+        flags = flags | LAY_INLINE
+    }
+    if st.display == .HeaderGroup {
+        flags = flags | LAY_HEAD
+    } else if st.display == .FooterGroup {
+        flags = flags | LAY_FOOT
+    }
+    if st.break_before is .Page | .Left | .Right || st.break_after is .Page | .Left | .Right || st.page != 0 {
+        flags = flags | LAY_FORCED
+    }
+    if st.clear != .None {
+        flags = flags | LAY_CLEARS
+    }
+    if size.height.has_part() || size.min_height.has_part() || size.max_height.has_part() {
+        flags = flags | LAY_TALL_PART
+    }
+    if makes_layer(styles, st) {
+        flags = flags | LAY_LAYERS
+    }
+    l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else { around.holder } })
+}
+
+/// The box begins a stacking context, or is painted out of the order of the text.
+pub fn makes_layer(styles: Styles, st: Style) -> bool {
+    let ground = styles.ground(st)
+    st.position != .Static || ground.opacity < 1.0 || ground.transform_count > 0
+}
+
+priv fn span_of(doc: Doc, node: u32, name: u32, most: i64) -> u32 {
+    let n = doc.number_attr(node, name) ?? 1
+    if n < 1 { 1 } else { std.num.min(n, most).to_u32() }
+}
+
+/// 0 means to the end of the row group.
+priv fn rows_of(doc: Doc, node: u32) -> u32 {
+    let n = doc.number_attr(node, ATTR_ROWSPAN) ?? 1
+    if n < 0 { 1 } else { std.num.min(n, 65534).to_u32() }
+}
+
+/// Makes the box of an element with all that is inside. `item` for a child of a flex container or a grid.
+pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, node: u32, around: Around, item: bool) -> u32 needs { std.sys.Fs } {
+    let b = l.make(doc, styles, images, node, around, item)
+    l.know_face(styles, mut fonts, mut notes, l.boxes[b.to_u64()].text)
+    let box = l.boxes[b.to_u64()]
+    if box.flags & LAY_OUT != 0 && box.holder != 0 && box.holder & HOLDER_INLINE == 0 {
+        l.boxes[box.holder.to_u64()].flags = l.boxes[box.holder.to_u64()].flags | LAY_HOLDS
+    }
+    if box.kind == .Picture || box.kind == .Column {
+        return b
+    }
+    if around.depth > MOST_DEPTH && box.kind is .Block | .Flex | .Grid | .Table {
+        l.boxes[b.to_u64()].kind = .Block
+        let g = Gather { box: b }
+        l.gather(doc, styles, images, mut fonts, mut notes, mut g, node, around)
+        l.finish(styles, mut fonts, mut notes, mut g, true)
+        return b
+    }
+    let st = styles.of(node)
+    let holds = st.position != .Static || styles.ground(st).transform_count > 0
+    let inside = Around { holder: if holds { b } else { around.holder }, depth: around.depth + 1 }
+    let kids = shown_children(doc, styles, node)
+    l.fill(doc, styles, images, mut fonts, mut notes, b, kids, inside)
+    b
+}
+
+/// A box that no element makes, for some children of `parent`.
+pub fn Layout.make_around(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, parent: u32, kind: LayKind, kids: [u32], around: Around) -> u32 needs { std.sys.Fs } {
+    let flags: u32 = if kind == .Block { 0 } else { LAY_ROOT }
+    let extra: u32 = if kind == .Cell { 1 | 1 << 16 } else { 0 }
+    let b = l.add(LayBox { kind, flags, text: l.boxes[parent.to_u64()].text, extra })
+    l.fill(doc, styles, images, mut fonts, mut notes, b, kids, Around { depth: around.depth + 1, ..around })
+    b
+}
+
+pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
+    match l.boxes[b.to_u64()].kind {
+        .Block | .Cell | .Caption => {
+            let g = Gather { box: b }
+            for k in kids {
+                l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, around)
+            }
+            l.finish(styles, mut fonts, mut notes, mut g, true)
+        }
+        .Flex | .Grid => l.fill_items(doc, styles, images, mut fonts, mut notes, b, kids, around)
+        .Table | .Group | .Row | .ColumnGroup => l.fill_table(doc, styles, images, mut fonts, mut notes, b, kids, around)
+        _ => {}
+    }
+}
+
+/// Every child is an item; text between them makes an item of its own.
+pub fn Layout.fill_items(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < kids.len() {
+        let n = doc.nodes[kids[i].to_u64()]
+        if n.kind == .Element {
+            if n.tag != TAG_MARKER {
+                let c = l.make_whole(doc, styles, images, mut fonts, mut notes, kids[i], around, true)
+                l.join(b, c)
+            }
+            i += 1
+            continue
+        }
+        let from = i
+        let empty = true
+        while i < kids.len() && doc.nodes[kids[i].to_u64()].kind == .Text {
+            // here also white space that is kept makes no item of its own
+            empty = empty && blank_bytes(doc.text_of(kids[i]))
+            i += 1
+        }
+        if !empty {
+            let c = l.make_around(doc, styles, images, mut fonts, mut notes, b, .Block, kids[from..i], around)
+            l.boxes[c.to_u64()].flags = l.boxes[c.to_u64()].flags | LAY_ROOT
+            l.join(b, c)
+        }
+    }
+}
+
+priv fn blank_bytes(text: [u8]) -> bool {
+    for c in text {
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' && c != 12 {
+            return false
+        }
+    }
+    true
+}
+
+/// The children of a table, a row group or a row, with the boxes in between that the page left out.
+pub fn Layout.fill_table(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
+    let kind = l.boxes[b.to_u64()].kind
+    let i: u64 = 0
+    while i < kids.len() {
+        if only_blanks(doc, styles, kids[i]) {
+            i += 1
+            continue
+        }
+        let element = doc.nodes[kids[i].to_u64()].kind == .Element
+        let st = styles.of(kids[i])
+        if element && (st.position is .Absolute | .Fixed) {
+            // it leaves no cell behind
+            let c = l.make_whole(doc, styles, images, mut fonts, mut notes, kids[i], around, false)
+            l.join(b, c)
+            i += 1
+            continue
+        }
+        if element && belongs(kind, st.display) {
+            let c = l.make_whole(doc, styles, images, mut fonts, mut notes, kids[i], around, false)
+            l.join(b, c)
+            i += 1
+            continue
+        }
+        if kind == .ColumnGroup {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < kids.len() && !(doc.nodes[kids[i].to_u64()].kind == .Element && belongs(kind, styles.of(kids[i]).display)) {
+            i += 1
+        }
+        let between = match kind {
+            .Table => LayKind.Group
+            .Group => LayKind.Row
+            _ => LayKind.Cell
+        }
+        let c = l.make_around(doc, styles, images, mut fonts, mut notes, b, between, kids[from..i], around)
+        l.join(b, c)
+    }
+}
+
+priv fn belongs(parent: LayKind, d: Display) -> bool {
+    match parent {
+        .Table => d is .RowGroup | .HeaderGroup | .FooterGroup | .Column | .ColumnGroup | .Caption
+        .Group => d == .Row
+        .Row => d == .Cell
+        .ColumnGroup => d == .Column
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------- paragraphs
+
+/// Takes in one child, at any depth of inline elements.
+pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, mut g: Gather, node: u32, around: Around) needs { std.sys.Fs } {
+    let n = doc.nodes[node.to_u64()]
+    let st = styles.of(node)
+    if n.kind == .Text {
+        if !g.used && only_blanks(doc, styles, node) {
+            return
+        }
+        l.begin(styles, mut fonts, mut notes, mut g)
+        l.know_face(styles, mut fonts, mut notes, st.text)
+        g.add_text(styles, doc.text_of(node), node, styles.of_node[node.to_u64()], st.text)
+        return
+    }
+    if around.depth > MOST_DEPTH && n.first != 0 {
+        // the text is kept, its boxes are not
+        l.begin(styles, mut fonts, mut notes, mut g)
+        let at = n.first
+        while at != 0 {
+            let m = doc.nodes[at.to_u64()]
+            if m.kind == .Text {
+                l.know_face(styles, mut fonts, mut notes, styles.of(at).text)
+                g.add_text(styles, doc.text_of(at), at, styles.of_node[at.to_u64()], styles.of(at).text)
+            }
+            at = if m.kind == .Element && m.first != 0 && styles.of(at).display != .None { m.first } else { doc.after(at, node) }
+        }
+        return
+    }
+    if n.tag == TAG_MARKER && !st.marker_inside {
+        let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
+        l.boxes[c.to_u64()].kind = .Block
+        l.boxes[c.to_u64()].flags = l.boxes[c.to_u64()].flags | LAY_ROOT | LAY_MARKER
+        l.boxes[c.to_u64()].parent = g.box
+        l.boxes[g.box.to_u64()].extra = c
+        return
+    }
+    if n.tag == TAG_MARKER && st.bullet != .None {
+        l.begin(styles, mut fonts, mut notes, mut g)
+        l.know_face(styles, mut fonts, mut notes, st.text)
+        let c = l.add(LayBox { kind: .Block, flags: LAY_ROOT | LAY_MARKER | LAY_INLINE, node, style: styles.of_node[node.to_u64()], text: st.text, parent: g.box })
+        g.inlines.push(Inline { kind: .Atom, at: g.text.len().to_u32(), node, style: styles.of_node[node.to_u64()], text: st.text, box: c })
+        g.push_text("\u{fffc}", st.text)
+        g.shows = true
+        g.blank = true
+        return
+    }
+    let out = st.position is .Absolute | .Fixed
+    if out || st.float != .None {
+        let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
+        l.boxes[c.to_u64()].parent = g.box
+        if !g.used {
+            g.early.push(c)
+        } else {
+            l.tell(g.box, c)
+            g.inlines.push(Inline { kind: if out { InlineKind.Out } else { InlineKind.Float }, at: g.text.len().to_u32(), node, box: c })
+            g.floats = g.floats || !out
+        }
+        return
+    }
+    if st.display == .Inline && !is_replaced(n) {
+        l.know_face(styles, mut fonts, mut notes, st.text)
+        if n.tag == TAG_BR {
+            l.begin(styles, mut fonts, mut notes, mut g)
+            g.inlines.push(Inline { kind: .Break, at: g.text.len().to_u32(), node, style: styles.of_node[node.to_u64()], text: st.text })
+            g.push_text("\n", st.text)
+            g.shows = true
+            g.blank = true
+            g.word_start = true
+            return
+        }
+        if n.tag == TAG_WBR {
+            if g.used {
+                g.push_text("\u{200b}", st.text)
+            }
+            return
+        }
+        let edges = has_side_edges(styles, st)
+        let open = Inline { kind: .Open, at: 0, node, style: styles.of_node[node.to_u64()], text: st.text }
+        if edges || g.used {
+            l.begin(styles, mut fonts, mut notes, mut g)
+            g.inlines.push(Inline { at: g.text.len().to_u32(), ..open })
+            g.push_text(bidi_start(styles, st), st.text)
+            g.shows = g.shows || edges
+        }
+        g.open.push(open)
+        let inside = Around { holder: if st.position != .Static { node | HOLDER_INLINE } else { around.holder }, depth: around.depth + 1 }
+        let kids = shown_children(doc, styles, node)
+        for k in kids {
+            l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, inside)
+        }
+        if edges && !g.used {
+            l.begin(styles, mut fonts, mut notes, mut g)
+            g.shows = true
+        }
+        let _ = try g.open.pop()
+        if g.used {
+            g.push_text(bidi_end(st), st.text)
+            g.inlines.push(Inline { kind: .Close, at: g.text.len().to_u32(), node, style: open.style, text: st.text })
+        }
+        return
+    }
+    if is_inline_level(st.display) {
+        l.begin(styles, mut fonts, mut notes, mut g)
+        let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
+        l.boxes[c.to_u64()].parent = g.box
+        l.tell(g.box, c)
+        g.inlines.push(Inline { kind: .Atom, at: g.text.len().to_u32(), node, style: styles.of_node[node.to_u64()], text: st.text, box: c })
+        g.push_text("\u{fffc}", l.boxes[g.box.to_u64()].text)
+        g.shows = true
+        g.blank = false
+        g.word_start = true
+        return
+    }
+    // a block: it ends the paragraph, and cuts the inline elements it is in
+    l.finish(styles, mut fonts, mut notes, mut g, false)
+    g.blocks = true
+    if is_table_part(st.display) {
+        // parts of a table without the table: the ones that follow each other share one
+        let last = l.boxes[g.box.to_u64()].last
+        let kids: [u32; 1] = [node]
+        if last != 0 && l.boxes[last.to_u64()].kind == .Table && l.boxes[last.to_u64()].node == 0 {
+            l.fill_table(doc, styles, images, mut fonts, mut notes, last, kids, around)
+            l.mend_table(last)
+        } else {
+            let c = l.make_around(doc, styles, images, mut fonts, mut notes, g.box, .Table, kids, around)
+            l.join(g.box, c)
+        }
+        return
+    }
+    let c = l.make_whole(doc, styles, images, mut fonts, mut notes, node, around, false)
+    l.join(g.box, c)
+}
+
+/// Rows and cells that were added one by one, each in a group of its own, come together: the last group of `table` goes into
+/// the one before when no element made either, and the same for rows.
+pub fn Layout.mend_table(mut l: Layout, table: u32) {
+    let level = table
+    for _ in 0..2 {
+        let last = l.boxes[level.to_u64()].last
+        let before = l.boxes[level.to_u64()].first
+        if before == last || last == 0 {
+            return
+        }
+        while l.boxes[before.to_u64()].next != last {
+            before = l.boxes[before.to_u64()].next
+        }
+        let a = l.boxes[before.to_u64()]
+        let z = l.boxes[last.to_u64()]
+        if a.node != 0 || z.node != 0 || a.kind != z.kind || a.kind is .Cell {
+            return
+        }
+        // move the children of the last one
+        l.boxes[before.to_u64()].next = 0
+        l.boxes[level.to_u64()].last = before
+        let c = z.first
+        while c != 0 {
+            let next = l.boxes[c.to_u64()].next
+            l.boxes[c.to_u64()].next = 0
+            l.join(before, c)
+            c = next
+        }
+        level = before
+    }
+}
+
+priv fn has_side_edges(styles: Styles, st: Style) -> bool {
+    if st.box == 0 && st.edge == 0 {
+        return false
+    }
+    let b = styles.box(st)
+    let e = styles.edge(st)
+    e.width[LEFT] != 0.0 || e.width[RIGHT] != 0.0 || !(b.margin[LEFT] == ZERO) || !(b.margin[RIGHT] == ZERO) || !(b.padding[LEFT] == ZERO) || !(b.padding[RIGHT] == ZERO)
+}
+
+priv fn bidi_start(styles: Styles, st: Style) -> str {
+    let rtl = styles.text(st).rtl
+    match st.bidi {
+        .Normal => ""
+        .Embed => if rtl { "\u{202b}" } else { "\u{202a}" }
+        .Isolate => if rtl { "\u{2067}" } else { "\u{2066}" }
+        .Override => if rtl { "\u{202e}" } else { "\u{202d}" }
+        .IsolateOverride => if rtl { "\u{2068}\u{202e}" } else { "\u{2068}\u{202d}" }
+        .Plaintext => "\u{2068}"
+    }
+}
+
+priv fn bidi_end(st: Style) -> str {
+    match st.bidi {
+        .Normal => ""
+        .Embed | .Override => "\u{202c}"
+        .Isolate | .Plaintext => "\u{2069}"
+        .IsolateOverride => "\u{202c}\u{2069}"
+    }
+}
+
+/// Makes sure a paragraph is being gathered: what came before it and the inline elements that a block cut go in first.
+pub fn Layout.begin(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, mut g: Gather) {
+    if g.used {
+        return
+    }
+    g.used = true
+    for c in g.early {
+        let out = l.boxes[c.to_u64()].flags & LAY_OUT != 0
+        g.inlines.push(Inline { kind: if out { InlineKind.Out } else { InlineKind.Float }, at: 0, node: l.boxes[c.to_u64()].node, box: c })
+        g.floats = g.floats || !out
+        l.tell(g.box, c)
+    }
+    g.early.clear()
+    for i in 0..g.open.len() {
+        let o = g.open[i]
+        g.inlines.push(Inline { cut: true, at: g.text.len().to_u32(), ..o })
+        g.push_text(bidi_start(styles, styles.list[o.style.to_u64()]), o.text)
+    }
+}
+
+/// Text as it is, with the style `text`.
+pub fn Gather.push_text(mut g: Gather, bytes: str, text: u32) {
+    if bytes.len() == 0 {
+        return
+    }
+    let from = g.text.len().to_u32()
+    g.text.push_str(bytes)
+    g.cover(from, text)
+}
+
+/// The text from `from` on has the style `text`.
+pub fn Gather.cover(mut g: Gather, from: u32, text: u32) {
+    let to = g.text.len().to_u32()
+    if to == from {
+        return
+    }
+    let n = g.spans.len()
+    if n > 0 && g.spans[n - 1].text == text {
+        g.spans[n - 1].to = to
+    } else {
+        g.spans.push(TextSpan { from, to, text })
+    }
+}
+
+/// The text of a node: white space collapsed, letters transformed.
+pub fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, style: u32, text: u32) {
+    let t = styles.texts[text.to_u64()]
+    let from = g.text.len().to_u32()
+    let keeps = t.space is .Pre | .PreWrap | .BreakSpaces
+    let lines = keeps || t.space == .PreLine
+    let plain: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        i += 1
+        if c == '\r' {
+            // the parser made line feeds of the line ends; one that is left stands for itself and has no width
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == 12 {
+            if c == '\n' && lines {
+                if !keeps {
+                    while plain.len() > 0 && plain[plain.len() - 1] == ' ' {
+                        plain.truncate(plain.len() - 1)
+                    }
+                }
+                plain.push('\n')
+                g.blank = !keeps
+                g.shows = true
+                continue
+            }
+            if keeps {
+                g.tabs = g.tabs || c == '\t'
+                plain.push(if c == 12 { ' ' } else { c })
+                g.blank = false
+                g.shows = true
+                continue
+            }
+            if !g.blank {
+                plain.push(' ')
+                g.blank = true
+            }
+            continue
+        }
+        if c == 0xc2 && i < bytes.len() && bytes[i] == 0xad && !t.soft_hyphens {
+            i += 1
+            continue
+        }
+        plain.push(c)
+        g.blank = false
+        g.shows = true
+    }
+    if t.transform == .None {
+        g.text.append_copy(plain)
+        if plain.len() > 0 {
+            g.word_start = plain[plain.len() - 1] == ' '
+        }
+    } else {
+        transform_text(plain, t.transform, mut g.word_start, mut g.text)
+    }
+    g.cover(from, text)
+    let to = g.text.len().to_u32()
+    if to > from {
+        g.inlines.push(Inline { kind: .Text, at: from, to, node, style, text })
+    }
+}
+
+/// Ends the paragraph being gathered, if there is one. `last`: nothing follows in the box.
+pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, mut g: Gather, last: bool) needs { std.sys.Fs } {
+    for c in g.early {
+        l.join(g.box, c)
+    }
+    g.early.clear()
+    if !g.used {
+        return
+    }
+    if g.shows {
+        let i = g.open.len()
+        while i > 0 {
+            i -= 1
+            let o = g.open[i]
+            g.push_text(bidi_end(styles.list[o.style.to_u64()]), o.text)
+            g.inlines.push(Inline { kind: .Close, cut: true, at: g.text.len().to_u32(), ..o })
+        }
+        let p = l.paragraph(styles, mut fonts, mut notes, g)
+        if last && !g.blocks && l.boxes[g.box.to_u64()].first == 0 {
+            l.boxes[g.box.to_u64()].para = p
+        } else {
+            let c = l.add(LayBox { kind: .Block, text: l.boxes[g.box.to_u64()].text, para: p })
+            l.join(g.box, c)
+        }
+    } else {
+        // white space only: no line, but floats in it still count
+        for x in g.inlines {
+            if x.kind is .Float | .Out {
+                l.join(g.box, x.box)
+            }
+        }
+    }
+    g.text.clear()
+    g.spans.clear()
+    g.inlines.clear()
+    g.used = false
+    g.blank = true
+    g.word_start = true
+    g.shows = false
+    g.tabs = false
+    g.floats = false
+}
+
+/// Shapes what was gathered and keeps it.
+pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, g: Gather) -> u32 needs { std.sys.Fs } {
+    let from = l.out.text.len().to_u32()
+    l.out.text.append_copy(g.text)
+    let to = l.out.text.len().to_u32()
+    let box = l.boxes[g.box.to_u64()]
+    let spans: Vec<TextSpan> = []
+    let hyphens = has_soft_hyphen(g.text)
+    for s in g.spans {
+        spans.push(TextSpan { from: s.from + from, to: s.to + from, text: s.text })
+        if g.tabs || hyphens {
+            l.know_marks(styles, mut fonts, mut notes, s.text)
+        }
+    }
+    l.know_face(styles, mut fonts, mut notes, box.text)
+    let first_inline = l.inlines.len().to_u32()
+    for x in g.inlines {
+        l.inlines.push(Inline { at: x.at + from, to: x.to + from, ..x })
+    }
+    let first_run = l.out.runs.len().to_u32()
+    let found: Vec<u8> = []
+    let base = if box.style != 0 && styles.list[box.style.to_u64()].bidi == .Plaintext { BaseDirection.Auto } else if styles.texts[box.text.to_u64()].rtl { BaseDirection.RightToLeft } else { BaseDirection.LeftToRight }
+    let rtl = fonts.shape(styles, mut l.out, from, to, spans, base, mut found, mut notes)
+    let level: u8 = if rtl { 1 } else { 0 }
+    let mixed = false
+    for i in first_run.to_u64()..l.out.runs.len() {
+        mixed = mixed || l.out.runs[i].level != level
+    }
+    let breaks = l.breaks.len().to_u32()
+    l.breaks.append_copy(found)
+    l.paras.push(Paragraph {
+        from,
+        to,
+        first_run,
+        last_run: l.out.runs.len().to_u32(),
+        first_inline,
+        last_inline: l.inlines.len().to_u32(),
+        breaks,
+        text: box.text,
+        rtl,
+        mixed,
+        tabs: g.tabs,
+        floats: g.floats,
+        shows: g.shows,
+    })
+    (l.paras.len() - 1).to_u32()
+}
+
+priv fn has_soft_hyphen(text: [u8]) -> bool {
+    for i in 1..std.num.max(text.len(), 1) {
+        if text[i] == 0xad && text[i - 1] == 0xc2 {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- fonts
+
+/// Reads the measures of a text style once.
+pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, text: u32) needs { std.sys.Fs } {
+    let t = text.to_u64()
+    while l.faces.len() <= t {
+        l.faces.push(LineFont {})
+    }
+    if l.faces[t].known {
+        return
+    }
+    let m = fonts.metrics(styles, text)
+    let style = styles.texts[t]
+    // whole pixels, as browsers have them: a line of 16 px text is then as high here as there
+    let ascent = std.f64.round(bounded(m.ascent.to_f64()))
+    let descent = std.f64.round(bounded(m.descent.to_f64()))
+    let line = if style.line_height < 0.0 { ascent + descent + std.f64.round(bounded(m.line_gap.to_f64())) } else { snap(bounded(style.line_height.to_f64())) }
+    // the part above the baseline is rounded down to a whole pixel
+    let above = ascent + std.f64.floor((line - ascent - descent) / 2.0)
+    l.faces[t] = LineFont {
+        known: true,
+        ascent,
+        descent,
+        line,
+        above,
+        x_height: bounded(m.x_height.to_f64()),
+        underline: bounded(m.underline.to_f64()),
+        underline_thickness: bounded(m.underline_thickness.to_f64()),
+        strike: bounded(m.strike.to_f64()),
+        strike_thickness: bounded(m.strike_thickness.to_f64()),
+    }
+}
+
+/// Measures the blank and the hyphen of a text style, for tab stops and soft hyphens.
+pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, text: u32) needs { std.sys.Fs } {
+    l.know_face(styles, mut fonts, mut notes, text)
+    let t = text.to_u64()
+    if l.faces[t].blank > 0.0 {
+        return
+    }
+    let widths: [f64; 2] = [0.0, 0.0]
+    for i in 0..2 {
+        let at = l.out.text.len()
+        let runs = l.out.runs.len()
+        let glyphs = l.out.glyphs.len()
+        l.out.text.push(if i == 0 { ' ' } else { '-' })
+        let found: Vec<u8> = []
+        let span: [TextSpan; 1] = [TextSpan { from: at.to_u32(), to: at.to_u32() + 1, text }]
+        let _ = fonts.shape(styles, mut l.out, at.to_u32(), at.to_u32() + 1, span, .LeftToRight, mut found, mut notes)
+        for g in glyphs..l.out.glyphs.len() {
+            widths[i] += l.out.glyphs[g].advance.to_f64()
+        }
+        l.out.text.truncate(at)
+        l.out.runs.truncate(runs)
+        l.out.glyphs.truncate(glyphs)
+    }
+    l.faces[t].blank = std.f64.max(bounded(widths[0]), 0.01)
+    l.faces[t].hyphen = bounded(widths[1])
+}
+
+/// The boxes of the whole document. Returns the box of the root element, 0 for an empty document.
+pub fn Layout.build(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    l.paras.push(Paragraph { from: 0, to: 0, first_run: 0, last_run: 0, first_inline: 0, last_inline: 0, breaks: 0, text: 0 })
+    // 0 is none
+    l.inlines.push(Inline { kind: .Out, at: 0 })
+    let node = doc.nodes[0].first
+    while node != 0 {
+        if doc.nodes[node.to_u64()].kind == .Element && !(styles.of(node).display is .None | .Contents) {
+            let b = l.make_whole(doc, styles, images, mut fonts, mut notes, node, Around { holder: 0, depth: 0 }, false)
+            l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | LAY_ROOT
+            return b
+        }
+        node = doc.nodes[node.to_u64()].next
+    }
+    0
+}

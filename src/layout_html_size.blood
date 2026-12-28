@@ -1,0 +1,552 @@
+// Sizes: borders, padding and margins in pixels, widths and heights as styles ask for them, and the smallest and largest width
+// of a content.
+namespace pdfblood.html
+
+/// The pixels of a size against `base`; UNSET for `auto`, `none`, the content sizes, and a percentage of what is not known.
+pub fn length_of(s: Styles, size: Size, base: f64) -> f64 {
+    if size.kind == .Fixed {
+        if size.part == 0.0 {
+            bounded(size.px.to_f64())
+        } else if is_set(base) {
+            snap(bounded(size.px.to_f64() + size.part.to_f64() * base))
+        } else {
+            UNSET
+        }
+    } else if size.kind == .Math && is_set(base) {
+        match s.resolve(size, std.f64.max(base, 0.0).to_f32()) {
+            .Some(v) => snap(bounded(v.to_f64()))
+            .None => UNSET
+        }
+    } else {
+        UNSET
+    }
+}
+
+/// The same with 0 for what is not known.
+@inline
+pub fn pixels_or_zero(s: Styles, size: Size, base: f64) -> f64 {
+    let v = length_of(s, size, base)
+    if is_set(v) { v } else { 0.0 }
+}
+
+/// Border and padding of a box.
+@derive(Copy)
+pub struct Frame {
+    border: Sides
+    padding: Sides
+}
+
+@inline
+pub fn Frame.across(f: Frame) -> f64 {
+    f.border.across() + f.padding.across()
+}
+
+@inline
+pub fn Frame.down(f: Frame) -> f64 {
+    f.border.down() + f.padding.down()
+}
+
+@inline
+pub fn Frame.left(f: Frame) -> f64 {
+    f.border.left + f.padding.left
+}
+
+@inline
+pub fn Frame.top(f: Frame) -> f64 {
+    f.border.top + f.padding.top
+}
+
+pub fn borders_of(s: Styles, st: Style) -> Sides {
+    if st.edge == 0 {
+        return Sides {}
+    }
+    let e = s.edge(st)
+    // a border is as wide as whole pixels allow, but never disappears
+    Sides { top: whole_border(e.width[TOP]), right: whole_border(e.width[RIGHT]), bottom: whole_border(e.width[BOTTOM]), left: whole_border(e.width[LEFT]) }
+}
+
+priv fn whole_border(w: f32) -> f64 {
+    let v = bounded(w.to_f64())
+    if v <= 0.0 { 0.0 } else if v < 1.0 { 1.0 } else { std.f64.floor(v) }
+}
+
+pub fn paddings_of(s: Styles, st: Style, room: f64) -> Sides {
+    if st.box == 0 {
+        return Sides {}
+    }
+    let b = s.box(st)
+    Sides {
+        top: std.f64.max(pixels_or_zero(s, b.padding[TOP], room), 0.0),
+        right: std.f64.max(pixels_or_zero(s, b.padding[RIGHT], room), 0.0),
+        bottom: std.f64.max(pixels_or_zero(s, b.padding[BOTTOM], room), 0.0),
+        left: std.f64.max(pixels_or_zero(s, b.padding[LEFT], room), 0.0),
+    }
+}
+
+/// Margins; UNSET for `auto`.
+pub fn margins_of(s: Styles, st: Style, room: f64) -> Sides {
+    if st.box == 0 {
+        return Sides {}
+    }
+    let b = s.box(st)
+    Sides { top: one_margin(s, b.margin[TOP], room), right: one_margin(s, b.margin[RIGHT], room), bottom: one_margin(s, b.margin[BOTTOM], room), left: one_margin(s, b.margin[LEFT], room) }
+}
+
+priv fn one_margin(s: Styles, size: Size, room: f64) -> f64 {
+    if size.kind == .Auto { UNSET } else { pixels_or_zero(s, size, room) }
+}
+
+@inline
+pub fn or_zero(v: f64) -> f64 {
+    if is_set(v) { v } else { 0.0 }
+}
+
+/// Margins with 0 for `auto`.
+pub fn plain_margins(s: Styles, st: Style, room: f64) -> Sides {
+    let m = margins_of(s, st, room)
+    Sides { top: or_zero(m.top), right: or_zero(m.right), bottom: or_zero(m.bottom), left: or_zero(m.left) }
+}
+
+pub fn Layout.style(l: Layout, s: Styles, b: u32) -> Style {
+    s.list[l.boxes[b.to_u64()].style.to_u64()]
+}
+
+pub fn Layout.frame(l: Layout, s: Styles, b: u32, room: f64) -> Frame {
+    let box = l.boxes[b.to_u64()]
+    if box.style == 0 && box.edges == 0 {
+        return Frame { border: Sides {}, padding: Sides {} }
+    }
+    let st = s.list[box.style.to_u64()]
+    let border = if box.edges != 0 { l.edges[box.edges.to_u64()] } else { borders_of(s, st) }
+    // a table whose borders collapse has no padding
+    let padding = if box.kind == .Table && box.edges != 0 || box.kind is .Group | .Row { Sides {} } else { paddings_of(s, st, room) }
+    Frame { border: if box.kind is .Group | .Row { Sides {} } else { border }, padding }
+}
+
+/// The width of the border box that a width, minimum or maximum asks for; UNSET for `auto` and `none`.
+pub fn Layout.asked_width(mut l: Layout, s: Styles, b: u32, size: Size, room: f64, frame: Frame) -> f64 {
+    match size.kind {
+        .Fixed | .Math => {
+            let v = length_of(s, size, room)
+            if !is_set(v) {
+                UNSET
+            } else if s.box(l.style(s, b)).border_box {
+                std.f64.max(v, frame.across())
+            } else {
+                std.f64.max(v, 0.0) + frame.across()
+            }
+        }
+        .MinContent => l.content_widths(s, b).least
+        .MaxContent => l.content_widths(s, b).most
+        .FitContent => {
+            let c = l.content_widths(s, b)
+            let m = plain_margins(s, l.style(s, b), room)
+            std.f64.max(c.least, std.f64.min(c.most, room - m.across()))
+        }
+        _ => UNSET
+    }
+}
+
+/// The height of the border box that a height, minimum or maximum asks for; UNSET when it follows the content.
+pub fn Layout.asked_height(l: Layout, s: Styles, b: u32, size: Size, tall: f64, frame: Frame) -> f64 {
+    if size.kind is .Fixed | .Math {
+        let v = length_of(s, size, tall)
+        if !is_set(v) {
+            UNSET
+        } else if s.box(l.style(s, b)).border_box {
+            std.f64.max(v, frame.down())
+        } else {
+            std.f64.max(v, 0.0) + frame.down()
+        }
+    } else {
+        UNSET
+    }
+}
+
+/// `v` within the minimum and maximum width of the box.
+pub fn Layout.clamp_width(mut l: Layout, s: Styles, b: u32, v: f64, room: f64, frame: Frame) -> f64 {
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return std.f64.max(v, frame.across())
+    }
+    let box = s.box(st)
+    let out = v
+    if box.max_width.kind != .None {
+        let most = l.asked_width(s, b, box.max_width, room, frame)
+        if is_set(most) {
+            out = std.f64.min(out, most)
+        }
+    }
+    if box.min_width.kind != .Auto {
+        let least = l.asked_width(s, b, box.min_width, room, frame)
+        if is_set(least) {
+            out = std.f64.max(out, least)
+        }
+    }
+    std.f64.max(out, frame.across())
+}
+
+pub fn Layout.clamp_height(l: Layout, s: Styles, b: u32, v: f64, tall: f64, frame: Frame) -> f64 {
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return std.f64.max(v, frame.down())
+    }
+    let out = v
+    let most = l.asked_height(s, b, s.box(st).max_height, tall, frame)
+    if is_set(most) {
+        out = std.f64.min(out, most)
+    }
+    let least = l.asked_height(s, b, s.box(st).min_height, tall, frame)
+    if is_set(least) {
+        out = std.f64.max(out, least)
+    }
+    std.f64.max(out, frame.down())
+}
+
+// ---------------------------------------------------------------- content widths
+
+@derive(Copy)
+pub struct Widths {
+    least: f64 = 0.0
+    most: f64 = 0.0
+}
+
+/// The smallest and largest width the content of a box can use, with its border and padding; its own `width` plays no part.
+/// Percentages count as nothing, as there is no width yet to take a part of.
+pub fn Layout.content_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let i = b.to_u64()
+    if is_set(l.least[i]) {
+        return Widths { least: l.least[i], most: l.most[i] }
+    }
+    // stands while the content is asked, so that nothing can go round in a circle
+    l.least[i] = 0.0
+    l.most[i] = 0.0
+    let box = l.boxes[i]
+    let inner = match box.kind {
+        .Picture => l.picture_widths(s, b)
+        .Flex => l.flex_widths(s, b)
+        .Grid => l.grid_widths(s, b)
+        .Table => l.table_widths(s, b)
+        _ => if box.flags & (LAY_MARKER | LAY_INLINE) == LAY_MARKER | LAY_INLINE {
+            let w = l.wide(l.lay(s, b, Ask { room: 0.0 }))
+            Widths { least: w, most: w }
+        } else if box.para != 0 { l.paragraph_widths(s, box.para) } else { l.block_widths(s, b) }
+    }
+    // a table answers for its whole box: its borders depend on how they collapse
+    let around = if box.kind == .Table { 0.0 } else { l.frame(s, b, UNSET).across() }
+    let least = snap_up(inner.least) + around
+    let most = std.f64.max(snap_up(inner.most) + around, least)
+    l.least[i] = least
+    l.most[i] = most
+    Widths { least, most }
+}
+
+/// What a box adds to the content widths of its parent: with its margins, and with its own `width` when that is a length.
+pub fn Layout.outer_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let st = l.style(s, b)
+    let m = plain_margins(s, st, UNSET)
+    let w = l.limited_widths(s, b)
+    Widths { least: std.f64.max(w.least + m.across(), 0.0), most: std.f64.max(w.most + m.across(), 0.0) }
+}
+
+/// `outer_widths` without the margins.
+pub fn Layout.limited_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return l.content_widths(s, b)
+    }
+    let box = s.box(st)
+    let frame = l.frame(s, b, UNSET)
+    let kind = l.boxes[b.to_u64()].kind
+    let out = Widths {}
+    let own = if box.width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.width, UNSET, frame) }
+    if is_set(own) && kind != .Table {
+        out = Widths { least: own, most: own }
+    } else {
+        out = l.content_widths(s, b)
+        if kind == .Table && is_set(own) {
+            let w = std.f64.max(own, out.least)
+            out = Widths { least: w, most: w }
+        }
+        if kind == .Picture && (box.width.has_part() || box.max_width.has_part()) {
+            // a picture that is a part of its container can be made as small as that needs
+            out.least = frame.across()
+        }
+    }
+    let most = if box.max_width.kind == .None || box.max_width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.max_width, UNSET, frame) }
+    if is_set(most) {
+        out = Widths { least: std.f64.min(out.least, most), most: std.f64.min(out.most, most) }
+    }
+    let least = if box.min_width.kind == .Auto || box.min_width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.min_width, UNSET, frame) }
+    if is_set(least) {
+        out = Widths { least: std.f64.max(out.least, least), most: std.f64.max(out.most, least) }
+    }
+    out
+}
+
+/// Of a box with block children.
+pub fn Layout.block_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let out = Widths {}
+    // floats that stand side by side so far
+    let floats = 0.0
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.flags & LAY_OUT == 0 {
+            let w = l.outer_widths(s, c)
+            let st = s.list[box.style.to_u64()]
+            out.least = std.f64.max(out.least, w.least)
+            if st.clear != .None {
+                out.most = std.f64.max(out.most, floats)
+                floats = 0.0
+            }
+            if box.flags & LAY_FLOAT != 0 {
+                floats += w.most
+            } else {
+                // a box that keeps clear of floats stands beside them
+                out.most = std.f64.max(out.most, if box.flags & LAY_ROOT != 0 { w.most + floats } else { std.f64.max(w.most, floats) })
+                floats = 0.0
+            }
+        }
+        c = box.next
+    }
+    out.most = std.f64.max(out.most, floats)
+    out
+}
+
+/// The left and right edge of an inline element: margin, border and padding.
+pub fn inline_edge(s: Styles, i: Inline, room: f64) -> f64 {
+    if i.cut {
+        return 0.0
+    }
+    let st = s.list[i.style.to_u64()]
+    if st.box == 0 && st.edge == 0 {
+        return 0.0
+    }
+    let m = plain_margins(s, st, room)
+    let p = paddings_of(s, st, room)
+    let e = borders_of(s, st)
+    // where the text runs from right to left an element begins at its right edge
+    if (i.kind == .Open) != s.text(st).rtl { m.left + p.left + e.left } else { m.right + p.right + e.right }
+}
+
+/// Of a paragraph: the widest piece that no break cuts, and the widest line when only forced breaks cut.
+pub fn Layout.paragraph_widths(mut l: Layout, s: Styles, para: u32) -> Widths {
+    let p = l.paras[para.to_u64()]
+    let out = Widths {}
+    let piece = or_zero(length_of(s, s.texts[p.text.to_u64()].indent, UNSET))
+    let line = piece
+    let trail = 0.0
+    let floats = 0.0
+    let next = p.first_inline.to_u64()
+    let end = p.last_inline.to_u64()
+    for r in p.first_run.to_u64()..p.last_run.to_u64() {
+        let run = l.out.runs[r]
+        let t = s.texts[run.text.to_u64()]
+        let anywhere = t.wrap == .Anywhere || t.word_break == .BreakWord
+        let collapses = !(t.space is .Pre | .PreWrap | .BreakSpaces)
+        for g in run.first.to_u64()..run.last.to_u64() {
+            let glyph = l.out.glyphs[g]
+            let bits = l.breaks[(p.breaks + (glyph.at - p.from)).to_u64()]
+            let broken = false
+            while next < end && l.inlines[next].at <= glyph.at {
+                let i = l.inlines[next]
+                next += 1
+                if i.kind == .Close {
+                    let w = inline_edge(s, i, UNSET)
+                    piece += w
+                    line += w
+                    continue
+                }
+                if !broken && i.kind is .Open | .Atom | .Break {
+                    broken = true
+                    if bits & BREAK_MUST != 0 {
+                        out.most = std.f64.max(out.most, line - trail + floats)
+                        line = 0.0
+                        floats = 0.0
+                    }
+                    if bits & (BREAK_MUST | BREAK_MAY) != 0 {
+                        out.least = std.f64.max(out.least, piece - trail)
+                        piece = 0.0
+                        trail = 0.0
+                    }
+                }
+                if i.kind == .Open {
+                    let w = inline_edge(s, i, UNSET)
+                    piece += w
+                    line += w
+                } else if i.kind == .Atom {
+                    let w = l.outer_widths(s, i.box)
+                    piece += w.least
+                    line += w.most
+                    trail = 0.0
+                } else if i.kind == .Float {
+                    let w = l.outer_widths(s, i.box)
+                    out.least = std.f64.max(out.least, w.least)
+                    floats += w.most
+                }
+            }
+            if !broken {
+                if bits & BREAK_MUST != 0 {
+                    out.most = std.f64.max(out.most, line - trail + floats)
+                    line = 0.0
+                    floats = 0.0
+                }
+                if bits & (BREAK_MUST | BREAK_MAY) != 0 || anywhere && bits & BREAK_CHARACTER != 0 {
+                    let hyphen = if bits & BREAK_HYPHEN != 0 { l.faces[run.text.to_u64()].hyphen } else { 0.0 }
+                    out.least = std.f64.max(out.least, piece - trail + hyphen)
+                    piece = 0.0
+                    trail = 0.0
+                }
+            }
+            if l.is_atom(glyph.at) {
+                continue
+            }
+            let w = glyph.advance.to_f64()
+            if p.tabs && l.out.text[glyph.at.to_u64()] == '\t' {
+                let stop = l.tab_stop(t, run.text)
+                w = if stop > 0.0 { (std.f64.floor(line / stop) + 1.0) * stop - line } else { 0.0 }
+            }
+            piece += w
+            line += w
+            trail = if collapses && l.out.text[glyph.at.to_u64()] == ' ' { trail + w } else { 0.0 }
+        }
+    }
+    while next < end {
+        let i = l.inlines[next]
+        next += 1
+        if i.kind is .Close | .Open {
+            let w = inline_edge(s, i, UNSET)
+            piece += w
+            line += w
+        } else if i.kind == .Float {
+            let w = l.outer_widths(s, i.box)
+            out.least = std.f64.max(out.least, w.least)
+            floats += w.most
+        }
+    }
+    Widths { least: std.f64.max(out.least, piece - trail), most: std.f64.max(out.most, line - trail + floats) }
+}
+
+/// The character that stands for a box in a line.
+@inline
+pub fn Layout.is_atom(l: Layout, at: u32) -> bool {
+    let i = at.to_u64()
+    l.out.text[i] == 0xef && i + 2 < l.out.text.len() && l.out.text[i + 1] == 0xbf && l.out.text[i + 2] == 0xbc
+}
+
+/// How far tab stops are apart.
+pub fn Layout.tab_stop(l: Layout, t: TextStyle, text: u32) -> f64 {
+    let tab = bounded(t.tab.to_f64())
+    if tab < 0.0 { 0.0 - tab } else { tab * (l.faces[text.to_u64()].blank + bounded(t.word_spacing.to_f64())) }
+}
+
+// ---------------------------------------------------------------- pictures
+
+/// The ratio a box keeps, width by height; 0 for none.
+pub fn Layout.ratio_of(l: Layout, s: Styles, b: u32) -> f64 {
+    let box = l.boxes[b.to_u64()]
+    let st = s.list[box.style.to_u64()]
+    let own = if box.kind == .Picture { l.pictures[box.extra.to_u64()].ratio } else { 0.0 }
+    let asked = bounded(s.box(st).ratio.to_f64())
+    if asked > 0.0 && !(s.box(st).ratio_auto && own > 0.0) { asked } else { own }
+}
+
+pub fn Layout.picture_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let frame = l.frame(s, b, UNSET)
+    let size = l.picture_size(s, b, Ask { room: UNSET }, frame)
+    Widths { least: size.w - frame.across(), most: size.w - frame.across() }
+}
+
+@derive(Copy)
+pub struct BoxSize {
+    w: f64
+    h: f64
+}
+
+/// The border box of a picture: CSS 2.2, 10.3.2, 10.6.2 and the table of 10.4.
+pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> BoxSize {
+    let st = l.style(s, b)
+    let box = s.box(st)
+    let pic = l.pictures[l.boxes[b.to_u64()].extra.to_u64()]
+    let ratio = l.ratio_of(s, b)
+    let fx = frame.across()
+    let fy = frame.down()
+    let w = if is_set(ask.w) { ask.w } else if box.width.kind is .Fixed | .Math { l.asked_width(s, b, box.width, ask.room, frame) } else { UNSET }
+    let h = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, box.height, ask.tall, frame) }
+    let fixed_w = is_set(w)
+    let fixed_h = is_set(h)
+    let cw = w - fx
+    let ch = h - fy
+    if !fixed_w && !fixed_h {
+        cw = pic.width
+        ch = pic.height
+        if cw == 0.0 && ch == 0.0 && ratio > 0.0 {
+            // it has a shape but no size: as wide as there is room
+            let m = plain_margins(s, st, ask.room)
+            cw = if is_set(ask.room) { std.f64.max(ask.room - fx - m.across(), 0.0) } else { 300.0 }
+            ch = cw / ratio
+        } else if cw == 0.0 && ch > 0.0 && ratio > 0.0 {
+            cw = ch * ratio
+        } else if ch == 0.0 && cw > 0.0 && ratio > 0.0 {
+            ch = cw / ratio
+        } else if pic.svg || pic.image != 0 {
+            // the size that everything without one has
+            if cw == 0.0 {
+                cw = 300.0
+            }
+            if ch == 0.0 {
+                ch = 150.0
+            }
+        }
+    } else if !fixed_w {
+        cw = if ratio > 0.0 { ch * ratio } else if pic.width > 0.0 { pic.width } else if pic.svg { 300.0 } else { 0.0 }
+    } else if !fixed_h {
+        ch = if ratio > 0.0 { cw / ratio } else if pic.height > 0.0 { pic.height } else if pic.svg { 150.0 } else { 0.0 }
+    }
+    // the limits, of the content box
+    let far = FARTHEST
+    let most_w = if is_set(ask.w) || !(box.max_width.kind is .Fixed | .Math) { UNSET } else { l.asked_width(s, b, box.max_width, ask.room, frame) }
+    let least_w = if is_set(ask.w) || !(box.min_width.kind is .Fixed | .Math) { UNSET } else { l.asked_width(s, b, box.min_width, ask.room, frame) }
+    let most_h = if is_set(ask.h) { UNSET } else { l.asked_height(s, b, box.max_height, ask.tall, frame) }
+    let least_h = if is_set(ask.h) { UNSET } else { l.asked_height(s, b, box.min_height, ask.tall, frame) }
+    let w0 = if is_set(least_w) { least_w - fx } else { 0.0 }
+    let w1 = std.f64.max(if is_set(most_w) { most_w - fx } else { far }, w0)
+    let h0 = if is_set(least_h) { least_h - fy } else { 0.0 }
+    let h1 = std.f64.max(if is_set(most_h) { most_h - fy } else { far }, h0)
+    if fixed_w || fixed_h || ratio <= 0.0 {
+        let nw = std.f64.min(std.f64.max(cw, w0), w1)
+        let nh = std.f64.min(std.f64.max(ch, h0), h1)
+        if ratio > 0.0 && !fixed_h && nw != cw {
+            nh = std.f64.min(std.f64.max(nw / ratio, h0), h1)
+        }
+        if ratio > 0.0 && !fixed_w && nh != ch {
+            nw = std.f64.min(std.f64.max(nh * ratio, w0), w1)
+        }
+        cw = nw
+        ch = nh
+    } else {
+        // both are free: keep the shape as far as the limits let it
+        let scale = 1.0
+        if cw > w1 {
+            scale = w1 / cw
+        }
+        if ch * scale > h1 && ch > 0.0 {
+            scale = h1 / ch
+        }
+        let nw = cw * scale
+        let nh = ch * scale
+        if nw < w0 && nw > 0.0 {
+            nh = nh * (w0 / nw)
+            nw = w0
+        }
+        if nh < h0 && nh > 0.0 {
+            nw = nw * (h0 / nh)
+            nh = h0
+        }
+        cw = std.f64.min(std.f64.max(nw, w0), w1)
+        ch = std.f64.min(std.f64.max(nh, h0), h1)
+    }
+    BoxSize { w: snap(bounded(cw)) + fx, h: snap(bounded(ch)) + fy }
+}
+

@@ -1,0 +1,152 @@
+// Tests of layout on documents made by hand. The cases with places measured in a browser are in tests/html_layout.
+namespace pdfblood.html
+
+priv fn texts_of(pages: Pages) -> str {
+    let out: Vec<u8> = []
+    for n in 0..pages.pages.len() {
+        if n > 0 {
+            out.push('|')
+        }
+        for i in pages.pages[n].from.to_u64()..pages.pages[n].to.to_u64() {
+            if pages.items[i] is .Text { from, to, .. } {
+                for g in from.to_u64()..to.to_u64() {
+                    out.push(pages.glyphs[g].id.to_u8())
+                }
+            }
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "the example document is one page with its text in order" {
+    provide { std.sys.Host } {
+        let styles = Styles.new()
+        let doc = example_document(mut styles)
+        let fonts = Fonts.new()
+        let notes = Notes {}
+        let pages = lay_out(doc, styles, Images {}, mut fonts, mut notes)
+        assert pages.pages.len() == 1
+        assert texts_of(pages) == "Invoice 7Total: 12.50"
+        assert pages.spots.len() == 1 && pages.spots[0].level == 1
+        // the margin of the heading, 16, wins over that of the body, 8
+        assert pages.spots[0].y == 38.4 + 16.0
+    }
+}
+
+test "paragraphs go on over pages" {
+    provide { std.sys.Host } {
+        let styles = Styles.new()
+        styles.pages[0].height = 200.0
+        styles.list.push(Style { display: .Block })
+        let doc = Doc.new()
+        let html = doc.append_element(0, TAG_HTML)
+        styles.of_node = [1, 1]
+        for _ in 0..40 {
+            let p = doc.append_element(html, TAG_P)
+            let _ = doc.append_text(p, "word")
+            styles.of_node.push(1)
+            styles.of_node.push(1)
+        }
+        let fonts = Fonts.new()
+        let notes = Notes {}
+        let pages = lay_out(doc, styles, Images {}, mut fonts, mut notes)
+        // 123.2 px hold 7 lines of 16 px
+        assert pages.pages.len() == 6
+        assert texts_of(pages).starts_with("wordwordwordwordwordwordword|word")
+    }
+}
+
+/// A document of `depth` boxes inside each other, all with the style `kinds[i % n]`, and a word in the innermost.
+priv fn nest_boxes(depth: u64, kinds: [u32], mut styles: Styles) -> Doc {
+    let doc = Doc.new()
+    let at = doc.append_element(0, TAG_HTML)
+    styles.of_node = [1, 1]
+    for i in 0..depth {
+        // two words beside each inner box, so that every level has something to share out
+        let _ = doc.append_text(at, "ab cd")
+        styles.of_node.push(styles.of_node[at.to_u64()])
+        at = doc.append_element(at, TAG_DIV)
+        styles.of_node.push(kinds[i % kinds.len()])
+    }
+    let _ = doc.append_text(at, "inner word")
+    styles.of_node.push(styles.of_node[at.to_u64()])
+    doc
+}
+
+/// Lays it out and gives the time in milliseconds and the fragments made.
+priv fn time_nested(depth: u64, displays: [Display]) -> (u64, u64) needs { std.sys.Fs, std.sys.Env } {
+    let styles = Styles.new()
+    styles.list.push(Style { display: .Block })
+    let kinds: Vec<u32> = []
+    for d in displays {
+        styles.list.push(Style { display: d })
+        kinds.push((styles.list.len() - 1).to_u32())
+    }
+    let doc = nest_boxes(depth, kinds, mut styles)
+    let fonts = Fonts.new()
+    let notes = Notes {}
+    let from = std.perf.now_ns()
+    let l = lay_out_with(doc, styles, Images {}, mut fonts, mut notes, LayoutOptions {})
+    ((std.perf.now_ns() - from) / 1_000_000, l.frags.len())
+}
+
+test "boxes nested fifty deep take no exponential work" {
+    provide { std.sys.Host } {
+        for d in [Display.Flex, Display.Grid, Display.Table, Display.Block, Display.InlineBlock] {
+            let (_, few) = time_nested(25, [d])
+            let (_, many) = time_nested(50, [d])
+            // the square of the depth would be four times as many
+            assert many <= few * 5
+        }
+        let (_, few) = time_nested(24, [Display.Flex, Display.Grid, Display.Table])
+        let (_, many) = time_nested(48, [Display.Flex, Display.Grid, Display.Table])
+        assert many <= few * 5
+    }
+}
+
+priv fn check_deep(d: Display) needs { std.sys.Fs, std.sys.Env } {
+    let styles = Styles.new()
+    styles.list.push(Style { display: .Block })
+    styles.list.push(Style { display: d })
+    let doc = nest_boxes(10_000, [2], mut styles)
+    let fonts = Fonts.new()
+    let notes = Notes {}
+    let pages = lay_out(doc, styles, Images {}, mut fonts, mut notes)
+    assert texts_of(pages).ends_with("innerword") || texts_of(pages).ends_with("inner word")
+}
+
+test "ten thousand deep: Block" {
+    provide { std.sys.Host } {
+        check_deep(.Block)
+    }
+}
+
+test "ten thousand deep: Flex" {
+    provide { std.sys.Host } {
+        check_deep(.Flex)
+    }
+}
+
+test "ten thousand deep: Grid" {
+    provide { std.sys.Host } {
+        check_deep(.Grid)
+    }
+}
+
+test "ten thousand deep: Table" {
+    provide { std.sys.Host } {
+        check_deep(.Table)
+    }
+}
+
+test "ten thousand deep: InlineBlock" {
+    provide { std.sys.Host } {
+        check_deep(.InlineBlock)
+    }
+}
+
+test "ten thousand deep: Inline" {
+    provide { std.sys.Host } {
+        check_deep(.Inline)
+    }
+}

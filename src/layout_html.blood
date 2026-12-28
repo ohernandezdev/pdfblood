@@ -1,8 +1,123 @@
 // Layout: from the styled tree to pages of placed fragments.
+//
+//   boxes     layout_html_boxes   elements and text to boxes and shaped paragraphs
+//   sizes     layout_html_size    lengths, content widths, pictures
+//   flow      layout_html_block, _lines, _table, _flex, _grid: boxes to fragments on one long strip
+//   pages     layout_html_strip   the pages of the strip
+//   the rest  layout_html_place   boxes out of the flow
+//   painting  layout_html_pages   fragments to items, in painting order
 namespace pdfblood.html
+
+/// How to lay out; for tests.
+@derive(Copy)
+pub struct LayoutOptions {
+    /// One page without an end, as wide as this and with a window as high: what a browser shows on a screen. 0 for pages.
+    screen_width: f64 = 0.0
+    screen_height: f64 = 0.0
+    /// Fragments for all inline elements.
+    all: bool = false
+}
 
 /// Lays out the whole document.
 pub fn lay_out(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes) -> Pages needs { std.sys.Fs } {
-    let page = styles.page_style(0, 1, false)
-    Pages { pages: [Page { width: page.width, height: page.height, from: 0, to: 0 }] }
+    let l = lay_out_with(doc, styles, images, mut fonts, mut notes, LayoutOptions {})
+    std.mem.replace(mut l.out, Pages {})
+}
+
+pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, options: LayoutOptions) -> Layout needs { std.sys.Fs } {
+    let l = Layout { out: Pages {}, quirks: doc.quirks, all: options.all, endless: options.screen_width > 0.0, names: styles.page_names.len() > 1 }
+    let p = PagePainter {}
+    l.find_links(mut p, doc, styles)
+    let root = l.build(doc, styles, images, mut fonts, mut notes)
+    if root == 0 {
+        let page = styles.page_style(0, 1, false)
+        l.out.pages.push(Page { width: page.width, height: page.height, from: 0, to: 0 })
+        return l
+    }
+    l.find_canvas(doc, styles, root)
+    if l.endless {
+        l.sheets.push(PageSheet { top: 0.0, height: options.screen_height, width: options.screen_width, name: 0, blank: false })
+    } else {
+        l.first_sheet(styles, l.first_name(styles, root))
+    }
+    let sheet = l.sheets[0]
+    let flow = Flow {}
+    l.flows.push(move flow)
+    let st = l.style(styles, root)
+    let m = plain_margins(styles, st, sheet.width)
+    let ask = Ask { room: sheet.width, tall: sheet.height, paged: !l.endless, y: m.top, follows: true }
+    let f = l.lay(styles, root, ask)
+    if l.push {
+        // the first box of all stays where it is
+        l.push = false
+        f = l.lay(styles, root, Ask { y: 0.0, ..ask })
+        l.push = false
+    }
+    l.root = f
+    let x = place_across(styles, st, l.wide(f), sheet.width, styles.text(st).rtl, .Start)
+    let mark = l.stack.len()
+    l.put(f, x, m.top)
+    let top = l.close(mark, Frag { kind: .Line, of: 0, w: sheet.width.to_f32(), h: m.top + l.high(f) + m.bottom })
+    l.root = top
+    l.survey(styles, top, 0.0, 0.0)
+    l.place_out(styles)
+    if l.endless {
+        return l
+    }
+    // a page that only holds the lower margin of the last box is not made
+    let end = m.top + l.high(f)
+    l.page_count = l.sheet_at(styles, std.f64.max(end - CLOSE * 4.0, 0.0)) + 1
+    l.paint_all(mut p, styles, top)
+    l.put_margins(mut p, styles, mut fonts, mut notes)
+    l.gather_pages(mut p, styles)
+    if p.full {
+        notes.add(.Lost, "the document has too many pieces; the rest is left out", "", 0)
+    }
+    l.shape_again(styles, mut fonts)
+    l
+}
+
+/// The root element gives its background to the pages; without one, `<body>` does.
+pub fn Layout.find_canvas(mut l: Layout, doc: Doc, styles: Styles, root: u32) {
+    let c = l.boxes[root.to_u64()].first
+    while c != 0 {
+        let node = l.boxes[c.to_u64()].node
+        if node != 0 && doc.nodes[node.to_u64()].tag == TAG_BODY {
+            l.body = node
+            break
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    for b in [root, c] {
+        if b != 0 {
+            let g = styles.ground(l.style(styles, b))
+            if g.color & 0xff != 0 || g.layer_count > 0 {
+                l.canvas = b
+                return
+            }
+        }
+    }
+}
+
+/// Pieces of text that were cut inside joined glyphs, and ends of lines with a hyphen, get glyphs of their own.
+pub fn Layout.shape_again(mut l: Layout, styles: Styles, mut fonts: Fonts) needs { std.sys.Fs } {
+    if l.reshape.len() == 0 {
+        return
+    }
+    for i in 0..l.out.items.len() {
+        if l.out.items[i] is .Text { x, y, run: n, from: _, to: _, node } {
+            if n & RESHAPE == 0 {
+                continue
+            }
+            let r = l.reshape[(n & 0x7fff_ffff).to_u64()]
+            let run = fonts.shape_part(styles, mut l.out, r.run, r.from, r.to, r.hyphen)
+            let made = l.out.runs[run.to_u64()]
+            for g in made.first.to_u64()..made.last.to_u64() {
+                if l.out.glyphs[g].flags & GLYPH_SPACE != 0 {
+                    l.out.glyphs[g].advance += r.more
+                }
+            }
+            l.out.items[i] = Item.Text { x, y, run, from: made.first, to: made.last, node }
+        }
+    }
 }

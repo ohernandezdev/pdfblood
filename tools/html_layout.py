@@ -1,0 +1,199 @@
+"""Layout of HTML against Chromium: every box of the cases in tests/html_layout/, and every word of those in tests/html_layout/paged/,
+which are printed.
+
+  html_layout.py [NAME...]                    compares ours with the recorded places; NAME is a part of FILE/CASE
+  html_layout.py --record CHROMIUM AHEM.TTF [NAME]
+                              records them again; needs playwright, Ahem of the web-platform tests and ./pdfblood
+
+Positions are in CSS pixels, the boxes on a window of 800 by 600 with no pages. Text is in Ahem, whose characters are squares, so that
+both sides measure the same without sharing a font. A difference of up to half a pixel is none.
+"""
+
+import base64
+import json
+import os
+import pathlib
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CASES = ROOT / "tests" / "html_layout"
+EXPECTED = CASES / "expected.json"
+DUMP = os.environ.get("PDFBLOOD_LAYOUT_DUMP", str(ROOT / "build" / "layout_dump"))
+CLOSE = 0.5
+
+PLACES = """() => {
+  const out = []
+  const r = v => Math.round(v * 1000) / 1000
+  for (const e of document.querySelectorAll('*')) {
+    if (e.closest('head')) continue
+    const n = e.getClientRects().length
+    const b = e.getBoundingClientRect()
+    out.push(n ? [e.localName, r(b.x + scrollX), r(b.y + scrollY), r(b.width), r(b.height)] : [e.localName])
+  }
+  const texts = []
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  while (walk.nextNode()) {
+    const t = walk.currentNode
+    if (t.parentElement.closest('style')) continue
+    const range = document.createRange()
+    range.selectNodeContents(t)
+    const lines = [...range.getClientRects()].filter(b => b.width > 0).map(b => [r(b.x + scrollX), r(b.y + scrollY), r(b.width), r(b.height)])
+    if (lines.length) texts.push(lines)
+  }
+  return {boxes: out, texts}
+}"""
+
+
+def cases() -> list[tuple[str, str]]:
+    found = []
+    for path in sorted(CASES.glob("**/*.html")):
+        head, *parts = path.read_text().split("\n== ")
+        head = head[head.index("<!DOCTYPE") :]
+        for part in parts:
+            name, _, html = part.partition("\n")
+            found.append((f"{'paged/' * (path.parent != CASES)}{path.stem}/{name}", head + "\n" + html.rstrip("\n")))
+    return found
+
+
+def record(chromium: str, font: str, only: str = "") -> None:
+    from playwright.sync_api import sync_playwright
+
+    ahem = base64.b64encode(pathlib.Path(font).read_bytes()).decode()
+    face = f"@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{ahem})}}"
+    result = json.loads(EXPECTED.read_text()) if only else {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium)
+        page = browser.new_page(viewport={"width": 800, "height": 600})
+        for name, html in cases():
+            if only not in name:
+                continue
+            page.set_content(html.replace("<style>", "<style>" + face, 1))
+            page.evaluate("document.fonts.ready.then(() => 0)")
+            result[name] = printed(page) if name.startswith("paged/") else page.evaluate(PLACES)
+        browser.close()
+    order = [c[0] for c in cases()]
+    result = {k: result[k] for k in order if k in result}
+    lines = [f"{json.dumps(k)}: {json.dumps(v, separators=(',', ':'))}" for k, v in result.items()]
+    EXPECTED.write_text("{\n" + ",\n".join(lines) + "\n}\n")
+    print(f"{len(result)} cases recorded")
+
+
+def printed(page) -> dict:
+    """The words of each page: text, left edge and baseline."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf", dir=ROOT / "build") as f:
+        page.pdf(path=f.name, prefer_css_page_size=True, print_background=True)
+        p = subprocess.run([str(ROOT / "pdfblood"), "chars", "--json", f.name], capture_output=True, timeout=20)
+        i = subprocess.run([str(ROOT / "pdfblood"), "info", f.name], capture_output=True, timeout=20)
+    sizes = json.loads(i.stdout)
+    out = []
+    for n, q in enumerate(json.loads(p.stdout)["pages"]):
+        height = sizes["pages"][n]["height"] / 0.75
+        # measured in points; Ahem reaches 0.8 of its size above the baseline; the browser leaves some text beyond the edge
+        chars = [[c["text"], c["x0"] / 0.75, (c["top"] + 0.8 * (c["bottom"] - c["top"])) / 0.75, (c["x1"] - c["x0"]) / 0.75] for c in q["chars"]]
+        out.append(words([c for c in chars if 0 <= c[2] <= height + 1]))
+    return {"pages": out}
+
+
+def words(chars: list) -> list:
+    """Characters that touch on a line, together."""
+    out: list = []
+    end = 0.0
+    for t, x, y, w in sorted((c for c in chars if c[0].strip()), key=lambda c: (round(c[2]), c[1])):
+        if out and abs(out[-1][2] - y) < 0.6 and abs(end - x) < 0.6:
+            out[-1][0] += t
+        else:
+            out.append([t, round(x, 2), round(y, 2)])
+        end = x + w
+    return sorted(out)
+
+
+def ours_printed(html: str) -> dict:
+    p = subprocess.run([DUMP, "words"], input=html.encode(), capture_output=True, timeout=20)
+    if p.returncode != 0:
+        return {"error": p.stderr.decode("utf-8", "replace")[-300:] or f"status {p.returncode}"}
+    return {"pages": [words(q) for q in json.loads(p.stdout)]}
+
+
+def page_differences(want: dict, got: dict) -> list[str]:
+    if "error" in got:
+        return [got["error"]]
+    out = []
+    if len(want["pages"]) != len(got["pages"]):
+        out.append(f"{len(got['pages'])} pages, not {len(want['pages'])}")
+    for n, (a, b) in enumerate(zip(want["pages"], got["pages"])):
+        if [w[0] for w in a] != [w[0] for w in b]:
+            out.append(f"page {n + 1} has {' '.join(w[0] for w in b)}, not {' '.join(w[0] for w in a)}")
+            continue
+        for u, v in zip(a, b):
+            if abs(u[1] - v[1]) > CLOSE or abs(u[2] - v[2]) > CLOSE:
+                out.append(f"page {n + 1} {v}, not {u}")
+    return out
+
+
+def ours(html: str) -> dict:
+    p = subprocess.run([DUMP, "800", "600"], input=html.encode(), capture_output=True, timeout=20)
+    if p.returncode != 0:
+        return {"error": p.stderr.decode("utf-8", "replace")[-300:] or f"status {p.returncode}"}
+    return json.loads(p.stdout)
+
+
+def differences(want: dict, got: dict) -> list[str]:
+    if "error" in got:
+        return [got["error"]]
+    out = []
+    if len(want["boxes"]) != len(got["boxes"]):
+        out.append(f"{len(got['boxes'])} elements, not {len(want['boxes'])}")
+    for i, (a, b) in enumerate(zip(want["boxes"], got["boxes"])):
+        if a[0] in ("br", "wbr", "col", "colgroup"):
+            continue
+        if len(a) != len(b) or a[0] != b[0] or any(abs(x - y) > CLOSE for x, y in zip(a[1:], b[1:])):
+            out.append(f"{i} {a[0]} {b[1:]}, not {a[1:]}")
+    # one text can come in several pieces on a line: what counts is the room it takes on each line
+    for i, (a, b) in enumerate(zip(want["texts"], got["texts"])):
+        la, lb = joined(a), joined(b)
+        if len(la) != len(lb) or any(abs(x - y) > CLOSE for u, v in zip(la, lb) for x, y in zip(u, v)):
+            out.append(f"text {i} {lb}, not {la}")
+    if len(want["texts"]) != len(got["texts"]):
+        out.append(f"{len(got['texts'])} texts, not {len(want['texts'])}")
+    return out
+
+
+def joined(pieces: list) -> list:
+    out: list = []
+    for x, y, w, h in pieces:
+        if out and abs(out[-1][1] - y) < 0.1 and abs(out[-1][0] + out[-1][2] - x) < 0.6:
+            out[-1] = [out[-1][0], y, x + w - out[-1][0], h]
+        else:
+            out.append([x, y, w, h])
+    return [[round(v, 3) for v in p] for p in out]
+
+
+def main() -> int:
+    if sys.argv[1:2] == ["--record"]:
+        record(*sys.argv[2:5])
+        return 0
+    want = json.loads(EXPECTED.read_text())
+    chosen = [c for c in cases() if not sys.argv[1:] or any(a in c[0] for a in sys.argv[1:])]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda c: (ours_printed if c[0].startswith("paged/") else ours)(c[1]), chosen))
+    good, by_file = 0, {}
+    for (name, _), got in zip(chosen, results):
+        bad = (page_differences if name.startswith("paged/") else differences)(want[name], got)
+        total = by_file.setdefault(name.rsplit("/", 1)[0], [0, 0])
+        total[1] += 1
+        if bad:
+            print(f"{name}: " + "; ".join(bad[:4]) + (f"; {len(bad) - 4} more" if len(bad) > 4 else ""))
+        else:
+            good += 1
+            total[0] += 1
+    print(" ".join(f"{k} {a}/{b}" for k, (a, b) in by_file.items()))
+    print(f"{good} of {len(chosen)} cases as in Chromium")
+    return good != len(chosen)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
