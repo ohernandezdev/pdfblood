@@ -1264,6 +1264,13 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
             y = origin.y
         }
     }
+    // a place far away is brought near by whole tiles: there numbers are too coarse to count the tiles from it
+    if layer.repeat_x != .NoRepeat {
+        x = near_tile(x, clip.rect.x, w + gap_x)
+    }
+    if layer.repeat_y != .NoRepeat {
+        y = near_tile(y, clip.rect.y, h + gap_y)
+    }
     let gradient = layer.kind != .Image
     if gradient && layer.repeat_x != .NoRepeat && layer.repeat_y != .NoRepeat && gap_x == 0.0 && gap_y == 0.0 {
         let left = std.f32.max(seen.x, clip.rect.x)
@@ -1304,28 +1311,24 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
         let form = p.w.reserve()
         p.w.add_stream(form, entries, p.ink.out.view_of())
         p.ink = outer
-        let j = y_from
-        while j <= y_to {
-            let i = x_from
-            while i <= x_to {
+        for row in 0..(y_to - y_from + 1.0).to_u64() {
+            let j = y_from + row.to_f32()
+            for column in 0..(x_to - x_from + 1.0).to_u64() {
+                let i = x_from + column.to_f32()
                 p.ink.save()
                 p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (x + i * (w + gap_x)).to_f64(), f: (y + j * (h + gap_y)).to_f64() })
                 p.ink.name(.Object, form)
                 p.ink.word("Do")
                 p.ink.restore()
-                i += 1.0
             }
-            j += 1.0
         }
     } else if count <= 4.0 {
-        let j = y_from
-        while j <= y_to {
-            let i = x_from
-            while i <= x_to {
+        for row in 0..(y_to - y_from + 1.0).to_u64() {
+            let j = y_from + row.to_f32()
+            for column in 0..(x_to - x_from + 1.0).to_u64() {
+                let i = x_from + column.to_f32()
                 p.tile(styles, images, loader, mut fonts, layer, Rect { x: x + i * (w + gap_x), y: y + j * (h + gap_y), w, h }, true, mut notes)
-                i += 1.0
             }
-            j += 1.0
         }
     } else {
         // one tile as a pattern, however often it is seen
@@ -1363,6 +1366,20 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
         p.ink.word("f")
     }
     p.ink.restore()
+}
+
+/// The place of a tile near `to`, for a row of tiles `step` apart of which one is at `at`.
+priv fn near_tile(at: f32, to: f32, step: f32) -> f32 {
+    let away = (to.to_f64() - at.to_f64()) / step.to_f64()
+    if std.f64.abs(away) < 4096.0 { at } else { (at.to_f64() + std.f64.floor(away) * step.to_f64()).to_f32() }
+}
+
+test "tiles far away" {
+    assert near_tile(5.0, 40.0, 16.0) == 5.0
+    let near = near_tile(3.4e8, 10.0, 16.0)
+    assert near <= 10.0 && near > -7.0
+    let below = near_tile(-3.4e8, 10.0, 16.0)
+    assert below <= 10.0 && below > -7.0
 }
 
 /// Where something lies in a room that is `left` wider, which is below 0 when it is larger than the room.

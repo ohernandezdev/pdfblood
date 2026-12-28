@@ -118,6 +118,13 @@ def main():
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
         check("too long", done.returncode == 4 and b"limit_exceeded" in done.stderr and not (folder / "long.pdf").exists(), f"exit {done.returncode}: {done.stderr.decode()[-300:]}")
+        # a background placed billions of tiles away
+        for place in ("0 1e9%", "1e9% 0", "-1e30px 1e30px"):
+            for ground in ("url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'/%3E)", "linear-gradient(red,blue) 0 0/16px 16px"):
+                first = ground.split(" 0 0")
+                page = f'<div style="width:50px;height:50px;background-image:{first[0]};background-size:16px 16px;background-position:{place}">x</div>'
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+                check(f"background at {place}", done.returncode == 0, done.stderr.decode()[-300:])
         # paper
         for extra, size in (([], "595"), (["--paper", "letter"], "612"), (["--paper", "100mmx50mm"], "283"), (["--landscape"], "841")):
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")
