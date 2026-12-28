@@ -15,6 +15,8 @@ const MOST_SEARCHED: u64 = 67_108_864
 const MOST_FORM_DEPTH: u64 = 16
 /// What even an empty stream counts for in `Source.search_left`.
 const LEAST_SEARCHED: u64 = 256
+/// The names of a page that took more than this to find are remembered.
+const WORTH_KEEPING: u64 = 65_536
 /// Lists with more entries than this are searched by a table.
 const SMALL_LIST: u64 = 64
 
@@ -318,11 +320,24 @@ pub fn Source.needs_of_notes(mut s: Source, page: PageRef) -> Needs {
 /// What a page names in its resources; none when that is not certain, and then all of them have to stay.
 priv fn Source.names_of_page(mut s: Source, page: PageRef) -> Option<NameSet> {
     let names = NameSet { seed: s.seed }
+    if page.num != 0 && s.page_names.get_view(page.num) is .Some(found) {
+        names.add_all(found)
+        return .Some(names)
+    }
+    let before = s.search_left
     let known = s.names_of(s.doc.objs.lookup(page.dict, "Contents"), mut names)
     let notes = s.needs_of_notes(page)
     names.add_all(notes.missing)
     let passed = NameSet { seed: s.seed }
-    if known && notes.known && s.follow(s.doc.resolve(page.resources), mut names, mut passed, 0) { .Some(names) } else { .None }
+    if !known || !notes.known || !s.follow(s.doc.resolve(page.resources), mut names, mut passed, 0) {
+        return .None
+    }
+    // a page can be asked for again and again
+    if page.num != 0 && before - s.search_left > WORTH_KEEPING {
+        s.page_names.insert(page.num, names.seen.keys_view().to_vec())
+        s.search_left -= std.num.min(16 * names.seen.len(), s.search_left)
+    }
+    .Some(names)
 }
 
 /// The resources of a page without what it does not use. Not to be called while objects are only passed by.

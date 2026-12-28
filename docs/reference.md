@@ -413,19 +413,32 @@ pdfblood pages all.pdf --drop 4 -o rest.pdf
 ```
 
 These commands write new files and never change the ones they read. An output that is also an input, under any name or
-link, is refused, and a file that is there already is replaced only with `--force`. The new file gets its name when it is
-complete: until then it is `.pdfblood-....tmp` beside it, and nothing is left of it when something goes wrong. `--pages` of
-`merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split` are named after the file
-and their pages. `--json` prints what was written, its size and all notes; `-o -` writes to standard output, once
-the file is complete: until then all of it is in memory.
+link, is refused, also when it is the file behind standard input or standard output. A file that is there already is
+replaced only with `--force`. The new file gets its name when it is complete: until then it is `.pdfblood-....tmp` beside it,
+and nothing is left of it when something goes wrong. When `split` is stopped or fails on the way, the parts that are complete
+by then stay. `--pages` of `merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split`
+are named after the file and their pages. `-o -` writes to standard output, once the file is complete: until then all of it
+is in memory. `pdfblood merge --help` and the like tell the options of one command.
+
+`--json` prints what was written, its size and all notes. `output` is the name of the file as it is, not as messages show it;
+for a name that is not UTF-8 there is also `output_hex`, its bytes.
+
+A file that is replaced keeps its permissions, and a link to it stays a link. Its owner, its extended attributes and access
+lists, and other hard links to it are not carried over: the new file is another one with the same name. It is on the disk
+before it takes the place of the old one, so that a power cut leaves one of the two.
+
+Files over 1 GiB are refused, for editing as for reading.
 
 **What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
-the same pages as before. When files are merged, names that two of them use for different things (destinations, form
+the same pages as before. When files are merged, or a page is taken twice, names that are in use already (destinations, form
 fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses
 them follows, but for scripts, which are not changed. Title, author,
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
+
+The metadata may claim PDF/A or PDF/UA. When the claim no longer holds, because tags are left out or a file without that claim
+is added, a note says so; the metadata is not changed.
 
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
 over one that stays is kept.
@@ -435,13 +448,17 @@ over one that stays is kept.
 - a link to a page that is not in the output keeps its place on the page and leads nowhere;
 - tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
   files are merged. The fields of the form stay;
+- private data of programs (`/PieceInfo` and keys that no page has by the standard), when only some pages are taken;
 - alternative settings of the layers, unless the document is alone and whole;
-- with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages`
-  keeps both.
+- with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages` and
+  `merge --pages` keep both; a note says so for attachments, since these can belong to other pages.
 
-A page that is taken alone brings nothing of the others: fonts, images, form fields and layers it does not use are left
-out, also where the file lists them for every page. To be sure of that its content is searched for the names it uses; when it
-cannot be read, all that the page lists is kept.
+A page that is taken alone brings nothing of the others: fonts, images, form fields, layers and titles of layers it does not
+use are left out, also where the file lists them for every page, or for a drawing, a pattern, a note, a font or a form on it.
+To be sure of that all their content is searched for the names it uses. Where it cannot be read, all that is listed there is
+kept, and a note says so. What a page uses comes whole: a font with all its letters, a form field with the value it shares
+with its other places. What describes the document as a whole also stays: title, author and metadata, and the titles of
+bookmarks over one that is kept.
 
 **Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
 One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no
