@@ -582,6 +582,9 @@ def private_files():
     yield "private", two_pages("/PieceInfo<</App<</Private{mine}>>>>/AppOwn{mine}", more=private), False, "private data"
     yield "private-form", two_pages("/Resources<</XObject<</F{f}>>>>", more=private | {"f": (FORM + "/PieceInfo<</App<</Private{mine}>>>>>>", b"% public")}, content="/F Do"), True, "private data"
     yield "private-note", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)/Own{c2}>>]"), True, ""
+    yield "private-note-2", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)/Number 7/Own[<</Image{bad}>>]>>]"), True, "private data"
+    yield "article", two_pages("/Annots[<</Subtype/Link/Rect[0 0 9 9]/Contents(public)/A<</S/Thread/D{t}>>>>]", "/Threads[{t}]",
+                               {"t": "<</F{bead}/I<</Title(SECRET title)>>>>", "bead": "<</T{t}/N{bead}/V{bead}/P{p2}/R[0 0 9 9]/Own(SECRET bead)>>"}), True, "article threads"
     for name, start in (("open", "<</S/GoTo/D[{p1}/Fit]/Next{js}>>"), ("open-2", "<</S/GoTo/D[{p1}/Fit]/Next[<</S/JavaScript/JS(SECRET script)>>]>>")):
         yield name, two_pages("", "/OpenAction" + start, {"js": "<</S/JavaScript/JS(SECRET script)>>"}), False, "scripts"
 

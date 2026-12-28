@@ -320,6 +320,7 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
         changed = list
     }
     let page = std.mem.replace(mut c.page_next, false)
+    let note = c.strict && is_note(doc.objs, h)
     let special = c.checks_links || c.strict || c.tags != TAGS_KEPT || c.font_names.len() > 0
     let jumps = c.checks_links && doc.objs.is_name(doc.objs.lookup(h, "S"), "GoTo")
     for i in 0..counts.len() {
@@ -340,7 +341,7 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
             continue
         }
         // what a program keeps for itself can lead anywhere
-        if c.strict && (same_bytes(key, "PieceInfo") || (page && !is_page_key(key))) {
+        if c.strict && (same_bytes(key, "PieceInfo") || (page && !is_page_key(key)) || (note && !is_listed(key, NOTE_KEYS) && leads_on(doc.objs, doc.objs.dict_value(h, i), 0))) {
             c.left_private = true
             continue
         }
@@ -564,10 +565,40 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
 priv fn Copier.is_foreign(c: Copier, mut doc: Document, h: u32, num: u32) -> bool {
     if doc.objs.kind(h) == .Dict {
         let kind = doc.get(h, "Type")
-        return doc.objs.is_name(kind, "Page") || doc.objs.is_name(kind, "Pages") || doc.objs.is_name(kind, "Catalog")
+        if doc.objs.is_name(kind, "Page") || doc.objs.is_name(kind, "Pages") || doc.objs.is_name(kind, "Catalog") {
+            return true
+        }
+        // an article runs through the document: a part of one, or its beginning, which has the title
+        return is_bead(doc.objs, h) || (doc.objs.node(doc.objs.lookup(h, "F")).kind == .Ref && is_bead(doc.objs, doc.get(h, "F")))
     }
     let page: u32 = if num.to_u64() < c.content_of.len() { c.content_of[num.to_u64()] } else { 0 }
     page != 0 && page != c.round && !(doc.objs.kind(h) == .Stream && doc.objs.is_name(doc.get(h, "Subtype"), "Form"))
+}
+
+priv fn is_bead(o: Objects, h: u32) -> bool {
+    o.kind(h) == .Dict && o.lookup(h, "N") != 0 && o.lookup(h, "V") != 0 && o.lookup(h, "R") != 0
+}
+
+/// The keys of annotations and form fields (ISO 32000-2, §12.5, §12.7 and §13).
+const NOTE_KEYS: str = "Type Subtype Rect Contents P NM M F AP AS Border C StructParent OC AF ca CA BM Lang A PA H QuadPoints BS T Popup RC CreationDate IRT Subj RT IT ExData Open Name State StateModel DA Q DS CL BE RD LE L LL LLE Cap IC LLO CP Measure CO Vertices Path InkList RO OverlayText Repeat Sy Parent FS Sound Movie MK AA FT Kids TU TM Ff V DV MaxLen Opt TI I Lock SV FixedPrint MN 3DD 3DV 3DA 3DI 3DB RichMediaContent RichMediaSettings LastModified Version AnnotStates FontFauxing Dest Rotate PieceInfo"
+
+/// Whether a dictionary is an annotation or a form field.
+priv fn is_note(o: Objects, h: u32) -> bool {
+    o.kind(h) == .Dict && (o.lookup(h, "FT") != 0 || (o.lookup(h, "Rect") != 0 && o.lookup(h, "Subtype") != 0) || (o.lookup(h, "T") != 0 && o.lookup(h, "Kids") != 0))
+}
+
+/// Whether a value leads to other objects.
+priv fn leads_on(o: Objects, h: u32, depth: u64) -> bool {
+    let kind = o.kind(h)
+    if kind == .Array || kind == .Dict {
+        for i in 0..(if kind == .Array { o.array_len(h) } else { o.dict_len(h) }) {
+            if depth > 8 || leads_on(o, if kind == .Array { o.item(h, i) } else { o.dict_value(h, i) }, depth + 1) {
+                return true
+            }
+        }
+        return false
+    }
+    kind == .Ref
 }
 
 /// Whether an object with content of its own has a list of resources.

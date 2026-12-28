@@ -448,7 +448,8 @@ over one that stays is kept.
 - a link to a page that is not in the output keeps its place on the page and leads nowhere;
 - tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
   files are merged. The fields of the form stay;
-- private data of programs (`/PieceInfo` and keys that no page has by the standard), when only some pages are taken;
+- private data of programs, when only some pages are taken: `/PieceInfo`, keys that no page has by the standard, and those of
+  notes and fields that lead to other objects;
 - alternative settings of the layers, unless the document is alone and whole;
 - with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages` and
   `merge --pages` keep both; a note says so for attachments, since these can belong to other pages.
