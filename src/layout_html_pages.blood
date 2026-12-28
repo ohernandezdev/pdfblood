@@ -293,8 +293,7 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
         out.cut = NO_CUT
     }
     if box.style != 0 && box.flags & LAY_ROOT != 0 && box.kind != .Picture {
-        let st = s.list[box.style.to_u64()]
-        if !(st.overflow_x == .Visible && st.overflow_y == .Visible) && box.parent != 0 && !l.passes_overflow(s, frag.of) {
+        if l.cuts_overflow(s, frag.of) {
             let e = l.frame(s, frag.of, UNSET).border
             out.wrap = p.wrap(at.wrap, false, Area { x: at.x + e.left, y: at.y + e.top, w: std.f64.max(frag.w.to_f64() - e.across(), 0.0), h: std.f64.max(frag.h - e.down(), 0.0) }, box.style)
         }
@@ -302,10 +301,24 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
     out
 }
 
-/// The overflow of `<body>` goes to the page, which cuts nothing off.
+/// Whether what sticks out of a box is not shown.
+pub fn Layout.cuts_overflow(l: Layout, s: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.style == 0 || box.flags & LAY_ROOT == 0 || box.kind == .Picture || box.parent == 0 {
+        return false
+    }
+    let st = s.list[box.style.to_u64()]
+    !(st.overflow_x == .Visible && st.overflow_y == .Visible) && !l.passes_overflow(s, b)
+}
+
+/// The overflow of `<body>` goes to the page, which cuts nothing off, unless the root element has given it its own.
 pub fn Layout.passes_overflow(l: Layout, s: Styles, b: u32) -> bool {
     let up = l.boxes[b.to_u64()].parent
-    up != 0 && l.boxes[up.to_u64()].parent == 0 && l.boxes[b.to_u64()].kind == .Block && l.is_body(b)
+    if up == 0 || l.boxes[up.to_u64()].parent != 0 || l.boxes[b.to_u64()].kind != .Block || !l.is_body(b) {
+        return false
+    }
+    let root = l.style(s, up)
+    root.overflow_x == .Visible && root.overflow_y == .Visible
 }
 
 pub fn Layout.is_body(l: Layout, b: u32) -> bool {
@@ -919,6 +932,25 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
     let pages = l.page_count
     for x in p.puts {
         pages = std.num.max(pages, x.page.to_u64() + 1)
+    }
+    if l.zoom != 1.0 {
+        // all but the boxes of the page itself
+        let content: Vec<Put> = []
+        for page in 0..pages {
+            let o = l.origin(mut p, s, page)
+            content.push(Put { page: page.to_u32(), item: Item.Scale { x: o.x.to_f32(), y: o.y.to_f32(), by: (1.0 / l.zoom).to_f32() } })
+        }
+        content.append_move(std.mem.take(mut p.puts))
+        for page in 0..pages {
+            content.push(Put { page: page.to_u32(), item: Item.End })
+        }
+        p.puts = content
+        for i in 0..l.out.spots.len() {
+            let spot = l.out.spots[i]
+            let o = p.origins[spot.page.to_u64()]
+            l.out.spots[i].x = (o.x + (spot.x.to_f64() - o.x) / l.zoom).to_f32()
+            l.out.spots[i].y = (o.y + (spot.y.to_f64() - o.y) / l.zoom).to_f32()
+        }
     }
     // three groups for each page
     let starts: Vec<u32> = Vec.filled(pages * 3 + 1, 0)
