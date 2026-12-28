@@ -151,6 +151,22 @@ pub fn PagePainter.wrap(mut p: PagePainter, outer: u32, layer: bool, area: Area,
     (p.wraps.len() - 1).to_u32()
 }
 
+/// A box with its edges on whole pixels, as browsers paint them: boxes that touch then show no seam.
+priv fn whole_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let x0 = std.f64.round(x)
+    let y0 = std.f64.round(y)
+    // something that is there does not disappear
+    let x1 = if w > 0.0 { std.f64.max(std.f64.round(x + w), x0 + std.f64.min(w, 1.0)) } else { x0 }
+    let y1 = if h > 0.0 { std.f64.max(std.f64.round(y + h), y0 + std.f64.min(h, 1.0)) } else { y0 }
+    Rect { x: x0.to_f32(), y: y0.to_f32(), w: (x1 - x0).to_f32(), h: (y1 - y0).to_f32() }
+}
+
+/// The middle of a line of this width whose edges are on whole pixels.
+priv fn whole_line(at: f64, width: f32) -> f64 {
+    let half = width.to_f64() / 2.0
+    std.f64.round(at - half) + half
+}
+
 /// Paints the border box `area` in one piece for each page.
 pub fn Layout.put_box(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, area: Area, style: u32, node: u32, open: u8) {
     let first = l.page_of(mut p, s, at, area.y)
@@ -160,7 +176,7 @@ pub fn Layout.put_box(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, a
     let o = l.origin(mut p, s, page)
     if p.page >= 0 || end <= o.end + CLOSE {
         let base = if p.page >= 0 { 0.0 } else { o.top }
-        p.put(page, at.wrap, Item.Box { rect: Rect { x: (area.x + o.x).to_f32(), y: (y - base + o.y).to_f32(), w: area.w.to_f32(), h: area.h.to_f32() }, style, node, open, whole: 0.0, before: 0.0 })
+        p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, y - base + o.y, area.w, area.h), style, node, open, whole: 0.0, before: 0.0 })
         return
     }
     // the height of all pieces, for a background that runs on
@@ -175,7 +191,7 @@ pub fn Layout.put_box(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, a
             let h = std.f64.max(to - from, 0.0)
             if pass == 1 && (h > 0.0 || page == first) {
                 let cut = open | (if page > first { SIDE_TOP } else { 0 }) | if end > o.end + CLOSE { SIDE_BOTTOM } else { 0 }
-                p.put(page, at.wrap, Item.Box { rect: Rect { x: (area.x + o.x).to_f32(), y: (from - o.top + o.y).to_f32(), w: area.w.to_f32(), h: h.to_f32() }, style, node, open: cut, whole: whole.to_f32(), before: before.to_f32() })
+                p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, from - o.top + o.y, area.w, h), style, node, open: cut, whole: whole.to_f32(), before: before.to_f32() })
             }
             before += h
             if end <= o.end + CLOSE || p.full {
@@ -510,7 +526,7 @@ pub fn Layout.paint_inline(mut l: Layout, mut p: PagePainter, s: Styles, frag: F
     let page = l.page_of(mut p, s, at, at.y)
     let o = l.origin(mut p, s, page)
     let base = if p.page >= 0 { 0.0 } else { o.top }
-    p.put(page, at.wrap, Item.Box { rect: Rect { x: (area.x + o.x).to_f32(), y: (area.y - base + o.y).to_f32(), w: frag.w, h: frag.h.to_f32() }, style: i.style, node: i.node, open, whole: 0.0, before: 0.0 })
+    p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, area.y - base + o.y, area.w, area.h), style: i.style, node: i.node, open, whole: 0.0, before: 0.0 })
 }
 
 pub fn Layout.put_picture(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where) {
@@ -727,7 +743,7 @@ pub fn Layout.paint_row_edges(mut l: Layout, mut p: PagePainter, s: Styles, plan
             let page = l.page_of(mut p, s, at, line - if pass == 1 { CLOSE * 4.0 } else { 0.0 })
             let o = l.origin(mut p, s, page)
             let ly = line - (if p.page >= 0 { 0.0 } else { o.top }) + o.y
-            p.put(page, at.wrap, Item.Line { x0: (x0 + o.x).to_f32(), y0: ly.to_f32(), x1: (x1 + o.x).to_f32(), y1: ly.to_f32(), width: e.width, style: e.style, color: e.color })
+            p.put(page, at.wrap, Item.Line { x0: std.f64.round(x0 + o.x).to_f32(), y0: whole_line(ly, e.width).to_f32(), x1: std.f64.round(x1 + o.x).to_f32(), y1: whole_line(ly, e.width).to_f32(), width: e.width, style: e.style, color: e.color })
         }
     }
 }
@@ -750,7 +766,7 @@ pub fn Layout.put_down(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, 
         let from = if page == first { y0 } else { o.top + at.cut.top }
         let to = if more { o.end - at.cut.bottom } else { y1 }
         if to > from {
-            p.put(page, at.wrap, Item.Line { x0: (x + o.x).to_f32(), y0: (from - base + o.y).to_f32(), x1: (x + o.x).to_f32(), y1: (to - base + o.y).to_f32(), width: e.width, style: e.style, color: e.color })
+            p.put(page, at.wrap, Item.Line { x0: whole_line(x + o.x, e.width).to_f32(), y0: std.f64.round(from - base + o.y).to_f32(), x1: whole_line(x + o.x, e.width).to_f32(), y1: std.f64.round(to - base + o.y).to_f32(), width: e.width, style: e.style, color: e.color })
         }
         if !more || p.full {
             break
