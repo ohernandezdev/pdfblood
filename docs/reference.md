@@ -93,7 +93,9 @@ Commands, output and exit statuses are the same as on the other systems, to the 
   `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. Even then its `>` writes UTF-16; `cmd` writes the bytes as they are.
 - The commands that pdfblood offers give the same in `cmd`, PowerShell and the bash of Git. No command is given for a name with
   `%`, `$`, `!`, a backtick or typographic double quotes, which some of these take for their own.
-- After Ctrl+C the status is that of Windows, 0xC000013A.
+- A new file cannot have a name that Windows does not take (`a:b.pdf`, `con.pdf`, one that ends with a dot), and one that another
+  program has open is not replaced: both are said, and nothing is written.
+- After Ctrl+C the status is that of Windows, 0xC000013A. A file that was being written is removed.
 
 ## read
 
@@ -416,7 +418,8 @@ These commands write new files and never change the ones they read. An output th
 link, is refused, and a file that is there already is replaced only with `--force`. The new file gets its name when it is
 complete: until then it is `.pdfblood-....tmp` beside it, and nothing is left of it when something goes wrong. `--pages` of
 `merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split` are named after the file
-and their pages. `--json` prints what was written, its size and all notes; `-o -` writes to standard output.
+and their pages. `--json` prints what was written, its size and all notes; `-o -` writes to standard output, once
+the file is complete: until then all of it is in memory.
 
 **What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to

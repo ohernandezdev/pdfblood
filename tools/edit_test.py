@@ -7,16 +7,14 @@ import json
 import os
 import pathlib
 import shutil
-import signal
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link, second_process  # noqa: E402
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN = str(ROOT / "pdfblood")
 WORK = ROOT / "build" / "edit"
 failures = []
 
@@ -303,11 +301,13 @@ def test_resources():
 def test_refusals():
     book(2).write("in.pdf")
     before = (WORK / "in.pdf").read_bytes()
-    os.symlink("in.pdf", WORK / "link.pdf")
+    links = may_link(WORK)
+    if links:
+        os.symlink("in.pdf", WORK / "link.pdf")
+        os.symlink("nowhere.pdf", WORK / "dead.pdf")
     os.link(WORK / "in.pdf", WORK / "hard.pdf")
-    os.symlink("nowhere.pdf", WORK / "dead.pdf")
     (WORK / "sub").mkdir()
-    for place in ("in.pdf", "link.pdf", "hard.pdf", "sub/../in.pdf", WORK / "in.pdf"):
+    for place in ("in.pdf", *(["link.pdf"] if links else []), "hard.pdf", "sub/../in.pdf", WORK / "in.pdf"):
         r = run("rotate", "in.pdf", "--by", "90", "-o", place, "--force")
         check(f"output is the input: {place}", r.returncode == 2 and b"also an input" in r.stderr, r.stderr)
     check("the input stays", (WORK / "in.pdf").read_bytes() == before)
@@ -316,13 +316,14 @@ def test_refusals():
     check("an output that exists", r.returncode == 1 and b"output_exists" in r.stderr and b"--force" in r.stderr and (WORK / "there.pdf").read_bytes() == b"mine", r.stderr)
     good("--force", run("rotate", "in.pdf", "--by", "90", "-o", "there.pdf", "--force"))
     check("--force", (WORK / "there.pdf").read_bytes()[:5] == b"%PDF-")
-    os.chmod(WORK / "there.pdf", 0o600)
-    os.symlink("there.pdf", WORK / "to-there.pdf")
-    good("through a link", run("rotate", "in.pdf", "--by", "90", "-o", "to-there.pdf", "--force"))
-    check("a link stays a link, and permissions stay", os.path.islink(WORK / "to-there.pdf") and (WORK / "there.pdf").stat().st_mode & 0o777 == 0o600)
+    if links:
+        os.chmod(WORK / "there.pdf", 0o600)
+        os.symlink("there.pdf", WORK / "to-there.pdf")
+        good("through a link", run("rotate", "in.pdf", "--by", "90", "-o", "to-there.pdf", "--force"))
+        check("a link stays a link, and permissions stay", os.path.islink(WORK / "to-there.pdf") and (WINDOWS or (WORK / "there.pdf").stat().st_mode & 0o777 == 0o600))
     (WORK / "garbage.pdf").write_bytes(b"this is no PDF at all")
     cases = [
-        (["rotate", "in.pdf", "--by", "90", "-o", "dead.pdf"], 1, "leads nowhere"),
+        *([(["rotate", "in.pdf", "--by", "90", "-o", "dead.pdf"], 1, "leads nowhere")] if links else []),
         (["rotate", "in.pdf", "--by", "90", "-o", "sub"], 2, "is a directory"),
         (["rotate", "in.pdf", "--by", "90", "-o", "no/such/o.pdf"], 1, "no such directory"),
         (["rotate", "in.pdf", "--by", "45", "-o", "o.pdf"], 2, "90, 180 or 270"),
@@ -353,8 +354,9 @@ def test_refusals():
     check("standard input and output", len(Pdf(r.stdout).pages) == 2)
     j = json.loads(run("rotate", "in.pdf", "--by", "90", "-o", "j.pdf", "--json").stdout)
     check("--json", j == {"output": "j.pdf", "pages": 2, "bytes": (WORK / "j.pdf").stat().st_size, "notes": []}, j)
-    r = run("rotate", "in.pdf", "--by", "90", "-o", "/dev/full", "--force")
-    check("a full disk", r.returncode == 1 and b"disk is full" in r.stderr, (r.returncode, r.stderr))
+    if os.path.exists("/dev/full"):
+        r = run("rotate", "in.pdf", "--by", "90", "-o", "/dev/full", "--force")
+        check("a full disk", r.returncode == 1 and b"disk is full" in r.stderr, (r.returncode, r.stderr))
 
 
 def test_damage():
@@ -399,10 +401,65 @@ def test_time():
         big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
     big.write("names.pdf")
     for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
+        # a new file takes Windows some 2 ms, with somebody looking for viruses in it
         begun = time.monotonic()
         r = run("split", name, "-o", f"time-{name}")
         took = time.monotonic() - begun
-        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3, (r.returncode, took, r.stderr[-300:]))
+        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < (9 if WINDOWS else 3), (r.returncode, took, r.stderr[-300:]))
+
+
+def test_standard_input():
+    """Standard input can be read once, and some files have to be gone through twice: each command gives what it gives for
+    the same file by its path. What goes to standard output is one file, whole, or nothing."""
+    late = book(4, tag="L")
+    for i in range(1, 5):
+        late.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1000/Height 500/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode>>",
+                 hashlib.shake_128(b"late%d" % i).digest(400_000))
+    # an object that is met late has a wrong offset: by then much of the output is made
+    late.write("late.pdf")
+    data = (WORK / "late.pdf").read_bytes()
+    row = data.rindex(b"xref\n0") + len(f"xref\n0 {len(late.names) + 1}\n") + 20 * late.names["x4"]
+    (WORK / "late.pdf").write_bytes(data[:row] + b"%010d" % 12 + data[row + 10:])
+    m = book(2, "/AcroForm<</Fields[{w}]/DA(/Helv 9 Tf)/DR<</Font<</Helv{f1}>>>>>>", lambda i: "/Annots[{w}]" if i == 1 else "")
+    m.add("w", "<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[0 0 99 20]/P{p1}>>")
+    m.write("form.pdf")
+    data = (WORK / "form.pdf").read_bytes()
+    row = data.rindex(b"xref\n0") + len(f"xref\n0 {len(m.names) + 1}\n") + 20 * m.names["x2"]
+    (WORK / "form.pdf").write_bytes(data[:row] + b"%010d" % 12 + data[row + 10:])
+    shutil.copy(ROOT / "tests/cases/X1-rescan-shrinks.pdf", WORK / "shrinks.pdf")
+    book(2, tag="W").write("well.pdf")
+    clean = lambda r, name: (r.returncode, r.stderr.replace(name.encode(), b"-"))
+    for name in ("shrinks.pdf", "late.pdf", "form.pdf"):
+        data = (WORK / name).read_bytes()
+        for args in (["merge", "FILE", "well.pdf"], ["merge", "well.pdf", "FILE"], ["merge", "FILE", "late.pdf"], ["pages", "FILE", "--keep", "z-1"],
+                     ["pages", "FILE", "--keep", "1,1"], ["rotate", "FILE", "--by", "90"], ["form", "FILE", "--set", "name=x"]):
+            # one file named twice is opened once, which nobody can tell of standard input
+            if (args[0] == "form" and name != "form.pdf") or (name in args):
+                continue
+            what = f"{name}: {' '.join(args)}"
+            path = run(*[name if a == "FILE" else a for a in args], "-o", "path.pdf", "--force")
+            check(f"{what}: by path", path.returncode in (0, 6), (path.returncode, path.stderr))
+            want = (WORK / "path.pdf").read_bytes()
+            piped = run(*["-" if a == "FILE" else a for a in args], "-o", "piped.pdf", "--force", stdin=data)
+            check(f"{what}: standard input", clean(piped, "-") == clean(path, name) and (WORK / "piped.pdf").read_bytes() == want, (piped.returncode, piped.stderr, path.stderr))
+            for given, stdin in ((name, None), ("-", data)):
+                r = run(*[given if a == "FILE" else a for a in args], "-o", "-", stdin=stdin)
+                check(f"{what}: {given} to standard output", r.returncode == path.returncode and r.stdout == want, (r.returncode, len(r.stdout), len(want), r.stderr))
+        for args in (["split"], ["split", "--every", "2"], ["images"]):
+            for given, stdin, place in ((name, None, "by-path"), ("-", data, "by-pipe")):
+                shutil.rmtree(WORK / place, ignore_errors=True)
+                r = run(args[0], given, *args[1:], "-o", place, stdin=stdin)
+                got = [(WORK / place / f).read_bytes() for f in sorted(os.listdir(WORK / place))] if (WORK / place).is_dir() else None
+                if stdin is None:
+                    path, want = r, got
+            check(f"{name}: {' '.join(args)}: standard input", clean(r, "-") == clean(path, name) and got == want, (r.returncode, r.stderr, path.returncode, path.stderr))
+    # the values of a form come from standard input, and the form is read twice
+    r = run("form", "form.pdf", "--fill", "-", "-o", "filled.pdf", stdin=b'{"name": "piped"}')
+    check("values from standard input", r.returncode in (0, 6) and b"piped" in out("filled.pdf").everything(), (r.returncode, r.stderr))
+    r = run("merge", "well.pdf", "missing.pdf", "-o", "-")
+    check("nothing goes to standard output when there is no file", r.returncode == 3 and not r.stdout, (r.returncode, r.stdout[:50]))
+    r = run("merge", "late.pdf", "missing.pdf", "-o", "-")
+    check("nor a part of one", r.returncode == 3 and not r.stdout, (r.returncode, len(r.stdout)))
 
 
 def test_streams():
@@ -462,20 +519,75 @@ def test_killed():
     m = book(1)
     m.add("x1", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", os.urandom(30_000_000).replace(b"endstream", b""))
     m.write("heavy.pdf")
-    for sign in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
-        for wait in (0.004, 0.012):
-            p = subprocess.Popen([BIN, "merge", "heavy.pdf", *["heavy.pdf"] * 3, "-o", "killed.pdf", "--force"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for how, ends in (("ended", lambda p: p.terminate()), ("interrupted", interrupt), ("killed", lambda p: end(p.pid))):
+        # there a process takes longer to start
+        for wait in (0.015, 0.03, 0.06, 0.12) if WINDOWS else (0.004, 0.012):
+            p = subprocess.Popen([BIN, "merge", "heavy.pdf", *["heavy.pdf"] * 3, "-o", "killed.pdf", "--force"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
             time.sleep(wait)
-            p.send_signal(sign)
+            try:
+                ends(p)
+            except (ProcessLookupError, PermissionError):
+                pass  # it was done already
             p.wait()
-            time.sleep(0.1)
+            time.sleep(0.3 if WINDOWS else 0.1)
             left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
-            check(f"killed by {sign.name}", not left, left)
+            check(f"{how} after {wait} s", not left, left)
             if (WORK / "killed.pdf").exists():
                 out("killed.pdf")
                 os.remove(WORK / "killed.pdf")
     r = run("merge", "heavy.pdf", "-o", "large.pdf", "--max-memory", "64M")
     check("--max-memory", (r.returncode == 0 or (r.returncode == 4 and b"--max-memory" in r.stderr)) and not [f for f in os.listdir(WORK) if f.startswith(".pdfblood")], (r.returncode, r.stderr))
+
+
+def test_pictures_killed():
+    """The same for the pictures of a file: whichever process ends, and however, no half-made one stays."""
+    m = Maker().add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 1/Kids[{p}]/MediaBox[0 0 99 99]>>")
+    m.add("p", "<</Type/Page/Parent{tree}/Contents{c}/Resources<</XObject<<" + "".join(f"/I{i}{{x{i}}}" for i in range(30)) + ">>>>>>")
+    m.add("c", "<<>>", b"".join(b"/I%d Do " % i for i in range(30)))
+    for i in range(30):
+        m.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1400/Height 1400/BitsPerComponent 8/ColorSpace/DeviceRGB>>", hashlib.shake_128(b"p%d" % i).digest(1400 * 1400 * 3))
+    m.write("pictures.pdf")
+    seen = 0
+    half = lambda: [f for f in os.listdir(WORK / "pictures") if f.startswith(".pdfblood")] if (WORK / "pictures").is_dir() else []
+    for how in ("first", "second", "second by a fault", "interrupt"):
+        for _ in range(4):
+            shutil.rmtree(WORK / "pictures", ignore_errors=True)
+            p = subprocess.Popen([BIN, "images", "pictures.pdf", "-o", "pictures"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
+            second = second_process(p.pid, 0)
+            until = time.monotonic() + 20
+            while not half() and p.poll() is None and time.monotonic() < until:
+                pass
+            try:
+                if half() and second:
+                    interrupt(p) if how == "interrupt" else end(p.pid if how == "first" else second, by_fault="fault" in how)
+                    seen += 1
+            except (ProcessLookupError, PermissionError):
+                pass
+            p.wait(30)
+            until = time.monotonic() + 3
+            while half() and time.monotonic() < until:
+                time.sleep(0.01)
+            check(f"pictures, {how} ended", not half(), half())
+    check("some were ended while writing", seen >= 8, seen)
+
+
+def test_other_inputs():
+    """What is read besides the PDF is not replaced either."""
+    form = book(1, "/AcroForm<</Fields[{f}]/DA(/Helv 0 Tf 0 g)>>")
+    form.add("f", "<</FT/Tx/T(name)/Type/Annot/Subtype/Widget/Rect[10 10 90 30]/P{p1}>>")
+    form.write("other.pdf")
+    (WORK / "values.json").write_text('{"name": "x"}')
+    r = run("form", "other.pdf", "--fill", "values.json", "-o", "values.json", "--force")
+    check("the values are an input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "values.json").read_text() == '{"name": "x"}', (r.returncode, r.stderr))
+    if sys.platform == "linux":
+        before = (WORK / "other.pdf").read_bytes()
+        with open(WORK / "other.pdf", "rb") as f:
+            r = subprocess.run([BIN, "rotate", "-", "--by", "90", "-o", "other.pdf", "--force"], cwd=WORK, stdin=f, capture_output=True, timeout=30)
+        check("and so is standard input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "other.pdf").read_bytes() == before, (r.returncode, r.stderr))
+    good("split over parts that are there", run("split", "other.pdf", "-o", "over"))
+    good("split over parts that are there", run("split", "other.pdf", "-o", "over", "--force"))
 
 
 def main():

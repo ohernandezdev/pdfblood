@@ -102,8 +102,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         std.sys.Stdio.eprintln(step_line(step_with("inspect", std.path.OsPath.view_of(o.files[0])), program).trim())
         return 2
     }
-    if o.command == COMMAND_IMAGES && inputs.named {
-        inputs.name_stems()
+    if o.command == COMMAND_IMAGES {
+        if inputs.named {
+            inputs.name_stems()
+        }
+        if taken is .None {
+            inputs.temporary = temporary_in(o.output)
+        }
     }
     let machine = provide { Processes } { machine_memory() }
     let role: Role = Role.Keeper { status: 1 }
@@ -118,14 +123,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         .Keeper { status } => status
         .Reader { place, first } => {
             provide { std.tasks.PoolTasks, Processes } {
-                read_files(inputs, o, password, program, Keeper.new(o, machine, first), place)
+                read_files(inputs, o, password, program, Keeper.new(o, machine, first, inputs.temporary), place)
             }
         }
     }
 }
 
 /// Runs the command over the files from `place` on; the exit status.
-priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, program: str, move keeper: Keeper, place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
+priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, program: str, move keeper: Keeper, place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Signals, Processes, std.tasks.Tasks } {
     let summary = place.summary
     let n = inputs.list.len()
     let state: u8 = WRITE_OK
@@ -139,6 +144,9 @@ priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, progra
     // what writes files does so one after another
     if o.command == COMMAND_IMAGES {
         jobs = 1
+    }
+    if keeper.first is .Some(_) && keeper.temporary.len() > 0 {
+        outlast_first()
     }
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     scope {

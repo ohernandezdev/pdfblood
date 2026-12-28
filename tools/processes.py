@@ -30,6 +30,16 @@ if WINDOWS:
                     ("threads", wintypes.DWORD), ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("name", ctypes.c_wchar * 260)]
 
 
+def may_link(folder: pathlib.Path) -> bool:
+    """Whether links can be made: Windows leaves that to administrators."""
+    try:
+        (folder / "try-link").symlink_to("nowhere")
+        (folder / "try-link").unlink()
+        return True
+    except OSError:
+        return False
+
+
 def processes() -> dict[int, tuple[int, bool, float]]:
     """Of each process its parent, whether it runs still, and the seconds of work it has done."""
     out = {}
@@ -98,6 +108,11 @@ def end(pid: int, by_fault: bool = False) -> None:
     else:
         # macOS keeps a report of every process that ends by a fault
         os.kill(pid, (signal.SIGUSR1 if sys.platform == "darwin" else signal.SIGSEGV) if by_fault else signal.SIGKILL)
+
+
+def interrupt(p: subprocess.Popen) -> None:
+    """What Ctrl+C does; on Windows Ctrl+Break, which can be sent to one group of processes."""
+    p.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGINT)
 
 
 def measured(command: list[str], seconds: float, stdout, stderr, env: dict[str, str] | None = None) -> tuple[int, float, float, int]:

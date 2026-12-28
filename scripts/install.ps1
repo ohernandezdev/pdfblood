@@ -56,7 +56,7 @@ function Install-Pdfblood([string] $Version) {
         $sums = Join-Path $work 'SHA256SUMS'
         $zip = Join-Path $work $archive
         try { Invoke-WebRequest -UseBasicParsing -Uri "$from/SHA256SUMS" -OutFile $sums }
-        catch { throw "cannot download $from/SHA256SUMS ($($_.Exception.Message)). Is there a version $Version? See $releases" }
+        catch { throw "cannot download $from/SHA256SUMS ($($_.Exception.Message)). Is there a version ${Version}? See $releases" }
         $line = Get-Content -LiteralPath $sums | Where-Object { $_ -match "^[0-9a-f]{64}  $([regex]::Escape($archive))$" } | Select-Object -First 1
         if (-not $line) { throw "this release has no $archive" }
         try { Invoke-WebRequest -UseBasicParsing -Uri "$from/$archive" -OutFile $zip }

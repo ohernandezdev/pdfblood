@@ -150,7 +150,7 @@ inbox/invoice.pdf	1	text	-
 - It does no OCR: it names the pages that need it.
 - It does not edit or write PDFs.
 - It runs on Linux (x86-64, arm64) and on macOS 15 or later on Apple silicon.
-- It is version 0.1.1, written in a language that is still pre-alpha.
+- It is version 0.2.0, written in a language that is still pre-alpha.
 
 ## Commands
 

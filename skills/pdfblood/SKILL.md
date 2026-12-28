@@ -1,6 +1,6 @@
 ---
 name: pdfblood
-description: Read PDF files with the pdfblood command - text, tables, search, page ranges, and which pages are scans. Use whenever a task needs what is inside a PDF, such as reading, summarising, answering questions, or extracting tables to CSV or JSON.
+description: Read and edit PDF files with the pdfblood command - text, tables, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields. Use whenever a task needs what is inside a PDF, or a new PDF made from others.
 ---
 
 # pdfblood
@@ -33,7 +33,24 @@ pdfblood inspect FILE                # per page: text, scan, mixed or empty, and
 pdfblood markdown --jsonl DIR        # many files: one JSON record per page
 ```
 
-Exit status 6 means that something is missing and says what. `pdfblood --help` has the rest.
+## Making new PDFs
+
+The files that are read are never changed: `-o` names a new file, and one that exists is refused unless you add `--force`.
+
+```sh
+pdfblood merge A.pdf B.pdf --pages 2-9 -o OUT.pdf    # --pages is for the file before it
+pdfblood split FILE -o DIR                           # a file for each page; --every N, --ranges 1-3,4- or --bookmarks
+pdfblood pages FILE --keep 3,1-2 -o OUT.pdf          # these pages in this order; --drop 4 leaves pages out
+pdfblood rotate FILE --by 90 --pages 2,5- -o OUT.pdf # clockwise
+pdfblood images FILE -o DIR                          # the pictures of the pages as files
+pdfblood form FILE --json                            # the fields: names, values, and the values they take
+pdfblood form FILE --set "NAME=VALUE" -o OUT.pdf     # fills them; --fill DATA.json for many, --flatten to make them fixed
+```
+
+List the fields before you fill them, and use their names as they are given. Tell the user what the notes on standard error
+say was left out, and that signatures of the original do not hold for the new file.
+
+Exit status 6 means that something is missing or damaged and says what. `pdfblood --help` has the rest.
 
 ## If the command is missing
 

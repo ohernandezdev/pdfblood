@@ -26,6 +26,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from forms_test import make as form_case  # noqa: E402
+from processes import BIN  # noqa: E402
 
 LIMIT = 20
 NUMBERS = [b"0", b"-1", b"1", b"2", b"65535", b"65536", b"99999", b"2147483647", b"4294967295", b"-2147483648", b"99999999999999", b"0.0001", b"1e9"]
@@ -189,7 +190,7 @@ def main():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("files", nargs="*")
-    p.add_argument("--binary", default=os.path.join(here, "pdfblood"))
+    p.add_argument("--binary", default=BIN)
     p.add_argument("--cases", type=int, default=2000)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=4)

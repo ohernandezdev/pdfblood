@@ -37,10 +37,12 @@ pub struct Keeper {
     /// The first process holds each page until it is whole; and the bytes of the one that is on its way to it.
     whole_pages: bool
     held: std.sync.Atomic<u64>
+    /// A file that is being written, if the command writes any: it goes when this process ends too early.
+    temporary: std.path.OsPath
 }
 
-pub fn Keeper.new(o: Options, machine: u64, first: Option<(i32, i32)>) -> Keeper {
-    Keeper { asked: o.max_memory, machine, size: std.sync.Atomic<u64>.new(0), first, whole_pages: holds_pages(o), held: std.sync.Atomic<u64>.new(0) }
+pub fn Keeper.new(o: Options, machine: u64, first: Option<(i32, i32)>, temporary: std.path.OsPath) -> Keeper {
+    Keeper { temporary: temporary.clone(), asked: o.max_memory, machine, size: std.sync.Atomic<u64>.new(0), first, whole_pages: holds_pages(o), held: std.sync.Atomic<u64>.new(0) }
 }
 
 /// Whether a page that is written in part spoils the output.
@@ -126,17 +128,25 @@ pub fn end_in_order(pipe: Option<i32>) needs { Processes } {
 
 /// Looks at the memory until `done` is closed, and ends the process at the ceiling, or when the first process is gone, for
 /// then nobody waits for the work.
-pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdio, Processes } {
+pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Signals, Processes } {
+    let writes = k.first is .Some(_) && k.temporary.len() > 0
+    let console = if writes { watch_console() } else { Option<std.sys.SignalWatcher>.None }
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
             break
         }
+        if told_to_end(console) {
+            sweep_file(k.temporary)
+            leave_as_told()
+        }
         if k.first is .Some(first) && left_alone(first.1) {
+            sweep_file(k.temporary)
             leave(1)
         }
         let room = ceiling(k.asked, k.machine, k.size.load(.SeqCst))
         if room > 0 && (memory_used() ?? 0) + k.held.load(.SeqCst) > room {
+            sweep_file(k.temporary)
             if k.first is .None {
                 std.sys.Stdio.eprintln("pdfblood: error[limit_exceeded]: more than ${size_text(room)} of memory in use; the rest was not read (--max-memory allows more)")
                 leave(6)
@@ -145,6 +155,7 @@ pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdi
         }
         continue(i + 1)
     }
+    heed(move console)
 }
 
 /// `512 MB`, `2 GB`.
@@ -218,7 +229,7 @@ priv fn Handover.new(words: Vec<std.bytes.Bytes>, inputs: Inputs, p: Place) -> H
         failure: s.first_failure
         origins: []
         target: []
-        temporary: []
+        temporary: inputs.temporary.view_of().to_vec()
         mode: 0
         output: []
     }
@@ -273,6 +284,10 @@ pub fn take_over(words: Vec<std.bytes.Bytes>) -> Option<Taken> needs { std.sys.S
     let fits = read is .Some(h) && h.names.len() == h.paths.len() && h.listed.len() == h.paths.len() && h.problems.len() == h.paths.len() && h.stdin.len() == h.paths.len() && h.counts.len() == 7 && h.states.len() == 5
         && (h.output.len() == 0 || (h.output.len() == 3 && h.origins.len() == h.paths.len()))
     if !fits {
+        if left_alone(got.2) {
+            // the first process was ended before it could say all of it
+            leave(1)
+        }
         // no file is to blame, so this ends all of it, in good order
         std.sys.Stdio.eprintln("pdfblood: error[internal_error]: pdfblood itself failed before it read anything. Please report it")
         end_in_order(.Some(got.1))
@@ -281,6 +296,7 @@ pub fn take_over(words: Vec<std.bytes.Bytes>) -> Option<Taken> needs { std.sys.S
     let .Some(h) = read else { return .None }
     let n = h.paths.len()
     let t = Taken { words: [], inputs: Inputs { named: h.named }, place: Place {}, first: (got.1, got.2), origins: h.origins.clone(), output: .None }
+    t.inputs.temporary = std.path.OsPath.from_bytes(h.temporary.view_of())
     if h.output.len() == 3 {
         t.output = .Some(Destination { target: std.path.OsPath.from_bytes(h.target.view_of()), temporary: std.path.OsPath.from_bytes(h.temporary.view_of()), mode: h.mode, replace: h.output[0], direct: h.output[1], stdout: h.output[2] })
     }
@@ -306,11 +322,13 @@ pub fn keep(words: Vec<std.bytes.Bytes>, inputs: Inputs, o: Options, machine: u6
         if std.os.target() is .Windows {
             Handover.new(words, inputs, place).pack(mut handed.items)
         }
-        match split_off(handed, ceiling(o.max_memory, machine, MAX_FILE), false) {
+        match split_off(handed, ceiling(o.max_memory, machine, MAX_FILE), inputs.temporary.len() > 0) {
             .Copy { pipe, first } => break .Reader { place, first: .Some((pipe, first)) }
             .First { second } => {
                 let state = pass_on(second.pipe, holds_pages(o), mut place)
                 close_pipe(second.pipe)
+                // nothing, unless the second ended in the middle of one
+                sweep_file(inputs.temporary)
                 if go_on(wait_for(second, place.ended), state, inputs, o, machine, mut place) is .Some(status) {
                     break .Keeper { status }
                 }

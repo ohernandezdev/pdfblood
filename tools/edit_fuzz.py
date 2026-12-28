@@ -15,7 +15,6 @@ import os
 import pathlib
 import random
 import re
-import resource
 import shutil
 import subprocess
 import sys
@@ -24,10 +23,9 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT, WINDOWS  # noqa: E402
 from pdf_reader import Pdf, Ref  # noqa: E402
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN = str(ROOT / "pdfblood")
 KEYS = [b"/Kids", b"/Parent", b"/Pages", b"/Count", b"/Contents", b"/Resources", b"/Annots", b"/Type", b"/Page", b"/Length", b"/Filter",
         b"/First", b"/Next", b"/Prev", b"/Dest", b"/Names", b"/Nums", b"/Fields", b"/T", b"/OCGs", b"/D", b"/A", b"/Root", b"/Size", b"/K",
         b"/MediaBox", b"/Rotate", b"/StructParents", b"/AcroForm", b"/Outlines", b"/XObject", b"/Font", b"/FlateDecode", b"/ASCII85Decode"]
@@ -88,6 +86,7 @@ def damage(data, rng):
 
 
 def limits():
+    import resource
     resource.setrlimit(resource.RLIMIT_AS, (8_000_000_000, 8_000_000_000))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -125,7 +124,7 @@ def batch(job):
             begun = time.monotonic()
             fault = None
             try:
-                r = subprocess.run([BIN, *args, "-o", target], cwd=d, capture_output=True, timeout=10, preexec_fn=limits)
+                r = subprocess.run([BIN, *args, "-o", target], cwd=d, capture_output=True, timeout=10, preexec_fn=None if WINDOWS else limits)
                 left = [f for f in os.listdir(d) if f not in ("a.pdf", "b.pdf", "o")]
                 made = [d / "o" / f for f in os.listdir(d / "o")] if (d / "o").is_dir() else [d / f for f in left if f == "o.pdf"]
                 out["written"] += bool(made)

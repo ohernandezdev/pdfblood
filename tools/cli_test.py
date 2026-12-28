@@ -14,7 +14,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, end, go_on, pause, processes, second_process
+from processes import BIN, ROOT, WINDOWS, end, go_on, may_link, pause, processes, second_process
 
 WORK = ROOT / "build" / "cli"
 
@@ -332,16 +332,6 @@ def faults() -> None:
         time.sleep(0.005)
     else:
         check("the second process ends with the first", False, pid)
-
-
-def may_link(folder: pathlib.Path) -> bool:
-    """Whether links can be made: Windows leaves that to administrators."""
-    try:
-        (folder / "try-link").symlink_to("nowhere")
-        (folder / "try-link").unlink()
-        return True
-    except OSError:
-        return False
 
 
 def unreadable(folder: pathlib.Path) -> None:

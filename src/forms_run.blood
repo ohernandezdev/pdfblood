@@ -274,9 +274,10 @@ priv fn FormOutcome.note(mut r: FormOutcome, text: str) {
 
 pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     // a file that turns out to be damaged on the way is read again by scanning
+    let kept = FormBytes {}
     for round in 0u64..2 {
         let r = FormOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
-        let done = try p.form_round(o, password, round == 1, mut r)
+        let done = try p.form_round(o, password, round == 1, mut kept, mut r)
         match done {
             .Ok(again) => {
                 if again && round == 0 {
@@ -301,14 +302,32 @@ pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
     1
 }
 
-/// One try. True when it has to be done again because the file is damaged.
-priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut r: FormOutcome) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
-    let data = std.bytes.Bytes.new()
-    if read_input(p.inputs[0], false, mut data) is .Some(e) {
-        fail e
+/// What was read in the first round: standard input is not there a second time.
+priv struct FormBytes {
+    file: Option<Vec<u8>> = Option.None
+    values: Option<Vec<u8>> = Option.None
+}
+
+/// The bytes that are kept, or else those of the input.
+priv fn read_once(mut kept: Option<Vec<u8>>, input: Input) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let held = std.mem.replace(mut kept, .None)
+    match move held {
+        .Some(bytes) => bytes
+        .None => {
+            let data = std.bytes.Bytes.new()
+            if read_input(input, false, mut data) is .Some(e) {
+                fail e
+            }
+            std.bytes.Bytes.into_vec(move data)
+        }
     }
+}
+
+/// One try. True when it has to be done again because the file is damaged.
+priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut kept: FormBytes, mut r: FormOutcome) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let data = read_once(mut kept.file, p.inputs[0])?
     let doc = Document.empty()
-    open_document(std.bytes.Bytes.into_vec(move data), password, Rules.better(), mut doc)?
+    open_document(move data, password, Rules.better(), mut doc)?
     if anew && !doc.scanned {
         doc.read_by_scanning()
     }
@@ -344,14 +363,12 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     let values: Vec<(str, Given)> = []
     if o.form.fill.len() > 0 {
         let input = Input { path: o.form.fill.clone(), stdin: std.path.OsPath.is_dash(o.form.fill), name: shown_path(o.form.fill) }
-        let text = std.bytes.Bytes.new()
-        if read_input(input, false, mut text) is .Some(e) {
-            fail e
-        }
+        let text = read_once(mut kept.values, input)?
         if text.len() > MOST_VALUES {
             fail PdfError.new(.LimitExceeded, "the file with values is larger than 64 MB")
         }
         read_values(text.view_of(), form, mut values)?
+        kept.values = .Some(text)
     }
     for s in o.form.sets {
         values.push((s.0.clone(), .Words(s.1.clone())))
@@ -396,6 +413,7 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     }
     if doc.scanned != scanned && !anew {
         file.abandon()
+        kept.file = .Some(std.mem.replace(mut doc.data, []))
         return true
     }
     filler.c.finish(mut filler.w, doc)
