@@ -101,9 +101,18 @@ pub struct Form {
     damaged: bool = false
 }
 
+/// Places by name, for names that a file chose.
+priv fn name_map() -> std.SecureMap<str, u64> {
+    std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x1fu8, 0x82, 0x5c, 0xe0, 0x39, 0x74, 0xab, 0x06, 0xd8, 0x4d, 0x93, 0x2a, 0xf1, 0x67, 0xbe, 0x50]))
+}
+
+priv fn place_in(names: std.SecureMap<str, u64>, name: str) -> Option<u64> {
+    if names.get_view(name) is .Some(i) { .Some(i.to_owned()) } else { .None }
+}
+
 /// The place of the field with this full name.
 pub fn Form.find(form: Form, name: str) -> Option<u64> {
-    if form.by_name.get_view(name) is .Some(i) { .Some(i.to_owned()) } else { .None }
+    place_in(form.by_name, name)
 }
 
 pub fn FormField.is(f: FormField, bit: i64) -> bool {
@@ -144,7 +153,7 @@ priv fn own_or(doc: Document, dict: u32, key: str, handed: u32) -> u32 {
 
 /// Reads all fields of a document whose pages are `tree`.
 pub fn read_form(mut doc: Document, tree: PageTree) -> Form {
-    let form = Form { by_name: std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x1fu8, 0x82, 0x5c, 0xe0, 0x39, 0x74, 0xab, 0x06, 0xd8, 0x4d, 0x93, 0x2a, 0xf1, 0x67, 0xbe, 0x50])) }
+    let form = Form { by_name: name_map() }
     let catalog = doc.catalog()
     let entry = doc.objs.lookup(catalog, "AcroForm")
     form.dict = doc.resolve(entry)
@@ -260,6 +269,11 @@ priv fn Form.walk(mut form: Form, mut doc: Document, move stack: Vec<FieldNode>,
         if doc.objs.kind(own) == .Text {
             let part = text_up_to(doc.objs.bytes(own), 10_000)
             name = if name.len() == 0 { part } else { "$name.$part" }
+        }
+        if !doc.spend(name.len()) {
+            // a long name above many fields is written out for each of them
+            form.damaged = true
+            return
         }
         let handed = Handed {
             kind: own_or(doc, dict, "FT", node.handed.kind),
@@ -377,11 +391,18 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
 
 /// Finds the options that are chosen. Several can stand for the same value; then `/I` tells which it is.
 priv fn FormField.pick(mut f: FormField, mut doc: Document, dict: u32) {
+    if f.values.len() == 0 {
+        return
+    }
+    let values = name_map()
+    for v in f.values {
+        values.insert(v.clone(), 0)
+    }
     let told = doc.get(dict, "I")
-    let good = f.values.len() > 0 && doc.objs.array_len(told) == f.values.len()
+    let good = doc.objs.array_len(told) == f.values.len()
     for i in 0..std.num.min(doc.objs.array_len(told), f.values.len()) {
         let at = doc.objs.int(doc.item(told, i)) ?? -1
-        if at < 0 || at.to_u64() >= f.options.len() || !f.values.contains(f.options[at.to_u64()].0) {
+        if at < 0 || at.to_u64() >= f.options.len() || !values.contains(f.options[at.to_u64()].0) {
             good = false
             break
         }
@@ -391,12 +412,11 @@ priv fn FormField.pick(mut f: FormField, mut doc: Document, dict: u32) {
         return
     }
     f.picked = []
-    for v in f.values {
-        for i in 0..f.options.len() {
-            if f.options[i].0 == v {
-                f.picked.push(i)
-                break
-            }
+    // the first option that stands for each value
+    for i in 0..f.options.len() {
+        if values.contains(f.options[i].0) {
+            f.picked.push(i)
+            values.remove(f.options[i].0)
         }
     }
 }
@@ -467,28 +487,27 @@ priv fn Form.show(mut form: Form, mut doc: Document, index: u64, h: u32, page_of
 /// them for people where it does (`/Opt`).
 pub fn FormField.states(f: FormField) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
+    let known = name_map()
     for i in 0..f.widgets.len() {
         for s in f.widgets[i].states {
             let name = name_text(s.view_of())
-            let known = out.any { o => o.0 == name }
-            if !known {
+            if !known.contains(name) {
+                known.insert(name.clone(), 0)
                 let label = if i < f.options.len() && f.options.len() == f.widgets.len() { f.options[i].1.clone() } else { name.clone() }
                 out.push((name, label))
             }
         }
     }
-    for i in 1..out.len() {
-        let twice = false
-        for k in 0..i {
-            twice = twice || out[k].1 == out[i].1
-        }
-        if twice {
+    let labels = name_map()
+    for i in 0..out.len() {
+        if labels.contains(out[i].1) {
             // words that do not tell them apart are of no use
             for k in 0..out.len() {
                 out[k].1 = out[k].0.clone()
             }
             break
         }
+        labels.insert(out[i].1.clone(), 0)
     }
     if out.len() == 0 {
         // nothing is drawn for it yet
@@ -533,6 +552,11 @@ pub fn FormField.shown_values(f: FormField) -> Vec<str> {
         }
     }
     [f.values[0].clone()]
+}
+
+/// Whether the file has no value for it.
+pub fn FormField.has_nothing(f: FormField) -> bool {
+    f.values.len() == 0 || f.values[0].len() == 0 || (f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO) && f.values[0] == "Off"
 }
 
 // ---- Labels ----

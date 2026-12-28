@@ -21,20 +21,30 @@ pub struct Filler {
     flatten: bool = false
     /// Fonts by the dictionary in the document, or by a number of their own.
     fonts: Vec<(u64, Option<ValueFont>)> = []
+    font_places: Map<u64, u64> = []
     /// The font the user gave, and its characters: glyph and width.
     given: Option<GivenFont> = Option.None
     /// By the object of a widget: what is drawn for it now, and the state it is in.
     drawn: Map<u32, Drawing> = []
     drawn_off: Map<u32, Drawing> = []
     states: Map<u32, Vec<u8>> = []
-    /// Fields whose value is longer than what their box shows; those that scripts would have formatted; new values.
+    /// Fields whose value is longer than what their box shows; those that scripts would have formatted.
     clipped: Vec<str> = []
     scripted: Vec<str> = []
-    touched: Vec<str> = []
+    /// By field: `UNTOUCHED`, or what the value given to it is.
+    touched: Vec<u8> = []
+    /// What the search for names like an unknown one may still cost.
+    guesses: u64 = 100_000_000
+    /// Buttons that are for the screen, not for the page.
+    controls: u64 = 0
     /// Values that no font at hand can draw were left as the file shows them.
     kept_old: bool = false
     not_flat: u64 = 0
 }
+
+const UNTOUCHED: u8 = 0
+const TOUCHED: u8 = 1
+const EMPTIED: u8 = 2
 
 /// The fields with a signature in them, by the dictionary of the signature.
 pub fn signed_fields(doc: Document, form: Form) -> Vec<u32> {
@@ -52,14 +62,15 @@ pub fn signed_fields(doc: Document, form: Form) -> Vec<u32> {
     out
 }
 
-pub fn Filler.new(doc: Document, form: Form, flatten: bool, move font: Vec<u8>) -> Filler fails { PdfError } {
+pub fn Filler.new(doc: Document, form: Form, flatten: bool, move font: Vec<u8>, font_name: str) -> Filler fails { PdfError } {
     let signed = signed_fields(doc, form)
-    let given: Option<GivenFont> = if font.len() > 0 { .Some(read_given_font(move font)?) } else { .None }
+    let touched: Vec<u8> = Vec.filled(form.fields.len(), UNTOUCHED)
+    let given: Option<GivenFont> = if font.len() > 0 { .Some(read_given_font(move font, font_name)?) } else { .None }
     if signed.len() > 0 && !flatten {
         // only an update leaves the bytes that were signed as they are
         let begun = try PdfWriter.update(doc)
         if begun is .Ok(_) {
-            return Filler { c: Copier.update(doc), w: PdfWriter.update(doc)?, updates: true, signed, flatten, given }
+            return Filler { c: Copier.update(doc), w: PdfWriter.update(doc)?, updates: true, signed, flatten, given, touched }
         }
     }
     let w = PdfWriter.new(PdfWriterOptions {})
@@ -67,14 +78,14 @@ pub fn Filler.new(doc: Document, form: Form, flatten: bool, move font: Vec<u8>) 
     if std.bytes.starts_with(d, b"%PDF-2.") && d.len() > 8 && is_digit(d[7]) {
         w.set_version(2, d[7] - '0')
     }
-    Filler { c: Copier.new(doc), w, signed, flatten, given }
+    Filler { c: Copier.new(doc), w, signed, flatten, given, touched }
 }
 
 /// Gives a field a value; or says why it does not take it.
 pub fn Filler.set(mut l: Filler, mut doc: Document, form: Form, name: str, given: Given) -> Option<str> {
     let label = told(name)
     let .Some(index) = form.find(name) else {
-        let near = near_names(form, name)
+        let near = near_names(form, name, mut l.guesses)
         return .Some(if near.len() == 0 { "there is no field $label; pdfblood form FILE lists them" } else { "there is no field $label; did you mean ${std.text.join(near, " or ")}?" })
     }
     let f = form.fields[index]
@@ -97,12 +108,10 @@ pub fn Filler.set(mut l: Filler, mut doc: Document, form: Form, name: str, given
         l.set_choice(mut doc, form, f, given, label)
     }
     if mistake is .None {
-        if !l.touched.contains(f.name) {
-            l.changed += 1
-            l.touched.push(f.name.clone())
-            if f.scripts {
-                l.scripted.push(f.name.clone())
-            }
+        l.changed += 1
+        l.touched[index] = if is_empty(f, given) { EMPTIED } else { TOUCHED }
+        if f.scripts {
+            l.scripted.push(f.name.clone())
         }
         for n in f.nodes {
             if doc.objs.lookup(n.0, "RV") != 0 {
@@ -112,6 +121,28 @@ pub fn Filler.set(mut l: Filler, mut doc: Document, form: Form, name: str, given
         }
     }
     mistake
+}
+
+/// Whether a value that was accepted leaves the field without one.
+priv fn is_empty(f: FormField, given: Given) -> bool {
+    match given {
+        .Nothing => true
+        .Switch(b) => !b
+        .Several(list) => list.len() == 0
+        .Words(s) => s.len() == 0 || (f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO) && leaves_off(f, s)
+    }
+}
+
+/// The words that leave a check box or a group of radio buttons empty. For a single box a plain no does it too; in a group it
+/// may be meant for a choice that is called otherwise.
+priv fn leaves_off(f: FormField, word: str) -> bool {
+    let states = f.states()
+    let choice = states.any { s => s.0 == word || s.1 == word }
+    if choice {
+        return false
+    }
+    let low = std.text.lower(word)
+    low == "off" || low == "" || f.kind == FIELD_CHECKBOX && states.len() == 1 && (low == "false" || low == "no")
 }
 
 priv fn listed(choices: Vec<str>) -> str {
@@ -133,7 +164,7 @@ priv fn Filler.set_switch(mut l: Filler, mut doc: Document, f: FormField, given:
         .Nothing => on = false
         .Switch(b) => {
             on = b
-            if b && states.len() != 1 {
+            if states.len() != 1 || f.kind == FIELD_RADIO {
                 return .Some("the field $label takes one of ${listed(f.choices())}")
             }
             wanted = if states.len() > 0 { states[0].0.clone() } else { "" }
@@ -154,9 +185,9 @@ priv fn Filler.set_switch(mut l: Filler, mut doc: Document, f: FormField, given:
             wanted = state
         } else {
             let low = std.text.lower(s)
-            if low == "off" || low == "false" || low == "no" || low == "" {
+            if leaves_off(f, s) {
                 on = false
-            } else if states.len() == 1 && (low == "true" || low == "on" || low == "yes") {
+            } else if states.len() == 1 && f.kind == FIELD_CHECKBOX && (low == "true" || low == "on" || low == "yes") {
                 wanted = states[0].0.clone()
             } else {
                 return .Some("the field $label takes one of ${listed(f.choices())}, not ${told(s)}")
@@ -333,7 +364,7 @@ priv fn Filler.show_text(mut l: Filler, mut doc: Document, form: Form, f: FormFi
         let num = font.num
         l.add_drawing(own, dresses[i], num, made.0)
     }
-    if !whole && !l.clipped.contains(f.name) {
+    if !whole {
         l.clipped.push(f.name.clone())
     }
     .None
@@ -373,20 +404,23 @@ priv fn Filler.set_choice(mut l: Filler, mut doc: Document, form: Form, f: FormF
     let places: Vec<u64> = []
     let stored: Vec<str> = []
     let shown: str = ""
-    for s in wanted {
-        let found: Option<u64> = .None
-        for i in 0..f.options.len() {
-            // what is stored goes before what is shown
-            if f.options[i].0 == s {
-                found = .Some(i)
-                break
-            }
-            if found is .None && f.options[i].1 == s {
-                found = .Some(i)
-            }
+    // what is stored goes before what is shown, and the first of several before the others
+    let choices = name_map()
+    for i in 0..f.options.len() {
+        if !choices.contains(f.options[i].0) {
+            choices.insert(f.options[i].0.clone(), i)
         }
-        if found is .Some(i) {
-            if !places.contains(i) {
+    }
+    for i in 0..f.options.len() {
+        if !choices.contains(f.options[i].1) {
+            choices.insert(f.options[i].1.clone(), i)
+        }
+    }
+    let taken: Vec<bool> = Vec.filled(f.options.len(), false)
+    for s in wanted {
+        if place_in(choices, s) is .Some(i) {
+            if !taken[i] {
+                taken[i] = true
                 places.push(i)
                 stored.push(f.options[i].0.clone())
             }
@@ -408,19 +442,21 @@ priv fn Filler.set_choice(mut l: Filler, mut doc: Document, form: Form, f: FormF
         for o in f.options {
             every.push(o.1)
         }
+        let whole = true
         for own in f.widgets {
             let d = read_dress(mut doc, own, f.look)
             match l.font_for(mut doc, form, own, d, every) {
                 .Err(c) => return .Some(lacking(label, c))
                 .Ok(k) => if own.num != 0 && l.fonts[k].1 is .Some(font) {
                     let made = draw_list(d, font, f.options, places, f.side)
-                    if !made.1 && !l.clipped.contains(f.name) {
-                        l.clipped.push(f.name.clone())
-                    }
+                    whole = whole && made.1
                     let num = font.num
                     l.add_drawing(own, d, num, made.0)
                 }
             }
+        }
+        if !whole {
+            l.clipped.push(f.name.clone())
         }
     }
     let value: Vec<u8> = []
@@ -512,7 +548,13 @@ priv fn Filler.font_for(mut l: Filler, mut doc: Document, form: Form, own: Widge
 }
 
 priv fn Filler.kept_font(l: Filler, key: u64) -> Option<u64> {
-    l.fonts.find_index { f => f.0 == key }
+    l.font_places.lookup(key)
+}
+
+priv fn Filler.keep_font(mut l: Filler, key: u64, move f: Option<ValueFont>) -> u64 {
+    l.font_places.insert(key, l.fonts.len())
+    l.fonts.push((key, move f))
+    l.fonts.len() - 1
 }
 
 /// A font of the document, if values can be written in it: one with a code for each character and glyphs for them.
@@ -554,8 +596,7 @@ priv fn Filler.document_font(mut l: Filler, mut doc: Document, entry: u32) -> u6
             }
         }
     }
-    l.fonts.push((dict.to_u64(), move f))
-    l.fonts.len() - 1
+    l.keep_font(dict.to_u64(), move f)
 }
 
 /// Characters by the codes of a simple font. A font that is not in the file is drawn with another one by whoever shows it, so
@@ -612,13 +653,12 @@ priv fn Filler.standard_one(mut l: Filler, mut doc: Document, index: u64) -> u64
     let body: Vec<u8> = []
     put(mut body, "<</Type/Font/Subtype/Type1/BaseFont/$name/Encoding/WinAnsiEncoding>>")
     l.w.add(v.num, body.view_of())
-    l.fonts.push((key, .Some(move v)))
-    l.fonts.len() - 1
+    l.keep_font(key, .Some(move v))
 }
 
 priv fn Filler.given_one(mut l: Filler, text: str) -> u64 {
     if l.kept_font(FONT_GIVEN) is .None {
-        l.fonts.push((FONT_GIVEN, .Some(ValueFont { num: l.w.reserve(), wide: true })))
+        let _ = l.keep_font(FONT_GIVEN, .Some(ValueFont { num: l.w.reserve(), wide: true }))
     }
     let k = l.kept_font(FONT_GIVEN) ?? 0
     if l.fonts[k].1 is .Some(f) && l.given is .Some(g) {
@@ -645,7 +685,8 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
     if l.flatten {
         // what the file has drawn for its fields becomes part of the page. Where it has nothing, or asks viewers to draw all
         // fields from their values because its own drawings are old, that is done here
-        for f in form.fields {
+        for index in 0..form.fields.len() {
+            let f = form.fields[index]
             if f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_OTHER {
                 continue
             }
@@ -653,7 +694,7 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
                 l.draw_switches(mut doc, f, form.anew)
                 continue
             }
-            if l.touched.contains(f.name) {
+            if l.touched[index] != UNTOUCHED {
                 continue
             }
             let blank = f.values.len() == 0 || f.values[0].len() == 0
@@ -773,8 +814,17 @@ priv fn Filler.settle_form(mut l: Filler, mut doc: Document, form: Form) {
 /// Draws what the fields show on the pages themselves and takes the fields out.
 priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree: PageTree) {
     let head: u32 = 0
+    let buttons: Map<u64, bool> = []
+    for f in form.fields {
+        if f.kind == FIELD_BUTTON {
+            for w in f.widgets {
+                buttons.insert(w.dict.to_u64(), true)
+            }
+        }
+    }
     for p in 0..tree.pages.len() {
         let page = tree.pages[p]
+        let number = free_number(mut doc, page)
         let list = doc.get(page.dict, "Annots")
         let count = std.num.min(doc.objs.array_len(list), MAX_ANNOTATIONS)
         let kept: Vec<u8> = [ '[' ]
@@ -806,6 +856,10 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
             if !is_shown(mut doc, note) || layer != 0 && !doc.shows(layer) {
                 continue
             }
+            if buttons.contains(note.to_u64()) && is_for_screen(mut doc, note) {
+                l.controls += 1
+                continue
+            }
             let .Some(found) = l.shown_now(mut doc, note, num, rect) else { continue }
             let covered = below.any { b => b.x0 < rect.x1 && b.x1 > rect.x0 && b.y0 < rect.y1 && b.y1 > rect.y0 }
             if covered {
@@ -819,7 +873,7 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
                 put(mut kept, ">>>>")
                 continue
             }
-            let name: str = "PbF${names.len()}"
+            let name: str = "PbF${number + names.len()}"
             put(mut content, "q ")
             let m = found.1
             for v in [m.a, m.b, m.c, m.d] {
@@ -858,11 +912,12 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
         if doc.objs.kind(contents) == .Array {
             for i in 0..doc.objs.array_len(contents) {
                 // a damaged file can have anything here
-                if doc.objs.kind(doc.item(contents, i)) == .Stream {
+                let part = doc.item(contents, i)
+                if doc.objs.kind(part) == .Stream && !doc.says_nothing(part) {
                     l.c.value(mut l.w, mut doc, doc.objs.item(contents, i), mut parts)
                 }
             }
-        } else if doc.objs.kind(contents) == .Stream {
+        } else if doc.objs.kind(contents) == .Stream && !doc.says_nothing(contents) {
             l.c.value(mut l.w, mut doc, raw, mut parts)
         }
         put_ref(mut parts, tail)
@@ -871,6 +926,35 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
         l.add_names(mut doc, page, names)
     }
     l.c.set(doc.catalog_number(), "AcroForm", [])
+}
+
+/// The number from which on no `PbF1` or the like is taken on a page: one that was flattened before has some.
+priv fn free_number(mut doc: Document, page: PageRef) -> u64 {
+    let old = doc.get(doc.resolve(page.resources), "XObject")
+    let next: u64 = 0
+    for i in 0..doc.objs.dict_len(old) {
+        let key = doc.objs.dict_key(old, i)
+        let numbered = key.len() > 3 && key.len() < 18 && same_bytes(key[0..3], "PbF")
+        let v: u64 = 0
+        for c in key[std.num.min(3, key.len())..] {
+            numbered = numbered && is_digit(c)
+            v = if numbered { v * 10 + (c - '0').to_u64() } else { 0 }
+        }
+        next = if numbered { std.num.max(next, v + 1) } else { next }
+    }
+    next
+}
+
+/// Whether a part of a page's content is an empty stream that is compressed all the same: some viewers stop at it.
+priv fn Document.says_nothing(mut doc: Document, part: u32) -> bool {
+    let .Some(info) = doc.objs.stream_data(part) else { return true }
+    info.len < 32 && doc.decode_stream(part, 64).data.len() == 0
+}
+
+/// Whether a button is there to be pressed on the screen: it is not for print, or does something and has no picture.
+priv fn is_for_screen(mut doc: Document, note: u32) -> bool {
+    let picture = doc.objs.lookup(doc.get(note, "MK"), "I") != 0
+    (doc.get_int(note, "F") ?? 0) & 4 == 0 || !picture && (doc.objs.lookup(note, "A") != 0 || doc.objs.lookup(note, "AA") != 0)
 }
 
 /// The page's resources with the drawings of its fields.
@@ -889,11 +973,8 @@ priv fn Filler.add_names(mut l: Filler, mut doc: Document, page: PageRef, names:
     let old = doc.get(own, "XObject")
     for i in 0..doc.objs.dict_len(old) {
         let key = doc.objs.dict_key(old, i).to_vec()
-        let clash = names.any { n => same_bytes(key.view_of(), n.0) }
-        if !clash {
-            put_name(mut body, key.view_of())
-            l.c.value(mut l.w, mut doc, doc.objs.dict_value(old, i), mut body)
-        }
+        put_name(mut body, key.view_of())
+        l.c.value(mut l.w, mut doc, doc.objs.dict_value(old, i), mut body)
     }
     for n in names {
         put_name(mut body, std.bytes.of_str(n.0).view_of())
@@ -924,7 +1005,7 @@ priv fn Filler.shown_now(mut l: Filler, mut doc: Document, note: u32, num: u32, 
     if state is .Some(s) {
         let normal = doc.get(doc.get(note, "AP"), "N")
         form = 0
-        for i in 0..doc.objs.dict_len(normal) {
+        for i in 0..std.num.min(doc.objs.dict_len(normal), 100) {
             if doc.objs.kind(normal) == .Dict && std.bytes.eq(doc.objs.dict_key(normal, i), s.view_of()) {
                 form = doc.resolve(doc.objs.dict_value(normal, i))
             }
@@ -969,6 +1050,20 @@ pub fn Filler.notes(l: Filler, mut doc: Document, form: Form) -> Vec<str> {
             out.push(if n == 1 { "1 field is calculated by a script, which was not run: check its value" } else { "$n fields are calculated by scripts, which were not run: check their values" })
         }
     }
+    let missing: Vec<str> = []
+    for i in 0..form.fields.len() {
+        let f = form.fields[i]
+        let asked = f.is(BIT_REQUIRED) && !f.is(BIT_READ_ONLY) && f.kind != FIELD_BUTTON && f.kind != FIELD_SIGNATURE && f.kind != FIELD_OTHER && !f.is_hidden()
+        if asked && (l.touched[i] == EMPTIED || l.touched[i] == UNTOUCHED && f.has_nothing()) {
+            missing.push(f.name.clone())
+        }
+    }
+    if missing.len() > 0 {
+        out.push(if missing.len() == 1 { "the required field ${told(missing[0])} is empty" } else { "${missing.len()} required fields are empty: ${listed(missing)}" })
+    }
+    if l.controls > 0 {
+        out.push(if l.controls == 1 { "1 button was left out: it is for the screen" } else { "${l.controls} buttons were left out: they are for the screen" })
+    }
     if l.kept_old {
         out.push("some values could not be drawn with the fonts at hand; the pages show what the file had drawn for them")
     }
@@ -984,16 +1079,32 @@ pub fn Filler.notes(l: Filler, mut doc: Document, form: Form) -> Vec<str> {
         } else if !l.updates {
             out.push("the file is signed; its signatures do not hold for the output")
         } else if l.changed > 0 {
-            out.push(l.what_signatures_say(mut doc))
+            out.push(l.what_signatures_say(mut doc, form))
         }
     }
     out
 }
 
+/// Whether a list of names has this one, or one of the nodes above it.
+priv fn is_named(names: std.SecureMap<str, u64>, name: str) -> bool {
+    for i in 0..name.len() {
+        if name.byte(i) == '.' && names.contains(name[0..i]) {
+            return true
+        }
+    }
+    names.contains(name)
+}
+
 /// Whether the signatures allow what was changed (ISO 32000 §12.8.2.2 and §12.8.2.4).
-priv fn Filler.what_signatures_say(l: Filler, mut doc: Document) -> str {
+priv fn Filler.what_signatures_say(l: Filler, mut doc: Document, form: Form) -> str {
     let forbidden = false
+    let touched = l.changed
     for v in l.signed {
+        if forbidden || !doc.spend(10_000) {
+            // when it cannot be told, the warning is the safer thing to say
+            forbidden = true
+            break
+        }
         let references = doc.get(doc.resolve(v), "Reference")
         for i in 0..std.num.min(doc.objs.array_len(references), 100) {
             let one = doc.item(references, i)
@@ -1006,13 +1117,18 @@ priv fn Filler.what_signatures_say(l: Filler, mut doc: Document) -> str {
                 let list = doc.get(rules, "Fields")
                 let every = doc.objs.is_name(action, "All")
                 let but = doc.objs.is_name(action, "Exclude")
-                for name in l.touched {
-                    let named = false
-                    for k in 0..std.num.min(doc.objs.array_len(list), 10_000) {
-                        let part = text_up_to(doc.objs.bytes(doc.item(list, k)), 10_000)
-                        named = named || name == part || name.starts_with("$part.")
+                let names = name_map()
+                for k in 0..std.num.min(doc.objs.array_len(list), 100_000) {
+                    names.insert(text_up_to(doc.objs.bytes(doc.item(list, k)), 10_000), 0)
+                }
+                if !doc.spend(100 * (names.len() + touched)) {
+                    forbidden = true
+                    break
+                }
+                for f in 0..form.fields.len() {
+                    if l.touched[f] != UNTOUCHED {
+                        forbidden = forbidden || every || is_named(names, form.fields[f].name) != but
                     }
-                    forbidden = forbidden || every || named != but
                 }
             }
         }

@@ -211,17 +211,18 @@ priv fn Dress.border(d: Dress) -> f64 {
     if d.style == 'B' || d.style == 'I' { 2.0 * drawn } else { drawn }
 }
 
-/// The background and the edge.
-priv fn Dress.frame(d: Dress, mut out: Vec<u8>) {
+/// The background and the edge; with `cells` above 1 also the lines between them, which are part of the edge.
+priv fn Dress.frame(d: Dress, cells: u64, mut out: Vec<u8>) {
     if d.ground.len() > 0 {
         put(mut out, "q ")
         out.push_bytes(d.ground.view_of())
         put_rect(mut out, 0.0, 0.0, d.width, d.height)
         put(mut out, "f Q ")
     }
-    if d.edge.len() == 0 || d.line <= 0.0 {
+    if d.edge.len() == 0 {
         return
     }
+    // a width of 0 is the thinnest line there is
     put(mut out, "q ")
     out.push_bytes(d.edge.view_of())
     put_length(mut out, d.line)
@@ -247,7 +248,41 @@ priv fn Dress.frame(d: Dress, mut out: Vec<u8>) {
         return
     }
     put_rect(mut out, half, half, d.width - d.line, d.height - d.line)
+    let raised = d.style == 'B'
+    if raised || d.style == 'I' {
+        put(mut out, "S Q ")
+        // the sides that the light falls on, and those in the shade
+        d.shade(if raised { "1 g" } else { "0.5 g" }, true, mut out)
+        d.shade(if raised { "0.5 g" } else { "0.75 g" }, false, mut out)
+        return
+    }
+    if cells > 1 && cells.to_f64() < d.width {
+        for i in 1..cells {
+            let x = d.width * i.to_f64() / cells.to_f64()
+            for step in [(d.height - half, " m "), (half, " l ")] {
+                put_length(mut out, x)
+                put_length(mut out, step.0)
+                put(mut out, step.1)
+            }
+        }
+    }
     put(mut out, "S Q ")
+}
+
+/// One half of the inner edge that makes a field look raised or sunk: along the left and the top, or the other two sides.
+priv fn Dress.shade(d: Dress, colour: str, lit: bool, mut out: Vec<u8>) {
+    let t = d.line
+    let w = d.width
+    let h = d.height
+    put(mut out, "q $colour")
+    let a = if lit { (t, h - t) } else { (w - t, t) }
+    let b = if lit { (2.0 * t, h - 2.0 * t) } else { (w - 2.0 * t, 2.0 * t) }
+    for p in [(t, t), a, (w - t, h - t), (w - 2.0 * t, h - 2.0 * t), b, (2.0 * t, 2.0 * t)] {
+        put_length(mut out, p.0)
+        put_length(mut out, p.1)
+        put(mut out, if p.0 == t && p.1 == t { " m" } else { " l" })
+    }
+    put(mut out, " f Q ")
 }
 
 /// Sizes that are tried when the form leaves the size open, from the usual one down to the smallest that can be read.
@@ -312,7 +347,7 @@ priv fn lines_of(f: ValueFont, text: str, width: f64) -> Vec<Vec<u32>> {
 /// The content that shows `text`, and whether all of it fits.
 pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, bool) {
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(how.cells, mut out)
     if text.len() == 0 {
         put(mut out, "/Tx BMC EMC")
         return (out, true)
@@ -361,10 +396,13 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
     let base = if how.several { d.height - border - 1.0 - TALLEST_LETTER * size } else { (d.height - (f.rise + f.fall) * size) * 0.5 + f.fall * size }
     if how.cells > 0 {
         let cell = d.width / how.cells.to_f64()
+        // cells stay empty before a value that stands on the right or in the middle
+        let free = how.cells - std.num.min(rows[0].len(), how.cells)
+        let first = if how.side == 1 { free / 2 } else if how.side == 2 { free } else { 0 }
         for i in 0..rows[0].len() {
             let one: [u32; 1] = [rows[0][i]]
             put(mut out, "1 0 0 1")
-            put_length(mut out, cell * (i.to_f64() + 0.5) - f.width(one) * size * 0.5)
+            put_length(mut out, cell * ((first + i).to_f64() + 0.5) - f.width(one) * size * 0.5)
             put_length(mut out, base)
             put(mut out, " Tm ")
             f.put_line(one, mut out)
@@ -402,8 +440,12 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
 /// The content of a list: its options from the top, those that are chosen on a coloured ground. It is scrolled to the first
 /// of them.
 pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u64>, side: i64) -> (Vec<u8>, bool, u64) {
+    let marked: Vec<bool> = Vec.filled(options.len(), false)
+    for c in chosen {
+        marked[c] = true
+    }
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(0, mut out)
     let border = d.border()
     let size = if d.size == 0.0 { LARGEST_OPEN } else { d.size }
     let step = size * LEADING
@@ -417,7 +459,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
     put(mut out, "W n ")
     let last = std.num.min(first + shown + 1, options.len())
     for i in first..last {
-        if chosen.contains(i) {
+        if marked[i] {
             put(mut out, "0.6 0.757 0.855 rg ")
             put_rect(mut out, border, d.height - border - (i - first + 1).to_f64() * step, d.width - 2.0 * border, step)
             put(mut out, "f ")
@@ -456,7 +498,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
 /// widths are those of `4 5 6 7 8 H l n u`, or nothing but its frame when it is off.
 pub fn draw_mark(d: Dress, on: bool, radio: bool) -> Vec<u8> {
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(0, mut out)
     if !on {
         return out
     }
