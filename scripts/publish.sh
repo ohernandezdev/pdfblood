@@ -95,7 +95,7 @@ done
 # ---- PyPI ----
 step "PyPI"
 if [ -z "$wheels" ]; then echo "all files are out already"; else
-  echo "twine asks for the API token now. Paste it there: it is not shown, and is not kept"
+  echo "twine asks for a password or an API token now: paste the token of PyPI. It is not shown, and is not kept"
   mapfile -t files <<< "$wheels"
   # no settings from files, the keyring or the environment: the token comes from the prompt and from nowhere else
   run env -u TWINE_PASSWORD -u TWINE_USERNAME -u TWINE_REPOSITORY -u TWINE_REPOSITORY_URL PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring \
