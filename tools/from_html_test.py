@@ -37,7 +37,8 @@ class Page:
         source.write_text("<!doctype html><meta charset=utf-8><title>t</title>" + html, encoding="utf-8")
         run = subprocess.run([binary, "from-html", source, "-o", target, "--force"], capture_output=True, timeout=30)
         self.status, self.said = run.returncode, run.stderr.decode()
-        self.streams = plain(target.read_bytes()) if target.exists() else []
+        self.raw = target.read_bytes() if target.exists() else b""
+        self.streams = plain(self.raw)
         read = subprocess.run([binary, "text", target], capture_output=True, timeout=30)
         self.text = " ".join(read.stdout.decode().split())
         joined = b"\n".join(self.streams)
@@ -101,6 +102,26 @@ def main() -> None:
 
         p = Page(binary, folder, "<style>h2::before{content:'Part '}h1{text-transform:uppercase}</style><h1>a title</h1><h2>of <i>two</i> words</h2>", "bookmarks")
         p.check("they have the words of the headings as shown, without what the style sheet adds", b"/Title(A TITLE)" in p.content and b"/Title(of two words)" in p.content)
+
+        # e with a dot below and an accent has no character of its own, so the accent is a glyph by itself; so are the marks of Thai
+        p = Page(binary, folder, "<p lang=yo>Ẹ̀tọ́ ọmọ</p><p lang=th>ที่นี่ น้ำ</p><p dir=rtl lang=ar>فريقًا نفّذت</p>", "marks that are glyphs")
+        empty = {int(c, 16) for c in re.findall(rb"^<([0-9A-F]{4})><>$", p.content, re.M)}
+        shown = b"".join(re.findall(rb"/Span<</ActualText\(\)>>BDC\s*\((?:\\\\.|[^\\\\)])*\)", p.content, re.S))
+        p.check("every letter and mark is there", all(w in p.text for w in ("Ẹ̀tọ́ ọmọ", "ที่นี่", "فريقًا", "نفّذت")))
+        p.check("a glyph without text is marked so", not empty or bool(shown))
+
+        photo = (ROOT / "tests/paint/photo.jpg").read_bytes()
+        tile = (ROOT / "tests/paint/tile.png").read_bytes()
+        for name, data in (("jpg", photo), ("png", tile)):
+            (folder / f"good.{name}").write_bytes(data)
+            (folder / f"cut.{name}").write_bytes(data[: len(data) * 2 // 3])
+            (folder / f"broken.{name}").write_bytes(data[:40] + b"\0" * 40)
+            p = Page(binary, folder, f"<img src=good.{name}>", f"good {name}")
+            p.check("it goes in without a word", p.status == 0 and not p.said and b"/Subtype/Image" in p.content + p.raw)
+            p = Page(binary, folder, f"<img src=cut.{name}>", f"cut {name}")
+            p.check("what is left of it is shown, and it is said", p.status == 6 and "damaged; what can be read" in p.said and b"/Subtype/Image" in p.content + p.raw)
+            p = Page(binary, folder, f"<img src=broken.{name}>", f"broken {name}")
+            p.check("it is said to be lost", p.status == 6 and "is damaged" in p.said and b"/Subtype/Image" not in p.content + p.raw)
 
         p = Page(binary, folder, "<p style='font-family:\"No Such Font\"'>a &#x10F123;</p>", "a character no font has")
         p.check("it is said", "U+10F123" in p.said and p.status == 6)

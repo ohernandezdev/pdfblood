@@ -74,7 +74,7 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
             known = true
         }
     }
-    let d = loader.bytes(images.resources[i])
+    let d = images.file(loader, image)
     let turn: u32 = 1
     if images.kinds[i] == .Jpeg && jpeg_head(d) is .Some(h) {
         turn = h.turn
@@ -82,6 +82,9 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
     if !known {
         if images.kinds[i] == .Png {
             num = p.add_png(d)
+            if num != 0 && p.partial_png {
+                notes.add(.Lost, "the picture ${loader.name(images.resources[i])} is damaged; what can be read of it is shown", "", 0)
+            }
         } else if images.kinds[i] == .Jpeg {
             num = p.add_jpeg(d)
         }
@@ -222,11 +225,17 @@ pub fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
     // the rows with a byte for the filter of each; an interlaced picture has seven small ones instead
     let want = if h.interlaced { laced_size(h, channels) } else { (row + 1) * h.height.to_u64() }
     let raw: Vec<u8> = []
-    let _ = pdfblood.flate_decode(parts.data, want, mut raw)
+    let whole = pdfblood.flate_decode(parts.data, want, mut raw) == pdfblood.DECODE_CHECKED && raw.len() == want
     if raw.len() == 0 {
         return 0
     }
-    let whole = raw.len() == want
+    if whole && !h.interlaced {
+        // there are five filters
+        for y in 0..h.height.to_u64() {
+            whole = whole && raw[y * (row + 1)] <= 4
+        }
+    }
+    p.partial_png = !whole
     let palette = parts.palette.len() / 3
     if h.color == 3 && palette == 0 {
         return 0

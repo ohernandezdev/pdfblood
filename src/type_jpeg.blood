@@ -1,0 +1,834 @@
+// Whether a JPEG file is whole. A PDF takes the file as it is, so what is wrong with it would be wrong in the PDF.
+//
+// The codes of every pass are read once, without computing a sample. Where they break off, the file is mended: a pass over all of
+// the picture goes on with blocks that change nothing, and a pass that refines is left out. Rules are those of ITU-T T.81.
+namespace pdfblood.html
+
+/// What a look through a JPEG file found.
+pub struct JpegCheck {
+    /// False when nothing of it can be shown.
+    good: bool = false
+    /// Where the picture ends in the file. What follows, such as smaller copies that cameras add, is not needed.
+    end: u64 = 0
+    /// The mended file, empty when the file itself is good up to `end`.
+    mended: Vec<u8> = []
+    /// JpegPart of the picture is missing.
+    partial: bool = false
+}
+
+/// The codes of a table. `quick` has for the next 10 bits `length << 8 | symbol`, 0 where the code is longer or there is none.
+priv struct CodeBook {
+    there: bool = false
+    quick: Vec<u16> = []
+    /// For the next 10 bits, what a coefficient of a plain pass takes: `steps << 8 | bits`, with 128 steps for the end of a block.
+    leap: Vec<u16> = []
+    /// For each length, the first code after those of that length, moved to 16 bits, and what to add to a code for its symbol.
+    above: [u32; 17] = [0u32; 17]
+    shift: [i32; 17] = [0i32; 17]
+    symbols: Vec<u8> = []
+    /// No symbol is above 15, as for the first coefficient.
+    low: bool = false
+    /// The code and length of symbol 0, length 0 when it has none.
+    zero: u32 = 0
+    zero_length: u32 = 0
+}
+
+/// None when the table contradicts itself.
+priv fn code_book(counts: [u8], symbols: [u8]) -> Option<CodeBook> {
+    let b = CodeBook { there: true, quick: Vec.filled(1024, 0u16), leap: Vec.filled(1024, 0u16), symbols: symbols.to_vec(), low: true }
+    let code: u32 = 0
+    let next: u64 = 0
+    for n in 1u64..17 {
+        code <<= 1
+        b.shift[n] = next.to_i32() - code.to_i32()
+        for _ in 0..counts[n - 1].to_u64() {
+            // a code of ones only is not allowed, nor is one too many
+            if code + 1 >= (1u32 << n.to_u32()) {
+                return .None
+            }
+            let s = symbols[next].to_u32()
+            if s > 15 {
+                b.low = false
+            }
+            if s == 0 {
+                b.zero = code
+                b.zero_length = n.to_u32()
+            }
+            if n <= 10 {
+                let from = (code << (10 - n.to_u32())).to_u64()
+                let steps: u32 = if s == 0 { 128 } else { (s >> 4) + 1 }
+                for k in from..from + (1u64 << (10 - n.to_u32())) {
+                    b.quick[k] = ((n.to_u32() << 8) | s).to_u16()
+                    b.leap[k] = ((steps << 8) | (n.to_u32() + (s & 15))).to_u16()
+                }
+            }
+            code += 1
+            next += 1
+        }
+        b.above[n] = code << (16 - n.to_u32())
+    }
+    .Some(b)
+}
+
+priv struct JpegPart {
+    id: u8
+    h: u64
+    v: u64
+    /// Blocks that hold the picture, and blocks in a row with the padding of whole units.
+    across: u64 = 0
+    down: u64 = 0
+    stride: u64 = 0
+    rows: u64 = 0
+    /// For each block, a bit for each coefficient that is not zero so far. Only for files with several passes.
+    filled: Vec<u64> = []
+    /// For each coefficient, how many low bits are still to come, 255 when nothing has come.
+    left: [u8; 64] = [255u8; 64]
+}
+
+/// One of the parts in a pass.
+@derive(Copy)
+priv struct Share {
+    part: u64
+    dc: u64
+    ac: u64
+}
+
+@derive(Copy)
+priv struct Bits {
+    at: u64 = 0
+    bits: u64 = 0
+    count: u32 = 0
+    /// Bytes of data taken in, and bits after the end that are not there.
+    taken: u64 = 0
+    lent: u32 = 0
+}
+
+/// Takes in bytes until at least 33 bits are there. After the end come zeros.
+@inline
+priv fn Bits.fill(mut r: Bits, d: [u8]) {
+    if r.count > 32 {
+        return
+    }
+    if r.at + 4 <= d.len() {
+        let w = (d[r.at].to_u32() << 24) | (d[r.at + 1].to_u32() << 16) | (d[r.at + 2].to_u32() << 8) | d[r.at + 3].to_u32()
+        // none of the four is 255
+        if std.u32.wrapping_sub(w ^ 0xffffffff, 0x01010101) & w & 0x80808080 == 0 {
+            r.bits = (r.bits << 32) | w.to_u64()
+            r.count += 32
+            r.at += 4
+            r.taken += 4
+            return
+        }
+    }
+    r.fill_slowly(d)
+}
+
+priv fn Bits.fill_slowly(mut r: Bits, d: [u8]) {
+    while r.count <= 48 {
+        let b: u64 = 0
+        if r.at < d.len() && d[r.at] != 0xff {
+            b = d[r.at].to_u64()
+            r.at += 1
+            r.taken += 1
+        } else if r.at + 1 < d.len() && d[r.at + 1] == 0 {
+            b = 0xff
+            r.at += 2
+            r.taken += 1
+        } else {
+            r.lent += 8
+        }
+        r.bits = (r.bits << 8) | b
+        r.count += 8
+    }
+}
+
+/// The next `n` bits, 16 at most.
+@inline
+priv fn Bits.take(mut r: Bits, d: [u8], n: u32) -> u32 {
+    r.fill(d)
+    r.count -= n
+    ((r.bits >> r.count) & ((1u64 << n) - 1)).to_u32()
+}
+
+/// More was read than there is.
+@inline
+priv fn Bits.over(r: Bits) -> bool {
+    r.lent > r.count
+}
+
+/// Bits read since the start of the piece.
+priv fn Bits.used(r: Bits) -> u64 {
+    r.taken * 8 + r.lent.to_u64() - r.count.to_u64()
+}
+
+/// The next symbol, 256 when the bits are no code.
+@inline
+priv fn Bits.symbol(mut r: Bits, d: [u8], b: CodeBook) -> u32 {
+    r.fill(d)
+    let e = b.quick[(r.bits >> (r.count - 10)) & 1023].to_u32()
+    if e != 0 {
+        r.count -= e >> 8
+        return e & 255
+    }
+    let next = ((r.bits >> (r.count - 16)) & 0xffff).to_u32()
+    for n in 11u64..17 {
+        if next < b.above[n] {
+            r.count -= n.to_u32()
+            return b.symbols[((next >> (16 - n.to_u32())).to_i32() + b.shift[n]).to_u64()].to_u32()
+        }
+    }
+    256
+}
+
+priv struct Checker {
+    out: Vec<u8> = []
+    /// `out` is in use, for the file is no longer taken as it is.
+    mending: bool = false
+    partial: bool = false
+    parts: Vec<JpegPart> = []
+    many_passes: bool = false
+    dc: Vec<CodeBook> = [CodeBook {}, CodeBook {}, CodeBook {}, CodeBook {}]
+    ac: Vec<CodeBook> = [CodeBook {}, CodeBook {}, CodeBook {}, CodeBook {}]
+    tables: [bool; 4] = [false; 4]
+    quants: Vec<u8> = []
+    interval: u64 = 0
+    units_across: u64 = 0
+    units_down: u64 = 0
+    /// Blocks that may still be looked at, so that a small file cannot ask for endless passes.
+    work: u64 = 0
+    shown: bool = false
+    /// How long the new file was before the segment or pass that is being read.
+    safe: u64 = 0
+}
+
+/// How often all blocks of a picture may be gone through. Encoders make some ten passes.
+priv const MOST_PASSES: u64 = 64
+
+/// From here on the file is written anew.
+priv fn Checker.mend(mut c: Checker, d: [u8], upto: u64) {
+    if !c.mending {
+        c.mending = true
+        c.out = Vec.with_capacity(d.len() + 1024)
+        c.out.push_bytes(d[0..upto])
+    }
+}
+
+priv fn Checker.keep(mut c: Checker, d: [u8], from: u64, to: u64) {
+    if c.mending {
+        c.out.push_bytes(d[from..to])
+    }
+}
+
+/// Where the next marker begins, or the end. Its fill bytes come before it.
+priv fn next_marker(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i + 1 < d.len() {
+        if d[i] == 0xff && d[i + 1] != 0 && d[i + 1] != 0xff {
+            return i
+        }
+        i += 1
+    }
+    d.len()
+}
+
+pub fn check_jpeg(d: [u8]) -> JpegCheck {
+    let c = Checker {}
+    let i: u64 = 2
+    loop {
+        let at = next_marker(d, i)
+        // bytes of 255 before a marker are allowed, others are not
+        for k in i..at {
+            if d[k] != 0xff || at == d.len() {
+                c.mend(d, i)
+                break
+            }
+        }
+        if at == d.len() || d[at + 1] == 0xd9 {
+            if at == d.len() {
+                c.mend(d, i)
+                c.out.push(0xff)
+                c.out.push(0xd9)
+            } else {
+                c.keep(d, at, at + 2)
+            }
+            let whole = c.shown
+            for p in c.parts {
+                if p.left[0] == 255 {
+                    c.partial = true
+                }
+            }
+            return JpegCheck { good: whole, end: if at == d.len() { at } else { at + 2 }, mended: if c.mending { c.out } else { [] }, partial: c.partial }
+        }
+        c.safe = if c.mending { c.out.len() } else { at }
+        let mark = d[at + 1]
+        if mark == 1 || mark >= 0xd0 && mark <= 0xd8 {
+            // a mark of a pass outside of one says nothing
+            c.mend(d, at)
+            i = at + 2
+            continue
+        }
+        let len = pdfblood.fonts.u16_at(d, at + 2).to_u64()
+        if len < 2 || at + 2 + len > d.len() {
+            // cut within a segment: it ends here
+            return c.stop(d, at)
+        }
+        let body = d[at + 4..at + 2 + len]
+        i = at + 2 + len
+        if mark == 0xda {
+            match c.scan(d, at, body) {
+                .Some(next) => i = next
+                .None => return c.stop(d, at)
+            }
+            continue
+        }
+        let good = if mark == 0xc4 {
+            c.read_codes(body)
+        } else if mark == 0xdb {
+            c.read_quants(body)
+        } else if mark == 0xdd {
+            c.interval = pdfblood.fonts.u16_at(body, 0).to_u64()
+            body.len() == 2
+        } else if mark >= 0xc0 && mark <= 0xc2 {
+            c.parts.len() == 0 && c.read_frame(body, mark == 0xc2)
+        } else {
+            // other ways to code are not for readers of PDF; the rest says nothing about the picture
+            !(mark > 0xc2 && mark <= 0xcf)
+        }
+        if !good {
+            return c.stop(d, at)
+        }
+        let known = mark >= 0xc0 && mark <= 0xc4 || mark == 0xdb || mark == 0xdd || mark >= 0xe0 && mark <= 0xef || mark == 0xfe
+        if !known || mark == 0xe0 && len >= 9 && std.bytes.eq(body[0..5], b"JFIF\x00") && body[5] != 1 {
+            // Not known to readers, or to be of a version that there is not. If it was one that matters, a pass will miss it.
+            c.mend(d, at)
+            continue
+        }
+        c.keep(d, at, i)
+    }
+}
+
+/// Ends the file before what starts at `at`, since nothing after it can be trusted.
+priv fn Checker.stop(mut c: Checker, d: [u8], at: u64) -> JpegCheck {
+    if !c.shown {
+        return JpegCheck {}
+    }
+    c.go_back(d, at)
+    c.out.push(0xff)
+    c.out.push(0xd9)
+    JpegCheck { good: true, end: at, mended: std.mem.take(mut c.out), partial: true }
+}
+
+priv fn Checker.read_codes(mut c: Checker, body: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 17 <= body.len() {
+        let sum: u64 = 0
+        for k in 1u64..17 {
+            sum += body[i + k].to_u64()
+        }
+        let which = (body[i] & 15).to_u64()
+        if body[i] > 0x1f || which > 3 || sum > 256 || i + 17 + sum > body.len() {
+            return false
+        }
+        // one that contradicts itself does harm only where it is used
+        let made = CodeBook {}
+        if code_book(body[i + 1..i + 17], body[i + 17..i + 17 + sum]) is .Some(b) {
+            made = b
+        }
+        if body[i] >= 16 {
+            c.ac[which] = made
+        } else {
+            c.dc[which] = made
+        }
+        i += 17 + sum
+    }
+    i == body.len()
+}
+
+priv fn Checker.read_quants(mut c: Checker, body: [u8]) -> bool {
+    let i: u64 = 0
+    while i < body.len() {
+        let size: u64 = if body[i] >> 4 == 1 { 128 } else { 64 }
+        if body[i] > 0x1f || body[i] & 15 > 3 || i + 1 + size > body.len() {
+            return false
+        }
+        c.tables[(body[i] & 15).to_u64()] = true
+        i += 1 + size
+    }
+    true
+}
+
+priv fn Checker.read_frame(mut c: Checker, body: [u8], many_passes: bool) -> bool {
+    let n = pdfblood.fonts.u8_at(body, 5).to_u64()
+    if n == 0 || n > 4 || body.len() != 6 + 3 * n || body[0] != 8 {
+        return false
+    }
+    let height = pdfblood.fonts.u16_at(body, 1).to_u64()
+    let width = pdfblood.fonts.u16_at(body, 3).to_u64()
+    let h_most: u64 = 1
+    let v_most: u64 = 1
+    for k in 0..n {
+        let s = body[7 + 3 * k]
+        let p = JpegPart { id: body[6 + 3 * k], h: (s >> 4).to_u64(), v: (s & 15).to_u64() }
+        if p.h == 0 || p.h > 4 || p.v == 0 || p.v > 4 || body[8 + 3 * k] > 3 {
+            return false
+        }
+        h_most = std.num.max(h_most, p.h)
+        v_most = std.num.max(v_most, p.v)
+        c.quants.push(body[8 + 3 * k])
+        c.parts.push(p)
+    }
+    c.many_passes = many_passes
+    c.units_across = (width + 8 * h_most - 1) / (8 * h_most)
+    c.units_down = (height + 8 * v_most - 1) / (8 * v_most)
+    let blocks: u64 = 0
+    for k in 0..n {
+        let h = c.parts[k].h
+        let v = c.parts[k].v
+        c.parts[k].across = ((width * h + h_most - 1) / h_most + 7) / 8
+        c.parts[k].down = ((height * v + v_most - 1) / v_most + 7) / 8
+        c.parts[k].stride = c.units_across * h
+        c.parts[k].rows = c.units_down * v
+        blocks += c.parts[k].stride * c.parts[k].rows
+    }
+    c.work = blocks * MOST_PASSES
+    true
+}
+
+/// Goes through a pass whose head begins at `at`, and gives where the file goes on. None when the head is of no use and there is
+/// nothing that could stand for the pass.
+priv fn Checker.scan(mut c: Checker, d: [u8], at: u64, head: [u8]) -> Option<u64> {
+    let n = pdfblood.fonts.u8_at(head, 0).to_u64()
+    let data = at + 4 + head.len()
+    if n == 0 || n > c.parts.len() || head.len() != 4 + 2 * n {
+        return .None
+    }
+    let first = head[1 + 2 * n].to_u64()
+    let last = head[2 + 2 * n].to_u64()
+    let before = (head[3 + 2 * n] >> 4).to_u32()
+    let low = (head[3 + 2 * n] & 15).to_u32()
+    let shares: Vec<Share> = []
+    let in_unit: u64 = 0
+    // whether the pass fits what came before it
+    let fits = if c.many_passes { last < 64 && first <= last && (first > 0 || last == 0) && (first == 0 || n == 1) && low < 14 && (before == 0 || before == low + 1) } else { first == 0 && last == 63 && before == 0 && low == 0 }
+    for k in 0..n {
+        let part = c.parts.len()
+        for q in 0..c.parts.len() {
+            if c.parts[q].id == head[1 + 2 * k] && part == c.parts.len() {
+                part = q
+            }
+        }
+        if part == c.parts.len() {
+            return .None
+        }
+        for s in shares {
+            if s.part == part {
+                return .None
+            }
+        }
+        let t = head[2 + 2 * k]
+        let share = Share { part, dc: (t >> 4).to_u64(), ac: (t & 15).to_u64() }
+        if share.dc > 3 || share.ac > 3 || !c.tables[c.quants[part].to_u64()] {
+            return .None
+        }
+        let needs_dc = first == 0 && before == 0
+        let needs_ac = last > 0
+        fits = fits && (!needs_dc || c.dc[share.dc].there && c.dc[share.dc].low) && (!needs_ac || c.ac[share.ac].there)
+        if fits {
+            for q in first..last + 1 {
+                let was = c.parts[part].left[q]
+                fits = fits && (if before == 0 { was == 255 } else { was.to_u32() == before })
+            }
+            fits = fits && (first == 0 || c.parts[part].left[0] != 255)
+        }
+        in_unit += c.parts[part].h * c.parts[part].v
+        shares.push(share)
+    }
+    let units = if n == 1 { c.parts[shares[0].part].across * c.parts[shares[0].part].down } else { c.units_across * c.units_down }
+    let blocks = if n == 1 { units } else { units * in_unit }
+    if n > 1 && in_unit > 10 || !fits || blocks > c.work {
+        // a pass that does not fit is left out, if the picture can do without
+        if !c.shown {
+            return .None
+        }
+        return .Some(c.leave_out(d, at, data))
+    }
+    c.work -= blocks
+    let fills = first == 0 && before == 0
+    let all = c.interval
+    if all == 0 {
+        all = units
+    }
+    let done: u64 = 0
+    let from = data
+    let restart: u64 = 0
+    // what is good so far is kept up to here
+    let kept = at
+    if c.many_passes && last > 0 && c.parts[shares[0].part].filled.len() == 0 {
+        let p = shares[0].part
+        c.parts[p].filled = Vec.filled(c.parts[p].stride * c.parts[p].rows, 0u64)
+    }
+    loop {
+        let count = std.num.min(all, units - done)
+        let r = Bits { at: from }
+        let (good, used) = if !c.many_passes { c.plain(d, mut r, shares, count) } else if first == 0 { c.first_value(d, mut r, shares, count, before != 0) } else { c.finer(d, mut r, shares[0], done, count, first, last, before != 0) }
+        if good < count {
+            c.partial = true
+            if !fills {
+                return .Some(c.leave_out(d, at, data))
+            }
+            if !c.can_fill(shares, done + good, units) {
+                return .None
+            }
+            // the good bits, and then blocks that change nothing
+            c.mend(d, kept)
+            c.keep(d, kept, from)
+            let w = BitWriter {}
+            w.repeat(d, from, used, mut c.out)
+            c.write_still(shares, count - good, mut w)
+            w.end(mut c.out)
+        }
+        done += count
+        let next = next_marker(d, if good < count { r.at } else { r.at_byte(d, from) })
+        let ends = if good < count { kept } else { r.at_byte(d, from) }
+        if good == count {
+            // bytes that no block uses are left out
+            let extra = false
+            for k in ends..next {
+                extra = extra || d[k] != 0xff
+            }
+            if extra {
+                c.mend(d, kept)
+                c.keep(d, kept, ends)
+                kept = next
+            }
+        } else {
+            kept = next
+        }
+        if done == units {
+            if c.mending {
+                c.keep(d, kept, next)
+            }
+            let after = skip_restarts(d, next)
+            if after != next {
+                // there is data for more than the picture
+                c.mend(d, next)
+                c.partial = true
+            }
+            c.shown = true
+            for s in shares {
+                for q in first..last + 1 {
+                    c.parts[s.part].left[q] = low.to_u8()
+                }
+            }
+            return .Some(after)
+        }
+        let mark = 0xd0 + (restart % 8).to_u8()
+        restart += 1
+        if next + 1 < d.len() && d[next + 1] == mark {
+            from = next + 2
+            continue
+        }
+        // the mark that has to come is not there: what follows cannot be placed
+        c.partial = true
+        if !fills {
+            return .Some(c.leave_out(d, at, data))
+        }
+        if !c.can_fill(shares, done, units) {
+            return .None
+        }
+        c.mend(d, kept)
+        c.keep(d, kept, next)
+        restart -= 1
+        while done < units {
+            c.out.push(0xff)
+            c.out.push(0xd0 + (restart % 8).to_u8())
+            restart += 1
+            let some = std.num.min(all, units - done)
+            let w = BitWriter {}
+            c.write_still(shares, some, mut w)
+            w.end(mut c.out)
+            done += some
+        }
+        c.shown = true
+        for s in shares {
+            for q in first..last + 1 {
+                c.parts[s.part].left[q] = low.to_u8()
+            }
+        }
+        return .Some(skip_restarts(d, next))
+    }
+}
+
+/// Whether a pass can be filled up after `good` units: something of the picture has to be there, and codes for a still block.
+priv fn Checker.can_fill(c: Checker, shares: Vec<Share>, good: u64, units: u64) -> bool {
+    for s in shares {
+        if c.dc[s.dc].zero_length == 0 || !c.many_passes && c.ac[s.ac].zero_length == 0 {
+            return false
+        }
+    }
+    good * 100 >= units
+}
+
+/// The next marker that does not belong to the data of a pass.
+priv fn skip_restarts(d: [u8], from: u64) -> u64 {
+    let i = next_marker(d, from)
+    while i + 1 < d.len() && d[i + 1] >= 0xd0 && d[i + 1] <= 0xd7 {
+        i = next_marker(d, i + 2)
+    }
+    i
+}
+
+priv fn Checker.leave_out(mut c: Checker, d: [u8], at: u64, data: u64) -> u64 {
+    c.go_back(d, at)
+    c.partial = true
+    skip_restarts(d, data)
+}
+
+/// Forgets what has been written of the segment or pass that begins at `at`.
+priv fn Checker.go_back(mut c: Checker, d: [u8], at: u64) {
+    c.mend(d, at)
+    c.out.truncate(c.safe)
+}
+
+/// Where the byte after the last one used begins.
+priv fn Bits.at_byte(r: Bits, d: [u8], from: u64) -> u64 {
+    // whole bytes that were taken in and not used
+    let back = ((r.count - std.num.min(r.count, r.lent)) / 8).to_u64()
+    let i = r.at
+    while back > 0 && i > from {
+        i -= if i >= from + 2 && d[i - 1] == 0 && d[i - 2] == 0xff { 2 } else { 1 }
+        back -= 1
+    }
+    i
+}
+
+/// A plain pass, which has all of each block. Gives how many units are good, and the bits they take.
+priv fn Checker.plain(c: Checker, d: [u8], mut r: Bits, shares: Vec<Share>, count: u64) -> (u64, u64) {
+    // the tables of each block of a unit
+    let dcs: Vec<u64> = []
+    let acs: Vec<u64> = []
+    for s in shares {
+        let blocks = if shares.len() == 1 { 1u64 } else { c.parts[s.part].h * c.parts[s.part].v }
+        for _ in 0..blocks {
+            dcs.push(s.dc)
+            acs.push(s.ac)
+        }
+    }
+    for unit in 0..count {
+        let start = r
+        for b in 0..dcs.len() {
+            let s = r.symbol(d, c.dc[dcs[b]])
+            if s > 15 {
+                return (unit, start.used())
+            }
+            if s > 0 {
+                let _ = r.take(d, s)
+            }
+            if !c.ac[acs[b]].rest_of_block(d, mut r) {
+                return (unit, start.used())
+            }
+        }
+        if r.over() {
+            return (unit, start.used())
+        }
+    }
+    (count, r.used())
+}
+
+/// The coefficients of a block after the first, of which only the lengths matter here.
+@inline
+priv fn CodeBook.rest_of_block(b: CodeBook, d: [u8], mut r: Bits) -> bool {
+    let k: u32 = 1
+    while k < 64 {
+        r.fill(d)
+        let e = b.leap[(r.bits >> (r.count - 10)) & 1023].to_u32()
+        if e != 0 {
+            r.count -= e & 255
+            k += e >> 8
+            continue
+        }
+        let s = r.symbol(d, b)
+        if s > 255 {
+            return false
+        }
+        if s == 0 {
+            return true
+        }
+        if s & 15 != 0 {
+            let _ = r.take(d, s & 15)
+        }
+        k += (s >> 4) + 1
+    }
+    k == 64 || k >= 128
+}
+
+/// The first value of each block in a file with several passes, or one more bit of it.
+priv fn Checker.first_value(c: Checker, d: [u8], mut r: Bits, shares: Vec<Share>, count: u64, more: bool) -> (u64, u64) {
+    let dcs: Vec<u64> = []
+    for s in shares {
+        let blocks = if shares.len() == 1 { 1u64 } else { c.parts[s.part].h * c.parts[s.part].v }
+        for _ in 0..blocks {
+            dcs.push(s.dc)
+        }
+    }
+    for unit in 0..count {
+        let start = r
+        for k in dcs {
+            if more {
+                let _ = r.take(d, 1)
+                continue
+            }
+            let s = r.symbol(d, c.dc[k])
+            if s > 15 {
+                return (unit, start.used())
+            }
+            if s > 0 {
+                let _ = r.take(d, s)
+            }
+        }
+        if r.over() {
+            return (unit, start.used())
+        }
+    }
+    (count, r.used())
+}
+
+/// A pass over coefficients `first..=last` of one part, from its block number `done`.
+priv fn Checker.finer(mut c: Checker, d: [u8], mut r: Bits, share: Share, done: u64, count: u64, first: u64, last: u64, more: bool) -> (u64, u64) {
+    let p = share.part
+    let across = c.parts[p].across
+    let stride = c.parts[p].stride
+    // blocks for which nothing new comes
+    let quiet: u64 = 0
+    let band = (if last == 63 { 0xffffffffffffffffu64 } else { (1u64 << (last + 1).to_u32()) - 1 }) & ~((1u64 << first.to_u32()) - 1)
+    for unit in 0..count {
+        let i = done + unit
+        let at = i / across * stride + i % across
+        let mask = c.parts[p].filled[at]
+        let k = first
+        if quiet == 0 {
+            while k <= last {
+                let s = r.symbol(d, c.ac[share.ac])
+                if s > 255 {
+                    return (unit, 0)
+                }
+                let run = (s >> 4).to_u64()
+                let size = s & 15
+                if size == 0 && run < 15 {
+                    quiet = 1u64 << run.to_u32()
+                    if run > 0 {
+                        quiet += r.take(d, run.to_u32()).to_u64()
+                    }
+                    break
+                }
+                if !more {
+                    if size > 0 {
+                        let _ = r.take(d, size)
+                    }
+                    k += run
+                    if k > last {
+                        return (unit, 0)
+                    }
+                    if size > 0 {
+                        mask |= 1u64 << k.to_u32()
+                    }
+                    k += 1
+                    continue
+                }
+                if size > 1 {
+                    return (unit, 0)
+                }
+                if size == 1 {
+                    let _ = r.take(d, 1)
+                }
+                // over `run` zeros; what is not zero has a bit each
+                while k <= last {
+                    if mask >> k.to_u32() & 1 == 1 {
+                        let _ = r.take(d, 1)
+                    } else if run == 0 {
+                        break
+                    } else {
+                        run -= 1
+                    }
+                    k += 1
+                }
+                if size == 1 {
+                    if k > last {
+                        return (unit, 0)
+                    }
+                    mask |= 1u64 << k.to_u32()
+                }
+                k += 1
+            }
+        }
+        if quiet > 0 {
+            quiet -= 1
+            if more && k <= last {
+                let rest = mask & band & ~((1u64 << k.to_u32()) - 1)
+                while rest != 0 {
+                    let _ = r.take(d, 1)
+                    rest &= rest - 1
+                }
+            }
+        }
+        c.parts[p].filled[at] = mask
+        if r.over() {
+            return (unit, 0)
+        }
+    }
+    (count, r.used())
+}
+
+/// Codes for `units` units that look like the last good one.
+priv fn Checker.write_still(mut c: Checker, shares: Vec<Share>, units: u64, mut w: BitWriter) {
+    for _ in 0..units {
+        for s in shares {
+            let blocks = if shares.len() == 1 { 1u64 } else { c.parts[s.part].h * c.parts[s.part].v }
+            for _ in 0..blocks {
+                w.put(c.dc[s.dc].zero, c.dc[s.dc].zero_length, mut c.out)
+                if !c.many_passes {
+                    w.put(c.ac[s.ac].zero, c.ac[s.ac].zero_length, mut c.out)
+                }
+            }
+        }
+    }
+}
+
+priv struct BitWriter {
+    bits: u64 = 0
+    count: u32 = 0
+}
+
+priv fn BitWriter.put(mut w: BitWriter, code: u32, n: u32, mut out: Vec<u8>) {
+    w.bits = ((w.bits << n) | code.to_u64()) & 0xffffffff
+    w.count += n
+    while w.count >= 8 {
+        w.count -= 8
+        let b = ((w.bits >> w.count) & 255).to_u8()
+        out.push(b)
+        if b == 0xff {
+            out.push(0)
+        }
+    }
+}
+
+/// Copies the first `n` bits of the data from `from` on.
+priv fn BitWriter.repeat(mut w: BitWriter, d: [u8], from: u64, n: u64, mut out: Vec<u8>) {
+    let i = from
+    for _ in 0..n / 8 {
+        w.put(d[i].to_u32(), 8, mut out)
+        i += if d[i] == 0xff { 2 } else { 1 }
+    }
+    let rest = (n % 8).to_u32()
+    if rest > 0 {
+        w.put(d[i].to_u32() >> (8 - rest), rest, mut out)
+    }
+}
+
+/// Fills the last byte with ones.
+priv fn BitWriter.end(mut w: BitWriter, mut out: Vec<u8>) {
+    if w.count > 0 {
+        let n = 8 - w.count
+        w.put((1u32 << n) - 1, n, mut out)
+    }
+}
