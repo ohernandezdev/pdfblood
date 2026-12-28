@@ -109,7 +109,7 @@ module.exports = (place) => {
   function compiled () {
     compiling ??= (async () => await place.compile())().catch((error) => {
       compiling = null
-      throw error
+      throw new PdfbloodError(`pdfblood.wasm cannot be loaded: ${error instanceof Error ? error.message : error}`, 'missing_program', null, { cause: error })
     })
     return compiling
   }

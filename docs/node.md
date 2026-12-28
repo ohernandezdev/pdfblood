@@ -609,7 +609,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 | `error.code` | |
 |---|---|
-| `missing_program` | the package with the program was not installed or not taken along; the message says what to do |
+| `missing_program` | the package with the program, or in browsers the module, was not installed or not taken along; the message says what to do |
 | `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission. `pdfblood/wasm` needs none |
 
 ## In browsers and on the edge
@@ -632,17 +632,8 @@ export default {
 }
 ```
 
-**Next.js** needs nothing either, in a route with `runtime = 'edge'`. **webpack** neither. **Vite** builds without a setting; its server for developing
-must leave the package as it is:
-
-<!-- see: scripts/package_test_places.sh -->
-```js
-import { defineConfig } from 'vite'
-
-export default defineConfig({ optimizeDeps: { exclude: ['pdfblood'] } })
-```
-
-**esbuild** for browsers does not take the module along: copy `node_modules/pdfblood/wasm/pdfblood.wasm` beside the bundle.
+**Next.js** needs nothing either, in a route with `runtime = 'edge'`, nor do **webpack** and **Vite 8**. The development server of older versions of Vite needs
+`optimizeDeps: { exclude: ['pdfblood'] }` in `vite.config.js`. **esbuild** for browsers does not take the module along: copy `pdfblood.wasm` from the folder `wasm` of the package beside the bundle.
 
 What is different there:
 

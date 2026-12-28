@@ -78,7 +78,7 @@ export async function GET() { return new Response(await fromHtml('<h1>Invoice 17
 EOF
   cp -r "$work/next" "$work/next-webpack"
   # as the docs have it, but with the output that is packed
-  sed -n '/^export default {$/,/^}$/{/outputFileTracingIncludes\|^[}e]/p}' "$root/docs/node.md" | sed "s/^export default {/&\n  output: 'standalone',/" > next.config.mjs
+  sed -n '/^export default {$/,/^}$/{/outputFileTracingIncludes\|^[}e]/p}' "$root/docs/node.md" | sed '/^}$/q' | sed "s/^export default {/&\n  output: 'standalone',/" > next.config.mjs
   grep -q 'outputFileTracingIncludes' next.config.mjs
   npx next build > build.log 2>&1 || { cat build.log; return 1; }
   cp -r .next/standalone "$work/next-alone"
@@ -122,9 +122,6 @@ try_browser() {
   echo "import { fromHtml, open } from 'pdfblood'
     ;(async () => { const pdf = await open(await fromHtml('<h1>Invoice 17</h1>')); return await pdf.page(1).extractText() })().catch(String).then((text) => { document.body.textContent = text })" > main.js
   echo '<!doctype html><body><script type="module" src="/main.js"></script>' > index.html
-  # as the docs have it
-  sed -n '/^import { defineConfig } from .vite.$/,/^```$/{/^```$/!p}' "$root/docs/node.md" > vite.config.mjs
-  grep -q optimizeDeps vite.config.mjs
   npx vite build --outDir vite > build.log 2>&1 || { cat build.log; return 1; }
   npx webpack --mode production --entry ./main.js --output-path "$PWD/webpack" > build.log 2>&1 || { cat build.log; return 1; }
   npx esbuild main.js --bundle --format=esm --log-level=error --outfile=esbuild/main.js
@@ -135,6 +132,10 @@ try_browser() {
   local one
   for one in vite webpack esbuild; do looks "$one" python3 -I -m http.server --bind 127.0.0.1 --directory "$one" "$browser"; done
   looks "Vite while developing" npx vite --host 127.0.0.1 --port "$browser" --strictPort
+  # with the setting that the docs have for it
+  npm install vite@7 > /dev/null
+  echo "export default { $(grep -o "optimizeDeps: { exclude: \['pdfblood'\] }" "$root/docs/node.md") }" > vite.config.mjs
+  looks "Vite 7 while developing" npx vite --host 127.0.0.1 --port "$browser" --strictPort
 }
 looks() { # WHAT COMMAND...
   setsid "${@:2}" > "$work/log-$browser" 2>&1 &

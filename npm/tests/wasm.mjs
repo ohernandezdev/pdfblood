@@ -182,7 +182,7 @@ let failed = 0
   }
   const lib = make({ pages: 100, most: 1 << 30, compile })
   const invoice = own['A3-invoice.pdf']
-  const first = await lib.open(invoice).then(() => 'no error', (error) => error.message)
+  const first = await lib.open(invoice).then(() => 'no error', (error) => `${error.code}: ${error.message}`)
   const counts = await Promise.all(Array.from({ length: 9 }, async () => (await lib.open(invoice)).pageCount))
   const names = (one) => Object.keys(one).filter((name) => name !== 'default' && name !== 'module.exports').sort().join()
   const same = names(lib) === names(await import('../lib/index.mjs')) && names(lib) === names(await import('../wasm/node.mjs'))
@@ -191,7 +191,7 @@ let failed = 0
   WebAssembly.Memory = function () { throw new RangeError('could not allocate memory') }
   const none = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then(() => null, (error) => error)
   WebAssembly.Memory = Memory
-  for (const [what, right] of Object.entries({ 'the names of the library': same, 'a module that cannot be had': first === 'no network', 'one module for all': compiled === 3 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
+  for (const [what, right] of Object.entries({ 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 3 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
     if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}`) }
   }
 }
