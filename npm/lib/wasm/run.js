@@ -181,8 +181,11 @@ module.exports = (place) => {
       if (cause instanceof NoMemory || (fault === OUT_OF_MEMORY && (cause instanceof WebAssembly.RuntimeError || cause instanceof RangeError))) {
         throw new PdfbloodError(`this takes more than ${Math.floor(limit / 1048576)} MB of memory (maxMemory allows more)`, 'limit_exceeded', null, { cause })
       }
-      // also when the calls inside one another take more than the place allows
-      if (cause instanceof WebAssembly.RuntimeError || cause instanceof RangeError) {
+      // Every place has a stack of its own beside that of the module, and nobody can widen it. Firefox has a name of its own for this.
+      if (cause instanceof RangeError || (cause instanceof Error && cause.name === 'InternalError')) {
+        throw new PdfbloodError('this is nested too deeply for the stack that there is here', 'limit_exceeded', null, { cause })
+      }
+      if (cause instanceof WebAssembly.RuntimeError) {
         throw new PdfbloodError(`pdfblood itself failed on this. Please report it (${cause.message}, ${fault})`, 'internal_error', null, { cause })
       }
       throw cause

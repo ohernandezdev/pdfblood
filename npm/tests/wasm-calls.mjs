@@ -17,6 +17,12 @@ const plain = (value) => value instanceof Uint8Array ? digest(value) : Array.isA
 
 const SHEET = '<!doctype html><title>t</title><link rel="stylesheet" href="css/a.css"><h1>Zoë €</h1><img src="logo.png"><table border=1><tr><td>17<td>Ωμέγα</table><p class="own">Weight'
 
+/** Pages with boxes of two kinds inside one another, twice so many. @param {number} times */
+function nested (times) {
+  const kinds = ['<div style="display:flex">', '<div style="display:grid">', '<table><td>', '<div style="columns:2">', '<span style="display:inline-block">', '<fieldset>', '<ul><li>']
+  return kinds.flatMap((a) => kinds.map((b) => (a + b).repeat(times) + 'x'))
+}
+
 /** Every call gets the library, the files by name, and a list for the warnings. */
 export const CALLS = {
   async reading (lib, files, said) {
@@ -64,6 +70,11 @@ export const CALLS = {
     return [await lib.fromHtml(SHEET, { files: given, fonts: [files['font.ttf']], ...options }), await lib.fromHtml(SHEET, { fonts: [], paper: 'A5', landscape: true, margin: '10mm 20mm', ...options }),
       await lib.fromHtml(files['page.html'], { fonts: [], ...options })]
   },
+  async nesting (lib) {
+    const out = []
+    for (const page of nested(128)) out.push(await lib.fromHtml(page, { fonts: [], onWarning () {} }).catch((error) => [error.name, error.message]))
+    return out
+  },
   async errors (lib, files) {
     const a = files['A3-invoice.pdf']
     const calls = [() => lib.open(new Uint8Array(30)), () => lib.open(a, { pages: [7] }), () => lib.selectPages(a, { keep: 9 }), () => lib.rotate(a, 45), () => lib.fillForm(files['N1-filled-form.pdf'], { nobody: 1 }), () => lib.fromHtml('no tag'),
@@ -101,6 +112,12 @@ export async function faults (lib, files) {
   const error = await (async () => { const pdf = await lib.open(files['bomb'], { maxMemory: '64M', onWarning () {} }); for await (const page of pdf) await page.extractText() })().then(() => null, (e) => e)
   if (error?.code !== 'limit_exceeded' || !(error instanceof lib.PdfbloodError)) problems.push(`a file that takes too much memory: ${error?.code} ${error?.message}`)
   if (await text() !== want) problems.push('the next file is not read as before')
+  // the calls follow the nesting, and every place has its own idea of how deep they may go
+  for (const page of nested(400)) {
+    const deep = await lib.fromHtml(page, { fonts: [], onWarning () {} }).then(() => null, (e) => e)
+    if (deep !== null && !(deep.code === 'limit_exceeded' && deep.message.includes('nested too deeply'))) problems.push(`${page.slice(0, 60)}: ${deep.code} ${deep.message}`)
+  }
+  if (await text() !== want) problems.push('the file after a page that is too deep is not read as before')
   const many = await Promise.all(Array.from({ length: 50 }, text))
   if (many.some((one) => one !== want)) problems.push('many at once')
   // the clock of workerd stands still while a request computes, so nothing can come in between there

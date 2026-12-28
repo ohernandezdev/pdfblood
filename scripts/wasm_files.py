@@ -13,6 +13,8 @@ import sys
 EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, readForm, fillForm, fromHtml, findProgram, setConcurrency,
   PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError"""
 MODULES = ["messages.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
+# what scripts/wasm.sh asks the linker for
+STACK = 4 << 20
 # Workers have 128 MB for everything; elsewhere as much as the command takes on a small computer
 MOST = {"node": 1 << 31, "browser": 1 << 30, "workerd": 100 << 20, "edge": 100 << 20}
 
@@ -55,6 +57,9 @@ def with_memory(module: bytes) -> tuple[bytes, int]:
     if count != 1 or bodies[5][at] != 0:
         sys.exit("one memory without a maximum was expected")
     pages, _ = number(bodies[5], at + 1)
+    # The first global is where the stack begins, and it goes down from there to 0: what is too deep is a fault, and cannot reach the data
+    if bodies[6][1:4] != b"\x7f\x01\x41" or number(bodies[6], 4)[0] != STACK:
+        sys.exit(f"the module has no stack of {STACK} bytes at its beginning")
     # a maximum has to be there for one to be handed in; WebAssembly allows no more than this
     memory = b"\x01" + b"\x03env" + b"\x06memory" + b"\x02\x01" + leb(pages) + leb(65536)
     # nothing calls the memory by its number but the exports, and the only one is still 0

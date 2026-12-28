@@ -642,11 +642,11 @@ What is different there:
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
-  `signal` stop it. In a browser, put large files into a Web Worker, which you can also end.
+  `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
 - **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
   100 MB are enough to read files of 14 MB and to print 100 pages of HTML; to edit a file takes about seven times its size.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
-  instance is thrown away, and a new one takes a millisecond or two.
+  instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
 - **Processor time in Workers:** the first request after a start compiles the module and takes more than the 10 ms that the free plan allows; see [speed](#speed).
 
