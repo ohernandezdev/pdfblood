@@ -679,8 +679,8 @@ test('a page that waits for its scripts', async () => {
   const start = performance.now()
   const { waitsForScripts } = scriptsOf()
   for (const part of ['<script', '<script>', '<!--', '<', '<a', '</script', '<p>', '&nbsp;', ' ', '<script type=', '<template></template>', '<script></script>', '<!---->', '<a >']) {
-    waitsForScripts(part.repeat(2e6 / part.length))
-    assert(performance.now() - start < 6000, `${part}: ${performance.now() - start} ms`)
+    waitsForScripts(Buffer.from(part.repeat(2e6 / part.length)).toString())
+    assert(performance.now() - start < 2000, `${part}: ${performance.now() - start} ms`)
   }
 })
 
