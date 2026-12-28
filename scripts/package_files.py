@@ -255,6 +255,7 @@ def fill(out: pathlib.Path, source: str, number: str, sums: Dict[str, str]) -> N
 
 def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
     number = version()
+    commit = subprocess.run(["git", "rev-parse", commit], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     time = int(subprocess.run(["git", "show", "-s", "--format=%ct", commit], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
     kinds, programs = [], {}
     for kind in KINDS:
