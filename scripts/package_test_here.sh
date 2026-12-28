@@ -47,6 +47,16 @@ check() { # WHAT COMMAND...
 reads() { # COMMAND
   [ "$("$1" --version)" = "pdfblood $version" ] && [ "$("$1" tables --csv "$pdf" | sed -n 3p)" = "Cable,10,1.50,15.00" ]
 }
+# macOS asks Gatekeeper about files with this mark, which browsers set, and it stops a program that is not notarized
+unmarked() { # FOLDER
+  [ "$(uname)" = Darwin ] || return 0
+  local program marks=
+  program=$(find -L "$1" -name pdfblood -type f -perm -u+x -size +1000k | head -n 1)
+  [ -n "$program" ] || return 1
+  marks=$(xattr "$program")
+  echo "$program: ${marks:-no marks}"
+  case $marks in *com.apple.quarantine*) return 1 ;; esac
+}
 empty() { [ ! -e "$1" ] || [ -z "$(find "$1" -type f)" ]; }
 in_home() { env HOME="$work/home" XDG_CACHE_HOME="$work/cache" "$@"; }
 
@@ -54,6 +64,7 @@ mkdir "$work/home"
 installer() { curl -fsSL "$at/releases/latest/download/install.sh" | in_home env PDFBLOOD_RELEASES="$1" sh; }
 check "install.sh" installer "$at/releases"
 check "install.sh: reads a table" reads "$work/home/.local/bin/pdfblood"
+check "install.sh: Gatekeeper has nothing to ask" unmarked "$work/home/.local/bin"
 if installer "$at/bad/releases" > "$work/refused" 2>&1; then echo "FAIL  install.sh takes a changed archive"; failed=1; fi
 check "install.sh: refuses a changed archive" grep -q "checksum of .* is wrong" "$work/refused"
 check "install.sh: which leaves the old one" reads "$work/home/.local/bin/pdfblood"
@@ -65,6 +76,7 @@ check "pip" in_home "$work/venv/bin/python" -m pip install --quiet --disable-pip
 check "pip: reads a table" reads "$work/venv/bin/pdfblood"
 package_tests() { (cd python/tests && env -u PYTHONPATH -u PDFBLOOD_BINARY PDFBLOOD_CASES="$cases" "$work/venv/bin/python" -m unittest -q test_pdfblood test_edit); }
 cases=$PWD/tests/cases
+check "pip: Gatekeeper has nothing to ask" unmarked "$work/venv/bin"
 check "pip: the tests of the package" package_tests
 check "pip: uninstalls" "$work/venv/bin/python" -m pip uninstall --quiet --yes pdfblood
 check "pip: nothing is left" test -z "$(find "$work/venv" -name '*pdfblood*')"
@@ -79,6 +91,7 @@ if command -v npm > /dev/null; then
   mkdir -p "$work/npm/lib"
   check "npm" in_npm install --global --silent pdfblood
   check "npm: reads a table" reads "$work/npm/bin/pdfblood"
+  check "npm: Gatekeeper has nothing to ask" unmarked "$work/npm/lib"
   check "npm: uninstalls" in_npm uninstall --global --silent pdfblood
   check "npm: nothing is left" empty "$work/npm"
 else echo "--    npm is not here"; fi
@@ -96,6 +109,7 @@ if [ -n "$brew" ]; then
     sed "s|https://github.com/ohernandezdev/pdfblood/releases|$at/releases|" "$release/homebrew/pdfblood.rb" > "$(brew --repository pdfblood/test)/Formula/pdfblood.rb"
     check "brew" brew install pdfblood/test/pdfblood
     check "brew: reads a table" reads "$(brew --prefix)/bin/pdfblood"
+    check "brew: Gatekeeper has nothing to ask" unmarked "$(brew --prefix)/opt/pdfblood/bin"
     check "brew: its test" brew test pdfblood/test/pdfblood
     check "brew: uninstalls" brew uninstall pdfblood/test/pdfblood
     left=$(find "$(brew --prefix)/Cellar" "$(brew --prefix)/bin" "$(brew --prefix)/opt" -maxdepth 1 -name "*pdfblood*" 2>/dev/null || true)
