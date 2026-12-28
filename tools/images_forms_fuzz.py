@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Damaged files for `images` and `form`: no crash, no hang, and nothing invalid is written.
 
-    python3 -I tools/fuzz_edit.py [--binary ./pdfblood] [--cases 2000] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] FILE...
+    python3 -I tools/images_forms_fuzz.py [--binary ./pdfblood] [--cases 2000] [--seed 1] [--jobs 4] [--qpdf PATH] [--keep DIR] FILE...
 
-Every FILE is a seed; without any, those under tests/pictures and tests/forms are taken. A case changes a seed in one to
+Every FILE is a seed; without any, those under tests/pictures and the form of forms_test.py are taken. A case changes a seed in one to
 six ways and runs a command over it. What is written has to be whole: PNG files are unpacked, JPEG and JPEG 2000 files have
 to begin as such, and PDF files are read again, by qpdf too when it is there.
 """
 import argparse
+import atexit
 import collections
 import concurrent.futures
 import json
 import os
+import pathlib
 import random
 import re
 import shutil
@@ -21,6 +23,9 @@ import sys
 import tempfile
 import time
 import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from forms_test import make as form_case  # noqa: E402
 
 LIMIT = 20
 NUMBERS = [b"0", b"-1", b"1", b"2", b"65535", b"65536", b"99999", b"2147483647", b"4294967295", b"-2147483648", b"99999999999999", b"0.0001", b"1e9"]
@@ -188,7 +193,12 @@ def main():
     p.add_argument("--qpdf", default=shutil.which("qpdf"))
     p.add_argument("--keep")
     a = p.parse_args()
-    seeds = a.files or sorted(os.path.join(here, "tests", d, f) for d in ("pictures", "forms") for f in os.listdir(os.path.join(here, "tests", d)) if f.endswith(".pdf"))
+    seeds = a.files or sorted(str(f) for f in pathlib.Path(here, "tests", "pictures").glob("*.pdf"))
+    made = tempfile.mkdtemp(prefix="pdfblood-fuzz-")
+    atexit.register(shutil.rmtree, made, True)
+    if not a.files:
+        seeds.append(os.path.join(made, "form.pdf"))
+        pathlib.Path(seeds[-1]).write_bytes(form_case())
     if a.keep:
         os.makedirs(a.keep, exist_ok=True)
     rng = random.Random(a.seed)
