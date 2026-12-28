@@ -327,7 +327,7 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
         // once more from the start when the line has to go further down
         let cur = start
         let x = start_x
-        let trail = 0.0
+        let trail: f64 = 0.0
         let best = Cut { end: from, w: 0.0, low, high: end }
         let found = false
         let best_floats = floats
@@ -349,6 +349,27 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
             let anywhere = t.wrap != .Normal || t.word_break == .BreakWord
             let last = run.last.to_u64()
             while cur.glyph < last {
+                if content && !anywhere {
+                    // the inside of a word, where nothing can happen but that the line is full
+                    let until: u32 = if cur.inline < last_inline { l.inlines[cur.inline].at } else { std.u32.MAX }
+                    let limit = end - low + SLACK
+                    for g in l.out.glyphs.view_of()[cur.glyph..last] {
+                        if g.at >= until || g.flags & (GLYPH_HALF | GLYPH_MAY_HALF) != 0 || l.breaks[(p.breaks + (g.at - p.from)).to_u64()] & (BREAK_MAY | BREAK_MUST) != 0 {
+                            break
+                        }
+                        let c = l.out.text[g.at.to_u64()]
+                        if c <= ' ' || c >= 0x80 || x + g.advance.to_f64() > limit {
+                            break
+                        }
+                        x += g.advance.to_f64()
+                        trail = 0.0
+                        fed = false
+                        cur.glyph += 1
+                    }
+                    if cur.glyph >= last {
+                        break
+                    }
+                }
                 let glyph = l.out.glyphs[cur.glyph]
                 let bits = l.breaks[(p.breaks + (glyph.at - p.from)).to_u64()]
                 // what stands before the glyph: ends of elements belong to the line, starts of them to the next one
