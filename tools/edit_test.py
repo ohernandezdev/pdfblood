@@ -401,10 +401,11 @@ def test_time():
         big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
     big.write("names.pdf")
     for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
+        # a new file takes Windows some 2 ms, with somebody looking for viruses in it
         begun = time.monotonic()
         r = run("split", name, "-o", f"time-{name}")
         took = time.monotonic() - begun
-        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3, (r.returncode, took, r.stderr[-300:]))
+        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < (9 if WINDOWS else 3), (r.returncode, took, r.stderr[-300:]))
 
 
 def test_standard_input():

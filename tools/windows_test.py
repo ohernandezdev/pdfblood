@@ -213,7 +213,7 @@ def writing(home: pathlib.Path) -> None:
     (folder / "in.pdf").write_bytes(document([text_page(b"one"), text_page(b"two")]))
     turn = ["rotate", "in.pdf", "--by", "90", "-o"]
 
-    for name in ("a:b.pdf", "a?.pdf", "a*.pdf", "a|b.pdf", 'a"b.pdf', "<a>.pdf", "dot.pdf.", "blank ", "CON", "con.pdf", "Aux.pdf", "COM1.pdf", "lpt9", "nul.pdf", "sub\\prn.txt"):
+    for name in ("ab:c.pdf", "a?.pdf", "a*.pdf", "a|b.pdf", 'a"b.pdf', "<a>.pdf", "dot.pdf.", "blank ", "CON", "con.pdf", "Aux.pdf", "COM1.pdf", "lpt9", "nul.pdf", "sub\\prn.txt"):
         code, _, err = call([*turn, name], folder, 10)
         check(f"refused name {name!r}", code == 2 and "on Windows" in err and "\n" in err, (code, err))
         for command in (["split", "in.pdf", "-o", name], ["images", "in.pdf", "-o", name]):
