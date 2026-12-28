@@ -302,6 +302,21 @@ transforms; PNG, JPEG and SVG.
 - A row of a table that fits on a page is not cut. `tr { break-inside: auto }` allows it.
 - Not supported: scripts, fields of forms, frames, columns, filters, blend modes, vertical writing.
 
+**Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds
+only the letters it uses. A small font for Latin, Greek and Cyrillic, with some signs, is part of the program, for computers without fonts. The
+installed fonts decide how a page without `@font-face` looks, so set `PDFBLOOD_FONTS` to a folder to use that one and nothing else: the output is then
+the same on every computer.
+
+- Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
+  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. A note says when a page has text in another script, such as Devanagari
+  or Khmer: its letters may stand wrongly.
+- A character that no font has is said and shown as an empty box; the exit status is then 6.
+- Underlines leave out the places where letters reach through them.
+- Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
+
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text. A damaged file is said, and what can be read of it is shown. Not
+supported: GIF, WebP, AVIF, and in SVG filters, text along a path and text filled with a gradient.
+
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a
 picture that cannot be read; the PDF is written all the same and the exit status is 6. When nothing can be made, no file is left behind.
