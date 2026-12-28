@@ -379,7 +379,7 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
     while at != 0 {
         let box = l.boxes[at.to_u64()]
         let st = s.list[box.style.to_u64()]
-        let own = if before { st.break_before } else { st.break_after }
+        let own = l.break_here(if before { st.break_before } else { st.break_after })
         // a forced break wins over one that is to be avoided
         if own is .Page | .Left | .Right {
             return own
@@ -398,7 +398,7 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
                     let flags = l.boxes[c.to_u64()].flags
                     if flags & LAY_OUT == 0 && (whole || !before && flags & LAY_LAST_LINE != 0) {
                         let one = s.list[l.boxes[c.to_u64()].style.to_u64()]
-                        let asks = if before { one.break_before } else { one.break_after }
+                        let asks = l.break_here(if before { one.break_before } else { one.break_after })
                         if asks is .Page | .Left | .Right {
                             return asks
                         }
@@ -427,6 +427,17 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
         at = next
     }
     out
+}
+
+/// What a break value asks for where content is laid out now: on pages, or in columns.
+pub fn Layout.break_here(l: Layout, asked: Break) -> Break {
+    let columns = l.column_heights.len() > 0
+    match asked {
+        .Page | .Left | .Right => if columns { .Auto } else { asked }
+        .Column => if columns { .Page } else { .Auto }
+        .AvoidColumn => if columns { .Avoid } else { .Auto }
+        _ => asked
+    }
 }
 
 /// The name of the page on which a box begins or ends; `around` is that of its parent.
@@ -478,7 +489,7 @@ pub fn Layout.break_between(l: Layout, s: Styles, a: u32, b: u32) -> Break {
         before
     } else if after is .Page | .Left | .Right {
         after
-    } else if l.names && l.edge_name(s, a, false) != l.edge_name(s, b, true) {
+    } else if l.names && l.column_heights.len() == 0 && l.edge_name(s, a, false) != l.edge_name(s, b, true) {
         Break.Page
     } else if before == .Avoid || after == .Avoid {
         Break.Avoid
@@ -686,7 +697,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     if box.para == 0 && box.first == 0 && !root && within.joined && h <= CLOSE && frame.down() == 0.0 && box.extra == 0 {
         out.through = true
     }
-    let broken = ask.paged && (l.any_broken(mark) || h > 0.0 && ask.y + h > l.page_end(s, ask.y, 0) + CLOSE)
+    let broken = l.goes_over(s, ask, mark, h)
     out.frag = l.close(mark, Frag {
         kind: .Box,
         flags: if broken { FRAG_BROKEN } else { 0 },

@@ -53,7 +53,7 @@ priv fn on_columns(mut l: Layout, s: Styles, b: u32, width: f64, heights: Vec<f6
     l.sheet = 0
     let f = l.lay_flow(s, b, Ask { room: width, w: width, paged: true, y: 0.0 })
     l.push = false
-    let end = l.high(f)
+    let end = l.extent(f)
     (f, if end <= CLOSE { 1 } else { l.sheet_at(s, end - CLOSE * 4.0) + 1 })
 }
 
@@ -106,7 +106,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         heights = [first]
     }
     let (f, used) = on_columns(mut l, s, b, shape.width, heights)
-    if heights.len() == 1 && used > n {
+    if (heights.len() == 1 || !ask.paged) && used > n {
         n = used
     }
     let rows = (used + n - 1) / n
@@ -115,9 +115,19 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         let before = (rows - 1) * n
         let full = if rows == 1 { first } else { later }
         let done = l.sheets[before].top
-        let high = std.f64.min(full, std.f64.max(l.high(f) - done, 1.0))
+        // what the columns hold: after a break that was asked for, the rest of a column is empty
+        let tall: Vec<f64> = Vec.filled(used, 0.0)
+        l.content_ends(f, 0.0, 0, mut tall)
+        let sum = 0.0
+        let high = 1.0
+        for c in before..used {
+            let held = std.f64.max(std.f64.min(tall[c] - l.sheets[c].top, l.sheets[c].height), 0.0)
+            sum += held
+            high = std.f64.max(high, held)
+        }
+        high = std.f64.min(high, full)
         // not lower than the lines that `orphans` and `widows` keep together
-        let low = std.f64.max(std.f64.max((l.high(f) - done) / n.to_f64() - 1.0, 1.0), l.lines_together(s, f, 0.0, done) - 0.1)
+        let low = std.f64.max(std.f64.max(sum / n.to_f64() - 1.0, 1.0), l.lines_together(s, f, 0.0, done) - 0.1)
         let try_heights: Vec<f64> = []
         for i in 0..before {
             try_heights.push(heights[std.num.min(i, heights.len() - 1)])
@@ -158,7 +168,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     for c in 0..used {
         let top = l.sheets[c].top
         // how far its content reaches: the pieces of boxes that go on fill the column
-        highs.push(if c + 1 == used { l.high(f) - top } else { std.f64.min(ends[c] - top, l.sheets[c].height) })
+        highs.push(if c + 1 == used { l.extent(f) - top } else { std.f64.min(ends[c] - top, l.sheets[c].height) })
     }
     l.trial = trial
     l.sheets = sheets
@@ -275,6 +285,12 @@ priv struct Piece {
     kid: Kid
 }
 
+/// How far down a fragment reaches with what sticks out of it.
+priv fn Layout.extent(l: Layout, f: u32) -> f64 {
+    let frag = l.frags[f.to_u64()]
+    std.f64.max(frag.h, frag.reach)
+}
+
 /// The last of the first `count` columns that begins at `y` or above. `near` is one that does, or 0.
 priv fn Layout.column_at(l: Layout, y: f64, near: u64, count: u64) -> u64 {
     let low = near
@@ -299,7 +315,7 @@ priv fn Layout.content_ends(l: Layout, f: u32, y: f64, near: u64, mut ends: Vec<
     let first = l.column_at(y + CLOSE, near, ends.len())
     let solid = frag.kind != .Box || frag.flags & FRAG_BROKEN == 0
     let last = if solid { first } else { l.column_at(y + frag.h - CLOSE, first, ends.len()) }
-    ends[last] = std.f64.max(ends[last], y + frag.h)
+    ends[last] = std.f64.max(ends[last], y + if solid { l.extent(f) } else { frag.h })
     if solid {
         return
     }
@@ -318,7 +334,11 @@ priv fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u6
         out.push(Piece { column: first, kid: Kid { frag: f, x: x.to_f32(), y } })
         return
     }
-    let last = l.column_at(y + frag.h - CLOSE, first, count)
+    // what sticks out of it goes on in the next columns as well
+    let last = l.column_at(y + l.extent(f) - CLOSE, first, count)
+    if last > first && l.boxes[frag.of.to_u64()].flags & LAY_HOLDS != 0 {
+        l.holder_cut = true
+    }
     let mark = out.len()
     for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
         let k = l.kids[i]

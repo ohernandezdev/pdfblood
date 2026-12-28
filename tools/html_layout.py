@@ -48,6 +48,7 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/columns/inline-block-high": "a box in a line of a column that goes on over the page: what follows stands below its end here, beside it in the browser",
     "paged/floats/negative-margin": "a float that goes to the next page: the browser pulls it off that page by its negative margin, we do not",
     "inline/text-overflow": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
     "columns/ellipsis": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",

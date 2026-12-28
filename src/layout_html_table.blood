@@ -855,7 +855,7 @@ pub fn Layout.table(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
         base = grid_y + plan.gap_y + heights.list[0] - or_zero(below)
     }
-    let broken = ask.paged && (l.any_broken(mark) || ask.y + y > l.page_end(s, ask.y, 0) + CLOSE)
+    let broken = l.goes_over(s, ask, mark, y)
     l.close(mark, Frag {
         kind: .Box,
         flags: if broken { FRAG_BROKEN } else { 0 },
@@ -1307,7 +1307,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             c = l.boxes[c.to_u64()].next
         }
         let base = heights.base[r]
-        let broken = ask.paged && ask.y + y + h > l.page_end(s, ask.y + y, 0) + CLOSE
+        let broken = l.goes_over(s, Ask { y: ask.y + y, ..ask }, kids, h)
         let f = l.close(kids, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: row.box, w: wide.to_f32(), h, base: base.to_f32(), base_last: base.to_f32() })
         made.push(f)
         tops.push(y)
@@ -1351,7 +1351,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             l.put(made[k], 0.0, tops[k] - tops[from])
         }
         // whole rows on several pages break the group as well
-        let broken = l.any_broken(kids) || ask.paged && ask.y + bottoms[i] > l.page_end(s, ask.y + tops[from], 0) + CLOSE
+        let broken = l.goes_over(s, Ask { y: ask.y + tops[from], ..ask }, kids, bottoms[i] - tops[from])
         let f = l.close(kids, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: group, w: wide.to_f32(), h: bottoms[i] - tops[from] })
         l.put(f, left, tops[from])
         if repeats_head && group == plan.head {
@@ -1431,18 +1431,20 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
 pub fn Layout.row_break(l: Layout, s: Styles, a: RowPlan, b: RowPlan) -> Break {
     let sa = l.style(s, a.box)
     let sb = l.style(s, b.box)
-    let after = sa.break_after
-    let before = sb.break_before
+    let after = l.break_here(sa.break_after)
+    let before = l.break_here(sb.break_before)
     let avoid = after == .Avoid || before == .Avoid
     if a.group != b.group {
         let ga = l.style(s, a.group)
         let gb = l.style(s, b.group)
-        avoid = avoid || ga.break_after == .Avoid || gb.break_before == .Avoid
-        if gb.break_before is .Page | .Left | .Right {
-            return gb.break_before
+        let above = l.break_here(ga.break_after)
+        let below = l.break_here(gb.break_before)
+        avoid = avoid || above == .Avoid || below == .Avoid
+        if below is .Page | .Left | .Right {
+            return below
         }
-        if ga.break_after is .Page | .Left | .Right {
-            return ga.break_after
+        if above is .Page | .Left | .Right {
+            return above
         }
     } else if l.style(s, a.group).break_inside == .Avoid {
         avoid = true
