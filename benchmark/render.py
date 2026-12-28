@@ -141,7 +141,8 @@ def quality() -> str:
     names = [e for e in ENGINES if any(e in m["values"] for m in QUALITY["measures"])]
     lines = ["| | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
     for m in QUALITY["measures"]:
-        best = max((v[0] for v in m["values"].values() if v[0] is not None), default=None)
+        values = [v[0] for v in m["values"].values()]
+        best = None if None in values else max(values)
         cells = []
         for name in names:
             if name in m["values"]:

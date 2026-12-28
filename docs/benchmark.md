@@ -9,10 +9,10 @@ The figures in brackets are 95 % intervals.
 <!-- numbers: quality-full -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact (97 pages) | ?? % | – | – | **25 %** (15–34) |
-| Tables, Markdown: every table of the page exact (97 pages) | ?? % | **41 %** (31–52) | 37 % (27–49) | – |
-| Whole page usable as it is (80 pages) | ?? % | **65 %** (54–75) | 59 % (48–68) | – |
-| Headings (F1) (80 pages) | ?? | **0.92** (0.88–0.96) | – | – |
+| Tables, `tables` command: every table of the page exact (97 pages) | ?? % | – | – | 25 % (15–34) |
+| Tables, Markdown: every table of the page exact (97 pages) | ?? % | 41 % (31–52) | 37 % (27–49) | – |
+| Whole page usable as it is (80 pages) | ?? % | 65 % (54–75) | 59 % (48–68) | – |
+| Headings (F1) (80 pages) | ?? | 0.92 (0.88–0.96) | – | – |
 <!-- end -->
 
 <!-- numbers: quality-source -->
