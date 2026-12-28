@@ -568,10 +568,12 @@ pub struct Facts {
     /// For `:nth-child(... of LIST)`: the place of an element among its siblings that fit the list, by list, end and node; 0 for one
     /// that does not. All children of a parent are counted at once.
     counted: Map<u64, u32>
+    /// The answers of `:has(...)`, by group and node: many selectors ask for the same ancestors again and again.
+    held: Map<u64, bool>
 }
 
-/// Less than ten seconds of work.
-const MOST_TESTS: u64 = 1_000_000_000
+/// About two seconds of work. A page of 10,000 elements with 1,000 rules needs a few millions.
+const MOST_TESTS: u64 = 200_000_000
 
 /// Names in small letters where a page without DOCTYPE does not tell them from others.
 priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
@@ -586,7 +588,7 @@ priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
 }
 
 pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
-    let f = Facts { counted: Map.new() }
+    let f = Facts { counted: Map.new(), held: Map.new() }
     let n = doc.nodes.len()
     f.class_at.reserve(n + 1)
     f.ids.reserve(n)
@@ -800,7 +802,15 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         }
         .Is => f.any_of(doc, css, s, p.a, n, anchor)
         .Not => !f.any_of(doc, css, s, p.a, n, anchor)
-        .Has => f.has(doc, css, s, p.a, n)
+        .Has => {
+            let key = p.a.to_u64() << 32 | n.to_u64()
+            if f.held.lookup(key) is .Some(known) {
+                return known
+            }
+            let found = f.has(doc, css, s, p.a, n)
+            f.held.insert(key, found)
+            found
+        }
         .Lang => language_fits(doc, css, p, n)
         .Root => node.parent == 0
         .Empty => {
