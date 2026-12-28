@@ -14,6 +14,9 @@ import sys
 import tempfile
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import html_fuzz
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FAILED = []
 
@@ -236,7 +239,7 @@ def main() -> None:
 
         photo = (ROOT / "tests/paint/photo.jpg").read_bytes()
         tile = (ROOT / "tests/paint/tile.png").read_bytes()
-        for name, data in (("jpg", photo), ("png", tile)):
+        for name, data in (("jpg", photo), ("png", tile), ("gif", html_fuzz.files()["gif"][0])):
             (folder / f"good.{name}").write_bytes(data)
             (folder / f"cut.{name}").write_bytes(data[: len(data) * 2 // 3])
             (folder / f"broken.{name}").write_bytes(data[:40] + b"\0" * 40)

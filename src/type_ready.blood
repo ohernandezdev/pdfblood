@@ -1,0 +1,482 @@
+// Words that are shaped once and then copied.
+//
+// Text repeats its words, and nearly all fonts have no rule that looks from one word past a blank at the next. So a word is shaped
+// a single time for each style, together with the blanks beside it, since those are kerned with it. A paragraph is then put
+// together from what is known. Whatever is out of the ordinary (text to the left, a character of another font, a rule that
+// looks further) sends the whole paragraph the full way, which gives the same glyphs.
+namespace pdfblood.html
+
+/// A word in one style.
+@derive(Copy)
+pub struct ReadyWord {
+    hash: u64
+    text: u32
+    /// Its bytes in `Ready.bytes`, with what `find_breaks` says of each place at the same index of `Ready.breaks`.
+    from: u32
+    len: u32
+    /// Whether a blank of its run stands before and after it, and the script of the text before.
+    around: u32
+    /// Its own script; 0 when the word cannot be used.
+    script: u8
+    first: u32
+    count: u32
+    /// How much wider it makes the blank before it and the one after it.
+    before: f32
+    after: f32
+}
+
+/// What is the same for all words of a style.
+pub struct ReadyStyle {
+    known: bool = false
+    good: bool = false
+    use: pdfblood.fonts.FontUse
+    size: f32 = 0.0
+    keeps: bool = false
+    options: u32 = 0
+    blank: Glyph = Glyph { at: 0, id: 0, advance: 0.0 }
+}
+
+pub struct Ready {
+    words: Vec<ReadyWord> = []
+    /// Numbers of words plus one, by their hash; as long as a power of two.
+    slots: Vec<u32> = []
+    bytes: Vec<u8> = []
+    breaks: Vec<u8> = []
+    glyphs: Vec<Glyph> = []
+    styles: Vec<ReadyStyle> = []
+    scratch: Pages = Pages {}
+    found: Vec<u8> = []
+    /// Words that go on in another style, whose breaks are looked for as a whole.
+    joined: Vec<(u32, u32)> = []
+}
+
+/// More words than this, and what is known is given up: the memory of a long text stays bounded.
+priv const MOST_READY: u64 = 200_000
+priv const LONGEST_READY: u64 = 200
+
+/// Characters that a word is allowed to have. All run to the right, need no neighbour to be shaped, and begin no word as a mark.
+priv fn is_ready_char(c: u32) -> bool {
+    (c > 0x20 && c < 0x7f) || (c >= 0xa0 && c <= 0x24f) || (c >= 0x370 && c <= 0x482) || (c >= 0x48a && c <= 0x52f) || (c >= 0x1e00 && c <= 0x1fff) || (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x2043) || (c >= 0x20a0 && c <= 0x20bf)
+}
+
+@inline
+priv fn is_ascii_letter(c: u8) -> bool {
+    (c | 32) >= 'a' && (c | 32) <= 'z'
+}
+
+/// Looks at a style once: its font, its blank, and whether words can stand by themselves in it.
+priv fn Fonts.ready_style(mut f: Fonts, styles: Styles, text: u32) needs { std.sys.Fs } {
+    let i = text.to_u64()
+    while f.ready.styles.len() <= i {
+        f.ready.styles.push(ReadyStyle { use: pdfblood.fonts.FontUse { font: 0 } })
+    }
+    let t = styles.texts[i]
+    let choice = f.choice(styles, text)
+    let use = f.main(choice)
+    let s = ReadyStyle { known: true, use, size: font_size(t.size), keeps: t.space == .NoWrap || t.space == .Pre, options: f.break_options(t) }
+    if t.caps == .Normal && f.set.glyph(use.font, 32) != 0 {
+        // one blank, and two: they must not be kerned with each other
+        f.part = [32, 32]
+        f.part_ats = [0, 1]
+        f.halved.clear()
+        f.after_part = 0
+        f.ready.scratch.glyphs.clear()
+        let scratch = std.mem.replace(mut f.ready.scratch, Pages {})
+        f.shape_part_glyphs(styles, mut scratch, use.font, pdfblood.SCRIPT_LATN, false, t, s.size)
+        if scratch.glyphs.len() == 2 && scratch.glyphs[0].advance == scratch.glyphs[1].advance && scratch.glyphs[0].dx == 0.0 && scratch.glyphs[1].dx == 0.0 {
+            s.good = true
+            s.blank = scratch.glyphs[1]
+        }
+        f.ready.scratch = move scratch
+    }
+    f.ready.styles[i] = move s
+}
+
+/// Finds a word, or shapes it. Gives its number.
+priv fn Fonts.ready_word(mut f: Fonts, styles: Styles, word: [u8], text: u32, around: u32, hash: u64) -> u64 needs { std.sys.Fs } {
+    if f.ready.slots.len() == 0 {
+        f.ready.slots = Vec.filled(4096, 0)
+    }
+    let mask = f.ready.slots.len() - 1
+    let slot = hash & mask
+    while f.ready.slots[slot] != 0 {
+        let k = (f.ready.slots[slot] - 1).to_u64()
+        let w = f.ready.words[k]
+        if w.hash == hash && w.text == text && w.around == around && w.len.to_u64() == word.len() && std.bytes.eq(f.ready.bytes.view_of()[w.from.to_u64()..(w.from + w.len).to_u64()], word) {
+            return k
+        }
+        slot = (slot + 1) & mask
+    }
+    let made = f.shape_word(styles, word, text, around, hash)
+    f.ready.words.push(made)
+    let n = f.ready.words.len()
+    f.ready.slots[slot] = n.to_u32()
+    if 2 * n > f.ready.slots.len() {
+        let wide: Vec<u32> = Vec.filled(f.ready.slots.len() * 4, 0)
+        for k in 0..n {
+            let at = f.ready.words[k].hash & (wide.len() - 1)
+            while wide[at] != 0 {
+                at = (at + 1) & (wide.len() - 1)
+            }
+            wide[at] = (k + 1).to_u32()
+        }
+        f.ready.slots = move wide
+    }
+    n - 1
+}
+
+/// Shapes a word with its blanks the full way.
+priv fn Fonts.shape_word(mut f: Fonts, styles: Styles, word: [u8], text: u32, around: u32, hash: u64) -> ReadyWord needs { std.sys.Fs } {
+    let left = around & 1 != 0
+    let right = around & 2 != 0
+    let w = ReadyWord { hash, text, from: f.ready.bytes.len().to_u32(), len: word.len().to_u32(), around, script: 0, first: f.ready.glyphs.len().to_u32(), count: 0, before: 0.0, after: 0.0 }
+    f.ready.bytes.push_bytes(word)
+    for _ in 0..word.len() {
+        f.ready.breaks.push(0)
+    }
+    f.chars.clear()
+    f.ats.clear()
+    f.span_of.clear()
+    f.scripts.clear()
+    f.levels.clear()
+    let start: u32 = if left { 1 } else { 0 }
+    if left {
+        f.chars.push(32)
+        f.ats.push(0)
+    }
+    let script = (around >> 8).to_u8()
+    let own = false
+    let i: u64 = 0
+    while i < word.len() {
+        let (c, len) = decode(word, i)
+        if !is_ready_char(c) {
+            return w
+        }
+        let kind = if c < 0x80 { if is_ascii_letter(c.to_u8()) { pdfblood.SCRIPT_LATN } else { 1u8 } } else { pdfblood.char_info(c).script }
+        if kind > 2 && kind != script {
+            // signs before it have the script of the text before, unless there is none
+            if own || script > 2 && i > 0 {
+                return w
+            }
+            script = kind
+        }
+        own = own || kind > 2
+        f.chars.push(c)
+        f.ats.push(start + i.to_u32())
+        i += len
+    }
+    let end = start + word.len().to_u32()
+    let all = end + if right { 1 } else { 0 }
+    if right {
+        f.chars.push(32)
+        f.ats.push(end)
+    }
+    let n = f.chars.len()
+    f.span_of = Vec.filled(n, 0)
+    f.levels.resize_u8(n, 0)
+    f.scripts.resize_u8(n, script)
+    let span: [TextSpan; 1] = [TextSpan { from: 0, to: all, text }]
+    f.find_fonts(styles, span)
+    let use = f.ready.styles[text.to_u64()].use
+    for u in f.uses {
+        if u != use {
+            return w
+        }
+    }
+    let found = std.mem.take(mut f.ready.found)
+    f.find_breaks(styles, span, 0, all, mut found)
+    for k in 0..word.len() {
+        f.ready.breaks[w.from.to_u64() + k] = found[start.to_u64() + k]
+    }
+    f.ready.found = move found
+    f.part.clear()
+    f.part_ats.clear()
+    for k in 0..n {
+        f.part.push(f.chars[k])
+        f.part_ats.push(f.ats[k])
+    }
+    f.find_halves(0, n)
+    f.after_part = 0
+    let scratch = std.mem.replace(mut f.ready.scratch, Pages {})
+    scratch.glyphs.clear()
+    let style = styles.texts[text.to_u64()]
+    f.shape_part_glyphs(styles, mut scratch, use.font, script, false, style, f.ready.styles[text.to_u64()].size)
+    let blank = f.ready.styles[text.to_u64()].blank
+    let low: u64 = 0
+    let high = scratch.glyphs.len()
+    let good = !f.looks_past_blanks(use.font, script, style)
+    if left {
+        good = good && high > 1 && same_blank(scratch.glyphs[0], blank, 0) && scratch.glyphs[1].at != 0
+        low = 1
+    }
+    if right && good {
+        good = high > low && same_blank(scratch.glyphs[high - 1], blank, end)
+        high -= 1
+    }
+    if good {
+        for k in low..high {
+            let g = scratch.glyphs[k]
+            good = good && g.at >= start && g.at < end
+            f.ready.glyphs.push(Glyph { at: g.at - std.num.min(start, g.at), ..g })
+        }
+    }
+    if good {
+        w.script = script
+        w.count = (high - low).to_u32()
+        w.before = if left { scratch.glyphs[0].advance - blank.advance } else { 0.0 }
+        w.after = if right { scratch.glyphs[high].advance - blank.advance } else { 0.0 }
+    }
+    f.ready.scratch = move scratch
+    w
+}
+
+/// Whether a blank beside a word is still the plain one, but for its width.
+priv fn same_blank(g: Glyph, blank: Glyph, at: u32) -> bool {
+    g.id == blank.id && g.at == at && g.flags == blank.flags && g.dx == 0.0 && g.dy == blank.dy
+}
+
+/// Puts a paragraph together from ready words, as `shape` would shape it. False, with nothing changed, when it has to go the full way.
+pub fn Fonts.shape_ready(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], mut breaks: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let n = (to - from).to_u64()
+    if !f.settled || spans.len() == 0 || n == 0 {
+        return false
+    }
+    if f.ready.words.len() > MOST_READY {
+        f.ready.words.clear()
+        f.ready.slots.clear()
+        f.ready.bytes.clear()
+        f.ready.breaks.clear()
+        f.ready.glyphs.clear()
+    }
+    for s in spans {
+        if s.text.to_u64() >= f.ready.styles.len() || !f.ready.styles[s.text.to_u64()].known {
+            f.ready_style(styles, s.text)
+        }
+        if !f.ready.styles[s.text.to_u64()].good || f.ready.styles[s.text.to_u64()].options != f.ready.styles[spans[0].text.to_u64()].options {
+            return false
+        }
+    }
+    let base = from.to_u64()
+    let first_glyph = pages.glyphs.len()
+    let first_run = pages.runs.len()
+    // signs at the start have the script of the first letter
+    let last: u8 = 1
+    let p: u64 = 0
+    while p < n && last == 1 {
+        let c = pages.text[base + p]
+        if c < 0x80 {
+            if is_ascii_letter(c) {
+                last = pdfblood.SCRIPT_LATN
+            }
+            p += 1
+        } else {
+            let (d, len) = decode(pages.text.view_of()[base..base + n], p)
+            let script = pdfblood.char_info(d).script
+            if script > 2 {
+                last = script
+            }
+            p += len
+        }
+    }
+    breaks.clear()
+    breaks.resize_u8(n + 1, 0)
+    f.ready.joined.clear()
+    let good = true
+    let span: u64 = 0
+    // the run that is open: its span, its script and where it begins; and the last thing in it
+    let open = false
+    let run_span: u64 = 0
+    let run_script: u8 = 0
+    let run_from = from
+    let run_first = first_glyph.to_u32()
+    let blank_at: Option<u64> = .None
+    let before: u8 = 0
+    let after: f32 = 0.0
+    p = 0
+    while p < n {
+        let at = from + p.to_u32()
+        while span + 1 < spans.len() && at >= spans[span].to {
+            span += 1
+        }
+        let text = spans[span].text
+        let style = text.to_u64()
+        let c = pages.text[base + p]
+        if c == 10 {
+            if open {
+                f.close_ready(mut pages, spans[run_span].text, run_from, at, run_first)
+                open = false
+            }
+            breaks[p] = BREAK_CHARACTER | if before == 10 { BREAK_MUST } else { 0 }
+            pages.glyphs.push(Glyph { id: 0, flags: GLYPH_BLANK, at, advance: 0.0 })
+            f.close_ready(mut pages, text, at, at + 1, (pages.glyphs.len() - 1).to_u32())
+            before = 10
+            after = 0.0
+            blank_at = .None
+            p += 1
+            continue
+        }
+        if c < 32 {
+            good = false
+            break
+        }
+        if c == 32 {
+            if open && (run_span != span || run_script != last) {
+                f.close_ready(mut pages, spans[run_span].text, run_from, at, run_first)
+                open = false
+            }
+            if !open {
+                open = true
+                run_span = span
+                run_script = last
+                run_from = at
+                run_first = pages.glyphs.len().to_u32()
+                after = 0.0
+            }
+            breaks[p] = BREAK_CHARACTER | if before == 10 { BREAK_MUST } else { 0 }
+            let g = f.ready.styles[style].blank
+            blank_at = .Some(pages.glyphs.len())
+            pages.glyphs.push(Glyph { at, advance: g.advance + after, ..g })
+            after = 0.0
+            before = 32
+            p += 1
+            continue
+        }
+        // a word, or the part of it that is in this style
+        let stop = std.num.min(n, (spans[span].to - std.num.min(from, spans[span].to)).to_u64())
+        if stop <= p {
+            stop = n
+        }
+        let e = p
+        let hash: u64 = style ^ 0x9e3779b97f4a7c15
+        for b in pages.text.view_of()[base + p..base + stop] {
+            if b <= 32 {
+                break
+            }
+            hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3)
+            e += 1
+        }
+        if e - p > LONGEST_READY {
+            good = false
+            break
+        }
+        let right: u32 = if e < stop && pages.text[base + e] == 32 { 2 } else { 0 }
+        let left: u32 = if open && run_span == span && before == 32 { 1 } else { 0 }
+        let around = left | right | (last.to_u32() << 8)
+        let word = pages.text.view_of()[base + p..base + e]
+        let k = f.ready_word(styles, word, text, around, std.hash.mix64(hash ^ around.to_u64()))
+        if left != 0 && f.ready.words[k].script != 0 && f.ready.words[k].script != run_script {
+            // another script begins a run of its own
+            around &= ~1u32
+            k = f.ready_word(styles, word, text, around, std.hash.mix64(hash ^ around.to_u64()))
+        }
+        let w = f.ready.words[k]
+        if w.script == 0 {
+            good = false
+            break
+        }
+        if open && (run_span != span || run_script != w.script) {
+            f.close_ready(mut pages, spans[run_span].text, run_from, at, run_first)
+            open = false
+        }
+        if !open {
+            open = true
+            run_span = span
+            run_script = w.script
+            run_from = at
+            run_first = pages.glyphs.len().to_u32()
+        } else if blank_at is .Some(b) && before == 32 {
+            pages.glyphs[b].advance += w.before
+        }
+        last = w.script
+        put_word(f.ready.glyphs.view_of()[w.first.to_u64()..(w.first + w.count).to_u64()], at, mut pages.glyphs)
+        breaks.copy_from_slice(p, f.ready.breaks.view_of(), w.from.to_u64(), w.len.to_u64())
+        // the place before the word depends on what stands there
+        breaks[p] = BREAK_CHARACTER | if before == 10 {
+            BREAK_MUST
+        } else if before == 32 {
+            let kept_before = pages.text[base + p - 1] == 32 && { let s = if at - 1 >= spans[span].from || span == 0 { style } else { spans[span - 1].text.to_u64() }
+                f.ready.styles[s].keeps }
+            if f.ready.styles[style].keeps && kept_before { 0 } else { BREAK_MAY }
+        } else {
+            0
+        }
+        if before > 32 {
+            // it goes on from another style
+            let j = f.ready.joined.len()
+            if j > 0 && f.ready.joined[j - 1].1 == p.to_u32() {
+                f.ready.joined[j - 1].1 = e.to_u32()
+            } else {
+                let s = p
+                while s > 0 && pages.text[base + s - 1] > 32 {
+                    s -= 1
+                }
+                f.ready.joined.push((s.to_u32(), e.to_u32()))
+            }
+        }
+        after = w.after
+        blank_at = .None
+        before = 33
+        p = e
+    }
+    if !good {
+        pages.glyphs.truncate(first_glyph)
+        pages.runs.truncate(first_run)
+        return false
+    }
+    if open {
+        f.close_ready(mut pages, spans[run_span].text, run_from, to, run_first)
+    }
+    if f.ready.joined.len() > 0 {
+        f.break_joined(styles, pages.text.view_of()[base..base + n], from, spans, mut breaks)
+    }
+    breaks[0] = BREAK_CHARACTER
+    breaks[n] = BREAK_CHARACTER | if before == 10 { BREAK_MUST } else { 0 }
+    true
+}
+
+priv fn put_word(word: [Glyph], at: u32, mut out: Vec<Glyph>) {
+    for g in word {
+        out.push(Glyph { at: at + g.at, ..g })
+    }
+}
+
+priv fn Fonts.close_ready(mut f: Fonts, mut pages: Pages, text: u32, from: u32, to: u32, first: u32) {
+    let s = f.ready.styles[text.to_u64()]
+    pages.runs.push(Run { font: s.use.font, size: s.size, text, level: 0, slant: s.use.slant, embolden: s.use.embolden, from, to, first, last: pages.glyphs.len().to_u32() })
+}
+
+/// The breaks of words that change their style inside, which are looked for as if they had one.
+priv fn Fonts.break_joined(mut f: Fonts, styles: Styles, text: [u8], from: u32, spans: [TextSpan], mut breaks: Vec<u8>) {
+    let list = std.mem.take(mut f.ready.joined)
+    let found = std.mem.take(mut f.ready.found)
+    let span: u64 = 0
+    for (a, b) in list {
+        f.chars.clear()
+        f.ats.clear()
+        f.span_of.clear()
+        let i = a.to_u64()
+        while i < b.to_u64() {
+            let at = from + i.to_u32()
+            while span + 1 < spans.len() && at >= spans[span].to {
+                span += 1
+            }
+            let (c, len) = decode(text, i)
+            f.chars.push(c)
+            f.ats.push(i.to_u32() - a)
+            f.span_of.push(span.to_u32())
+            i += len
+        }
+        f.find_breaks(styles, spans, 0, b - a, mut found)
+        for k in 1..(b - a).to_u64() {
+            breaks[a.to_u64() + k] = found[k]
+        }
+    }
+    f.ready.found = move found
+}
+
+/// Whether the font has a rule for this kind of text that reaches over a blank.
+priv fn Fonts.looks_past_blanks(mut f: Fonts, font: u32, script: u8, style: TextStyle) -> bool {
+    let k = font.to_u64()
+    let glyph = f.set.glyph(font, 32)
+    f.set.open[k].layout.looks_past(f.set.open[k].data, f.last_plan, glyph)
+}

@@ -578,6 +578,8 @@ pub struct Facts {
     counted: Map<u64, u32>
     /// The answers of `:has(...)`, by group and node: many selectors ask for the same ancestors again and again.
     held: Map<u64, bool>
+    /// What an element's place decides counts as fitting: a selector that fails even so fits none of its kin.
+    hopeful: bool = false
 }
 
 /// About two seconds of work. A page of 10,000 elements with 1,000 rules needs a few millions.
@@ -700,6 +702,14 @@ pub fn Facts.matches(mut f: Facts, doc: Doc, css: Css, s: Selectors, sel: Select
     f.fit(doc, css, s, sel.first, sel.last, n, 0) == FITS
 }
 
+/// Whether a selector may fit some element that is kin to `n`.
+pub fn Facts.may_match(mut f: Facts, doc: Doc, css: Css, s: Selectors, sel: Selector, n: u32) -> bool {
+    f.hopeful = true
+    let found = f.matches(doc, css, s, sel, n)
+    f.hopeful = false
+    found || f.budget == 0
+}
+
 priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, last: u32, n: u32, anchor: u32) -> u8 {
     let i = first.to_u64()
     while i < last.to_u64() {
@@ -730,6 +740,9 @@ priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, la
                 return if r == FAILS_BESIDE { FAILS } else { r }
             }
             .Next | .Later => {
+                if f.hopeful {
+                    return FITS
+                }
                 let at = element_before(doc, n)
                 if at == 0 {
                     return FAILS_BESIDE
@@ -815,6 +828,9 @@ priv fn Facts.any_of(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32,
 
 priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n: u32, anchor: u32) -> bool {
     let node = doc.nodes[n.to_u64()]
+    if f.hopeful && p.kind is .Nth | .Empty | .Has | .Not | .Anchor {
+        return true
+    }
     match p.kind {
         .Tag => if node.space == .Html { node.tag == p.a } else { node.tag == p.b }
         .Class => {

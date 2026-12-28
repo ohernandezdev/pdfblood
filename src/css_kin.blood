@@ -1,0 +1,159 @@
+// Kin: elements that no selector can tell apart but by their place among their siblings. They have the same name and class, no other
+// attribute, and parents that are kin. What fits one of them fits all, so a table of fifty thousand cells asks its rules once for each
+// column; only selectors that look at the place, such as `:nth-child()` and `+`, are asked again for every element.
+namespace pdfblood.html
+
+/// What is known of one kind of kin.
+@derive(Copy)
+priv struct Kin {
+    hash: u64
+    /// The first element of the kind.
+    first: u32
+    /// The kind of its parent.
+    above: u32
+    /// In `Kinship.fits`: the rules that fit all of them, in the order of the cascade.
+    fits: Span = Span {}
+    /// In `Kinship.asks`: the entries that may fit some of them, so that each has to be asked for.
+    asks: Span = Span {}
+    asked: bool = false
+    /// One element that is like no other.
+    alone: bool = false
+    /// The style that the last of them got, and the style of its parent.
+    style: u32 = 0
+    under: u32 = 0
+}
+
+pub struct Kinship {
+    /// By node: its kind, 0 while it is not known.
+    kind_of: Vec<u32> = []
+    kinds: Vec<Kin> = [Kin { hash: 0, first: 0, above: 0 }]
+    /// Open addressing by `hash`: 1 past the kind.
+    slots: Vec<u32> = Vec.filled(1024, 0)
+    fits: Vec<Match> = []
+    asks: Vec<u32> = []
+    /// By selector and by group: whether it looks at more than the element and those around it. 0 is not known yet.
+    looks: Vec<u8> = []
+    group_looks: Vec<u8> = []
+}
+
+/// Matches that are kept at most. A page of millions of different classes and rules asks again instead.
+const MOST_KEPT_MATCHES: u64 = 1_000_000
+
+priv const LOOKS_UP: u8 = 1
+priv const LOOKS_BESIDE: u8 = 2
+
+/// Whether a selector asks for something that kin do not share.
+pub fn Kinship.beside(mut k: Kinship, s: Selectors, selector: u32) -> bool {
+    let i = selector.to_u64()
+    if i >= k.looks.len() {
+        k.looks.resize_u8(s.list.len(), 0)
+        k.group_looks.resize_u8(s.groups.len(), 0)
+    }
+    if k.looks[i] != 0 {
+        return k.looks[i] == LOOKS_BESIDE
+    }
+    let found = false
+    let sel = s.list[i]
+    for j in sel.first.to_u64()..sel.last.to_u64() {
+        let p = s.parts[j]
+        found = found || match p.kind {
+            .Tag | .Class | .Id | .Attribute | .Lang | .Root | .Link | .Checked | .Disabled | .Enabled | .Optional | .Required | .Never | .Inside | .Child => false
+            .Is | .Not => k.group_beside(s, p.a)
+            _ => true
+        }
+    }
+    k.looks[i] = if found { LOOKS_BESIDE } else { LOOKS_UP }
+    found
+}
+
+priv fn Kinship.group_beside(mut k: Kinship, s: Selectors, group: u32) -> bool {
+    let i = group.to_u64()
+    if k.group_looks[i] != 0 {
+        return k.group_looks[i] == LOOKS_BESIDE
+    }
+    let found = false
+    let g = s.groups[i]
+    for j in g.from..g.to {
+        found = k.beside(s, j) || found
+    }
+    k.group_looks[i] = if found { LOOKS_BESIDE } else { LOOKS_UP }
+    found
+}
+
+/// The value of `class` of an element that has no other attribute; none for one that has.
+priv fn only_class(doc: Doc, n: u32) -> Option<Span> {
+    let node = doc.nodes[n.to_u64()]
+    if node.b == 0 {
+        return .Some(Span {})
+    }
+    let a = doc.attrs[node.a.to_u64()]
+    if node.b == 1 && a.name == ATTR_CLASS { .Some(Span { from: a.from, to: a.from + a.len }) } else { .None }
+}
+
+/// The kind of an element.
+@overflow(wrap)
+pub fn Kinship.find_kind(mut k: Kinship, doc: Doc, n: u32) -> u32 {
+    let i = n.to_u64()
+    if k.kind_of.len() == 0 {
+        k.kind_of = Vec.filled(doc.nodes.len(), 0)
+    }
+    // the cascade adds boxes on its way
+    while k.kind_of.len() < doc.nodes.len() {
+        k.kind_of.push(0)
+    }
+    if k.kind_of[i] != 0 {
+        return k.kind_of[i]
+    }
+    let only = only_class(doc, n)
+    let node = doc.nodes[i]
+    let parent = parent_in_page(doc, n)
+    let above = k.kind_of[parent.to_u64()]
+    let own: Span = only ?? Span {}
+    // below something that was never asked for there is nothing to compare with
+    let alone = only is .None || parent == 0 || above == 0
+    let class = doc.text.view_of()[own.from.to_u64()..own.to.to_u64()]
+    let hash = std.hash.mix64(above.to_u64() << 32 | node.tag.to_u64() << 1 | if node.space == .Html { 0 } else { 1 })
+    for c in class {
+        hash = (hash ^ c.to_u64()) * 0x100000001b3
+    }
+    hash = std.hash.mix64(hash)
+    let mask = k.slots.len() - 1
+    let slot = hash & mask
+    if !alone {
+        while k.slots[slot] != 0 {
+            let at = k.slots[slot] - 1
+            let kin = k.kinds[at.to_u64()]
+            if kin.hash == hash && kin.above == above {
+                let other = doc.nodes[kin.first.to_u64()]
+                let its = only_class(doc, kin.first) ?? Span {}
+                // an empty class is not the same as none: `[class]`
+                if other.tag == node.tag && other.space == node.space && other.b == node.b && std.bytes.eq(doc.text.view_of()[its.from.to_u64()..its.to.to_u64()], class) {
+                    k.kind_of[i] = at
+                    return at
+                }
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    let made = k.kinds.len().to_u32()
+    k.kinds.push(Kin { hash, first: n, above, alone })
+    k.kind_of[i] = made
+    if alone {
+        return made
+    }
+    k.slots[slot] = made + 1
+    if 2 * k.kinds.len() > k.slots.len() {
+        let wide: Vec<u32> = Vec.filled(k.slots.len() * 4, 0)
+        for v in k.slots {
+            if v != 0 {
+                let at = k.kinds[(v - 1).to_u64()].hash & (wide.len() - 1)
+                while wide[at] != 0 {
+                    at = (at + 1) & (wide.len() - 1)
+                }
+                wide[at] = v
+            }
+        }
+        k.slots = move wide
+    }
+    made
+}

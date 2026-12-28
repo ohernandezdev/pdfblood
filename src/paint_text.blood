@@ -19,6 +19,24 @@ pub struct PdfFont {
     /// Width by CID, in thousandths of the size, as written in the file.
     widths: Vec<f32> = [0.0f32]
     ghosts: Vec<u32> = []
+    /// By glyph: its first CID, for the way through plain text.
+    quick: Vec<Quick>
+}
+
+/// The first CID of a glyph with a text of at most three bytes: nearly always the one that is wanted.
+@derive(Copy)
+priv struct Quick {
+    /// The bytes of the text and, above them, their number; 0 for none.
+    text: u32 = 0
+    cid: u16 = 0
+    /// Its two bytes stand in a string as they are.
+    bare: bool = false
+    width: f32 = 0.0
+}
+
+/// If a byte of a string is written as it is.
+priv fn is_bare(c: u8) -> bool {
+    c != '(' && c != ')' && c != '\\' && c != 13
 }
 
 /// Glyphs in a font of the file are counted with 16 bits.
@@ -34,7 +52,7 @@ pub fn Painter.font(mut p: Painter, fonts: Fonts, font: u32) -> u64 {
         return (p.font_of[i] - 1).to_u64()
     }
     let open = fonts.set.open[i]
-    let made = PdfFont { num: p.w.reserve(), font, first: Vec.filled(open.layout.face.glyphs.to_u64() + 1, 0) }
+    let made = PdfFont { num: p.w.reserve(), font, first: Vec.filled(open.layout.face.glyphs.to_u64() + 1, 0), quick: Vec.filled(open.layout.face.glyphs.to_u64() + 1, Quick {}) }
     made.widths[0] = written_width(open, 0)
     p.fonts.push(made)
     p.font_of[i] = p.fonts.len().to_u32()
@@ -74,6 +92,13 @@ pub fn PdfFont.cid(mut f: PdfFont, open: pdfblood.fonts.OpenFont, glyph: u32, te
     f.widths.push(written_width(open, glyph))
     if last == 0 {
         f.first[g] = c.to_u16()
+        if text.len() > 0 && text.len() < 4 {
+            let key: u32 = text.len().to_u32()
+            for k in 0u64..3 {
+                key = key << 8 | if k < text.len() { text[k].to_u32() } else { 0 }
+            }
+            f.quick[g] = Quick { text: key, cid: c.to_u16(), bare: is_bare((c >> 8).to_u8()) && is_bare((c & 255).to_u8()), width: f.widths[c] }
+        }
     } else {
         f.next[last] = c.to_u16()
     }
@@ -345,9 +370,26 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     let n = to - from
     let rtl = run.level & 1 == 1
     let chars: Vec<u32> = []
+    let before: u32 = 0xffffffff
+    let skip: u64 = 0
     for k in 0..n {
+        if skip > 0 {
+            skip -= 1
+            continue
+        }
         let i = (if rtl { to - 1 - k } else { from + k }).to_u64()
         let g = pages.glyphs[i]
+        if string && !rtl && g.at != before {
+            // nearly all text is plain, and then nothing below is asked
+            let all = pages.glyphs.view_of()[i..to.to_u64()]
+            let done = plain_stretch(all, pages.text.view_of(), p.fonts[f].quick.view_of(), rise, size.to_f64(), mut p.ink.out, mut shown, mut pen)
+            if done > 0 {
+                skip = done - 1
+                before = pages.glyphs[i + skip].at
+                continue
+            }
+        }
+        before = g.at
         if g.flags & GLYPH_BLANK != 0 {
             pen += g.advance.to_f64()
             continue
@@ -427,6 +469,45 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     if rise != 0.0 {
         p.ink.word("0 Ts")
     }
+}
+
+/// Writes glyphs that each stand for one character and go on in the open string without a step, up to the first that does not or the
+/// last of `glyphs`. Returns how many.
+priv fn plain_stretch(glyphs: [Glyph], text: [u8], quick: [Quick], rise: f32, size: f64, mut out: Vec<u8>, mut shown: f64, mut pen: f64) -> u64 {
+    // a step below this is none
+    let least = size * 0.000499
+    let at_pen = pen
+    let at_shown = shown
+    let done: u64 = 0
+    let g = glyphs[0]
+    while done + 1 < glyphs.len() {
+        let next = glyphs[done + 1]
+        let step = at_shown - at_pen - g.dx.to_f64()
+        if g.flags & GLYPH_BLANK != 0 || g.dy != rise || next.at <= g.at || next.at - g.at > 3 || step >= least || step <= 0.0 - least || g.id.to_u64() >= quick.len() {
+            break
+        }
+        let at = g.at.to_u64()
+        let len = next.at - g.at
+        let key = len << 24 | text[at].to_u32() << 16
+        if len > 1 {
+            key |= text[at + 1].to_u32() << 8
+            if len > 2 {
+                key |= text[at + 2].to_u32()
+            }
+        }
+        let q = quick[g.id.to_u64()]
+        if q.text != key || !q.bare {
+            break
+        }
+        out.push_u16_be(q.cid)
+        at_pen += g.advance.to_f64()
+        at_shown += q.width.to_f64() * size / 1000.0
+        g = next
+        done += 1
+    }
+    pen = at_pen
+    shown = at_shown
+    done
 }
 
 priv fn put_code(mut out: Vec<u8>, c: u8) {
