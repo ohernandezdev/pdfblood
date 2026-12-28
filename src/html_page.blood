@@ -36,21 +36,21 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     // scripts are not run, so what stands in for them shows
     let doc = parse_html_seeded(text, false, std.sys.Fs.temp_seed("pdfblood").1)
     let loader = Loader.new(options.folder, options.allowed)
-    let css = Css.new()
-    let rules = Rules.new(doc.quirks)
-    rules.paper_width = options.width
-    rules.paper_height = options.height
-    rules.paper_fixed = options.fixed_paper
-    rules.paper_margin = options.margin
-    rules.margin_fixed = options.fixed_margin
-    rules.media_width = options.width - options.margin[LEFT] - options.margin[RIGHT]
-    rules.media_height = options.height - options.margin[TOP] - options.margin[BOTTOM]
-    rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
-    if doc.quirks {
-        rules.add_sheet(QUIRKS_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
-    }
     let info = DocInfo {}
-    read_head(mut doc, mut rules, mut css, mut loader, mut info, mut notes)
+    let css = Css.new()
+    let first_notes = notes.clone()
+    let width = options.width
+    let height = options.height
+    let rules = read_sheets(mut doc, options, width, height, mut css, mut loader, mut info, mut notes)
+    // media queries look at the sheet of paper, which the sheets themselves may set: then they are read once more
+    if !options.fixed_paper && rules.asks_size {
+        rules.paper_of_page(css, mut width, mut height)
+        if width != options.width || height != options.height {
+            notes = first_notes.clone()
+            css = Css.new()
+            rules = read_sheets(mut doc, options, width, height, mut css, mut loader, mut info, mut notes)
+        }
+    }
     let images = Images {}
     let fonts = Fonts.new()
     let faces = load_faces(rules, mut loader, mut notes)
@@ -61,6 +61,25 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     fonts.take_back(move page)
     fonts.prepare(doc, styles)
     ReadyPage { doc, styles, images, loader, fonts, info }
+}
+
+/// Reads the default sheet and those of the page, for a sheet of paper of this size.
+priv fn read_sheets(mut doc: Doc, options: PageOptions, width: f32, height: f32, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) -> Rules needs { std.sys.Fs } {
+    let rules = Rules.new(doc.quirks)
+    rules.paper_width = options.width
+    rules.paper_height = options.height
+    rules.paper_fixed = options.fixed_paper
+    rules.paper_margin = options.margin
+    rules.margin_fixed = options.fixed_margin
+    rules.media_width = width
+    rules.media_height = height
+    rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
+    if doc.quirks {
+        rules.add_sheet(QUIRKS_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
+    }
+    info = DocInfo {}
+    read_head(mut doc, mut rules, mut css, mut loader, mut info, mut notes)
+    rules
 }
 
 /// The most pictures in SVG that get their styles; a drawing can name others.

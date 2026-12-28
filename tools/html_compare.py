@@ -4,8 +4,8 @@ renders side by side for looking.
 
   python3 -I tools/html_compare.py PDFBLOOD CHROMIUM PAGE.html... [-o DIR] [--pages 4] [--dpi 60]
 
-Needs pdftotext and pdftoppm (Poppler). In the pictures, left is pdfblood and right the browser. Rows of tables are kept whole
-in both: that is our rule, and the browser gets it as a style sheet before those of the page.
+Needs pdftotext, pdftoppm and pdfinfo (Poppler). In the pictures, left is pdfblood and right the browser. Rows of tables are kept whole
+in both, and headings with what follows them: these are our rules, and the browser gets them as a style sheet before those of the page.
 """
 import argparse
 import html
@@ -14,23 +14,31 @@ import re
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 
-ROW_RULE = b"<style>tr{break-inside:avoid}</style>"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from chromium import Browser
+
+ROW_RULE = b"<style>tr{break-inside:avoid}h1,h2,h3,h4,h5,h6{break-after:avoid}</style>"
 
 
-def browser_print(chromium, page, out):
+def browser_print(browser, page, out, size):
     data = page.read_bytes()
     head = re.search(rb"<head[^>]*>", data, re.I) or re.search(rb"<html[^>]*>", data, re.I) or re.match(rb"\s*<!doctype[^>]*>", data, re.I)
     at = head.end() if head else 0
-    with tempfile.TemporaryDirectory() as profile:
+    with tempfile.TemporaryDirectory() as folder:
         # beside the page through a base address, so that its folder is not written to
-        copy = pathlib.Path(profile) / "page.html"
+        copy = pathlib.Path(folder) / "page.html"
         copy.write_bytes(data[:at] + f'<base href="file://{page.parent}/">'.encode() + ROW_RULE + data[at:])
-        subprocess.run([chromium, f"--user-data-dir={profile}/profile", "--no-sandbox", "--disable-gpu", "--host-resolver-rules=MAP * ~NOTFOUND",
-                        "--allow-file-access-from-files", "--font-render-hinting=none", "--no-pdf-header-footer",
-                        f"--print-to-pdf={out}", f"file://{copy}"], capture_output=True, timeout=90, check=True)
+        out.write_bytes(browser.print(f"file://{copy}", *size))
+
+
+def paper(pdf):
+    """The size of the first page, in points."""
+    text = subprocess.run(["pdfinfo", pdf], capture_output=True, timeout=60).stdout.decode()
+    return tuple(map(float, re.search(r"Page size:\s+([\d.]+) x ([\d.]+)", text).groups()))
 
 
 def words(pdf):
@@ -101,6 +109,7 @@ def main():
     parser.add_argument("--reference", type=pathlib.Path, help="a print of the browser made before, instead of a new one")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    browser = None
     for page in args.html:
         page = page.resolve()
         name = page.parent.name if page.stem == "index" else page.stem
@@ -110,7 +119,8 @@ def main():
             print(f"{name}: exit {done.returncode}: {done.stderr.decode(errors='replace').strip()}")
             continue
         if not args.reference:
-            browser_print(args.chromium, page, theirs)
+            browser = browser or Browser(args.chromium)
+            browser_print(browser, page, theirs, paper(ours))
         a, b = words(ours), words(theirs)
         apart, lost = distances(a, b)
         far = [d for d in apart if d[0] > 4]
@@ -121,6 +131,9 @@ def main():
             print("   first far ones:", ", ".join(f"{t!r} on page {p} by {d:.0f} pt" for d, t, p in far[:5]))
         last = min(max(len(a), len(b)), args.from_page + args.pages - 1)
         side_by_side(args.output / f"{name}.png", [(render(ours, p, args.dpi), render(theirs, p, args.dpi)) for p in range(args.from_page, last + 1)])
+
+    if browser:
+        browser.close()
 
 
 if __name__ == "__main__":

@@ -367,7 +367,11 @@ def ground(c: Canvas, g: dict, boxes: list) -> None:
                             c.stamp(b, a, w, h, g["data"])
     elif g.get("stops"):
         # no gradient is drawn, but two different ones must not look the same
-        s = g["stops"]
+        if g.get("angle") in (0, 90, 180, 270):
+            bands(c, g, (ox0, oy0, ox1, oy1))
+            c.clip = old
+            return
+        s = [k[0] for k in g["stops"]]
         c.fill(ox0, oy0, ox1, oy1, s[0])
         if len(set(s)) > 1:
             c.fill(ox0, (oy0 + oy1) / 2, ox1, oy1, s[-1])
@@ -391,6 +395,36 @@ def draw_svg(c: Canvas, i: dict) -> None:
     c.clip = old
 
 
+def bands(c: Canvas, g: dict, box: tuple) -> None:
+    """A gradient along one axis, line by line."""
+    x0, y0, x1, y1 = box
+    across, back = g["angle"] in (90, 270), g["angle"] in (0, 270)
+    size = x1 - x0 if across else y1 - y0
+    stops = [[k, part(v, size)] for k, v in g["stops"]]
+    stops[0][1] = stops[0][1] or 0.0
+    if stops[-1][1] is None:
+        stops[-1][1] = size
+    known = [i for i, v in enumerate(stops) if v[1] is not None]
+    for a, b in zip(known, known[1:]):
+        for i in range(a + 1, b):
+            stops[i][1] = stops[a][1] + (stops[b][1] - stops[a][1]) * (i - a) / (b - a)
+    for i in range(1, len(stops)):
+        stops[i][1] = max(stops[i][1], stops[i - 1][1])
+    for n in range(min(int(np.ceil(size)), 3000)):
+        at = n + 0.5
+        color = stops[0][0] if at < stops[0][1] else stops[-1][0]
+        for (k0, p0), (k1, p1) in zip(stops, stops[1:]):
+            if p0 <= at < p1:
+                f = (at - p0) / (p1 - p0)
+                mix = [round((k0 >> s & 255) * (1 - f) + (k1 >> s & 255) * f) for s in (24, 16, 8, 0)]
+                color = mix[0] << 24 | mix[1] << 16 | mix[2] << 8 | mix[3]
+        k = size - n - 1 if back else n
+        if across:
+            c.fill(x0 + k, y0, x0 + k + 1, y1, color)
+        else:
+            c.fill(x0, y0 + k, x1, y0 + k + 1, color)
+
+
 def part(v, base):
     return None if v is None else v[0] + v[1] * base
 
@@ -406,6 +440,7 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
             draw_box(c, i)
         elif k == "text":
             x, base, size = i["x"], i["y"], i["size"]
+            wide = size if i["ahem"] else size / 2
             for g, adv in zip(i["glyphs"], i["advances"]):
                 if g not in (32, 160) and size > 0:
                     # a square of the font size; a letter that Ahem draws otherwise is drawn otherwise here too
@@ -419,9 +454,9 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
                             c.fill(x, top, x + size, low, i["color"])
                         else:
                             # other fonts: the letter matters, so each leaves a gap of its own
-                            a, z = x + size * (g % 7 + 1) / 9, x + size * (g % 7 + 2) / 9
+                            a, z = x + wide * (g % 7 + 1) / 9, x + wide * (g % 7 + 2) / 9
                             c.fill(x, top, a, low, i["color"])
-                            c.fill(z, top, x + size, low, i["color"])
+                            c.fill(z, top, x + wide, low, i["color"])
                             c.fill(a, top, z, base - size * (g % 5) / 8, i["color"])
                 x += adv
         elif k == "image":

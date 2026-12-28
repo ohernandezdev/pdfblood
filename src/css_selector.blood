@@ -565,10 +565,13 @@ pub struct Facts {
     type_back: Vec<u32> = []
     /// Tests that may still be made: honest pages stay far below, and without it a small sheet could take hours.
     budget: u64 = MOST_TESTS
+    /// For `:nth-child(... of LIST)`: the place of an element among its siblings that fit the list, by list, end and node; 0 for one
+    /// that does not. All children of a parent are counted at once.
+    counted: Map<u64, u32>
 }
 
-/// About ten seconds of work.
-const MOST_TESTS: u64 = 3_000_000_000
+/// Less than ten seconds of work.
+const MOST_TESTS: u64 = 1_000_000_000
 
 /// Names in small letters where a page without DOCTYPE does not tell them from others.
 priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
@@ -583,7 +586,7 @@ priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
 }
 
 pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
-    let f = Facts {}
+    let f = Facts { counted: Map.new() }
     let n = doc.nodes.len()
     f.class_at.reserve(n + 1)
     f.ids.reserve(n)
@@ -779,21 +782,9 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         .Nth => {
             let at: u32 = 0
             if p.c != 0 {
-                // counted among those that fit the list
-                if !f.any_of(doc, css, s, p.c, n, anchor) {
+                at = f.place_of(doc, css, s, p, n, anchor)
+                if at == 0 {
                     return false
-                }
-                at = 1
-                let k = if p.d & 1 == 1 { node.next } else { node.prev }
-                while k != 0 {
-                    let other = doc.nodes[k.to_u64()]
-                    if other.kind == .Element && f.any_of(doc, css, s, p.c, k, anchor) {
-                        at += 1
-                    }
-                    k = if p.d & 1 == 1 { other.next } else { other.prev }
-                    if f.budget == 0 {
-                        return false
-                    }
                 }
             } else {
                 at = match p.d {
@@ -832,6 +823,30 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         .Anchor => n == anchor
         _ => false
     }
+}
+
+/// The place of an element among the siblings that fit the list of an `:nth-child(... of ...)`.
+priv fn Facts.place_of(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n: u32, anchor: u32) -> u32 {
+    let back = p.d & 1 == 1
+    let list = (p.c.to_u64() << 33) | (if back { 1u64 << 32 } else { 0u64 })
+    if f.counted.lookup(list | n.to_u64()) is .Some(at) {
+        return at
+    }
+    let parent = doc.nodes[doc.nodes[n.to_u64()].parent.to_u64()]
+    let k = if back { parent.last } else { parent.first }
+    let count: u32 = 0
+    while k != 0 && f.budget > 0 {
+        let node = doc.nodes[k.to_u64()]
+        if node.kind == .Element {
+            let fits = f.any_of(doc, css, s, p.c, k, anchor)
+            if fits {
+                count += 1
+            }
+            f.counted.insert(list | k.to_u64(), if fits { count } else { 0 })
+        }
+        k = if back { node.prev } else { node.next }
+    }
+    f.counted.lookup(list | n.to_u64()) ?? 0
 }
 
 priv fn is_control(tag: u32) -> bool {

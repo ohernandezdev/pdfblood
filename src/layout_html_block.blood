@@ -36,6 +36,8 @@ pub struct FlowState {
     margin: Margin = Margin {}
     /// Nothing stands between here and the top edge of the box.
     top: bool = false
+    /// An empty box went down past a float, and only empty ones came after it: their margins stay inside the parent.
+    held: bool = false
     /// The last box in the flow, and where it began on the strip.
     before: u32 = 0
     before_y: f64 = 0.0
@@ -494,7 +496,8 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         tall = std.f64.max(ask.h - frame.down(), 0.0)
     }
     let edge = frame.border.bottom + frame.padding.bottom
-    let foot = if is_set(asked) || l.has_height(s, b) { 0.0 } else { ask.foot + edge }
+    // the edges of a cell are cut when its row began on an earlier page; else the row goes over as a whole
+    let foot = if is_set(asked) || box.kind == .Cell || l.has_height(s, b) { 0.0 } else { ask.foot + edge }
     if ask.paged && box.para == 0 && box.first == 0 && !is_set(asked) && frame.down() > 0.0 && ask.y + frame.down() + ask.foot > l.page_end(s, ask.y, ask.inset) + CLOSE && !l.is_held(s, ask.y, ask.inset) {
         // nothing but edges: they are not cut
         l.push = true
@@ -521,14 +524,19 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     let y = state.y
     let end = state.margin
     // the margin of the last child leaves through the bottom edge when nothing holds it
-    let open = !root && frame.border.bottom + frame.padding.bottom == 0.0 && !is_set(asked)
+    let open = !root && frame.border.bottom + frame.padding.bottom == 0.0 && !is_set(asked) && !state.held
     if state.top {
         y = 0.0
     }
     // the margin at the end makes no page of its own
     let open_end = !state.top && !is_set(asked) && frame.border.bottom + frame.padding.bottom == 0.0
     if !open && !state.top {
-        y = std.f64.max(y + end.sum(), 0.0)
+        let to = std.f64.max(y + end.sum(), 0.0)
+        if ask.paged && to > y {
+            // that margin ends with the page
+            to = std.f64.max(std.f64.min(to, l.page_end(s, std.f64.max(ask.y + frame.top() + y - CLOSE * 4.0, ask.y), ask.inset) - ask.y - frame.top()), y)
+        }
+        y = to
     }
     if root {
         l.tail = if open_end { std.f64.max(end.sum(), 0.0) } else { 0.0 }
@@ -620,6 +628,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         let top = l.top_margin(s, c, ask.room, l.flows[flow].list.len() > l.flows[flow].done)
         let y = 0.0
         let fresh = false
+        // a forced break came just before: the margin after it stays
+        let turned = false
         if is_set(forced_y) {
             y = forced_y
             forced_y = UNSET
@@ -636,6 +646,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     let name = if l.names { l.edge_name(s, c, true) } else { 0 }
                     let to = l.force_page(s, here, clean, kind, name, ask.inset)
                     state.y = to - ask.y
+                    turned = true
                     state.margin = Margin {}
                     state.top = false
                     place.child = 0
@@ -657,7 +668,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             if ask.paged && !state.top && !fresh && y > state.y + CLOSE {
                 // a margin does not reach over the end of a page
-                let here = ask.y + state.y
+                // what ends just with the page ends on it
+                let here = if state.before != 0 && state.y > 0.0 && !turned { ask.y + state.y - CLOSE * 4.0 } else { ask.y + state.y }
                 if l.sheet_at(s, here) != l.sheet_at(s, ask.y + y) || ask.y + y >= l.page_end(s, here, ask.inset) - CLOSE {
                     if state.before != 0 || l.starts_page(s, strip, ask.inset) {
                         y = l.next_start(s, here, ask.inset) - ask.y
@@ -759,8 +771,10 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 state.y = y
                 state.margin = out.end
                 state.top = false
+                state.held = st.clear != .None
             }
         } else {
+            state.held = false
             state.y = y + f.h
             state.margin = out.end
             state.top = false

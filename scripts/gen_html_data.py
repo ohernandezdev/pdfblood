@@ -197,7 +197,7 @@ bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pa
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
 grad rad turn dpi dpcm dppx ms hz khz important swap fallback woff2 woff truetype opentype embedded-opentype collection format tech
 canvastext graytext linktext buttonface buttontext highlight highlighttext mark-color marktext
-from ellipsis -internal-table -internal-center browser color-index device-aspect-ratio device-pixel-ratio display-mode false font-feature-values font-palette-values forced-colors
+from icon message-box small-caption status-bar ellipsis -internal-table -internal-center browser color-index device-aspect-ratio device-pixel-ratio display-mode false font-feature-values font-palette-values forced-colors
 inverted-colors max-device-height min-device-height max-device-pixel-ratio min-device-pixel-ratio prefers-reduced-data
 prefers-reduced-transparency selector view-transition -webkit-keyframes auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
 -webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available

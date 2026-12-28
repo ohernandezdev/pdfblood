@@ -113,6 +113,8 @@ pub struct Cascade {
     key: Vec<u32> = []
     hints: Vec<Hint> = []
     applied: Vec<Decl> = []
+    /// The part of it from the default sheet, for `revert`.
+    by_browser: Vec<Decl> = []
     /// For each property, 1 past the declaration that wins, when `stamp` is that of the element in hand.
     winner: Vec<u32>
     stamps: Vec<u32>
@@ -684,10 +686,10 @@ pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Siz
     if how == .Revert {
         // back to the default sheet
         how = if is_inherited(prop) { .Inherit } else { .Initial }
-        for i in 0..std.num.min(from_browser, c.applied.len()) {
-            if physical(c.applied[i].prop, d.text.rtl) == prop && c.applied[i].how != .Revert {
-                what = c.applied[i]
-                how = what.how
+        for b in c.by_browser {
+            if physical(b.prop, d.text.rtl) == prop && b.how != .Revert {
+                what = b
+                how = b.how
             }
         }
     }
@@ -726,6 +728,10 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
     let pline = c.styles.of_line(ptext)
     let scope = c.scope_with(c.extras[parent.to_u64()].scope)
     c.own_scope = if scope != c.extras[parent.to_u64()].scope { scope } else { 0 }
+    c.by_browser.clear()
+    for i in 0..from_browser {
+        c.by_browser.push(c.applied[i])
+    }
     c.settle_vars(scope, from_browser, mut css, mut doc.atoms)
     let d = Draft { text: ptext }
     if svg {
@@ -742,9 +748,9 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
         d.text.rtl = auto == 2
         d.touched |= TOUCHED_TEXT
     }
+    c.expand_all(from_browser)
     // the last one of each property wins; logical ones wait for the direction
     c.stamp += 1
-    let all: u64 = 0
     for i in 0..c.applied.len() {
         let p = c.applied[i]
         if p.how == .Unsupported {
@@ -754,18 +760,19 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
             c.stamps[p.prop.to_u64()] = c.stamp
         }
         if p.prop == W_ALL && p.how != .Unsupported {
-            all = i + 1
+            // nothing stands before it any more: `initial` or `inherit` for every property but the direction
+            let rtl = d.text.rtl
+            d = if p.how == .Inherit { c.draft_of(parent) } else { Draft {} }
+            d.touched = if svg { 63 } else { 31 }
+            d.text.rtl = rtl
         }
-    }
-    if all > 0 {
-        d = c.reset_all(c.applied[all - 1], parent, all, from_browser, css, mut doc.atoms, d)
     }
     let z = Sizing { font: ptext.size, root: if root { 16.0 } else { c.root_size }, line: pline, root_line: c.root_line, width: c.rules.width, height: c.rules.height, quirks: c.rules.declarer.quirks || svg, color: ptext.color, ex: 0.5 * ptext.size, ch: 0.5 * ptext.size, cap: 0.7 * ptext.size }
     if css.asks_font {
         c.ask_font(mut z, pstyle.text, mut fonts, mut notes)
     }
     for prop in [W_DIRECTION, W_COLOR, W_FONT_FAMILY, W_FONT_SIZE, W_FONT_WEIGHT, W_FONT_STYLE, W_FONT_STRETCH] {
-        if c.stamps[prop.to_u64()] == c.stamp && c.winner[prop.to_u64()].to_u64() > all {
+        if c.stamps[prop.to_u64()] == c.stamp {
             let decl = c.applied[c.winner[prop.to_u64()].to_u64() - 1]
             c.apply(mut d, decl, prop, z, parent, from_browser, css, mut doc.atoms)
         }
@@ -791,7 +798,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
         c.ask_font(mut z, c.styles.texts.len().to_u32() - 1, mut fonts, mut notes)
         c.styles.texts.truncate(c.styles.texts.len() - 1)
     }
-    if c.stamps[W_LINE_HEIGHT.to_u64()] == c.stamp && c.winner[W_LINE_HEIGHT.to_u64()].to_u64() > all {
+    if c.stamps[W_LINE_HEIGHT.to_u64()] == c.stamp {
         let decl = c.applied[c.winner[W_LINE_HEIGHT.to_u64()].to_u64() - 1]
         c.apply(mut d, decl, W_LINE_HEIGHT, z, parent, from_browser, css, mut doc.atoms)
     }
@@ -799,7 +806,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
         d.text.line_height = d.text.line_factor * d.text.size
     }
     z.line = line_pixels(d.text.line_height, d.text.size)
-    for i in all..c.applied.len() {
+    for i in 0..c.applied.len() {
         let decl = c.applied[i]
         if decl.how == .Custom || decl.how == .Unsupported || decl.prop >= COLOR_FIRST || is_early(decl.prop) || c.winner[decl.prop.to_u64()] != i.to_u32() + 1 || c.stamps[decl.prop.to_u64()] != c.stamp {
             continue
@@ -807,35 +814,41 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
         let prop = physical(decl.prop, d.text.rtl)
         c.apply(mut d, decl, prop, z, parent, from_browser, css, mut doc.atoms)
     }
+    if d.text.align == .BlockLeft || d.text.align == .BlockRight || d.text.align == .BlockCenter {
+        // these never go into a table, not even from a rule for the table itself
+        for b in c.by_browser {
+            if b.prop == W_TEXT_ALIGN && b.how == .Value && css.token(b.value.from).word == W_INTERNAL_TABLE {
+                d.text.align = .Start
+            }
+        }
+    }
     c.finish(mut doc, mut d, parent, scope, svg, root, z, css, mut loader, mut images, mut notes)
 }
 
-/// `all: ...`: every property but the direction, as far as declarations before it reached.
-pub fn Cascade.reset_all(mut c: Cascade, decl: Decl, parent: u32, before: u64, from_browser: u64, css: Css, mut atoms: Atoms, start: Draft) -> Draft {
-    let d = start.clone()
-    let from = c.draft_of(parent)
-    match decl.how {
-        .Inherit => {
-            d = from.clone()
-            d.touched = 63
+/// `all: ...`: what stands before it no longer counts, but for custom properties and the direction. `revert` goes back to the default
+/// sheet, `unset` to what there is without any sheet; the other two stay as a first declaration.
+pub fn Cascade.expand_all(mut c: Cascade, from_browser: u64) {
+    let last: u64 = 0
+    for i in 0..c.applied.len() {
+        if c.applied[i].prop == W_ALL && c.applied[i].how != .Unsupported && c.applied[i].how != .Custom {
+            last = i + 1
         }
-        .Initial => {
-            d = Draft {}
-            d.touched = 63
-        }
-        .Revert => {
-            let z = Sizing { font: d.text.size, root: c.root_size, color: d.text.color }
-            for i in 0..from_browser {
-                let b = c.applied[i]
-                if b.how != .Custom && b.how != .Unsupported {
-                    c.apply(mut d, b, physical(b.prop, d.text.rtl), z, parent, 0, css, mut atoms)
-                }
-            }
-        }
-        _ => {}
     }
-    d.text.rtl = start.text.rtl
-    d
+    if last == 0 {
+        return
+    }
+    let all = c.applied[last - 1]
+    let list: Vec<Decl> = []
+    if all.how == .Initial || all.how == .Inherit {
+        list.push(all)
+    }
+    for i in 0..c.applied.len() {
+        let d = c.applied[i]
+        if i >= last || d.how == .Custom || d.prop == W_DIRECTION || d.prop == W_UNICODE_BIDI || all.how == .Revert && i < from_browser {
+            list.push(d)
+        }
+    }
+    c.applied = list
 }
 
 priv fn Styles.of_line(s: Styles, t: TextStyle) -> f32 {
@@ -860,6 +873,9 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
     let around = c.extras[parent.to_u64()].inside
     let s = d.style
     // ---- the kind of box
+    if root && s.display == .Contents {
+        s.display = .Block
+    }
     if s.display != .None && s.display != .Contents {
         let inline_ = match s.display {
             .Inline | .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable => true
@@ -922,10 +938,6 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         }
         if d.colored & 32 == 0 {
             d.box.column_rule_color = d.text.color
-        }
-        // to be taken out once layout sets columns
-        if d.box.columns > 1 || d.box.column_width > 0.0 {
-            notes.add(.Unsupported, "columns are not supported", "", 0)
         }
         s.box = c.styles.boxes.len().to_u32()
         c.styles.boxes.push(d.box)

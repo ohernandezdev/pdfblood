@@ -297,8 +297,8 @@ refused and named: other folders, links that lead out of the folder, and the net
 layout, floats, positions, tables, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
 transforms; PNG, JPEG and SVG.
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and the width is that of the paper less its margins, whatever `@page`
-  says. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
+  paper, margins included. `vw` and `vh` are parts of the area of the first page.
 - A row of a table that fits on a page is not cut. `tr { break-inside: auto }` allows it.
 - Not supported: scripts, fields of forms, frames, columns, filters, blend modes, vertical writing.
 

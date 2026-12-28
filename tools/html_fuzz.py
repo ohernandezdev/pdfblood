@@ -186,6 +186,9 @@ def one(args, number):
         return number, "hang", ""
     seconds = time.monotonic() - start
     problem = ""
+    if done.returncode == 4 and b"limit_exceeded" in done.stderr:
+        # refused in good order: a page that asks for more than there is
+        return number, "", f"-{seconds:.2f}"
     if done.returncode not in (0, 6):
         problem = f"exit {done.returncode}"
     elif args.qpdf and number % args.every == 0:
@@ -211,16 +214,17 @@ def main():
     parser.add_argument("--folder", type=pathlib.Path, default=pathlib.Path("build/html-fuzz"))
     args = parser.parse_args()
     args.folder.mkdir(parents=True, exist_ok=True)
-    problems, slowest = collections.defaultdict(list), (0.0, 0)
+    problems, slowest, refused = collections.defaultdict(list), (0.0, 0), 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for number, problem, text in pool.map(lambda n: one(args, n), range(args.first, args.first + args.cases)):
             if problem:
                 problems[problem, text].append(number)
             else:
-                slowest = max(slowest, (float(text), number))
+                refused += text.startswith("-")
+                slowest = max(slowest, (abs(float(text)), number))
     for (problem, text), numbers in sorted(problems.items(), key=lambda p: -len(p[1])):
         print(f"{problem}: {len(numbers)} cases, such as {numbers[:6]}: {text}")
-    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, slowest {slowest[0]:.2f} s (case {slowest[1]})")
+    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, {refused} refused for their size, slowest {slowest[0]:.2f} s (case {slowest[1]})")
     return 1 if problems else 0
 
 

@@ -43,6 +43,17 @@ pub struct FlexLine {
     base: f64 = -1.0e30
 }
 
+/// `align-self` or `justify-self` of an item; one that no element makes takes what the container gives to all.
+pub fn Layout.self_place(l: Layout, s: Styles, b: u32, align: bool) -> Place {
+    let box = l.boxes[b.to_u64()]
+    if box.style == 0 {
+        let up = s.item(l.style(s, box.parent))
+        return if align { up.align_items } else { up.justify_items }
+    }
+    let own = s.item(s.list[box.style.to_u64()])
+    if align { own.align_self } else { own.justify_self }
+}
+
 /// The children that take part, in the order of `order`.
 pub fn Layout.ordered_items(l: Layout, s: Styles, b: u32) -> Vec<u32> {
     let out: Vec<u32> = []
@@ -154,6 +165,9 @@ pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
+    if !is_set(asked) && s.box(st).ratio > 0.0 {
+        asked = l.down_ratio(s, st, w, frame)
+    }
     let definite = is_set(asked) && (ask.firm || !is_set(ask.h))
     let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
     let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
@@ -389,7 +403,8 @@ pub fn Layout.item_ask(mut l: Layout, s: Styles, x: FlexItem, column: bool, room
     if x.cross <= 0.0 {
         w = l.column_item_width(s, x, room, false)
     }
-    Ask { room, tall, w, h: x.main }
+    // its height is firm only when that of the container is
+    Ask { room, tall, w, h: x.main, firm: is_set(tall) }
 }
 
 /// The width of an item of a column.
@@ -410,7 +425,7 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
     let frame = l.frame(s, c, room)
     let m = margins_of(s, st, room)
     let kind = l.boxes[c.to_u64()].kind
-    let x = FlexItem { box: c, grow: std.f64.max(bounded(own.grow.to_f64()), 0.0), shrink: std.f64.max(bounded(own.shrink.to_f64()), 0.0), place: flex_place(own.align_self) }
+    let x = FlexItem { box: c, grow: std.f64.max(bounded(own.grow.to_f64()), 0.0), shrink: std.f64.max(bounded(own.shrink.to_f64()), 0.0), place: flex_place(l.self_place(s, c, true)) }
     let a = if column { m.top } else { m.left }
     let z = if column { m.bottom } else { m.right }
     if back {
@@ -464,7 +479,15 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
             } else {
                 let least = l.content_widths(s, c).least
                 if kind == .Picture {
-                    least = l.picture_size(s, c, Ask { room, tall }, frame).w
+                    // the width that its shape gives to its height, else its own
+                    let h = l.asked_height(s, c, box.height, tall, frame)
+                    let ratio = l.ratio_of(s, c)
+                    if is_set(h) && ratio > 0.0 {
+                        least = std.f64.max(l.clamp_height(s, c, h, tall, frame) - frame.down(), 0.0) * ratio + frame.across()
+                    } else {
+                        let own = l.pictures[l.boxes[c.to_u64()].extra.to_u64()].width
+                        least = if own > 0.0 { own + frame.across() } else { l.picture_size(s, c, Ask { room, tall }, frame).w }
+                    }
                 }
                 let width = l.asked_width(s, c, box.width, room, frame)
                 if is_set(width) && kind != .Table {
@@ -589,6 +612,8 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
     let shift: f64 = 0.0
     let first = true
     let before = FlexLine { from: 0, to: 0 }
+    // how far each item went down by itself
+    let lower: Vec<f64> = Vec.filled(items.len(), 0.0)
     let frame = l.frame(s, b, ask.room)
     // what comes after the last items and stays with them
     let foot = if is_set(l.own_height(s, b, ask, frame)) { 0.0 } else { ask.foot + frame.border.bottom + frame.padding.bottom }
@@ -633,7 +658,8 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                 if strip + y + old + foot > l.page_end(s, strip + y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
                     let f = l.lay(s, x.box, own)
                     if l.push {
-                        if before == 0 && !l.is_held(s, ask.y, ask.inset) {
+                        // an item that a margin keeps from the start of the container goes over by itself, without that margin
+                        if before == 0 && y <= CLOSE && !l.is_held(s, ask.y, ask.inset) {
                             return 0.0
                         }
                         l.push = false
@@ -682,6 +708,9 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
         let high = line.cross
         loop {
             let push = false
+            for k in line.from..line.to {
+                lower[k] = 0.0
+            }
             high = line.cross
             let here = strip + top
             let crosses = here + line.cross + foot > l.page_end(s, here, ask.inset) + CLOSE
@@ -693,16 +722,25 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                     let own = Ask { paged: true, y: strip + y, foot, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
                     let old = l.high(x.frag)
                     let f = l.lay(s, x.box, own)
+                    let down = 0.0
                     if l.push {
                         l.push = false
-                        push = true
-                        break
+                        if x.y - line.at <= CLOSE {
+                            push = true
+                            break
+                        }
+                        // a margin keeps it from the start of the line: it goes over by itself, without that margin
+                        let to = l.next_start(s, own.y, ask.inset)
+                        down = to - own.y
+                        f = l.lay(s, x.box, Ask { y: to, ..own })
+                        l.push = false
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)
                     }
-                    high = std.f64.max(high, x.y - line.at + l.high(f) + x.c1)
+                    high = std.f64.max(high, x.y - line.at + down + l.high(f) + x.c1)
                     items[k].frag = f
+                    lower[k] = down
                 }
             }
             tries += 1
@@ -726,11 +764,11 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
             top = l.next_start(s, strip + top, ask.inset) - strip
         }
         for k in line.from..line.to {
-            items[k].y = top + (items[k].y - line.at)
+            items[k].y = top + (items[k].y - line.at) + lower[k]
             if high > line.cross && items[k].place == .Stretch && items[k].free_cross {
                 // the row got higher, and stretched items with it
                 let f = items[k].frag
-                let h = std.f64.max(high - items[k].c0 - items[k].c1, l.high(f))
+                let h = std.f64.max(high - items[k].c0 - items[k].c1 - lower[k], l.high(f))
                 l.frags.push(Frag { h, flags: l.frags[f.to_u64()].flags | FRAG_BROKEN, ..l.frags[f.to_u64()] })
                 items[k].frag = (l.frags.len() - 1).to_u32()
             }

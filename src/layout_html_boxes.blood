@@ -59,7 +59,7 @@ pub fn Layout.join(mut l: Layout, parent: u32, b: u32) {
 pub fn Layout.tell(mut l: Layout, parent: u32, b: u32) {
     let child = l.boxes[b.to_u64()]
     let up = child.flags & (LAY_FORCED | LAY_LAYERS | LAY_TALL_PART)
-    if child.flags & (LAY_FLOAT | LAY_OUT | LAY_RELATIVE) != 0 {
+    if child.flags & (LAY_FLOAT | LAY_OUT | LAY_RELATIVE | LAY_ITEM_LAYER) != 0 {
         up = up | LAY_LAYERS
     }
     if child.flags & LAY_OUT != 0 {
@@ -211,8 +211,14 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     if size.height.has_part() || size.min_height.has_part() || size.max_height.has_part() {
         flags = flags | LAY_TALL_PART
     }
+    if item && size.z is .Some(_) {
+        flags = flags | LAY_ITEM_LAYER | LAY_LAYERS
+    }
     if makes_layer(styles, st) {
         flags = flags | LAY_LAYERS
+    }
+    if kind == .Block && (size.columns > 0 || size.column_width > 0.0) {
+        flags = flags | LAY_ROOT
     }
     l.add(LayBox { kind, flags, node, style: styles.of_node[node.to_u64()], text: st.text, extra, holder: if flags & LAY_FIXED != 0 { 0 } else { around.holder } })
 }
@@ -272,6 +278,10 @@ pub fn Layout.make_around(mut l: Layout, doc: Doc, styles: Styles, images: Image
 pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
     match l.boxes[b.to_u64()].kind {
         .Block | .Cell | .Caption => {
+            if l.has_columns(styles, b) {
+                l.fill_columns(doc, styles, images, mut fonts, mut notes, b, kids, around)
+                return
+            }
             let g = Gather { box: b }
             for k in kids {
                 l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, around)
@@ -284,12 +294,60 @@ pub fn Layout.fill(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut 
     }
 }
 
+/// The box has columns.
+pub fn Layout.has_columns(l: Layout, styles: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.kind != .Block || box.style == 0 {
+        return false
+    }
+    let own = styles.box(styles.list[box.style.to_u64()])
+    own.columns > 0 || own.column_width > 0.0
+}
+
+/// What lies between children that span all columns goes into a box of its own, which is set in columns.
+priv fn Layout.fill_columns(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < kids.len() {
+        let from = i
+        while i < kids.len() && !spans_columns(doc, styles, kids[i]) {
+            i += 1
+        }
+        let empty = true
+        for k in kids[from..i] {
+            empty = empty && only_blanks(doc, styles, k)
+        }
+        if !empty {
+            let c = l.add(LayBox { kind: .Block, flags: LAY_ROOT | LAY_COLUMNS, text: l.boxes[b.to_u64()].text, parent: b })
+            let g = Gather { box: c }
+            for k in kids[from..i] {
+                l.gather(doc, styles, images, mut fonts, mut notes, mut g, k, Around { depth: around.depth + 1, ..around })
+            }
+            l.finish(styles, mut fonts, mut notes, mut g, true)
+            l.join(b, c)
+            // a marker belongs to the item, not to its columns
+            l.boxes[b.to_u64()].extra = l.boxes[c.to_u64()].extra
+            l.boxes[c.to_u64()].extra = 0
+        }
+        if i < kids.len() {
+            let c = l.make_whole(doc, styles, images, mut fonts, mut notes, kids[i], around, false)
+            l.boxes[c.to_u64()].flags = l.boxes[c.to_u64()].flags | LAY_ROOT
+            l.join(b, c)
+            i += 1
+        }
+    }
+}
+
+priv fn spans_columns(doc: Doc, styles: Styles, node: u32) -> bool {
+    let st = styles.of(node)
+    doc.nodes[node.to_u64()].kind == .Element && st.box != 0 && styles.box(st).column_span && st.float == .None && !(st.position is .Absolute | .Fixed)
+}
+
 /// Every child is an item; text between them makes an item of its own.
 pub fn Layout.fill_items(mut l: Layout, doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, b: u32, kids: [u32], around: Around) needs { std.sys.Fs } {
     let i: u64 = 0
     while i < kids.len() {
         let n = doc.nodes[kids[i].to_u64()]
-        if n.kind == .Element {
+        if n.kind == .Element && n.tag != TAG_BR {
             if n.tag != TAG_MARKER {
                 let c = l.make_whole(doc, styles, images, mut fonts, mut notes, kids[i], around, true)
                 l.join(b, c)
@@ -299,7 +357,8 @@ pub fn Layout.fill_items(mut l: Layout, doc: Doc, styles: Styles, images: Images
         }
         let from = i
         let empty = true
-        while i < kids.len() && doc.nodes[kids[i].to_u64()].kind == .Text {
+        // a `<br>` belongs to the text around it
+        while i < kids.len() && (doc.nodes[kids[i].to_u64()].kind == .Text || doc.nodes[kids[i].to_u64()].tag == TAG_BR) {
             // here also white space that is kept makes no item of its own
             empty = empty && blank_bytes(doc.text_of(kids[i]))
             i += 1
@@ -388,7 +447,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         g.add_text(styles, doc.text_of(node), node, styles.of_node[node.to_u64()], st.text)
         return
     }
-    if around.depth > MOST_DEPTH && n.first != 0 {
+    if around.depth > MOST_DEPTH && !is_replaced(n) && n.tag != TAG_BR {
         // the text is kept, its boxes are not
         l.begin(styles, mut fonts, mut notes, mut g)
         let at = n.first
@@ -732,6 +791,9 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     let box = l.boxes[g.box.to_u64()]
     let spans: Vec<TextSpan> = []
     let hyphens = has_soft_hyphen(g.text)
+    if box.style != 0 && styles.box(styles.list[box.style.to_u64()]).ellipsis {
+        l.know_dots(styles, mut fonts, mut notes, box.text)
+    }
     for s in g.spans {
         spans.push(TextSpan { from: s.from + from, to: s.to + from, text: s.text })
         if g.tabs || hyphens {
@@ -749,6 +811,15 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     let found_rtl = fonts.shape(styles, mut l.out, from, to, spans, base, mut found, mut notes)
     if l.square {
         l.make_squares(styles, first_run)
+    }
+    if !l.square {
+        while l.run_faces.len() < first_run.to_u64() {
+            l.run_faces.push((0.0f32, 0.0f32, 0.0f32))
+        }
+        for i in first_run.to_u64()..l.out.runs.len() {
+            let r = l.out.runs[i]
+            l.run_faces.push(if styles.texts[r.text.to_u64()].line_height < 0.0 { fonts.run_metrics(r) } else { (0.0f32, 0.0f32, 0.0f32) })
+        }
     }
     let rtl = if base == .Auto { found_rtl } else { base == .RightToLeft }
     let level: u8 = if rtl { 1 } else { 0 }
@@ -776,6 +847,12 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     (l.paras.len() - 1).to_u32()
 }
 
+/// Whether a text style asks for the font Ahem, whose characters are squares; others count as half as wide in tests.
+pub fn is_ahem(styles: Styles, text: u32) -> bool {
+    let names = styles.families[styles.texts[text.to_u64()].family.to_u64()].names
+    names.len() > 0 && std.text.eq_ignore_ascii_case(names[0].name, "ahem")
+}
+
 /// Gives the runs from `first` on one square glyph for each character.
 pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
     if first.to_u64() >= l.out.runs.len() {
@@ -785,6 +862,7 @@ pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
     for r in first.to_u64()..l.out.runs.len() {
         let run = l.out.runs[r]
         let t = styles.texts[run.text.to_u64()]
+        let wide: f32 = if is_ahem(styles, run.text) { t.size } else { t.size / 2.0 }
         let from = l.out.glyphs.len().to_u32()
         let i = run.from.to_u64()
         while i < run.to.to_u64() {
@@ -798,7 +876,7 @@ pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
             }
             let none = c < 32 || c == 0xad || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069 || c == 0xfeff
             let blank = c == 32 || c == 160
-            let advance = if none { 0.0 } else { t.size + t.letter_spacing + if blank { t.word_spacing } else { 0.0 } }
+            let advance = if none { 0.0 } else { wide + t.letter_spacing + if blank { t.word_spacing } else { 0.0 } }
             l.out.glyphs.push(Glyph { id: c.to_u16(), flags: if blank { GLYPH_SPACE } else { 0 }, at: i.to_u32(), advance })
             i = j
         }
@@ -853,6 +931,33 @@ pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     }
 }
 
+/// Shapes the ellipsis of a text style, as a run of its own.
+pub fn Layout.know_dots(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, text: u32) needs { std.sys.Fs } {
+    l.know_face(styles, mut fonts, mut notes, text)
+    let t = text.to_u64()
+    if l.faces[t].dots != 0 {
+        return
+    }
+    let at = l.out.text.len().to_u32()
+    l.out.text.push_str("\u{2026}")
+    let run = l.out.runs.len().to_u32()
+    let found: Vec<u8> = []
+    let span: [TextSpan; 1] = [TextSpan { from: at, to: at + 3, text }]
+    let _ = fonts.shape(styles, mut l.out, at, at + 3, span, .LeftToRight, mut found, mut notes)
+    if l.square {
+        l.make_squares(styles, run)
+    }
+    if run.to_u64() < l.out.runs.len() {
+        let r = l.out.runs[run.to_u64()]
+        let w = 0.0
+        for g in r.first.to_u64()..r.last.to_u64() {
+            w += l.out.glyphs[g].advance.to_f64()
+        }
+        l.faces[t].dots = run + 1
+        l.faces[t].dots_width = w
+    }
+}
+
 /// Measures the blank and the hyphen of a text style, for tab stops and soft hyphens.
 pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, text: u32) needs { std.sys.Fs } {
     l.know_face(styles, mut fonts, mut notes, text)
@@ -873,7 +978,7 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
             widths[i] += l.out.glyphs[g].advance.to_f64()
         }
         if l.square {
-            widths[i] = (styles.texts[t].size + styles.texts[t].letter_spacing).to_f64()
+            widths[i] = ((if is_ahem(styles, text) { styles.texts[t].size } else { styles.texts[t].size / 2.0 }) + styles.texts[t].letter_spacing).to_f64()
         }
         l.out.text.truncate(at)
         l.out.runs.truncate(runs)
@@ -901,7 +1006,7 @@ priv fn default_margin(tag: u32) -> f32 {
 pub fn Layout.drop_margins(mut l: Layout, doc: Doc, styles: Styles) {
     for b in 1..l.boxes.len() {
         let node = l.boxes[b].node
-        if node == 0 || l.boxes[b].kind != .Cell && doc.nodes[node.to_u64()].tag != TAG_BODY {
+        if l.boxes[b].kind != .Cell && (node == 0 || doc.nodes[node.to_u64()].tag != TAG_BODY) {
             continue
         }
         for pass in 0..2 {

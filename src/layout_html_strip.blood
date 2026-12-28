@@ -13,7 +13,17 @@ priv fn new_sheet(s: Styles, top: f64, name: u32, number: u64, blank: bool) -> P
     let frame = Frame { border: borders_of(s, s.list[page.style.to_u64()]), padding: paddings_of(s, s.list[page.style.to_u64()], page.width.to_f64()) }
     let width = page.width.to_f64() - page.margin[LEFT].to_f64() - page.margin[RIGHT].to_f64() - frame.across()
     let height = page.height.to_f64() - page.margin[TOP].to_f64() - page.margin[BOTTOM].to_f64() - frame.down()
-    PageSheet { top, width: std.f64.max(bounded(width), LEAST_AREA), height: std.f64.max(bounded(height), LEAST_AREA), name, blank }
+    // whole pixels, as browsers have them: a line that just fits there then fits here
+    PageSheet { top, width: std.f64.max(std.f64.ceil(bounded(width) - 0.001), LEAST_AREA), height: std.f64.max(std.f64.floor(bounded(height) + 0.001), LEAST_AREA), name, blank }
+}
+
+/// The sheet number `at`, from 0: a page, or a column.
+pub fn Layout.sheet_after(l: Layout, s: Styles, top: f64, name: u32, at: u64, blank: bool) -> PageSheet {
+    let n = l.column_heights.len()
+    if n > 0 {
+        return PageSheet { top, width: l.sheets[0].width, height: l.column_heights[std.num.min(at, n - 1)], name, blank }
+    }
+    new_sheet(s, top, name, at + 1, blank)
 }
 
 pub fn Layout.first_sheet(mut l: Layout, s: Styles, name: u32) {
@@ -40,8 +50,13 @@ pub fn Layout.sheet_at(mut l: Layout, s: Styles, place: f64) -> u64 {
     }
     while y + CLOSE >= l.sheets[at].top + l.sheets[at].height {
         if at + 1 == l.sheets.len() {
+            if at + 1 >= MOST_PAGES {
+                l.too_long = true
+                break
+            }
             let last = l.sheets[at]
-            l.sheets.push(new_sheet(s, last.top + last.height, last.name, at + 2, false))
+            let next = l.sheet_after(s, last.top + last.height, last.name, at + 1, false)
+            l.sheets.push(next)
         }
         at += 1
     }
@@ -52,6 +67,10 @@ pub fn Layout.sheet_at(mut l: Layout, s: Styles, place: f64) -> u64 {
 /// Where content must end on the page of `y`.
 pub fn Layout.page_end(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
     let sheet = l.sheets[l.sheet_at(s, y)]
+    if l.too_long {
+        // no page ends any more
+        return FARTHEST * FARTHEST
+    }
     let end = sheet.top + sheet.height
     let i = inset
     while i != 0 {
@@ -85,7 +104,11 @@ pub fn Layout.page_start(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
 pub fn Layout.next_start(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
     let at = l.sheet_at(s, y)
     let sheet = l.sheets[at]
-    let _ = l.sheet_at(s, sheet.top + sheet.height)
+    let next = l.sheet_at(s, sheet.top + sheet.height)
+    if next == at {
+        // there is no more paper
+        return std.f64.max(y, sheet.top)
+    }
     l.sheet_start(at + 1, inset)
 }
 
@@ -111,8 +134,12 @@ pub fn Layout.force_page(mut l: Layout, s: Styles, y: f64, fresh: bool, kind: Br
     let new = if fresh { at } else { at + 1 }
     let blank = new
     // the page after a blank one has the side that was asked for
-    if kind == .Left && new % 2 == 0 || kind == .Right && new % 2 == 1 {
+    if l.column_heights.len() == 0 && (kind == .Left && new % 2 == 0 || kind == .Right && new % 2 == 1) {
         new += 1
+    }
+    if new >= MOST_PAGES {
+        l.too_long = true
+        return y
     }
     for i in blank..new + 1 {
         let is_blank = i < new
@@ -121,7 +148,8 @@ pub fn Layout.force_page(mut l: Layout, s: Styles, y: f64, fresh: bool, kind: Br
         }
         let top = if i == 0 { 0.0 } else { l.sheets[i - 1].top + l.sheets[i - 1].height }
         l.sheets.truncate(i)
-        l.sheets.push(new_sheet(s, top, name, i + 1, is_blank))
+        let made = l.sheet_after(s, top, name, i, is_blank)
+        l.sheets.push(made)
     }
     l.sheet = new
     l.sheet_start(new, inset)
@@ -207,7 +235,7 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let st = s.list[box.style.to_u64()]
     let avoids = st.break_inside == .Avoid
     let solid = box.kind == .Picture
-    if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid) {
+    if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid || box.flags & LAY_COLUMNS != 0) {
         let f = l.lay(s, b, whole)
         if ask.y + l.high(f) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return f
@@ -243,12 +271,19 @@ pub fn Layout.lay_fresh(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
                 let mark = l.stack.len()
                 return l.close(mark, Frag { kind: .Box, of: b, w: w.to_f32(), h: face.ascent + face.descent, base: face.ascent.to_f32(), base_last: face.ascent.to_f32() })
             }
-            // a flow of its own
-            let flow = l.flows.len()
-            l.flows.push(Flow {})
-            let out = l.block(s, b, ask, Within { flow, x: 0.0, y: 0.0, joined: false })
-            l.flows.truncate(flow)
-            out.frag
+            if box.flags & LAY_COLUMNS != 0 {
+                return l.set_columns(s, b, ask)
+            }
+            l.lay_flow(s, b, ask)
         }
     }
+}
+
+/// A block with a flow of its own.
+pub fn Layout.lay_flow(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let flow = l.flows.len()
+    l.flows.push(Flow {})
+    let out = l.block(s, b, ask, Within { flow, x: 0.0, y: 0.0, joined: false })
+    l.flows.truncate(flow)
+    out.frag
 }
