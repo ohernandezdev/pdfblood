@@ -434,15 +434,26 @@ pub fn Layout.break_between(l: Layout, s: Styles, a: u32, b: u32) -> Break {
 
 /// A block container with its lines or its children.
 pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) -> BlockOut {
+    if !ask.paged {
+        return l.block_inside(s, b, ask, within)
+    }
+    let floor = l.floor
+    l.floor = l.sheets[l.sheet_at(s, ask.y)].top
+    let out = l.block_inside(s, b, ask, within)
+    l.floor = floor
+    out
+}
+
+pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) -> BlockOut {
     let box = l.boxes[b.to_u64()]
     let st = s.list[box.style.to_u64()]
     let frame = l.frame(s, b, ask.room)
     let root = box.flags & LAY_ROOT != 0
-    if ask.paged && st.break_inside == .Avoid && !root && box.flags & LAY_FORCED == 0 && !l.starts_page(s, ask.y, ask.inset) {
+    if ask.paged && st.break_inside == .Avoid && !root && box.flags & LAY_FORCED == 0 && !l.is_held(s, ask.y, ask.inset) {
         // in one piece if that fits, else on the next page
         let floats = l.flows[within.flow].list.len()
         let out = l.block(s, b, Ask { paged: false, ..ask }, within)
-        if ask.y + l.high(out.frag) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+        if ask.y + l.high(out.frag) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return out
         }
         l.flows[within.flow].cut(floats)
@@ -462,9 +473,16 @@ pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) 
     if is_set(ask.h) && ask.firm {
         tall = std.f64.max(ask.h - frame.down(), 0.0)
     }
+    let edge = frame.border.bottom + frame.padding.bottom
+    let foot = if is_set(asked) || l.has_height(s, b) { 0.0 } else { ask.foot + edge }
+    if ask.paged && box.para == 0 && box.first == 0 && !is_set(asked) && frame.down() > 0.0 && ask.y + frame.down() + ask.foot > l.page_end(s, ask.y, ask.inset) + CLOSE && !l.is_held(s, ask.y, ask.inset) {
+        // nothing but edges: they are not cut
+        l.push = true
+        return BlockOut {}
+    }
     let mark = l.stack.len()
     let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
-    let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
+    let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
     let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
     if box.para != 0 {
         let out = l.lines(s, b, box.para, inside, inner, frame, ask.y)
@@ -545,7 +563,16 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     let place = BreakPlace { child: 0, state, stack: 0, floats: 0, y: 0.0 }
     // set when a child must begin a page: where
     let forced_y = UNSET
+    // the last box in the flow: what follows its end stays with it
+    let last: u32 = 0
     let c = l.boxes[b.to_u64()].first
+    while ask.foot > 0.0 && c != 0 {
+        if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+            last = c
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    c = l.boxes[b.to_u64()].first
     while c != 0 {
         let box = l.boxes[c.to_u64()]
         let st = s.list[box.style.to_u64()]
@@ -618,6 +645,23 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
         }
         let floats = l.flows[flow].list.len()
+        if ask.paged && state.before != 0 && place.child != c && l.page_between(s, ask.y + state.y, ask.y + y) && l.break_between(s, state.before, c) == .Avoid {
+            // the page ends just here, where it should not
+            let near = ask.y + state.y - CLOSE * 8.0
+            if place.child != 0 && !l.page_between(s, place.y, near) && !l.starts_page(s, place.y, ask.inset) {
+                forced_y = l.next_start(s, place.y, ask.inset) - ask.y
+                state = place.state
+                l.stack.truncate(place.stack)
+                l.flows[flow].cut(place.floats)
+                c = place.child
+                place.child = 0
+                continue
+            }
+            if !l.is_held(s, strip, ask.inset) && !l.page_between(s, strip + CLOSE * 8.0, near) {
+                l.push = true
+                return state
+            }
+        }
         if ask.paged && state.before != 0 && !(l.break_between(s, state.before, c) == .Avoid) {
             place = BreakPlace { child: c, state, stack: l.stack.len(), floats, y: ask.y + y }
         }
@@ -632,7 +676,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             if ask.follows && ask.paged {
                 room = std.f64.max(room + l.sheets[l.sheet_at(s, child_strip)].width - l.sheets[l.sheet_at(s, strip)].width, 0.0)
             }
-            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, inset: ask.inset, follows: ask.follows }
+            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, foot: if c == last { ask.foot } else { 0.0 }, inset: ask.inset, follows: ask.follows }
             if box.flags & LAY_ROOT != 0 {
                 let set = l.beside_floats(s, c, child, within, y, rtl, align)
                 out = BlockOut { frag: set.frag, end: Margin {}.with(plain_margins(s, st, ask.room).bottom) }
@@ -652,7 +696,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             l.flows[flow].cut(floats)
             tries += 1
             let page = l.sheet_at(s, ask.y + y)
-            let own_start = l.starts_page(s, strip, ask.inset)
+            let own_start = l.is_held(s, strip, ask.inset)
             if tries < 2 && state.before == 0 && !own_start {
                 l.push = true
                 return state

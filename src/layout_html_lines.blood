@@ -4,6 +4,9 @@
 // it may be cut; floats met on the way are placed. `set_line` then gives everything between the two places its position.
 namespace pdfblood.html
 
+/// Text may be this much too wide for its line: the 64th of a pixel that a shared width loses when it is rounded.
+priv const SLACK: f64 = 0.02
+
 /// A place in a paragraph, before a glyph and before an inline.
 @derive(Copy)
 pub struct Cursor {
@@ -124,18 +127,25 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
         }
         if ask.paged && h > 0.0 {
             let top = ask.y + y
-            if top + h > l.page_end(s, top, ask.inset) + CLOSE && !l.starts_page(s, top, ask.inset) {
+            // what follows the end of the paragraph stays with its last line
+            let ends = cut.end.inline >= p.last_inline.to_u64() && cut.end.run >= p.last_run.to_u64()
+            let over = top + h + (if ends { ask.foot } else { 0.0 }) > l.page_end(s, top, ask.inset) + CLOSE && !l.starts_page(s, top, ask.inset)
+            // or the page ended just before this line
+            let edge = !over && sets.len() > page_from && l.page_between(s, ask.y + sets[sets.len() - 1].y + sets[sets.len() - 1].h, top)
+            if over || edge {
                 let before = sets.len() - page_from
-                if !broke && before < t.orphans.to_u64() && !l.starts_page(s, strip, ask.inset) {
+                if !broke && before < std.num.max(t.orphans.to_u64(), 1) && !l.is_held(s, strip, ask.inset) {
                     // too few lines would stay behind
                     l.push = true
                     l.flows[within.flow].cut(floats)
                     return out
                 }
-                y = l.next_start(s, top, ask.inset) - ask.y
+                if over {
+                    y = l.next_start(s, top, ask.inset) - ask.y
+                }
                 broke = true
                 page_from = sets.len()
-                if l.flows[within.flow].list.len() > 0 {
+                if over && l.flows[within.flow].list.len() > 0 {
                     // floats may leave it another room there
                     open.truncate(line_open)
                     l.flows[within.flow].cut(floats)
@@ -268,13 +278,13 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                 }
                 if content && bits & (BREAK_MAY | BREAK_MUST) != 0 || bits & BREAK_MUST != 0 && cur.glyph != from.glyph {
                     let hyphen = if bits & BREAK_HYPHEN != 0 { l.faces[run.text.to_u64()].hyphen } else { 0.0 }
-                    if x - trail + hyphen <= end - low + CLOSE || !found {
+                    if x - trail + hyphen <= end - low + SLACK || !found {
                         best = Cut { end: cur, w: x - trail + hyphen, hyphen: hyphen > 0.0, low, high: end, later, later_count, joined: glyph.flags & GLYPH_JOINED != 0 }
                         found = true
                         best_floats = l.flows[flow].list.len()
                         best_stack = l.stack.len()
                     }
-                    if x - trail > end - low + CLOSE {
+                    if x - trail > end - low + SLACK {
                         full = true
                         break
                     }
@@ -328,7 +338,7 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                 }
                 if l.is_atom(glyph.at) {
                     cur.glyph += 1
-                    if x > end - low + CLOSE && found {
+                    if x > end - low + SLACK && found {
                         full = true
                         break
                     }
@@ -351,7 +361,7 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                     spare = Cut { end: cur, w: x, low, high: end, later, later_count, joined: glyph.flags & GLYPH_JOINED != 0 }
                     spare_found = true
                 }
-                if c != '\n' && !blank && x + w > end - low + CLOSE {
+                if c != '\n' && !blank && x + w > end - low + SLACK {
                     if found {
                         full = true
                         break
@@ -405,7 +415,7 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                 }
                 cur.inline += 1
             }
-            if x - trail <= end - low + CLOSE || !found {
+            if x - trail <= end - low + SLACK || !found {
                 best = Cut { end: cur, w: x - trail, last: true, low, high: end, later, later_count }
                 if cur.run > 0 {
                     best.clear = l.clear_before(s, p, cur)
@@ -419,7 +429,7 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
             l.flows[flow].cut(best_floats)
         }
         l.stack.truncate(best_stack)
-        if best.w > best.high - best.low + CLOSE && (best.low > x0 || best.high < x1) {
+        if best.w > best.high - best.low + SLACK && (best.low > x0 || best.high < x1) {
             // not even the first piece fits beside the floats
             let next = l.flows[flow].below(within.y + y)
             if is_set(next) {
@@ -599,7 +609,12 @@ pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, b
     if b <= a {
         return
     }
-    l.levels[level.to_u64()].shown = true
+    let v = l.levels[level.to_u64()]
+    if !v.shown {
+        // in quirks mode only elements with text give the line a height
+        let face = l.faces[v.text.to_u64()]
+        l.levels[level.to_u64()] = Level { shown: true, up: face.above, down: face.line - face.above, ..v }
+    }
     l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & GLYPH_JOINED != 0 })
 }
 

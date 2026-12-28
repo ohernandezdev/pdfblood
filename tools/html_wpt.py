@@ -412,11 +412,15 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
                     elif g == 0xC9:
                         c.fill(x, base - 0.8 * size, x + size, base, i["color"])
                     else:
-                        c.fill(x, base - 0.8 * size, x + size, base + 0.2 * size, i["color"])
-                        if not i["ahem"]:
-                            # other fonts: the letter matters, so mark each with its own dent
-                            n = g % 7 + 1
-                            c.fill(x + size * n / 9, base - size * (g % 5) / 8, x + size * (n + 1) / 9, base, 0xFFFFFFFF)
+                        top, low = base - 0.8 * size, base + 0.2 * size
+                        if i["ahem"]:
+                            c.fill(x, top, x + size, low, i["color"])
+                        else:
+                            # other fonts: the letter matters, so each leaves a gap of its own
+                            a, z = x + size * (g % 7 + 1) / 9, x + size * (g % 7 + 2) / 9
+                            c.fill(x, top, a, low, i["color"])
+                            c.fill(z, top, x + size, low, i["color"])
+                            c.fill(a, top, z, base - size * (g % 5) / 8, i["color"])
                 x += adv
         elif k == "image":
             x, y, w, h = i["rect"]

@@ -21,7 +21,8 @@ pub fn Layout.first_sheet(mut l: Layout, s: Styles, name: u32) {
 }
 
 /// The sheet on which `y` lies; one is added when the strip is not that long yet. A place on the edge belongs to the later one.
-pub fn Layout.sheet_at(mut l: Layout, s: Styles, y: f64) -> u64 {
+pub fn Layout.sheet_at(mut l: Layout, s: Styles, place: f64) -> u64 {
+    let y = std.f64.max(place, l.floor)
     let at = std.num.min(l.sheet, l.sheets.len() - 1)
     if l.sheets[at].top > y + CLOSE {
         // back: rare, so any search will do
@@ -91,6 +92,16 @@ pub fn Layout.next_start(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
 /// Nothing of its page lies before `y`.
 pub fn Layout.starts_page(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
     y <= l.page_start(s, y, inset) + CLOSE
+}
+
+/// A box that begins at `y` cannot move to the next page: nothing of its page lies before it, or it has to stay.
+pub fn Layout.is_held(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
+    std.f64.abs(y - l.stay) < CLOSE || l.starts_page(s, y, inset)
+}
+
+/// Whether `a` lies on an earlier page than what begins at `b`. An end on the edge belongs to the page before.
+pub fn Layout.page_between(mut l: Layout, s: Styles, a: f64, b: f64) -> bool {
+    b > CLOSE && l.sheet_at(s, std.f64.max(a - CLOSE * 4.0, 0.0)) < l.sheet_at(s, b)
 }
 
 /// Starts a page for a forced break: after the page of `y`, or on it when `fresh` says that nothing of the content before the
@@ -175,7 +186,7 @@ pub fn relative_shift(s: Styles, st: Style, room: f64, tall: f64, rtl: bool) -> 
 /// begin on the next page. A box that already begins a page never wants that.
 pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let box = l.boxes[b.to_u64()]
-    let whole = Ask { paged: false, y: 0.0, inset: 0, follows: false, ..ask }
+    let whole = Ask { paged: false, y: 0.0, inset: 0, follows: false, foot: 0.0, ..ask }
     if !ask.paged {
         let k = l.kept_first[b.to_u64()]
         while k != 0 {
@@ -195,10 +206,10 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let solid = box.kind == .Picture
     if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid) {
         let f = l.lay(s, b, whole)
-        if ask.y + l.high(f) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+        if ask.y + l.high(f) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return f
         }
-        if (avoids || solid) && !l.starts_page(s, ask.y, ask.inset) {
+        if (avoids || solid) && !l.is_held(s, ask.y, ask.inset) {
             l.push = true
             return 0
         }

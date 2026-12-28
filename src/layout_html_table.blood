@@ -17,7 +17,8 @@ pub fn Layout.plan_of(mut l: Layout, s: Styles, b: u32) -> u64 {
     }
     let t = s.texts[l.boxes[b.to_u64()].text.to_u64()]
     let plan = TablePlan { row_from: l.rows.len().to_u32(), column_from: l.columns.len().to_u32(), collapsed: t.border_collapse }
-    if !t.border_collapse {
+    let rows = l.boxes[b.to_u64()].first != 0
+    if !t.border_collapse && rows {
         plan.gap_x = std.f64.max(bounded(t.border_spacing_x.to_f64()), 0.0)
         plan.gap_y = std.f64.max(bounded(t.border_spacing_y.to_f64()), 0.0)
     }
@@ -67,6 +68,10 @@ pub fn Layout.plan_of(mut l: Layout, s: Styles, b: u32) -> u64 {
         plan.foot_rows = l.rows.len().to_u32() - before
     }
     plan.row_to = l.rows.len().to_u32()
+    if l.columns.len().to_u32() == plan.column_from {
+        // no cell anywhere: no gaps either
+        plan.gap_y = 0.0
+    }
     plan.column_to = l.columns.len().to_u32()
     if plan.collapsed {
         let rows = (plan.row_to - plan.row_from).to_u64()
@@ -648,7 +653,9 @@ pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 
             }
             let size = s.box(st).width
             let frame = l.frame(s, cell.box, UNSET)
-            let w = if size.kind == .Fixed && size.part > 0.0 { l.fixed_part(s, size, room) } else { l.asked_width(s, cell.box, size, room, frame) }
+            // here a percentage leaves out border and padding, as a length does
+            let part = if size.kind == .Fixed && size.part > 0.0 { l.fixed_part(s, size, room) } else { UNSET }
+            let w = if size.kind == .Fixed && size.part > 0.0 { if is_set(part) { part + if s.box(st).border_box { 0.0 } else { frame.across() } } else { UNSET } } else { l.asked_width(s, cell.box, size, room, frame) }
             if is_set(w) {
                 let each = snap((w - plan.gap_x * (cell.columns - 1).to_f64()) / cell.columns.to_f64())
                 for k in 0..cell.columns.to_u64() {
@@ -810,7 +817,7 @@ pub fn Layout.captions(mut l: Layout, s: Styles, b: u32, ask: Ask, w: f64, from:
             let m = plain_margins(s, st, w)
             let f = l.lay(s, c, Ask { room: w, paged: ask.paged, y: ask.y + y + m.top, inset: ask.inset })
             if l.push {
-                if !below {
+                if !below && !l.is_held(s, ask.y, ask.inset) {
                     return y
                 }
                 l.push = false
@@ -886,7 +893,7 @@ pub fn Layout.row_heights(mut l: Layout, s: Styles, b: u32, plan: TablePlan, wid
         for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
             let cell = l.cells[i]
             let w = span_width(widths, cell, plan.gap_x)
-            let f = l.lay(s, cell.box, Ask { room: w, w })
+            let f = l.lay(s, cell.box, Ask { room: w, w, bare: true })
             let style = l.style(s, cell.box)
             let own = std.f64.max(l.high(f), l.cell_least(s, cell.box))
             let base = l.frags[f.to_u64()].base.to_f64()
@@ -924,7 +931,7 @@ pub fn Layout.row_heights(mut l: Layout, s: Styles, b: u32, plan: TablePlan, wid
     for i in reach {
         let cell = l.cells[i.to_u64()]
         let w = span_width(widths, cell, plan.gap_x)
-        let f = l.lay(s, cell.box, Ask { room: w, w })
+        let f = l.lay(s, cell.box, Ask { room: w, w, bare: true })
         let need = std.f64.max(l.high(f), l.cell_least(s, cell.box)) - plan.gap_y * (cell.rows - 1).to_f64()
         let r0 = cell.row.to_u64()
         spread(mut out.list, how, r0, r0 + cell.rows.to_u64(), need)
@@ -1007,11 +1014,11 @@ pub fn Layout.fit_cell(mut l: Layout, s: Styles, cell: u32, f: u32, h: f64, base
 
 /// Lays out one cell at its final width and height.
 pub fn Layout.set_cell(mut l: Layout, s: Styles, cell: CellPlan, w: f64, h: f64, base: f64, ask: Ask, y: f64) -> u32 {
-    let first = Ask { room: w, w }
+    let first = Ask { room: w, w, bare: true }
     let f = l.lay(s, cell.box, first)
     if l.boxes[cell.box.to_u64()].flags & LAY_TALL_PART != 0 {
         // something inside is a part of the height of the cell
-        f = l.lay(s, cell.box, Ask { h, ..first })
+        f = l.lay(s, cell.box, Ask { h, bare: false, ..first })
     }
     if ask.paged && (l.boxes[cell.box.to_u64()].flags & LAY_FORCED != 0 || y + l.high(f) > l.page_end(s, y, ask.inset) + CLOSE) {
         f = l.lay(s, cell.box, Ask { paged: true, y, inset: ask.inset, ..first })
@@ -1068,6 +1075,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
     // cells that reach further down
     let reach: Vec<Reach> = []
     let forced = UNSET
+    let forced_row: u64 = std.u64.MAX
     // some cell of the row wants to begin on the next page
     let wants = false
     while r < rows {
@@ -1095,7 +1103,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         for x in reach {
             if x.last.to_u64() == r {
                 let c = l.cells[x.cell.to_u64()]
-                let f = l.lay(s, c.box, Ask { room: span_width(widths, c, plan.gap_x), w: span_width(widths, c, plan.gap_x) })
+                let f = l.lay(s, c.box, Ask { room: span_width(widths, c, plan.gap_x), w: span_width(widths, c, plan.gap_x), bare: true })
                 h = std.f64.max(h, l.high(f) - (y - x.y))
             }
         }
@@ -1105,26 +1113,33 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             if l.style(s, row.box).break_inside == .Avoid {
                 // nor should a cell that begins here and reaches further down be cut
                 for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
-                    if l.cells[i].rows > 1 {
-                        let cw = span_width(widths, l.cells[i], plan.gap_x)
-                        need = std.f64.max(need, l.high(l.lay(s, l.cells[i].box, Ask { room: cw, w: cw })))
+                    let sum = plan.gap_y * (std.num.max(l.cells[i].rows, 1) - 1).to_f64()
+                    for k in r..r + l.cells[i].rows.to_u64() {
+                        sum += heights.list[k]
                     }
+                    need = std.f64.max(need, sum)
                 }
                 if need > h && need > l.page_end(s, strip, inset) - l.page_start(s, strip, inset) {
                     need = h
                 }
             }
+            if r + 1 == rows {
+                // the lower edge of the table stays with its last row
+                need += plan.gap_y + frame.border.bottom + frame.padding.bottom + ask.foot
+            }
             let over = strip + need > l.page_end(s, strip, inset) + CLOSE
-            if (over || wants) && !l.starts_page(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
+            // the page ended just before this row, where it should not
+            let edge = r > 0 && forced_row != r && l.page_between(s, ask.y + bottoms[r - 1], strip) && (l.row_break(s, l.rows[first_row + r - 1], row) == .Avoid || repeats_head && r == head)
+            if edge || (over || wants) && !l.starts_page(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
                 // the default style of `<tr>` avoids a cut
                 wants = false
-                let next = l.next_start(s, strip, inset)
+                let next = if edge { strip } else { l.next_start(s, strip, inset) }
                 let back = r
                 while back > floor && l.row_break(s, l.rows[first_row + back - 1], l.rows[first_row + back]) == .Avoid {
                     back -= 1
                 }
                 let begins = if repeats_head { head } else { 0 }
-                if back <= begins && !l.starts_page(s, given.y, given.inset) && floor == 0 {
+                if back <= begins && !l.is_held(s, given.y, given.inset) && floor == 0 {
                     // nothing but the head would stay
                     l.push = true
                     l.insets.truncate(old_insets)
@@ -1138,6 +1153,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                 let to = if back < r { l.next_start(s, ask.y + tops[back], inset) } else { next }
                 if !alone && (to - ask.y > y + CLOSE || back < r) {
                     forced = to - ask.y
+                    forced_row = back
                     r = back
                     floor = back
                     tops.truncate(back)
@@ -1170,7 +1186,11 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                     wants = true
                     break
                 }
-                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw }), h, heights.base[r])
+                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), h, heights.base[r])
+            }
+            if s.texts[l.boxes[row.box.to_u64()].text.to_u64()].collapse {
+                l.frags.push(Frag { h, ..l.frags[f.to_u64()] })
+                f = (l.frags.len() - 1).to_u32()
             }
             tall = std.f64.max(tall, l.high(f))
             l.put(f, cx, 0.0)
@@ -1182,7 +1202,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             forced = y
             continue
         }
-        if tall > h + CLOSE {
+        if tall > h + CLOSE && !s.texts[l.boxes[row.box.to_u64()].text.to_u64()].collapse {
             // some cell got higher because it was cut
             for i in kids..l.stack.len() {
                 let k = l.stack[i]
@@ -1216,7 +1236,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                 let g = l.set_cell(s, cell, cw, y - x.y, heights.base[cell.row.to_u64()], own, ask.y + x.y)
                 if l.push {
                     l.push = false
-                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw }), y - x.y, UNSET)
+                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), y - x.y, UNSET)
                 }
                 let holder = l.frags[made[cell.row.to_u64()].to_u64()]
                 l.kids[(holder.first + x.kid).to_u64()].frag = g
