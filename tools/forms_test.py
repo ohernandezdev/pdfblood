@@ -384,6 +384,23 @@ def main() -> int:
     r = call(str(source), "--fill", "-", "-o", str(WORK / "never.pdf"), text="{", status=2)
     check("broken JSON", "not valid JSON" in r.stderr, True)
 
+    # the same values as programs save them: `>` of Windows PowerShell 5.1 writes UTF-16 with its mark, and lines that end with CR and LF
+    given = '{"name": "Zoë Müller €", "notes": "one\\ntwo"}\r\n'
+    marks = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff", "utf-8": b"\xef\xbb\xbf"}
+    for code, mark in marks.items():
+        file = WORK / f"{code}.json"
+        file.write_bytes(mark + given.encode(code))
+        for way in (str(file), "-"):
+            r = subprocess.run([BIN, "form", str(source), "--fill", way, "-o", str(WORK / "marked.pdf"), "--force"], input=file.read_bytes(), capture_output=True, timeout=60)
+            f = listed(WORK / "marked.pdf") if r.returncode == 0 else {}
+            check(f"values in {code} from {'a file' if way != '-' else 'standard input'}", [f.get(n, {}).get("value") for n in ("name", "notes")] + [r.stderr], ["Zoë Müller €", "one\ntwo", b""])
+    for name, data, words in (("in Windows-1252", given.encode("cp1252"), "neither UTF-8 nor UTF-16 with its mark; save it as UTF-8"), ("in UTF-16 that is cut", marks["utf-16-le"] + given.encode("utf-16-le")[:-1], "is not UTF-16 throughout"),
+                              ("in UTF-16 with half of a character", marks["utf-16-le"] + b'"\0\x3d\xd8"\0', "is not UTF-16 throughout"), ("in UTF-16 that is no JSON", marks["utf-16-le"] + "{".encode("utf-16-le"), "not valid JSON"),
+                              ("of nothing but a mark", marks["utf-16-le"], "not valid JSON"), ("in UTF-32", b"\xff\xfe\0\0" + given.encode("utf-32-le"), "not valid JSON")):
+        (WORK / "odd.json").write_bytes(data)
+        r = call(str(source), "--fill", str(WORK / "odd.json"), "-o", str(WORK / "never.pdf"), status=2)
+        check(f"values {name}", (words in r.stderr, (WORK / "never.pdf").exists()), (True, False))
+
     # what the file says of itself cannot pass for a message
     evil = WORK / "evil.pdf"
     evil.write_bytes(make().replace(b"/T (name)", b"/T (x\\nnext: rm)", 1))

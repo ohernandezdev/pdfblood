@@ -33,6 +33,9 @@ pub struct FormParts {
     style: Vec<u8> = []
     quadding: i64 = 0
     draws_anew: bool = false
+    /// The document that asks for that, and in which others how many fields have a drawing that does not say their value.
+    asked_by: str = ""
+    odd: Vec<(str, u64)> = []
     signed: bool = false
     xfa: Vec<u8> = []
 }
@@ -103,6 +106,50 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
             put_int(mut value, quadding)
             s.c.set(num, "Q", value.view_of())
         }
+    }
+}
+
+/// Counts the fields that will look different when another document has viewers draw all fields anew: that holds for the whole
+/// new file. `last` is set when no document follows.
+pub fn Assembly.compare_fields(mut a: Assembly, mut s: Source, picks: Vec<Pick>, last: bool) {
+    let form = s.doc.get(s.doc.catalog(), "AcroForm")
+    if !s.has_fields || (s.doc.objs.boolean(s.doc.get(form, "NeedAppearances")) ?? false) {
+        if s.has_fields && a.form.asked_by.len() == 0 {
+            a.form.asked_by = s.name.clone()
+        }
+        return
+    }
+    if last && a.form.asked_by.len() == 0 {
+        return
+    }
+    let pages: Vec<PageRef> = []
+    for pick in picks {
+        pages.push(s.tree.pages[pick.page])
+    }
+    let scanned = s.doc.scanned
+    let mark = s.doc.pass_by()
+    let count = s.doc.odd_fields(pages)
+    s.doc.let_go(mark, scanned)
+    if count == 0 {
+        return
+    }
+    for i in 0..a.form.odd.len() {
+        if a.form.odd[i].0 == s.name {
+            a.form.odd[i].1 += count
+            return
+        }
+    }
+    a.form.odd.push((s.name.clone(), count))
+}
+
+/// Says what `compare_fields` found, when it matters.
+pub fn Assembly.tell_fields(mut a: Assembly) {
+    if !a.form.draws_anew {
+        return
+    }
+    for one in a.form.odd.clone() {
+        let what: str = if one.1 == 1 { "1 form field looks different from its value" } else { "${one.1} form fields look different from their values" }
+        a.tell(one.0, false, "$what; viewers show the value now, because ${a.form.asked_by} asks them to draw all fields anew")
     }
 }
 

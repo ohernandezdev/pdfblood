@@ -149,7 +149,7 @@ pub fn Interpreter.annotations(mut it: Interpreter, mut doc: Document, mut store
         let subtype = doc.get(note, "Subtype")
         let field = doc.objs.is_name(subtype, "Widget")
         let free = doc.objs.is_name(subtype, "FreeText")
-        if (!drawn && !field && !free) || !is_shown(mut doc, note) {
+        if (!drawn && !field && !free) || (it.fields_only && !field) || !is_shown(mut doc, note) {
             continue
         }
         doc.check_keys(note)
@@ -191,8 +191,10 @@ pub fn Interpreter.annotations(mut it: Interpreter, mut doc: Document, mut store
             if blank {
                 if it.lay_out(mut doc, mut store, note, rect, lines, many, mut page) {
                     page.unshown_values += 1
+                    page.odd_fields += if field && form != 0 { 1 } else { 0 }
                 }
             } else if page.outside_box == outside && differs(page, from, lines) {
+                page.odd_fields += if field { 1 } else { 0 }
                 if anew {
                     page.chars.truncate(from)
                     let _ = it.lay_out(mut doc, mut store, note, rect, lines, many, mut page)
@@ -220,6 +222,37 @@ pub fn Interpreter.annotations(mut it: Interpreter, mut doc: Document, mut store
     for i in first_shape..page.shapes.len() {
         page.shapes[i].paint |= PAINT_NOTE
     }
+}
+
+/// How many fields on these pages have a drawing that does not say their value: they look different once viewers are asked to
+/// draw all fields anew. It costs the document nothing that is counted, and stops at a quarter of the work it may take.
+pub fn Document.odd_fields(mut doc: Document, pages: Vec<PageRef>) -> u64 {
+    let work = doc.work_left
+    let broken = doc.broken_hits
+    let limits = doc.limit_hits
+    let gaps = doc.gap_hits
+    let fonts = doc.font_bytes
+    doc.work_left = work / 4
+    let store = FontStore.new()
+    let found: u64 = 0
+    for info in pages {
+        if doc.objs.lookup(info.dict, "Annots") == 0 {
+            continue
+        }
+        let geometry = page_geometry(info.media, info.rotate, doc.rules)
+        let page = PageContent.empty(geometry)
+        let it = new_interpreter(geometry.matrix, doc.limits)
+        it.fields_only = true
+        let active: Vec<u32> = []
+        it.annotations(mut doc, mut store, info, mut active, mut page)
+        found += page.odd_fields
+    }
+    doc.work_left = work
+    doc.broken_hits = broken
+    doc.limit_hits = limits
+    doc.gap_hits = gaps
+    doc.font_bytes = fonts
+    found
 }
 
 /// Runs one appearance. What goes wrong in it costs the page nothing else.

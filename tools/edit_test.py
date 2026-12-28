@@ -1021,6 +1021,68 @@ def test_loose_field():
         check(f"a loose field: {args[0]}", [d[f]["V"] for f in d[d.root.get("AcroForm", {"Fields": []})]["Fields"]] == [b"value"], d.root)
 
 
+def with_fields(file, acro, fields, pages=1):
+    """A file with text fields on its pages, in turn: name, value, and the words that are drawn, or None without a drawing. Without a form when `acro` is None."""
+    refs = "".join(f"{{w{i}}}" for i in range(len(fields)))
+    m = book(pages, "" if acro is None else f"/AcroForm<</Fields[{refs}]/DA(/Helv 9 Tf)/DR<</Font<</Helv{{helv}}>>>>{acro}>>",
+             lambda i: f"/Annots[{''.join(f'{{w{k}}}' for k in range(len(fields)) if k % pages == i - 1)}]")
+    m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+    for i, (name, value, drawn) in enumerate(fields):
+        if drawn is not None:
+            m.add(f"a{i}", "<</Type/XObject/Subtype/Form/BBox[0 0 90 12]/Resources<</Font<</Helv{helv}>>>>>>", f"/Tx BMC BT /Helv 9 Tf 2 3 Td ({drawn}) Tj ET EMC".encode())
+        m.add(f"w{i}", f"<</Type/Annot/Subtype/Widget/F 4/FT/Tx/DA(/Helv 9 Tf)/T({name})/V({value})/Rect[10 {20 + 20 * i} 100 {32 + 20 * i}]" + (f"/AP<</N{{a{i}}}>>" if drawn is not None else "") + ">>")
+    return m.write(file)
+
+
+def test_drawn_anew():
+    """One file asks viewers to draw all fields anew, and that holds for the whole new file: fields of the others that look different from their value are told."""
+    with_fields("asks.pdf", "/NeedAppearances true", [("a", "new", "old")])
+    with_fields("same.pdf", "", [("b", "1234.50", "1,234.5"), ("c", "", ""), ("d", "x", None)])
+    with_fields("odd.pdf", "", [("e", "value", "drawn"), ("f", "same", "same"), ("g", "hidden", ""), ("h", "4", "5")], pages=2)
+    with_fields("stray.pdf", None, [("i", "one", "two")])
+    says = "because asks.pdf asks them to draw all fields anew"
+    for name, args, told in (("before", ["odd.pdf", "asks.pdf"], {"odd.pdf": 3}), ("after", ["asks.pdf", "odd.pdf"], {"odd.pdf": 3}), ("a part", ["odd.pdf", "--pages", "2", "asks.pdf"], {"odd.pdf": 1}),
+                             ("two files", ["odd.pdf", "asks.pdf", "stray.pdf", "same.pdf"], {"odd.pdf": 3, "stray.pdf": 1}), ("a file twice", ["odd.pdf", "asks.pdf", "odd.pdf"], {"odd.pdf": 6}),
+                             ("nothing to tell", ["asks.pdf", "same.pdf"], {}), ("nobody asks", ["odd.pdf", "same.pdf", "stray.pdf"], {}), ("only the one that asks", ["asks.pdf", "asks.pdf"], {}),
+                             ("a file without fields", ["a.pdf", "asks.pdf"], {})):
+        r = good(f"drawn anew, {name}", run("merge", *args, "-o", "anew.pdf", "--force", "--json"))
+        notes = [n for n in json.loads(r.stdout)["notes"] if "anew" in n]
+        want = [f"{f}: " + ("1 form field looks different from its value" if n == 1 else f"{n} form fields look different from their values") + f"; viewers show the value now, {says}" for f, n in told.items()]
+        check(f"drawn anew, {name}", notes == want and all(n.encode() in r.stderr for n in notes), (notes, want))
+        d = out("anew.pdf")
+        check(f"drawn anew, {name}: the file asks", d[d.root["AcroForm"]].get("NeedAppearances", False) is ("asks.pdf" in args), d.root)
+    r = good("drawn anew, pages of one file", run("pages", "asks.pdf", "--keep", "1,1", "-o", "anew.pdf", "--force"))
+    check("drawn anew, pages of one file", b"anew" not in r.stderr, r.stderr)
+
+
+def test_fields_without_form():
+    """Fields that stand on the pages alone, in a file without a form: in a page that comes twice they are fields of their own, as in a file with one."""
+    with_fields("stray2.pdf", None, [("one", "1", "1"), ("two", "2", "2")], pages=2)
+    for name, args, names in (("a page twice", ["pages", "stray2.pdf", "--keep", "1,1"], [b"one", b"one-2"]), ("all twice", ["pages", "stray2.pdf", "--keep", "1-z,1-z"], [b"one", b"two", b"one-2", b"two-2"]),
+                              ("merged with itself", ["merge", "stray2.pdf", "--pages", "2,2"], [b"two", b"two-2"]), ("each page once", ["pages", "stray2.pdf", "--keep", "2,1"], [b"two", b"one"]),
+                              ("a part", ["pages", "stray2.pdf", "--keep", "2"], [b"two"])):
+        r = good(f"no form, {name}", run(*args, "-o", "stray3.pdf", "--force"))
+        d = out("stray3.pdf")
+        got = [d[a]["T"] for p in d.pages for a in d[p]["Annots"]]
+        renamed = sum(b"-" in n for n in names)
+        check(f"no form, {name}", got == names and "AcroForm" not in d.root, (got, d.root))
+        check(f"no form, {name}: it is said", (b"renamed" in r.stderr) == (renamed > 0), r.stderr)
+
+
+def test_name_twice():
+    """Of a destination that stands twice in the dictionary of the catalog the last counts, as in every dictionary."""
+    for many in (0, 40):
+        others = "".join(f"/n{i}[{{p1}}/Fit]" for i in range(many))
+        m = book(3, f"/Dests<</here[{{p1}}/Fit]{others}/other[{{p2}}/Fit]/here[{{p3}}/Fit]>>", lambda i: "/Annots[{link}]" if i == 1 else "")
+        m.add("link", "<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/Dest/here>>").write("double.pdf")
+        for args, page in ((["merge", "double.pdf", "a.pdf"], 2), (["pages", "double.pdf", "--keep", "1,3"], 1), (["pages", "double.pdf", "--keep", "3,2,1"], 0)):
+            good(f"a name twice, {args[0]}", run(*args, "-o", "double2.pdf", "--force"))
+            d = out("double2.pdf")
+            place = d[d.tree(d.root["Names"]["Dests"])[b"here"]]
+            place = place["D"] if isinstance(place, dict) else place
+            check(f"a name twice, {args}, {many} others", d.pages.index(place[0]) == page, (place, d.pages))
+
+
 def test_claims():
     """What the metadata claims of the first file may not hold for the output, which is said."""
     def one(name, metadata, tagged):

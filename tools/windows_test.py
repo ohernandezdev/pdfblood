@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
-from cli_test import check, document, text_page
+from cli_test import check, document, pdf, text_page
 from pdf_reader import Pdf
 from processes import BIN, end, interrupt, kernel32, measured, processes, second_process
 
@@ -419,9 +419,27 @@ def shells(home: pathlib.Path) -> None:
     print(f"{ran} commands run in {', '.join(ways)}; no command for {len(none)} of {len(NAMES)} names")
 
 
+def values(home: pathlib.Path) -> None:
+    """JSON for a form as Windows PowerShell writes it with `>` and with the cmdlets that write files."""
+    field = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t) /DA (/Helv 9 Tf) /Rect [10 10 90 22] /F 4 >>"
+    (home / "form.pdf").write_bytes(pdf([b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /Helv 5 0 R >> >> >> >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                                         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>", field, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]))
+    said = "Zo\u00eb M\u00fcller"
+    ways = {">": "echo '%s' > v.json", "Out-File": "'%s' | Out-File v.json", "UTF8": "Set-Content -Encoding UTF8 v.json '%s'", "Unicode": "Set-Content -Encoding Unicode v.json '%s'", "BigEndianUnicode": "Set-Content -Encoding BigEndianUnicode v.json '%s'"}
+    marks = {">": b"\xff\xfe", "Out-File": b"\xff\xfe", "UTF8": b"\xef\xbb\xbf", "Unicode": b"\xff\xfe", "BigEndianUnicode": b"\xfe\xff"}
+    for name, command in ways.items():
+        line = command % json.dumps({"t": said}, ensure_ascii=False)
+        p = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.b64encode(line.encode("utf-16-le")).decode()], cwd=home, capture_output=True, timeout=60)
+        data = (home / "v.json").read_bytes()
+        check(f"PowerShell writes with {name}", p.returncode == 0 and data.startswith(marks[name]), (p, data))
+        code, _, err = call(["form", "form.pdf", "--fill", "v.json", "-o", "filled.pdf", "--force"], home)
+        got = json.loads(call(["form", "filled.pdf", "--json"], home)[1])["fields"][0]["value"] if code == 0 else None
+        check(f"values written with {name}", got == said, (code, err, got))
+
+
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()
