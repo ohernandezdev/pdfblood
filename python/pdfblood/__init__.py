@@ -17,7 +17,7 @@ from ._messages import Message, PartialWarning, PasswordError, PdfbloodError, Pd
 from ._program import find_program
 from ._types import Char, Info, Inspection, LargeImage, OcrArea, PageInfo, PageInspection, Problem, Table, TableSettings, Word
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "PDF",

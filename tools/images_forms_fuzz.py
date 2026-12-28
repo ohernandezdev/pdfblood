@@ -144,7 +144,10 @@ def one(job):
                             # what qpdf finds wrong in the input too is not ours
                             b = subprocess.run([qpdf, "--check", path], capture_output=True, timeout=60)
                             words = c.stderr.decode(errors="replace")
-                            told = r.returncode == 6 and all("content stream" in w for w in words.splitlines() if w.startswith("ERROR"))
+                            # a page that lists content which is not there does so in the output too
+                            lost = "ignoring non-stream in an array of streams"
+                            same = lost.encode() in b.stderr
+                            told = r.returncode == 6 and all("content stream" in w or same and lost in w for w in words.splitlines() if w.startswith("ERROR"))
                             if b.returncode != 2 and not told:
                                 trouble = "qpdf: " + c.stderr.decode(errors="replace")[-300:]
                 elif os.path.exists(out):

@@ -382,7 +382,11 @@ pdfblood draws the fields itself, with the font, size, colour and alignment that
 are drawn with a font of the form that has them. Otherwise the value is refused; `--font FILE.ttf` gives a font for them, and the
 letters used are put into the output. Writing systems that need shaping, such as Arabic and Indic ones, are not drawn.
 
-`--flatten` makes the fields part of the page. Other annotations stay.
+Fields that are not named keep their look. Some files ask viewers to draw all fields anew (`/NeedAppearances`), as their own
+drawings may be old; that wish stays in the output.
+
+`--flatten` makes the fields part of the page. Other annotations stay. Fields without a drawing, and all fields of a file that
+asks for new ones, are drawn from their values and signs, much as viewers do; colours of lists and heights of a line can differ a little.
 
 **What is not done**, and is said when the file has it:
 
