@@ -11,6 +11,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+- [links](#links)
 - [images](#images)
 - [form](#form)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
@@ -53,12 +54,13 @@ It runs on:
 ## Commands
 
 ```
-pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N]
+pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N] [--links web|all|none]
 pdfblood text     FILE... [--pages SPEC] [--json|--jsonl] [--layout] [--crop BOX] [--set name=value]...
 pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
 pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
-pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
+pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]... [--links web|all|none]
+pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
@@ -109,7 +111,8 @@ each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit).
 outline by page, the first pages, and the exact command that prints the following ones.
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
-them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
+them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
+targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
 given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
@@ -328,6 +331,70 @@ reports from chosen publishers score 0.88 (F1), and those of pages drawn at rand
 advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI against the image of the page, 22 were right, 30 had a fault such as a
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
+
+Links to the web, mail addresses and telephones are written `[text](target)`, here and in `read`. `--links all` adds those to pages of the
+same file, such as contents, notes and citations, as `[text](#page=12)`; `--links none` leaves all out, and then the page is the same but for
+its links.
+
+- A link covers whole words. It goes on over the end of a line, and two areas with one target side by side are one link. In a table each cell
+  has its own.
+- An address that the text writes out is left as it is and not said twice. One that is broken over lines is written whole, from its target. As
+  soon as the target is another than the text says, both are shown.
+- Links over a picture or a drawing stand at the end of the page as `[picture](target)`, once each, unless a text of the page has the same target; so do
+  those over a few letters of a word. Those of a code block follow it.
+- Other targets (scripts, programs, files, `data:`) are never links in Markdown; `links` lists them. So are those that are hidden, have nothing under them or
+  are longer than 8,192 bytes.
+- In a target every character that is not plain ASCII, and every one that has a meaning in Markdown, is written `%XX`. So no target can end its link
+  early, look like a line of pdfblood, or pass for another computer by letters that look alike: one whose name has such letters is shown even where the text writes it out.
+
+On 752 public files with such links they add 6 % to the tokens of the Markdown; to half of the files less than 0.5 %, to one in ten more than 13 %.
+
+## links
+
+```sh
+pdfblood links report.pdf                            # page, source, kind, target and text, with tabs between them
+pdfblood links report.pdf --json                     # the same with boxes and places
+pdfblood links report.pdf --jsonl --pages 2-5      # one record for each of these pages
+```
+
+Every link of the pages, with the text it covers and where it leads, and the bookmarks of the file. Nothing is opened, run or looked up.
+
+**Sources** (`from`): `link`; `button`, a field of a form that does something when it is pressed; `note`, another annotation with an action; and `bookmark`.
+Bookmarks stand on no page: they come after the pages, with `-` for the page, under `bookmarks` in JSON and in a last record with `"page": null` in
+JSON lines, and not at all with `--pages` or `--crop`. An action that sets off others gives one entry for each.
+
+| `kind` | `target` |
+|---|---|
+| `web`, `mail`, `phone` | the address as the file has it; it can lack `https://` or `mailto:` |
+| `page` | `#page=12`, a page of this file; `null` for a link that leads nowhere |
+| `file` | another file: its name, a `file:` address, or an address that is no more than a path |
+| `program` | the program or document that would be started, with its arguments |
+| `script` | the start of the script, or a `javascript:` address |
+| `data` | a `data:` address, which holds what it shows |
+| `action` | the name of what is done: `Named NextPage`, `SubmitForm https://...` |
+| `other` | an address of another kind |
+
+**`--json`** gives for each: `from`, `kind`, `target` and
+
+| Field | |
+|---|---|
+| `text` | the words under it, whole; the title of a bookmark. `text_cut` when there are more than about 2,000 bytes |
+| `over` | `text`, `picture` (or a drawing), or `nothing` |
+| `box`, `areas` | around the link (`x0, top, x1, bottom`), and one box for each line when the file gives them |
+| `to_page`, `to_x`, `to_top` | the page it leads to, and the place there, as far as the file says; also the page of another file |
+| `name` | the destination by its name, if it has one |
+| `level` | how deep a bookmark stands |
+| `hidden` | viewers do not show it |
+| `target_cut` | the target was longer than 8,192 bytes |
+
+A target is what somebody wrote into the file. In the plain form addresses are written in ASCII and other characters that show nothing as `\xHH`; JSON
+has them as they are. Look at a target before you open it.
+
+A character belongs to a link when its middle lies in the area. Of letters and figures that stand together all are taken or none, as most of them are, because
+areas cut letters off; the number of a note beside a word is told from it.
+
+Compared with pikepdf on 152,000 links of 2,552 public files, the kinds, targets and pages are the same but where pdfblood gives more (what buttons do when they are pressed) or reads
+an address by the rules (a base address, old letters). The text under 21,000 links is that of MuPDF in 98.8 %, not counting blanks, dots and up to six letters of a word that the area cuts.
 
 ## images
 

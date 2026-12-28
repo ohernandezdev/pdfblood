@@ -50,6 +50,8 @@ pub struct TextBlock {
 pub struct Blocks {
     list: Vec<TextBlock> = []
     text: Vec<u8> = []
+    /// The parts of the text that are linked.
+    links: Vec<LinkSpan> = []
 }
 
 /// A running header or footer as seen on one page.
@@ -102,9 +104,12 @@ pub struct Profile {
 
 // ---- Text of rows ----
 
-pub fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>) {
+pub fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>, mut links: Vec<LinkSpan>) {
     if out.len() > 0 && !(sheet.vertical && (cjk_end(out.view_of()) || cjk_start(sheet.text.view_of()[p.at..p.at + p.len]))) {
         out.push(' ')
+    }
+    if sheet.links.len() > 0 {
+        copy_spans(sheet.links, p.at, p.len, out.len(), mut links)
     }
     for i in p.at..p.at + p.len {
         out.push(sheet.text[i])
@@ -112,8 +117,8 @@ pub fn push_fragment(sheet: Sheet, p: Fragment, mut out: Vec<u8>) {
 }
 
 /// The row's words; a row mostly in a right to left script reads from the right, its other words
-/// keeping their order among themselves.
-pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
+/// keeping their order among themselves. `links` gets its linked parts.
+pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>, mut links: Vec<LinkSpan>) {
     if row.stands != STANDS_WORD {
         return
     }
@@ -125,7 +130,7 @@ pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
     }
     if rtl * 2 <= row.count {
         for k in row.first..row.first + row.count {
-            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
+            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out, mut links)
         }
         return
     }
@@ -133,7 +138,7 @@ pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
     while k > row.first {
         k -= 1
         if sheet.pieces[order[k].to_u64()].rtl {
-            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out)
+            push_fragment(sheet, sheet.pieces[order[k].to_u64()], mut out, mut links)
             continue
         }
         let from = k
@@ -141,7 +146,7 @@ pub fn row_text(sheet: Sheet, order: [u32], row: Row, mut out: Vec<u8>) {
             from -= 1
         }
         for i in from..k + 1 {
-            push_fragment(sheet, sheet.pieces[order[i].to_u64()], mut out)
+            push_fragment(sheet, sheet.pieces[order[i].to_u64()], mut out, mut links)
         }
         k = from
     }
@@ -599,6 +604,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
     let body = sheet.body_size
     let spacing = line_spacing(reading.rows, reading.breaks, body)
     let line: Vec<u8> = []
+    let linked: Vec<LinkSpan> = []
     let before: Vec<u8> = []
     let margin: f64 = 0.0
     let end: f64 = 0.0
@@ -643,7 +649,8 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             continue
         }
         line.clear()
-        row_text(sheet, order, row, mut line)
+        linked.clear()
+        row_text(sheet, order, row, mut line, mut linked)
         if line.len() == 0 {
             continue
         }
@@ -705,7 +712,12 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
         if joins {
             let last = out.list[n - 1]
             if last.kind != BLOCK_CODE && (typed || !(row.mono && !profile.mono_body && last.kind != BLOCK_ITEM && rows[last.first].mono)) {
+                let ended = out.text.len()
                 add_line(mut out.text, last.at, line.view_of())
+                // it may have taken a hyphen away
+                let start = out.text.len() - line.len()
+                cut_spans(mut out.links, std.num.min(ended, start))
+                copy_spans(linked, 0, line.len(), start, mut out.links)
             } else {
                 last.kind = BLOCK_CODE
             }
@@ -724,6 +736,7 @@ pub fn blocks_of(sheet: Sheet, reading: Reading, profile: Profile) -> Blocks {
             } else if apart {
                 block.kind = BLOCK_LINE
             }
+            copy_spans(linked, 0, line.len(), out.text.len(), mut out.links)
             for c in line {
                 out.text.push(c)
             }
@@ -1178,9 +1191,11 @@ pub fn take_margins(sheet: Sheet, members: Vec<u32>, height: f64, profile: Profi
     let rows = rows_of(sheet, near_edges(sheet, members, height).view_of(), mut order)
     let taken: Vec<u64> = []
     let line: Vec<u8> = []
+    let linked: Vec<LinkSpan> = []
     for i in margin_rows(rows, height) {
         line.clear()
-        row_text(sheet, order.view_of(), rows[i], mut line)
+        linked.clear()
+        row_text(sheet, order.view_of(), rows[i], mut line, mut linked)
         let key = text_key(line.view_of())
         let number = number_in(line.view_of())
         let exact = exact_key(line.view_of())
@@ -1286,9 +1301,11 @@ pub fn Profile.survey(mut profile: Profile, sheet: Sheet, members: Vec<u32>, hei
     let order: Vec<u32> = []
     let rows = rows_of(sheet, near_edges(sheet, members, height).view_of(), mut order)
     let line: Vec<u8> = []
+    let linked: Vec<LinkSpan> = []
     for i in margin_rows(rows, height) {
         line.clear()
-        row_text(sheet, order.view_of(), rows[i], mut line)
+        linked.clear()
+        row_text(sheet, order.view_of(), rows[i], mut line, mut linked)
         profile.marks.push(Mark { page, text: text_key(line.view_of()), exact: exact_key(line.view_of()), number: number_in(line.view_of()), y: rows[i].top, size: rows[i].size, clear: is_clear(rows, i, height, sheet.body_size), vertical: sheet.vertical })
     }
 }
