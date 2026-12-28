@@ -827,9 +827,11 @@ def test_stopped_split():
         time.sleep(0.003 + 0.001 * (i % 30))
         p.send_signal((signal.SIGINT, signal.SIGTERM)[i % 2])
         p.wait()
-        time.sleep(0.03)
+    # the second process sees that the first is gone
+    time.sleep(1)
+    for i in range(60):
+        place = WORK / f"stop{i}"
         left += bool([f for f in os.listdir(place) if f.startswith(".pdfblood")]) if place.is_dir() else 0
-        shutil.rmtree(place, ignore_errors=True)
     check("a stopped split leaves nothing unfinished", left == 0, f"{left} of 60")
 
 
