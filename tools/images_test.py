@@ -159,6 +159,9 @@ def files() -> None:
     space = {1: "/DeviceGray", 3: "/DeviceRGB"}[parts]
     found, _ = run("jpeg", one_page(b"q 50 0 0 50 10 10 cm /I0 Do Q", [image(width, height, jpeg, f"/ColorSpace {space} /BitsPerComponent 8 /Filter /DCTDecode")]))
     check("jpeg", (found[0]["format"], found[0]["original"], pathlib.Path(found[0]["path"]).read_bytes() == jpeg), ("jpeg", True, True))
+    headless = image(width, height, b"\0\0" + jpeg[2:], f"/ColorSpace {space} /BitsPerComponent 8 /Filter /DCTDecode")
+    found, _ = run("jpeg-headless", one_page(b"q 50 0 0 50 10 10 cm /I0 Do Q", [headless]))
+    check("jpeg without its first mark", (found[0]["format"], found[0]["original"]), ("png", False))
     hexed = image(width, height, jpeg.hex().encode() + b">", f"/ColorSpace {space} /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode]")
     found, _ = run("jpeg-hex", one_page(b"q 50 0 0 50 10 10 cm /I0 Do Q", [hexed]))
     check("jpeg in hexadecimal", pathlib.Path(found[0]["path"]).read_bytes() == jpeg, True)
