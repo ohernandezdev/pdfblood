@@ -36,6 +36,7 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn own_number() -> i32 = "getpid"
     @target(os: "linux", os: "macos") fn parent() -> i32 = "getppid"
     @target(os: "linux", os: "macos") fn leave(status: i32) = "_exit"
+    @target(os: "linux", os: "macos") fn set_mask(bits: u16) -> u16 = "umask"
     @target(os: "linux", os: "macos") fn signal(number: i32, handler: u64) -> u64 = "signal"
     @target(os: "linux", os: "macos") fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
     @target(os: "linux", os: "macos") fn close(end: i32) -> i32 = "close"
@@ -195,10 +196,16 @@ pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
 }
 
+/// The permissions that new files do not get. From here on the system does not take them away by itself, so that a file can
+/// get exactly those of another one.
+pub fn take_mask() -> u32 needs { Processes } {
+    if std.os.target() is .Windows { 0 } else { Processes.set_mask(0).to_u32() & 0o777 }
+}
+
 /// Keeps hang-ups, interrupts and requests to end from ending this process before it has cleared up: whoever has the value asks
-/// `told_to_end`. It cannot go from one thread to another, so the thread that asks calls this for itself, and the first thread too
-/// before there are others, which then leave these signals alone as well. On Windows all processes of a console are told, in any order, so this
-/// one must not wait for the first to go.
+/// `told_to_end`. It cannot go from one thread to another, so the thread that asks calls this for itself, and the first thread
+/// too before there are others, which then leave these signals alone as well. On Windows all processes of a console are told, in
+/// any order, so this one must not wait for the first to go.
 pub fn heed_requests() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
     let all: Vec<std.sys.Signal> = if std.os.target() is .Windows { [.Int, .Quit, .Term, .Hup] } else { [.Int, .Term, .Hup] }
     let watched = try std.sys.Signals.open(all)

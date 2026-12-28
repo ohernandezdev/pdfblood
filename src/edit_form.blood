@@ -1,5 +1,5 @@
-// The parts of a document that hold for all of its pages, in a file put together from others: the form with its fields,
-// the layers, and the tags.
+// Parts of a document that hold for all of its pages, in a file put together from others: the form with its fields, and the
+// tags.
 namespace pdfblood
 
 /// Trees of names that are not written, only kept apart: see `NameLists.take`.
@@ -7,6 +7,10 @@ const NAMES_OF_FIELDS: u8 = 100
 const NAMES_OF_FONTS: u8 = 101
 /// The description of a font that is compared with others, at most.
 const MOST_DESCRIBED: u64 = 65_536
+/// And that of all the fonts of one document; those that come after it count as different from all others.
+const MOST_DESCRIBED_IN_ALL: u64 = 16_777_216
+/// The kinds of resources that a form may list.
+const FORM_RESOURCES: str = "ExtGState ColorSpace Pattern Shading XObject Font Properties Encoding"
 
 /// A font or another resource of the form, for the fields that a program fills later.
 priv struct FormResource {
@@ -23,6 +27,8 @@ pub struct FormParts {
     fields: Vec<u8> = []
     calculated: Vec<u8> = []
     resources: Vec<FormResource> = []
+    /// The first with each name, by a digest of kind and name.
+    known: Map<u64, u32> = []
     /// How text is set in fields that do not say it: what the first form has.
     style: Vec<u8> = []
     quadding: i64 = 0
@@ -34,38 +40,37 @@ pub struct FormParts {
 /// Prepares the fields of a document before its pages are copied: names that another document uses already are changed, and
 /// what a field takes from its form is written into the field where the forms differ.
 pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
-    s.c.font_names = []
+    s.c.font_names.clear()
     s.c.closes_gaps = !whole
     let form = s.doc.get(s.doc.catalog(), "AcroForm")
     // the fonts of the form are of no use without fields
-    let used = for num in s.roots {
-        if s.c.numbers[num.to_u64()] != NOT_COPIED && s.doc.objs.kind(s.doc.load(num.to_u64())) == .Dict {
+    let roots = s.roots_here(whole)
+    let used = for num in roots {
+        if s.doc.objs.kind(s.doc.load(num.to_u64())) == .Dict {
             break true
         }
     } else {
-        false
+        whole && s.has_loose_fields(form)
     }
+    s.has_fields = used
     if !used {
         return
     }
     let has_form = s.doc.objs.kind(form) == .Dict
     // two fields of one name in one document are one field to viewers, and stay so
-    let names: Vec<(Vec<u8>, Vec<u8>)> = []
+    let names: Map<u64, Vec<u8>> = []
     let first = !a.form.present
     let style = s.doc.objs.bytes(s.doc.get(form, "DA")).to_vec()
     let quadding = s.doc.get_int(form, "Q") ?? 0
     a.form.present = a.form.present || has_form
-    a.take_form_resources(mut s, form)
-    let style = rename_fonts(style.view_of(), s.c.font_names)
+    let _ = s.styles.read(style.view_of())
+    a.take_form_resources(mut s, form, whole)
+    let style = rename_fonts(style.view_of(), s.c.font_names, s.seed)
     if first && has_form {
         a.form.style = style.clone()
         a.form.quadding = quadding
     }
-    for k in 0..s.roots.len() {
-        let num = s.roots[k]
-        if s.c.numbers[num.to_u64()] == NOT_COPIED {
-            continue
-        }
+    for num in roots {
         let scanned = s.doc.scanned
         let mark = s.doc.pass_by()
         let field = s.doc.load(num.to_u64())
@@ -74,24 +79,13 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
         let own_quadding = s.doc.objs.lookup(field, "Q") != 0
         s.doc.let_go(mark, scanned)
         if name.len() > 0 {
-            let new: Option<Vec<u8>> = .None
-            for pair in names {
-                if std.bytes.eq(pair.0.view_of(), name.view_of()) {
-                    new = .Some(pair.1.clone())
-                    break
-                }
+            let digest = std.hash.xxh64(name.view_of(), s.seed)
+            if !names.contains(digest) {
+                names.insert(digest, a.names.take(NAMES_OF_FIELDS, name.view_of()))
             }
-            if new is .None {
-                let taken = a.names.take(NAMES_OF_FIELDS, name.view_of())
-                // a short list is searched faster than a table is built; a form has few fields at its root
-                if s.roots.len() < 5000 {
-                    names.push((name.clone(), taken.clone()))
-                }
-                new = .Some(taken)
-            }
-            if new is .Some(n) && !std.bytes.eq(n.view_of(), name.view_of()) {
+            if names.get_view(digest) is .Some(new) && !std.bytes.eq(new.view_of(), name.view_of()) {
                 let value: Vec<u8> = []
-                put_string(mut value, n.view_of())
+                put_string(mut value, new.view_of())
                 s.c.set(num, "T", value.view_of())
                 a.renamed_fields += 1
             }
@@ -109,36 +103,61 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
     }
 }
 
-/// Adds the resources of a form to those of the others. A font whose name stands for another font gets a new name.
-priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) {
-    let all = s.doc.get(form, "DR")
-    for i in 0..s.doc.objs.dict_len(all) {
-        let kind = std.text.from_utf8_lossy(s.doc.objs.dict_key(all, i))
-        if !is_listed(s.doc.objs.dict_key(all, i), "ExtGState ColorSpace Pattern Shading XObject Font Properties Encoding") {
-            continue
+/// Whether a field stands in the list of the form itself.
+priv fn Source.has_loose_fields(mut s: Source, form: u32) -> bool {
+    let fields = s.doc.get(form, "Fields")
+    for i in 0..s.doc.objs.array_len(fields) {
+        if s.doc.objs.kind(s.doc.objs.item(fields, i)) == .Dict {
+            return true
         }
-        let list = s.doc.resolve(s.doc.objs.dict_value(all, i))
-        for k in 0..s.doc.objs.dict_len(list) {
+    }
+    false
+}
+
+/// Adds the resources of a form to those of the others: all of them, or those that the fields of some pages name. A font
+/// whose name stands for another font gets a new name.
+priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32, whole: bool) {
+    let all = s.doc.get(form, "DR")
+    if s.doc.objs.dict_len(all) == 0 {
+        return
+    }
+    if !whole && !s.styles_known {
+        a.dropped.unsure = true
+    }
+    let left = MOST_DESCRIBED_IN_ALL
+    for kind in FORM_RESOURCES.split(" ") {
+        let list = s.doc.get(all, kind)
+        let places: Vec<u64> = []
+        if whole || !s.styles_known || kind == "Encoding" {
+            let counts = last_ones(s.doc.objs, list)
+            for i in 0..counts.len() {
+                if counts[i] {
+                    places.push(i)
+                }
+            }
+        } else {
+            places = s.listed_styles(list)
+        }
+        for k in places {
             let name = s.doc.objs.dict_key(list, k).to_vec()
             let entry = s.doc.objs.dict_value(list, k)
-            let about: Vec<u8> = []
-            if !s.doc.describe(entry, 0, mut about) {
-                about.clear()
-            }
             if s.doc.objs.is_null(s.doc.resolve(entry)) {
                 continue
             }
-            let clash = false
-            let same = false
-            for known in a.form.resources {
-                if known.kind == kind && std.bytes.eq(known.name.view_of(), name.view_of()) {
-                    clash = true
-                    same = about.len() > 0 && std.bytes.eq(known.about.view_of(), about.view_of())
-                    break
-                }
+            let about: Vec<u8> = []
+            if left == 0 || !s.doc.describe(entry, 0, mut about) {
+                left -= std.num.min(about.len(), left)
+                about.clear()
             }
-            if same || (clash && kind != "Font") {
-                continue
+            left -= std.num.min(about.len() + 16, left)
+            let key = a.names.key(NAMES_OF_FONTS, std.bytes.of_str("$kind ").view_of()) ^ std.hash.xxh64(name.view_of(), s.seed)
+            let clash = false
+            if a.form.known.lookup(key) is .Some(at) {
+                clash = true
+                let same = about.len() > 0 && std.bytes.eq(a.form.resources[at.to_u64()].about.view_of(), about.view_of())
+                if same || kind != "Font" {
+                    continue
+                }
             }
             let value: Vec<u8> = []
             s.c.value(mut a.w, mut s.doc, entry, mut value)
@@ -149,8 +168,11 @@ priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) 
             if kind == "Font" {
                 new = a.names.take(NAMES_OF_FONTS, name.view_of())
                 if clash {
-                    s.c.font_names.push((name.clone(), new.clone()))
+                    s.c.font_names.insert(std.hash.xxh64(name.view_of(), s.seed), new.clone())
                 }
+            }
+            if !clash {
+                a.form.known.insert(key, a.form.resources.len().to_u32())
             }
             a.form.resources.push(FormResource { kind: kind.clone(), name: new, about, value })
         }
@@ -196,18 +218,37 @@ priv fn Document.describe(mut doc: Document, h: u32, depth: u64, mut out: Vec<u8
 
 /// Adds the fields of a document whose pages are in.
 pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
-    for k in 0..s.roots.len() {
-        let num = s.roots[k]
-        // of the many of a large form a page has few
-        if s.c.numbers[num.to_u64()] == NOT_COPIED || s.doc.objs.kind(s.doc.load(num.to_u64())) != .Dict {
-            continue
-        }
-        put_ref(mut a.form.fields, s.c.reference(mut a.w, num))
-    }
     let form = s.doc.get(s.doc.catalog(), "AcroForm")
-    if s.doc.objs.kind(form) != .Dict {
+    let has_form = s.doc.objs.kind(form) == .Dict
+    for num in s.roots_here(whole) {
+        let scanned = s.doc.scanned
+        let mark = s.doc.pass_by()
+        let kind = s.doc.objs.kind(s.doc.load(num.to_u64()))
+        s.doc.let_go(mark, scanned)
+        // of fields without a form only those count that a page shows
+        if kind == .Dict && (has_form || s.c.numbers[num.to_u64()] != 0) {
+            put_ref(mut a.form.fields, s.c.reference(mut a.w, num))
+        }
+    }
+    if !has_form {
         return
     }
+    if s.has_fields {
+        a.add_form_lists(mut s, form, whole)
+    }
+    let described = s.doc.objs.lookup(form, "XFA")
+    if s.doc.objs.is_null(s.doc.resolve(described)) {
+        return
+    }
+    if whole && a.parts == 1 && s.has_fields {
+        s.c.value(mut a.w, mut s.doc, described, mut a.form.xfa)
+    } else {
+        a.dropped.xfa = true
+    }
+}
+
+/// Adds what a form lists besides its fields, and what it says of all of them.
+priv fn Assembly.add_form_lists(mut a: Assembly, mut s: Source, form: u32, whole: bool) {
     // a field that stands in the list itself cannot be told to belong to a page
     let fields = s.doc.get(form, "Fields")
     for i in 0..(if whole { s.doc.objs.array_len(fields) } else { 0 }) {
@@ -220,25 +261,15 @@ pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
             put_ref(mut a.form.fields, num)
         }
     }
-    let order = s.doc.get(form, "CO")
-    for i in 0..s.doc.objs.array_len(order) {
-        let start = a.form.calculated.len()
-        s.c.value(mut a.w, mut s.doc, s.doc.objs.item(order, i), mut a.form.calculated)
-        if ends_in_null(a.form.calculated.view_of()[start..]) {
-            a.form.calculated.truncate(start)
+    if whole {
+        add_items(mut a.w, mut s, form, "CO", mut a.form.calculated)
+    } else {
+        for num in s.calculated_here(form) {
+            put_ref(mut a.form.calculated, s.c.reference(mut a.w, num))
         }
     }
     a.form.draws_anew = a.form.draws_anew || (s.doc.objs.boolean(s.doc.get(form, "NeedAppearances")) ?? false)
     a.form.signed = a.form.signed || (s.doc.get_int(form, "SigFlags") ?? 0) % 2 == 1
-    let described = s.doc.objs.lookup(form, "XFA")
-    if s.doc.objs.is_null(s.doc.resolve(described)) {
-        return
-    }
-    if whole && a.parts == 1 {
-        s.c.value(mut a.w, mut s.doc, described, mut a.form.xfa)
-    } else {
-        a.dropped.xfa = true
-    }
 }
 
 pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
@@ -274,27 +305,22 @@ pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     }
     if f.resources.len() > 0 {
         put(mut body, "/DR<<")
-        for i in 0..f.resources.len() {
-            // the first of its kind opens the list for all of them
-            let earlier = for k in 0..i {
-                if f.resources[k].kind == f.resources[i].kind {
-                    break true
-                }
-            } else {
-                false
-            }
-            if earlier {
-                continue
-            }
-            put_key(mut body, f.resources[i].kind)
+        for kind in FORM_RESOURCES.split(" ") {
+            let start = body.len()
+            put_key(mut body, kind)
             put(mut body, "<<")
-            for k in i..f.resources.len() {
-                if f.resources[k].kind == f.resources[i].kind {
-                    put_name(mut body, f.resources[k].name.view_of())
-                    put_value(mut body, f.resources[k].value.view_of())
+            let first = body.len()
+            for one in f.resources {
+                if one.kind == kind {
+                    put_name(mut body, one.name.view_of())
+                    put_value(mut body, one.value.view_of())
                 }
             }
-            put(mut body, ">>")
+            if body.len() > first {
+                put(mut body, ">>")
+            } else {
+                body.truncate(start)
+            }
         }
         put(mut body, ">>")
     }
@@ -302,89 +328,6 @@ pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     let num = w.reserve()
     w.add(num, body.view_of())
     put_link(mut catalog, "AcroForm", num)
-}
-
-// ---- Layers ----
-
-pub struct LayerParts {
-    /// References to the layers, and what the lists of the configuration hold, each without its brackets.
-    all: Vec<u8> = []
-    order: Vec<u8> = []
-    off: Vec<u8> = []
-    locked: Vec<u8> = []
-    radio: Vec<u8> = []
-    usage: Vec<u8> = []
-}
-
-/// Adds the layers of a document: all of them, or those that the pages use.
-pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
-    let properties = s.doc.get(s.doc.catalog(), "OCProperties")
-    let groups = s.doc.get(properties, "OCGs")
-    let n = s.doc.objs.array_len(groups)
-    if n == 0 {
-        return
-    }
-    let config = s.doc.get(properties, "D")
-    a.dropped.layer_settings = a.dropped.layer_settings || s.doc.objs.array_len(s.doc.get(properties, "Configs")) > 0
-    let off_by_default = s.doc.objs.is_name(s.doc.get(config, "BaseState"), "OFF")
-    let on: Map<u32, bool> = []
-    if off_by_default {
-        let list = s.doc.get(config, "ON")
-        for i in 0..s.doc.objs.array_len(list) {
-            on.insert(s.doc.objs.node(s.doc.objs.item(list, i)).a, true)
-        }
-    }
-    for i in 0..n {
-        let node = s.doc.objs.node(s.doc.objs.item(groups, i))
-        if node.kind != .Ref || node.a.to_u64() >= s.c.numbers.len() {
-            continue
-        }
-        s.c.adds_nothing = !whole
-        let new = s.c.reference(mut a.w, node.a)
-        s.c.adds_nothing = false
-        if new == 0 {
-            continue
-        }
-        put_ref(mut a.layers.all, new)
-        if off_by_default && !on.contains(node.a) {
-            put_ref(mut a.layers.off, new)
-        }
-    }
-    s.c.closes_gaps = true
-    s.c.adds_nothing = true
-    add_items(mut a.w, mut s, config, "Order", mut a.layers.order)
-    if !off_by_default {
-        add_items(mut a.w, mut s, config, "OFF", mut a.layers.off)
-    }
-    add_items(mut a.w, mut s, config, "Locked", mut a.layers.locked)
-    add_items(mut a.w, mut s, config, "RBGroups", mut a.layers.radio)
-    add_items(mut a.w, mut s, config, "AS", mut a.layers.usage)
-    s.c.closes_gaps = false
-    s.c.adds_nothing = false
-}
-
-pub fn LayerParts.write(l: LayerParts, mut catalog: Vec<u8>) {
-    if l.all.len() == 0 {
-        return
-    }
-    put(mut catalog, "/OCProperties<</OCGs[")
-    catalog.push_bytes(l.all.view_of())
-    put(mut catalog, "]/D<<")
-    put_list(mut catalog, "Order", l.order)
-    put_list(mut catalog, "OFF", l.off)
-    put_list(mut catalog, "Locked", l.locked)
-    put_list(mut catalog, "RBGroups", l.radio)
-    put_list(mut catalog, "AS", l.usage)
-    put(mut catalog, ">>>>")
-}
-
-pub fn put_list(mut out: Vec<u8>, key: str, items: Vec<u8>) {
-    if items.len() > 0 {
-        put_key(mut out, key)
-        out.push('[')
-        out.push_bytes(items.view_of())
-        out.push(']')
-    }
 }
 
 // ---- Tags ----
@@ -403,6 +346,8 @@ pub struct TagParts {
     classes: Vec<u8> = []
     spaces: Vec<u8> = []
     marked: bool = false
+    /// What each name in them stands for, both as digests.
+    meanings: Map<u64, u64> = []
     /// A tag name has another meaning in a later document.
     mixed: bool = false
 }
@@ -448,7 +393,7 @@ pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
     let pairs = s.doc.tree_pairs(s.doc.objs.lookup(root, "ParentTree"), "Nums")
     for pair in pairs {
         let key = s.doc.objs.int(pair.0) ?? -1
-        if key < 0 || key > 2_000_000_000 {
+        if key < 0 || key > MOST_TAG_NUMBER {
             continue
         }
         next = std.num.max(next, key + 1)
@@ -456,7 +401,7 @@ pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
         s.c.value(mut a.w, mut s.doc, pair.1, mut a.tags.text)
         a.tags.parents.push((key + shift, at, a.tags.text.len() - at))
     }
-    a.tags.next += std.num.clamp(next, 0, 2_000_000_001)
+    a.tags.next += std.num.clamp(next, 0, MOST_TAG_NUMBER + 1)
     for i in 0u64..2 {
         let map = s.doc.get(root, if i == 0 { "RoleMap" } else { "ClassMap" })
         for k in 0..s.doc.objs.dict_len(map) {
@@ -466,16 +411,16 @@ pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
             if ends_in_null(value.view_of()) {
                 continue
             }
-            let taken = a.names.take(NAMES_OF_TAGS + i.to_u8(), name.view_of())
-            if !std.bytes.eq(taken.view_of(), name.view_of()) {
+            let about: Vec<u8> = []
+            let sure = s.doc.describe(s.doc.objs.dict_value(map, k), 0, mut about)
+            let digest = std.hash.xxh64(about.view_of(), s.seed)
+            let key = a.names.key(NAMES_OF_TAGS + i.to_u8(), name.view_of())
+            if a.tags.meanings.lookup(key) is .Some(known) {
                 // the first document that gives a name its meaning settles it
-                let entry: Vec<u8> = []
-                put_name(mut entry, name.view_of())
-                put_value(mut entry, value.view_of())
-                let list: [u8] = if i == 0 { a.tags.roles.view_of() } else { a.tags.classes.view_of() }
-                a.tags.mixed = a.tags.mixed || std.bytes.find(list, 0, list.len(), entry.view_of()) >= list.len()
+                a.tags.mixed = a.tags.mixed || (sure && known != digest)
                 continue
             }
+            a.tags.meanings.insert(key, digest)
             if i == 0 {
                 put_name(mut a.tags.roles, name.view_of())
                 put_value(mut a.tags.roles, value.view_of())
@@ -496,13 +441,21 @@ pub fn add_items(mut w: PdfWriter, mut s: Source, dict: u32, key: str, mut out: 
     for i in 0..s.doc.objs.array_len(list) {
         let start = out.len()
         s.c.value(mut w, mut s.doc, s.doc.objs.item(list, i), mut out)
-        if ends_in_null(out.view_of()[start..]) || same_bytes(out.view_of()[start..], "[]") {
+        if ends_in_null(out.view_of()[start..]) {
             out.truncate(start)
         }
     }
 }
 
 const NAMES_OF_TAGS: u8 = 102
+
+/// To be called when all of a document is copied: the numbers it used for its tags, whether they lead to any or not, are not
+/// given to the next one.
+pub fn Assembly.end_tags(mut a: Assembly, s: Source) {
+    if s.c.tags == TAGS_SHIFTED {
+        a.tags.next = std.num.max(a.tags.next, s.c.tag_shift + s.c.tag_end)
+    }
+}
 
 pub fn TagParts.write(t: TagParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     if t.root == 0 {
@@ -562,5 +515,14 @@ pub fn TagParts.write(t: TagParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
     put_link(mut catalog, "StructTreeRoot", t.root)
     if t.marked {
         put(mut catalog, "/MarkInfo<</Marked true>>")
+    }
+}
+
+pub fn put_list(mut out: Vec<u8>, key: str, items: Vec<u8>) {
+    if items.len() > 0 {
+        put_key(mut out, key)
+        out.push('[')
+        out.push_bytes(items.view_of())
+        out.push(']')
     }
 }

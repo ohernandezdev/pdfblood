@@ -30,6 +30,8 @@ pub struct NamedPlace {
 pub const TAGS_KEPT: u8 = 0
 pub const TAGS_SHIFTED: u8 = 1
 pub const TAGS_DROPPED: u8 = 2
+/// Pages and annotations with a higher number for their tags are taken to have none.
+pub const MOST_TAG_NUMBER: i64 = 2_000_000_000
 
 pub struct Copier {
     /// By number in the document: the number in the new file, 0 while nothing has asked for the object.
@@ -72,10 +74,25 @@ pub struct Copier {
     tag_shift: i64 = 0
     /// Arrays are written without the objects that are not copied, instead of with a null in their place.
     closes_gaps: bool = false
-    /// References to objects that nothing has asked for yet lead nowhere.
-    adds_nothing: bool = false
-    /// Fonts of the form that have another name in the new file.
-    font_names: Vec<(Vec<u8>, Vec<u8>)> = []
+    /// Only some pages of the document are taken. Then nothing comes along that could lead to the others.
+    strict: bool = false
+    /// The object at which `step` stopped, because it lists resources that it may not use; 0 when it did not.
+    holder: u32 = 0
+    /// The one of which that has been settled.
+    settled: u32 = 0
+    /// By object, for content of pages: 1, or the round in which its page is taken; 0 for other objects.
+    content_of: Vec<u32> = []
+    round: u32 = 1
+    /// The next dictionary is a page, of which only the keys that a page has are kept.
+    page_next: bool = false
+    /// Private data of a program, or scripts, were left out.
+    left_private: bool = false
+    /// The first number that no page or annotation has for its tags, before `tag_shift`.
+    tag_end: i64 = 0
+    /// Keeps files from being made so that their names all fall on one place of a table.
+    seed: u64 = 0
+    /// Fonts of the form that have another name in the new file, by a digest of the name they have.
+    font_names: Map<u64, Vec<u8>> = []
     /// Which objects are streams, as far as they have been copied.
     streams: Vec<bool> = []
 }
@@ -104,13 +121,34 @@ pub fn Copier.reference(mut c: Copier, mut w: PdfWriter, num: u32) -> u32 {
     if known == NOT_COPIED {
         return 0
     }
-    if known != 0 || c.adds_nothing {
+    if known != 0 {
         return known
     }
     let new = w.reserve()
     c.give(num, new)
     c.waiting.push(num)
     new
+}
+
+/// The objects of a table, which has a place for each, that are copied, in the order of their places.
+pub fn Copier.copied_of(c: Copier, places: Map<u32, u32>) -> Vec<u32> {
+    let found: Vec<(u32, u32)> = []
+    if places.len() == 0 {
+        return []
+    }
+    for num in c.given {
+        let number = c.numbers[num.to_u64()]
+        if number != 0 && number != NOT_COPIED && places.lookup(num) is .Some(place) {
+            found.push((place, num))
+        }
+    }
+    let out: Vec<u32> = []
+    for i in sorted_order(found.len(), { a, b => found[a].0 > found[b].0 }) {
+        if out.len() == 0 || out[out.len() - 1] != found[i].1 {
+            out.push(found[i].1)
+        }
+    }
+    out
 }
 
 /// Has an object copied that got its number with `give`.
@@ -214,8 +252,7 @@ priv fn Copier.stays_behind(c: Copier, doc: Document, h: u32) -> bool {
     if node.kind != .Ref || node.a.to_u64() >= c.numbers.len() {
         return false
     }
-    let number = c.numbers[node.a.to_u64()]
-    number == NOT_COPIED || (number == 0 && c.adds_nothing)
+    c.numbers[node.a.to_u64()] == NOT_COPIED
 }
 
 pub fn ends_in_null(written: [u8]) -> bool {
@@ -282,7 +319,9 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
     if num != 0 && c.changes.remove(num) is .Some(list) {
         changed = list
     }
-    let special = c.checks_links || c.tags != TAGS_KEPT || c.font_names.len() > 0
+    let page = std.mem.replace(mut c.page_next, false)
+    let note = c.strict && is_note(doc.objs, h)
+    let special = c.checks_links || c.strict || c.tags != TAGS_KEPT || c.font_names.len() > 0
     let jumps = c.checks_links && doc.objs.is_name(doc.objs.lookup(h, "S"), "GoTo")
     for i in 0..counts.len() {
         if !counts[i] {
@@ -299,6 +338,11 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
         let value = doc.objs.dict_value(h, i)
         // an entry that is null is one that is not there
         if replaced || doc.objs.is_null(value) {
+            continue
+        }
+        // what a program keeps for itself can lead anywhere
+        if c.strict && (same_bytes(key, "PieceInfo") || (page && !is_page_key(key)) || (note && !is_listed(key, NOTE_KEYS) && leads_on(doc.objs, doc.objs.dict_value(h, i), 0))) {
+            c.left_private = true
             continue
         }
         let start = out.len()
@@ -329,6 +373,7 @@ const KEY_ACTION: u8 = 2
 const KEY_TAG_NUMBER: u8 = 3
 const KEY_TAG: u8 = 4
 const KEY_FONT: u8 = 5
+const KEY_KIDS: u8 = 6
 
 /// Whether the value of a key may need more than copying.
 priv fn special_key(key: [u8], jumps: bool) -> u8 {
@@ -342,6 +387,8 @@ priv fn special_key(key: [u8], jumps: bool) -> u8 {
         KEY_TAG
     } else if same_bytes(key, "DA") {
         KEY_FONT
+    } else if same_bytes(key, "Kids") {
+        KEY_KIDS
     } else {
         KEY_PLAIN
     }
@@ -361,9 +408,23 @@ priv fn Copier.special(mut c: Copier, mut w: PdfWriter, mut doc: Document, what:
         }
     }
     if what == KEY_TAG_NUMBER && c.tags != TAGS_KEPT {
-        if c.tags == TAGS_SHIFTED && doc.objs.int(doc.resolve(value)) is .Some(n) {
+        if c.tags == TAGS_SHIFTED && doc.objs.int(doc.resolve(value)) is .Some(n) && n >= 0 && n <= MOST_TAG_NUMBER {
+            c.tag_end = std.num.max(c.tag_end, n + 1)
             put_int(mut out, n + c.tag_shift)
         }
+        return
+    }
+    if what == KEY_KIDS && c.strict {
+        // a field that stands in the list itself cannot be told to belong to a page
+        let kids = doc.resolve(value)
+        out.push('[')
+        for i in 0..doc.objs.array_len(kids) {
+            let kid = doc.objs.item(kids, i)
+            if doc.objs.node(kid).kind == .Ref && !c.stays_behind(doc, kid) {
+                c.value(mut w, mut doc, kid, mut out)
+            }
+        }
+        out.push(']')
         return
     }
     if what == KEY_TAG && c.tags == TAGS_DROPPED {
@@ -372,7 +433,7 @@ priv fn Copier.special(mut c: Copier, mut w: PdfWriter, mut doc: Document, what:
     if what == KEY_FONT && c.font_names.len() > 0 {
         let style = doc.resolve(value)
         if doc.objs.kind(style) == .Text {
-            put_string(mut out, rename_fonts(doc.objs.bytes(style), c.font_names).view_of())
+            put_string(mut out, rename_fonts(doc.objs.bytes(style), c.font_names, c.seed).view_of())
             return
         }
     }
@@ -380,7 +441,7 @@ priv fn Copier.special(mut c: Copier, mut w: PdfWriter, mut doc: Document, what:
 }
 
 /// `/Helv 12 Tf 0 g` with the names of fonts exchanged.
-priv fn rename_fonts(style: [u8], names: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
+priv fn rename_fonts(style: [u8], names: Map<u64, Vec<u8>>, seed: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < style.len() {
@@ -391,14 +452,9 @@ priv fn rename_fonts(style: [u8], names: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
         }
         let name: Vec<u8> = []
         let end = read_name(style, i + 1, mut name)
-        let found = false
-        for pair in names {
-            if !found && std.bytes.eq(pair.0.view_of(), name.view_of()) {
-                put_name(mut out, pair.1.view_of())
-                found = true
-            }
-        }
-        if !found {
+        if names.get_view(std.hash.xxh64(name.view_of(), seed)) is .Some(new) {
+            put_name(mut out, new.view_of())
+        } else {
             out.push_bytes(style[i..end])
         }
         i = end
@@ -504,7 +560,57 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
     c.value(mut w, mut doc, value, mut out)
 }
 
-/// Copies the next object that was asked for; false when there is none left.
+/// Whether an object is not to come along, whoever leads to it: content of a page that is not taken, and what belongs to
+/// the page tree.
+priv fn Copier.is_foreign(c: Copier, mut doc: Document, h: u32, num: u32) -> bool {
+    if doc.objs.kind(h) == .Dict {
+        let kind = doc.get(h, "Type")
+        if doc.objs.is_name(kind, "Page") || doc.objs.is_name(kind, "Pages") || doc.objs.is_name(kind, "Catalog") {
+            return true
+        }
+        // an article runs through the document: a part of one, or its beginning, which has the title
+        return is_bead(doc.objs, h) || (doc.objs.node(doc.objs.lookup(h, "F")).kind == .Ref && is_bead(doc.objs, doc.get(h, "F")))
+    }
+    let page: u32 = if num.to_u64() < c.content_of.len() { c.content_of[num.to_u64()] } else { 0 }
+    page != 0 && page != c.round && !(doc.objs.kind(h) == .Stream && doc.objs.is_name(doc.get(h, "Subtype"), "Form"))
+}
+
+priv fn is_bead(o: Objects, h: u32) -> bool {
+    o.kind(h) == .Dict && o.lookup(h, "N") != 0 && o.lookup(h, "V") != 0 && o.lookup(h, "R") != 0
+}
+
+/// The keys of annotations and form fields (ISO 32000-2, §12.5, §12.7 and §13).
+const NOTE_KEYS: str = "Type Subtype Rect Contents P NM M F AP AS Border C StructParent OC AF ca CA BM Lang A PA H QuadPoints BS T Popup RC CreationDate IRT Subj RT IT ExData Open Name State StateModel DA Q DS CL BE RD LE L LL LLE Cap IC LLO CP Measure CO Vertices Path InkList RO OverlayText Repeat Sy Parent FS Sound Movie MK AA FT Kids TU TM Ff V DV MaxLen Opt TI I Lock SV FixedPrint MN 3DD 3DV 3DA 3DI 3DB RichMediaContent RichMediaSettings LastModified Version AnnotStates FontFauxing Dest Rotate PieceInfo"
+
+/// Whether a dictionary is an annotation or a form field.
+priv fn is_note(o: Objects, h: u32) -> bool {
+    o.kind(h) == .Dict && (o.lookup(h, "FT") != 0 || (o.lookup(h, "Rect") != 0 && o.lookup(h, "Subtype") != 0) || (o.lookup(h, "T") != 0 && o.lookup(h, "Kids") != 0))
+}
+
+/// Whether a value leads to other objects.
+priv fn leads_on(o: Objects, h: u32, depth: u64) -> bool {
+    let kind = o.kind(h)
+    if kind == .Array || kind == .Dict {
+        for i in 0..(if kind == .Array { o.array_len(h) } else { o.dict_len(h) }) {
+            if depth > 8 || leads_on(o, if kind == .Array { o.item(h, i) } else { o.dict_value(h, i) }, depth + 1) {
+                return true
+            }
+        }
+        return false
+    }
+    kind == .Ref
+}
+
+/// Whether an object with content of its own has a list of resources.
+priv fn lists_resources(mut doc: Document, h: u32) -> bool {
+    if doc.objs.dict_of(h) == 0 || doc.objs.lookup(h, "Resources") == 0 {
+        return false
+    }
+    let kind = doc.get(h, "Subtype")
+    if doc.objs.kind(h) == .Stream { !doc.objs.is_name(kind, "Image") } else { doc.objs.is_name(kind, "Type3") }
+}
+
+/// Copies the next object that was asked for; false when there is none left, and when `holder` says why it waits.
 pub fn Copier.step(mut c: Copier, mut w: PdfWriter, mut doc: Document) -> bool {
     if c.next >= c.waiting.len() {
         c.waiting.clear()
@@ -512,6 +618,7 @@ pub fn Copier.step(mut c: Copier, mut w: PdfWriter, mut doc: Document) -> bool {
         return false
     }
     let num = c.waiting[c.next]
+    c.holder = 0
     c.next += 1
     let new = c.numbers[num.to_u64()]
     if c.updates {
@@ -524,6 +631,20 @@ pub fn Copier.step(mut c: Copier, mut w: PdfWriter, mut doc: Document) -> bool {
     let scanned = doc.scanned
     let mark = doc.pass_by()
     let h = doc.resolve(doc.load(num.to_u64()))
+    if c.strict {
+        if c.is_foreign(mut doc, h, num) {
+            w.add(new, b"null")
+            doc.let_go(mark, scanned)
+            return true
+        }
+        if c.settled != num && lists_resources(mut doc, h) {
+            c.next -= 1
+            c.holder = num
+            doc.let_go(mark, scanned)
+            return false
+        }
+        c.settled = 0
+    }
     let state = doc.state_of(num)
     if state == LOAD_BROKEN {
         c.lost += 1

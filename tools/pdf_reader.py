@@ -206,7 +206,10 @@ class Pdf:
             v = self[Ref(num)]
             out.append(repr(v).encode("latin1", "replace"))
             if isinstance(v, Stream) and v.get("Filter", "FlateDecode") == "FlateDecode":
-                out.append(v.data())
+                try:
+                    out.append(v.data())
+                except zlib.error:
+                    out.append(v.raw)
         return b"\n".join(out)
 
     def tree(self, root, kind="Names"):
