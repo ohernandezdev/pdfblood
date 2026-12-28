@@ -144,6 +144,31 @@ def main() -> None:
                     dark = min(dots_seen[y * 60 + x] for y in range(first, last) for x in range(first, last))
                     p.check(f"it is drawn at {dots} dots to the inch, not {dark}", dark < 190)
 
+        sprite = "<svg{}><symbol id=a viewBox='0 0 9 9'><path fill='#010203' d='M0 0h9v9z'/></symbol><g id=g><path fill='#040506' d='M0 0h9v9z'/></g>" \
+                 "<linearGradient id=l><stop stop-color='#070809'/></linearGradient><clipPath id=c><circle r=9 /></clipPath></svg>"
+        uses = "<svg><use xlink:href='#a'/></svg><svg><use href='#g'/></svg><svg><rect width=20 height=20 fill='url(#l)'/></svg><svg><rect width=20 height=20 clip-path='url(#c)'/></svg>"
+        for name, hidden in (("by style", sprite.format(" style='display:none'")), ("by a parent", "<div style='display:none'>unseen" + sprite.format("") + "</div>"), ("by a class", "<style>.h{display:none}</style>" + sprite.format(" class=h"))):
+            p = Page(binary, folder, hidden + "<p>x</p>" + uses, f"symbols of an SVG that is hidden {name}")
+            for part, sign in (("symbol", b".004 .008 .012 rg"), ("shape", b".016 .02 .024 rg"), ("gradient", b"/ShadingType|.028 .032 .036"), ("clip", b"W n")):
+                p.check(f"its {part} is drawn", bool(re.search(sign.replace(b".", rb"\.") if part != "clip" else sign, p.content)))
+            p.check("nothing else of it is", p.text == "x" and p.status == 0)
+
+        (folder / "c.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><image href="good.png" width="60" height="40"/></svg>')
+        p = Page(binary, folder, "<svg width=90 height=40><image href=tile.png width=90 height=40 /></svg>", "picture in an SVG")
+        p.check("it is painted", b"/Subtype/Image" in p.content + p.raw and p.status == 0)
+        p = Page(binary, folder, "<svg width=90 height=40><image xlink:href=none.png width=90 height=40 /></svg>", "missing picture in an SVG")
+        p.check("it is told as lost", p.status == 6 and "none.png" in p.said)
+        p = Page(binary, folder, "<img src=c.svg>", "picture that a picture names")
+        p.check("it is told as lost", p.status == 6 and "good.png" in p.said)
+        p = Page(binary, folder, "<svg width=90 height=40><use href='icons.svg#tick'/></svg>", "drawing in another file")
+        p.check("it is told as lost", p.status == 6 and "another file" in p.said and "'use'" in p.said)
+
+        (folder / "d.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400"><path d="M0 0h500v400z"/></svg>')
+        for how in ("<img src=d.svg width=50 height=40>", "<img src=d.svg style='max-width:50px'>", "<div style='width:50px;height:40px;background:url(d.svg) 0 0/contain'></div>"):
+            p = Page(binary, folder, "<hr style='border:1px solid #ccc'>" + how, "SVG without a view box: " + how[:20])
+            p.check("it is scaled, not cropped", bool(re.search(rb"\.1 0 0 \.1 0 0 cm", p.content)))
+            p.check("its black does not depend on what is before it", b"0 g 0 G" in p.content)
+
         p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
         p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
 
