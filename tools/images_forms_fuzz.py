@@ -203,10 +203,12 @@ def main():
         os.makedirs(a.keep, exist_ok=True)
     rng = random.Random(a.seed)
     jobs = [(os.path.abspath(a.binary), a.qpdf, rng.choice(seeds), a.seed * 10_000_000 + i, a.keep) for i in range(a.cases)]
-    counts, bad = collections.Counter(), []
+    counts, bad, started = collections.Counter(), [], time.monotonic()
     with concurrent.futures.ProcessPoolExecutor(a.jobs) as pool:
         for number, seed, status, trouble in pool.map(one, jobs, chunksize=16):
             counts[status] += 1
+            if sum(counts.values()) % 1000 == 0:
+                print(f"{sum(counts.values())} cases, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
             if trouble:
                 bad.append((number, seed, trouble))
     print(f"{a.cases} cases from {len(seeds)} files; statuses {dict(sorted(counts.items(), key=str))}; {len(bad)} faults")
