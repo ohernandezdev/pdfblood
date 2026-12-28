@@ -23,6 +23,9 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [Tables](#tables)
 - [Markdown](#markdown)
 - [What needs OCR](#what-needs-ocr)
+- [New files: merge, split, rotate, select pages](#new-files)
+- [Images](#images)
+- [Forms](#forms)
 - [Errors and warnings](#errors-and-warnings)
 - [Coming from pdfplumber](#coming-from-pdfplumber)
 - [How it works](#how-it-works)
@@ -203,6 +206,117 @@ inbox/invoice.pdf 1 text []
 inbox/annual-report-scan.pdf 1 scan ['unread_picture']
 ```
 
+## New files
+
+`merge`, `split`, `rotate` and `select_pages` make new PDFs. A source is a path, bytes or a file object, as for `open`, and is never
+changed.
+
+```python
+import pdfblood
+
+both = pdfblood.merge(["server-energy.pdf", ("warn-report.pdf", "1-2")], "both.pdf")
+print(both)
+
+turned = pdfblood.rotate(both, 90, pages=1)
+last_first = pdfblood.select_pages(turned, keep=[3, 1])
+with pdfblood.open(last_first) as pdf:
+    print([page.rotation for page in pdf.pages])
+```
+
+```text
+both.pdf
+[0, 90]
+```
+
+With an output the file is written and its path comes back; without one the PDF comes back as bytes. A file that is there already
+raises `FileExistsError` unless you say `overwrite=True`. Pages are a number, a list of numbers, or a string as the command takes it:
+`"1-3,8-"`, and `"z-1"` for all of them backwards.
+
+| Function | |
+|---|---|
+| `merge(sources, output)` | one PDF of several; a source with only some of its pages is a pair, `(source, pages)` |
+| `rotate(source, by, output, pages=...)` | turns pages clockwise by 90, 180 or 270 degrees |
+| `select_pages(source, output, keep=...)` | these pages, in this order; or `drop=...`, all but these |
+| `split(source, directory)` | one file for each page; `every=4`, `ranges=["1-3", (4, 9)]` or `bookmarks=True` for other parts |
+
+```python
+import pdfblood
+
+for part in pdfblood.split("attention-paper.pdf", "chapters", bookmarks=True)[1:4]:
+    print(part["output"].name, part["first_page"], part["last_page"], part.get("title"))
+
+pages = pdfblood.split("attention-paper.pdf")
+print(len(pages), pages[0]["data"][:5])
+```
+
+```text
+attention-paper-02-05.pdf 2 5 Introduction
+attention-paper-06.pdf 6 6 Why Self-Attention
+attention-paper-07.pdf 7 7 Training
+15 b'%PDF-'
+```
+
+What goes along and what is left out, such as bookmarks to pages that are not taken, is in the
+[reference](reference.md#merge-split-rotate-pages). What is left out is said with a warning: here, that tags for accessibility
+were, and that links to pages in other parts lead nowhere now.
+
+## Images
+
+`extract_images(source, directory)` writes the pictures that the pages draw, each once, and tells where they stand. Without a directory
+their bytes are in `data`. `pages` and `min_size` (`100`, or `(200, 50)`) leave some out.
+
+```python
+import pdfblood
+
+for image in pdfblood.extract_images("attention-paper.pdf", "pictures"):
+    if image["path"]:
+        print(image["path"].name, image["format"], image["width"], image["height"], "on page", image["places"][0]["page"])
+```
+
+```text
+p003-01.png png 1520 2239 on page 3
+p004-01.png png 445 884 on page 4
+p004-02.png png 835 1282 on page 4
+```
+
+A picture that cannot be read has `None` for its path or data, and its `error` says why; it is a `PartialWarning` too.
+
+## Forms
+
+`read_form` gives the fields of a form, and `fill_form` a copy with values in them.
+
+```python
+import pdfblood
+
+form = pdfblood.read_form("medicare-forms.pdf")
+for field in form["fields"][7:11]:
+    print(field["name"], "|", field["type"], "|", field["value"], "|", field["label"])
+
+filled = pdfblood.fill_form("medicare-forms.pdf", {"City 1": "Bergen", "RadioButton7": "Female"}, "filled.pdf")
+print([field["value"] for field in pdfblood.read_form(filled)["fields"][8:11]])
+
+try:
+    pdfblood.fill_form("medicare-forms.pdf", {"City": "Bergen"})
+except pdfblood.UsageError as error:
+    print(error)
+```
+
+```text
+RadioButton6 | radio | Male | Male
+RadioButton7 | radio | Off | Female
+Street Address 1 | text | None | Street address (or P.O. Box - include apartment number)
+City 1 | text | None | City
+['Female', None, 'Bergen']
+there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothing was written: a value was not accepted
+```
+
+- A checkbox takes `True` and `False` too, a list of several values a list. The form that `read_form` gave, with other values in it,
+  is taken as well.
+- All values are accepted, or nothing is written and the exception names each that was not.
+- `flatten=True` makes the fields part of the page, with or without values. `font="font.ttf"` helps where the fonts of the form do not
+  have a letter.
+- Scripts of the form are not run, and signed files are only appended to: [reference](reference.md#form).
+
 ## Errors and warnings
 
 A file or a page that cannot be read raises an exception.
@@ -211,12 +325,14 @@ A file or a page that cannot be read raises an exception.
 |---|---|
 | `pdfblood.PdfbloodError` | the file is not a PDF, too damaged or too big; `code` says which, `page` where |
 | `pdfblood.PasswordError` | it is encrypted, and the password is missing or wrong |
-| `pdfblood.UsageError` | a setting, a page number or a crop box does not fit; it is a `ValueError` too |
+| `pdfblood.UsageError` | a setting, a page number, a crop box or the value of a field does not fit; it is a `ValueError` too |
+| `pdfblood.OutputExistsError` | there is a file already where the output is to go; it is a `FileExistsError` too |
 | `FileNotFoundError`, `PermissionError`, ... | as for any file |
 
-The first three are all `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
+The first four are all `PdfbloodError`. What can be read of a damaged file is given, and what is missing is said with a Python
 warning, once for each file and trouble: `pdfblood.PartialWarning` when something is missing, and its parent
 `pdfblood.PdfbloodWarning` for what is good to know. `pdf.messages` lists them too.
+When you turn warnings into exceptions, a file that was being written is there all the same.
 
 ```python
 import warnings
@@ -280,11 +396,12 @@ WARN
 ## How it works
 
 The package holds the pdfblood program and runs it for each file. That costs about a millisecond, and what a file does to the
-program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe; nothing is
-written to the disk. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
+program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe. Only `merge`
+with several of them, `fill_form` with bytes, and `split` and `extract_images` without a directory use a private temporary folder,
+which is gone when they return. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
 
 `pdfblood.find_program()` gives the path of the program, `python -m pdfblood` runs it, and the environment variable
 `PDFBLOOD_BINARY` names another one to use.
 
-The package is typed (`py.typed`): `pdfblood.Word`, `Char`, `Table`, `TableSettings`, `Info`, `Inspection` and the others name what goes in
+The package is typed (`py.typed`): `pdfblood.Word`, `Char`, `Table`, `TableSettings`, `Info`, `Inspection`, `Form` and the others name what goes in
 and comes out.

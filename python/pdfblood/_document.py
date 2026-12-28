@@ -17,6 +17,9 @@ from ._messages import Message, PasswordError, PdfbloodError, UsageError, error_
 from ._program import Running
 from ._types import Char, Info, Inspection, PageInspection, Table, TableSettings, Word
 
+Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
+"""A path, the bytes of a file, or a file object opened in binary mode."""
+
 Box = Tuple[float, float, float, float]
 Key = Tuple[str, ...]
 
@@ -62,7 +65,7 @@ class _Slot:
         self.stream: Optional[_Stream] = None
 
 
-def _spec(numbers: Iterable[int]) -> Tuple[str, List[int]]:
+def spec_of(numbers: Iterable[int]) -> Tuple[str, List[int]]:
     """`1-3,7` and the numbers it holds: all of them, or as many as fit in one argument."""
     ranges: List[List[int]] = []
     held = []
@@ -165,7 +168,7 @@ class _File:
             on = key[0] == "markdown" or (slot.last > 0 and self._follows(slot.last, number))
             back = previous and (on or after_previous)
             wanted = self._from(number) if on else iter([number])
-            spec, held = _spec(chain([number - 1], wanted) if back else wanted)
+            spec, held = spec_of(chain([number - 1], wanted) if back else wanted)
             stream = _Stream(self.start([key[0], "--jsonl", *key[1:], "--pages", spec]), held)
             slot.stream = stream
             if back:
@@ -459,7 +462,7 @@ class PDF:
     def _command(self, *command: str) -> bytes:
         pages: List[str] = []
         if len(self._file.numbers) != self.page_count:
-            spec, held = _spec(self._file.numbers)
+            spec, held = spec_of(self._file.numbers)
             if len(held) != len(self._file.numbers):
                 raise UsageError("too many separate pages for one call; ask page by page", "usage")
             pages = ["--pages", spec]
@@ -478,8 +481,28 @@ class PDF:
         return self._command("markdown", *_settings(table_settings or {})).decode("utf-8")
 
 
+def read_source(source: Source) -> Tuple[Optional[str], Optional[bytes]]:
+    """The full path of a file that can be read, or the bytes."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return None, bytes(source)
+    if isinstance(source, (str, os.PathLike)):
+        # later calls read the file again, wherever the caller has gone meanwhile
+        path = os.path.abspath(source)
+        with io.open(path, "rb") as file:
+            # a pipe can be read only once
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return path, None
+            return None, file.read()
+    if source.seekable():
+        source.seek(0)
+    data = source.read()
+    if not isinstance(data, bytes):
+        raise TypeError("the file object gives text; open it in binary mode")
+    return None, data
+
+
 def open(  # noqa: A001 - the name that callers know
-    path_or_fp: Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]],
+    path_or_fp: Source,
     *,
     pages: Optional[Iterable[int]] = None,
     password: Optional[str] = None,
@@ -493,24 +516,7 @@ def open(  # noqa: A001 - the name that callers know
     `compat`      `"pdfplumber"` gives what pdfplumber gives, or rule names, comma separated.
     `max_memory`  the most memory to use for this file, such as `"512M"`.
     """
-    path: Optional[str] = None
-    data: Optional[bytes] = None
-    if isinstance(path_or_fp, (bytes, bytearray, memoryview)):
-        data = bytes(path_or_fp)
-    elif isinstance(path_or_fp, (str, os.PathLike)):
-        # later calls read the file again, wherever the caller has gone meanwhile
-        path = os.path.abspath(path_or_fp)
-        with io.open(path, "rb") as file:
-            # a pipe can be read only once
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                path, data = None, file.read()
-    else:
-        if path_or_fp.seekable():
-            path_or_fp.seek(0)
-        data = path_or_fp.read()
-        if not isinstance(data, bytes):
-            raise TypeError("the file object gives text; open it in binary mode")
-
+    path, data = read_source(path_or_fp)
     options: List[str] = []
     if compat is not None:
         options += ["--compat", compat]

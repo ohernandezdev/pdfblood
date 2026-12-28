@@ -10,6 +10,7 @@ import importlib.util
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,13 +33,17 @@ def main() -> None:
             env[name] = os.path.abspath(env[name])
     wrong = []
     with tempfile.TemporaryDirectory() as folder:
+        # a copy, for some examples write files
+        place = pathlib.Path(folder, "files")
+        shutil.copytree(FILES, place)
         for n, (code, shown) in enumerate(examples, 1):
             file = pathlib.Path(folder, f"example{n}.py")
             file.write_text(code, encoding="utf-8")
-            run = subprocess.run([sys.executable, "-W", "error", str(file)], cwd=FILES, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            run = subprocess.run([sys.executable, str(file)], cwd=place, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
             if "--show" in sys.argv:
                 print(f"--- {n}\n{run.stdout}{run.stderr}")
-            if run.returncode != 0 or run.stdout != shown:
+            # notes are fine, but nothing may be missing from what the examples read
+            if run.returncode != 0 or run.stdout != shown or "PartialWarning" in run.stderr:
                 wrong.append(f"example {n}, status {run.returncode}, prints:\n{run.stdout}{run.stderr}")
         typed = importlib.util.find_spec("mypy") is not None
         if typed:
