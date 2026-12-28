@@ -26,6 +26,7 @@ pub struct BidiSpace {
     sequence: Vec<u32>
     run_from: Vec<u32>
     run_of: Vec<u32>
+    run_level: Vec<u8>
     open: Vec<u32>
     pairs: Vec<BracketPair>
 }
@@ -45,7 +46,7 @@ priv struct Embedding {
 }
 
 pub fn BidiSpace.new() -> BidiSpace {
-    BidiSpace { levels: [], given: [], class: [], partner: [], sequence: [], run_from: [], run_of: [], open: [], pairs: [] }
+    BidiSpace { levels: [], given: [], class: [], partner: [], sequence: [], run_from: [], run_of: [], run_level: [], open: [], pairs: [] }
 }
 
 /// Whether a text can have anything but level 0 when its paragraph runs to the right.
@@ -204,11 +205,13 @@ priv fn BidiSpace.each_sequence(mut s: BidiSpace, text: [u32], paragraph: u8) {
     let n = s.given.len()
     s.run_from.clear()
     s.run_of.clear()
+    s.run_level.clear()
     let last = LEVEL_NONE
     for i in 0..n {
         let level = s.levels[i]
         if level != LEVEL_NONE && level != last {
             s.run_from.push(i.to_u32())
+            s.run_level.push(level)
             last = level
         }
         s.run_of.push(if s.run_from.len() == 0 { 0 } else { (s.run_from.len() - 1).to_u32() })
@@ -241,25 +244,10 @@ priv fn BidiSpace.each_sequence(mut s: BidiSpace, text: [u32], paragraph: u8) {
             }
             run = s.run_of[s.partner[end].to_u64()].to_u64()
         }
-        let level = s.levels[start]
-        let before = paragraph
-        loop (i: u64 = start) {
-            if i == 0 {
-                break
-            }
-            if s.levels[i - 1] != LEVEL_NONE {
-                before = s.levels[i - 1]
-                break
-            }
-            continue(i - 1)
-        }
-        let after = paragraph
-        if !open {
-            // the run that follows, which begins past everything left out
-            if run + 1 < runs {
-                after = s.levels[s.run_from[run + 1].to_u64()]
-            }
-        }
+        // the levels as X1 to X8 gave them: those in `levels` are already final for earlier sequences
+        let level = s.run_level[r]
+        let before = if r > 0 { s.run_level[r - 1] } else { paragraph }
+        let after = if !open && run + 1 < runs { s.run_level[run + 1] } else { paragraph }
         let from_side = if (if before > level { before } else { level }) & 1 == 1 { BC_R } else { BC_L }
         let to_side = if (if after > level { after } else { level }) & 1 == 1 { BC_R } else { BC_L }
         s.weak(from_side)
@@ -294,6 +282,8 @@ priv fn BidiSpace.weak(mut s: BidiSpace, from_side: u8) {
     // W4 to W7
     strong = from_side
     let after_number = false
+    // the class before this place as W4 leaves it, while later rules have already changed the sequence
+    let last = BC_ON
     let k: u64 = 0
     while k < m {
         let class = s.in_sequence(k)
@@ -302,12 +292,11 @@ priv fn BidiSpace.weak(mut s: BidiSpace, from_side: u8) {
         }
         if (class == BC_ES || class == BC_CS) && k > 0 && k + 1 < m {
             let next = s.in_sequence(k + 1)
-            // W7 may already have made a letter of the number before it
-            let last = if after_number { BC_EN } else { s.in_sequence(k - 1) }
             if next == last && (next == BC_EN || (next == BC_AN && class == BC_CS)) {
                 class = next
             }
         }
+        last = class
         let to = k + 1
         if class == BC_ET {
             while to < m && s.in_sequence(to) == BC_ET {

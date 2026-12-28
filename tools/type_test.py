@@ -19,6 +19,17 @@ def probe(binary: str, mode: str, lines: list[str]) -> list[str]:
     return out.stdout.decode().splitlines()
 
 
+def compare(name: str, cases: list[str], wanted: list[str], got: list[str]) -> int:
+    if not cases or len(got) != len(cases):
+        print(f"{name}: {len(got)} answers to {len(cases)} cases")
+        return 1
+    wrong = [(c, w, g) for c, w, g in zip(cases, wanted, got) if w != g]
+    print(f"{name}: {len(cases) - len(wrong)} of {len(cases)}")
+    for c, w, g in wrong[:12]:
+        print("  ", c, "want", w, "got", g)
+    return len(wrong)
+
+
 def breaks(binary: str, ucd: pathlib.Path) -> int:
     cases, wanted = [], []
     for line in (ucd / "LineBreakTest.txt").read_text(encoding="utf-8").splitlines():
@@ -28,20 +39,7 @@ def breaks(binary: str, ucd: pathlib.Path) -> int:
             cases.append(" ".join(parts[1::2]))
             wanted.append("".join("1" if p == "÷" else "0" for p in parts[0::2]))
     got = [g.replace("2", "1") for g in probe(binary, "breaks", cases)]
-    wrong = [(c, w, g) for c, w, g in zip(cases, wanted, got) if w != g]
-    print(f"line breaking: {len(cases) - len(wrong)} of {len(cases)}")
-    for c, w, g in wrong[:20]:
-        print("  ", c, "want", w, "got", g)
-    return len(wrong) + abs(len(got) - len(cases))
-
-
-def compare_bidi(binary: str, name: str, cases: list[str], wanted: list[str]) -> int:
-    got = probe(binary, "bidi", cases)
-    wrong = [(c, w, g) for c, w, g in zip(cases, wanted, got) if w != g]
-    print(f"{name}: {len(cases) - len(wrong)} of {len(cases)}")
-    for c, w, g in wrong[:12]:
-        print("  ", c, "want", w, "got", g)
-    return len(wrong) + abs(len(got) - len(cases))
+    return compare("line breaking", cases, wanted, got)
 
 
 def spaced(values: list[str]) -> str:
@@ -56,7 +54,7 @@ def bidi_characters(binary: str, ucd: pathlib.Path) -> int:
             text, base, level, levels, order = line.split(";")
             cases.append(f"{base} {text}")
             wanted.append(f"{level}|{spaced(levels.split())}|{spaced(order.split())}")
-    return compare_bidi(binary, "bidirectional, characters", cases, wanted)
+    return compare("bidirectional, characters", cases, wanted, probe(binary, "bidi", cases))
 
 
 # one character of each class
@@ -81,11 +79,7 @@ def bidi_classes(binary: str, ucd: pathlib.Path) -> int:
                     cases.append(f"{base} " + " ".join(SAMPLES[t] for t in text.split()))
                     wanted.append(f"{levels}|{order}")
     got = [g.split("|", 1)[1] for g in probe(binary, "bidi", cases)]
-    wrong = [(c, w, g) for c, w, g in zip(cases, wanted, got) if w != g]
-    print(f"bidirectional, classes: {len(cases) - len(wrong)} of {len(cases)}")
-    for c, w, g in wrong[:12]:
-        print("  ", c, "want", w, "got", g)
-    return len(wrong) + abs(len(got) - len(cases))
+    return compare("bidirectional, classes", cases, wanted, got)
 
 
 def main() -> None:
