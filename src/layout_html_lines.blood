@@ -706,6 +706,15 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
         }
     }
     let hang = l.trim_end(s, cut.hyphen)
+    if l.loose {
+        // where only text gives a line its height, blanks that are gone at its end do not
+        for i in 0..l.segs.len() {
+            let g = l.segs[i]
+            if g.kind == .Text && g.b > g.a {
+                l.grow_level(g.level, g.run.to_u64())
+            }
+        }
+    }
     if p.mixed || p.rtl {
         l.reorder(p, base)
     }
@@ -725,6 +734,14 @@ pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, b
     if b <= a {
         return
     }
+    if !l.loose {
+        l.grow_level(level, run)
+    }
+    l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & (GLYPH_JOINED | GLYPH_HALF) != 0 })
+}
+
+/// Makes room for the text of a run on the level where it stands.
+priv fn Layout.grow_level(mut l: Layout, level: u32, run: u64) {
     l.show_level(level)
     if run < l.run_faces.len() && l.run_faces[run].0 > 0.0 {
         // `line-height: normal`: room for the font that is really used, which can be another one than that of the style
@@ -733,7 +750,6 @@ pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, b
         let v = l.levels[level.to_u64()]
         l.levels[level.to_u64()] = Level { up: std.f64.max(v.up, up.to_f64() + half), down: std.f64.max(v.down, down.to_f64() + std.f64.round(gap.to_f64()) - half), ..v }
     }
-    l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & (GLYPH_JOINED | GLYPH_HALF) != 0 })
 }
 
 /// Takes away the blanks at the end of the line that collapse, and adds a hyphen. Returns the width of blanks that hang: they

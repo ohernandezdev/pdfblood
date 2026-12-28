@@ -526,8 +526,8 @@ place of a file that the page uses, not even with `--force`.
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
 transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
-  paper, margins included. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of A4 or of `--paper`, less
+  `--margin` when it is given. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
 - Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
