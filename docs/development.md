@@ -62,6 +62,8 @@ python3 tools/style_test.py build/style_dump CHROMIUM PAGE...       # the style 
 python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
+blood build pdfblood.htmlshort.main -o build/html_short
+python3 tools/html_short.py build/html_short --cases 100000         # very short ones, where the text ends in the middle of things
 ```
 
 The names of elements, attributes, properties and words have fixed numbers in `src/html_atoms.blood`, which `scripts/gen_html_data.py` writes.

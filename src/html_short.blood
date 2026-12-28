@@ -1,0 +1,77 @@
+// Lays out and paints very short pages made of random pieces, one after the other, to find those that stop the program. Not part of
+// the command: `blood build pdfblood.htmlshort.main`; `tools/html_short.py` runs it.
+namespace pdfblood.htmlshort
+
+priv const HTML: [str; 78] = [
+    "<", ">", "/", "=", "\"", "'", "&", "&#", "&#x", "&amp", ";", "<!", "<!--", "-->", "--!>", "<!doctype html>", "<![CDATA[", "]]>", "<?", "</", " ", "\n", "\0", "a", "x", "é", "\u{301}", "\u{5d0}",
+    "<p>", "</p>", "<b>", "</b>", "<a href=#a>", "<table>", "<tr>", "<td>", "</table>", "<caption>", "<col span=3>", "<select>", "<option>", "<template>", "</template>", "<svg>", "</svg>", "<g id=a>",
+    "<use href=#a>", "<text>", "<rect width=9 height=9>", "<path d='M0 0L", "'>", "<foreignObject width=9 height=9>", "<math>", "<mi>", "<style>", "</style>", "<script>", "</script>", "<title>", "<textarea>",
+    "<li>", "<ul>", "<br>", "<img src=x alt=y>", "<progress value=", "<meter>", "<frameset>", "<body style=", "<html lang=", "<ruby><rt>", "<details>", "<font size=", "<plaintext>", "<div style='", "<i class=a>", "<input value=x>", "<hr>", "<base href=",
+]
+priv const CSS: [str; 112] = [
+    "{", "}", "(", ")", "[", "]", ":", "::", ";", ",", " ", ".", "#", "*", ">", "+", "~", "|", "||", "=", "&", "!", "/", "/*", "*/", "\\", "\\61 ", "\"", "'", "@", "-", "--", "--a", "%", "$", "<!--", "-->", "\n", "\0", "é",
+    "@media", "@supports", "@import", "@layer", "@page", "@font-face", "@property", "@charset", "@bottom-center", "print", "not", "and", "or", "only", "selector(", "layer(", "supports(", "url(", "url(\"x", "var(", "var(--a", "env(", "calc(", "min(", "clamp(", "attr(",
+    "counter(", "counters(", "rgb(", "hsl(", "color-mix(", "linear-gradient(", "radial-gradient(", "conic-gradient(", "matrix(", "rotate(", "repeat(", "minmax(", ":not(", ":is(", ":has(", ":nth-child(", ":lang(", ":first", "p", "td", "a", "div", ".a", "::before", "::first-line",
+    "::first-letter", "color:", "content:", "width:", "background:", "font:", "grid:", "grid-area:", "transform:", "margin:", "display:", "border:", "auto", "none", "red", "1", "-1px", "50%", "1e39", "2n+1", "!important",
+]
+
+priv fn count_in(text: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(text) {
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
+}
+
+/// The next number of the row that `state` stands for.
+priv fn next(mut state: u64) -> u64 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    state >> 11
+}
+
+/// Page `number`: always the same.
+priv fn page(number: u64) -> Vec<u8> {
+    let state = (number + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
+    for _ in 0..4 {
+        let _ = next(mut state)
+    }
+    let out: Vec<u8> = []
+    let how = next(mut state) % 4
+    if how > 0 {
+        out.push_str(if how == 1 { "<style>" } else if how == 2 { "<p>x<style>p{" } else { "<p style='" })
+        for _ in 0..1 + next(mut state) % 9 {
+            out.push_str(CSS[next(mut state) % 112])
+        }
+        if next(mut state) % 2 == 0 {
+            return out
+        }
+        out.push_str(if how == 3 { "'>" } else { "</style><p class=a>" })
+    }
+    for _ in 0..1 + next(mut state) % 9 {
+        out.push_str(HTML[next(mut state) % 78])
+    }
+    out
+}
+
+/// `FIRST COUNT` runs pages, and says before each which it is; `FIRST` alone prints one.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let first = count_in(args[0])
+    if args.len() < 2 {
+        std.sys.Stdio.write_out(page(first).view_of())?
+        return 0
+    }
+    for n in first..first + count_in(args[1]) {
+        std.sys.Stdio.write_out(std.bytes.of_str("$n\n").view_of())?
+        let notes = pdfblood.html.Notes {}
+        let ready = pdfblood.html.prepare(page(n).view_of(), pdfblood.html.PageOptions {}, mut notes)
+        ready.fonts.prepare(ready.doc, ready.styles)
+        let pages = pdfblood.html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
+        if !pages.too_long {
+            let _ = pdfblood.html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { mut _w => () }
+        }
+    }
+    0
+}

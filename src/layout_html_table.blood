@@ -197,20 +197,21 @@ pub fn Layout.offer_across(mut l: Layout, at: u64, win: EdgeWin) {
     }
 }
 
-/// Offers the four borders of `st` to the edges of the rows `r0..r1` and columns `c0..c1` around.
-pub fn Layout.offer(mut l: Layout, s: Styles, plan: TablePlan, st: Style, rank: u8, r0: u64, r1: u64, c0: u64, c1: u64) {
+/// Offers the four borders of `st` to the edges of the rows `r0..r1` and columns `c0..c1` around. Columns count from the right in a
+/// table that runs from there (`rtl`).
+pub fn Layout.offer(mut l: Layout, s: Styles, plan: TablePlan, rtl: bool, st: Style, rank: u8, r0: u64, r1: u64, c0: u64, c1: u64) {
     if st.edge == 0 || r0 >= r1 || c0 >= c1 {
         return
     }
     let columns = (plan.column_to - plan.column_from).to_u64()
     let down = plan.down.to_u64()
     let across = plan.across.to_u64()
-    let left = edge_win(s, st, LEFT, rank)
-    let right = edge_win(s, st, RIGHT, rank)
-    if left.style != .None || right.style != .None {
+    let first = edge_win(s, st, if rtl { RIGHT } else { LEFT }, rank)
+    let last = edge_win(s, st, if rtl { LEFT } else { RIGHT }, rank)
+    if first.style != .None || last.style != .None {
         for r in r0..r1 {
-            l.offer_down(down + r * (columns + 1) + c0, left)
-            l.offer_down(down + r * (columns + 1) + c1, right)
+            l.offer_down(down + r * (columns + 1) + c0, first)
+            l.offer_down(down + r * (columns + 1) + c1, last)
         }
     }
     let top = edge_win(s, st, TOP, rank)
@@ -228,6 +229,7 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
     let plan = made
     let rows = (plan.row_to - plan.row_from).to_u64()
     let columns = (plan.column_to - plan.column_from).to_u64()
+    let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
     plan.down = l.lines_down.len().to_u32()
     plan.across = l.lines_across.len().to_u32()
     for _ in 0..rows * (columns + 1) {
@@ -243,15 +245,15 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
         for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
             let cell = l.cells[i]
             let c = cell.column.to_u64()
-            l.offer(s, plan, l.style(s, cell.box), 5, r, r + cell.rows.to_u64(), c, c + cell.columns.to_u64())
+            l.offer(s, plan, rtl, l.style(s, cell.box), 5, r, r + cell.rows.to_u64(), c, c + cell.columns.to_u64())
         }
     }
     let from: u64 = 0
     for r in 0..rows {
         let row = l.rows[first_row + r]
-        l.offer(s, plan, l.style(s, row.box), 4, r, r + 1, 0, columns)
+        l.offer(s, plan, rtl, l.style(s, row.box), 4, r, r + 1, 0, columns)
         if r + 1 == rows || l.rows[first_row + r + 1].group != row.group {
-            l.offer(s, plan, l.style(s, row.group), 3, from, r + 1, 0, columns)
+            l.offer(s, plan, rtl, l.style(s, row.group), 3, from, r + 1, 0, columns)
             from = r + 1
         }
     }
@@ -259,16 +261,16 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
     for c in 0..columns {
         let column = l.columns[plan.column_from.to_u64() + c]
         if column.box != 0 {
-            l.offer(s, plan, l.style(s, column.box), 2, 0, rows, c, c + 1)
+            l.offer(s, plan, rtl, l.style(s, column.box), 2, 0, rows, c, c + 1)
         }
         if c + 1 == columns || l.columns[plan.column_from.to_u64() + c + 1].group != column.group {
             if column.group != 0 {
-                l.offer(s, plan, l.style(s, column.group), 1, 0, rows, from, c + 1)
+                l.offer(s, plan, rtl, l.style(s, column.group), 1, 0, rows, from, c + 1)
             }
             from = c + 1
         }
     }
-    l.offer(s, plan, l.style(s, b), 0, 0, rows, 0, columns)
+    l.offer(s, plan, rtl, l.style(s, b), 0, 0, rows, 0, columns)
     // no edge runs through a cell
     let down = plan.down.to_u64()
     let across = plan.across.to_u64()
@@ -313,7 +315,7 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
                 e.bottom = std.f64.max(e.bottom, l.half_across(across + r1 * columns + x))
             }
             l.boxes[cell.box.to_u64()].edges = l.edges.len().to_u32()
-            l.edges.push(e)
+            l.edges.push(if rtl { Sides { left: e.right, right: e.left, ..e } } else { e })
         }
     }
     for c in 0..columns {
@@ -323,7 +325,7 @@ pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> Tab
         }
     }
     l.boxes[b.to_u64()].edges = l.edges.len().to_u32()
-    l.edges.push(table)
+    l.edges.push(if rtl { Sides { left: table.right, right: table.left, ..table } } else { table })
     plan
 }
 
@@ -1132,13 +1134,17 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
     let repeats_head = false
     let repeats_foot = false
     let old_insets = l.insets.len()
+    // where borders collapse, what the table has of its outer ones comes along with a head or a foot
+    let collapsed = l.boxes[b.to_u64()].edges != 0
+    let edge_top = if collapsed { frame.top() } else { 0.0 }
+    let edge_bottom = if collapsed { frame.down() - frame.top() } else { 0.0 }
     if ask.paged {
         // a head that takes much of the page is not worth repeating
         let page = l.sheets[l.sheet_at(s, ask.y + top)].height
         repeats_head = head > 0 && head < rows && head_h * 4.0 <= page
         repeats_foot = foot > 0 && foot < rows && foot_h * 4.0 <= page
         if repeats_head || repeats_foot {
-            l.insets.push(Inset { outer: ask.inset, top: if repeats_head { head_h } else { 0.0 }, bottom: if repeats_foot { foot_h } else { 0.0 }, from: ask.y + top })
+            l.insets.push(Inset { outer: ask.inset, top: if repeats_head { head_h + edge_top } else { 0.0 }, bottom: if repeats_foot { foot_h + edge_bottom } else { 0.0 }, from: ask.y + top })
             ask.inset = (l.insets.len() - 1).to_u32()
         }
     }
@@ -1379,9 +1385,9 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         l.put(f, left, tops[from])
         if repeats_head && group == plan.head {
             repeats_head = !broken
-            l.put_again(s, f, left, plan.gap_y, ask.y, tops[from], bottoms[rows - 1], given.inset, true, tops, bottoms)
+            l.put_again(s, f, left, plan.gap_y, edge_top, ask.y, tops[from], bottoms[rows - 1], given.inset, true, tops, bottoms)
         } else if repeats_foot && group == plan.foot {
-            l.put_again(s, f, left, plan.gap_y, ask.y, tops[head], tops[from], given.inset, false, tops, bottoms)
+            l.put_again(s, f, left, plan.gap_y, edge_bottom, ask.y, tops[head], tops[from], given.inset, false, tops, bottoms)
         }
         from = i + 1
     }
@@ -1416,8 +1422,9 @@ pub fn Layout.put_columns(mut l: Layout, s: Styles, plan: TablePlan, widths: Vec
     }
 }
 
-/// Puts the head `f` at the top, or the foot at the bottom, of every page that the rows between `y0` and `y1` run over.
-pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, strip: f64, y0: f64, y1: f64, inset: u32, head: bool, tops: Vec<f64>, bottoms: Vec<f64>) {
+/// Puts the head `f` at the top, or the foot at the bottom, of every page that the rows between `y0` and `y1` run over, `edge` away
+/// from its end.
+pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, edge: f64, strip: f64, y0: f64, y1: f64, inset: u32, head: bool, tops: Vec<f64>, bottoms: Vec<f64>) {
     let first = l.sheet_at(s, strip + y0)
     let last = l.sheet_at(s, strip + y1 - CLOSE * 4.0)
     if last <= first {
@@ -1431,7 +1438,7 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
         }
         let y = 0.0
         if head {
-            y = l.sheet_start(page, inset) - strip
+            y = l.sheet_start(page, inset) - strip + edge
         } else {
             // under the last row of the page
             let sheet = l.sheets[page]
@@ -1439,10 +1446,10 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
             while r + 1 < bottoms.len() && bottoms[r + 1] <= end + CLOSE {
                 r += 1
             }
-            let room = l.page_end(s, sheet.top, inset) - strip - of.h - gap
+            let room = l.page_end(s, sheet.top, inset) - strip - of.h - gap - edge
             let under = bottoms[r] + gap
             // a row that is cut here fills the page down to the foot
-            let cut = r + 1 < tops.len() && tops[r + 1] < end - of.h - gap
+            let cut = r + 1 < tops.len() && tops[r + 1] < end - of.h - gap - edge
             y = if r + 1 < bottoms.len() && !cut && bottoms[r] > sheet.top - strip && under <= room + CLOSE && l.sheet_at(s, strip + bottoms[r] + CLOSE * 4.0) == page { under } else { room }
         }
         let g = l.close(l.stack.len(), Frag { kind: .Again, of: of.of, w: of.w, h: of.h, a: f })
