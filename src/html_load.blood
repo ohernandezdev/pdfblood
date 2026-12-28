@@ -9,6 +9,8 @@ pub struct Resource {
     /// The type a `data:` address gives, else empty.
     media: str = ""
     bytes: Vec<u8> = []
+    /// A file that is only read when somebody needs it, which `bytes` is then empty for.
+    path: str = ""
     /// Where relative addresses inside it begin.
     folder: str = ""
 }
@@ -18,6 +20,8 @@ pub struct Loader {
     /// Folders that may be read, with links resolved. The first is that of the page.
     allowed: Vec<str> = []
     known: Map<str, u32>
+    /// The files among them: the output may not take the place of one.
+    pub files: Vec<std.sys.Stat> = []
     /// The page has its base on the network.
     remote: bool = false
     /// What is read stands in a picture, which has to hold all it needs, as in browsers.
@@ -29,6 +33,11 @@ pub struct Loader {
 /// Larger pages do not come from a program that makes invoices.
 const MOST_LOADED: u64 = 2_000_000_000
 const MOST_RESOURCES: u64 = 100_000
+
+/// The file of a resource that has not been read, else empty.
+pub fn Loader.path(l: Loader, resource: u32) -> str {
+    l.list[resource.to_u64()].path.clone()
+}
 
 pub fn Loader.bytes(l: Loader, resource: u32) -> [u8] from { l } {
     l.list[resource.to_u64()].bytes.view_of()
@@ -166,6 +175,15 @@ test "addresses in messages" {
 /// Reads what an address names. `base` is the resource that the address stands in, 0 for the page; `file` and `line` say where,
 /// for messages. 0 when it cannot be had, which is said; `loss` tells whether something is then missing from the output.
 pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file: str, line: u32, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    l.find(address, base, loss, file, line, false, mut notes)
+}
+
+/// The same for a file that may not be needed, such as one of many fonts: it is looked for, but not read.
+pub fn Loader.find_file(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file: str, line: u32, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    l.find(address, base, loss, file, line, true, mut notes)
+}
+
+priv fn Loader.find(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file: str, line: u32, later: bool, mut notes: Notes) -> u32 needs { std.sys.Fs } {
     let url = clean_address(address)
     if url.len() == 0 {
         return 0
@@ -219,7 +237,7 @@ pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file
             return 0
         }
     }
-    if l.known.lookup(key) is .Some(id) {
+    if l.known.lookup(key) is .Some(id) && (later || l.list[id.to_u64()].path.len() == 0) {
         return id
     }
     if l.list.len() >= MOST_RESOURCES {
@@ -244,19 +262,30 @@ pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file
             // a pipe or a device could keep us waiting for ever
             plain = s.kind is .File
             size = s.len
+            if plain {
+                l.files.push(s)
+            }
         }
         if !plain {
             notes.add(loss, if there { "$shown was not loaded: not a file" } else { "$shown was not loaded: no such file" }, file, line)
         } else if size > l.room {
             notes.add(loss, "$shown was not loaded: too large", file, line)
         } else {
+            let folder = std.path.parent_in(std.path.host_flavor(), key) ?? "."
+            let name = std.path.file_name_in(std.path.host_flavor(), key) ?? ""
+            if later {
+                l.room -= size
+                id = l.list.len().to_u32()
+                l.list.push(Resource { name, path: key.clone(), folder })
+                l.known.insert(key, id)
+                return id
+            }
             let read = try std.sys.Fs.read(key)
-            match read {
+            match move read {
                 .Ok(bytes) => {
                     l.room -= std.num.min(bytes.len(), l.room)
                     id = l.list.len().to_u32()
-                    let folder = std.path.parent_in(std.path.host_flavor(), key) ?? "."
-                    l.list.push(Resource { name: std.path.file_name_in(std.path.host_flavor(), key) ?? "", bytes: bytes.clone(), folder })
+                    l.list.push(Resource { name, bytes, folder })
                 }
                 .Err(_) => notes.add(loss, "$shown was not loaded: it cannot be read", file, line)
             }

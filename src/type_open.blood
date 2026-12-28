@@ -133,6 +133,19 @@ pub fn open_given(data: [u8]) -> Option<OpenFont> {
     open_bytes(data.to_vec(), 0)
 }
 
+/// The same for a file, of which only the parts that are needed are read when it is not packed.
+priv fn open_given_file(path: str) -> Option<OpenFont> needs { std.sys.Fs } {
+    let head = std.bytes.Bytes.new()
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
+    let _ = try std.sys.Fs.read_at(fd, 0, 4, mut head)
+    std.sys.Fs.close_quiet(move fd)
+    if head.len() == 4 && (u32_at(head, 0) == tag("wOFF") || u32_at(head, 0) == tag("wOF2")) {
+        let .Ok(all) = try std.sys.Fs.read(path) else { return .None }
+        return open_given(all)
+    }
+    open_file(path, 0)
+}
+
 // ---------------------------------------------------------------- WOFF
 
 /// The tables of a WOFF 1 file, put together again as an OpenType file.
@@ -314,6 +327,8 @@ pub struct GivenSource {
     local: str = ""
     name: str = ""
     bytes: Vec<u8> = []
+    /// A file, when `bytes` does not hold it.
+    path: str = ""
 }
 
 /// The fonts for one list of families in one style. They are looked up one after another, as characters ask for them.
@@ -555,7 +570,7 @@ priv fn FontSet.open_given_font(mut s: FontSet, k: u64) needs { std.sys.Fs } {
             }
             continue
         }
-        if open_given(source.bytes) is .Some(open) {
+        if (if source.path.len() > 0 { open_given_file(source.path) } else { open_given(source.bytes) }) is .Some(open) {
             s.open.push(open)
             s.given[k].font = (s.open.len() - 1).to_u32()
             return

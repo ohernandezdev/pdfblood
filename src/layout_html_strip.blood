@@ -11,8 +11,9 @@ priv const LEAST_AREA: f64 = 16.0
 priv fn new_sheet(s: Styles, zoom: f64, top: f64, name: u32, number: u64, blank: bool) -> PageSheet {
     let page = s.page_style(name, number, blank)
     let frame = Frame { border: borders_of(s, s.list[page.style.to_u64()]), padding: paddings_of(s, s.list[page.style.to_u64()], page.width.to_f64()) }
-    let width = page.width.to_f64() - page.margin[LEFT].to_f64() - page.margin[RIGHT].to_f64() - frame.across()
-    let height = page.height.to_f64() - page.margin[TOP].to_f64() - page.margin[BOTTOM].to_f64() - frame.down()
+    // margins are cut to 64ths as other lengths are, the paper is not
+    let width = page.width.to_f64() - snap_length(page.margin[LEFT].to_f64()) - snap_length(page.margin[RIGHT].to_f64()) - frame.across()
+    let height = page.height.to_f64() - snap_length(page.margin[TOP].to_f64()) - snap_length(page.margin[BOTTOM].to_f64()) - frame.down()
     width *= zoom
     height *= zoom
     // whole pixels, as browsers have them: a line or a box as high as the page that just fits there then fits here
@@ -154,7 +155,15 @@ pub fn Layout.starts_page(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool 
 
 /// A box that begins at `y` cannot move to the next page: nothing of its page lies before it, or it has to stay.
 pub fn Layout.is_held(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
-    std.f64.abs(y - l.stay) < CLOSE || l.starts_page(s, y, inset)
+    y > l.stay - CLOSE && y < l.stay_to + CLOSE || l.starts_page(s, y, inset)
+}
+
+/// Lets the boxes that begin from `a` to `b` stay. Returns what was set before, to be set again.
+pub fn Layout.hold_between(mut l: Layout, a: f64, b: f64) -> (f64, f64) {
+    let old = (l.stay, l.stay_to)
+    l.stay = a
+    l.stay_to = b
+    old
 }
 
 /// Whether `a` lies on an earlier page than what begins at `b`. An end on the edge belongs to the page before.
@@ -203,6 +212,9 @@ pub fn Layout.close(mut l: Layout, mark: u64, frag: Frag) -> u32 {
         l.kids.push(k)
     }
     l.stack.truncate(mark)
+    if frag.kind == .Box && l.boxes[frag.of.to_u64()].flags & LAY_CUTS != 0 {
+        reach = frag.h
+    }
     l.frags.push(Frag { first, count, reach, ..frag })
     (l.frags.len() - 1).to_u32()
 }
@@ -272,11 +284,12 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let solid = box.kind == .Picture || box.flags & LAY_TURNED != 0
     if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid || box.flags & LAY_COLUMNS != 0) {
         let f = l.lay(s, b, whole)
-        if ask.y + l.high(f) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+        if ask.y + std.f64.max(l.high(f) + ask.foot, l.frags[f.to_u64()].reach) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return f
         }
         if (avoids || solid) && !l.is_held(s, ask.y, ask.inset) {
             l.push = true
+            l.wish = if solid { UNSET } else { ask.y }
             return 0
         }
         if solid {
@@ -285,6 +298,7 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     }
     if box.kind is .Flex | .Grid && l.parts_from_edge(s, b, ask, l.frame(s, b, ask.room).top()) {
         l.push = true
+        l.wish = UNSET
         return 0
     }
     l.lay_fresh(s, b, ask)

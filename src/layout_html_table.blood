@@ -556,6 +556,7 @@ pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
     let gaps = plan.gap_x * if count > 0 { (count + 1).to_f64() } else { 0.0 }
     l.tables[n].least = least + gaps
     l.tables[n].most = std.f64.max(most, wanted) + gaps
+    l.tables[n].plain = most + gaps
     let captions = 0.0
     let c = l.boxes[b.to_u64()].first
     while c != 0 {
@@ -612,8 +613,15 @@ pub fn Layout.table_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     let plan = l.tables[n]
     let around = l.frame(s, b, UNSET).across()
     if l.is_fixed_table(s, b) {
-        let sum = l.fixed_columns(s, b, UNSET) + around
-        return Widths { least: std.f64.max(sum, plan.captions), most: std.f64.max(std.f64.max(sum, plan.captions), plan.most + around) }
+        let sum = std.f64.max(l.fixed_columns(s, b, UNSET) + around, plan.captions)
+        let most = std.f64.max(sum, plan.most + around)
+        for i in plan.column_from.to_u64()..plan.column_to.to_u64() {
+            if is_set(l.columns[i].share) {
+                // no width is enough for a share of itself
+                most = FARTHEST / 64.0
+            }
+        }
+        return Widths { least: sum, most }
     }
     let least = std.f64.max(plan.least + around, plan.captions)
     Widths { least, most: std.f64.max(plan.most + around, least) }
@@ -621,25 +629,29 @@ pub fn Layout.table_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
 
 pub fn Layout.is_fixed_table(l: Layout, s: Styles, b: u32) -> bool {
     let st = l.style(s, b)
-    st.table_fixed && !(s.box(st).width.kind is .Auto | .MaxContent)
+    st.table_fixed && !(s.box(st).width.kind is .Auto | .MaxContent | .FitContent)
 }
 
-/// `table-layout: fixed`: widths of the columns from their `<col>` or the first row; UNSET stays for the others. Returns what the
-/// ones with a width in pixels need together, with the gaps.
+/// `table-layout: fixed`: what the columns ask for in their `<col>` or the first row, in pixels or as a share of `grid`. Returns what
+/// those in pixels need together, with the gaps: only they can make the table wider than it asks to be.
 pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 {
     let plan = l.tables[l.plan_of(s, b)]
     let base = plan.column_from.to_u64()
     let count = (plan.column_to - plan.column_from).to_u64()
     let sum = plan.gap_x * (count + 1).to_f64()
-    let room = if is_set(grid) { grid - sum } else { UNSET }
+    let room = if is_set(grid) { std.f64.max(grid - sum, 0.0) } else { 0.0 }
     for i in base..base + count {
         l.columns[i].fixed = UNSET
+        l.columns[i].share = UNSET
         let c = l.columns[i]
         let from = if c.box != 0 { c.box } else { c.group }
-        if from != 0 {
-            let st = l.style(s, from)
-            if st.box != 0 {
-                l.columns[i].fixed = l.fixed_part(s, s.box(st).width, room)
+        if from != 0 && l.style(s, from).box != 0 {
+            let size = s.box(l.style(s, from)).width
+            if is_share(size) {
+                l.columns[i].share = size.part.to_f64() * room
+            } else if size.part == 0.0 {
+                let v = length_of(s, size, room)
+                l.columns[i].fixed = if is_set(v) && v > 0.0 { v } else { UNSET }
             }
         }
     }
@@ -653,16 +665,21 @@ pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 
             }
             let size = s.box(st).width
             let frame = l.frame(s, cell.box, UNSET)
-            // here a percentage leaves out border and padding, as a length does
-            let part = if size.kind == .Fixed && size.part > 0.0 { l.fixed_part(s, size, room) } else { UNSET }
-            let w = if size.kind == .Fixed && size.part > 0.0 { if is_set(part) { part + if s.box(st).border_box { 0.0 } else { frame.across() } } else { UNSET } } else { l.asked_width(s, cell.box, size, room, frame) }
-            if is_set(w) {
-                let each = snap((w - plan.gap_x * (cell.columns - 1).to_f64()) / cell.columns.to_f64())
-                for k in 0..cell.columns.to_u64() {
-                    let at = base + cell.column.to_u64() + k
-                    if !is_set(l.columns[at].fixed) {
-                        l.columns[at].fixed = std.f64.max(each, 0.0)
-                    }
+            let n = cell.columns.to_f64()
+            let fixed = UNSET
+            let share = UNSET
+            if is_share(size) {
+                // border and padding come on top, but not over several columns
+                share = (size.part.to_f64() * room + if cell.columns == 1 && !s.box(st).border_box { frame.across() } else { 0.0 }) / n
+            } else if size.part == 0.0 {
+                let w = l.asked_width(s, cell.box, size, room, frame)
+                fixed = if is_set(w) { std.f64.max(snap((w - plan.gap_x * (n - 1.0)) / n), 0.0) } else { UNSET }
+            }
+            for k in 0..cell.columns.to_u64() {
+                let at = base + cell.column.to_u64() + k
+                if !is_set(l.columns[at].fixed) && !is_set(l.columns[at].share) {
+                    l.columns[at].fixed = fixed
+                    l.columns[at].share = share
                 }
             }
         }
@@ -673,9 +690,9 @@ pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 
     sum
 }
 
-pub fn Layout.fixed_part(l: Layout, s: Styles, size: Size, room: f64) -> f64 {
-    let v = length_of(s, size, room)
-    if is_set(v) && (v > 0.0 || size.part > 0.0) { std.f64.max(v, 0.0) } else { UNSET }
+/// A percentage alone; one with a length added to it counts as `auto` in a fixed table.
+priv fn is_share(size: Size) -> bool {
+    size.kind == .Fixed && size.part > 0.0 && size.px == 0.0
 }
 
 /// The widths of the columns when the grid, gaps included, is `grid` wide.
@@ -693,27 +710,66 @@ pub fn Layout.column_widths(mut l: Layout, s: Styles, b: u32, grid: f64, mut out
         return
     }
     let _ = l.fixed_columns(s, b, grid)
-    let sum = 0.0
+    let fixed = 0.0
+    let shares = 0.0
     let open: u64 = 0
     for i in base..base + count {
-        let w = l.columns[i].fixed
-        if is_set(w) {
-            sum += w
-        } else {
-            open += 1
+        let c = l.columns[i]
+        fixed += or_zero(c.fixed)
+        shares += or_zero(c.share)
+        open += if is_set(c.fixed) || is_set(c.share) { 0 } else { 1 }
+    }
+    // pixels come first, shares get the rest at most, and what is left goes to the open columns; without any the others grow
+    let to_shares = if open == 0 && fixed <= 0.0 { room } else { std.f64.min(shares, std.f64.max(room - fixed, 0.0)) }
+    let to_fixed = if open == 0 { std.f64.max(room - if shares > 0.0 { to_shares } else { 0.0 }, fixed) } else { fixed }
+    let left = std.f64.max(room - to_shares - fixed, 0.0)
+    for i in base..base + count {
+        let c = l.columns[i]
+        out.push(if is_set(c.share) { c.share } else { or_zero(c.fixed) })
+    }
+    if shares > 0.0 && to_shares != shares {
+        stretch(l.columns.view_of()[base..base + count], .Share, to_shares / shares, to_shares, mut out)
+    }
+    if fixed > 0.0 && to_fixed > fixed {
+        stretch(l.columns.view_of()[base..base + count], .Pixels, to_fixed / fixed, to_fixed, mut out)
+    }
+    if open > 0 {
+        stretch(l.columns.view_of()[base..base + count], .Open, 0.0, left, mut out)
+    } else if fixed <= 0.0 && shares <= 0.0 {
+        // all of them ask for nothing: each gets the same
+        for i in 0..count {
+            out[i] = snap(room / count.to_f64())
+        }
+        out[count - 1] = room - snap(room / count.to_f64()) * (count - 1).to_f64()
+    }
+}
+
+/// What a column of a fixed table asks for.
+@derive(Copy, Eq)
+priv enum Asks { Pixels, Share, Open }
+
+/// Multiplies the widths of the columns of one kind by `by`, or gives each the same when that is 0. Widths are whole 64ths of a
+/// pixel, and the last one gets what is missing to `sum`.
+priv fn stretch(columns: [ColumnPlan], kind: Asks, by: f64, sum: f64, mut out: Vec<f64>) {
+    let count: f64 = 0.0
+    let last: u64 = 0
+    for i in 0..columns.len() {
+        if asks_of(columns[i]) == kind {
+            count += 1.0
+            last = i
         }
     }
-    let left = room - sum
-    let given = 0.0
-    for i in base..base + count {
-        let w = l.columns[i].fixed
-        let v = if !is_set(w) { std.f64.max(snap(left / open.to_f64()), 0.0) } else if open == 0 && left > 0.0 { snap(if sum > 0.0 { w * room / sum } else { room / count.to_f64() }) } else { w }
-        out.push(v)
-        given += v
+    let given: f64 = 0.0
+    for i in 0..columns.len() {
+        if asks_of(columns[i]) == kind {
+            out[i] = if i == last { std.f64.max(sum - given, 0.0) } else { snap(if by > 0.0 { out[i] * by } else { sum / count }) }
+            given += out[i]
+        }
     }
-    if left > 0.0 && room > given {
-        out[count - 1] += room - given
-    }
+}
+
+priv fn asks_of(c: ColumnPlan) -> Asks {
+    if is_set(c.share) { .Share } else if is_set(c.fixed) { .Pixels } else { .Open }
 }
 
 // ---------------------------------------------------------------- layout
@@ -788,6 +844,16 @@ pub fn Layout.table(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let base = UNSET
     if plan.row_to > plan.row_from && heights.base.len() > 0 && is_set(heights.base[0]) {
         base = grid_y + plan.gap_y + heights.base[0]
+    } else if plan.row_to > plan.row_from && heights.list.len() > 0 {
+        // no cell of the first row stands on a baseline: the lowest edge of their content serves
+        let row = l.rows[plan.row_from.to_u64()]
+        let below = UNSET
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let e = l.frame(s, l.cells[i].box, UNSET)
+            let v = e.border.bottom + e.padding.bottom
+            below = if is_set(below) { std.f64.min(below, v) } else { v }
+        }
+        base = grid_y + plan.gap_y + heights.list[0] - or_zero(below)
     }
     let broken = ask.paged && (l.any_broken(mark) || ask.y + y > l.page_end(s, ask.y, 0) + CLOSE)
     l.close(mark, Frag {
@@ -1144,7 +1210,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             }
             // the page ended just before this row, where it should not
             let edge = r > 0 && forced_row != r && l.page_between(s, ask.y + bottoms[r - 1], strip) && (l.row_break(s, l.rows[first_row + r - 1], row) == .Avoid || repeats_head && r == head)
-            if edge || (over || wants) && !l.starts_page(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
+            if edge || (over || wants) && !l.is_held(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
                 // the default style of `<tr>` avoids a cut
                 let wanted = wants
                 wants = false
@@ -1157,6 +1223,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                 if back <= begins && !l.is_held(s, given.y, given.inset) && floor == 0 {
                     // nothing but the head would stay
                     l.push = true
+                    l.wish = if edge { UNSET } else if wanted { l.wish } else { strip }
                     l.insets.truncate(old_insets)
                     return top
                 }

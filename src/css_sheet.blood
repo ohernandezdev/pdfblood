@@ -8,8 +8,9 @@ pub const ORIGIN_PAGE: u8 = 1
 
 @derive(Copy)
 pub struct Rule {
-    /// A range of `Rules.decls`.
+    /// A range of `Rules.decls`, or while `waits` the tokens they are read from.
     decls: Span
+    waits: bool = false
     origin: u8
     /// An index in `Rules.layers`, 0 for none.
     layer: u32
@@ -35,6 +36,8 @@ pub struct Layer {
 pub struct Sheet {
     /// Where its text begins in `Css.text`.
     from: u64
+    /// Where it ends; behind it stand the names and addresses of its tokens that had to be put together.
+    to: u64
     /// Empty for the page itself.
     name: str
     line: u32
@@ -97,6 +100,8 @@ pub struct Rules {
     margin_fixed: bool = false
     /// Some selector is about `::after`.
     any_after: bool = false
+    /// No rule stands yet before which an `@import` has to be.
+    early: bool = true
 }
 
 pub fn Rules.new(quirks: bool) -> Rules {
@@ -111,6 +116,12 @@ pub fn Rules.place(r: Rules, css: Css, token: u32) -> (str, u32) {
         i -= 1
         if r.sheets[i].from <= at {
             let s = r.sheets[i].from
+            // a token put together elsewhere stands where the one before it ends
+            let k = token
+            while at >= r.sheets[i].to && k > 0 {
+                k -= 1
+                at = css.token(k).from.to_u64()
+            }
             return (r.sheets[i].name.clone(), r.sheets[i].line + std.bytes.count_byte(css.text.view_of()[s..std.num.min(at, css.text.len())], '\n').to_u32())
         }
     }
@@ -149,8 +160,9 @@ pub fn Rules.add_sheet(mut r: Rules, text: [u8], name: str, line: u32, base: u32
 }
 
 priv fn Rules.read_sheet(mut r: Rules, text: [u8], name: str, line: u32, base: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
-    r.sheets.push(Sheet { from: css.text.len(), name: name.clone(), line, base })
+    r.sheets.push(Sheet { from: css.text.len(), to: css.text.len() + text.len(), name: name.clone(), line, base })
     let range = css.cut(text, mut atoms)
+    r.early = true
     r.read_rules(range, 0, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
 }
 
@@ -189,6 +201,7 @@ priv fn Rules.style_rule(mut r: Rules, head: Span, block: Span, parent: u32, ori
     }
     let list = r.selectors.read(css, head, parent, parent != 0, false, false, mut atoms, 0)
     if list is .Some(selectors) {
+        r.early = false
         // names in small letters where the page does not tell them apart
         if r.declarer.quirks {
             r.loosen(selectors, mut atoms)
@@ -233,6 +246,20 @@ priv fn Rules.loosen(mut r: Rules, selectors: Span, mut atoms: Atoms) {
 
 /// The declarations of a rule, and the rules nested in it.
 priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    // Of a whole framework a page uses a few rules, so a block is only read once an element asks for it; but rules inside it are
+    // to be known from the start.
+    let plain = for i in block.from..block.to {
+        let kind = css.tokens[i.to_u64()].kind
+        if kind == .OpenCurly || kind == .At {
+            break false
+        }
+    } else {
+        true
+    }
+    if plain {
+        r.file_rule(Rule { decls: block, waits: true, origin, layer }, selectors)
+        return
+    }
     let decls: Vec<Decl> = []
     let nested: Vec<Span> = []
     r.read_declarations(block, mut css, mut atoms, mut decls, mut nested)
@@ -241,15 +268,36 @@ priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span,
         for d in decls {
             r.decls.push(d)
         }
-        let rule = r.rules.len().to_u32()
-        r.rules.push(Rule { decls: Span { from, to: r.decls.len().to_u32() }, origin, layer })
-        for i in selectors.from..selectors.to {
-            r.file_entry(i, rule)
-        }
+        r.file_rule(Rule { decls: Span { from, to: r.decls.len().to_u32() }, origin, layer }, selectors)
     }
     for n in nested {
         r.read_rules(n, group, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
     }
+}
+
+priv fn Rules.file_rule(mut r: Rules, rule: Rule, selectors: Span) {
+    let number = r.rules.len().to_u32()
+    r.rules.push(rule)
+    for i in selectors.from..selectors.to {
+        r.file_entry(i, number)
+    }
+}
+
+/// The declarations of a rule, a range of `Rules.decls`.
+pub fn Rules.declarations(mut r: Rules, rule: u32, mut css: Css, mut atoms: Atoms) -> Span {
+    let own = r.rules[rule.to_u64()]
+    if !own.waits {
+        return own.decls
+    }
+    let decls: Vec<Decl> = []
+    let nested: Vec<Span> = []
+    r.read_declarations(own.decls, mut css, mut atoms, mut decls, mut nested)
+    let from = r.decls.len().to_u32()
+    r.decls.append_move(move decls)
+    let read = Span { from, to: r.decls.len().to_u32() }
+    r.rules[rule.to_u64()].decls = read
+    r.rules[rule.to_u64()].waits = false
+    read
 }
 
 /// Splits a block into its declarations, which are read, and nested rules, whose ranges are given back.
@@ -360,6 +408,14 @@ priv fn Rules.at_rule(mut r: Rules, name: u32, head: Span, block: Span, parent: 
     if depth >= DEEPEST_RULE {
         return
     }
+    let was_early = r.early
+    match name {
+        // an unknown rule counts for nothing, and one that only orders the layers may stand between imports
+        W_IMPORT | ATTR_CHARSET => {}
+        W_LAYER => r.early = r.early && block.len() == 0 && block.from == head.to
+        ATTR_MEDIA | W_SUPPORTS | W_FONT_FACE | W_PAGE | W_PROPERTY | W_KEYFRAMES | W_WEBKIT_KEYFRAMES | W_NAMESPACE | W_STARTING_STYLE | W_VIEW_TRANSITION | W_SCOPE | W_CONTAINER | W_COUNTER_STYLE | W_FONT_FEATURE_VALUES | W_FONT_PALETTE_VALUES => r.early = false
+        _ => {}
+    }
     match name {
         ATTR_MEDIA => {
             if r.media_holds(css, head) {
@@ -385,7 +441,15 @@ priv fn Rules.at_rule(mut r: Rules, name: u32, head: Span, block: Span, parent: 
                 r.read_group(block, parent, origin, inner, mut css, mut atoms, mut loader, mut notes, depth + 1)
             }
         }
-        W_IMPORT => r.import(head, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+        W_IMPORT => {
+            if was_early {
+                r.import(head, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+                r.early = true
+            } else {
+                let where_ = r.place(css, head.from)
+                notes.add(.Unsupported, "an @import after other rules is left out, as in browsers", where_.0, where_.1)
+            }
+        }
         W_FONT_FACE => r.font_face(block, mut css, mut atoms, mut loader, mut notes)
         W_PAGE => r.page_rule(head, block, mut css, mut atoms, mut notes)
         W_PROPERTY => r.register(head, block, mut css, mut atoms)
@@ -714,7 +778,14 @@ priv fn margin_place(word: u32) -> Option<MarginPlace> {
     }
 }
 
+/// Every kind of page is held against all of them.
+const MOST_PAGE_RULES: u64 = 2000
+
 priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut atoms: Atoms, mut notes: Notes) {
+    if r.pages.len() >= MOST_PAGE_RULES {
+        notes.add(.Unsupported, "more than $MOST_PAGE_RULES @page rules; the rest are left out", "", 0)
+        return
+    }
     let decls: Vec<Decl> = []
     let nested: Vec<Span> = []
     // `size` and `marks` are known only here

@@ -32,6 +32,8 @@ pub struct Css {
     tokens: Vec<Token> = []
     /// Some length is in `ex`, `ch` or another unit that only the font knows.
     asks_font: bool = false
+    /// See `recent_place`; atoms of names in small letters.
+    recent: Vec<u32> = []
 }
 
 /// A run of tokens.
@@ -73,8 +75,20 @@ priv fn starts_name(c: u8) -> bool {
 
 @inline
 priv fn in_name(c: u8) -> bool {
-    starts_name(c) || is_figure(c) || c == '-'
+    NAME_BYTES[c.to_u64()] != 0
 }
+
+/// Letters, figures, `-`, `_` and all beyond ASCII.
+const NAME_BYTES: [u8; 256] = [
+    0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+]
 
 @inline
 priv fn at(d: [u8], i: u64) -> u8 {
@@ -215,6 +229,38 @@ priv fn read_number(d: [u8], from: u64, mut whole: bool, mut value: f32) -> u64 
 
 pub const MOST_NUMBER: f64 = 1000000000.0
 
+/// The names met last, by their length and three of their letters: a sheet uses the same few words over and over. What is found here
+/// is compared in full, so names chosen to meet here only lose the help.
+const RECENT: u64 = 2048
+
+@inline
+@overflow(wrap)
+priv fn recent_place(name: [u8]) -> u64 {
+    let n = name.len()
+    let k = name[0].to_u64() | (name[n / 2].to_u64() << 8) | (name[n - 1].to_u64() << 16) | (n << 24)
+    ((k * 0x9e37_79b9_7f4a_7c15) >> 53) & (RECENT - 1)
+}
+
+priv fn Css.small_atom(mut c: Css, name: [u8], mut atoms: Atoms) -> u32 {
+    if name.len() == 0 {
+        return 0
+    }
+    if c.recent.len() == 0 {
+        c.recent = Vec.filled(RECENT, 0u32)
+    }
+    let place = recent_place(name)
+    let known = c.recent[place]
+    if known != 0 && atoms.name(known).eq(name) {
+        return known
+    }
+    let atom = small_atom(name, mut atoms)
+    // a name with capitals is not the one of its atom
+    if atoms.name(atom).eq(name) {
+        c.recent[place] = atom
+    }
+    atom
+}
+
 /// The unit or name in small letters.
 priv fn small_atom(name: [u8], mut atoms: Atoms) -> u32 {
     for b in name {
@@ -303,7 +349,7 @@ pub fn Css.cut(mut c: Css, d: [u8], mut atoms: Atoms) -> Span {
                 c.tokens.push(Token { kind: .Percent, flag, signed, num: value, from: (base + i).to_u32() })
             } else if begins_name(d, i) {
                 i = read_name(d, i, base, mut extra, mut start, mut len)
-                let word = if start < base + d.len() { small_atom(d[start - base..start - base + len], mut atoms) } else { small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
+                let word = if start < base + d.len() { c.small_atom(d[start - base..start - base + len], mut atoms) } else { c.small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
                 c.asks_font = c.asks_font || word == W_CH || word == W_EX || word == W_CAP || word == W_REX || word == W_RCH || word == W_LH || word == W_RLH
                 c.tokens.push(Token { kind: .Dimension, flag, signed, word, num: value, from: start.to_u32(), len: len.to_u32() })
             } else {
@@ -326,7 +372,7 @@ pub fn Css.cut(mut c: Css, d: [u8], mut atoms: Atoms) -> Span {
             }
             let flag: u8 = if kind == .Hash && begins_name(d, i) { 1 } else { 0 }
             i = read_name(d, i, base, mut extra, mut start, mut len)
-            let word = if start < base + d.len() { small_atom(d[start - base..start - base + len], mut atoms) } else { small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
+            let word = if start < base + d.len() { c.small_atom(d[start - base..start - base + len], mut atoms) } else { c.small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
             if kind == .Ident && at(d, i) == '(' {
                 i += 1
                 kind = .Function
