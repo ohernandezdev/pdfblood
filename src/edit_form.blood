@@ -45,18 +45,19 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
     } else {
         false
     }
-    if s.doc.objs.kind(form) != .Dict || !used {
+    if !used {
         return
     }
+    let has_form = s.doc.objs.kind(form) == .Dict
     // two fields of one name in one document are one field to viewers, and stay so
     let names: Vec<(Vec<u8>, Vec<u8>)> = []
     let first = !a.form.present
     let style = s.doc.objs.bytes(s.doc.get(form, "DA")).to_vec()
     let quadding = s.doc.get_int(form, "Q") ?? 0
-    a.form.present = true
+    a.form.present = a.form.present || has_form
     a.take_form_resources(mut s, form)
     let style = rename_fonts(style.view_of(), s.c.font_names)
-    if first {
+    if first && has_form {
         a.form.style = style.clone()
         a.form.quadding = quadding
     }
@@ -95,12 +96,12 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
                 a.renamed_fields += 1
             }
         }
-        if !own_style && !std.bytes.eq(style.view_of(), a.form.style.view_of()) {
+        if has_form && !own_style && !std.bytes.eq(style.view_of(), a.form.style.view_of()) {
             let value: Vec<u8> = []
             put_string(mut value, style.view_of())
             s.c.set(num, "DA", value.view_of())
         }
-        if !own_quadding && quadding != a.form.quadding {
+        if has_form && !own_quadding && quadding != a.form.quadding {
             let value: Vec<u8> = []
             put_int(mut value, quadding)
             s.c.set(num, "Q", value.view_of())
@@ -139,6 +140,11 @@ priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) 
             if same || (clash && kind != "Font") {
                 continue
             }
+            let value: Vec<u8> = []
+            s.c.value(mut a.w, mut s.doc, entry, mut value)
+            if ends_in_null(value.view_of()) {
+                continue
+            }
             let new = name.clone()
             if kind == "Font" {
                 new = a.names.take(NAMES_OF_FONTS, name.view_of())
@@ -146,8 +152,6 @@ priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) 
                     s.c.font_names.push((name.clone(), new.clone()))
                 }
             }
-            let value: Vec<u8> = []
-            s.c.value(mut a.w, mut s.doc, entry, mut value)
             a.form.resources.push(FormResource { kind: kind.clone(), name: new, about, value })
         }
     }
@@ -192,26 +196,25 @@ priv fn Document.describe(mut doc: Document, h: u32, depth: u64, mut out: Vec<u8
 
 /// Adds the fields of a document whose pages are in.
 pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
+    for k in 0..s.roots.len() {
+        let num = s.roots[k]
+        // of the many of a large form a page has few
+        if s.c.numbers[num.to_u64()] == NOT_COPIED || s.doc.objs.kind(s.doc.load(num.to_u64())) != .Dict {
+            continue
+        }
+        put_ref(mut a.form.fields, s.c.reference(mut a.w, num))
+    }
     let form = s.doc.get(s.doc.catalog(), "AcroForm")
     if s.doc.objs.kind(form) != .Dict {
         return
     }
+    // a field that stands in the list itself cannot be told to belong to a page
     let fields = s.doc.get(form, "Fields")
-    for i in 0..s.doc.objs.array_len(fields) {
+    for i in 0..(if whole { s.doc.objs.array_len(fields) } else { 0 }) {
         let item = s.doc.objs.item(fields, i)
-        let own = s.doc.objs.kind(item) != .Ref
-        // one that stands in the list itself cannot be told to belong to a page
-        if own && !whole {
-            continue
-        }
-        let value: Vec<u8> = []
-        s.c.value(mut a.w, mut s.doc, item, mut value)
-        if ends_in_null(value.view_of()) {
-            continue
-        }
-        if !own {
-            put_value(mut a.form.fields, value.view_of())
-        } else {
+        if s.doc.objs.kind(item) == .Dict {
+            let value: Vec<u8> = []
+            s.c.value(mut a.w, mut s.doc, item, mut value)
             let num = a.w.reserve()
             a.w.add(num, value.view_of())
             put_ref(mut a.form.fields, num)
@@ -239,7 +242,7 @@ pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
 }
 
 pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
-    if f.fields.len() == 0 {
+    if f.fields.len() == 0 || !f.present {
         return
     }
     let body: Vec<u8> = []
@@ -322,6 +325,7 @@ pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
         return
     }
     let config = s.doc.get(properties, "D")
+    a.dropped.layer_settings = a.dropped.layer_settings || s.doc.objs.array_len(s.doc.get(properties, "Configs")) > 0
     let off_by_default = s.doc.objs.is_name(s.doc.get(config, "BaseState"), "OFF")
     let on: Map<u32, bool> = []
     if off_by_default {
@@ -459,6 +463,9 @@ pub fn Assembly.add_tags(mut a: Assembly, mut s: Source, whole: bool) {
             let name = s.doc.objs.dict_key(map, k).to_vec()
             let value: Vec<u8> = []
             s.c.value(mut a.w, mut s.doc, s.doc.objs.dict_value(map, k), mut value)
+            if ends_in_null(value.view_of()) {
+                continue
+            }
             let taken = a.names.take(NAMES_OF_TAGS + i.to_u8(), name.view_of())
             if !std.bytes.eq(taken.view_of(), name.view_of()) {
                 // the first document that gives a name its meaning settles it

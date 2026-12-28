@@ -216,6 +216,40 @@ priv fn Source.find_fields(mut s: Source) {
     }
 }
 
+/// Finds form fields in a document that has no form: some programs lose it and keep the fields on the pages. Beside
+/// documents that have one they belong into it.
+pub fn Source.find_strays(mut s: Source) {
+    if s.is_field.len() > 0 {
+        return
+    }
+    s.is_field = Vec.filled(s.base.len(), false)
+    for i in 0..s.tree.pages.len() {
+        let info = s.tree.pages[i]
+        for note in s.annotations(info) {
+            let scanned = s.doc.scanned
+            let mark = s.doc.pass_by()
+            let current = s.doc.resolve(note.0)
+            let num = note.1.to_u64()
+            if num != 0 && num < s.is_field.len() && s.doc.objs.is_name(s.doc.get(current, "Subtype"), "Widget") {
+                for _ in 0..MOST_TREE_DEPTH {
+                    if s.is_field[num] || s.is_tree[num] {
+                        break
+                    }
+                    s.is_field[num] = true
+                    let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
+                    if parent.kind != .Ref || parent.a.to_u64() >= s.is_field.len() {
+                        s.roots.push(num.to_u32())
+                        break
+                    }
+                    num = parent.a.to_u64()
+                    current = s.doc.load(num)
+                }
+            }
+            s.doc.let_go(mark, scanned)
+        }
+    }
+}
+
 /// Makes ready for a new file, or for the same document once more in the same file: then its streams are there already and
 /// everything else is copied again.
 pub fn Source.begin(mut s: Source, again: bool) {
@@ -292,16 +326,19 @@ pub fn Source.page_at(mut s: Source, value: u32) -> u32 {
 /// The pairs of a name tree or a number tree (`kind` is `Names` or `Nums`), as handles, unresolved values second.
 pub fn Document.tree_pairs(mut doc: Document, root: u32, kind: str) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
-    let seen: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    if root == 0 {
+        return out
+    }
+    let seen: Map<u32, bool> = []
     let stack: Vec<(u32, u64)> = [(root, 0)]
     let nodes: u64 = 0
     while (try stack.pop()).ok() is .Some(top) {
         let node = doc.objs.node(top.0)
         if node.kind == .Ref {
-            if node.a.to_u64() >= seen.len() || seen[node.a.to_u64()] {
+            if seen.contains(node.a) {
                 continue
             }
-            seen[node.a.to_u64()] = true
+            seen.insert(node.a, true)
         }
         nodes += 1
         if nodes > MOST_TREE_NODES || out.len() > MOST_TREE_NODES || top.1 > MOST_TREE_DEPTH {

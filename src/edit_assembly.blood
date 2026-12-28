@@ -29,6 +29,7 @@ pub enum Purpose {
 }
 
 /// What stays behind when not all pages are taken, to be told once.
+@derive(Copy)
 pub struct Dropped {
     attachments: u64 = 0
     scripts: bool = false
@@ -36,6 +37,7 @@ pub struct Dropped {
     xfa: bool = false
     threads: bool = false
     intents: bool = false
+    layer_settings: bool = false
 }
 
 /// Something to say about a document: `lost` when part of it is missing.
@@ -124,6 +126,9 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     let catalog = s.doc.catalog_number()
     // in a damaged file a page can stand where the catalog should be
     let alone = whole && a.parts == 1 && catalog != 0 && !s.is_tree[catalog.to_u64()] && in_order(picks)
+    if a.purpose == .Merged && a.parts > 1 {
+        s.find_strays()
+    }
     if !whole {
         s.part()
     }
@@ -349,6 +354,20 @@ const SETTINGS: str = "Lang ViewerPreferences PageMode PageLayout URI OutputInte
 /// What a document keeps besides when it is the only one and all its pages are there.
 const OWN_SETTINGS: str = "AA AF Collection Legal PieceInfo Requirements SpiderInfo"
 
+/// Copies an entry into the new catalog, unless there is nothing to it.
+priv fn Assembly.keep_entry(mut a: Assembly, mut s: Source, key: str, value: u32) {
+    if s.doc.objs.is_null(s.doc.resolve(value)) {
+        return
+    }
+    let start = a.catalog.len()
+    put_key(mut a.catalog, key)
+    let after = a.catalog.len()
+    s.c.value(mut a.w, mut s.doc, value, mut a.catalog)
+    if ends_in_null(a.catalog.view_of()[after..]) {
+        a.catalog.truncate(start)
+    }
+}
+
 priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
     let catalog = s.doc.catalog()
     let threads = s.doc.objs.array_len(s.doc.get(catalog, "Threads"))
@@ -366,15 +385,11 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
                 a.dropped.intents = s.doc.objs.array_len(s.doc.resolve(value)) > 0
                 continue
             }
-            if !s.doc.objs.is_null(s.doc.resolve(value)) {
-                put_key(mut a.catalog, key)
-                s.c.value(mut a.w, mut s.doc, value, mut a.catalog)
-            }
+            a.keep_entry(mut s, key, value)
         }
         let metadata = s.doc.objs.lookup(catalog, "Metadata")
         if s.doc.objs.kind(s.doc.resolve(metadata)) == .Stream {
-            put(mut a.catalog, "/Metadata")
-            s.c.value(mut a.w, mut s.doc, metadata, mut a.catalog)
+            a.keep_entry(mut s, "Metadata", metadata)
         }
         // where the file opens, when that is a page of it
         let open = s.doc.objs.lookup(catalog, "OpenAction")
@@ -382,8 +397,7 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
         let place = if s.doc.objs.kind(action) == .Dict { s.doc.objs.lookup(action, "D") } else { open }
         let jumps = s.doc.objs.kind(action) == .Array || s.doc.objs.is_name(s.doc.get(action, "S"), "GoTo")
         if (jumps && !s.c.is_lost(mut s.doc, place)) || (!jumps && whole && s.doc.objs.kind(action) == .Dict) {
-            put(mut a.catalog, "/OpenAction")
-            s.c.value(mut a.w, mut s.doc, open, mut a.catalog)
+            a.keep_entry(mut s, "OpenAction", open)
         }
         a.keep_info(mut s)
     }
@@ -434,6 +448,14 @@ priv fn Assembly.report(mut a: Assembly, mut s: Source) {
         let n = s.c.doubtful
         a.tell(s.name, true, if n == 1 { "1 object is damaged; what could be read of it was kept" } else { "$n objects are damaged; what could be read of them was kept" })
     }
+    if s.c.broken > 0 {
+        let n = s.c.broken
+        a.tell(s.name, true, if n == 1 { "1 content stream is damaged; it was copied as it is" } else { "$n content streams are damaged; they were copied as they are" })
+    }
+    if s.c.mended > 0 {
+        let n = s.c.mended
+        a.tell(s.name, false, if n == 1 { "the length of 1 stream was wrong and has been corrected" } else { "the lengths of $n streams were wrong and have been corrected" })
+    }
     if s.c.cut > 0 {
         a.tell(s.name, true, "the file ends inside a stream; the part that is there was kept")
     }
@@ -445,5 +467,7 @@ priv fn Assembly.report(mut a: Assembly, mut s: Source) {
     s.c.lost = 0
     s.c.doubtful = 0
     s.c.cut = 0
+    s.c.broken = 0
+    s.c.mended = 0
     s.doc.limit_hits = 0
 }
