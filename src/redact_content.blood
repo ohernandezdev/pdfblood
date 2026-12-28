@@ -663,6 +663,12 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
     let style = p.levels[p.top()].style
     style.font = font + 1
     let shifts = shifts_of(t, operand)
+    // the spacing of words goes by the code 32: where letters get other codes it is written out
+    let blank = 0.0
+    if style.word_spacing != 0.0 && r.gets_codes(font.to_u64()) {
+        blank = if style.size != 0.0 { 0.0 - style.word_spacing * 1000.0 / style.size } else { 0.0 }
+        style.word_spacing = 0.0
+    }
     if !changed {
         p.settle()
         p.flush()
@@ -678,7 +684,7 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
         p.steps.clear()
         // where text is placed by itself the numbers before the first letter are in its place already
         let whole = !s.touched[v]
-        p.put_strings(mut r, s, t, operand, shifts, first, end, p.flows || !p.placed, whole)
+        p.put_strings(mut r, s, t, operand, shifts, first, end, p.flows || !p.placed, whole, blank)
         p.flows = whole
         return
     }
@@ -703,7 +709,7 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
             p.begin_text()
             p.sync(mut r, style)
             p.place_line(s.trace[i].lx, s.trace[i].ly)
-            p.put_strings(mut r, s, t, operand, shifts, i, to, false, false)
+            p.put_strings(mut r, s, t, operand, shifts, i, to, false, false, blank)
         } else {
             let plain = style
             plain.spacing = 0.0
@@ -717,7 +723,7 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
             p.begin_text()
             p.sync(mut r, plain)
             p.place_at(s.plan.places[i])
-            p.put_strings(mut r, s, t, operand, [], i, to, false, false)
+            p.put_strings(mut r, s, t, operand, [], i, to, false, false, 0.0)
         }
         i = to
     }
@@ -763,33 +769,38 @@ priv fn Scribe.place_at(mut p: Scribe, at: Point) {
 }
 
 /// Writes the characters `first..end` of one operand. `shifts` are the numbers between its strings; without them the
-/// characters follow each other. `lead` and `tail` say whether the numbers before and behind them count.
-priv fn Scribe.put_strings(mut p: Scribe, mut r: Redactor, s: Scene, t: Interpreter, operand: Operand, shifts: Vec<f64>, first: u64, end: u64, lead: bool, tail: bool) {
+/// characters follow each other. `lead` and `tail` say whether the numbers before and behind them count, `blank` what is
+/// added behind each code 32.
+priv fn Scribe.put_strings(mut p: Scribe, mut r: Redactor, s: Scene, t: Interpreter, operand: Operand, shifts: Vec<f64>, first: u64, end: u64, lead: bool, tail: bool, blank: f64) {
     let whole: Vec<u8> = []
     let part: Vec<u8> = []
     let numbers = false
     // the item from which numbers are still to be written
     let from = if lead { 0 } else { s.trace[first].item.to_u64() }
     let font = s.page.chars[first].font.to_u64()
+    let owed = 0.0
     for i in first..end + 1 {
         let to = if i < end { s.trace[i].item.to_u64() } else if tail { shifts.len() } else { from }
         if to > from {
-            let shift = 0.0
             for k in from..std.num.min(to, shifts.len()) {
-                shift += shifts[k]
+                owed += shifts[k]
             }
             from = to
-            if shift != 0.0 {
-                put_codes(mut whole, part.view_of())
-                part.clear()
-                put_number(mut whole, shift)
-                numbers = true
-            }
+        }
+        if owed != 0.0 && (i < end || tail) {
+            put_codes(mut whole, part.view_of())
+            part.clear()
+            put_number(mut whole, if blank != 0.0 { fine(owed) } else { owed })
+            numbers = true
+            owed = 0.0
         }
         if i < end {
             let c = s.trace[i]
             let bytes = string_of(t, operand, c.item.to_u64())
             r.put_code(font, c.cid, bytes[c.from.to_u64()..c.to.to_u64()], mut part)
+            if blank != 0.0 && c.cid == 32 && c.to == c.from + 1 {
+                owed += blank
+            }
         }
     }
     put_codes(mut whole, part.view_of())

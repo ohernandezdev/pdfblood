@@ -114,7 +114,7 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Ve
             let at = origin_of(c, trace[i])
             if first {
                 start = at
-            } else if at - end > WIDE_GAP * c.size {
+            } else if at - end > WIDE_GAP * em_of(c) {
                 e.stops.push((at, r.base, r.line, r.direction))
             }
             first = false
@@ -207,24 +207,44 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
         return plan
     }
     // what is seen and what is not are lines of their own: the letters of a scan lie under its picture
-    let covered: Vec<bool> = []
-    for i in 0..n {
-        covered.push(is_covered(page, i))
-    }
+    let stays: Vec<u32> = []
     let seen: Vec<u32> = []
-    let unseen: Vec<u32> = []
+    let hidden: Vec<u32> = []
     for i in 0..n {
         if gone[i] != 0 {
             plan.deeds[i] = DEED_DROP
         }
-        if covered[i] || page.chars[i].direction == 4 || look.fixed {
-            unseen.push(i.to_u32())
+        let c = page.chars[i]
+        let covered = is_covered(page, i)
+        if look.fixed || c.direction == 4 || covered && on_picture(page, c) {
+            stays.push(i.to_u32())
+        } else if covered {
+            hidden.push(i.to_u32())
         } else {
             seen.push(i.to_u32())
         }
     }
-    plan.stay(page, unseen, gone, labels, look)
-    let lines = line_runs_of(page.chars.view_of(), seen)
+    plan.stay(page, stays, gone, labels, look)
+    plan.set_lines(page, trace, seen, gone, labels, look)
+    plan.set_lines(page, trace, hidden, gone, labels, look)
+    plan
+}
+
+/// Whether a picture lies where a character stands.
+priv fn on_picture(page: PageContent, c: Char) -> bool {
+    let x = (c.x0 + c.x1) * 0.5
+    let y = (c.top + c.bottom) * 0.5
+    for im in page.images {
+        if im.seen.x0 <= x && im.seen.x1 >= x && im.seen.y0 <= y && im.seen.y1 >= y {
+            return true
+        }
+    }
+    false
+}
+
+/// Sets the lines anew in which something goes, among the characters of `list`.
+priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
+    let lines = line_runs_of(page.chars.view_of(), list)
     let edges = edges_of(page, trace, lines, gone)
     for r in lines.runs {
         let from = r.from.to_u64()
@@ -246,7 +266,7 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
             let i = lines.members[k].to_u64()
             let c = page.chars[i]
             let at = origin_of(c, trace[i])
-            if k > from && at - end > WIDE_GAP * c.size && !is_blank(char_text(page, i)) && is_column(edges, at, r) {
+            if k > from && at - end > WIDE_GAP * em_of(c) && !is_blank(char_text(page, i)) && is_column(edges, at, r) {
                 plan.set_anew(page, trace, lines.members.view_of()[start..k], gone, labels, edges, r, start == from, at, look)
                 start = k
             }
@@ -266,7 +286,6 @@ pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: V
         }
         plan.set_anew(page, trace, lines.members.view_of()[start..to], gone, labels, edges, r, start == from, limit, look)
     }
-    plan
 }
 
 /// Removes characters whose neighbours stay where they are, with marks over their places.
@@ -285,7 +304,7 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
                 let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
                 open = .Some(if open is .Some(b) { union_of(b, box) } else { box })
                 which = gone[i]
-                size = std.f64.max(size, c.size)
+                size = std.f64.max(size, em_of(c))
                 for j in blanks {
                     plan.deeds[j] = DEED_DROP
                 }
@@ -347,7 +366,7 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     }
     let size = 0.0
     for k in a..b {
-        size = std.f64.max(size, page.chars[list[k].to_u64()].size)
+        size = std.f64.max(size, em_of(page.chars[list[k].to_u64()]))
     }
     let places: Vec<f64> = Vec.filled(b, 0.0f64)
     // marks, as ranges, with the character they begin at and their word
@@ -469,11 +488,11 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
                 }
             }
             if !joined {
-                if before < b && !blank && at - end > word_gap * c.size {
-                    pen += USUAL_BLANK * c.size
+                if before < b && !blank && at - end > word_gap * em_of(c) {
+                    pen += USUAL_BLANK * em_of(c)
                 }
                 let word = labels[gone[i].to_u64() - 1]
-                let width = if word.len() > 0 { (label_width(word) + 0.3) * LABEL_SIZE * c.size } else { wide * c.size }
+                let width = if word.len() > 0 { (label_width(word) + 0.3) * LABEL_SIZE * em_of(c) } else { wide * em_of(c) }
                 marks.push((pen, pen + width, k))
                 pen += width
             }
@@ -486,14 +505,14 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
             let p = list[before].to_u64()
             let back = at - origin_of(page.chars[p], trace[p])
             // an accent over the letter before, or the letter drawn once more
-            if !is_gap && (advance_of(c) < 0.01 * c.size || is_drawn_again(page, p, i)) {
+            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i)) {
                 places[k] = places[before] + back
                 pen = std.f64.max(pen, places[k] + advance_of(c))
                 continue
             }
         }
-        if before < b && !blank && !is_gap && at - end > word_gap * c.size {
-            pen += USUAL_BLANK * c.size
+        if before < b && !blank && !is_gap && at - end > word_gap * em_of(c) {
+            pen += USUAL_BLANK * em_of(c)
         }
         places[k] = pen
         pen += advance_of(c)

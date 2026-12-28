@@ -69,6 +69,8 @@ pub struct Redactor {
     /// Named destinations: the digest of a name and what it stands for.
     places: Map<u64, u32> = []
     left: RedactLeft = RedactLeft {}
+    /// Which colour profiles say a text that has to go.
+    profiles: Map<u32, bool> = []
     /// Strings of the file of which parts have to go, by a digest of the whole.
     strings: Map<u64, Vec<StringSpot>> = []
     /// Streams of the new file that hold nothing but words of ours and numbers: maps of characters and cut fonts.
@@ -186,44 +188,38 @@ pub fn is_own_word(name: [u8]) -> bool {
     is_listed(name, OWN_WORDS)
 }
 
-/// A colour profile without its descriptions, when one of them says a text that has to go.
-priv fn Redactor.clean_profile(r: Redactor, mut data: Vec<u8>) {
-    if data.len() < 132 || !std.bytes.eq(data.view_of()[36..40], b"acsp") {
-        return
+/// Whether the descriptions in a colour profile say a text that has to go.
+pub fn Redactor.names_somebody(mut r: Redactor, mut doc: Document, profile: u32) -> bool {
+    if r.wanted.texts.len() == 0 || doc.objs.kind(profile) != .Stream {
+        return false
     }
-    let count = pdfblood.fonts.u32_at(data.view_of(), 128).to_u64()
+    if r.profiles.lookup(profile) is .Some(known) {
+        return known
+    }
+    let read = doc.decode_stream(profile, doc.limits.stream)
+    let data: [u8] = read.data.view_of()
+    let count = pdfblood.fonts.u32_at(data, 128).to_u64()
+    let told = false
     for i in 0..std.num.min(count, 200) {
         let row = 132 + 12 * i
-        let name = pdfblood.fonts.u32_at(data.view_of(), row)
-        let at = pdfblood.fonts.u32_at(data.view_of(), row + 4).to_u64()
-        let len = pdfblood.fonts.u32_at(data.view_of(), row + 8).to_u64()
-        let told = for t in ["desc", "cprt", "dmnd", "dmdd", "vued", "targ"] {
-            if pdfblood.fonts.tag(t) == name {
-                break true
-            }
-        } else {
-            false
-        }
-        if !told || at + len > data.len() {
-            continue
-        }
-        // two bytes for each letter in some: without the empty ones they read the same
-        let said: Vec<u8> = []
-        for b in data.view_of()[at..at + len] {
-            if b != 0 {
-                said.push(if b < 0x80 { b } else { ' ' })
-            }
-        }
-        if !r.wanted.is_in(said.view_of()) {
-            continue
-        }
-        // behind the kind of the entry and the lengths of its texts
-        for k in at + 28..at + len {
-            if is_letter_or_digit(data[k]) {
-                data[k] = 'x'
+        let name = pdfblood.fonts.u32_at(data, row)
+        let at = pdfblood.fonts.u32_at(data, row + 4).to_u64()
+        let len = pdfblood.fonts.u32_at(data, row + 8).to_u64()
+        for t in ["desc", "cprt", "dmnd", "dmdd", "vued", "targ"] {
+            if pdfblood.fonts.tag(t) == name && at + len <= data.len() {
+                // two bytes for each letter in some: without the empty ones they read the same
+                let said: Vec<u8> = []
+                for b in data[at..at + len] {
+                    if b != 0 {
+                        said.push(if b < 0x80 { b } else { ' ' })
+                    }
+                }
+                told = told || r.wanted.is_in(said.view_of())
             }
         }
     }
+    r.profiles.insert(profile, told)
+    told
 }
 
 /// Copies a value of which only known keys are kept; the names of inks are keys of the file's own. False when something of it
@@ -250,6 +246,13 @@ pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bo
         // the colours of a table
         .Text => put_hex(mut out, doc.objs.bytes(h))
         .Array => {
+            // a profile that names somebody is not copied: the colours are those of the device then
+            let profile = if doc.objs.is_name(doc.item(h, 0), "ICCBased") { doc.item(h, 1) } else { 0 }
+            if profile != 0 && r.names_somebody(mut doc, profile) {
+                let parts = doc.get_int(profile, "N") ?? 3
+                put(mut out, if parts == 1 { "/DeviceGray" } else if parts == 4 { "/DeviceCMYK" } else { "/DeviceRGB" })
+                return true
+            }
             out.push('[')
             for i in 0..doc.objs.array_len(h) {
                 let item = doc.objs.item(h, i)
@@ -291,9 +294,6 @@ pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bo
                 let read = doc.decode_stream(target, doc.limits.stream)
                 if read.status != 0 {
                     return false
-                }
-                if r.wanted.texts.len() > 0 {
-                    r.clean_profile(mut read.data)
                 }
                 number = r.add_stream_once(body, read.data.view_of(), false)
             } else {

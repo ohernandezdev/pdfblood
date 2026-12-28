@@ -35,6 +35,8 @@ pub struct FontUse {
     locked: u64 = 0
     /// Names for the codes, in the order of `used`; empty where there are none.
     names: Vec<Vec<u8>> = []
+    /// The box around the letters that stay, where their outlines are known.
+    box: Option<Box4> = Option.None
     /// Its outlines were cut to the letters in use; or they could not be and are left out.
     cut: bool = false
     bare: bool = false
@@ -75,6 +77,11 @@ pub fn Redactor.put_code(mut r: Redactor, font: u64, cid: u32, bytes: [u8], mut 
         out.push((g.new >> 8).to_u8())
     }
     out.push((g.new & 255).to_u8())
+}
+
+/// Whether the letters of a font get new codes.
+pub fn Redactor.gets_codes(r: Redactor, font: u64) -> bool {
+    !r.dry && font < r.fonts.len() && r.fonts[font].recoded
 }
 
 /// The number of a font in the new file.
@@ -164,9 +171,34 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
         }
     }
     u.cut = u.program.len() > 0
+    if u.cut && u.lost {
+        u.box = drawn_box(u.program.view_of(), u.kind)
+    }
     if data.len() > 0 && !u.cut {
         u.keep_or_drop(mut doc, descriptor, data)
     }
+}
+
+/// The box around all glyphs of a font that was cut, in thousandths of the size.
+priv fn drawn_box(program: [u8], kind: u8) -> Option<Box4> {
+    if kind == PROGRAM_TRUETYPE {
+        let .Some(f) = pdfblood.fonts.Face.read_tables(program, 0) else { return .None }
+        let scale = 1000.0 / f.units.to_f64()
+        return .Some(Box4 { x0: std.f64.floor(f.x_min.to_f64() * scale), y0: std.f64.floor(f.y_min.to_f64() * scale), x1: std.f64.ceil(f.x_max.to_f64() * scale), y1: std.f64.ceil(f.y_max.to_f64() * scale) })
+    }
+    if kind != PROGRAM_COMPACT {
+        return .None
+    }
+    let t = pdfblood.fonts.Table { at: 0, len: program.len() }
+    let .Some(c) = pdfblood.fonts.Cff.read(program, t) else { return .None }
+    let out: Option<Box4> = .None
+    for g in 0..c.glyphs.count {
+        if c.box(program, g) is .Some(b) {
+            let one = Box4 { x0: b.0.to_f64(), y0: b.1.to_f64(), x1: b.2.to_f64(), y1: b.3.to_f64() }
+            out = .Some(if out is .Some(o) { union_of(o, one) } else { one })
+        }
+    }
+    out
 }
 
 /// Outlines that cannot be cut stay when nothing of the font went, for then they tell of nothing; else they go.
@@ -223,7 +255,8 @@ priv fn FontUse.cut_composite(mut u: FontUse, mut doc: Document, f: Font, data: 
         }
     } else {
         let t = compact_part(data)
-        let .Some(c) = pdfblood.fonts.Cff.read(data, t) else { return }
+        let .Some(found) = pdfblood.fonts.Cff.read(data, t) else { return }
+        let c = found
         let names = pdfblood.fonts.CffNames.read(data, t, c)
         let by_cid: Map<u32, u32> = []
         if names.numbered {
@@ -234,7 +267,8 @@ priv fn FontUse.cut_composite(mut u: FontUse, mut doc: Document, f: Font, data: 
         for g in u.used {
             glyphs.push(if names.numbered { by_cid.lookup(g.cid) ?? 0 } else { g.cid })
         }
-        if c.subset(data, glyphs.view_of(), "Font") is .Some(new) {
+        let whole: Vec<u8> = if u.lost { c.with_box_of(data, glyphs.view_of()) } else { data.to_vec() }
+        if c.subset(whole.view_of(), glyphs.view_of(), "Font") is .Some(new) {
             u.program = new
             u.kind = PROGRAM_COMPACT
         }
@@ -266,20 +300,20 @@ priv fn FontUse.recode(mut u: FontUse, texts: Vec<Vec<u8>>, f: Font) {
     }
     u.recoded = true
     let taken: Vec<bool> = Vec.filled(256, false)
-    // a blank by its code is widened by the spacing of words, whatever it shows
     taken[0] = true
-    taken[32] = true
     let given: Vec<bool> = []
     for i in 0..u.used.len() {
         let t = texts[i]
-        let c: u64 = if u.used[i].cid == 32 { 32 } else if t.len() == 1 && t[0] > 32 && t[0] < 127 { t[0].to_u64() } else { 0 }
-        let good = c == 32 || c > 0 && !taken[c]
+        let c: u64 = if t.len() == 1 && t[0] == 32 { 32 } else if t.len() == 1 && t[0] > 32 && t[0] < 127 { t[0].to_u64() } else { 0 }
+        let good = c > 0 && !taken[c]
         if good {
             taken[c] = true
             u.used[i].new = c.to_u32()
         }
         given.push(good)
     }
+    // no other letter gets the code of the blank, which programs take for one
+    taken[32] = true
     // the nameless ones go where no encoding has a letter, as long as there is room
     for nameless in [true, false] {
         let next: u64 = if nameless { 1 } else { 161 }
@@ -331,7 +365,8 @@ priv fn FontUse.cut_simple(mut u: FontUse, mut doc: Document, f: Font, data: [u8
         return
     }
     let t = compact_part(data)
-    let .Some(c) = pdfblood.fonts.Cff.read(data, t) else { return }
+    let .Some(found) = pdfblood.fonts.Cff.read(data, t) else { return }
+    let c = found
     let n = pdfblood.fonts.CffNames.read(data, t, c)
     if n.numbered {
         return
@@ -373,7 +408,12 @@ priv fn FontUse.cut_simple(mut u: FontUse, mut doc: Document, f: Font, data: [u8
         given.push(new.clone())
         kept.push(pdfblood.fonts.NamedGlyph { glyph, name: new, code: g.new })
     }
-    if c.cut_named(data, kept, "Font") is .Some(new) {
+    let glyphs: Vec<u32> = []
+    for k in kept {
+        glyphs.push(k.glyph)
+    }
+    let whole: Vec<u8> = if u.lost { c.with_box_of(data, glyphs.view_of()) } else { data.to_vec() }
+    if c.cut_named(whole.view_of(), kept, "Font") is .Some(new) {
         u.program = new
         u.kind = PROGRAM_COMPACT
         u.names = given
@@ -621,7 +661,12 @@ priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32,
             put_number(mut body, v)
         }
     }
-    r.numbers_entry(mut doc, descriptor, "FontBBox", 4, mut body)
+    // the box can be that of the letters in the file, and then of one that went
+    if r.fonts[font].lost && r.fonts[font].box is .Some(b) {
+        put_sides(mut body, "FontBBox", b)
+    } else {
+        r.numbers_entry(mut doc, descriptor, "FontBBox", 4, mut body)
+    }
     for key in ["FontFamily", "FontStretch"] {
         let v = doc.get(descriptor, key)
         if key == "FontStretch" && is_listed(doc.objs.bytes(v), "UltraCondensed ExtraCondensed Condensed SemiCondensed Normal SemiExpanded Expanded ExtraExpanded UltraExpanded") {
