@@ -587,11 +587,23 @@ priv fn part_at_edges(ink: Ink, mut area: Region) {
     part_segs(mut area, parts)
 }
 
-/// Whether words begin at `x0..x1` on three lines and on two in three of those that have text at both sides, no word crosses that
-/// place, and the gaps before them differ by more than a letter or are all wider than a space.
+/// Whether a region is one long table: twelve lines or more, three in four of them with four texts or more.
+priv fn is_register(area: Region) -> bool {
+    let many: u64 = 0
+    for l in area.lines {
+        if l.1 - l.0 >= 4 {
+            many += 1
+        }
+    }
+    area.lines.len() >= 12 && many * 4 >= area.lines.len() * 3
+}
+
+/// Whether words begin at `x0..x1` on three lines and on two in three of those that have text at both sides, hardly a word crosses
+/// that place, and the gaps before them differ by more than a letter or are all wider than a space.
 priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let begins: u64 = 0
     let others: u64 = 0
+    let crossed: u64 = 0
     let least = FAR
     let most: f64 = 0.0
     let height: f64 = 0.0
@@ -604,7 +616,8 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         }
         // the word before it reaches over the place
         if i > from && area.atoms[i - 1].x1 > x0 + 0.5 {
-            return false
+            crossed += 1
+            continue
         }
         if i == from || i == to {
             continue
@@ -625,7 +638,7 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         most = std.f64.max(most, gap)
         height = std.f64.max(height, a.bottom - a.top)
     }
-    begins >= 3 && begins >= 2 * others && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
+    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
 }
 
 priv fn atoms_inside(ink: Ink, box: Box4, taken: Vec<bool>) -> Vec<Atom> {
@@ -1472,6 +1485,30 @@ priv fn share_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, s: Seg
         return out
     }
     let slack = (if m == 2 { 0.2 } else { 0.5 }) * height
+    for side in [0u8, 1u8, 2u8] {
+        let ends = shared_ends(area, over, s, side, slack)
+        if ends.len() == 0 {
+            continue
+        }
+        let from: u64 = 0
+        for k in 0..m {
+            // its place is that of its column, however far the words reach over it
+            let c = interval_of(cuts, (over[k].x0 + over[k].x1) * 0.5) ?? 0
+            let x0 = std.f64.max(area.atoms[s.from + from].x0, cuts[c] + 0.5)
+            let x1 = std.f64.min(area.atoms[s.from + ends[k] - 1].x1, cuts[c + 1] - 0.5)
+            out.push(Seg { line: s.line, x0, x1, top: s.top, bottom: s.bottom, from: s.from + from, to: s.from + ends[k], value: false, core: x0 })
+            from = ends[k]
+        }
+        return out
+    }
+    out
+}
+
+/// Where each column's words end when those of `s` are shared out among the columns `over`, all with their middles (`side` 0), their
+/// left (1) or their right edges (2) no further than `slack` from those of the figures. Empty when no sharing does.
+priv fn shared_ends(area: Region, over: Vec<Strip>, s: Seg, side: u8, slack: f64) -> Vec<u64> {
+    let n = s.to - s.from
+    let m = over.len()
     // the furthest that any group of the best sharing is from its column, for the first k columns and i words
     let far = 1000000.0
     let cost: Vec<f64> = Vec.filled((m + 1) * (n + 1), far)
@@ -1483,8 +1520,10 @@ priv fn share_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, s: Seg
                 continue
             }
             for j in i + 1..=n {
-                let middle = area.atoms[s.from + i].x0 + area.atoms[s.from + j - 1].x1
-                let off = std.f64.max(cost[k * (n + 1) + i], std.f64.abs(middle - over[k].x0 - over[k].x1) * 0.5)
+                let left = area.atoms[s.from + i].x0 - over[k].x0
+                let right = area.atoms[s.from + j - 1].x1 - over[k].x1
+                let away = if side == 0 { (left + right) * 0.5 } else if side == 1 { left } else { right }
+                let off = std.f64.max(cost[k * (n + 1) + i], std.f64.abs(away))
                 if off <= slack && off < cost[(k + 1) * (n + 1) + j] {
                     cost[(k + 1) * (n + 1) + j] = off
                     back[(k + 1) * (n + 1) + j] = i
@@ -1492,10 +1531,10 @@ priv fn share_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, s: Seg
             }
         }
     }
-    if cost[m * (n + 1) + n] >= far {
-        return out
-    }
     let ends: Vec<u64> = Vec.filled(m, 0u64)
+    if cost[m * (n + 1) + n] >= far {
+        return []
+    }
     let i = n
     let k = m
     while k > 0 {
@@ -1503,16 +1542,7 @@ priv fn share_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, s: Seg
         i = back[k * (n + 1) + i]
         k -= 1
     }
-    let from: u64 = 0
-    for k in 0..m {
-        // its place is that of its column, however far the words reach over it
-        let c = interval_of(cuts, (over[k].x0 + over[k].x1) * 0.5) ?? 0
-        let x0 = std.f64.max(area.atoms[s.from + from].x0, cuts[c] + 0.5)
-        let x1 = std.f64.min(area.atoms[s.from + ends[k] - 1].x1, cuts[c + 1] - 0.5)
-        out.push(Seg { line: s.line, x0, x1, top: s.top, bottom: s.bottom, from: s.from + from, to: s.from + ends[k], value: false, core: x0 })
-        from = ends[k]
-    }
-    out
+    ends
 }
 
 /// Gives a cell to the text that the rules around a table leave without one: the corner over the
@@ -1740,7 +1770,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     let area = build_region(ink, vertical, atoms_inside(ink, reach, taken))
     part_at_columns(ink, mut area)
-    if members.len() >= 2 {
+    if members.len() >= 2 || is_register(area) {
         part_at_edges(ink, mut area)
     }
     let height = median_height(area.atoms)
@@ -3995,6 +4025,10 @@ priv fn is_open_table(l: Looks, ruled: bool) -> bool {
     if l.rows == 2 && (l.filled * 10 < l.cells * 8 || l.filled < l.values + 2 || !ruled && l.filled < l.cells) {
         return false
     }
+    // many columns kept by every row, one of them of figures: a register of names and payments
+    if l.cols >= 4 && l.rows >= 5 && l.filled * 20 >= l.cells * 19 && l.aligned >= 0.99 && l.tangled == 0 && l.prose * 20 <= l.segs && figures >= l.rows && l.longest <= 80 {
+        return true
+    }
     // cells of a table without rules are short
     // without figures only a rule under the headings tells one from addresses side by side
     l.chars <= 40 * l.filled && (figures * 4 >= l.filled || ruled && l.rows >= 4 && (l.cols >= 3 || l.filled == l.cells))
@@ -5318,6 +5352,9 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
         }
     }
     let area = build_region(ink, lined.vertical, move rest)
+    if is_register(area) {
+        part_at_edges(ink, mut area)
+    }
     let prose = mark_prose(ink, area)
     let none: Vec<bool> = []
     for found_box in open_regions(ink, area, prose) {
