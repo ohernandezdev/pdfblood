@@ -415,7 +415,8 @@ def column_ranges(text: str, column: str, vertical: bool):
         for token in row[at].split(","):
             if token.endswith("v") == vertical:
                 token = token.strip().rstrip("v")
-                out.append((len(token) // 2, int(token, 16), int(token, 16), int(row[0])))
+                # a code below 16 has one digit
+                out.append(((len(token) + 1) // 2, int(token, 16), int(token, 16), int(row[0])))
     return out
 
 
