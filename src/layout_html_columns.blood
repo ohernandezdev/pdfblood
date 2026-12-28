@@ -69,14 +69,18 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     // how high a column may be: the height of the box, and the rest of the page
     let most = if is_set(ask.tall) { std.f64.max(ask.tall, 1.0) } else { FARTHEST }
     let rest = FARTHEST
-    let page = FARTHEST
+    // and of the pages after it: when they are columns themselves, the first ones may be lower than the rest
+    let pages: Vec<f64> = []
     if ask.paged {
         rest = l.page_end(s, ask.y, ask.inset) - ask.y
-        let next = l.next_start(s, ask.y, ask.inset)
-        page = std.f64.max(l.page_end(s, next, ask.inset) - next, 1.0)
+        let next = ask.y
+        for _ in 0..std.num.max(l.column_heights.len(), 1) {
+            next = l.next_start(s, next, ask.inset)
+            pages.push(std.f64.max(l.page_end(s, next, ask.inset) - next, 1.0))
+        }
     }
     let first = std.f64.max(std.f64.min(rest, most), 1.0)
-    let later = std.f64.max(std.f64.min(page, most), 1.0)
+    let held = ask.paged && l.is_held(s, ask.y, ask.inset)
     // the strip of pages waits while the one of columns is in use
     let sheets = std.mem.take(mut l.sheets)
     let insets = std.mem.replace(mut l.insets, [Inset { outer: 0, top: 0.0, bottom: 0.0, from: 0.0 }])
@@ -86,14 +90,22 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let stay = l.hold_between(UNSET, UNSET)
     let too_long = l.too_long
     l.floor = UNSET
+    let fresh = l.fresh
+    let firm = l.firm_columns
+    l.fresh = UNSET
+    l.firm_columns = held
     // full columns first, to see how many rows of them there are
     let heights: Vec<f64> = []
     for _ in 0..n {
         heights.push(first)
     }
-    heights.push(later)
+    for p in pages {
+        for _ in 0..n {
+            heights.push(std.f64.max(std.f64.min(p, most), 1.0))
+        }
+    }
     let trial = l.trial
-    let balances = !trial && (own.column_balance || !is_set(ask.tall) && !ask.paged)
+    let balances = !trial && own.column_balance
     // columns inside are balanced only once this one has its height: else each level would ask the next one a dozen times
     l.trial = trial || balances
     if most < FARTHEST && most <= rest + CLOSE {
@@ -111,7 +123,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     if balances && !too_low {
         // the last row as low as its content lets it be
         let before = (rows - 1) * n
-        let full = if rows == 1 { first } else { later }
+        let full = heights[std.num.min(before, heights.len() - 1)]
         let done = l.sheets[before].top
         // what the columns hold: after a break that was asked for, the rest of a column is empty
         let tall: Vec<f64> = Vec.filled(used, 0.0)
@@ -174,6 +186,8 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     l.column_heights = columns
     l.sheet = sheet
     l.floor = floor
+    l.fresh = fresh
+    l.firm_columns = firm
     let _ = l.hold_between(stay.0, stay.1)
     l.too_long = too_long
     if too_low {
@@ -316,9 +330,13 @@ priv fn Layout.column_at(l: Layout, y: f64, near: u64, count: u64) -> u64 {
 priv fn Layout.content_ends(l: Layout, f: u32, y: f64, near: u64, mut ends: Vec<f64>) {
     let frag = l.frags[f.to_u64()]
     let first = l.column_at(y + CLOSE, near, ends.len())
-    let solid = frag.kind != .Box || frag.flags & FRAG_BROKEN == 0
-    let last = if solid { first } else { l.column_at(y + frag.h - CLOSE, first, ends.len()) }
-    ends[last] = std.f64.max(ends[last], y + if solid { l.extent(f) } else { frag.h })
+    // a piece that goes on elsewhere fills its column: what is in it counts
+    let piece = frag.kind == .Box && frag.flags & (FRAG_BROKEN | FRAG_OPEN_BOTTOM) == FRAG_OPEN_BOTTOM
+    let solid = !piece && (frag.kind != .Box || frag.flags & FRAG_BROKEN == 0)
+    let last = if solid || piece { first } else { l.column_at(y + frag.h - CLOSE, first, ends.len()) }
+    if !piece {
+        ends[last] = std.f64.max(ends[last], y + if solid { l.extent(f) } else { frag.h })
+    }
     if solid {
         return
     }
