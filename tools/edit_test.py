@@ -385,6 +385,26 @@ def test_damage():
     check("odd values", len(d[d.pages[0]]["Annots"]) == 2 and a["Twice"] == 2 and "Nothing" not in a and a["Real"] == 0.00000012 and a["Text"] == b"a)\n\\\nb" and a["Name"] == "A #b", a)
 
 
+def test_time():
+    """What costs a little for each object must not be done again for each part."""
+    m = book(300)
+    m.add("root", "<</Type/Catalog/Pagez{tree}>>")
+    m.write("lost-root.pdf")
+    data = (WORK / "lost-root.pdf").read_bytes()
+    (WORK / "lost-root.pdf").write_bytes(data[:data.rindex(b"xref\n0")] + b"1999999 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    names = "".join(f"(n{i:05}.{k})[{{p{i}}}/Fit]" for i in range(1, 1501) for k in range(5))
+    big = book(1500, "/Names<</Dests{names}>>/Outlines{marks}")
+    big.add("names", f"<</Names[{names}]>>").add("marks", "<</First{m1}/Last{m1500}>>")
+    for i in range(1, 1501):
+        big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
+    big.write("names.pdf")
+    for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
+        begun = time.monotonic()
+        r = run("split", name, "-o", f"time-{name}")
+        took = time.monotonic() - begun
+        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3, (r.returncode, took, r.stderr[-300:]))
+
+
 def test_streams():
     import base64
     import zlib
