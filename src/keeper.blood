@@ -1,6 +1,6 @@
 // What keeps one PDF from costing anything but itself.
 //
-// The files are read by a second process, a copy of the first made before anything else is done. It hands its output to the
+// The files are read by a second process, a copy of the first made before anything else is done (`system.blood`). It hands its output to the
 // first through a pipe, and only the first writes, so that it knows to the byte what is out. When the second ends in a way it
 // should not, by a fault that nobody has found yet or because it used too much memory, the first closes the output of the file
 // being written with an error, and has the files left read by a new process. When several files were being read, none of them
@@ -16,56 +16,11 @@
 // hundred times a second and ends the second process above the ceiling.
 namespace pdfblood
 
-@repr(C)
-@derive(Copy)
-priv struct AddressLimit {
-    now: u64
-    most: u64
-}
-
-shareable extern service AddressSpace {
-    fn getrlimit(kind: i32, mut limit: AddressLimit) -> i32 = "getrlimit"
-    fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
-}
-
-/// Processes and the pipe between them. All of these are safe on any thread.
-shareable extern service Processes {
-    fn split() -> i32 fails { std.os.Errno } = "fork"
-    fn wait(pid: i32, @ptr mut status: [i32], options: i32) -> i32 fails { std.os.Errno } = "waitpid"
-    fn own_number() -> i32 = "getpid"
-    fn parent() -> i32 = "getppid"
-    fn leave(status: i32) = "_exit"
-    fn signal(number: i32, handler: u64) -> u64 = "signal"
-    fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
-    fn close(end: i32) -> i32 = "close"
-    fn read(end: i32, @ptr mut into: [u8], n: u64) -> i64 fails { std.os.Errno } = "read"
-    fn write(end: i32, @ptr from: [u8], n: u64) -> i64 fails { std.os.Errno } = "write"
-}
-
-/// What macOS alone has. Every call stands behind `std.os.target() is .MacOs`, which is settled when compiling, so that
-/// other systems do not look for it.
-shareable extern service Darwin {
-    @target(os: "macos") fn usage_of(pid: i32, flavor: i32, @ptr mut words: [u64]) -> i32 = "proc_pid_rusage"
-    @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
-}
-
-/// RUSAGE_INFO_V4 of sys/resource.h: 296 bytes, of which `ri_phys_footprint` are the 8 after an identifier of 16 and
-/// seven other counts.
-const DARWIN_USAGE: i32 = 4
-const DARWIN_USAGE_WORDS: u64 = 64
-const DARWIN_FOOTPRINT: u64 = 9
-
-const LINUX_ADDRESS_SPACE: i32 = 9
-const INTERRUPTED: i32 = 4
-
 /// The least that is allowed without `--max-memory`: several times what the worst known file takes, and what all
 /// workers together take.
 const USUAL_CEILING: u64 = 2_147_483_648
 /// The smallest ceiling that can be asked for.
 pub const LEAST_CEILING: u64 = 67_108_864
-/// How the reading process ends at the ceiling. A fault ends it with 101.
-const AT_CEILING: i32 = 102
-const FAULT: i32 = 101
 
 // ---- The reading process ----
 
@@ -114,6 +69,8 @@ const CHUNK_ENDS: u8 = 3
 const FILE_ENDS: u8 = 4
 /// From here on several files are read at a time, or one again when the first number is 0.
 const TOGETHER: u8 = 5
+/// The reading process is done and ends with a status of its own.
+const ALL_ENDS: u8 = 6
 
 /// Sends one message; false once nobody reads.
 priv fn Keeper.send(k: Keeper, kind: u8, a: u8, b: u8, data: [u8]) -> bool needs { Processes } {
@@ -132,20 +89,6 @@ priv fn Keeper.send(k: Keeper, kind: u8, a: u8, b: u8, data: [u8]) -> bool needs
         }
         continue(i + 1)
     }
-}
-
-priv fn push_through(pipe: i32, bytes: [u8]) -> bool needs { Processes } {
-    let from: u64 = 0
-    while from < bytes.len() {
-        let sent = try Processes.write(pipe, bytes[from..], bytes.len() - from)
-        match sent {
-            .Ok(n) => from += n.to_u64()
-            .Err(e) => if e.code != INTERRUPTED {
-                return false
-            }
-        }
-    }
-    true
 }
 
 /// Puts out the next chunk of the file being written, without its first `skipped` bytes.
@@ -174,37 +117,31 @@ pub fn Keeper.together(k: Keeper, several: bool) needs { Processes } {
     let _ = k.send(TOGETHER, if several { 1 } else { 0 }, 0, [])
 }
 
-/// The memory in use. macOS packs away what has not been touched for a while and no longer counts it as resident, so
-/// there it is what the system holds this process to account for.
-priv fn memory_used() -> Option<u64> needs { Processes, Darwin } {
-    let resident = std.perf.rss_bytes()
-    if std.os.target() is .MacOs {
-        let words: Vec<u64> = Vec.filled(DARWIN_USAGE_WORDS, 0u64)
-        if Darwin.usage_of(Processes.own_number(), DARWIN_USAGE, mut words) == 0 {
-            return .Some(std.num.max(words[DARWIN_FOOTPRINT], resident ?? 0))
-        }
+/// Says that this process ends as it should, where its status alone does not tell.
+pub fn Keeper.done(k: Keeper) needs { Processes } {
+    if std.os.target() is .Windows {
+        let _ = k.send(ALL_ENDS, 0, 0, [])
     }
-    resident
 }
 
 /// Looks at the memory until `done` is closed, and ends the process at the ceiling, or when the first process is gone, for
 /// then nobody waits for the work.
-pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdio, Processes, Darwin } {
+pub fn Keeper.watch(k: Keeper, done: std.sync.Channel<u64>) needs { std.sys.Stdio, Processes } {
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
             break
         }
-        if k.first is .Some(first) && Processes.parent() != first.1 {
-            Processes.leave(1)
+        if k.first is .Some(first) && left_alone(first.1) {
+            leave(1)
         }
         let room = ceiling(k.asked, k.machine, k.size.load(.SeqCst))
         if room > 0 && (memory_used() ?? 0) + k.held.load(.SeqCst) > room {
             if k.first is .None {
                 std.sys.Stdio.eprintln("pdfblood: error[limit_exceeded]: more than ${size_text(room)} of memory in use; the rest was not read (--max-memory allows more)")
-                Processes.leave(6)
+                leave(6)
             }
-            Processes.leave(AT_CEILING)
+            leave(AT_CEILING)
         }
         continue(i + 1)
     }
@@ -232,6 +169,8 @@ pub struct Place {
     alone: bool = true
     again: bool = false
     summary: Summary = Summary {}
+    /// The reading process has said that it is done, and is not to be asked for more.
+    ended: bool = false
 }
 
 /// What the process that comes back from `keep` is.
@@ -242,35 +181,105 @@ pub enum Role {
     Keeper { status: u8 },
 }
 
+/// What a second process that is no copy of the first is handed, so that both go by the same words and the same files.
+@derive(bind.Pack)
+priv struct Handover {
+    words: Vec<Vec<u8>>
+    paths: Vec<Vec<u8>>
+    names: Vec<str>
+    listed: Vec<bool>
+    problems: Vec<str>
+    named: bool
+    /// File, chunks, bytes, and the counts of the summary; what is yes or no in the order of `Place`, and the first failure.
+    counts: Vec<u64>
+    states: Vec<bool>
+    failure: u8
+}
+
+priv fn Handover.new(words: Vec<std.bytes.Bytes>, inputs: Inputs, p: Place) -> Handover {
+    let s = p.summary
+    let h = Handover {
+        words: []
+        paths: []
+        names: []
+        listed: []
+        problems: []
+        named: inputs.named
+        counts: [p.file, p.chunks, p.bytes, s.files, s.failed, s.partial, s.produced]
+        states: [p.begun, p.whole, p.alone, p.again, s.fault]
+        failure: s.first_failure
+    }
+    for w in words {
+        h.words.push(w.view_of().to_vec())
+    }
+    for input in inputs.list {
+        h.paths.push(std.path.OsPath.view_of(input.path).to_vec())
+        h.names.push(input.name.clone())
+        h.listed.push(input.listed)
+        h.problems.push(input.problem.clone())
+    }
+    h
+}
+
+/// What a process that was started to read has to go by.
+pub struct Taken {
+    words: Vec<std.bytes.Bytes>
+    inputs: Inputs
+    place: Place
+    first: (i32, i32)
+}
+
+priv fn unpacked(bytes: [u8]) -> Handover fails { bind.TooLarge, std.Malformed } {
+    let r = bind.reader(bytes)?
+    let h = bind.Pack.unpack<Handover>(bytes, mut r)?
+    bind.finished(bytes, r)?
+    h
+}
+
+/// Takes what the first process has handed to this one; none when this is the first, or a copy of it, or when what it was
+/// handed makes no sense.
+pub fn take_over(words: Vec<std.bytes.Bytes>) -> Option<Taken> needs { Processes } {
+    let .Some(got) = handed_over(words) else { return .None }
+    let read: Option<Handover> = try unpacked(got.0.view_of())
+    let .Some(h) = read else { return .None }
+    let n = h.paths.len()
+    if h.names.len() != n || h.listed.len() != n || h.problems.len() != n || h.counts.len() != 7 || h.states.len() != 5 {
+        return .None
+    }
+    let t = Taken { words: [], inputs: Inputs { named: h.named }, place: Place {}, first: (got.1, 0) }
+    for w in h.words {
+        t.words.push(std.bytes.Bytes.from_vec(w.clone()))
+    }
+    for i in 0..n {
+        let path = std.path.OsPath.from_owned_bytes(std.bytes.Bytes.from_vec(h.paths[i].clone()))
+        let stdin = std.path.OsPath.is_dash(path)
+        t.inputs.list.push(Input { path, stdin, name: h.names[i].clone(), listed: h.listed[i], problem: h.problems[i].clone() })
+    }
+    let summary = Summary { files: h.counts[3], failed: h.counts[4], partial: h.counts[5], produced: h.counts[6], first_failure: h.failure, fault: h.states[4] }
+    t.place = Place { file: h.counts[0], chunks: h.counts[1], bytes: h.counts[2], begun: h.states[0], whole: h.states[1], alone: h.states[2], again: h.states[3], summary }
+    .Some(move t)
+}
+
 /// Has the files read by a second process, and by another one what is left when that ends too early. Comes back in each of
 /// them to do the work, and in the first when all is done. To be called before there are threads: a process that has some
-/// cannot be copied.
-pub fn keep(inputs: Inputs, o: Options, machine: u64) -> Role needs { std.sys.Fs, std.sys.Stdio, Processes } {
-    // a parent that wants no word of its children would keep us from ours; and a write that fails is to say so
-    let _ = Processes.signal(if std.os.linux() { 17 } else { 20 }, 0)
-    let _ = Processes.signal(13, 1)
+/// cannot be copied. `words` are those of the command line.
+pub fn keep(words: Vec<std.bytes.Bytes>, inputs: Inputs, o: Options, machine: u64) -> Role needs { std.sys.Fs, std.sys.Stdio, Processes } {
     let place = Place {}
     loop (k: u64 = 0) {
-        let ends: [i32; 2] = [0, 0]
-        if Processes.pipe(mut ends) != 0 {
-            break .Reader { place, first: .None }
+        let handed: Vec<u8> = []
+        if std.os.target() is .Windows {
+            Handover.new(words, inputs, place).pack(mut handed.items)
         }
-        let number = Processes.own_number()
-        let child = try Processes.split()
-        match child {
-            .Ok(0) => {
-                let _ = Processes.close(ends[0])
-                break .Reader { place, first: .Some((ends[1], number)) }
-            }
-            .Ok(pid) => {
-                let _ = Processes.close(ends[1])
-                let state = pass_on(ends[0], holds_pages(o), mut place)
-                let _ = Processes.close(ends[0])
-                if go_on(wait_for(pid), state, inputs, o, machine, mut place) is .Some(status) {
+        match split_off(handed, ceiling(o.max_memory, machine, 0)) {
+            .Copy { pipe, first } => break .Reader { place, first: .Some((pipe, first)) }
+            .First { second } => {
+                let state = pass_on(second.pipe, holds_pages(o), mut place)
+                close_pipe(second.pipe)
+                if go_on(wait_for(second, place.ended), state, inputs, o, machine, mut place) is .Some(status) {
                     break .Keeper { status }
                 }
             }
-            .Err(_) => break .Reader { place, first: .None }
+            .Alone => break .Reader { place, first: .None }
         }
         continue(k + 1)
     }
@@ -286,14 +295,7 @@ priv fn pass_on(pipe: i32, whole_pages: bool, mut place: Place) -> u8 needs { st
     let held = Chunk.new()
     let state = WRITE_OK
     loop (k: u64 = 0) {
-        let got = try Processes.read(pipe, mut buffer.view_of_mut(), 65_536)
-        let n: u64 = 0
-        match got {
-            .Ok(bytes) => n = bytes.to_u64()
-            .Err(e) => if e.code == INTERRUPTED {
-                continue(k + 1)
-            }
-        }
+        let n = take_from(pipe, mut buffer)
         if n == 0 {
             break
         }
@@ -357,26 +359,13 @@ priv fn Place.count(mut p: Place, kind: u8, a: u8, b: u8) {
         p = Place { file: p.file + 1, alone: p.alone, summary: p.summary }
     } else if kind == TOGETHER {
         p.alone = a == 0
-    }
-}
-
-/// How the second process ended, as `waitpid` says it; none when it does not.
-priv fn wait_for(pid: i32) -> Option<i32> needs { Processes } {
-    let status: [i32; 1] = [0]
-    loop (k: u64 = 0) {
-        let got = try Processes.wait(pid, mut status, 0)
-        match got {
-            .Ok(_) => break .Some(status[0])
-            .Err(e) => if e.code != INTERRUPTED {
-                break .None
-            }
-        }
-        continue(k + 1)
+    } else if kind == ALL_ENDS {
+        p.ended = true
     }
 }
 
 /// Settles what comes after the second process has ended: the exit status of the program, or none when there is more to do.
-priv fn go_on(ended: Option<i32>, state: u8, inputs: Inputs, o: Options, machine: u64, mut place: Place) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio } {
+priv fn go_on(ended: Ending, state: u8, inputs: Inputs, o: Options, machine: u64, mut place: Place) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio } {
     if state == WRITE_CLOSED {
         // the reader of the output has what it wanted
         return .Some(0)
@@ -385,15 +374,12 @@ priv fn go_on(ended: Option<i32>, state: u8, inputs: Inputs, o: Options, machine
         std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
         return .Some(1)
     }
-    let .Some(status) = ended else { return .Some(1) }
-    let signal = status & 127
-    let code = status >> 8 & 255
-    if signal == 0 && code != FAULT && code != AT_CEILING {
-        return .Some(code.to_u8())
-    }
-    // hang-up, interrupt, quit, termination and the end of a time allowed are meant for the whole program
-    if signal == 1 || signal == 2 || signal == 3 || signal == 15 || signal == 24 {
-        return .Some((128 + signal).to_u8())
+    let fault = match ended {
+        .Unknown => return .Some(1)
+        .Status { code } => return .Some(code)
+        .Stopped { signal } => return .Some(128 + signal)
+        .AtCeiling => false
+        .Fault => true
     }
     let n = inputs.list.len()
     if place.file < n && !place.alone && !place.whole && !inputs.list[place.file].stdin {
@@ -401,7 +387,6 @@ priv fn go_on(ended: Option<i32>, state: u8, inputs: Inputs, o: Options, machine
         place.again = true
         return .None
     }
-    let fault = !(signal == 0 && code == AT_CEILING)
     if place.file < n {
         let i = place.file
         let rest: str = if place.whole { "its output is complete" } else if place.begun { "the rest of it was not read" } else { "it was not read" }
@@ -423,42 +408,4 @@ priv fn go_on(ended: Option<i32>, state: u8, inputs: Inputs, o: Options, machine
     }
     place = Place { file: place.file + 1, summary: place.summary }
     .None
-}
-
-/// The machine's memory in bytes, where it says so.
-pub fn machine_memory() -> u64 needs { std.sys.Fs, Darwin } {
-    if std.os.target() is .MacOs {
-        let value: Vec<u64> = [0]
-        let size: Vec<u64> = [8]
-        let got = Darwin.system_value(c"hw.memsize", mut value, mut size, .None, 0)
-        return if got == 0 { value[0] } else { 0 }
-    }
-    let read = try std.sys.Fs.read("/proc/meminfo")
-    let .Ok(text) = read else { return 0 }
-    let n: u64 = 0
-    for b in text {
-        if b == '\n' {
-            break
-        }
-        if b >= '0' && b <= '9' && n < 1_000_000_000_000 {
-            n = n * 10 + (b - '0').to_u64()
-        }
-    }
-    1024 * n
-}
-
-/// A second line where the system knows one: beyond it the program ends at once, however fast it grew. Addresses are
-/// not memory, so it is set well above the ceiling.
-pub fn limit_addresses(room: u64) needs { AddressSpace } {
-    if room == 0 || !std.os.linux() {
-        return
-    }
-    let limit = AddressLimit { now: 0, most: 0 }
-    if AddressSpace.getrlimit(LINUX_ADDRESS_SPACE, mut limit) != 0 {
-        return
-    }
-    let wanted = std.num.min(2 * room + 4_294_967_296, limit.most)
-    if wanted < limit.now {
-        let _ = AddressSpace.setrlimit(LINUX_ADDRESS_SPACE, AddressLimit { now: wanted, most: limit.most })
-    }
 }

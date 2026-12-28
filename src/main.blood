@@ -27,6 +27,10 @@ priv fn ended(state: u8) -> Option<u8> needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args_bytes()
+    let taken: Option<Taken> = provide { Processes } { take_over(args) }
+    if taken is .Some(t) {
+        args = t.words.clone()
+    }
     if args.len() == 0 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
@@ -71,7 +75,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if std.sys.Env.var_bytes("PDFBLOOD_PASSWORD") is .Some(p) && p.view_of().len() > 0 {
         password = .Some(p.view_of().to_vec())
     }
-    let inputs = gather_inputs(o.files, o.recursive)
+    let inputs = if taken is .Some(t) { t.inputs.clone() } else { gather_inputs(o.files, o.recursive) }
     for w in inputs.warnings {
         std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")
     }
@@ -80,15 +84,19 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln(step_line(step_with("inspect", std.path.OsPath.view_of(o.files[0])), program).trim())
         return 2
     }
-    let machine = provide { Darwin } { machine_memory() }
+    let machine = provide { Processes } { machine_memory() }
     let role: Role = Role.Keeper { status: 1 }
-    provide { Processes } {
-        role = keep(inputs, o, machine)
+    if taken is .Some(t) {
+        role = .Reader { place: t.place, first: .Some(t.first) }
+    } else {
+        provide { Processes } {
+            role = keep(args, inputs, o, machine)
+        }
     }
     match role {
         .Keeper { status } => status
         .Reader { place, first } => {
-            provide { std.tasks.PoolTasks, Processes, Darwin, AddressSpace } {
+            provide { std.tasks.PoolTasks, Processes } {
                 read_files(inputs, o, password, program, Keeper.new(o, machine, first), place)
             }
         }
@@ -96,7 +104,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
 }
 
 /// Runs the command over the files from `place` on; the exit status.
-priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, program: str, move keeper: Keeper, place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, Processes, Darwin, AddressSpace, std.tasks.Tasks } {
+priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, program: str, move keeper: Keeper, place: Place) -> u8 needs { std.sys.Fs, std.sys.Stdio, Processes, std.tasks.Tasks } {
     let summary = place.summary
     let n = inputs.list.len()
     let state: u8 = WRITE_OK
@@ -127,5 +135,6 @@ priv fn read_files(inputs: Inputs, o: Options, password: Option<Vec<u8>>, progra
         std.tasks.Task.join_ok(move watch)
     }
     done.close_drain { move _n => () }
+    keeper.done()
     ended(state) ?? status
 }
