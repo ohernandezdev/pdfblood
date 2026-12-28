@@ -273,6 +273,23 @@ def bounded() -> None:
     shared = [f"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields 3 0 R >> >>", f"<< /Type /Pages /Kids [{pages}] /Count 3000 /MediaBox [0 0 600 800] >>", f"[{fields}]"]
     shared += [f"<< /Type /Annot /Subtype /Widget /F 4 /T (a{i}) /FT /Tx /V (x) /Rect [20 100 90 110] >>" for i in range(3000)] + ["<< /Type /Page /Parent 2 0 R /Annots 3 0 R >>"] * 3000
     run("pages that share their fields", pdf([o.encode() for o in shared]), "--flatten", status=4, most=0)
+    def book(pages: int, page: str, shared: list[bytes]) -> bytes:
+        """Pages that are all alike, with one field each; `shared` are the objects from 5 on, and 4 is a stream."""
+        first = 5 + len(shared)
+        field = "<< /Type /Annot /Subtype /Widget /F 4 /T (a{}) /FT /Tx /V (x) /Rect [10 10 90 30] >>"
+        return pdf([
+            f"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{' '.join(f'{first + i} 0 R' for i in range(pages))}] >> >>".encode(),
+            f"<< /Type /Pages /Kids [{' '.join(f'{first + pages + i} 0 R' for i in range(pages))}] /Count {pages} /MediaBox [0 0 100 100] >>".encode(),
+            b"null", stream(b"0 0 1 1 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 1 1] "), *shared,
+            *[field.format(i).encode() for i in range(pages)],
+            *[f"<< /Type /Page /Parent 2 0 R /Annots [{first + i} 0 R] {page} >>".encode() for i in range(pages)],
+        ])
+    drawings = b"<< " + b" ".join(b"/X%d 4 0 R" % i for i in range(1000)) + b" >>"
+    content = b"[" + b"4 0 R " * 5000 + b"]"
+    run("pages that share their drawings", book(8000, "/Resources << /XObject 5 0 R >>", [drawings]), "--flatten", status=4, most=0)
+    run("pages that share their resources", book(8000, "/Resources 5 0 R", [b"<< /Font " + drawings + b" >>"]), "--flatten", status=4, most=0)
+    run("pages that share their content", book(5000, "/Contents 5 0 R", [content]), "--flatten", status=4, most=0)
+    run("a book of pages that share a little", book(1000, "/Contents [4 0 R 4 0 R] /Resources << /XObject << /X 4 0 R >> >>", []), "--flatten", status=0, most=2_000_000)
     run("a long value in one field", simple(["/T (f) /FT /Tx /Ff 4096 /Rect [0 0 500 700]"]), "--set", "f=" + "word " * 20_000, status=0, most=200_000)
 
 
