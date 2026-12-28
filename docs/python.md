@@ -292,8 +292,9 @@ form = pdfblood.read_form("medicare-forms.pdf")
 for field in form["fields"][7:11]:
     print(field["name"], "|", field["type"], "|", field["value"], "|", field["label"])
 
-filled = pdfblood.fill_form("medicare-forms.pdf", {"City 1": "Bergen", "RadioButton7": "Female"}, "filled.pdf")
-print([field["value"] for field in pdfblood.read_form(filled)["fields"][8:11]])
+answers = {"RadioButton6": "Off", "RadioButton7": "Female", "City 1": "Bergen"}
+filled = pdfblood.fill_form("medicare-forms.pdf", answers, "filled.pdf")
+print([field["value"] for field in pdfblood.read_form(filled)["fields"][7:11]])
 
 try:
     pdfblood.fill_form("medicare-forms.pdf", {"City": "Bergen"})
@@ -306,7 +307,7 @@ RadioButton6 | radio | Male | Male
 RadioButton7 | radio | Off | Female
 Street Address 1 | text | None | Street address (or P.O. Box - include apartment number)
 City 1 | text | None | City
-['Female', None, 'Bergen']
+['Off', 'Female', None, 'Bergen']
 there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothing was written: a value was not accepted
 ```
 

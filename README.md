@@ -126,9 +126,9 @@ chapters/attention-paper-06.pdf: page 6, 111939 bytes, 'Why Self-Attention'
 **A form filled from JSON**
 
 ```console
-$ echo '{"City 1": "Bergen", "State 1": "ND", "RadioButton7": "Female"}' > patient.json
+$ echo '{"City 1": "Bergen", "State 1": "ND", "RadioButton6": "Off", "RadioButton7": "Female"}' > patient.json
 $ pdfblood form medicare-forms.pdf --fill patient.json -o filled.pdf
-filled.pdf: 3 fields filled, 185950 bytes
+filled.pdf: 4 fields filled, 185961 bytes
 ```
 
 **The pictures of a paper**
