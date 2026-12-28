@@ -6586,7 +6586,72 @@ priv fn split_at_titles(ink: Ink, area: Region, vertical: Vec<Edge>, members: [M
             from = c.y1
         }
     }
+    // a title in a wide gap within one cell, where nothing drawn lies between two tables
+    let n: u64 = 0
+    while n < out.len() && out.len() < 1000 {
+        let part = out[n].clone()
+        n += 1
+        let box = box_of(part.view_of())
+        for i in 0..part.len() {
+            if part[i].x1 - part[i].x0 < 0.95 * (box.x1 - box.x0) {
+                continue
+            }
+            let .Some(gap) = title_in_gap(area, part[i]) else { continue }
+            let above: Vec<Member> = []
+            let below: Vec<Member> = []
+            for k in 0..part.len() {
+                let m = part[k]
+                if k == i {
+                    above.push(Member { group: m.group, x0: m.x0, top: m.top, x1: m.x1, bottom: gap.0 })
+                    below.push(Member { group: m.group, x0: m.x0, top: gap.1, x1: m.x1, bottom: m.bottom })
+                } else if m.top < part[i].top + 0.5 {
+                    above.push(m)
+                } else {
+                    below.push(m)
+                }
+            }
+            out[n - 1] = above
+            out.push(below)
+            break
+        }
+    }
     out
+}
+
+/// The place between two tables that one cell holds: after a row with figures a gap of two lines and a half or more, a title of
+/// one text in it, and then names of columns. Where the upper ends and the lower begins.
+priv fn title_in_gap(area: Region, m: Member) -> Option<(f64, f64)> {
+    let lines = cell_lines(area, m)
+    if lines.len() < 6 {
+        return .None
+    }
+    let steps: Vec<f64> = []
+    for i in 1..lines.len() {
+        steps.push(area.segs[lines[i].0].top - area.segs[lines[i - 1].0].top)
+    }
+    steps.sort_by { a, b => order_of(a, b) }
+    let usual = steps[steps.len() / 2]
+    for i in 1..lines.len() - 2 {
+        let title = area.segs[lines[i].0]
+        let last = area.segs[lines[i - 1].0]
+        if lines[i].2 != 1 || title.value || lines[i - 1].2 < 2 || title.top - last.top < 2.5 * usual {
+            continue
+        }
+        let figures = false
+        for k in lines[i - 1].0..=lines[i - 1].1 {
+            figures = figures || area.segs[k].value
+        }
+        let names = lines[i + 1].2 >= 2
+        for k in lines[i + 1].0..=lines[i + 1].1 {
+            names = names && !area.segs[k].value
+        }
+        // or a line of a longer name above those of the others
+        names = names || lines[i + 1].2 == 1 && lines[i + 2].2 >= 2 && !area.segs[lines[i + 1].0].value
+        if figures && names {
+            return .Some((last.bottom + 0.3 * (last.bottom - last.top), (title.bottom + area.segs[lines[i + 1].0].top) * 0.5))
+        }
+    }
+    .None
 }
 
 /// Drops the cells at the top and the bottom that reach from side to side and hold several lines:
@@ -6693,6 +6758,24 @@ priv fn cut_captions(ink: Ink, area: Region, left: f64, right: f64, mut members:
     let m = members[first]
     if m.x1 - m.x0 >= 0.95 * width {
         let lines = cell_lines(area, m)
+        let next = members.len()
+        for i in 0..members.len() {
+            if members[i].top >= m.bottom - 1.0 && (next == members.len() || members[i].top < members[next].top) {
+                next = i
+            }
+        }
+        let captioned = next < members.len() && members[next].x1 - members[next].x0 >= 0.95 * width && for l in cell_lines(area, members[next]) {
+            break opens_numbered(ink, area, area.segs[l.0])
+        } else {
+            false
+        }
+        if lines.len() == 0 && members.len() > 2 && captioned {
+            // the upper part of a coloured bar, above its text
+            members[first] = members[members.len() - 1]
+            members.truncate(members.len() - 1)
+            cut_captions(ink, area, left, right, mut members)
+            return
+        }
         if lines.len() > 0 && opens_numbered(ink, area, area.segs[lines[0].0]) {
             // the lines that go on: centred under the first, or after one that fills the width
             let n: u64 = 1
