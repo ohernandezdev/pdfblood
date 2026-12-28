@@ -415,5 +415,6 @@ taken.
 smaller. Objects go into object streams (PDF 1.5), but for PDF/A-1, which does not allow them. The same input always gives the
 same bytes. Only one document is held in memory at a time, and the data of large images goes from file to file.
 
-On 1,200 sound PDFs from public test collections, merged with two more pages, split into pages and rewritten, every page
-rendered the same and gave the same text, before and after.
+Checked on 1,616 PDFs from public test collections, many of them odd or damaged: 82 were refused with a reason. The pages of
+the others look the same to the pixel and give the same text after they were merged, split, turned and put in another order,
+as far as Poppler can draw them (it cannot in 17), but for 28 damaged files.
