@@ -22,7 +22,6 @@ const { open, PdfbloodError, PasswordError, UsageError, OutputExistsError, Parti
 const CASES = process.env.PDFBLOOD_CASES ?? path.join(here, '..', '..', 'tests', 'cases')
 const WINDOWS = process.platform === 'win32'
 const LINUX = process.platform === 'linux'
-const NODE = !process.versions.bun && !process.versions.deno
 const one = (name) => path.join(CASES, name)
 
 const tests = []
@@ -728,18 +727,19 @@ test('a process that forgets to close', async () => {
     for (const page of pdf.pages.slice(0, 3)) await page.extractText()
     console.log('read')\n`
   for (const [ending, status] of [['', 0], ['process.exit(3)', 3], ['throw new Error("x")', 1]]) {
-    const script = path.join(folder, 'forgets.mjs')
+    // beside this file, for there the package is found
+    const script = path.join(here, `forgets-${process.pid}.mjs`)
     fs.writeFileSync(script, (process.versions.deno ? 'import process from "node:process"\n' : '') + start + ending)
     const child = spawn(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { stdio: ['ignore', 'pipe', 'ignore'], cwd: here })
     let out = ''
     child.stdout.on('data', (part) => { out += part })
     const code = await Promise.race([new Promise((resolve) => child.on('close', resolve)), sleep(20000, 'it does not end', { ref: false })])
     child.kill()
+    fs.unlinkSync(script)
     assert.deepEqual([out, code], ['read\n', status], ending)
     await nothingLeft(before)
   }
-  // Deno takes a package that is not installed as one only for the files beside it
-}, !NODE && !process.versions.bun && MODULE.startsWith('file:'))
+})
 
 test('nobody holds the PDF any more', async () => {
   const before = left()
