@@ -38,21 +38,27 @@ pub const MOST_TAG_NUMBER: i64 = 2_000_000_000
 pub const ROLE_PLAIN: u8 = 0
 /// Content of a page.
 pub const ROLE_CONTENT: u8 = 1
-pub const ROLE_BOOKMARK: u8 = 2
-pub const ROLE_ACTION: u8 = 3
+/// What the labels of some pages look like.
+pub const ROLE_LABEL: u8 = 2
+/// A destination that is a dictionary.
+pub const ROLE_PLACE: u8 = 3
+/// A layer, or a dictionary that says when layers are shown.
+pub const ROLE_LAYER: u8 = 4
+pub const ROLE_BOOKMARK: u8 = 5
+pub const ROLE_ACTION: u8 = 6
 /// A dictionary with an action for each event.
-pub const ROLE_ACTIONS: u8 = 4
+pub const ROLE_ACTIONS: u8 = 7
 /// An annotation or a form field.
-pub const ROLE_NOTE: u8 = 5
+pub const ROLE_NOTE: u8 = 8
 /// The list of what stands below a form field.
-pub const ROLE_KIDS: u8 = 6
-pub const ROLE_PAGE: u8 = 10
+pub const ROLE_KIDS: u8 = 9
+pub const ROLE_PAGE: u8 = 13
 /// The appearances of an annotation.
-pub const ROLE_LOOKS: u8 = 7
+pub const ROLE_LOOKS: u8 = 10
 /// Lists of resources, one for each kind.
-pub const ROLE_RESOURCES: u8 = 8
+pub const ROLE_RESOURCES: u8 = 11
 /// A list whose keys the file has made up.
-pub const ROLE_NAMES: u8 = 9
+pub const ROLE_NAMES: u8 = 12
 
 /// In `Copier.content_of`: content that something else draws as well.
 pub const DRAWN_ELSEWHERE: u32 = 0xffffffff
@@ -424,6 +430,7 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
     let role = if is_stream { ROLE_PLAIN } else { given }
     let named = role == ROLE_NAMES || role == ROLE_RESOURCES || role == ROLE_LOOKS
     let special = !named && (c.checks_links || c.strict || c.tags != TAGS_KEPT || c.font_names.len() > 0)
+    let keys: str = if c.strict { standard_keys(role) } else { "" }
     let action = role == ROLE_ACTION
     let threads = action && c.strict && doc.objs.is_name(doc.objs.lookup(h, "S"), "Thread")
     let jumps = action && c.checks_links && doc.objs.is_name(doc.objs.lookup(h, "S"), "GoTo")
@@ -445,8 +452,12 @@ pub fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
             continue
         }
         // what a program keeps for itself can lead anywhere
-        if c.strict && !named && (same_bytes(key, "PieceInfo") || (role == ROLE_PAGE && !is_page_key(key)) || (role == ROLE_NOTE && !is_listed(key, NOTE_KEYS) && leads_on(doc.objs, doc.objs.dict_value(h, i), 0))) {
+        if c.strict && !named && (same_bytes(key, "PieceInfo") || (role == ROLE_PAGE && !is_page_key(key)) || (keys.len() > 0 && !is_listed(key, keys) && leads_on(doc.objs, doc.objs.dict_value(h, i), 0))) {
             c.left_private = true
+            continue
+        }
+        // the tags do not come along
+        if c.strict && role == ROLE_PLACE && same_bytes(key, "SD") {
             continue
         }
         // an article runs through the document
@@ -634,6 +645,7 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
     }
     let place = doc.resolve(value)
     let kind = doc.objs.kind(place)
+    c.role = ROLE_PLAIN
     if kind == .Array && doc.objs.kind(doc.objs.item(place, 0)) == .Int {
         let page = c.page_of_place(doc, place)
         if page != 0 {
@@ -657,6 +669,9 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
         put_string(mut out, doc.objs.bytes(place))
         return
     }
+    if kind == .Dict && doc.objs.lookup(place, "D") != 0 {
+        c.role = ROLE_PLACE
+    }
     c.value(mut w, mut doc, value, mut out)
 }
 
@@ -673,6 +688,24 @@ priv fn Copier.is_foreign(c: Copier, mut doc: Document, h: u32, num: u32, role: 
 
 /// The keys of annotations and form fields (ISO 32000-2, §12.5, §12.7 and §13).
 const NOTE_KEYS: str = "Type Subtype Rect Contents P NM M F AP AS Border C StructParent OC AF ca CA BM Lang A PA H QuadPoints BS T Popup RC CreationDate IRT Subj RT IT ExData Open Name State StateModel DA Q DS CL BE RD LE L LL LLE Cap IC LLO CP Measure CO Vertices Path InkList RO OverlayText Repeat Sy Parent FS Sound Movie MK AA FT Kids TU TM Ff V DV MaxLen Opt TI I Lock SV FixedPrint MN 3DD 3DV 3DA 3DI 3DB RichMediaContent RichMediaSettings LastModified Version AnnotStates FontFauxing Dest Rotate PieceInfo"
+
+/// The keys that the standard gives to something with this role; nothing where others are not looked at. Programs link the
+/// members of a list with keys of their own, and one such key would bring all of them.
+priv fn standard_keys(role: u8) -> str {
+    if role == ROLE_NOTE {
+        NOTE_KEYS
+    } else if role == ROLE_BOOKMARK {
+        "Title Parent Prev Next First Last Count Dest A SE C F"
+    } else if role == ROLE_LAYER {
+        "Type Name Intent Usage Event Category OCGs"
+    } else if role == ROLE_PLACE {
+        "D SD"
+    } else if role == ROLE_LABEL {
+        "Type S P St"
+    } else {
+        ""
+    }
+}
 
 /// Whether a value leads to other objects.
 priv fn leads_on(o: Objects, h: u32, depth: u64) -> bool {
