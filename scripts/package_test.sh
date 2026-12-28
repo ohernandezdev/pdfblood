@@ -71,7 +71,9 @@ test_one() {
 }
 
 failed=0
+downloaded=()
 for name in "${names[@]}"; do
+  docker image inspect "$(image_of "$name")" > /dev/null 2>&1 || downloaded+=("$(image_of "$name")")
   test_one "$name" > "$work/$name.log" 2>&1 &
   echo $! > "$work/$name.pid"
 done
@@ -79,6 +81,7 @@ for name in "${names[@]}"; do
   if wait "$(cat "$work/$name.pid")"; then result=ok; else result=FAILED; failed=1; fi
   echo "== $name on $arch: $result"
   cat "$work/$name.log"
-  if [ -z "$keep" ]; then docker rmi "pdfblood-test-$name:$arch" "$(image_of "$name")" > /dev/null 2>&1 || true; fi
+  [ -n "$keep" ] || docker rmi "pdfblood-test-$name:$arch" > /dev/null 2>&1 || true
 done
+[ -n "$keep" ] || [ ${#downloaded[@]} = 0 ] || docker rmi "${downloaded[@]}" > /dev/null 2>&1 || true
 exit $failed

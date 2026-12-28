@@ -47,10 +47,10 @@ python3 -I scripts/package_server.py "$work/release" "$port" &
 server=$!
 sleep 0.5
 python3 -m venv "$work/venv"
-"$work/venv/bin/pip" --disable-pip-version-check --quiet download --index-url "http://127.0.0.1:$port/simple/" --platform win_amd64 --only-binary :all: --dest "$work/got" pdfblood
+"$work/venv/bin/pip" --disable-pip-version-check --quiet --no-cache-dir download --index-url "http://127.0.0.1:$port/simple/" --platform win_amd64 --only-binary :all: --dest "$work/got" pdfblood
 same "$(ls "$work/got")" "pdfblood-$version-py3-none-win_amd64.whl" "pip on Windows takes the wheel"
 mkdir "$work/project"
-(cd "$work/project" && echo '{"private":true}' > package.json && npm install --silent --registry "http://127.0.0.1:$port/npm/" --os win32 --cpu x64 pdfblood)
+(cd "$work/project" && echo '{"private":true}' > package.json && npm install --silent --cache "$work/npm-cache" --registry "http://127.0.0.1:$port/npm/" --os win32 --cpu x64 pdfblood)
 same "$(ls "$work/project/node_modules")" $'pdfblood\npdfblood-win32-x64' "npm on Windows takes the package for it, and no other"
 
 # ---- install.ps1 ----

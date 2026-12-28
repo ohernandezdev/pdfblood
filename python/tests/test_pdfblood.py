@@ -366,6 +366,42 @@ class Test(unittest.TestCase):
             else:
                 os.environ["PDFBLOOD_BINARY"] = old
 
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for the program")
+    def test_program_that_fails(self) -> None:
+        """Whatever becomes of the program, the caller gets an exception and can go on."""
+        first = '{"file":"a","page":1,"result":"one","error":null}'
+        limit = '{"file":"a","page":null,"result":null,"error":{"code":"limit_exceeded","message":"too much"}}'
+        cases = {
+            "killed": (f"echo '{first}'; kill -9 $$", "internal_error"),
+            "half a line": (f"echo '{first}'; printf '{{\"file\":\"a\",\"pa'", "internal_error"),
+            "at its ceiling": (f"echo '{first}'; echo '{limit}'; exit 6", "limit_exceeded"),
+            "a fault it reports": (f"echo '{first}'; echo 'pdfblood: error[internal_error]: pdfblood itself failed on this file' >&2; exit 7", "internal_error"),
+            "nothing": ("exit 0", "internal_error"),
+        }
+        info = '{"encrypted":false,"page_count":3,"pages":[{"page":1,"width":1.0,"height":1.0,"rotation":0,"has_text":true}]}'
+        old = os.environ.get("PDFBLOOD_BINARY")
+        with tempfile.TemporaryDirectory() as folder:
+            program = pathlib.Path(folder, "pdfblood")
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            try:
+                for name, (script, code) in cases.items():
+                    with self.subTest(name):
+                        program.write_text(f"#!/bin/sh\nif [ $1 = info ]; then echo '{info}'; exit 0; fi\n{script}\n")
+                        program.chmod(0o755)
+                        with pdfblood.open(case("A1-statement.pdf")) as pdf:
+                            # Markdown reads on from the first page
+                            if name != "nothing":
+                                self.assertEqual(pdf.pages[0].extract_markdown(), "one")
+                            with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                                pdf.pages[1].extract_markdown()
+                            self.assertEqual(caught.exception.code, code)
+                            self.assertEqual(pdf.pages[0].width, 1.0)
+            finally:
+                if old is None:
+                    del os.environ["PDFBLOOD_BINARY"]
+                else:
+                    os.environ["PDFBLOOD_BINARY"] = old
+
     # ---- What is left behind ----
 
     def left(self) -> int:
