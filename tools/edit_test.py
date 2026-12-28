@@ -22,6 +22,8 @@ from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link, second_proce
 
 WORK = ROOT / "build" / "edit"
 failures = []
+# a new file takes Windows some 2 ms, with somebody looking for viruses in it, and some tests make thousands
+SLOWER = 4 if WINDOWS else 1
 
 
 def check(name, good, why=""):
@@ -418,11 +420,10 @@ def test_time():
         big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
     big.write("names.pdf")
     for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
-        # a new file takes Windows some 2 ms, with somebody looking for viruses in it
         begun = time.monotonic()
         r = run("split", name, "-o", f"time-{name}")
         took = time.monotonic() - begun
-        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < (9 if WINDOWS else 3), (r.returncode, took, r.stderr[-300:]))
+        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3 * SLOWER, (r.returncode, took, r.stderr[-300:]))
 
 
 def test_standard_input():
@@ -740,7 +741,7 @@ def test_many():
             begun = time.monotonic()
             r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
             took = time.monotonic() - begun
-            check(f"many {name}: {' '.join(args)}", r.returncode == 0 and took < (9 if WINDOWS else 3), (r.returncode, round(took, 1), r.stderr[-200:]))
+            check(f"many {name}: {' '.join(args)}", r.returncode == 0 and took < 3 * SLOWER, (r.returncode, round(took, 1), r.stderr[-200:]))
     for name, m in (("book", book_of), ("shared", shared)):
         m.write(f"many-{name}.pdf")
         if name == "shared":
@@ -749,7 +750,7 @@ def test_many():
             begun = time.monotonic()
             r = run("pages", "many-notes.pdf", "--keep", "z-1", "-o", "many.pdf", "--force")
             took, size = time.monotonic() - begun, (WORK / "many.pdf").stat().st_size
-            check("many shared: pages", r.returncode == 0 and took < 5 and size < 6_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
+            check("many shared: pages", r.returncode == 0 and took < 5 * SLOWER and size < 6_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
             for i in range(2000):
                 m.bodies[f"p{i}"] = (m.bodies[f"p{i}"][0].replace("/Annots{notes}", ""), None)
             m.write("many-shared.pdf")
@@ -758,12 +759,12 @@ def test_many():
             r = run(args[0], f"many-{name}.pdf", *args[1:], "-o", f"many-{name}" if args[0] == "split" else "many.pdf", "--force")
             took = time.monotonic() - begun
             size = 0 if args[0] == "split" or r.returncode else (WORK / "many.pdf").stat().st_size
-            check(f"many {name}: {args[0]}", r.returncode == 0 and took < 5 and size < 5_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
+            check(f"many {name}: {args[0]}", r.returncode == 0 and took < 5 * SLOWER and size < 5_000_000, (r.returncode, round(took, 1), size, r.stderr[-200:]))
         shutil.rmtree(WORK / f"many-{name}", ignore_errors=True)
     # the same file, and the same range, over and over
     begun = time.monotonic()
     r = run("split", "a.pdf", "--ranges", ",".join(["1"] * 3000), "-o", "ranges-many")
-    check("many equal ranges", len(os.listdir(WORK / "ranges-many")) == 3000 and time.monotonic() - begun < 5, r.stderr[-200:])
+    check("many equal ranges", len(os.listdir(WORK / "ranges-many")) == 3000 and time.monotonic() - begun < 5 * SLOWER, r.stderr[-200:])
 
 
 def test_one_file():
