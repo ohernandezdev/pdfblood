@@ -1134,13 +1134,17 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
     let repeats_head = false
     let repeats_foot = false
     let old_insets = l.insets.len()
+    // where borders collapse, what the table has of its outer ones comes along with a head or a foot
+    let collapsed = l.boxes[b.to_u64()].edges != 0
+    let edge_top = if collapsed { frame.top() } else { 0.0 }
+    let edge_bottom = if collapsed { frame.down() - frame.top() } else { 0.0 }
     if ask.paged {
         // a head that takes much of the page is not worth repeating
         let page = l.sheets[l.sheet_at(s, ask.y + top)].height
         repeats_head = head > 0 && head < rows && head_h * 4.0 <= page
         repeats_foot = foot > 0 && foot < rows && foot_h * 4.0 <= page
         if repeats_head || repeats_foot {
-            l.insets.push(Inset { outer: ask.inset, top: if repeats_head { head_h } else { 0.0 }, bottom: if repeats_foot { foot_h } else { 0.0 }, from: ask.y + top })
+            l.insets.push(Inset { outer: ask.inset, top: if repeats_head { head_h + edge_top } else { 0.0 }, bottom: if repeats_foot { foot_h + edge_bottom } else { 0.0 }, from: ask.y + top })
             ask.inset = (l.insets.len() - 1).to_u32()
         }
     }
@@ -1377,9 +1381,9 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         l.put(f, left, tops[from])
         if repeats_head && group == plan.head {
             repeats_head = !broken
-            l.put_again(s, f, left, plan.gap_y, ask.y, tops[from], bottoms[rows - 1], given.inset, true, tops, bottoms)
+            l.put_again(s, f, left, plan.gap_y, edge_top, ask.y, tops[from], bottoms[rows - 1], given.inset, true, tops, bottoms)
         } else if repeats_foot && group == plan.foot {
-            l.put_again(s, f, left, plan.gap_y, ask.y, tops[head], tops[from], given.inset, false, tops, bottoms)
+            l.put_again(s, f, left, plan.gap_y, edge_bottom, ask.y, tops[head], tops[from], given.inset, false, tops, bottoms)
         }
         from = i + 1
     }
@@ -1414,8 +1418,9 @@ pub fn Layout.put_columns(mut l: Layout, s: Styles, plan: TablePlan, widths: Vec
     }
 }
 
-/// Puts the head `f` at the top, or the foot at the bottom, of every page that the rows between `y0` and `y1` run over.
-pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, strip: f64, y0: f64, y1: f64, inset: u32, head: bool, tops: Vec<f64>, bottoms: Vec<f64>) {
+/// Puts the head `f` at the top, or the foot at the bottom, of every page that the rows between `y0` and `y1` run over, `edge` away
+/// from its end.
+pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, edge: f64, strip: f64, y0: f64, y1: f64, inset: u32, head: bool, tops: Vec<f64>, bottoms: Vec<f64>) {
     let first = l.sheet_at(s, strip + y0)
     let last = l.sheet_at(s, strip + y1 - CLOSE * 4.0)
     if last <= first {
@@ -1429,7 +1434,7 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
         }
         let y = 0.0
         if head {
-            y = l.sheet_start(page, inset) - strip
+            y = l.sheet_start(page, inset) - strip + edge
         } else {
             // under the last row of the page
             let sheet = l.sheets[page]
@@ -1437,10 +1442,10 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
             while r + 1 < bottoms.len() && bottoms[r + 1] <= end + CLOSE {
                 r += 1
             }
-            let room = l.page_end(s, sheet.top, inset) - strip - of.h - gap
+            let room = l.page_end(s, sheet.top, inset) - strip - of.h - gap - edge
             let under = bottoms[r] + gap
             // a row that is cut here fills the page down to the foot
-            let cut = r + 1 < tops.len() && tops[r + 1] < end - of.h - gap
+            let cut = r + 1 < tops.len() && tops[r + 1] < end - of.h - gap - edge
             y = if r + 1 < bottoms.len() && !cut && bottoms[r] > sheet.top - strip && under <= room + CLOSE && l.sheet_at(s, strip + bottoms[r] + CLOSE * 4.0) == page { under } else { room }
         }
         let g = l.close(l.stack.len(), Frag { kind: .Again, of: of.of, w: of.w, h: of.h, a: f })
