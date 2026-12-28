@@ -391,6 +391,10 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
         if own == .Avoid {
             out = .Avoid
         }
+        if box.flags & LAY_COLUMNS != 0 && l.column_heights.len() == 0 {
+            // what is asked for inside of columns is about them, not about the page around
+            break
+        }
         if box.kind == .Flex && box.flags & (LAY_FLOAT | LAY_OUT) == 0 {
             // items beside each other begin and end together, so what any of them asks for holds for the row
             let it = s.item(st)
@@ -1054,6 +1058,12 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         let moved = relative_shift(s, st, ask.room, ask.tall, rtl)
         l.put(out.frag, frame.left() + x + moved.w, frame.top() + y + moved.h)
         let f = l.frags[out.frag.to_u64()]
+        if box.flags & LAY_ROOT != 0 && l.pieces.len() > 0 {
+            for k in std.mem.take(mut l.pieces) {
+                l.put(k.frag, frame.left() + k.x.to_f64() + moved.w, frame.top() + y + k.y + moved.h)
+            }
+            f.h = l.pieces_high
+        }
         if out.through && top.through {
             // nothing of it stands between what is above and below
             state.margin = state.margin.and(top.margin)
@@ -1095,6 +1105,78 @@ pub struct SetDown {
     y: f64
 }
 
+/// A box beside floats goes on over the end of a page. On the pages that the floats do not reach it stands where there is room, and
+/// one that `widens` gets the width there as well.
+priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: Within, set: SetDown, rtl: bool, widens: bool) -> SetDown {
+    let m = plain_margins(s, l.style(s, c), own.room)
+    // the strip against the coordinates of the flow
+    let shift = within.y + set.y - own.y
+    let first = l.sheet_at(s, own.y)
+    let f = set.frag
+    let narrow = l.wide(f)
+    let last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+    let wider: f64 = 0.0
+    let again = widens
+    let from = last + 1
+    for p in first + 1..last + 1 {
+        let (low, high) = l.free_at_top(within, own, p, shift, m)
+        if high - low > narrow + CLOSE && wider == 0.0 {
+            wider = high - low - narrow
+            from = p
+        }
+    }
+    if widens && wider > 0.0 && !l.widening && !l.has_columns(s, c) {
+        // its content is laid out once more: the first pages count as narrower than those after them
+        let widths: Vec<f64> = []
+        for p in first..from {
+            widths.push(l.sheets[p].width)
+            l.sheets[p].width = l.sheets[p].width - wider
+        }
+        l.widening = true
+        f = l.lay(s, c, Ask { w: UNSET, room: narrow + m.across(), follows: true, shrink: false, ..own })
+        l.widening = false
+        l.push = false
+        for p in first..from {
+            if p < l.sheets.len() {
+                l.sheets[p].width = widths[p - first]
+            }
+        }
+        last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+    } else {
+        again = false
+    }
+    if last == first {
+        return SetDown { frag: f, ..set }
+    }
+    let high_all = l.high(f)
+    let found: Vec<Piece> = []
+    l.split(f, 0.0, own.y, last + 1, 0, mut found)
+    let head = set
+    for x in found {
+        let at = set.x
+        if x.column > first {
+            let (low, high) = l.free_at_top(within, own, x.column, shift, m)
+            if again && x.column >= from {
+                l.frags[x.kid.frag.to_u64()].w = (narrow + wider).to_f32()
+            }
+            at = if rtl { high - l.wide(x.kid.frag) } else { low }
+        }
+        if x.column == first {
+            head = SetDown { frag: x.kid.frag, x: at, y: set.y }
+        } else {
+            l.pieces.push(Kid { frag: x.kid.frag, x: at.to_f32(), y: x.kid.y - own.y })
+        }
+    }
+    l.pieces_high = high_all
+    head
+}
+
+/// Between where and where floats leave room at the top of page `p`, against the content box around, margins taken off.
+priv fn Layout.free_at_top(l: Layout, within: Within, own: Ask, p: u64, shift: f64, m: Sides) -> (f64, f64) {
+    let (low, high) = l.flows[within.flow].slot(l.sheet_start(p, own.inset) + shift, 0.0, within.x, within.x + own.room)
+    (std.f64.max(low - within.x, m.left), std.f64.min(high - within.x, own.room - m.right))
+}
+
 /// A box with a flow of its own, among the children of a block: beside the floats if there is room, else below them.
 pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: Within, y: f64, rtl: bool, align: TextAlign) -> SetDown {
     let st = l.style(s, c)
@@ -1103,6 +1185,8 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
     let strip = ask.y - y
     let at = y
     let flow = within.flow
+    l.pieces.clear()
+    l.pieces_high = 0.0
     loop {
         let (low, high) = l.flows[flow].slot(within.y + at, 0.0, within.x, within.x + ask.room)
         let own = Ask { shrink: shrinks, y: strip + at, ..ask }
@@ -1143,6 +1227,9 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
                 let free = right - left - l.wide(f)
                 let auto = margins_of(s, st, ask.room)
                 let x = if !is_set(auto.left) && !is_set(auto.right) { left + snap(free / 2.0) } else if !is_set(auto.left) || rtl { right - l.wide(f) } else { left }
+                if ask.paged && l.frags[f.to_u64()].flags & FRAG_BROKEN != 0 {
+                    return l.past_floats(s, c, own, within, SetDown { frag: f, x, y: at }, rtl, !width && kind == .Block)
+                }
                 return SetDown { frag: f, x, y: at }
             }
         }
