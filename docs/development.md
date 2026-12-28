@@ -7,7 +7,9 @@ scripts/build.sh          # writes ./pdfblood
 scripts/setup.sh          # Python packages for comparison and the public test files (pinned digests)
 scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
-scripts/package.sh        # writes the npm package, build/pdfblood-VERSION.tgz (see the script for what it needs)
+scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
+scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
+scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
 ```
 
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU

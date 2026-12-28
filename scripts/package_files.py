@@ -10,6 +10,7 @@ the same to the byte: no clock, user or path gets in.
   OUT/npm        pdfblood, and one package for each kind with only its program
   OUT/pypi       one wheel for each kind, and a source package that only says that there is no wheel
   OUT/homebrew, OUT/scoop, OUT/winget     what those need, with the addresses and checksums of the archives
+  OUT/commit     the commit it was made from
 """
 
 import base64
@@ -273,6 +274,7 @@ def make(programs_at: pathlib.Path, out: pathlib.Path, commit: str) -> None:
         shutil.rmtree(out)
     for folder in ("github", "npm", "pypi"):
         (out / folder).mkdir(parents=True)
+    (out / "commit").write_text(commit + "\n")
     sums = github(out / "github", kinds, programs, time)
     npm(out / "npm", kinds, programs, number)
     for kind in kinds:

@@ -86,7 +86,7 @@ def self_test() -> None:
 def main() -> None:
     self_test()
     files: dict[str, bytes] = {}
-    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.md", "skills", "npm", "python", "packaging", "scripts/install.*", "scripts/package*", "third_party"], cwd=ROOT, capture_output=True, check=True)
+    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.md", "skills", "npm", "python", "packaging", "scripts/install.*", "scripts/package.sh", "scripts/package_files.py", "third_party"], cwd=ROOT, capture_output=True, check=True)
     for name in listed.stdout.decode().split("\0"):
         if name and (ROOT / name).is_file():
             files[name] = (ROOT / name).read_bytes()
