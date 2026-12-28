@@ -888,9 +888,9 @@ pub fn Layout.captions(mut l: Layout, s: Styles, b: u32, ask: Ask, w: f64, from:
                     return y
                 }
                 l.push = false
-                y = l.next_start(s, ask.y + y, ask.inset) - ask.y - m.top
-                f = l.lay(s, c, Ask { room: w, paged: ask.paged, y: ask.y + y + m.top, inset: ask.inset })
-                l.push = false
+                let (g, to) = l.lay_somewhere(s, c, Ask { room: w, paged: ask.paged, y: l.next_start(s, ask.y + y, ask.inset), inset: ask.inset })
+                f = g
+                y = to - ask.y - m.top
             }
             let moved = relative_shift(s, st, w, UNSET, false)
             l.put(f, place_across(s, st, l.wide(f), w, s.texts[box.text.to_u64()].rtl, .Start) + moved.w, y + m.top + moved.h)
@@ -1110,6 +1110,18 @@ pub fn Layout.set_cell(mut l: Layout, s: Styles, cell: CellPlan, w: f64, h: f64,
     l.fit_cell(s, cell.box, f, high, base, ask.paged && y + high > l.page_end(s, y, ask.inset) + CLOSE)
 }
 
+/// The same for a cell that wants to begin on the next page and may not: it stays, and what has no room goes on there inside of it.
+priv fn Layout.keep_cell(mut l: Layout, s: Styles, cell: CellPlan, w: f64, h: f64, base: f64, ask: Ask, y: f64) -> u32 {
+    l.push = false
+    let old = l.hold_between(y, y)
+    let f = l.set_cell(s, cell, w, h, base, ask, y)
+    let _ = l.hold_between(old.0, old.1)
+    if std.mem.replace(mut l.push, false) {
+        return l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: w, w, bare: true }), h, base, false)
+    }
+    f
+}
+
 /// Places the rows from `top` on, and puts the groups on the stack. Returns where the last gap ends.
 pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widths: Vec<f64>, lefts: Vec<f64>, heights: RowHeights, given: Ask, top: f64, w: f64, frame: Frame) -> f64 {
     let ask = given
@@ -1303,7 +1315,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                     wants = true
                     break
                 }
-                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), h, heights.base[r], false)
+                f = l.keep_cell(s, cell, cw, h, heights.base[r], own, ask.y + y)
             }
             if s.texts[l.boxes[row.box.to_u64()].text.to_u64()].collapse {
                 l.frags.push(Frag { h, ..l.frags[f.to_u64()] })
@@ -1353,11 +1365,17 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
                 let cw = span_width(widths, cell, plan.gap_x)
                 let g = l.set_cell(s, cell, cw, y - x.y, heights.base[cell.row.to_u64()], own, ask.y + x.y)
                 if l.push {
-                    l.push = false
-                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw, bare: true }), y - x.y, UNSET, false)
+                    g = l.keep_cell(s, cell, cw, y - x.y, UNSET, own, ask.y + x.y)
                 }
                 let holder = l.frags[made[cell.row.to_u64()].to_u64()]
                 l.kids[(holder.first + x.kid).to_u64()].frag = g
+                // its row reaches as far down as it does, and over the pages that it goes over
+                let of = made[cell.row.to_u64()].to_u64()
+                let low = l.frags[g.to_u64()].reach
+                l.frags[of].reach = std.f64.max(l.frags[of].reach, low)
+                if ask.paged && (l.frags[g.to_u64()].flags & FRAG_BROKEN != 0 || ask.y + x.y + low > l.page_end(s, ask.y + x.y, 0) + CLOSE) {
+                    l.frags[of].flags = l.frags[of].flags | FRAG_BROKEN
+                }
                 if l.high(g) > y - x.y + CLOSE {
                     let more = l.high(g) - (y - x.y)
                     l.frags[f.to_u64()].h += more

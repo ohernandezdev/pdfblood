@@ -171,6 +171,13 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
         f = g
         used = count
+        if std.mem.replace(mut l.push, false) {
+            // not even as high as its content is there room for it, as edges or what may not be cut need more: full columns then
+            let (h, all) = on_columns(mut l, s, b, shape.width, heights)
+            l.push = false
+            f = h
+            used = all
+        }
     }
     // the pieces, by column
     let pieces: Vec<Kid> = Vec.filled(used, Kid { frag: NO_PIECE, x: 0.0, y: 0.0 })
@@ -375,13 +382,18 @@ pub fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u64
     }
     // what sticks out of it goes on in the next columns as well
     let last = l.column_at(y + l.extent(f) - CLOSE, first, count)
-    if last > first && l.boxes[frag.of.to_u64()].flags & LAY_HOLDS != 0 {
-        l.holder_cut = true
-    }
     let mark = out.len()
     for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
         let k = l.kids[i]
         l.split(k.frag, k.x.to_f64(), y + k.y, count, if k.y >= 0.0 { first } else { 0 }, mut out)
+    }
+    // whatever its height says, no piece of what is in it is left out
+    for i in mark..out.len() {
+        first = std.num.min(first, out[i].column)
+        last = std.num.max(last, out[i].column)
+    }
+    if last > first && l.boxes[frag.of.to_u64()].flags & LAY_HOLDS != 0 {
+        l.holder_cut = true
     }
     // the pieces of the children by column, in their order
     let starts: Vec<u64> = Vec.filled(last - first + 2, 0)
@@ -405,7 +417,8 @@ pub fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u64
     }
     out.truncate(mark)
     for c in first..last + 1 {
-        let top = std.f64.max(l.sheets[c].top, y)
+        // a piece for something above the box or below it has no height of its own
+        let top = std.f64.max(l.sheets[c].top, std.f64.min(y, l.sheets[c].top + l.sheets[c].height))
         let end = if c + 1 == count { y + frag.h } else { std.f64.min(l.sheets[c].top + l.sheets[c].height, y + frag.h) }
         let old = l.stack.len()
         for i in starts[c - first]..starts[c - first + 1] {

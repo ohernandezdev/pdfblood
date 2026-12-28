@@ -519,6 +519,10 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
     } else {
         let basis = own.basis
         let v = if basis.kind == .Auto { l.asked_height(s, c, box.height, tall, frame) } else if basis.kind == .MaxContent { UNSET } else { l.asked_height(s, c, basis, tall, frame) }
+        if !l.endless && !is_set(tall) && basis.kind == .Fixed && basis.px == 0.0 && basis.part == 0.0 {
+            // on paper browsers show all of an item that begins with no height in a column without one
+            v = UNSET
+        }
         let w = l.column_item_width(s, x, room, wraps)
         x.cross = w
         let most = l.asked_height(s, c, box.max_height, tall, frame)
@@ -713,9 +717,9 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                             floor = back
                             continue
                         }
-                        y = l.next_start(s, strip + y, ask.inset) - strip
-                        f = l.lay(s, x.box, Ask { y: strip + y, ..own })
-                        l.push = false
+                        let (g, at) = l.lay_somewhere(s, x.box, Ask { y: l.next_start(s, strip + y, ask.inset), ..own })
+                        f = g
+                        y = at - strip
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)
@@ -783,7 +787,7 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                 if l.leaves_page(s, x.frag, strip + y, if crosses { foot } else { 0.0 }, ask.inset) && !push || forced {
                     let own = Ask { paged: true, y: strip + y, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
                     let old = l.high(x.frag)
-                    if x.y - line.at <= CLOSE && l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, strip + y, ask.inset) && strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE {
+                    if tries == 0 && x.y - line.at <= CLOSE && l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, strip + y, ask.inset) && strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE {
                         // it is stretched to the height of the line, and that may not be cut
                         push = true
                         l.wish = strip + y
@@ -793,15 +797,18 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                     let down = 0.0
                     if l.push {
                         l.push = false
-                        if x.y - line.at <= CLOSE {
+                        if tries == 0 && x.y - line.at <= CLOSE {
                             push = true
                             break
                         }
-                        // a margin keeps it from the start of the line: it goes over by itself, without that margin
-                        let to = l.next_start(s, own.y, ask.inset)
-                        down = to - own.y
-                        f = l.lay(s, x.box, Ask { y: to, ..own })
-                        l.push = false
+                        if x.y - line.at <= CLOSE {
+                            f = l.lay_here(s, x.box, own, x.frag)
+                        } else {
+                            // a margin keeps it from the start of the line: it goes over by itself, without that margin
+                            let (g, to) = l.lay_somewhere(s, x.box, Ask { y: l.next_start(s, own.y, ask.inset), ..own })
+                            f = g
+                            down = to - own.y
+                        }
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)

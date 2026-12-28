@@ -24,6 +24,8 @@ pub struct LayoutOptions {
     zoom: f64 = 1.0
     /// Only this element, in a box as large as the screen: HTML inside a drawing.
     part: u32 = 0
+    /// All text that is not seen is looked for in a layout without pages, not only what is in doubt.
+    strict: bool = false
 }
 
 /// Lays out one element in a box of its own. Returns its items, on one page that begins at its corner, and how many boxes it took.
@@ -54,6 +56,9 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         return l
     }
     l.built_at = std.perf.now_ns()
+    if options.part == 0 && (!l.endless || options.paint) {
+        l.begin_fates()
+    }
     l.find_canvas(doc, styles, root)
     l.mark_cuts(styles)
     if l.endless {
@@ -128,6 +133,14 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     }
     l.put_margins(mut p, doc.atoms, styles, mut fonts, mut notes)
     l.gather_pages(mut p, styles, mut notes)
+    l.tell_beyond(doc, p, mut notes)
+    if !l.endless && l.has_doubts(options.strict) {
+        // what is not seen without pages either is as the author wants it
+        let quiet = Notes {}
+        let sheet = l.sheets[0]
+        let other = lay_out_with(doc, styles, images, mut fonts, mut quiet, LayoutOptions { screen_width: sheet.width, screen_height: sheet.tall, paint: true, ..options })
+        l.tell_missing(doc, other, options.strict, mut notes)
+    }
     if p.full {
         notes.add(.Lost, "the document has too many pieces; the rest is left out", "", 0)
     }

@@ -23,6 +23,30 @@ pub struct Wrap {
     layer: bool
     area: Area
     style: u32
+    /// The box whose overflow it cuts off, if it is that.
+    of: u32 = 0
+    /// This one or one around it could be scrolled on a screen.
+    scrolls: bool = false
+    /// What shows inside of it and of those around it, against the same corner as `area`.
+    x0: f64 = -1.0e30
+    y0: f64 = -1.0e30
+    x1: f64 = 1.0e30
+    y1: f64 = 1.0e30
+    /// It is, or stands in, something that is not seen at all, or something turned or moved.
+    dark: bool = false
+    turned: bool = false
+    /// Some box that cuts off its overflow goes over pages or is a piece; and the page of the innermost one.
+    parted: bool = false
+    page: u64 = 0
+}
+
+/// Text in boxes that a reader could only see by scrolling them.
+pub struct Beyond {
+    boxes: Map<u32, bool> = Map.new()
+    /// The first such box, its page, and the first word that does not come out.
+    first: u32 = 0
+    page: u64 = 0
+    text: str = ""
 }
 
 /// A positioned box, or another one with a stacking context, waiting for its turn.
@@ -59,6 +83,9 @@ priv const MOST_ITEMS: u64 = 5_000_000
 priv const HIGH_LETTER: f64 = 0.74
 priv const LOW_LETTER: f64 = 0.2
 
+/// More than any page is high.
+priv const OPEN_REACH: f64 = 100_000.0
+
 pub struct PagePainter {
     puts: Vec<Put> = []
     wraps: Vec<Wrap> = []
@@ -77,6 +104,8 @@ pub struct PagePainter {
     order: u8 = 2
     /// `Put.shared` of what is painted now.
     shared: bool = false
+    beside: Beyond = Beyond {}
+    below: Beyond = Beyond {}
 }
 
 /// Where something is painted.
@@ -130,10 +159,25 @@ pub fn Layout.page_of(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, y
     if p.page >= 0 { p.page.to_u64() } else { std.num.max(l.sheet_at(s, std.f64.max(y, 0.0)), at.least) }
 }
 
+/// The same for something from `y` to `end`: when all of it was pulled up over the start of that page, by a negative margin for
+/// instance, it is on the page before.
+priv fn Layout.page_from(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, y: f64, end: f64) -> u64 {
+    let page = l.page_of(mut p, s, at, y)
+    if p.page < 0 && page > 0 && page < l.sheets.len() && end <= l.sheets[page].top + CLOSE && end > 0.0 {
+        return l.sheet_at(s, std.f64.max(y, 0.0))
+    }
+    page
+}
+
 /// Appends an item to a page, inside the clips and layers of `wrap`.
 pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
     if p.puts.len() >= MOST_ITEMS {
         p.full = true
+        return
+    }
+    let w = p.wraps[wrap.to_u64()]
+    if p.page < 0 && (p.origins[page].top >= w.y1 || p.origins[page].end <= w.y0) {
+        // nothing of the page shows inside of these clips: such an item would only make an empty page
         return
     }
     if p.open[page] != wrap {
@@ -209,7 +253,8 @@ pub fn PagePainter.turn(mut p: PagePainter, page: u64, wrap: u32) {
 }
 
 pub fn PagePainter.wrap(mut p: PagePainter, outer: u32, layer: bool, area: Area, style: u32) -> u32 {
-    p.wraps.push(Wrap { outer, depth: p.wraps[outer.to_u64()].depth + 1, layer, area, style })
+    p.wraps.push(Wrap { outer, layer, area, style, of: 0, ..p.wraps[outer.to_u64()] })
+    p.wraps[p.wraps.len() - 1].depth += 1
     (p.wraps.len() - 1).to_u32()
 }
 
@@ -231,7 +276,7 @@ priv fn whole_line(at: f64, width: f32) -> f64 {
 
 /// Paints the border box `area` in one piece for each page.
 pub fn Layout.put_box(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, area: Area, style: u32, node: u32, open: u8) {
-    let first = l.page_of(mut p, s, at, area.y)
+    let first = l.page_from(mut p, s, at, area.y, area.y + area.h)
     let y = area.y
     let end = area.y + area.h
     let page = first
@@ -359,10 +404,25 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
     } else if box.kind == .Group && box.flags & (LAY_HEAD | LAY_FOOT) != 0 {
         out.cut = NO_CUT
     }
-    if box.style != 0 && box.flags & LAY_ROOT != 0 && box.kind != .Picture {
+    if box.style != 0 && box.kind != .Picture {
         if l.cuts_overflow(s, frag.of) {
             let e = l.frame(s, frag.of, UNSET).border
-            out.wrap = p.wrap(at.wrap, false, Area { x: at.x + e.left, y: at.y + e.top, w: std.f64.max(frag.w.to_f64() - e.across(), 0.0), h: std.f64.max(frag.h - e.down(), 0.0) }, box.style)
+            let area = Area { x: at.x + e.left, y: at.y + e.top, w: std.f64.max(frag.w.to_f64() - e.across(), 0.0), h: std.f64.max(frag.h - e.down(), 0.0) }
+            // a piece of a box cuts nothing off where the box goes on
+            if frag.flags & FRAG_OPEN_TOP != 0 {
+                area.y -= OPEN_REACH
+                area.h += OPEN_REACH
+            }
+            if frag.flags & FRAG_OPEN_BOTTOM != 0 {
+                area.h += OPEN_REACH
+            }
+            out.wrap = p.wrap(at.wrap, false, area, box.style)
+            let st = s.list[box.style.to_u64()]
+            p.wraps[out.wrap.to_u64()].of = frag.of
+            let page = if p.page >= 0 { 0 } else { l.sheet_at(s, std.f64.max(area.y, 0.0)) }
+            let parted = frag.flags & (FRAG_BROKEN | FRAG_OPEN_TOP | FRAG_OPEN_BOTTOM) != 0 || l.is_over(p, s, frag, at.y)
+            let w = p.wraps[out.wrap.to_u64()]
+            p.wraps[out.wrap.to_u64()] = Wrap { of: frag.of, page, parted: w.parted || parted || at.wrap != 0 && w.page != page, scrolls: w.scrolls || st.overflow_x is .Auto | .Scroll || st.overflow_y is .Auto | .Scroll, x0: std.f64.max(w.x0, area.x), y0: std.f64.max(w.y0, area.y), x1: std.f64.min(w.x1, area.x + area.w), y1: std.f64.min(w.y1, area.y + area.h), ..w }
         }
     }
     out
@@ -380,10 +440,13 @@ pub fn Layout.mark_cuts(mut l: Layout, s: Styles) {
 /// Whether what sticks out of a box is not shown.
 pub fn Layout.cuts_overflow(l: Layout, s: Styles, b: u32) -> bool {
     let box = l.boxes[b.to_u64()]
-    if box.style == 0 || box.flags & LAY_ROOT == 0 || box.kind == .Picture || box.parent == 0 {
+    if box.style == 0 || box.kind == .Picture || box.parent == 0 {
         return false
     }
     let st = s.list[box.style.to_u64()]
+    if box.flags & LAY_ROOT == 0 && !(st.overflow_x == .Clip && st.overflow_y == .Clip && box.node != 0) {
+        return false
+    }
     !(st.overflow_x == .Visible && st.overflow_y == .Visible) && !l.passes_overflow(s, b)
 }
 
@@ -412,6 +475,13 @@ pub fn Layout.paint_context(mut l: Layout, mut p: PagePainter, s: Styles, f: u32
             let g = s.ground(st)
             if g.opacity < 1.0 || g.transform_count > 0 {
                 at.wrap = p.wrap(at.wrap, true, Area { x: at.x, y: at.y, w: frag.w.to_f64(), h: frag.h }, box.style)
+                let w = p.wraps[at.wrap.to_u64()]
+                w.dark = w.dark || g.opacity <= 0.0
+                if g.transform_count > 0 {
+                    // places outside of it say nothing about those inside
+                    w = Wrap { turned: true, x0: -1.0e30, y0: -1.0e30, x1: 1.0e30, y1: 1.0e30, ..w }
+                }
+                p.wraps[at.wrap.to_u64()] = w
             }
         }
     }
@@ -661,7 +731,7 @@ pub fn Layout.paint_inline(mut l: Layout, mut p: PagePainter, s: Styles, frag: F
     }
     let has = frag.b.to_u8()
     let open: u8 = (if has & SIDE_LEFT == 0 { SIDE_LEFT } else { 0 }) | if has & SIDE_RIGHT == 0 { SIDE_RIGHT } else { 0 }
-    let page = l.page_of(mut p, s, at, at.y)
+    let page = l.page_from(mut p, s, at, at.y, at.y + frag.h)
     let o = l.origin(mut p, s, page)
     let base = if p.page >= 0 { 0.0 } else { o.top }
     l.put_over(mut p, s, at, page, area.y + area.h, Item.Box { rect: whole_rect(area.x + o.x, area.y - base + o.y, area.w, area.h), style: i.style, node: i.node, open, whole: 0.0, before: 0.0 })
@@ -721,7 +791,8 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
     let style = s.texts[run.text.to_u64()]
     let size = run.size.to_f64()
     let strip = at.y + frag.base.to_f64()
-    let first = l.page_of(mut p, s, at, if at.whole { std.f64.max(at.y, strip - size * HIGH_LETTER) } else { at.y } + CLOSE)
+    // the ends of letters that hang into the page do not keep a line there
+    let first = l.page_from(mut p, s, at, if at.whole { std.f64.max(at.y, strip - size * HIGH_LETTER) } else { at.y } + CLOSE, strip)
     let last = first
     if at.whole && p.page < 0 {
         // a line on the edge: this page shows its upper part, the next one the rest
@@ -734,6 +805,12 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
             let _ = l.sheet_at(s, end)
             last += 1
         }
+    }
+    l.judge(mut p, s, frag, at, first, last)
+    let w = p.wraps[at.wrap.to_u64()]
+    if at.y >= w.y1 || at.y + frag.h <= w.y0 || at.x >= w.x1 || at.x + frag.w.to_f64() <= w.x0 {
+        // cut off as a whole: a reader would find words that nobody sees
+        return
     }
     let st = s.list[i.style.to_u64()]
     let none: (u32, u32, u32) = (0, 0, 0)
@@ -764,6 +841,296 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
         }
     }
     p.shared = false
+}
+
+/// Makes room for what becomes of each glyph.
+pub fn Layout.begin_fates(mut l: Layout) {
+    l.fate = Vec.filled(l.out.glyphs.len(), FATE_NONE)
+    for face in l.faces {
+        if face.dots != 0 {
+            let run = l.out.runs[(face.dots - 1).to_u64()]
+            l.set_fate(run.first, run.last, FATE_SEEN)
+        }
+    }
+}
+
+/// The glyphs from `a` to `b` came at least this far.
+pub fn Layout.set_fate(mut l: Layout, a: u32, b: u32, fate: u8) {
+    // the margin boxes of the pages come later and are not counted
+    for i in a.to_u64()..std.num.min(b.to_u64(), l.fate.len()) {
+        if l.fate[i] < fate {
+            l.fate[i] = fate
+        }
+    }
+}
+
+/// Notes what becomes of the text `frag`, which is painted on the pages from `first` to `last`.
+priv fn Layout.judge(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, first: u64, last: u64) {
+    let run = l.out.runs[frag.run.to_u64()]
+    let style = s.texts[run.text.to_u64()]
+    let w = p.wraps[at.wrap.to_u64()]
+    if style.hidden || style.color & 0xff == 0 || w.dark {
+        l.set_fate(frag.a, frag.b, FATE_SEEN)
+        return
+    }
+    if w.scrolls && l.note_beyond(mut p, s, frag, at) {
+        l.set_fate(frag.a, frag.b, FATE_SEEN)
+        return
+    }
+    if frag.a.to_u64() >= l.fate.len() {
+        return
+    }
+    let half = run.size.to_f64() / 2.0
+    let line = at.y + frag.base.to_f64()
+    let clear = line > w.y0 && line - half < w.y1
+    // without pages, what was moved above the first one is not seen either
+    let on_page = w.turned || l.endless && line > 0.0
+    for page in first..last + 1 {
+        if on_page || l.endless {
+            break
+        }
+        let sheet = l.sheets[std.num.min(page, l.sheets.len() - 1)]
+        let top = if p.page >= 0 { 0.0 } else { sheet.top }
+        // a line on the edge is on both pages: together they show it
+        on_page = std.f64.min(line, std.f64.min(top + sheet.height, w.y1)) > std.f64.max(line - half, std.f64.max(top, w.y0))
+    }
+    let x0 = w.x0
+    let x1 = w.x1
+    if !w.turned {
+        x0 = std.f64.max(x0, 0.0)
+        x1 = std.f64.min(x1, l.sheets[std.num.min(first, l.sheets.len() - 1)].width)
+    }
+    if clear && on_page && at.x >= x0 - half && at.x + frag.w.to_f64() <= x1 + half {
+        l.set_fate(frag.a, frag.b, FATE_SEEN)
+        return
+    }
+    let fixed = p.page >= 0
+    let cut = if !fixed && (clear && !on_page || w.parted || w.of_page(first)) { FATE_DOUBT } else { FATE_CUT }
+    if !clear || !on_page {
+        // a fixed box off the sheet was put there
+        l.set_fate(frag.a, frag.b, if fixed && clear { FATE_BESIDE } else { cut })
+        return
+    }
+    // glyph by glyph; those of text from right to left are stored from its right end
+    let back = run.level & 1 == 1
+    let x = if back { at.x + frag.w.to_f64() } else { at.x }
+    for i in frag.a..frag.b {
+        let g = l.out.glyphs[i.to_u64()]
+        let wide = g.advance.to_f64() + if g.flags & GLYPH_SPACE != 0 { frag.more.to_f64() } else { 0.0 }
+        let middle = if back { x - wide / 2.0 } else { x + wide / 2.0 }
+        x += if back { 0.0 - wide } else { wide }
+        l.set_fate(i, i + 1, if middle >= x0 - half && middle <= x1 + half { FATE_SEEN } else { FATE_BESIDE })
+    }
+}
+
+/// The innermost box that cuts off its overflow begins on another page than this.
+priv fn Wrap.of_page(w: Wrap, page: u64) -> bool {
+    w.y0 > -1.0e29 && w.page != page
+}
+
+/// Some letter was not seen, and it may be because of the pages. With `strict` also what seems to be as the author wants it.
+pub fn Layout.has_doubts(l: Layout, strict: bool) -> bool {
+    for i in 0..l.fate.len() {
+        let f = l.fate[i]
+        if f != FATE_SEEN && f != FATE_BESIDE && (strict || f != FATE_CUT) && l.out.glyphs[i].flags & (GLYPH_SPACE | GLYPH_BLANK) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Tells the text that is on no page, but is seen in `other`, the same document without pages. Whatever loses it is no wish of the
+/// author: this stands under all that breaks pages, so that nothing is lost there in silence.
+pub fn Layout.tell_missing(mut l: Layout, doc: Doc, other: Layout, strict: bool, mut notes: Notes) {
+    let count = std.num.min(l.fate.len(), other.fate.len())
+    for r in 0..l.out.runs.len() {
+        let run = l.out.runs[r]
+        for i in run.first.to_u64()..std.num.min(run.last.to_u64(), count) {
+            if l.fate[i] == FATE_SEEN || l.fate[i] == FATE_BESIDE || l.fate[i] == FATE_CUT && !strict || other.fate[i] != FATE_SEEN || l.out.glyphs[i].flags & (GLYPH_SPACE | GLYPH_BLANK) != 0 {
+                continue
+            }
+            l.missing += 1
+            l.missing_as = if l.missing == 1 { l.fate[i] } else { l.missing_as }
+            if l.missing > 1 {
+                continue
+            }
+            let end = i
+            while end < run.last.to_u64() && l.out.glyphs[end].flags & (GLYPH_SPACE | GLYPH_BLANK) == 0 {
+                end += 1
+            }
+            let from = l.out.glyphs[i].at
+            let to = if end < run.last.to_u64() { l.out.glyphs[end].at } else { run.to }
+            let word = if from < to { pdfblood.quoted(std.text.from_utf8_lossy(l.out.text.view_of()[from.to_u64()..to.to_u64()])) } else { "''" }
+            let line: u32 = 0
+            for x in l.inlines {
+                if x.kind == .Text && x.at <= from && from < x.to {
+                    line = doc.node(x.node).line
+                    break
+                }
+            }
+            notes.add(.Lost, "text is missing where a page ends, first $word", "", line)
+        }
+    }
+}
+
+/// Remembers the text `frag` when it lies where a reader could only get by scrolling a box: paper cannot do that. Not when it is cut
+/// off by a box that hides its overflow, as that is what the author wants, nor where no scrolling leads, above or before the box.
+priv fn Layout.note_beyond(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where) -> bool {
+    let run = l.out.runs[frag.run.to_u64()]
+    // the ink: without the blanks at both ends
+    let x = at.x
+    let x0 = FARTHEST
+    let x1 = 0.0 - FARTHEST
+    for i in frag.a.to_u64()..frag.b.to_u64() {
+        let g = l.out.glyphs[i]
+        let next = x + g.advance.to_f64() + if g.flags & GLYPH_SPACE != 0 { frag.more.to_f64() } else { 0.0 }
+        if g.flags & (GLYPH_SPACE | GLYPH_BLANK) == 0 {
+            x0 = std.f64.min(x0, x)
+            x1 = std.f64.max(x1, next)
+        }
+        x = next
+    }
+    if x1 <= x0 {
+        return false
+    }
+    let line = at.y + frag.base.to_f64()
+    // less than half a letter does not count
+    let half = run.size.to_f64() / 2.0
+    let face = l.faces[run.text.to_u64()]
+    let dots = face.dots != 0 && frag.run + 1 == face.dots
+    let found: u32 = 0
+    let rtl = false
+    let is_below = false
+    let edge = 0.0
+    // what is seen of the box that was found
+    let seen = Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let moved = false
+    let i = at.wrap
+    while i != 0 {
+        let w = p.wraps[i.to_u64()]
+        i = w.outer
+        let st = s.list[w.style.to_u64()]
+        if w.layer {
+            let g = s.ground(st)
+            if g.opacity <= 0.0 {
+                return false
+            }
+            // places outside of what is turned or moved say nothing about those inside
+            moved = moved || g.transform_count > 0
+            continue
+        }
+        if w.of == 0 || moved {
+            continue
+        }
+        let hides_x = st.overflow_x is .Hidden | .Clip
+        let hides_y = st.overflow_y is .Hidden | .Clip
+        if found != 0 {
+            // a box that is hidden as a whole hides what is in it
+            if hides_x {
+                let from = std.f64.max(seen.x, w.area.x)
+                seen.w = std.f64.min(seen.x + seen.w, w.area.x + w.area.w) - from
+                seen.x = from
+            }
+            if hides_y {
+                let from = std.f64.max(seen.y, w.area.y)
+                seen.h = std.f64.min(seen.y + seen.h, w.area.y + w.area.h) - from
+                seen.y = from
+            }
+            if seen.w <= 0.0 || seen.h <= 0.0 {
+                return false
+            }
+            continue
+        }
+        let left = x0 < w.area.x - half
+        let right = x1 > w.area.x + w.area.w + half || dots && st.overflow_x is .Auto | .Scroll
+        let above = line <= w.area.y
+        let under = line - half >= w.area.y + w.area.h
+        if !left && !right && !above && !under {
+            continue
+        }
+        rtl = s.texts[l.boxes[w.of.to_u64()].text.to_u64()].rtl
+        let beside = if rtl { left } else { right }
+        if above || !beside && !under || (left || right) && hides_x || under && hides_y {
+            return false
+        }
+        found = w.of
+        is_below = under
+        seen = w.area
+        edge = w.area.x + w.area.w + half
+    }
+    if found == 0 {
+        return false
+    }
+    let page = if p.page >= 0 { p.page.to_u64() } else { l.sheet_at(s, std.f64.max(if is_below { std.f64.max(seen.y + seen.h - half, seen.y) } else { at.y + CLOSE }, 0.0)) }
+    let into = if is_below { p.below.boxes.contains(found) } else { p.beside.boxes.contains(found) }
+    if into {
+        return true
+    }
+    let is_first = if is_below { p.below.first == 0 } else { p.beside.first == 0 }
+    let text: str = ""
+    if is_first && !dots {
+        // from the first word that is not whole
+        let from = frag.a.to_u64()
+        let x = at.x
+        for i in frag.a.to_u64()..frag.b.to_u64() {
+            let g = l.out.glyphs[i]
+            x += g.advance.to_f64()
+            if g.flags & (GLYPH_SPACE | GLYPH_BLANK) != 0 {
+                from = i + 1
+            } else if is_below || rtl || x > edge {
+                break
+            }
+        }
+        let end = from
+        while end < frag.b.to_u64() && l.out.glyphs[end].flags & (GLYPH_SPACE | GLYPH_BLANK) == 0 {
+            end += 1
+        }
+        if from < end {
+            let to = if end < run.last.to_u64() { l.out.glyphs[end].at } else { run.to }
+            let start = l.out.glyphs[from].at
+            text = if start < to { std.text.from_utf8_lossy(l.out.text.view_of()[start.to_u64()..to.to_u64()]) } else { "" }
+        }
+    }
+    if is_below {
+        p.below.boxes.insert(found, true)
+        if is_first {
+            p.below.first = found
+            p.below.page = page
+            p.below.text = text
+        }
+    } else {
+        p.beside.boxes.insert(found, true)
+        if is_first {
+            p.beside.first = found
+            p.beside.page = page
+            p.beside.text = text
+        }
+    }
+    true
+}
+
+/// Says once for each side what text was left out because paper cannot scroll.
+pub fn Layout.tell_beyond(l: Layout, doc: Doc, p: PagePainter, mut notes: Notes) {
+    l.tell_side(doc, p.beside, "beside", "'overflow: visible' in '@media print' or a wider page helps", mut notes)
+    l.tell_side(doc, p.below, "below", "'overflow: visible; height: auto; max-height: none' in '@media print' helps", mut notes)
+}
+
+priv fn Layout.tell_side(l: Layout, doc: Doc, b: Beyond, side: str, help: str, mut notes: Notes) {
+    if b.first == 0 {
+        return
+    }
+    // a box that no element makes is in one that an element makes
+    let at = b.first
+    while at != 0 && l.boxes[at.to_u64()].node == 0 {
+        at = l.boxes[at.to_u64()].parent
+    }
+    let line = if at != 0 { doc.node(l.boxes[at.to_u64()].node).line } else { 0 }
+    // letters that a message does not show are no help
+    let word = pdfblood.quoted(b.text)
+    let place = if word is "''" | "'?'" { "on page ${b.page + 1}" } else { "$word on page ${b.page + 1}" }
+    for _ in 0..b.boxes.len() {
+        notes.add(.Lost, "text $side a box that scrolls is not shown, as paper cannot scroll, first $place; $help", "", line)
+    }
 }
 
 pub fn Layout.put_decoration(mut l: Layout, mut p: PagePainter, s: Styles, page: u64, wrap: u32, d: Decoration, x: f64, line: f64, w: f64, which: u8) {
