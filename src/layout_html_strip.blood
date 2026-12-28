@@ -13,8 +13,8 @@ priv fn new_sheet(s: Styles, top: f64, name: u32, number: u64, blank: bool) -> P
     let frame = Frame { border: borders_of(s, s.list[page.style.to_u64()]), padding: paddings_of(s, s.list[page.style.to_u64()], page.width.to_f64()) }
     let width = page.width.to_f64() - page.margin[LEFT].to_f64() - page.margin[RIGHT].to_f64() - frame.across()
     let height = page.height.to_f64() - page.margin[TOP].to_f64() - page.margin[BOTTOM].to_f64() - frame.down()
-    // whole pixels, as browsers have them: a line that just fits there then fits here
-    PageSheet { top, width: std.f64.max(std.f64.ceil(bounded(width) - 0.001), LEAST_AREA), height: std.f64.max(std.f64.floor(bounded(height) + 0.001), LEAST_AREA), name, blank }
+    // whole pixels, as browsers have them: a line or a box as high as the page that just fits there then fits here
+    PageSheet { top, tall: std.f64.max(std.f64.floor(bounded(height) + 0.001), LEAST_AREA), width: std.f64.max(std.f64.ceil(bounded(width) - 0.001), LEAST_AREA), height: std.f64.max(std.f64.ceil(bounded(height) - 0.001), LEAST_AREA), name, blank }
 }
 
 /// The sheet number `at`, from 0: a page, or a column.
@@ -38,6 +38,20 @@ pub fn Layout.sheet_at(mut l: Layout, s: Styles, place: f64) -> u64 {
         // back: rare, so any search will do
         let low: u64 = 0
         let high = at
+        while low + 1 < high {
+            let mid = (low + high) / 2
+            if l.sheets[mid].top > y + CLOSE {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+        at = low
+    }
+    if y + CLOSE >= l.sheets[at].top + l.sheets[at].height && at + 2 < l.sheets.len() && l.sheets[at + 2].top <= y + CLOSE {
+        // far ahead: not page by page, a place at the end of a long strip may be asked for again and again
+        let low = at + 2
+        let high = l.sheets.len()
         while low + 1 < high {
             let mid = (low + high) / 2
             if l.sheets[mid].top > y + CLOSE {
@@ -74,10 +88,29 @@ pub fn Layout.page_end(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
     let end = sheet.top + sheet.height
     let i = inset
     while i != 0 {
-        end -= l.insets[i.to_u64()].bottom
+        let x = l.insets[i.to_u64()]
+        if !is_set(x.only) || x.only >= sheet.top - CLOSE && x.only < sheet.top + sheet.height {
+            end -= x.bottom
+        }
         i = l.insets[i.to_u64()].outer
     }
     end
+}
+
+/// An inset for laying out a box once more that ends at `y`, so that the last of it goes to the next page with all that has to
+/// stay with it. 0 when that is being done already for a box around: each level doing it again would take exponential time.
+pub fn Layout.shorten_page(mut l: Layout, s: Styles, y: f64, inset: u32) -> u32 {
+    let i = inset
+    while i != 0 {
+        if is_set(l.insets[i.to_u64()].only) {
+            return 0
+        }
+        i = l.insets[i.to_u64()].outer
+    }
+    let near = y - CLOSE * 8.0
+    let bottom = l.page_end(s, near, inset) - near
+    l.insets.push(Inset { outer: inset, top: 0.0, bottom, from: near, only: near })
+    (l.insets.len() - 1).to_u32()
 }
 
 /// Where content begins on the sheet `at`.
@@ -162,13 +195,22 @@ pub fn Layout.close(mut l: Layout, mark: u64, frag: Frag) -> u32 {
     let first = l.kids.len().to_u32()
     let count = (l.stack.len() - mark).to_u32()
     let reach = frag.h
+    // only strips of columns are cut later, and only long ones are worth the search
+    let rows = count > 16 && l.column_heights.len() > 0 && frag.flags & FRAG_BROKEN != 0
+    let row = 0.0 - FARTHEST * FARTHEST
+    let low = row
     for i in mark..l.stack.len() {
         let k = l.stack[i]
+        if rows {
+            rows = k.y >= row && (k.y == row || k.y >= low - CLOSE)
+            row = k.y
+            low = std.f64.max(low, k.y + l.frags[k.frag.to_u64()].h)
+        }
         reach = std.f64.max(reach, k.y + l.frags[k.frag.to_u64()].reach)
         l.kids.push(k)
     }
     l.stack.truncate(mark)
-    l.frags.push(Frag { first, count, reach, ..frag })
+    l.frags.push(Frag { first, count, reach, flags: frag.flags & ~FRAG_ROWS | if rows { FRAG_ROWS } else { 0 }, ..frag })
     (l.frags.len() - 1).to_u32()
 }
 

@@ -627,6 +627,17 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     let place = BreakPlace { child: 0, state, stack: 0, floats: 0, y: 0.0 }
     // set when a child must begin a page: where
     let forced_y = UNSET
+    // the box before, to lay it out once more on a shorter page; for which box that was done, and with what inset
+    let prior = BreakPlace { child: 0, state, stack: 0, floats: 0, y: UNSET }
+    let retried: u32 = 0
+    let short: u32 = 0
+    // what was torn or cut before that, inside and around the box before
+    let torn: u64 = 0
+    let cut: u64 = 0
+    let prior_frag: u32 = 0
+    // and all there was, to put it back without laying it out a third time
+    let undo_state = state
+    let undo_kids: Vec<Kid> = []
     // the last box in the flow: what follows its end stays with it
     let last: u32 = 0
     let c = l.boxes[b.to_u64()].first
@@ -654,7 +665,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             c = box.next
             continue
         }
-        l.work += 1
+        let from = BreakPlace { child: c, state, stack: l.stack.len(), floats: l.flows[flow].list.len(), y: forced_y }
         // where it would begin
         let top = l.top_margin(s, c, ask.room, l.flows[flow].list.len() > l.flows[flow].done)
         let y = 0.0
@@ -717,6 +728,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             // the page ends just here, where it should not
             let near = ask.y + state.y - CLOSE * 8.0
             if place.child != 0 && !l.page_between(s, place.y, near) && !l.starts_page(s, place.y, ask.inset) {
+                short = 0
                 forced_y = l.next_start(s, place.y, ask.inset) - ask.y
                 state = place.state
                 l.stack.truncate(place.stack)
@@ -729,6 +741,25 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 l.push = true
                 return state
             }
+            if short == 0 && prior.child != 0 && retried != c && prior.floats == floats {
+                retried = c
+                short = l.shorten_page(s, ask.y + state.y, ask.inset)
+                if short != 0 {
+                    undo_state = state
+                    undo_kids = l.stack.slice(prior.stack, l.stack.len())
+                    torn = l.torn
+                    cut = l.cut_solids(s, prior_frag)
+                    forced_y = prior.y
+                    state = prior.state
+                    l.stack.truncate(prior.stack)
+                    l.flows[flow].cut(prior.floats)
+                    c = prior.child
+                    continue
+                }
+            }
+        }
+        if ask.paged && state.before != 0 && l.page_between(s, ask.y + state.y, ask.y + y) && l.break_between(s, state.before, c) == .Avoid {
+            l.torn += 1
         }
         if ask.paged && state.before != 0 && !(l.break_between(s, state.before, c) == .Avoid) {
             place = BreakPlace { child: c, state, stack: l.stack.len(), floats, y: ask.y + y }
@@ -744,7 +775,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             if ask.follows && ask.paged {
                 room = std.f64.max(room + l.sheets[l.sheet_at(s, child_strip)].width - l.sheets[l.sheet_at(s, strip)].width, 0.0)
             }
-            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, foot: if c == last { ask.foot } else { 0.0 }, inset: ask.inset, follows: ask.follows }
+            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, foot: if c == last { ask.foot } else { 0.0 }, inset: if short != 0 { short } else { ask.inset }, follows: ask.follows }
             if box.flags & LAY_ROOT != 0 {
                 let set = l.beside_floats(s, c, child, within, y, rtl, align)
                 out = BlockOut { frag: set.frag, end: Margin {}.with(plain_margins(s, st, ask.room).bottom) }
@@ -771,6 +802,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             if tries < 2 && state.before != 0 && l.break_between(s, state.before, c) == .Avoid {
                 if place.child != 0 && l.sheet_at(s, place.y) == page && !l.starts_page(s, place.y, ask.inset) {
+                    short = 0
                     rewound = true
                     break
                 }
@@ -778,13 +810,29 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     l.push = true
                     return state
                 }
+                if short == 0 && prior.child != 0 && retried != c && prior.floats == floats && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page {
+                    retried = c
+                    short = l.shorten_page(s, ask.y + state.y, ask.inset)
+                    if short != 0 {
+                        torn = l.torn
+                        cut = l.cut_solids(s, prior_frag)
+                        undo_state = state
+                        undo_kids = l.stack.slice(prior.stack, l.stack.len())
+                        place = prior
+                        rewound = true
+                        break
+                    }
+                }
+            }
+            if state.before != 0 && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page && l.break_between(s, state.before, c) == .Avoid {
+                l.torn += 1
             }
             y = l.next_start(s, ask.y + y, ask.inset) - ask.y
             state.top = false
         }
         if rewound {
             // back to the last place where the page may end
-            forced_y = l.next_start(s, place.y, ask.inset) - ask.y
+            forced_y = if short != 0 { place.y } else { l.next_start(s, place.y, ask.inset) - ask.y }
             state = place.state
             l.stack.truncate(place.stack)
             l.flows[flow].cut(place.floats)
@@ -792,6 +840,22 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             place.child = 0
             continue
         }
+        if short != 0 {
+            short = 0
+            if l.torn > torn || l.cut_solids(s, out.frag) > cut {
+                // that only moved the trouble: as it was
+                state = undo_state
+                l.stack.truncate(from.stack)
+                l.flows[flow].cut(from.floats)
+                for k in undo_kids {
+                    l.stack.push(k)
+                }
+                c = retried
+                continue
+            }
+        }
+        prior = from
+        prior_frag = out.frag
         let moved = relative_shift(s, st, ask.room, ask.tall, rtl)
         l.put(out.frag, frame.left() + x + moved.w, frame.top() + y + moved.h)
         let f = l.frags[out.frag.to_u64()]
