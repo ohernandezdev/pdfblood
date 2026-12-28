@@ -46,13 +46,15 @@ pub fn Layout.column_content(mut l: Layout, s: Styles, b: u32) -> Widths {
 }
 
 /// The content on a strip of columns with these heights, the last one standing for all that follow. Returns its fragment and
-/// how many columns it takes; `l.sheets` is left as the strip of columns for `split`.
+/// how many columns it takes; with `l.push` nothing had room. `l.sheets` is left as the strip of columns for `split`.
 priv fn on_columns(mut l: Layout, s: Styles, b: u32, width: f64, heights: Vec<f64>) -> (u32, u64) {
     l.column_heights = heights.clone()
     l.sheets = [PageSheet { top: 0.0, height: heights[0], width, name: 0, blank: false }]
     l.sheet = 0
     let f = l.lay_flow(s, b, Ask { room: width, w: width, paged: true, y: 0.0 })
-    l.push = false
+    if l.push {
+        return (0, 1)
+    }
     let end = l.extent(f)
     (f, if end <= CLOSE { 1 } else { l.sheet_at(s, end - CLOSE * 4.0) + 1 })
 }
@@ -64,7 +66,6 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let shape = column_shape(l, s, b, room)
     let n = shape.count
     let whole = l.lay_flow(s, b, Ask { room: shape.width, w: shape.width })
-    let total = l.high(whole)
     // how high a column may be: the height of the box, and the rest of the page
     let most = if is_set(ask.tall) { std.f64.max(ask.tall, 1.0) } else { FARTHEST }
     let rest = FARTHEST
@@ -73,12 +74,6 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         rest = l.page_end(s, ask.y, ask.inset) - ask.y
         let next = l.next_start(s, ask.y, ask.inset)
         page = std.f64.max(l.page_end(s, next, ask.inset) - next, 1.0)
-        let line = l.faces[l.boxes[b.to_u64()].text.to_u64()].line
-        if rest < std.f64.min(total, line * 2.0) && !l.is_held(s, ask.y, ask.inset) {
-            l.push = true
-            l.wish = UNSET
-            return 0
-        }
     }
     let first = std.f64.max(std.f64.min(rest, most), 1.0)
     let later = std.f64.max(std.f64.min(page, most), 1.0)
@@ -106,11 +101,14 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         heights = [first]
     }
     let (f, used) = on_columns(mut l, s, b, shape.width, heights)
+    // not even the first content has room in what is left of this page: all of it begins on the next one
+    let too_low = l.push
+    l.push = false
     if (heights.len() == 1 || !ask.paged) && used > n {
         n = used
     }
     let rows = (used + n - 1) / n
-    if balances {
+    if balances && !too_low {
         // the last row as low as its content lets it be
         let before = (rows - 1) * n
         let full = if rows == 1 { first } else { later }
@@ -142,7 +140,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             let mid = (low + high) / 2.0
             try_heights[before] = mid
             let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
-            if count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g) == 0 {
+            if !std.mem.replace(mut l.push, false) && count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g) == 0 {
                 high = mid
                 last_good = mid
             } else {
@@ -178,6 +176,11 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     l.floor = floor
     let _ = l.hold_between(stay.0, stay.1)
     l.too_long = too_long
+    if too_low {
+        l.push = true
+        l.wish = ask.y
+        return 0
+    }
     let mark = l.stack.len()
     let y = 0.0
     let began = 0.0
