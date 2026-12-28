@@ -65,6 +65,8 @@ test_one() {
   if ! docker image inspect "$prepared" > /dev/null 2>&1; then
     docker run --name "pdfblood-test-$port-$name" --label "pdfblood-test=$port" --platform "linux/$arch" --memory 2g --cpus 2 --network host "$image" sh -ec "$(prepare "$name")" 2>&1
     docker commit "pdfblood-test-$port-$name" "$prepared" > /dev/null
+    # an image cannot be removed while a container of it is there
+    docker rm "pdfblood-test-$port-$name" > /dev/null
   fi
   docker run --rm --label "pdfblood-test=$port" --platform "linux/$arch" --memory 2g --cpus 2 --network host -v "$work/test:/test:ro" "$prepared" \
     sh /test/package_test_inside.sh "$port" "$version" ${WAYS:-sh pip uv npm}
