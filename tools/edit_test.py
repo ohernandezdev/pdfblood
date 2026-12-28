@@ -10,7 +10,6 @@ import multiprocessing
 import os
 import pathlib
 import re
-import resource
 import shutil
 import subprocess
 import sys
@@ -115,7 +114,11 @@ def out(file):
 
 
 def spent():
-    """Processor time of all programs run so far: unlike the clock, it hardly depends on what else the computer does."""
+    """Processor time of all programs run so far: unlike the clock, it hardly depends on what else the computer does.
+    Windows does not add it up, so there it is the clock."""
+    if WINDOWS:
+        return time.monotonic()
+    import resource
     used = resource.getrusage(resource.RUSAGE_CHILDREN)
     return used.ru_utime + used.ru_stime
 
