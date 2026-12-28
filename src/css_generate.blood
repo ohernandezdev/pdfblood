@@ -235,6 +235,122 @@ pub fn Cascade.make_aspect(mut c: Cascade, mut doc: Doc, n: u32, style: u32, asp
     c.fill_content(mut doc, made, n, index, content, css, mut loader, mut images, mut notes)
 }
 
+/// Whether a page gives a bar a look of its own: then it is made of plain boxes that rules may paint, else it looks as usual.
+priv fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> bool {
+    let sets: Vec<Span> = []
+    for i in 0..c.matches.len() {
+        let m = c.matches[i]
+        if m.aspect == .Itself && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_PAGE {
+            sets.push(c.rules.declarations(m.rule, mut css, mut doc.atoms))
+        }
+    }
+    if doc.has_attr(n, ATTR_STYLE) {
+        sets.push(c.inline_decls(mut doc, n, mut css))
+    }
+    let bare = false
+    let painted = false
+    for s in sets {
+        for i in s.from..s.to {
+            let d = c.rules.decls[i.to_u64()]
+            if d.prop == W_APPEARANCE {
+                bare = css.token(d.value.from).word == W_NONE
+            }
+            painted = painted || d.prop is ATTR_BORDER | ATTR_BACKGROUND || d.prop >= W_BORDER_TOP && d.prop <= W_BORDER_END_START_RADIUS || d.prop >= W_BACKGROUND_COLOR && d.prop <= W_BACKGROUND_CLIP
+        }
+    }
+    bare || painted
+}
+
+/// A number in an attribute, as HTML reads it; none for something else.
+priv fn number_attr(doc: Doc, n: u32, name: u32) -> Option<f32> {
+    let d = doc.attr(n, name)
+    let i: u64 = 0
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    let whole = false
+    let v: f32 = 0.0
+    if !begins_number(d, i) || read_number(d, i, mut whole, mut v) == i || v != v || std.f32.abs(v) > 1e30 { .None } else { .Some(v) }
+}
+
+/// How much of a `<progress>` is done, from 0 to 1; none when nobody knows.
+priv fn progress_share(doc: Doc, n: u32) -> Option<f32> {
+    if !doc.has_attr(n, ATTR_VALUE) {
+        return .None
+    }
+    let most = number_attr(doc, n, W_MAX) ?? 1.0
+    if most <= 0.0 {
+        most = 1.0
+    }
+    .Some(std.f32.clamp((number_attr(doc, n, ATTR_VALUE) ?? 0.0) / most, 0.0, 1.0))
+}
+
+/// How far a `<meter>` reaches, from 0 to 1, and how good that is.
+priv fn meter_share(doc: Doc, n: u32) -> (f32, Aspect) {
+    let least = number_attr(doc, n, W_MIN) ?? 0.0
+    let most = std.f32.max(number_attr(doc, n, W_MAX) ?? 1.0, least)
+    let value = std.f32.clamp(number_attr(doc, n, ATTR_VALUE) ?? 0.0, least, most)
+    let low = std.f32.clamp(number_attr(doc, n, ATTR_LOW) ?? least, least, most)
+    let high = std.f32.clamp(number_attr(doc, n, ATTR_HIGH) ?? most, low, most)
+    let best = std.f32.clamp(number_attr(doc, n, ATTR_OPTIMUM) ?? (least + (most - least) / 2.0), least, most)
+    let how = if best < low {
+        if value <= low { Aspect.MeterGood } else if value <= high { Aspect.MeterFair } else { Aspect.MeterPoor }
+    } else if best > high {
+        if value >= high { Aspect.MeterGood } else if value >= low { Aspect.MeterFair } else { Aspect.MeterPoor }
+    } else {
+        if value >= low && value <= high { Aspect.MeterGood } else { Aspect.MeterFair }
+    }
+    (if most > least { (value - least) / (most - least) } else { 0.0 }, how)
+}
+
+/// `<progress>` and `<meter>`: a track and a bar in it take the place of the words for browsers that know neither.
+pub fn Cascade.make_bar(mut c: Cascade, mut doc: Doc, n: u32, style: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let line = doc.nodes[n.to_u64()].line
+    let meter = doc.nodes[n.to_u64()].tag == TAG_METER
+    let dressed = c.is_dressed(mut doc, n, mut css)
+    doc.nodes[n.to_u64()].first = 0
+    doc.nodes[n.to_u64()].last = 0
+    let share = progress_share(doc, n)
+    let how = Aspect.BarValue
+    if meter {
+        let m = meter_share(doc, n)
+        share = .Some(m.0)
+        how = m.1
+    }
+    let own: [str; 3] = ["", "", "width:${(share ?? 0.0) * 100.0}%"]
+    if !dressed {
+        // no rule reaches these boxes, whatever it says
+        c.matches.clear()
+        let accent = c.styles.text(c.styles.list[style.to_u64()]).accent
+        let color: str = if meter { if how == .MeterGood { "#107c10" } else if how == .MeterFair { "#ffb900" } else { "#d83b01" } } else if accent != 0 { "rgb(${accent >> 24} ${accent >> 16 & 255} ${accent >> 8 & 255} / ${(accent & 255).to_f32() / 255.0})" } else { "#0075ff" }
+        own[0] = "display:flex;align-items:center;width:100%;height:100%"
+        own[1] = "display:block;box-sizing:border-box;width:100%;height:50%;border-radius:9999px;overflow:hidden;background:#efefef;outline:1px solid rgb(118 118 118/.5);outline-offset:-1px"
+        // of what nobody knows a short piece is shown
+        own[2] = if share is .None { "display:block;width:20%;height:100%;margin-inline-start:2px;border-radius:9999px;background:$color" } else { "${own[2]};display:block;height:100%;background:$color" }
+    }
+    let parts: [Aspect; 3] = if meter { [.MeterInner, .MeterTrack, how] } else { [.BarInner, .BarTrack, how] }
+    let at = n
+    let above = style
+    for k in 0u64..if dressed && share is .None { 2 } else { 3 } {
+        c.own = if own[k].len() > 0 { c.own_style(own[k], line, mut css, mut doc.atoms) } else { Span {} }
+        above = c.style_of(mut doc, n, above, parts[k], mut css, mut loader, mut images, mut fonts, mut notes)
+        c.own = Span {}
+        at = c.make_node(mut doc, at, TAG_BEFORE, above)
+    }
+    c.matches.clear()
+}
+
+/// Declarations of ours for a box that is made; the same words are read once.
+priv fn Cascade.own_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms) -> Span {
+    let key: [u32; 1] = [atoms.add(text)]
+    if c.written.find(key) is .Some(s) {
+        return s
+    }
+    let s = c.read_style(text, line, mut css, mut atoms, true)
+    c.written.add(key, s)
+    s
+}
+
 /// Marks that go with a first letter, as far as text begins with them: quotes, brackets and other punctuation.
 priv fn goes_with_letter(c: u32) -> bool {
     c == '"' || c == '\'' || c == '(' || c == '[' || c == '.' || c == ',' || c == '!' || c == '?' || c == 0xab || c == 0xbb || c == 0xbf || c == 0xa1 || c >= 0x2018 && c <= 0x201f || c == 0x2039 || c == 0x203a
@@ -624,7 +740,7 @@ pub fn Cascade.fill(mut c: Cascade, mut doc: Doc, n: u32, style: u32, css: Css, 
             // the last two hold nothing without scripts
             notes.add(if node.tag == TAG_CANVAS || node.tag == TAG_AUDIO { .Unsupported } else { .Lost }, "the element $shown is not shown", "", node.line)
         }
-        TAG_INPUT | TAG_SELECT | TAG_TEXTAREA | TAG_METER | TAG_PROGRESS if name == 0 && !same_letters(doc.attr(n, ATTR_TYPE), "hidden") => {
+        TAG_INPUT | TAG_SELECT | TAG_TEXTAREA if name == 0 && !same_letters(doc.attr(n, ATTR_TYPE), "hidden") => {
             let button = same_letters(doc.attr(n, ATTR_TYPE), "checkbox") || same_letters(doc.attr(n, ATTR_TYPE), "radio")
             if node.tag == TAG_INPUT && doc.attr(n, ATTR_VALUE).len() > 0 && !button {
                 notes.add(.Lost, "the text in fields of forms is not shown", "", node.line)

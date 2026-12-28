@@ -150,6 +150,13 @@ def main():
         check("lines", all(f"line {k})" in next((x for x in told.splitlines() if f"'{name}.png'" in x), "") for name, k in (("no", 3), ("no2", 4), ("no3", 5))), told)
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p style='hyphens:auto'>extra\xc2\xadordinary")
         check("hyphens", done.returncode == 0 and "'hyphens'" in done.stderr.decode(), done.stderr.decode())
+        # bars take the place of the words for browsers that know none, whatever the numbers
+        numbers = ("", "value=.4", "value=x", "value=-1 max=0", "value='' max=''", "value=1e99", "value=3 min=5 max=2 low=9 high=1 optimum=-4", "value=5 max=10 low=6 optimum=9")
+        styles = ("", "appearance:none", "border:0", "height:40px;accent-color:green", "display:none")
+        bars = "".join(f"<{tag} {n} style='{s}'>words</{tag}>" for tag in ("progress", "meter") for n in numbers for s in styles)
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>progress::-webkit-progress-value{{background:red}}meter::-webkit-meter-bar{{height:3px}}</style><p>one {bars} two".encode())
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("bars", done.returncode == 0 and not done.stderr and text == ["one", "two"], (done.returncode, text, done.stderr.decode()))
         # HTML inside a drawing, one of several alternatives, and geometry from a style sheet
         label = '<foreignObject width="80" height="20"><div style="display:flex">%s</div></foreignObject>'
         page = ("<style>rect{width:50px;height:9px;rx:4px;x:10%}circle{r:5px;cx:50%}</style><svg width=300 height=100 id=all><rect fill=red></rect><circle></circle>"
