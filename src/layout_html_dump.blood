@@ -166,7 +166,7 @@ priv fn put_key(mut out: std.bytes.Bytes, name: str, v: f64) {
 }
 
 /// All pages as JSON, with the pictures they use, for a program that draws them.
-pub fn dump_items(pages: Pages, styles: Styles, images: Images, loader: Loader, mut out: std.bytes.Bytes) {
+pub fn dump_items(pages: Pages, doc: Doc, styles: Styles, images: Images, loader: Loader, mut out: std.bytes.Bytes) {
     let used: Vec<bool> = Vec.filled(images.sizes.len(), false)
     out.push_str("{\"pages\":[")
     for n in 0..pages.pages.len() {
@@ -271,9 +271,32 @@ pub fn dump_items(pages: Pages, styles: Styles, images: Images, loader: Loader, 
                     out.push_str(",\"image\":")
                     out.push_u64(image.to_u64())
                 }
-                .Svg { rect, .. } => {
+                .Svg { rect, node } => {
                     out.push_str("\"svg\",")
                     put_rect(mut out, rect)
+                    // the plain rectangles inside, which is what these tests draw
+                    out.push_str(",\"rects\":[")
+                    let at = doc.nodes[node.to_u64()].first
+                    let any = false
+                    while at != 0 {
+                        if doc.nodes[at.to_u64()].tag == TAG_RECT {
+                            if styles.svg(styles.of(at)).fill is .Color { color } {
+                                out.push_str(if any { ",[" } else { "[" })
+                                any = true
+                                for a in [ATTR_X, ATTR_Y, ATTR_WIDTH, ATTR_HEIGHT] {
+                                    out.push_byte('"')
+                                    out.push_bytes(doc.attr(at, a))
+                                    out.push_str("\",")
+                                }
+                                out.push_u64(color.to_u64())
+                                out.push_byte(']')
+                            }
+                        }
+                        at = if doc.nodes[at.to_u64()].first != 0 { doc.nodes[at.to_u64()].first } else { doc.after(at, node) }
+                    }
+                    out.push_str("],\"view\":\"")
+                    out.push_bytes(doc.attr(node, doc.atoms.find("viewBox")))
+                    out.push_byte('"')
                 }
                 .Line { x0, y0, x1, y1, width, color, .. } => {
                     out.push_str("\"line\",\"x0\":")
@@ -462,7 +485,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std
     if words {
         pdfblood.html.dump_words(l.out, mut out)
     } else if items {
-        pdfblood.html.dump_items(l.out, page.styles, page.images, page.loader, mut out)
+        pdfblood.html.dump_items(l.out, page.doc, page.styles, page.images, page.loader, mut out)
     } else {
         pdfblood.html.dump_places(l, page.doc, page.styles, mut out)
     }
