@@ -3,7 +3,7 @@
 namespace pdfblood.html
 
 /// The pixels of a size against `base`; UNSET for `auto`, `none`, the content sizes, and a percentage of what is not known.
-pub fn pixels(s: Styles, size: Size, base: f64) -> f64 {
+pub fn length_of(s: Styles, size: Size, base: f64) -> f64 {
     if size.kind == .Fixed {
         if size.part == 0.0 {
             bounded(size.px.to_f64())
@@ -25,7 +25,7 @@ pub fn pixels(s: Styles, size: Size, base: f64) -> f64 {
 /// The same with 0 for what is not known.
 @inline
 pub fn pixels_or_zero(s: Styles, size: Size, base: f64) -> f64 {
-    let v = pixels(s, size, base)
+    let v = length_of(s, size, base)
     if is_set(v) { v } else { 0.0 }
 }
 
@@ -127,7 +127,7 @@ pub fn Layout.frame(l: Layout, s: Styles, b: u32, room: f64) -> Frame {
 pub fn Layout.asked_width(mut l: Layout, s: Styles, b: u32, size: Size, room: f64, frame: Frame) -> f64 {
     match size.kind {
         .Fixed | .Math => {
-            let v = pixels(s, size, room)
+            let v = length_of(s, size, room)
             if !is_set(v) {
                 UNSET
             } else if s.box(l.style(s, b)).border_box {
@@ -150,7 +150,7 @@ pub fn Layout.asked_width(mut l: Layout, s: Styles, b: u32, size: Size, room: f6
 /// The height of the border box that a height, minimum or maximum asks for; UNSET when it follows the content.
 pub fn Layout.asked_height(l: Layout, s: Styles, b: u32, size: Size, tall: f64, frame: Frame) -> f64 {
     if size.kind is .Fixed | .Math {
-        let v = pixels(s, size, tall)
+        let v = length_of(s, size, tall)
         if !is_set(v) {
             UNSET
         } else if s.box(l.style(s, b)).border_box {
@@ -227,7 +227,10 @@ pub fn Layout.content_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
         .Flex => l.flex_widths(s, b)
         .Grid => l.grid_widths(s, b)
         .Table => l.table_widths(s, b)
-        _ => if box.para != 0 { l.paragraph_widths(s, box.para) } else { l.block_widths(s, b) }
+        _ => if box.flags & (LAY_MARKER | LAY_INLINE) == LAY_MARKER | LAY_INLINE {
+            let w = l.wide(l.lay(s, b, Ask { room: 0.0 }))
+            Widths { least: w, most: w }
+        } else if box.para != 0 { l.paragraph_widths(s, box.para) } else { l.block_widths(s, b) }
     }
     // a table answers for its whole box: its borders depend on how they collapse
     let around = if box.kind == .Table { 0.0 } else { l.frame(s, b, UNSET).across() }
@@ -331,7 +334,7 @@ pub fn inline_edge(s: Styles, i: Inline, room: f64) -> f64 {
 pub fn Layout.paragraph_widths(mut l: Layout, s: Styles, para: u32) -> Widths {
     let p = l.paras[para.to_u64()]
     let out = Widths {}
-    let piece = or_zero(pixels(s, s.texts[p.text.to_u64()].indent, UNSET))
+    let piece = or_zero(length_of(s, s.texts[p.text.to_u64()].indent, UNSET))
     let line = piece
     let trail = 0.0
     let floats = 0.0
@@ -456,13 +459,13 @@ pub fn Layout.picture_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
 }
 
 @derive(Copy)
-pub struct Extent {
+pub struct BoxSize {
     w: f64
     h: f64
 }
 
 /// The border box of a picture: CSS 2.2, 10.3.2, 10.6.2 and the table of 10.4.
-pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> Extent {
+pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> BoxSize {
     let st = l.style(s, b)
     let box = s.box(st)
     let pic = l.pictures[l.boxes[b.to_u64()].extra.to_u64()]
@@ -544,6 +547,6 @@ pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fr
         cw = std.f64.min(std.f64.max(nw, w0), w1)
         ch = std.f64.min(std.f64.max(nh, h0), h1)
     }
-    Extent { w: snap(bounded(cw)) + fx, h: snap(bounded(ch)) + fy }
+    BoxSize { w: snap(bounded(cw)) + fx, h: snap(bounded(ch)) + fy }
 }
 

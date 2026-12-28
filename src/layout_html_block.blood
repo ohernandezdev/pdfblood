@@ -30,7 +30,7 @@ pub struct BlockOut {
 }
 
 @derive(Copy)
-priv struct FlowState {
+pub struct FlowState {
     /// The bottom of the last box, against the top of the content box.
     y: f64 = 0.0
     margin: Margin = Margin {}
@@ -170,10 +170,14 @@ pub fn Layout.down_ratio(l: Layout, s: Styles, st: Style, w: f64, frame: Frame) 
     snap(bounded(if s.box(st).border_box { w / r } else { (w - frame.across()) / r + frame.down() }))
 }
 
-/// The left edge of a border box of width `w` in a containing block of width `room`.
-pub fn place_across(s: Styles, st: Style, w: f64, room: f64, rtl: bool) -> f64 {
+/// The left edge of a border box of width `w` in a containing block of width `room`. `align` is of the text of that block: the
+/// `align` attribute of HTML moves blocks too.
+pub fn place_across(s: Styles, st: Style, w: f64, room: f64, rtl: bool, align: TextAlign) -> f64 {
     let m = margins_of(s, st, room)
     let free = room - w - or_zero(m.left) - or_zero(m.right)
+    if is_set(m.left) && is_set(m.right) && align is .BlockLeft | .BlockCenter | .BlockRight {
+        return m.left + if align == .BlockLeft || free < 0.0 { 0.0 } else if align == .BlockRight { free } else { snap(free / 2.0) }
+    }
     if !is_set(m.left) && !is_set(m.right) {
         if free > 0.0 { snap(free / 2.0) } else if rtl { free } else { 0.0 }
     } else if !is_set(m.left) {
@@ -532,6 +536,7 @@ pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) 
 pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within, frame: Frame, strip: f64, start: FlowState) -> FlowState {
     let state = start
     let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
+    let align = s.texts[l.boxes[b.to_u64()].text.to_u64()].align
     let flow = within.flow
     let place = BreakPlace { child: 0, state, stack: 0, floats: 0, y: 0.0 }
     // set when a child must begin a page: where
@@ -570,7 +575,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 let kind = l.break_between(s, state.before, c)
                 if kind is .Page | .Left | .Right {
                     let here = ask.y + state.y
-                    let clean = l.sheet_at(s, state.before_y) != l.sheet_at(s, here) && l.starts_page(s, here, ask.inset)
+                    // at the top of a page nothing more is needed, but on the first one
+                    let clean = l.sheet_at(s, here) > 0 && l.starts_page(s, here, ask.inset)
                     let name = if l.names { l.edge_name(s, c, true) } else { 0 }
                     let to = l.force_page(s, here, clean, kind, name, ask.inset)
                     state.y = to - ask.y
@@ -619,14 +625,14 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, inset: ask.inset, follows: ask.follows }
             if box.flags & LAY_ROOT != 0 {
-                let set = l.beside_floats(s, c, child, within, y, rtl)
+                let set = l.beside_floats(s, c, child, within, y, rtl, align)
                 out = BlockOut { frag: set.frag, end: Margin {}.with(plain_margins(s, st, ask.room).bottom) }
                 x = set.x
                 y = set.y
             } else {
                 let frame_c = l.frame(s, c, room)
                 let w = l.block_width(s, c, child, frame_c)
-                x = place_across(s, st, w, room, rtl)
+                x = place_across(s, st, w, room, rtl, align)
                 out = l.block(s, c, child, Within { flow, x: within.x + x, y: within.y + y, joined: true })
             }
             if !l.push {
@@ -699,14 +705,14 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
 }
 
 @derive(Copy)
-priv struct SetDown {
+pub struct SetDown {
     frag: u32
     x: f64
     y: f64
 }
 
 /// A box with a flow of its own, among the children of a block: beside the floats if there is room, else below them.
-pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: Within, y: f64, rtl: bool) -> SetDown {
+pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: Within, y: f64, rtl: bool, align: TextAlign) -> SetDown {
     let st = l.style(s, c)
     let kind = l.boxes[c.to_u64()].kind
     let shrinks = kind is .Table
@@ -721,7 +727,7 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
             if l.push {
                 return SetDown { frag: 0, x: 0.0, y: at }
             }
-            return SetDown { frag: f, x: place_across(s, st, l.wide(f), ask.room, rtl), y: at }
+            return SetDown { frag: f, x: place_across(s, st, l.wide(f), ask.room, rtl, align), y: at }
         }
         let m = plain_margins(s, st, ask.room)
         // margins may lie under a float, the border box may not
@@ -758,7 +764,7 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
         let next = l.flows[flow].below(within.y + at)
         if !is_set(next) {
             let g = l.lay(s, c, own)
-            return SetDown { frag: g, x: place_across(s, st, l.wide(g), ask.room, rtl), y: at }
+            return SetDown { frag: g, x: place_across(s, st, l.wide(g), ask.room, rtl, align), y: at }
         }
         at = next - within.y
     }
@@ -777,13 +783,11 @@ pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: F
     let x = 0.0
     let w = 0.0
     if st.bullet != .None {
-        // the size and distance that browsers give the drawn ones
-        w = std.f64.floor((face.ascent * 2.0 / 3.0 + 1.0) / 2.0)
+        w = bullet_size(face)
         f = l.close(l.stack.len(), Frag { kind: .Box, of: marker, w: w.to_f32(), h: w })
-        let gap = std.f64.floor(face.ascent * 2.0 / 3.0) + 7.0
-        x = 0.0 - gap - w + 1.0
-        let y = base - face.ascent + std.f64.floor(3.0 * (face.ascent - face.ascent * 2.0 / 3.0) / 2.0)
-        l.put(f, if rtl { right - x - w } else { frame.left() + x }, y)
+        // as far from the text as browsers put it
+        x = 0.0 - std.f64.floor(face.ascent * 2.0 / 3.0) - 7.0
+        l.put(f, if rtl { right - x - w } else { frame.left() + x }, base - face.ascent + bullet_top(face))
         return
     }
     f = l.lay(s, marker, Ask { room: 0.0, w: l.content_widths(s, marker).most })
@@ -791,6 +795,15 @@ pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: F
     x = 0.0 - w
     let own = l.frags[f.to_u64()].base.to_f64()
     l.put(f, if rtl { right } else { frame.left() + x }, base - if is_set(own) { own } else { face.above })
+}
+
+/// The size of a disc, circle or square, and how far it lies below the top of the letters, as browsers draw them.
+pub fn bullet_size(face: LineFont) -> f64 {
+    std.f64.floor((std.f64.floor(face.ascent * 2.0 / 3.0) + 1.0) / 2.0)
+}
+
+pub fn bullet_top(face: LineFont) -> f64 {
+    std.f64.floor(3.0 * (face.ascent - std.f64.floor(face.ascent * 2.0 / 3.0)) / 2.0)
 }
 
 /// An item with nothing but a marker is as high as its line.

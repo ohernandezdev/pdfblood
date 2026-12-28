@@ -563,7 +563,7 @@ pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
 }
 
 @derive(Copy)
-priv struct CellWidths {
+pub struct CellWidths {
     least: f64
     most: f64
     part: f64
@@ -667,7 +667,7 @@ pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 
 }
 
 pub fn Layout.fixed_part(l: Layout, s: Styles, size: Size, room: f64) -> f64 {
-    let v = pixels(s, size, room)
+    let v = length_of(s, size, room)
     if is_set(v) && (v > 0.0 || size.part > 0.0) { std.f64.max(v, 0.0) } else { UNSET }
 }
 
@@ -723,7 +723,7 @@ priv struct Reach {
 }
 
 /// Heights of the rows before anything is cut, by row.
-priv struct RowHeights {
+pub struct RowHeights {
     list: Vec<f64> = []
     base: Vec<f64> = []
 }
@@ -818,7 +818,7 @@ pub fn Layout.captions(mut l: Layout, s: Styles, b: u32, ask: Ask, w: f64, from:
                 f = l.lay(s, c, Ask { room: w, paged: ask.paged, y: ask.y + y + m.top, inset: ask.inset })
                 l.push = false
             }
-            l.put(f, place_across(s, st, l.wide(f), w, s.texts[box.text.to_u64()].rtl), y + m.top)
+            l.put(f, place_across(s, st, l.wide(f), w, s.texts[box.text.to_u64()].rtl, .Start), y + m.top)
             y += m.top + l.high(f) + m.bottom
         } else if box.flags & LAY_OUT != 0 && !below {
             let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
@@ -875,7 +875,7 @@ pub fn Layout.row_heights(mut l: Layout, s: Styles, b: u32, plan: TablePlan, wid
         let h = 0.0
         if st.box != 0 {
             let size = s.box(st).height
-            let v = pixels(s, size, if size.has_part() { room } else { UNSET })
+            let v = length_of(s, size, if size.has_part() { room } else { UNSET })
             if is_set(v) && (v > 0.0) {
                 h = v
                 kind = if size.has_part() { 2 } else { 1 }
@@ -905,7 +905,7 @@ pub fn Layout.row_heights(mut l: Layout, s: Styles, b: u32, plan: TablePlan, wid
                     if size.kind == .Fixed && size.px > 0.0 && size.part == 0.0 && kind == 0 {
                         kind = 1
                     } else if size.has_part() && is_set(room) {
-                        let v = pixels(s, size, room)
+                        let v = length_of(s, size, room)
                         h = std.f64.max(h, or_zero(v))
                         kind = 2
                     }
@@ -1068,6 +1068,8 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
     // cells that reach further down
     let reach: Vec<Reach> = []
     let forced = UNSET
+    // some cell of the row wants to begin on the next page
+    let wants = false
     while r < rows {
         l.work += 1
         let row = l.rows[first_row + r]
@@ -1095,41 +1097,52 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         }
         if ask.paged && h > 0.0 {
             let strip = ask.y + y
-            let over = strip + h > l.page_end(s, strip, inset) + CLOSE
-            if over && !l.starts_page(s, strip, inset) {
-                // cut it, or take it over whole? The default style of `<tr>` avoids a cut
+            let need = h
+            if l.style(s, row.box).break_inside == .Avoid {
+                // nor should a cell that begins here and reaches further down be cut
+                for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+                    if l.cells[i].rows > 1 {
+                        let cw = span_width(widths, l.cells[i], plan.gap_x)
+                        need = std.f64.max(need, l.high(l.lay(s, l.cells[i].box, Ask { room: cw, w: cw })))
+                    }
+                }
+                if need > h && need > l.page_end(s, strip, inset) - l.page_start(s, strip, inset) {
+                    need = h
+                }
+            }
+            let over = strip + need > l.page_end(s, strip, inset) + CLOSE
+            if (over || wants) && !l.starts_page(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
+                // the default style of `<tr>` avoids a cut
+                wants = false
                 let next = l.next_start(s, strip, inset)
-                if l.row_wants_next(s, plan, row, widths, own, y) {
-                    let back = r
-                    while back > floor && l.row_break(s, l.rows[first_row + back - 1], l.rows[first_row + back]) == .Avoid {
-                        back -= 1
-                    }
-                    let begins = if repeats_head { head } else { 0 }
-                    if back <= begins && !l.starts_page(s, given.y, given.inset) && floor == 0 {
-                        // nothing but the head would stay
-                        l.push = true
-                        l.insets.truncate(old_insets)
-                        return top
-                    }
-                    if back <= floor {
-                        back = r
-                    }
-                    let to = if back < r { l.next_start(s, ask.y + tops[back], inset) } else { next }
+                let back = r
+                while back > floor && l.row_break(s, l.rows[first_row + back - 1], l.rows[first_row + back]) == .Avoid {
+                    back -= 1
+                }
+                let begins = if repeats_head { head } else { 0 }
+                if back <= begins && !l.starts_page(s, given.y, given.inset) && floor == 0 {
+                    // nothing but the head would stay
+                    l.push = true
+                    l.insets.truncate(old_insets)
+                    return top
+                }
+                if back <= floor {
+                    back = r
+                }
+                let to = if back < r { l.next_start(s, ask.y + tops[back], inset) } else { next }
+                if to - ask.y > y + CLOSE || back < r {
                     forced = to - ask.y
-                    if forced <= y + CLOSE && back == r {
-                        forced = UNSET
-                    } else {
-                        r = back
-                        floor = back
-                        tops.truncate(back)
-                        bottoms.truncate(back)
-                        made.truncate(back)
-                        reach.retain({ x => l.cells[x.cell.to_u64()].row.to_u64() < back })
-                        continue
-                    }
+                    r = back
+                    floor = back
+                    tops.truncate(back)
+                    bottoms.truncate(back)
+                    made.truncate(back)
+                    reach.retain({ x => l.cells[x.cell.to_u64()].row.to_u64() < back })
+                    continue
                 }
             }
         }
+        wants = false
         // the cells
         let kids = l.stack.len()
         let tall = h
@@ -1146,10 +1159,22 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             let f = l.set_cell(s, cell, cw, h, heights.base[r], own, ask.y + y)
             if l.push {
                 l.push = false
+                if !l.starts_page(s, ask.y + y, inset) {
+                    // its first content does not fit: the row goes to the next page
+                    wants = true
+                    break
+                }
                 f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw }), h, heights.base[r])
             }
             tall = std.f64.max(tall, l.high(f))
             l.put(f, cx, 0.0)
+        }
+        if wants {
+            l.stack.truncate(kids)
+            reach.retain({ x => l.cells[x.cell.to_u64()].row.to_u64() < r })
+            // the same place once more
+            forced = y
+            continue
         }
         if tall > h + CLOSE {
             // some cell got higher because it was cut
@@ -1271,7 +1296,7 @@ pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, stri
         }
         let y = 0.0
         if head {
-            y = l.sheet_start(page, inset) - strip + gap
+            y = l.sheet_start(page, inset) - strip
         } else {
             // under the last row of the page
             let sheet = l.sheets[page]
@@ -1309,25 +1334,4 @@ pub fn Layout.row_break(l: Layout, s: Styles, a: RowPlan, b: RowPlan) -> Break {
         avoid = true
     }
     if before is .Page | .Left | .Right { before } else if after is .Page | .Left | .Right { after } else if avoid { Break.Avoid } else { Break.Auto }
-}
-
-/// A row that is cut where it stands, or one that must not be: does it want the next page?
-pub fn Layout.row_wants_next(mut l: Layout, s: Styles, plan: TablePlan, row: RowPlan, widths: Vec<f64>, ask: Ask, y: f64) -> bool {
-    if l.style(s, row.box).break_inside == .Avoid {
-        return true
-    }
-    for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
-        let cell = l.cells[i]
-        let w = span_width(widths, cell, plan.gap_x)
-        let first = Ask { room: w, w }
-        let strip = ask.y + y
-        if cell.rows == 1 && strip + l.high(l.lay(s, cell.box, first)) > l.page_end(s, strip, ask.inset) + CLOSE {
-            let _ = l.lay(s, cell.box, Ask { paged: true, y: strip, inset: ask.inset, ..first })
-            if l.push {
-                l.push = false
-                return true
-            }
-        }
-    }
-    false
 }

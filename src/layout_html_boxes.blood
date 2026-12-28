@@ -3,14 +3,14 @@ namespace pdfblood.html
 
 /// What the builder hands down.
 @derive(Copy)
-priv struct Around {
+pub struct Around {
     /// The box that boxes out of the flow are placed against.
     holder: u32
     depth: u32
 }
 
 /// The paragraph being gathered.
-priv struct Gather {
+pub struct Gather {
     /// The box whose children are gathered.
     box: u32
     text: Vec<u8> = []
@@ -117,7 +117,7 @@ priv fn is_replaced(n: Node) -> bool {
 }
 
 /// Only white space that collapses.
-priv fn is_blank(doc: Doc, styles: Styles, node: u32) -> bool {
+priv fn only_blanks(doc: Doc, styles: Styles, node: u32) -> bool {
     let n = doc.nodes[node.to_u64()]
     if n.kind != .Text {
         return false
@@ -182,6 +182,9 @@ pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node
     }
     if st.position is .Absolute | .Fixed {
         flags = flags | LAY_ROOT | LAY_OUT
+        if st.was_inline {
+            flags = flags | LAY_WAS_INLINE
+        }
         if st.position == .Fixed {
             flags = flags | LAY_FIXED
         }
@@ -240,6 +243,13 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
         l.boxes[box.holder.to_u64()].flags = l.boxes[box.holder.to_u64()].flags | LAY_HOLDS
     }
     if box.kind == .Picture || box.kind == .Column {
+        return b
+    }
+    if around.depth > MOST_DEPTH && box.kind is .Block | .Flex | .Grid | .Table {
+        l.boxes[b.to_u64()].kind = .Block
+        let g = Gather { box: b }
+        l.gather(doc, styles, images, mut fonts, mut notes, mut g, node, around)
+        l.finish(styles, mut fonts, mut notes, mut g, true)
         return b
     }
     let st = styles.of(node)
@@ -316,7 +326,7 @@ pub fn Layout.fill_table(mut l: Layout, doc: Doc, styles: Styles, images: Images
     let kind = l.boxes[b.to_u64()].kind
     let i: u64 = 0
     while i < kids.len() {
-        if is_blank(doc, styles, kids[i]) {
+        if only_blanks(doc, styles, kids[i]) {
             i += 1
             continue
         }
@@ -370,7 +380,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
     let n = doc.nodes[node.to_u64()]
     let st = styles.of(node)
     if n.kind == .Text {
-        if !g.used && is_blank(doc, styles, node) {
+        if !g.used && only_blanks(doc, styles, node) {
             return
         }
         l.begin(styles, mut fonts, mut notes, mut g)
@@ -378,7 +388,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         g.add_text(styles, doc.text_of(node), node, styles.of_node[node.to_u64()], st.text)
         return
     }
-    if around.depth > MOST_DEPTH {
+    if around.depth > MOST_DEPTH && n.first != 0 {
         // the text is kept, its boxes are not
         l.begin(styles, mut fonts, mut notes, mut g)
         let at = n.first
@@ -398,6 +408,16 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         l.boxes[c.to_u64()].flags = l.boxes[c.to_u64()].flags | LAY_ROOT | LAY_MARKER
         l.boxes[c.to_u64()].parent = g.box
         l.boxes[g.box.to_u64()].extra = c
+        return
+    }
+    if n.tag == TAG_MARKER && st.bullet != .None {
+        l.begin(styles, mut fonts, mut notes, mut g)
+        l.know_face(styles, mut fonts, mut notes, st.text)
+        let c = l.add(LayBox { kind: .Block, flags: LAY_ROOT | LAY_MARKER | LAY_INLINE, node, style: styles.of_node[node.to_u64()], text: st.text, parent: g.box })
+        g.inlines.push(Inline { kind: .Atom, at: g.text.len().to_u32(), node, style: styles.of_node[node.to_u64()], text: st.text, box: c })
+        g.push_text("\u{fffc}", st.text)
+        g.shows = true
+        g.blank = true
         return
     }
     let out = st.position is .Absolute | .Fixed
@@ -570,7 +590,7 @@ pub fn Layout.begin(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: 
 }
 
 /// Text as it is, with the style `text`.
-priv fn Gather.push_text(mut g: Gather, bytes: str, text: u32) {
+pub fn Gather.push_text(mut g: Gather, bytes: str, text: u32) {
     if bytes.len() == 0 {
         return
     }
@@ -580,7 +600,7 @@ priv fn Gather.push_text(mut g: Gather, bytes: str, text: u32) {
 }
 
 /// The text from `from` on has the style `text`.
-priv fn Gather.cover(mut g: Gather, from: u32, text: u32) {
+pub fn Gather.cover(mut g: Gather, from: u32, text: u32) {
     let to = g.text.len().to_u32()
     if to == from {
         return
@@ -594,7 +614,7 @@ priv fn Gather.cover(mut g: Gather, from: u32, text: u32) {
 }
 
 /// The text of a node: white space collapsed, letters transformed.
-priv fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, style: u32, text: u32) {
+pub fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, style: u32, text: u32) {
     let t = styles.texts[text.to_u64()]
     let from = g.text.len().to_u32()
     let keeps = t.space is .Pre | .PreWrap | .BreakSpaces
@@ -762,7 +782,7 @@ priv fn has_soft_hyphen(text: [u8]) -> bool {
 pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: Notes, text: u32) needs { std.sys.Fs } {
     let t = text.to_u64()
     while l.faces.len() <= t {
-        l.faces.push(Face {})
+        l.faces.push(LineFont {})
     }
     if l.faces[t].known {
         return
@@ -775,7 +795,7 @@ pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     let line = if style.line_height < 0.0 { ascent + descent + std.f64.round(bounded(m.line_gap.to_f64())) } else { snap(bounded(style.line_height.to_f64())) }
     // the part above the baseline is rounded down to a whole pixel
     let above = ascent + std.f64.floor((line - ascent - descent) / 2.0)
-    l.faces[t] = Face {
+    l.faces[t] = LineFont {
         known: true,
         ascent,
         descent,
