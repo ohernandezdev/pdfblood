@@ -11,6 +11,8 @@ pub struct Put {
     item: Item
     /// The clip around everything on the area for content, which only pages need where something sticks out of it.
     edge: bool = false
+    /// Below what order counts among the items of its page: 0 the page box, 1 its margin boxes, 2 the content.
+    order: u8 = 2
 }
 
 /// A clip or a layer that items lie in.
@@ -65,6 +67,8 @@ pub struct PagePainter {
     full: bool = false
     /// The page that fixed boxes are painted on now; -1 when places are on the strip.
     page: i64 = -1
+    /// `Put.order` of what is painted now.
+    order: u8 = 2
 }
 
 /// Where something is painted.
@@ -114,7 +118,7 @@ pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
     if p.open[page] != wrap {
         p.turn(page, wrap)
     }
-    p.puts.push(Put { page: page.to_u32(), item })
+    p.puts.push(Put { page: page.to_u32(), item, order: p.order })
 }
 
 /// Closes and opens clips and layers until those of `wrap` are open on the page.
@@ -124,7 +128,7 @@ pub fn PagePainter.turn(mut p: PagePainter, page: u64, wrap: u32) {
     let path: Vec<u32> = []
     while from != to {
         if p.wraps[from.to_u64()].depth >= p.wraps[to.to_u64()].depth && from != 0 {
-            p.puts.push(Put { page: page.to_u32(), item: Item.End })
+            p.puts.push(Put { page: page.to_u32(), item: Item.End, order: p.order })
             from = p.wraps[from.to_u64()].outer
         } else {
             path.push(to)
@@ -137,7 +141,7 @@ pub fn PagePainter.turn(mut p: PagePainter, page: u64, wrap: u32) {
         let w = p.wraps[path[path.len() - 1].to_u64()]
         path.truncate(path.len() - 1)
         let rect = Rect { x: (w.area.x + o.x).to_f32(), y: (w.area.y - base + o.y).to_f32(), w: w.area.w.to_f32(), h: w.area.h.to_f32() }
-        p.puts.push(Put { page: page.to_u32(), item: if w.layer { Item.Layer { rect, style: w.style } } else { Item.Clip { rect, style: w.style } } })
+        p.puts.push(Put { page: page.to_u32(), item: if w.layer { Item.Layer { rect, style: w.style } } else { Item.Clip { rect, style: w.style } }, order: p.order })
     }
     p.open[page] = wrap
 }
@@ -215,7 +219,7 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
             return
         }
         here = l.inside(mut p, s, frag, at)
-    } else if frag.kind is .Text | .Inline | .Out {
+    } else if frag.kind is .Text | .Inline | .Out | .Rule {
         return
     }
     let from = if frag.kind == .Again { l.frags[frag.a.to_u64()] } else { frag }
@@ -240,9 +244,9 @@ pub fn Layout.collect(mut l: Layout, mut p: PagePainter, s: Styles, f: u32, at: 
         if c.kind == .Box {
             let st = l.style(s, c.of)
             let box = l.boxes[c.of.to_u64()]
-            if box.style != 0 && makes_layer(s, st) {
-                p.later.push(Later { z: if st.position != .Static { s.box(st).z ?? 0 } else { 0 }, frag: kid.frag, x: place.x, y: place.y, wrap: place.wrap, cut: place.cut, least: place.least, page: -1 })
-                if is_context(s, st) {
+            if box.style != 0 && (box.flags & LAY_ITEM_LAYER != 0 || makes_layer(s, st)) {
+                p.later.push(Later { z: if st.position != .Static || box.flags & LAY_ITEM_LAYER != 0 { s.box(st).z ?? 0 } else { 0 }, frag: kid.frag, x: place.x, y: place.y, wrap: place.wrap, cut: place.cut, least: place.least, page: -1 })
+                if box.flags & LAY_ITEM_LAYER != 0 || is_context(s, st) {
                     continue
                 }
             }
@@ -345,7 +349,8 @@ pub fn Layout.paint_context(mut l: Layout, mut p: PagePainter, s: Styles, f: u32
 }
 
 pub fn Layout.paint_later(mut l: Layout, mut p: PagePainter, s: Styles, x: Later) {
-    let real = is_context(s, l.style(s, l.frags[x.frag.to_u64()].of))
+    let box = l.frags[x.frag.to_u64()].of
+    let real = l.boxes[box.to_u64()].flags & LAY_ITEM_LAYER != 0 || is_context(s, l.style(s, box))
     let at = Where { x: x.x, y: x.y, wrap: x.wrap, cut: x.cut, least: x.least }
     if x.page < 0 || l.endless {
         l.paint_context(mut p, s, x.frag, at, real)
@@ -392,6 +397,7 @@ pub fn Layout.paint_own(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag
         p.put(page, at.wrap, Item.Bullet { rect: Rect { x: (area.x + o.x).to_f32(), y: (area.y - base + o.y).to_f32(), w: area.w.to_f32(), h: area.h.to_f32() }, shape: st.bullet, color: text.color, node: box.node })
         return
     }
+    let open = (if frag.flags & FRAG_OPEN_TOP != 0 { SIDE_TOP } else { 0 }) | if frag.flags & FRAG_OPEN_BOTTOM != 0 { SIDE_BOTTOM } else { 0 }
     if !is_seen(s, st) || frag.of == l.canvas && borders_of(s, st).across() + borders_of(s, st).down() == 0.0 {
         return
     }
@@ -406,7 +412,7 @@ pub fn Layout.paint_own(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag
         l.put_box(mut p, s, at, area, box.style, box.node, SIDE_TOP | SIDE_RIGHT | SIDE_BOTTOM | SIDE_LEFT)
         return
     }
-    l.put_box(mut p, s, at, area, box.style, box.node, 0)
+    l.put_box(mut p, s, at, area, box.style, box.node, open)
 }
 
 pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, phase: Phase) {
@@ -432,7 +438,7 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
         match c.kind {
             .Box => {
                 let box = l.boxes[c.of.to_u64()]
-                if box.style != 0 && makes_layer(s, s.list[box.style.to_u64()]) {
+                if box.style != 0 && (box.flags & LAY_ITEM_LAYER != 0 || makes_layer(s, s.list[box.style.to_u64()])) {
                     continue
                 }
                 if box.flags & LAY_FLOAT != 0 {
@@ -475,6 +481,12 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
             .Text => {
                 if phase == .Lines {
                     l.paint_text(mut p, s, c, place)
+                }
+            }
+            .Rule => {
+                if phase == .Boxes {
+                    let own = s.box(l.style(s, c.of))
+                    l.put_down(mut p, s, place, place.x, place.y, place.y + c.h, EdgeWin { width: own.column_rule, style: own.column_rule_style, color: own.column_rule_color })
                 }
             }
             .Out => {}
@@ -886,7 +898,8 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
     for x in p.puts {
         pages = std.num.max(pages, x.page.to_u64() + 1)
     }
-    let starts: Vec<u32> = Vec.filled(pages + 1, 0)
+    // three groups for each page
+    let starts: Vec<u32> = Vec.filled(pages * 3 + 1, 0)
     // the edge is only drawn where something crosses it
     let crossed: Vec<bool> = Vec.filled(pages, l.endless)
     let inside: Vec<bool> = Vec.filled(pages, false)
@@ -894,27 +907,28 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
         let i = x.page.to_u64()
         if x.edge {
             inside[i] = x.item is .Clip { .. }
-        } else if !crossed[i] && inside[i] && i < p.origins.len() {
+        } else if !crossed[i] && inside[i] && x.order == 2 && i < p.origins.len() {
             crossed[i] = sticks_out(x.item, p.origins[i], l.sheets[i])
         }
     }
     p.puts.retain({ x => !x.edge || crossed[x.page.to_u64()] })
     for x in p.puts {
-        starts[x.page.to_u64() + 1] += 1
+        starts[x.page.to_u64() * 3 + x.order.to_u64() + 1] += 1
     }
-    for i in 0..pages {
+    for i in 0..pages * 3 {
         starts[i + 1] += starts[i]
     }
     let place = starts.clone()
     l.out.items = Vec.filled(p.puts.len(), Item.End)
     for x in p.puts {
-        l.out.items[place[x.page.to_u64()].to_u64()] = x.item
-        place[x.page.to_u64()] += 1
+        let at = x.page.to_u64() * 3 + x.order.to_u64()
+        l.out.items[place[at].to_u64()] = x.item
+        place[at] += 1
     }
     for i in 0..pages {
         let sheet = if i < l.sheets.len() { l.sheets[i] } else { l.sheets[l.sheets.len() - 1] }
         let style = s.page_style(sheet.name, i + 1, sheet.blank)
-        l.out.pages.push(Page { width: style.width, height: style.height, from: starts[i], to: starts[i + 1] })
+        l.out.pages.push(Page { width: style.width, height: style.height, from: starts[i * 3], to: starts[i * 3 + 3] })
     }
 }
 
@@ -940,13 +954,13 @@ pub fn Layout.put_canvas(mut l: Layout, mut p: PagePainter, s: Styles, page: u64
     if is_seen(s, st) && !l.endless {
         let ground = s.ground(st)
         if ground.color & 0xff != 0 || ground.layer_count > 0 {
-            p.put(page, 0, Item.Box { rect: Rect { x: 0.0, y: 0.0, w: own.width, h: own.height }, style: own.style, node: 0, open: all, whole: 0.0, before: 0.0 })
+            p.puts.push(Put { order: 0, page: page.to_u32(), item: Item.Box { rect: Rect { x: 0.0, y: 0.0, w: own.width, h: own.height }, style: own.style, node: 0, open: all, whole: 0.0, before: 0.0 } })
         }
         let e = borders_of(s, st)
         if e.across() + e.down() > 0.0 {
             let w = own.width - own.margin[LEFT] - own.margin[RIGHT]
             let h = own.height - own.margin[TOP] - own.margin[BOTTOM]
-            p.put(page, 0, Item.Box { rect: Rect { x: own.margin[LEFT], y: own.margin[TOP], w, h }, style: own.style, node: 0, open: 0, whole: 0.0, before: 0.0 })
+            p.puts.push(Put { order: 0, page: page.to_u32(), item: Item.Box { rect: Rect { x: own.margin[LEFT], y: own.margin[TOP], w, h }, style: own.style, node: 0, open: 0, whole: 0.0, before: 0.0 } })
         }
     }
     if l.canvas != 0 {

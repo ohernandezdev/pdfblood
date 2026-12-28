@@ -1,0 +1,265 @@
+// Columns (CSS Multi-column Layout 1). The content is laid out once on a strip of its own whose pages are the columns, and that
+// strip is then cut and its pieces are set side by side.
+namespace pdfblood.html
+
+/// How many columns there are, how wide each is, and the gap between them.
+@derive(Copy)
+priv struct ColumnShape {
+    count: u64
+    width: f64
+    gap: f64
+}
+
+/// More columns than this in a row show nothing.
+priv const MOST_IN_ROW: f64 = 1000.0
+
+/// `b` is the box that is set in columns; the properties are those of its parent.
+priv fn column_shape(l: Layout, s: Styles, b: u32, room: f64) -> ColumnShape {
+    let up = l.boxes[b.to_u64()].parent
+    let st = l.style(s, up)
+    let box = s.box(st)
+    let size = s.item(st).column_gap
+    let gap = if size.kind == .None { bounded(s.text(st).size.to_f64()) } else { gap_of(s, size, room) }
+    let count = std.f64.max(box.columns.to_f64(), 0.0)
+    let wide = bounded(box.column_width.to_f64())
+    if wide > 0.0 {
+        let fit = std.f64.max(std.f64.floor((room + gap + CLOSE) / (std.f64.max(wide, 1.0) + gap)), 1.0)
+        count = if count > 0.0 { std.f64.min(count, fit) } else { fit }
+    }
+    count = std.f64.min(std.f64.max(count, 1.0), MOST_IN_ROW)
+    ColumnShape { count: count.to_u64(), width: std.f64.max(snap((room - gap * (count - 1.0)) / count), 0.0), gap }
+}
+
+/// Smallest and largest width of content in columns.
+pub fn Layout.column_content(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let box = l.boxes[b.to_u64()]
+    let inner = if box.para != 0 { l.paragraph_widths(s, box.para) } else { l.block_widths(s, b) }
+    let own = s.box(l.style(s, box.parent))
+    let shape = column_shape(l, s, b, 0.0)
+    let count = std.f64.max(own.columns.to_f64(), 1.0)
+    let wide = std.f64.max(bounded(own.column_width.to_f64()), 0.0)
+    let gaps = shape.gap * (count - 1.0)
+    if wide > 0.0 {
+        return Widths { least: std.f64.min(inner.least, wide), most: std.f64.max(wide, inner.most) * count + gaps }
+    }
+    Widths { least: inner.least * count + gaps, most: inner.most * count + gaps }
+}
+
+/// The content on a strip of columns with these heights, the last one standing for all that follow. Returns its fragment and
+/// how many columns it takes; `l.sheets` is left as the strip of columns for `cut_strip`.
+priv fn on_columns(mut l: Layout, s: Styles, b: u32, width: f64, heights: Vec<f64>) -> (u32, u64) {
+    l.column_heights = heights.clone()
+    l.sheets = [PageSheet { top: 0.0, height: heights[0], width, name: 0, blank: false }]
+    l.sheet = 0
+    let f = l.lay_flow(s, b, Ask { room: width, w: width, paged: true, y: 0.0 })
+    l.push = false
+    let end = l.high(f)
+    (f, if end <= CLOSE { 1 } else { l.sheet_at(s, end - CLOSE * 4.0) + 1 })
+}
+
+pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let up = l.boxes[b.to_u64()].parent
+    let own = s.box(l.style(s, up))
+    let room = if is_set(ask.w) { ask.w } else { ask.room }
+    let shape = column_shape(l, s, b, room)
+    let n = shape.count
+    let whole = l.lay_flow(s, b, Ask { room: shape.width, w: shape.width })
+    let total = l.high(whole)
+    // how high a column may be: the height of the box, and the rest of the page
+    let most = if is_set(ask.tall) { std.f64.max(ask.tall, 1.0) } else { FARTHEST }
+    let rest = FARTHEST
+    let page = FARTHEST
+    if ask.paged {
+        rest = l.page_end(s, ask.y, ask.inset) - ask.y
+        let next = l.next_start(s, ask.y, ask.inset)
+        page = std.f64.max(l.page_end(s, next, ask.inset) - next, 1.0)
+        let line = l.faces[l.boxes[b.to_u64()].text.to_u64()].line
+        if rest < std.f64.min(total, line * 2.0) && !l.is_held(s, ask.y, ask.inset) {
+            l.push = true
+            return 0
+        }
+    }
+    let first = std.f64.max(std.f64.min(rest, most), 1.0)
+    let later = std.f64.max(std.f64.min(page, most), 1.0)
+    // the strip of pages waits while the one of columns is in use
+    let sheets = std.mem.take(mut l.sheets)
+    let insets = std.mem.replace(mut l.insets, [Inset { outer: 0, top: 0.0, bottom: 0.0, from: 0.0 }])
+    let columns = std.mem.take(mut l.column_heights)
+    let sheet = l.sheet
+    let floor = l.floor
+    let stay = l.stay
+    let too_long = l.too_long
+    l.floor = UNSET
+    l.stay = UNSET
+    // full columns first, to see how many rows of them there are
+    let heights: Vec<f64> = []
+    for _ in 0..n {
+        heights.push(first)
+    }
+    heights.push(later)
+    let (f, used) = on_columns(mut l, s, b, shape.width, heights)
+    let rows = (used + n - 1) / n
+    let balances = own.column_balance || !is_set(ask.tall) && !ask.paged
+    if balances {
+        // the last row as low as its content lets it be
+        let before = (rows - 1) * n
+        let full = if rows == 1 { first } else { later }
+        let done = l.sheets[before].top
+        let low = std.f64.max((l.high(f) - done) / n.to_f64() - 1.0, 1.0)
+        let high = std.f64.min(full, std.f64.max(l.high(f) - done, 1.0))
+        let try_heights: Vec<f64> = []
+        for i in 0..before {
+            try_heights.push(heights[std.num.min(i, heights.len() - 1)])
+        }
+        try_heights.push(high)
+        let last_good = high
+        // half a pixel is less than any line; twelve halvings are enough for the longest page
+        for _ in 0..24 {
+            if high - low < 0.5 {
+                break
+            }
+            let mid = (low + high) / 2.0
+            try_heights[before] = mid
+            let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
+            if count <= rows * n && !overflows(l, g, count) && !cuts_solid(l, s, g) {
+                high = mid
+                last_good = mid
+            } else {
+                low = mid
+            }
+        }
+        try_heights[before] = last_good
+        let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
+        f = g
+        used = count
+    }
+    // the pieces, by column
+    let pieces: Vec<Kid> = []
+    let tops: Vec<f64> = []
+    let highs: Vec<f64> = []
+    for c in 0..used {
+        let top = if c < l.sheets.len() { l.sheets[c].top } else { l.sheets[l.sheets.len() - 1].top }
+        let h = if c < l.sheets.len() { l.sheets[c].height } else { 0.0 }
+        tops.push(top)
+        let last = c + 1 == used
+        let piece = l.cut_strip(f, top, if last { FARTHEST } else { top + h })
+        pieces.push(Kid { frag: piece.0, x: 0.0, y: piece.1 - top })
+        // how far its content reaches: the pieces of boxes that go on fill the column
+        highs.push(if last { l.high(f) - top } else { std.f64.min(l.content_end(f, top, top + h) - top, h) })
+    }
+    l.sheets = sheets
+    l.insets = insets
+    l.column_heights = columns
+    l.sheet = sheet
+    l.floor = floor
+    l.stay = stay
+    l.too_long = too_long
+    let mark = l.stack.len()
+    let y = 0.0
+    let began = 0.0
+    let row: u64 = 0
+    while row * n < used {
+        if row > 0 && ask.paged {
+            y = l.next_start(s, ask.y + began, ask.inset) - ask.y
+        }
+        began = y
+        let high = 0.0
+        let count = std.num.min(n, used - row * n)
+        for k in 0..count {
+            high = std.f64.max(high, highs[row * n + k])
+        }
+        let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
+        for k in 0..count {
+            let i = row * n + k
+            let at = (if rtl { n - 1 - k } else { k }).to_f64() * (shape.width + shape.gap)
+            if pieces[i].frag != NO_PIECE {
+                l.put(pieces[i].frag, at, y + pieces[i].y)
+            }
+            if k > 0 && own.column_rule > 0.0 && !(own.column_rule_style is .None | .Hidden) {
+                let r = l.close(l.stack.len(), Frag { kind: .Rule, of: up, w: 0.0, h: high })
+                l.put(r, if rtl { at + shape.width + shape.gap / 2.0 } else { at - shape.gap / 2.0 }, y)
+            }
+        }
+        y += high
+        row += 1
+    }
+    let h = if is_set(ask.h) { ask.h } else { y }
+    let broken = ask.paged && ask.y + h > l.page_end(s, ask.y, 0) + CLOSE
+    let base = l.frags[whole.to_u64()].base
+    l.close(mark, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: b, w: room.to_f32(), h, base, base_last: base })
+}
+
+/// Something solid sticks out of a column that was made too low for it.
+priv fn overflows(l: Layout, f: u32, count: u64) -> bool {
+    for c in 0..count {
+        let sheet = l.sheets[c]
+        if l.content_end(f, sheet.top, sheet.top + sheet.height) > sheet.top + sheet.height + CLOSE {
+            return true
+        }
+    }
+    false
+}
+
+/// A box that is to stay whole was cut, as nothing better was possible in columns this low.
+priv fn cuts_solid(l: Layout, s: Styles, f: u32) -> bool {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
+        return false
+    }
+    if l.style(s, frag.of).break_inside == .Avoid {
+        return true
+    }
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        if cuts_solid(l, s, l.kids[i].frag) {
+            return true
+        }
+    }
+    false
+}
+
+/// How far down the lines and solid boxes reach that begin between `y0` and `y1` of a fragment.
+pub fn Layout.content_end(l: Layout, f: u32, y0: f64, y1: f64) -> f64 {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
+        return if y0 <= CLOSE && y1 > CLOSE { frag.h } else { 0.0 }
+    }
+    let out = if frag.h <= y1 { frag.h } else { 0.0 }
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        if k.y < y1 - CLOSE {
+            let e = l.content_end(k.frag, y0 - k.y, y1 - k.y)
+            if e > 0.0 {
+                out = std.f64.max(out, k.y + e)
+            }
+        }
+    }
+    out
+}
+
+pub const NO_PIECE: u32 = 0xffff_ffff
+
+/// The piece of a fragment between `y0` and `y1`, and where it begins; NO_PIECE when nothing of it is there. What has no break
+/// inside is not cut: it belongs to where it begins.
+pub fn Layout.cut_strip(mut l: Layout, f: u32, y0: f64, y1: f64) -> (u32, f64) {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
+        return if y0 <= CLOSE && y1 > CLOSE { (f, 0.0) } else { (NO_PIECE, 0.0) }
+    }
+    let top = std.f64.max(y0, 0.0)
+    let end = std.f64.min(y1, frag.h)
+    if y1 <= CLOSE || y0 >= frag.h - CLOSE && y0 > CLOSE {
+        return (NO_PIECE, 0.0)
+    }
+    let mark = l.stack.len()
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        let piece = l.cut_strip(k.frag, y0 - k.y, y1 - k.y)
+        if piece.0 != NO_PIECE {
+            l.put(piece.0, k.x.to_f64(), k.y + piece.1 - top)
+        }
+    }
+    let flags = frag.flags & ~FRAG_BROKEN | (if y0 > CLOSE { FRAG_OPEN_TOP } else { 0 }) | if y1 < frag.h - CLOSE { FRAG_OPEN_BOTTOM } else { 0 }
+    let h = std.f64.max(end - top, 0.0)
+    let g = l.close(mark, Frag { flags, h, ..frag })
+    (g, top)
+}

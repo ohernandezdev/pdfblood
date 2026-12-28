@@ -73,6 +73,9 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
     let strut = l.faces[p.text.to_u64()].line
     let indent = pixels_or_zero(s, t.indent, ask.room)
     let clear = Clear.None
+    // `text-overflow: ellipsis`
+    let st = l.style(s, b)
+    let cuts = st.box != 0 && s.box(st).ellipsis && st.overflow_x != .Visible && l.faces[p.text.to_u64()].dots != 0
     // line numbers that must begin a page because of `widows`
     let must = std.u64.MAX
     let mark = l.stack.len()
@@ -119,6 +122,9 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             open.truncate(line_open)
             l.flows[within.flow].cut(floats)
             l.stack.truncate(stack)
+        }
+        if cuts && l.wide(f) > ask.room + CLOSE {
+            f = l.end_in_dots(f, p, ask.room)
         }
         let h = l.high(f)
         if ask.paged && ask.inset != 0 {
@@ -927,6 +933,61 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
         }
     }
     l.close(mark, Frag { kind: .Line, of: 0, w: std.f64.max(w, 0.0).to_f32(), h, base: up.to_f32(), base_last: up.to_f32() })
+}
+
+/// A line that is too wide for its box, with what does not fit replaced by an ellipsis.
+pub fn Layout.end_in_dots(mut l: Layout, f: u32, p: Paragraph, room: f64) -> u32 {
+    let line = l.frags[f.to_u64()]
+    let face = l.faces[p.text.to_u64()]
+    let limit = room - face.dots_width
+    let mark = l.stack.len()
+    let end = 0.0
+    let first = true
+    for i in line.first.to_u64()..(line.first + line.count).to_u64() {
+        let k = l.kids[i]
+        let c = l.frags[k.frag.to_u64()]
+        let x = k.x.to_f64()
+        if x + c.w.to_f64() <= limit + CLOSE {
+            l.stack.push(k)
+            if c.kind != .Inline {
+                end = std.f64.max(end, x + c.w.to_f64())
+                first = false
+            }
+            continue
+        }
+        if c.kind == .Inline {
+            l.frags.push(Frag { w: std.f64.max(room - x, 0.0).to_f32(), ..c })
+            if x < room {
+                l.stack.push(Kid { frag: (l.frags.len() - 1).to_u32(), ..k })
+            }
+            continue
+        }
+        if c.kind != .Text {
+            continue
+        }
+        // as many letters as fit; the first one of the line always stays
+        let w = 0.0
+        let g = c.a
+        while g < c.b {
+            let more = l.out.glyphs[g.to_u64()].advance.to_f64()
+            if x + w + more > limit + CLOSE && !(first && g == c.a) {
+                break
+            }
+            w += more
+            g += 1
+        }
+        if g > c.a {
+            l.frags.push(Frag { b: g, w: w.to_f32(), ..c })
+            l.stack.push(Kid { frag: (l.frags.len() - 1).to_u32(), ..k })
+            end = std.f64.max(end, x + w)
+            first = false
+        }
+        break
+    }
+    let run = l.out.runs[(face.dots - 1).to_u64()]
+    let d = l.close(l.stack.len(), Frag { kind: .Text, of: l.text_node(p, p.from), w: face.dots_width.to_f32(), h: face.ascent + face.descent, base: face.ascent.to_f32(), a: run.first, b: run.last, run: face.dots - 1 })
+    l.put(d, end, line.base.to_f64() - face.ascent)
+    l.close(mark, line)
 }
 
 /// The fragment of an inline element on this line, when something of it is painted or asked for.

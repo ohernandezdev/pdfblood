@@ -49,6 +49,8 @@ PLACES = """() => {
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
     "paged/breaks/heading-default-avoid": "our default style sheet keeps a heading with what follows it; the browser does not",
+    "inline/text-overflow": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
+    "columns/ellipsis": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
     "paged/breaks/forced-right": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/break-left": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/end-pad-huge": "lower padding higher than what is left of the page: the browser starts it on the next one, we cut it",
