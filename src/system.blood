@@ -60,7 +60,6 @@ shareable extern service Processes {
     @target(os: "windows") fn own_path(module: u64, @ptr mut into: [u16], n: u32) -> u32 = "GetModuleFileNameW"
     @target(os: "windows") fn console_code_page() -> u32 = "GetConsoleCP"
     @target(os: "windows") fn create_process(@ptr path: [u16], @ptr mut line: [u16], process_security: u64, thread_security: u64, inherit: i32, flags: u32, environment: u64, folder: u64, @ptr startup: [u64], @ptr mut made: [u64]) -> i32 = "CreateProcessW"
-    @target(os: "windows") fn resume(thread: u64) -> u32 = "ResumeThread"
     @target(os: "windows") fn terminate(process: Option<Handle>, status: u32) -> i32 = "TerminateProcess"
     @target(os: "windows") fn wait_for(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
     @target(os: "windows") fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
@@ -190,9 +189,19 @@ pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
 }
 
-/// Lets hang-ups, interrupts and requests to end pass this process by, until `heed`. They end the first one, and this one asks
-/// `left_alone`.
-pub fn outlast_first() -> Option<std.sys.SignalWatcher> needs { Processes, std.sys.Signals } {
+/// Lets hang-ups, interrupts and requests to end pass this process by. They end the first one, and this one asks `left_alone`.
+/// On Windows `watch_console` is for that.
+pub fn outlast_first() needs { Processes } {
+    if !(std.os.target() is .Windows) {
+        for number in [1i32, 2, 15] {
+            let _ = Processes.signal(number, 1)
+        }
+    }
+}
+
+/// On Windows, keeps Ctrl+C, Ctrl+Break and the end of the console from ending this process before it has cleared up. All
+/// processes of the console are told, in any order, so this one must not wait for the first to go.
+pub fn watch_console() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
     if std.os.target() is .Windows {
         let all: Vec<std.sys.Signal> = [.Int, .Quit, .Term, .Hup]
         let watched = try std.sys.Signals.open(all)
@@ -201,13 +210,24 @@ pub fn outlast_first() -> Option<std.sys.SignalWatcher> needs { Processes, std.s
             .Err(_) => .None
         }
     }
-    for number in [1i32, 2, 15] {
-        let _ = Processes.signal(number, 1)
-    }
     .None
 }
 
-/// The end of `outlast_first`.
+/// Whether the console has told this process to end.
+pub fn told_to_end(watched: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    if watched is .Some(w) {
+        let got = try std.sys.Signals.try_recv(w)
+        return got is .Ok(.Some(_))
+    }
+    false
+}
+
+/// Ends this process as the console would have.
+pub fn leave_as_told() needs { Processes } {
+    leave(CONTROL_C.to_i32())
+}
+
+/// The end of `watch_console`.
 pub fn heed(move watched: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
     if move watched is .Some(w) {
         let closed = try std.sys.Signals.close(move w)
@@ -388,7 +408,6 @@ const THIS_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 const INHERIT: u32 = 1
 const SYNCHRONIZE: u32 = 0x10_0000
 const PIPE_TYPE: u32 = 3
-const CREATE_SUSPENDED: u32 = 4
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
 /// STARTF_USESTDHANDLES, in the upper half of its word.
 const USE_HANDLES: u64 = 0x100_0000_0000
@@ -460,7 +479,7 @@ priv fn start_again(handed: Vec<u8>, room: u64, clears_up: bool) -> Split needs 
     let line = std.sys.utf8_to_utf16_nul("pdfblood $READER_WORD ${orders.0} ${output.1} $own")
     let made: [u64; 3] = [0, 0, 0]
     // without a console of our own, a new process would open one
-    let flags = CREATE_SUSPENDED | if Processes.console_code_page() == 0 { CREATE_NO_WINDOW } else { 0 }
+    let flags: u32 = if Processes.console_code_page() == 0 { CREATE_NO_WINDOW } else { 0 }
     let started = Processes.create_process(path.view_of(), mut line.view_of_mut(), 0, 0, 1, flags, 0, 0, startup, mut made) != 0
     let _ = Processes.close_handle(output.1)
     let _ = Processes.close_handle(orders.0)
@@ -473,7 +492,8 @@ priv fn start_again(handed: Vec<u8>, room: u64, clears_up: bool) -> Split needs 
         return .Alone
     }
     let second = Second { pipe: output.0.to_i32(), process: made[0] }
-    if own == 0 || !hold(mut second, room, clears_up) || Processes.resume(made[1]) == FOREVER {
+    // it does nothing yet but wait for what it is handed, and ends by itself if that never comes
+    if own == 0 || !hold(mut second, room, clears_up) {
         // without a job nothing would hold its memory, or end it with this one
         let _ = Processes.terminate(.Some(Handle { raw: second.process }), 1)
         let _ = Processes.close_handle(made[1])
@@ -489,7 +509,7 @@ priv fn start_again(handed: Vec<u8>, room: u64, clears_up: bool) -> Split needs 
     .First { second }
 }
 
-/// Puts a process that does not run yet in a job of its own.
+/// Puts the second process in a job of its own.
 priv fn hold(mut second: Second, room: u64, clears_up: bool) -> bool needs { Processes } {
     if !(std.os.target() is .Windows) {
         return false

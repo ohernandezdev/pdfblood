@@ -40,7 +40,6 @@ sysroot() {
   local lib=$dir/usr/lib/$machine-linux-musl
   [ -f "$lib/complete" ] && return
   local tar=$cache/$musl.tar.gz
-  [ -f "$tar" ] || curl --fail --silent --show-error --output "$tar" "https://musl.libc.org/releases/$musl.tar.gz"
   echo "$musl_sha256  $tar" | sha256sum --check --quiet
   rm -rf "$dir" "$cache/build-$machine"
   mkdir -p "$cache/build-$machine" "$lib"
@@ -53,7 +52,9 @@ sysroot() {
     sed -i 's/\treturn __libc_realloc(p, n);/\tvoid *__cache_realloc(void *, size_t); return __cache_realloc(p, n);/' src/malloc/realloc.c
     sed -i 's/\tvoid \*p = malloc(n);/\tvoid *__cache_calloc(size_t); return __cache_calloc(n);\n&/' src/malloc/calloc.c
     sed -i '/^static void \*default_malloc/,/^}/s/\treturn __libc_malloc_impl(n);/\tvoid *__cache_malloc(size_t); return __cache_malloc(n);/' src/malloc/lite_malloc.c
-    [ "$(cat src/malloc/{free,realloc,calloc,lite_malloc}.c | grep -c '; __cache_\|; return __cache_')" = 4 ] || { echo "musl is not the one that musl-cache.c was made for" >&2; exit 1; }
+    # and a thread that ends gives back what it kept
+    sed -i 's/^\t__pthread_tsd_run_dtors();$/&\n\tvoid __cache_flush(void); __cache_flush();/' src/thread/pthread_create.c
+    [ "$(cat src/malloc/{free,realloc,calloc,lite_malloc}.c src/thread/pthread_create.c | grep -c '; __cache_\|; return __cache_')" = 5 ] || { echo "musl is not the one that musl-cache.c was made for" >&2; exit 1; }
     CC="clang --target=$machine-linux-musl" AR=$LLVM_AR RANLIB=true CROSS_COMPILE= \
       ./configure --target="$machine-linux-musl" --disable-shared --prefix="$dir/usr" --libdir="$lib" > configure.log
     $CAP make -j4 install-libs install-headers > make.log
@@ -80,6 +81,7 @@ build_target() {
     $CAP blood build --target "$machine-unknown-linux-musl" -o "npm/native/linux-$target/pdfblood"
 }
 
+[ -f "$cache/$musl.tar.gz" ] || curl --fail --silent --show-error --output "$cache/$musl.tar.gz" "https://musl.libc.org/releases/$musl.tar.gz"
 rm -rf npm/native
 # side by side; a failure of any stops the script
 running=()

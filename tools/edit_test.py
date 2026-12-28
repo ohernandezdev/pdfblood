@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link, second_process  # noqa: E402
 
 WORK = ROOT / "build" / "edit"
 failures = []
@@ -538,6 +538,56 @@ def test_killed():
                 os.remove(WORK / "killed.pdf")
     r = run("merge", "heavy.pdf", "-o", "large.pdf", "--max-memory", "64M")
     check("--max-memory", (r.returncode == 0 or (r.returncode == 4 and b"--max-memory" in r.stderr)) and not [f for f in os.listdir(WORK) if f.startswith(".pdfblood")], (r.returncode, r.stderr))
+
+
+def test_pictures_killed():
+    """The same for the pictures of a file: whichever process ends, and however, no half-made one stays."""
+    m = Maker().add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 1/Kids[{p}]/MediaBox[0 0 99 99]>>")
+    m.add("p", "<</Type/Page/Parent{tree}/Contents{c}/Resources<</XObject<<" + "".join(f"/I{i}{{x{i}}}" for i in range(30)) + ">>>>>>")
+    m.add("c", "<<>>", b"".join(b"/I%d Do " % i for i in range(30)))
+    for i in range(30):
+        m.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1400/Height 1400/BitsPerComponent 8/ColorSpace/DeviceRGB>>", hashlib.shake_128(b"p%d" % i).digest(1400 * 1400 * 3))
+    m.write("pictures.pdf")
+    seen = 0
+    half = lambda: [f for f in os.listdir(WORK / "pictures") if f.startswith(".pdfblood")] if (WORK / "pictures").is_dir() else []
+    for how in ("first", "second", "second by a fault", "interrupt"):
+        for _ in range(4):
+            shutil.rmtree(WORK / "pictures", ignore_errors=True)
+            p = subprocess.Popen([BIN, "images", "pictures.pdf", "-o", "pictures"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
+            second = second_process(p.pid, 0)
+            until = time.monotonic() + 20
+            while not half() and p.poll() is None and time.monotonic() < until:
+                pass
+            try:
+                if half() and second:
+                    interrupt(p) if how == "interrupt" else end(p.pid if how == "first" else second, by_fault="fault" in how)
+                    seen += 1
+            except (ProcessLookupError, PermissionError):
+                pass
+            p.wait(30)
+            until = time.monotonic() + 3
+            while half() and time.monotonic() < until:
+                time.sleep(0.01)
+            check(f"pictures, {how} ended", not half(), half())
+    check("some were ended while writing", seen >= 8, seen)
+
+
+def test_other_inputs():
+    """What is read besides the PDF is not replaced either."""
+    form = book(1, "/AcroForm<</Fields[{f}]/DA(/Helv 0 Tf 0 g)>>")
+    form.add("f", "<</FT/Tx/T(name)/Type/Annot/Subtype/Widget/Rect[10 10 90 30]/P{p1}>>")
+    form.write("other.pdf")
+    (WORK / "values.json").write_text('{"name": "x"}')
+    r = run("form", "other.pdf", "--fill", "values.json", "-o", "values.json", "--force")
+    check("the values are an input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "values.json").read_text() == '{"name": "x"}', (r.returncode, r.stderr))
+    if sys.platform == "linux":
+        before = (WORK / "other.pdf").read_bytes()
+        with open(WORK / "other.pdf", "rb") as f:
+            r = subprocess.run([BIN, "rotate", "-", "--by", "90", "-o", "other.pdf", "--force"], cwd=WORK, stdin=f, capture_output=True, timeout=30)
+        check("and so is standard input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "other.pdf").read_bytes() == before, (r.returncode, r.stderr))
+    good("split over parts that are there", run("split", "other.pdf", "-o", "over"))
+    good("split over parts that are there", run("split", "other.pdf", "-o", "over", "--force"))
 
 
 def main():

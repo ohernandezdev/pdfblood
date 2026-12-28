@@ -113,6 +113,18 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         first = .Some(t.first)
         settled = t.output.clone()
     }
+    // the other files that are read are not to be replaced either; Linux says what standard input is
+    let others: Vec<std.path.OsPath> = [o.form.fill.clone(), o.form.font.clone()]
+    if std.os.linux() {
+        others.push(std.path.OsPath.from_str("/dev/stdin"))
+    }
+    for other in others {
+        if other.len() > 0 && !std.path.OsPath.is_dash(other) {
+            if (try std.sys.Fs.stat_follow_os(reachable(other))) is .Ok(s) && s.kind is .File {
+                stats.push(s)
+            }
+        }
+    }
     // a form that is only read has no output
     let place = if settled is .Some(d) { d.clone() } else if o.command == EDIT_FORM && o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
     let room = ceiling(o.max_memory, machine, size)
@@ -140,8 +152,7 @@ priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } f
             }
         }
     }
-    let seed = std.sys.Fs.temp_seed("pdfblood")
-    Destination { target: path.clone(), temporary: path.join_str(".pdfblood-${seed.0}-${seed.1}.tmp"), replace: false, mode: 0o666 }
+    Destination { target: path.clone(), temporary: temporary_in(path), replace: false, mode: 0o666 }
 }
 
 /// Has a second process do the work and clears up after it: the exit status. None in the second one, which has the work before
@@ -165,10 +176,15 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
                 return .Some(code)
             }
             p.place.sweep()
+            if ending is .Stopped { signal } {
+                return .Some(128 + signal)
+            }
+            // the parts of a split that have their names are complete
+            let made: str = if p.o.command == EDIT_SPLIT { "only complete parts were written" } else { "nothing was written" }
             let e = if ending is .AtCeiling {
-                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; nothing was written (--max-memory allows more)")
+                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; $made (--max-memory allows more)")
             } else {
-                PdfError.new(.Internal, "pdfblood itself failed on this; nothing was written. Please report it")
+                PdfError.new(.Internal, "pdfblood itself failed on this; $made. Please report it")
             }
             stop(e, "", p.program)
             .Some(exit_status(e.code))
@@ -194,15 +210,22 @@ priv fn follow(pipe: i32) -> bool needs { Processes } {
 pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Signals, Processes } {
     let room = p.room
     limit_addresses(room)
-    let watched = if p.first is .Some(_) { outlast_first() } else { Option<std.sys.SignalWatcher>.None }
+    if p.first is .Some(_) {
+        outlast_first()
+    }
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
         let watch = fork {
+            let console = if p.first is .Some(_) { watch_console() } else { Option<std.sys.SignalWatcher>.None }
             loop (i: u64 = 0) {
                 let got = done.recv_timeout(5_000_000)
                 if !(got is .Err(e) && e is .Timeout) {
                     break
+                }
+                if told_to_end(console) {
+                    p.place.sweep()
+                    leave_as_told()
                 }
                 if p.first is .Some(first) && left_alone(first.1) {
                     p.place.sweep()
@@ -214,13 +237,13 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
                 }
                 continue(i + 1)
             }
+            heed(move console)
         }
         status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else { p.work(p.o, password, p.program) }
         done.close()
         std.tasks.Task.join_ok(move watch)
     }
     done.close_drain { move _n => () }
-    heed(move watched)
     end_in_order(if p.first is .Some(first) { .Some(first.0) } else { .None })
     status
 }
@@ -625,7 +648,8 @@ priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<
                 if s.wants() is .Some(way) {
                     file.abandon()
                     s.give_back(p.inputs[0], mut piped)
-                    for k in 0..i {
+                    // with --force the next round replaces them; what stood there before is gone already
+                    for k in 0..(if o.replace { 0 } else { i }) {
                         if (try std.sys.Fs.remove_os(reachable(places[k].target))) is .Err(_) {
                             // the next round writes it again, or says why it cannot
                         }

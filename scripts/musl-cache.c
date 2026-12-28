@@ -5,8 +5,8 @@
  * several threads: with musl alone it took 1.6 times as long, and more threads did not help.
  *
  * So each thread keeps the blocks it frees for its next requests. They are blocks of musl's allocator, asked for in sizes of
- * four steps to each doubling, so its checks still hold for all that goes back to it. What a thread keeps when it ends is lost
- * to the others; the threads of pdfblood end with the program. */
+ * four steps to each doubling, so its checks still hold for all that goes back to it, which is all that a thread has when it
+ * ends. The links between kept blocks are hidden, so that a write into a freed block does not choose the next one. */
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,6 +32,28 @@ static _Thread_local struct {
 	size_t held;
 } mine;
 
+static inline struct block *hidden_link(struct block *at, struct block *next)
+{
+	return (struct block *)((uintptr_t)next ^ ((uintptr_t)at >> 12) ^ (uintptr_t)&mine);
+}
+
+static struct block *take(unsigned c)
+{
+	struct block *b = mine.kept[c];
+	struct block *next = hidden_link(b, b->next);
+	if ((uintptr_t)next & 15) __builtin_trap();
+	mine.kept[c] = next;
+	return b;
+}
+
+/* Gives everything back to musl. */
+void __cache_flush(void)
+{
+	for (unsigned i = 0; i < CLASSES; i++)
+		while (mine.kept[i]) __libc_free(take(i));
+	mine.held = 0;
+}
+
 /* The class for `n` bytes, and in `size` the bytes that its blocks have. */
 static inline unsigned class_of(size_t n, size_t *size)
 {
@@ -51,11 +73,9 @@ void *__cache_malloc(size_t n)
 	if (n > LARGEST) return __libc_malloc_impl(n);
 	size_t size;
 	unsigned c = class_of(n, &size);
-	struct block *b = mine.kept[c];
-	if (!b) return __libc_malloc_impl(size);
-	mine.kept[c] = b->next;
+	if (!mine.kept[c]) return __libc_malloc_impl(size);
 	mine.held -= size;
-	return b;
+	return take(c);
 }
 
 void __cache_free(void *p)
@@ -68,19 +88,12 @@ void __cache_free(void *p)
 		__libc_free(p);
 		return;
 	}
-	if (mine.held + size > MOST) {
-		/* sizes that nobody asks for any more must not stay: all go, and those in use come back */
-		for (unsigned i = 0; i < CLASSES; i++) {
-			while (mine.kept[i]) {
-				struct block *b = mine.kept[i];
-				mine.kept[i] = b->next;
-				__libc_free(b);
-			}
-		}
-		mine.held = 0;
-	}
+	/* the same block twice */
+	if (p == mine.kept[c]) __builtin_trap();
+	/* sizes that nobody asks for any more must not stay: all go, and those in use come back */
+	if (mine.held + size > MOST) __cache_flush();
 	struct block *b = p;
-	b->next = mine.kept[c];
+	b->next = hidden_link(b, mine.kept[c]);
 	mine.kept[c] = b;
 	mine.held += size;
 }

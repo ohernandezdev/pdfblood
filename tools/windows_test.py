@@ -213,7 +213,7 @@ def writing(home: pathlib.Path) -> None:
     (folder / "in.pdf").write_bytes(document([text_page(b"one"), text_page(b"two")]))
     turn = ["rotate", "in.pdf", "--by", "90", "-o"]
 
-    for name in ("ab:c.pdf", "a?.pdf", "a*.pdf", "a|b.pdf", 'a"b.pdf', "<a>.pdf", "dot.pdf.", "blank ", "CON", "con.pdf", "Aux.pdf", "COM1.pdf", "lpt9", "nul.pdf", "sub\\prn.txt"):
+    for name in ("ab:c.pdf", "a?.pdf", "a*.pdf", "a|b.pdf", 'a"b.pdf', "<a>.pdf", "dot.pdf.", "blank ", "CON", "con.pdf", "Aux.pdf", "COM1.pdf", "lpt9", "com\u00b2.pdf", "con .pdf", "nul.pdf", "sub\\prn.txt"):
         code, _, err = call([*turn, name], folder, 10)
         check(f"refused name {name!r}", code == 2 and "on Windows" in err and "\n" in err, (code, err))
         for command in (["split", "in.pdf", "-o", name], ["images", "in.pdf", "-o", name]):
@@ -225,10 +225,10 @@ def writing(home: pathlib.Path) -> None:
     check("the input by another case", code == 2 and "also an input" in err, (code, err))
 
     # places for new files
-    for place in ("out.pdf", ".\\o2.pdf", "./o3.pdf", str(folder / "o4.pdf"), long(folder / "o5.pdf"), f"{str(folder)[:2]}o6.pdf", "two words \u00e9 \u6f22.pdf"):
+    for place in ("com0.pdf", " con.pdf", "out.pdf", ".\\o2.pdf", "./o3.pdf", str(folder / "o4.pdf"), long(folder / "o5.pdf"), f"{str(folder)[:2]}o6.pdf", "two words \u00e9 \u6f22.pdf"):
         code, out, err = call([*turn, place], folder)
         check(f"output {place!r}", code == 0 and out.startswith(place + ": 2 pages") and err == "", (code, out, err))
-    check("all of them are there", len([f for f in os.listdir(folder) if f.endswith(".pdf")]) == 8, os.listdir(folder))
+    check("all of them are there", len([f for f in os.listdir(folder) if f.endswith(".pdf")]) == 10, os.listdir(folder))
     deep = folder
     while len(str(deep)) < 400:
         deep = deep / ("w" * 60)
@@ -288,6 +288,27 @@ def writing(home: pathlib.Path) -> None:
                 time.sleep(0.01)
             check(f"{who} ended: nothing is left", not left(folder) and second not in processes(), (left(folder), second))
             check(f"{who} ended: the status", p.returncode == 0 or ("internal_error" in err and p.returncode == 7 if who.startswith("second") else p.returncode in (1, 0xC000013A)), (p.returncode, err))
+    # the window of its console is closed
+    closed = 0
+    for _ in range(4):
+        p = subprocess.Popen([BIN, "merge", *["heavy.pdf"] * 12, "-o", "ended.pdf", "--force"], cwd=folder, env=CLEAN, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        while not left(folder) and p.poll() is None:
+            time.sleep(0.001)
+        # of the processes of a console the newest is told first; this one joins it to find the window
+        kernel32.FreeConsole()
+        window = ctypes.c_void_p(0)
+        if kernel32.AttachConsole(p.pid):
+            kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+            window = ctypes.c_void_p(kernel32.GetConsoleWindow())
+            kernel32.FreeConsole()
+        if window.value and left(folder):
+            closed += bool(ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0))
+        p.wait(30)
+        until = time.time() + 5
+        while left(folder) and time.time() < until:
+            time.sleep(0.01)
+        check("the window closed: nothing is left", not left(folder), left(folder))
+    print(f"windows closed while writing: {closed} of 4")
     print(f"ended while writing: {seen} of 16")
     check("some were ended while writing", seen >= 8, seen)
 
