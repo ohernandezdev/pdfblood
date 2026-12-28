@@ -71,39 +71,86 @@ pub fn Document.mark_place(mut doc: Document, dict: u32) -> u32 {
     if doc.objs.is_name(doc.get(action, "S"), "GoTo") { doc.objs.lookup(action, "D") } else { 0 }
 }
 
-/// Adds the bookmarks of a document. Of single pages those stay that lead to them, with the ones they stand under.
-pub fn Assembly.add_outline(mut a: Assembly, mut s: Source, whole: bool) {
-    let found = s.doc.bookmarks()
-    if found.len() == 0 {
+/// Which things of a document lead to each of its pages.
+pub struct PageList {
+    /// Places in the list of the things, those of the first page first; `starts` tells where those of each page begin.
+    order: Vec<u32> = []
+    starts: Vec<u32> = []
+}
+
+/// `pages` has for each thing the page it leads to, from 1, or 0; there are `count` pages.
+priv fn PageList.of(pages: Vec<u32>, count: u64) -> PageList {
+    let starts: Vec<u32> = Vec.filled(count + 2, 0u32)
+    for p in pages {
+        starts[p.to_u64() + 1] += 1
+    }
+    for i in 1..starts.len() {
+        starts[i] += starts[i - 1]
+    }
+    let next = starts.clone()
+    let order: Vec<u32> = Vec.filled(pages.len(), 0u32)
+    for i in 0..pages.len() {
+        let page = pages[i].to_u64()
+        order[next[page].to_u64()] = i.to_u32()
+        next[page] += 1
+    }
+    PageList { order, starts }
+}
+
+/// The things that lead to the page `index`.
+priv fn PageList.at(l: PageList, index: u64) -> [u32] from { l } {
+    l.order.view_of()[l.starts[index + 1].to_u64()..l.starts[index + 2].to_u64()]
+}
+
+/// Reads the bookmarks of the document, once.
+pub fn Source.read_marks(mut s: Source) {
+    if s.knows_marks {
         return
     }
-    let stays: Vec<bool> = Vec.filled(found.len(), whole)
-    if !whole {
-        let i = found.len()
-        while i > 0 {
-            i -= 1
-            let place = s.doc.mark_place(found[i].dict)
-            if place != 0 && s.c.leads(mut s.doc, place) {
-                stays[i] = true
+    s.knows_marks = true
+    s.marks = s.doc.bookmarks()
+    let pages: Vec<u32> = []
+    for k in 0..s.marks.len() {
+        let place = s.doc.mark_place(s.marks[k].dict)
+        pages.push(if place == 0 { 0 } else { s.page_at(place) })
+    }
+    s.marks_of = PageList.of(pages, s.tree.pages.len())
+}
+
+/// Adds the bookmarks of a document. Of single pages those stay that lead to them, with the ones they stand under.
+pub fn Assembly.add_outline(mut a: Assembly, mut s: Source, picks: Vec<Pick>, whole: bool) {
+    s.read_marks()
+    let found: Vec<FoundMark> = []
+    if whole {
+        found = s.marks.clone()
+    } else {
+        // the place of each that stays, by its place in the document
+        let stays: Map<u32, u32> = []
+        let list: Vec<u32> = []
+        for pick in picks {
+            for one in s.marks_of.at(s.first_place(pick.page)) {
+                let current = one + 1
+                while current != 0 && !stays.contains(current) {
+                    stays.insert(current, 0)
+                    list.push(current)
+                    current = s.marks[current.to_u64() - 1].parent
+                }
             }
-            if stays[i] && found[i].parent > 0 {
-                stays[found[i].parent.to_u64() - 1] = true
-            }
+        }
+        for i in sorted_order(list.len(), { a, b => list[a] > list[b] }) {
+            let mark = s.marks[list[i].to_u64() - 1]
+            found.push(FoundMark { dict: mark.dict, parent: if mark.parent == 0 { 0 } else { stays.lookup(mark.parent) ?? 0 }, depth: mark.depth })
+            stays.insert(list[i], found.len().to_u32())
         }
     }
     let lost = s.c.lost_links
-    // the place of each in the new file, from 1
-    let numbers: Vec<u32> = Vec.filled(found.len(), 0u32)
+    let before = a.outline.marks.len().to_u32()
     for i in 0..found.len() {
-        if !stays[i] {
-            continue
-        }
         let at = a.outline.text.len()
         s.c.entries(mut a.w, mut s.doc, found[i].dict, 0, "Parent Prev Next First Last Count", mut a.outline.text)
         let count = s.doc.get_int(found[i].dict, "Count") ?? 0
-        let parent = if found[i].parent == 0 { 0 } else { numbers[found[i].parent.to_u64() - 1] }
+        let parent = if found[i].parent == 0 { 0 } else { before + found[i].parent }
         a.outline.marks.push(Bookmark { parent, at, len: a.outline.text.len() - at, open: count > 0 })
-        numbers[i] = a.outline.marks.len().to_u32()
     }
     // a title that stands over others and has lost its own page is no link that somebody misses
     s.c.lost_links = lost
@@ -239,6 +286,7 @@ pub fn Source.read_places(mut s: Source) {
     let catalog = s.doc.catalog()
     let names = s.doc.get(catalog, "Names")
     s.c.places = s.doc.places_in(s.doc.tree_pairs(s.doc.objs.lookup(names, "Dests"), "Names"))
+    s.c.old_places = s.c.places.len()
     // the older way: a dictionary in the catalog
     let old = s.doc.get(catalog, "Dests")
     let pairs: Vec<(u32, u32)> = []
@@ -246,14 +294,45 @@ pub fn Source.read_places(mut s: Source) {
         let key = s.doc.objs.dict_key(old, i).to_vec()
         pairs.push((s.doc.objs.add_bytes(.Name, key.view_of()), s.doc.objs.dict_value(old, i)))
     }
-    s.c.old_places = s.doc.places_in(pairs)
+    for place in s.doc.places_in(pairs) {
+        s.c.places.push(NamedPlace { name: place.name, place: place.place })
+    }
+    let pages: Vec<u32> = []
+    for i in 0..s.c.places.len() {
+        pages.push(s.page_at(s.c.places[i].place))
+    }
+    s.places_of = PageList.of(pages, s.tree.pages.len())
 }
 
-/// Reads the named destinations of a document and settles their names in the new file.
-pub fn Assembly.read_names(mut a: Assembly, mut s: Source, whole: bool) {
+/// Reads the named destinations of a document and settles which of them stay, and their names in the new file.
+pub fn Assembly.read_names(mut a: Assembly, mut s: Source, picks: Vec<Pick>, whole: bool) {
     s.read_places()
-    a.settle(mut s, false, whole)
-    a.settle(mut s, true, whole)
+    for i in s.settled {
+        s.c.places[i.to_u64()].lost = true
+    }
+    s.settled.clear()
+    if whole {
+        for i in 0..s.c.places.len() {
+            s.settled.push(i.to_u32())
+        }
+    } else {
+        for pick in picks {
+            for i in s.places_of.at(s.first_place(pick.page)) {
+                s.settled.push(i)
+            }
+        }
+    }
+    for i in s.settled {
+        let k = i.to_u64()
+        let own = s.doc.objs.bytes(s.c.places[k].name).to_vec()
+        let new = a.names.take(0, own.view_of())
+        let same = std.bytes.eq(own.view_of(), new.view_of())
+        s.c.places[k].lost = false
+        s.c.places[k].renamed = if same { .None } else { .Some(new) }
+        if !same {
+            a.renamed_places += 1
+        }
+    }
 }
 
 /// The places in the order of their names, each name once.
@@ -270,45 +349,14 @@ priv fn Document.places_in(doc: Document, pairs: Vec<(u32, u32)>) -> Vec<NamedPl
     out
 }
 
-priv fn Assembly.settle(mut a: Assembly, mut s: Source, old: bool, whole: bool) {
-    let n = if old { s.c.old_places.len() } else { s.c.places.len() }
-    for i in 0..n {
-        let name = if old { s.c.old_places[i].name } else { s.c.places[i].name }
-        let place = if old { s.c.old_places[i].place } else { s.c.places[i].place }
-        let lost = !whole && !s.c.leads(mut s.doc, place)
-        let renamed: Option<Vec<u8>> = .None
-        if !lost {
-            let own = s.doc.objs.bytes(name).to_vec()
-            let new = a.names.take(0, own.view_of())
-            if !std.bytes.eq(own.view_of(), new.view_of()) {
-                a.renamed_places += 1
-                renamed = .Some(new)
-            }
-        }
-        if old {
-            s.c.old_places[i].lost = lost
-            s.c.old_places[i].renamed = renamed
-        } else {
-            s.c.places[i].lost = lost
-            s.c.places[i].renamed = renamed
-        }
-    }
-}
-
 /// Adds the named destinations of a document, and its other names when it goes in with every page. Attachments stay with
 /// pages that are selected, but not with the parts of a file that is split.
 pub fn Assembly.add_names(mut a: Assembly, mut s: Source, whole: bool) {
-    for old in [false, true] {
-        for i in 0..(if old { s.c.old_places.len() } else { s.c.places.len() }) {
-            let entry = if old { s.c.old_places[i].place } else { s.c.places[i].place }
-            let lost = if old { s.c.old_places[i].lost } else { s.c.places[i].lost }
-            if lost {
-                continue
-            }
-            let name = if old { s.c.old_places[i].renamed.clone() } else { s.c.places[i].renamed.clone() }
-            let own = s.doc.objs.bytes(if old { s.c.old_places[i].name } else { s.c.places[i].name }).to_vec()
-            a.add_name(mut s, 0, (name ?? own).view_of(), entry)
-        }
+    for k in 0..s.settled.len() {
+        let i = s.settled[k].to_u64()
+        let name = s.c.places[i].renamed.clone() ?? s.doc.objs.bytes(s.c.places[i].name).to_vec()
+        let place = s.c.places[i].place
+        a.add_name(mut s, 0, name.view_of(), place)
     }
     let catalog = s.doc.catalog()
     let names = s.doc.get(catalog, "Names")

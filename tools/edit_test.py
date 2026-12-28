@@ -277,12 +277,14 @@ def test_odd_places():
 def test_resources():
     m = Maker()
     m.add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 2/Kids[{p1}{p2}]/MediaBox[0 0 99 99]/Resources{all}>>")
-    m.add("all", "<</ProcSet[/PDF]/XObject<</Outer{outer}/Used{used}/Un#75sed{unused}>>/Font<</F{font}/G{other}>>/ColorSpace<</DefaultRGB{space}/Cs{cs}>>/ExtGState<</Odd#20name{gs}>>>>")
+    m.add("all", "<</ProcSet[/PDF]/XObject<</Outer{outer}/Used{used}/Un#75sed{unused}/Two{two}>>/Font<</F{font}/G{other}>>/ColorSpace<</DefaultRGB{space}/Cs{cs}>>/ExtGState<</Odd#20name{gs}>>>>")
     m.add("p1", "<</Type/Page/Parent{tree}/Contents[{c1}{c1b}]>>").add("p2", "<</Type/Page/Parent{tree}>>")
     # a name cut in two streams is two names; the escaped one is the same as the plain one
     m.add("c1", "<<>>", b"/Outer Do /Odd#20name gs").add("c1b", "<<>>", b"0 g")
     # the form has no resources of its own for /Used, and that one none for /F
-    m.add("outer", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<<>>>>", b"/Used Do")
+    m.add("outer", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</ExtGState<</Two{gs}>>/XObject<</Two{two}>>>>>>", b"/Two gs /Two Do")
+    # its name is that of two things, and what it uses itself is only in the page
+    m.add("two", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"/Used Do")
     m.add("used", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"BT /F 1 Tf (x) Tj ET /Outer Do")
     m.add("unused", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"% unused form")
     m.add("font", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>").add("other", "<</Type/Font/Subtype/Type1/BaseFont/Unused-Font>>")
