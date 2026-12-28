@@ -18,9 +18,13 @@ cd "$root"
 
 musl=musl-1.2.6
 musl_sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
+# a changed musl-cache.c gets a sysroot of its own
+sysroot=$musl-$(sha256sum "$root/scripts/musl-cache.c" "$root/scripts/package.sh" | sha256sum | cut -c 1-12)
 # outside the repository: the compiler refuses a package directory that holds links
 cache=${PDFBLOOD_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdfblood-build}
 mkdir -p "$cache"
+# many systems install it beside clang only
+LLVM_AR=${LLVM_AR:-$(command -v llvm-ar || echo "$(dirname "$(readlink -f "$(command -v clang)")")/llvm-ar")}
 
 version=$(python3 -I scripts/package_files.py versions)
 commit=$(git rev-parse HEAD)
@@ -32,7 +36,7 @@ fi
 
 # sysroot MACHINE NODE_ARCH: a static musl for one machine, as Blood looks for it
 sysroot() {
-  local machine=$1 dir=$cache/$musl-$1
+  local machine=$1 dir=$cache/$sysroot-$1
   local lib=$dir/usr/lib/$machine-linux-musl
   [ -f "$lib/complete" ] && return
   local tar=$cache/$musl.tar.gz
@@ -43,7 +47,14 @@ sysroot() {
   tar -xzf "$tar" -C "$cache/build-$machine" --strip-components=1
   (
     cd "$cache/build-$machine"
-    CC="clang --target=$machine-linux-musl" AR=${LLVM_AR:-llvm-ar} RANLIB=true CROSS_COMPILE= \
+    # each thread keeps the blocks that it frees; musl-cache.c says why. These are the four doors of the allocator
+    cp "$root/scripts/musl-cache.c" src/malloc/cache.c
+    sed -i 's/\t__libc_free(p);/\tvoid __cache_free(void *); __cache_free(p);/' src/malloc/free.c
+    sed -i 's/\treturn __libc_realloc(p, n);/\tvoid *__cache_realloc(void *, size_t); return __cache_realloc(p, n);/' src/malloc/realloc.c
+    sed -i 's/\tvoid \*p = malloc(n);/\tvoid *__cache_calloc(size_t); return __cache_calloc(n);\n&/' src/malloc/calloc.c
+    sed -i '/^static void \*default_malloc/,/^}/s/\treturn __libc_malloc_impl(n);/\tvoid *__cache_malloc(size_t); return __cache_malloc(n);/' src/malloc/lite_malloc.c
+    [ "$(cat src/malloc/{free,realloc,calloc,lite_malloc}.c | grep -c '; __cache_\|; return __cache_')" = 4 ] || { echo "musl is not the one that musl-cache.c was made for" >&2; exit 1; }
+    CC="clang --target=$machine-linux-musl" AR=$LLVM_AR RANLIB=true CROSS_COMPILE= \
       ./configure --target="$machine-linux-musl" --disable-shared --prefix="$dir/usr" --libdir="$lib" > configure.log
     $CAP make -j4 install-libs install-headers > make.log
   )
@@ -65,7 +76,7 @@ build_target() {
   esac
   sysroot $machine
   mkdir -p "npm/native/linux-$target"
-  BLOOD_CPU=generic BLOOD_MUSL_SYSROOT=$cache/$musl-$machine \
+  BLOOD_CPU=generic BLOOD_MUSL_SYSROOT=$cache/$sysroot-$machine \
     $CAP blood build --target "$machine-unknown-linux-musl" -o "npm/native/linux-$target/pdfblood"
 }
 
