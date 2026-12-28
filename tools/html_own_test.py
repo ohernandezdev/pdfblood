@@ -174,6 +174,12 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>@page{size:calc(100px + (2px * 50)")
         info = run(args.binary, "info", folder / "o.pdf").stdout.decode()
         check("open calc", '"width":150.0' in info, info)
+        # very many marks on a letter, or signs without a width, do not cost the text around them
+        for piece in ("\u0301", "\u200d", "\u05b0"):
+            for count in (5, 70, 3000):
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<meta charset=utf-8><p>first a{piece * count} last".encode())
+                text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+                check(f"{count} times {piece!r}", done.returncode in (0, 6) and "first" in text and "last" in text, (done.returncode, text[:80]))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
