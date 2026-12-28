@@ -269,7 +269,7 @@ pub fn SvgPath.close(mut s: SvgPath) {
     s.ops.push('z')
 }
 
-priv fn SvgPath.ellipse(mut s: SvgPath, cx: f32, cy: f32, rx: f32, ry: f32) {
+pub fn SvgPath.ellipse(mut s: SvgPath, cx: f32, cy: f32, rx: f32, ry: f32) {
     let a = 0.5522847 * rx
     let b = 0.5522847 * ry
     s.move_to(cx + rx, cy)
@@ -623,7 +623,7 @@ priv fn SvgPath.box(s: SvgPath) -> Rect {
     if x1 < x0 { Rect {} } else { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
 }
 
-priv fn SvgPath.turned(s: SvgPath, m: pdfblood.Matrix) -> SvgPath {
+pub fn SvgPath.turned(s: SvgPath, m: pdfblood.Matrix) -> SvgPath {
     let out = SvgPath { ops: s.ops.clone() }
     let k: u64 = 0
     while k + 1 < s.points.len() {
@@ -816,10 +816,10 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.say(mut notes, "filters in SVG, such as shadows and blur, are not drawn")
     }
     let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
-    let grouped = ground.opacity < 1.0
+    let grouped = ground.is_group()
     let outside = p.page_matrix
     let shape = shape_path(doc, styles, n, z)
-    let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0
+    let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0 || ground.clip != 0
     if kept {
         p.end_text()
         p.ink.save()
@@ -829,7 +829,10 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         }
         let box = if shape is .Some(s) { s.box() } else { Rect { x: 0.0, y: 0.0, w: z.w, h: z.h } }
         if paint.clip_path != 0 {
-            p.svg_clip(doc, styles, paint.clip_path, box, z)
+            p.svg_clip(doc, styles, paint.clip_path, box, z, pdfblood.Matrix.identity())
+        }
+        if ground.clip != 0 {
+            p.clip_in(styles, Rounded { rect: box }, styles.clips[ground.clip.to_u64()])
         }
         if paint.mask != 0 {
             p.svg_mask(doc, styles, images, loader, mut fonts, paint.mask, box, z, mut notes)
@@ -878,6 +881,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
             let form = p.form(std.mem.take(mut p.ink.out), true)
             p.ink = p.waiting.pop() ?? Ink {}
             p.alpha(ground.opacity, ground.opacity)
+            p.blend(ground.blend)
             p.ink.name(.Object, form)
             p.ink.word("Do")
         }
@@ -1488,7 +1492,8 @@ priv fn Painter.server_children(mut p: Painter, doc: Doc, node: u32) -> u32 {
 }
 
 /// Clips to the shapes of a `<clipPath>`.
-priv fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, box: Rect, z: SvgSpace) {
+/// `to` leads from the space of the shape to that of what is cut.
+pub fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, box: Rect, z: SvgSpace, to: pdfblood.Matrix) {
     if doc.node(node).tag != TAG_CLIPPATH {
         return
     }
@@ -1496,6 +1501,7 @@ priv fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, bo
     if std.bytes.eq(doc.attr(node, ATTR_CLIPPATHUNITS), b"objectBoundingBox") {
         m = m.then(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: box.x.to_f64(), f: box.y.to_f64() })
     }
+    m = m.then(to)
     let some = false
     let odd = false
     let n = doc.node(node).first

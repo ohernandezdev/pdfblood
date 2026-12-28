@@ -1,0 +1,215 @@
+// `clip-path` and `mix-blend-mode`: what of a box is seen, and how its colours meet those below.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum ClipKind { Node, Box, Inset, Circle, Ellipse, Polygon, Path }
+
+/// The shape that a box is cut out by.
+@derive(Copy)
+pub struct ClipShape {
+    kind: ClipKind = ClipKind.Box
+    /// The part of the box that the shape is measured by.
+    part: BoxPart = BoxPart.Border
+    /// Where lines cross, places count as outside again.
+    odd: bool = false
+    /// First and count in `Styles.clip_sizes`: the four distances of an inset and the eight radii of its corners, a radius or two and the
+    /// middle of a round shape, or the corners of a polygon. Of a path its text in `Styles.words`.
+    from: u32 = 0
+    count: u32 = 0
+    /// For each radius: 0 when it is given, 1 up to the nearest side, 2 up to the farthest.
+    reach: [u8; 2] = [0, 0]
+    /// The `<clipPath>` that it names.
+    node: u32 = 0
+}
+
+/// Whether a box is painted by itself, and only then put on what lies below. Such a box begins a stacking context.
+pub fn GroundStyle.is_layer(g: GroundStyle) -> bool {
+    g.opacity < 1.0 || g.transform_count > 0 || g.clip != 0 || g.is_group()
+}
+
+/// Whether what is in it meets first and the outside afterwards.
+pub fn GroundStyle.is_group(g: GroundStyle) -> bool {
+    g.opacity < 1.0 || g.blend != 0 || g.isolated
+}
+
+/// In CSS and in PDF, from 1 on.
+pub const BLEND_NAMES: [(str, str); 15] = [
+    ("multiply", "Multiply"), ("screen", "Screen"), ("overlay", "Overlay"), ("darken", "Darken"), ("lighten", "Lighten"),
+    ("color-dodge", "ColorDodge"), ("color-burn", "ColorBurn"), ("hard-light", "HardLight"), ("soft-light", "SoftLight"),
+    ("difference", "Difference"), ("exclusion", "Exclusion"), ("hue", "Hue"), ("saturation", "Saturation"), ("color", "Color"),
+    ("luminosity", "Luminosity"),
+]
+
+/// The number of a blend mode, 0 for `normal`; none when the word is no mode, and 255 for one that PDF does not have.
+pub fn read_blend(css: Css, mut r: Span) -> Option<u8> {
+    let t = css.token(r.from)
+    if r.from >= r.to || t.kind != .Ident {
+        return .None
+    }
+    let name = css.name(t)
+    r.from = css.solid(r.from + 1, r.to)
+    if same_letters(name, "normal") {
+        return .Some(0)
+    }
+    for i in 0..BLEND_NAMES.len() {
+        if same_letters(name, BLEND_NAMES[i].0) {
+            return .Some((i + 1).to_u8())
+        }
+    }
+    if same_letters(name, "plus-lighter") || same_letters(name, "plus-darker") { .Some(255) } else { .None }
+}
+
+priv fn read_part(css: Css, mut r: Span) -> Option<BoxPart> {
+    let part = match css.token(r.from).word {
+        W_BORDER_BOX | W_STROKE_BOX => BoxPart.Border
+        W_PADDING_BOX => BoxPart.Padding
+        W_CONTENT_BOX | W_FILL_BOX => BoxPart.Content
+        _ => return .None
+    }
+    if r.from >= r.to || css.token(r.from).kind != .Ident {
+        return .None
+    }
+    r.from = css.solid(r.from + 1, r.to)
+    .Some(part)
+}
+
+/// One to four values for four sides, as in `margin`.
+priv fn read_four(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<[Size; 4]> {
+    let v: [Size; 4] = [ZERO, ZERO, ZERO, ZERO]
+    let n: u64 = 0
+    while n < 4 && r.from < r.to && is_amount(css.token(r.from)) {
+        v[n] = read_size(css, mut r, z, false, mut styles)?
+        n += 1
+    }
+    if n == 0 {
+        return .None
+    }
+    if n < 2 {
+        v[1] = v[0]
+    }
+    if n < 3 {
+        v[2] = v[0]
+    }
+    if n < 4 {
+        v[3] = v[1]
+    }
+    .Some(v)
+}
+
+/// The radius of a round shape: a size, or how far it reaches.
+priv fn read_reach(css: Css, mut r: Span, z: Sizing, mut shape: ClipShape, k: u64, mut styles: Styles) -> Option<bool> {
+    if read_word_if(css, mut r, W_CLOSEST_SIDE) {
+        shape.reach[k] = 1
+    } else if read_word_if(css, mut r, W_FARTHEST_SIDE) {
+        shape.reach[k] = 2
+    } else if r.from < r.to && is_amount(css.token(r.from)) {
+        shape.reach[k] = 0
+        let s = read_size(css, mut r, z, false, mut styles)?
+        if s.kind == .Fixed && (s.px < 0.0 || s.part < 0.0) {
+            return .None
+        }
+        styles.clip_sizes.push(s)
+        return .Some(true)
+    } else {
+        return .Some(false)
+    }
+    styles.clip_sizes.push(ZERO)
+    .Some(true)
+}
+
+/// Reads a shape, a part of the box, or both. None when it is neither.
+pub fn read_clip(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<ClipShape> {
+    let shape = ClipShape {}
+    let first = read_part(css, mut r)
+    if first is .Some(p) {
+        shape.part = p
+        if r.from >= r.to {
+            return .Some(shape)
+        }
+    }
+    let t = css.token(r.from)
+    if t.kind != .Function || r.from >= r.to {
+        return .None
+    }
+    let g = read_inside(css, mut r)
+    shape.from = styles.clip_sizes.len().to_u32()
+    if t.word == W_INSET {
+        shape.kind = .Inset
+        let sides = read_four(css, mut g, z, mut styles)?
+        for s in sides {
+            styles.clip_sizes.push(s)
+        }
+        if read_word_if(css, mut g, W_ROUND) {
+            let across = read_four(css, mut g, z, mut styles)?
+            let down = across
+            if read_sign(css, mut g, '/') {
+                down = read_four(css, mut g, z, mut styles)?
+            }
+            for s in across {
+                styles.clip_sizes.push(s)
+            }
+            for s in down {
+                styles.clip_sizes.push(s)
+            }
+        }
+    } else if t.word == TAG_CIRCLE || t.word == TAG_ELLIPSE {
+        shape.kind = if t.word == TAG_CIRCLE { .Circle } else { .Ellipse }
+        shape.reach = [1, 1]
+        if !read_reach(css, mut g, z, mut shape, 0, mut styles)? {
+            styles.clip_sizes.push(ZERO)
+        } else if shape.kind == .Ellipse {
+            // two or none
+            if !read_reach(css, mut g, z, mut shape, 1, mut styles)? {
+                return .None
+            }
+        }
+        if styles.clip_sizes.len() == shape.from.to_u64() + 1 {
+            styles.clip_sizes.push(ZERO)
+        }
+        let middle = Size { kind: .Fixed, px: 0.0, part: 0.5 }
+        let at = if read_word_if(css, mut g, W_AT) { read_position(css, mut g, z, mut styles)? } else { (middle, middle) }
+        styles.clip_sizes.push(at.0)
+        styles.clip_sizes.push(at.1)
+    } else if t.word == TAG_POLYGON || t.word == TAG_PATH {
+        if read_word_if(css, mut g, W_EVENODD) {
+            shape.odd = true
+        } else {
+            let _ = read_word_if(css, mut g, W_NONZERO)
+        }
+        let _ = read_sign(css, mut g, ',')
+        if t.word == TAG_PATH {
+            let text = css.token(g.from)
+            if g.from >= g.to || text.kind != .String {
+                return .None
+            }
+            shape.kind = .Path
+            shape.from = styles.words.len().to_u32()
+            styles.words.push_bytes(css.name(text))
+            shape.count = styles.words.len().to_u32() - shape.from
+            g.from = css.solid(g.from + 1, g.to)
+        } else {
+            shape.kind = .Polygon
+            loop {
+                let x = read_size(css, mut g, z, false, mut styles)?
+                let y = read_size(css, mut g, z, false, mut styles)?
+                styles.clip_sizes.push(x)
+                styles.clip_sizes.push(y)
+                if !read_sign(css, mut g, ',') {
+                    break
+                }
+            }
+        }
+    } else {
+        return .None
+    }
+    if g.from < g.to {
+        return .None
+    }
+    if shape.kind != .Path {
+        shape.count = styles.clip_sizes.len().to_u32() - shape.from
+    }
+    if first is .None && read_part(css, mut r) is .Some(p) {
+        shape.part = p
+    }
+    .Some(shape)
+}
