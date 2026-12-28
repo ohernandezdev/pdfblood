@@ -167,6 +167,10 @@ def main():
                 text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
                 letters = sorted(c for c in text.upper().replace("SS", "ß").replace("ß", "SS") if c.isalpha())
                 check(f"first line {look} {block}", done.returncode == 0 and not done.stderr and letters == sorted(c for c in (plain * 2).upper() if c.isalpha()), (done.returncode, text, done.stderr.decode()[-300:]))
+        # a first letter in something hidden that also holds a drawing
+        page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        check("hidden letter", done.returncode == 0, (done.returncode, done.stderr.decode()[-300:]))
         # HTML inside a drawing, one of several alternatives, and geometry from a style sheet
         label = '<foreignObject width="80" height="20"><div style="display:flex">%s</div></foreignObject>'
         page = ("<style>rect{width:50px;height:9px;rx:4px;x:10%}circle{r:5px;cx:50%}</style><svg width=300 height=100 id=all><rect fill=red></rect><circle></circle>"
