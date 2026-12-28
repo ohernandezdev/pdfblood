@@ -853,7 +853,7 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         shape.items[i] = x
     }
     if ask.paged {
-        let grown = l.page_grid(s, ask, mut shape.items, rows, row_ends, ask.y + frame.top())
+        let grown = l.page_grid(s, ask, mut shape.items, rows, row_ends, ask.y + frame.top(), frame)
         if l.push {
             return 0
         }
@@ -950,13 +950,14 @@ pub fn Layout.grid_down(mut l: Layout, s: Styles, mut x: GridItem, room: f64, ar
 }
 
 /// Moves rows to the next page and cuts items at the end of one. Returns how much higher the grid got.
-pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridItem>, rows: Vec<f64>, ends: Vec<f64>, strip: f64) -> f64 {
+pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridItem>, rows: Vec<f64>, ends: Vec<f64>, strip: f64, frame: Frame) -> f64 {
     // by the row they begin in
     let order: Vec<(i64, u32)> = []
     for i in 0..items.len() {
         order.push((items[i].r0, i.to_u32()))
     }
     order.sort_by { a, z => a.0.cmp(z.0) }
+    let foot = ask.foot + frame.border.bottom + frame.padding.bottom
     // how much later each row ends than planned, because an item in it was cut
     let late: Vec<f64> = Vec.filled(rows.len(), 0.0)
     let shift = 0.0
@@ -968,6 +969,13 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
             at += 1
         }
         let top = strip + rows[r] + shift
+        if r > 0 && l.page_between(s, strip + ends[r - 1] + shift, top) {
+            // a gap ends with the page
+            let to = l.page_start(s, top, ask.inset)
+            shift += to - top
+            top = to
+        }
+        let foot = if r + 1 == rows.len() { foot } else { 0.0 }
         if at > from && before != 0 {
             let kind = Break.Auto
             for k in from..at {
@@ -990,9 +998,9 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
                 let i = order[k].1.to_u64()
                 let x = items[i]
                 let y = strip + x.y + shift
-                if y + l.high(x.frag) > l.page_end(s, y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
+                if y + l.high(x.frag) + foot > l.page_end(s, y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
                     let old = l.high(x.frag)
-                    let own = Ask { room: x.w, w: x.w, paged: true, y, inset: ask.inset }
+                    let own = Ask { room: x.w, w: x.w, paged: true, y, foot, inset: ask.inset }
                     let f = l.lay(s, x.box, own)
                     if l.push {
                         l.push = false
@@ -1007,7 +1015,7 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
             }
             tries += 1
             if push && tries < 2 {
-                if r == 0 && !l.starts_page(s, ask.y, ask.inset) {
+                if r == 0 && !l.is_held(s, ask.y, ask.inset) {
                     l.push = true
                     return 0.0
                 }
