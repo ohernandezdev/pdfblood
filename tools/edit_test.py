@@ -1190,8 +1190,12 @@ def test_killed():
             except (ProcessLookupError, PermissionError):
                 pass  # it was done already
             p.wait()
-            time.sleep(0.3 if WINDOWS else 0.1)
-            left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
+            # the second process sees it within milliseconds; on a busy computer it takes a while to act on it
+            for _ in range(30):
+                time.sleep(0.1)
+                left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
+                if not left:
+                    break
             check(f"{how} after {wait} s", not left, left)
             if (WORK / "killed.pdf").exists():
                 out("killed.pdf")

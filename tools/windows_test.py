@@ -15,12 +15,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
 from cli_test import check, document, pdf, text_page
 from pdf_reader import Pdf
-from processes import BIN, end, interrupt, kernel32, measured, processes, second_process
+from processes import BIN, ROOT, end, interrupt, kernel32, measured, processes, second_process
 
 ONE = document([text_page(b"the text of one page")])
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
@@ -437,6 +438,16 @@ def values(home: pathlib.Path) -> None:
         check(f"values written with {name}", got == said, (code, err, got))
 
 
+def unpacked(data: bytes) -> list[bytes]:
+    out = [data]
+    for m in re.finditer(rb"stream\r?\n", data):
+        try:
+            out.append(zlib.decompressobj().decompress(data[m.end():]))
+        except zlib.error:
+            pass
+    return out
+
+
 def pages(home: pathlib.Path) -> None:
     """from-html: where the files of a page are, what it may not read, and whether anybody outside is asked."""
     site, other = home / "site" / "sub dir", home / "other"
@@ -499,6 +510,18 @@ def pages(home: pathlib.Path) -> None:
         shown("in.css")
         code, _, err = call(["from-html", "page.html", "-o", name, "--force"], site)
         check(f"onto a style sheet as {name!r}", code == 2 and "that the page uses" in err and (site / "in.css").read_text().startswith("p::before"), (code, err))
+    # fonts that somebody installed for themselves alone, a folder of fonts, and those of the system, which are not named like their files
+    own = home / "local" / "Microsoft" / "Windows" / "Fonts"
+    own.mkdir(parents=True)
+    shutil.copy(ROOT / "tests" / "fonts" / "axis.ttf", own / "mine.ttf")
+    for name, family, env, font in (("the user", "Pdfblood Test", {"LOCALAPPDATA": str(home / "local")}, "PdfbloodTest"), ("a folder", "Pdfblood Test", {"PDFBLOOD_FONTS": str(own)}, "PdfbloodTest"),
+                                    ("the system", "Times New Roman", {}, "TimesNewRomanPSMT"), ("the system, by default", "serif", {}, "TimesNewRomanPSMT"), ("the system, for code", "monospace", {}, "Consolas")):
+        for style in (f"p{{font-family:'{family}'}}" if family[0].isupper() else f"p{{font-family:{family}}}", *([""] if family == "serif" else [])):
+            (site / "page.html").write_text(f"<style>{style}</style><p>Weight")
+            p = subprocess.run([BIN, "from-html", "page.html", "-o", str(made), "--force"], cwd=site, env=CLEAN | env, capture_output=True, timeout=30)
+            data = made.read_bytes()
+            fonts = set(re.findall(rb"/BaseFont/[A-Z]{6}\+([^/]+)", b"".join(unpacked(data))))
+            check(f"a font of {name}", p.returncode == 0 and fonts == {font.encode()}, (p, fonts))
     # from both shells, with letters beyond ASCII, a pipe and quotes
     (site / "Zoë.html").write_text("<meta charset=utf-8><p>Zoë €", encoding="utf-8")
     environment = CLEAN | {"PATH": f"{pathlib.Path(BIN).parent};{os.environ['PATH']}"}

@@ -113,6 +113,23 @@ def main() -> None:
         p = Page(binary, folder, f"<style>{layers}</style><p>e W i</p><p style='text-align:justify;width:90px;font-weight:bold'>W W eWi</p><p dir=rtl>W", "glyphs in layers, as emoji are")
         p.check("each layer has its colour", p.status == 0 and p.content.count(b"1 0 0 rg") >= 5 and p.content.count(b"0 0 1 rg") >= 5)
         p.check("their text is there once", p.text == "e W i W W eWi W")
+        # by the operators, as a reader goes through them: where each colour begins, and no text object inside another
+        depth, line, moved, colour, places = 0, None, False, None, {}
+        for word in re.finditer(rb"\((?:\\.|[^\\)])*\)|/[^\s/\[(<]+|\[|\]TJ|[^\s\[\]()/]+", p.content, re.S):
+            t = word[0]
+            if t in (b"BT", b"ET"):
+                depth += 1 if t == b"BT" else -1
+                p.check("text objects do not lie in one another", depth in (0, 1))
+            elif t in (b"rg", b"g"):
+                colour = p.content[:word.start()].split()[-3:] if t == b"rg" else None
+            elif t in (b"Tm", b"Td"):
+                x, y = map(float, p.content[:word.start()].split()[-2:])
+                line, moved = (x, y) if t == b"Tm" else (round(line[0] + x, 2), round(line[1] - y, 2)), False
+            elif t in (b"]TJ", b"Tj"):
+                if colour in ([b"1", b"0", b"0"], [b"0", b"0", b"1"]) and not moved:
+                    places.setdefault(b" ".join(colour), set()).add(line)
+                moved = True
+        p.check(f"the layers of a glyph lie on one another: {places}", len(places) == 2 and len(places[b"1 0 0"]) == 5 and places[b"1 0 0"] == places[b"0 0 1"])
 
         (folder / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="40" height="40"><rect width="10" height="10" fill="#123456"/></svg>')
         p = Page(binary, folder, "<img src=a.svg><img src=a.svg><p>after</p>", "picture in SVG")
