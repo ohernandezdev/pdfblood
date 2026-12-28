@@ -34,6 +34,8 @@ pub struct Draft {
     names: [u32; 7] = [0u32, 0, 0, 0, 0, 0, 0]
     /// Tokens of `content` and the counters; empty for the initial value.
     content: Span = Span {}
+    /// `clip` leaves nothing of it.
+    clipped: bool = false
     counter_reset: Span = Span {}
     counter_increment: Span = Span {}
     counter_set: Span = Span {}
@@ -679,6 +681,32 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
     match prop {
         // ------------------------------------------------ the box
         W_DISPLAY => d.style.display = read_display(css, mut r)?
+        W_CLIP => {
+            // the usual way to hide words from all but screen readers; a clip that leaves something is not supported
+            if word == W_AUTO {
+                r.from = next
+                d.clipped = false
+            } else if first.kind == .Function && first.word == TAG_RECT {
+                let inside = css.trimmed(css.inside(r.from, r.to))
+                let sides: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+                for k in 0u64..4 {
+                    if css.token(inside.from).kind == .Comma {
+                        inside.from = css.solid(inside.from + 1, inside.to)
+                    }
+                    if read_word_if(css, mut inside, W_AUTO) {
+                        return .Some(.Unsupported)
+                    }
+                    sides[k] = read_length(css, mut inside, z, z.quirks)?
+                }
+                if sides[1] > sides[3] && sides[2] > sides[0] {
+                    return .Some(.Unsupported)
+                }
+                d.clipped = true
+                r.from = r.to
+            } else {
+                return .None
+            }
+        }
         W_POSITION => {
             r.from = next
             d.style.position = match word {

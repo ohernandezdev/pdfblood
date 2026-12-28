@@ -201,6 +201,11 @@ def main():
         done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
         check("names in SVG files", done.returncode == 0 and "named <" in text and "prefixed" in text, (done.returncode, text, done.stderr.decode()))
+        # quotation marks of the language around, and words that are clipped away
+        page = "<html lang=de><meta charset=utf-8><p>A <q>b <q lang=en>c</q></q> <span lang=fr-CA><q>d</q></span> <span lang=xx><q>e</q></span><i style='position:absolute;clip:rect(0,0,0,0)'>no</i>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().strip()
+        check("quotes", done.returncode == 0 and not done.stderr and text == "A „b ‚c‘“ «d» “e”", (done.returncode, text, done.stderr.decode()))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

@@ -114,7 +114,7 @@ systemLanguage requiredExtensions low high optimum"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
-PROPERTIES = """color content fill stroke display position float clear visibility overflow overflow-x overflow-y box-sizing direction unicode-bidi writing-mode table-layout page
+PROPERTIES = """color content fill stroke display position clip float clear visibility overflow overflow-x overflow-y box-sizing direction unicode-bidi writing-mode table-layout page
 opacity z-index break-before break-after break-inside page-break-before page-break-after page-break-inside vertical-align
 width height min-width min-height max-width max-height inline-size block-size min-inline-size min-block-size max-inline-size max-block-size
 margin margin-top margin-right margin-bottom margin-left margin-inline margin-block margin-inline-start margin-inline-end
