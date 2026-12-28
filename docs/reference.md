@@ -429,8 +429,52 @@ pdfblood pii filing.pdf --profile court --types ssn,birth_date
 pdfblood pii filing.pdf --text-file names.txt        # one name on each line; - is standard input
 ```
 
-Lists the personal data in a file. Everything happens on this computer, and nothing is kept. Values are shown half hidden (`***-**-6789`); `--show`
-shows them as they are. It helps a person who checks a file and does not replace that person: it misses things, and takes some for what they are not.
+Lists the personal data in a file, for documents of the United States. Everything happens on this computer: no network, no log, no
+temporary file. Values are shown half hidden (`***-**-6789`); `--show` shows them as they are. It helps a person who checks a file and does not
+take that person's place: it misses things, and takes some for what they are not. Nothing it says means that a file meets a law.
+
+**Options**
+
+| | |
+|---|---|
+| `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
+| `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
+| `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted |
+| `--show` | values whole |
+| `--pages SPEC` | only these pages, and of the rest of the file only what belongs to them |
+
+**What tells a value**
+
+- *A check digit*: cards (known networks, Luhn), routing numbers, NPI, DEA, VIN, IBAN, and the lines at the foot of passports, visas and identity cards. A wrong
+  check digit after a clear label is still listed, and said.
+- *The form and the words beside it*: a label before it, over it, at the head of its column (also when the table goes on on the next page), or that of a form
+  field. Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found only by their label.
+  The formats of the driver's licences of each state are not checked.
+- Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
+- Dates count when a label says whose they are (birth, admission, discharge, death, service and the like); with `hipaa` every other full date is listed as `low`. Ages count from 90.
+- Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
+
+**Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
+`Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address, and words like the e-mail
+address beside them. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
+A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, and a first name alone are `low`. **A name that stands only in a sentence is not
+found**: give the names you know with `--text-file`. All names are proposals.
+
+**Where it looks**: the pages, with text that is invisible, outside the page or on layers that are off; values and defaults of form fields; notes, bookmarks, the information
+dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, pictures and
+attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
+
+**Profiles**, after the official texts as read on 28 December 2026:
+
+- `hipaa`: the identifiers of [45 CFR 164.514(b)(2)(i)](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-E/section-164.514) (eCFR, up to date as of
+  22 December 2026). All types, since the list ends with "any other unique identifying number, characteristic, or code". Of dates the year may stay, but for birth dates, whose year
+  can tell an age over 89. The rule lets states and some three-digit ZIP codes stay; here the whole address is listed. Fingerprints, voices and photographs of faces are not recognised: pictures are listed as `unread`.
+  The rule also asks that nobody knows of another way to tell who is meant (164.514(b)(2)(ii)); no program can say that.
+- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, of which the last four digits stay;
+  birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. A minor is known only where the file says so
+  (`minor child:`, `Jane Roe, a minor`). The exemptions of 5.2(b) and what a court orders are not known to the program.
+- `all`: all types, and nothing stays.
 
 **`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "less_sure"}`; with several files one line for each, with `file`.
 `sha256` is that of the file. A find has:
@@ -438,19 +482,23 @@ shows them as they are. It helps a person who checks a file and does not replace
 | Field | |
 |---|---|
 | `id` | its number in the list, from 1 |
-| `type` | one of the names that `--types` takes |
+| `type` | one of the names above, or `text` for what was given |
 | `value` | half hidden, or whole with `--show` |
-| `sure` | `high`, `medium` or `low`; those under `--sure` (`medium`) are only counted, in `less_sure` |
-| `why` | the form and the words beside it that speak for it, in words of pdfblood |
+| `sure` | `high`: a check digit or a rare form with words that say the same, a clear label, or what was given; `medium`: right more often than not; `low`: a guess |
+| `why` | what speaks for it, in words of pdfblood: `right check digit, after "routing no"` |
 | `in`, `page` | `page`, `field`, `note`, `bookmark`, `metadata`, `attachment`, `tags`, `link`, `script` or `other`; the page is `null` for what is on none |
 | `boxes`, `remove` | on a page: all of the value, and what the profile wants gone, a box (`x0, top, x1, bottom`) for each line; what lies in it for more than half belongs to it |
-| `object`, `path`, `remove` | elsewhere: the object, the keys down to the text, and which of its characters have to go, from and to |
+| `object`, `path`, `remove` | elsewhere: the object, the keys down to the text (none for the data of a stream), and which of its characters have to go, from and to. `/Contents/ActualText/2` of a page is the third string in its marked content |
 | `keeps` | what the profile lets stand, such as the last four digits |
 | `same_as` | the find whose name this repeats |
 | `unseen` | nobody sees it on the page |
 
-`unread` lists scans, pictures and attachments whose text cannot be read here: a person has to look at them. `--jsonl` prints one record per page, with `findings`
-and `unread` in `result`, and one with `"page": null` for the rest of the file.
+The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`
+and `unread` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
+
+**How well it works.** On 200 made documents with 8,760 invented values in tables, forms, sentences and boxes, whose random part was not looked at before, 99.3 % were found under their type: those with a check digit
+at 98.6 % or more, names after a label at 95.3 %, the others at 97 % or more. The labels and layouts were made by the author of the rules, so other documents will do worse. In 4,756 pages of public documents one number with a check digit was
+false, and about one name in 80 pages (counted by eye). `tools/pii_make.py` makes such documents and counts.
 
 ## merge, split, rotate, pages
 

@@ -52,6 +52,17 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
 
+## Personal data
+
+`src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into
+`src/pii_words.blood`. No real person's data goes into tests or messages: every name and number is made up.
+
+```sh
+python3 tools/pii_test.py                            # files built for each case, with exact places
+python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much is found, type by type, and what is missed; --seed N for others
+python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
+```
+
 ## HTML and CSS
 
 ```sh
