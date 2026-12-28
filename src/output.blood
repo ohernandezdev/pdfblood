@@ -1,0 +1,257 @@
+// Where a PDF that pdfblood writes goes. It is written under a name of its own beside the target and takes the target's name
+// only when it is complete, so there is never half a file, and what stood there before stays until then.
+namespace pdfblood
+
+/// The place for one output file, settled before anything is read.
+pub struct Destination {
+    /// The file to write; links are followed.
+    target: std.path.OsPath
+    /// Its name until it is complete. Whoever started the program can remove it when the program dies.
+    temporary: std.path.OsPath
+    /// A file that is there may be replaced.
+    replace: bool
+    /// The permissions it gets: those of the file it replaces, or the usual ones.
+    mode: u32
+    /// Not a file of a directory, such as a pipe or standard output: written straight on.
+    direct: bool = false
+    stdout: bool = false
+}
+
+pub fn write_error(message: str) -> PdfError {
+    PdfError.new(.CannotWrite, message)
+}
+
+/// Why something could not be written, in words.
+pub fn write_problem(what: str, kind: std.sys.IoKind) -> PdfError {
+    let why: str = match kind {
+        .NotFound => "there is no such directory"
+        .Denied | .NotPermitted => "permission denied"
+        .NotDir => "part of the path is not a directory"
+        .IsDir => "it is a directory"
+        .Exists => "it exists"
+        .Other { code } => if code == 28 { "the disk is full" } else if code == 30 { "the file system is read-only" } else if code == 122 || code == 69 { "the disk quota is used up" } else if code == 36 || code == 63 { "the name is too long" } else if code == 27 { "the file system takes no file that large" } else { "the system refused it (error $code)" }
+        _ => "the system refused it"
+    }
+    write_error("cannot write $what: $why")
+}
+
+/// The shown form of a path, safe in a message.
+pub fn shown_path(path: std.path.OsPath) -> str {
+    printable(path.view_of(), true)
+}
+
+/// Settles where `path` is. Refuses one that is also an input, by whatever name or link, and one that exists unless
+/// `replace` says so.
+pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>) -> Destination needs { std.sys.Fs } fails { PdfError } {
+    if std.path.OsPath.is_dash(path) {
+        return Destination { target: path.clone(), temporary: std.path.OsPath.new(), replace, mode: 0, direct: true, stdout: true }
+    }
+    let shown = shown_path(path)
+    if path.len() == 0 || path.has_nul() || std.path.is_sep_in(std.path.host_flavor(), path.view_of()[path.len() - 1]) {
+        fail PdfError.new(.Usage, "-o takes the name of a file")
+    }
+    let target = path.clone()
+    let mode: u32 = 0o666
+    let direct = false
+    let there = try std.sys.Fs.stat_follow_os(path)
+    match there {
+        .Ok(found) => {
+            if found.kind is .Dir {
+                fail PdfError.new(.Usage, "-o takes the name of a file; $shown is a directory")
+            }
+            if found.kind is .File {
+                for i in inputs {
+                    if i.inode == found.inode && i.dev == found.dev && i.inode_hi == found.inode_hi {
+                        fail PdfError.new(.Usage, "$shown is also an input; pdfblood never changes a file it reads: give the output another name")
+                    }
+                }
+                if !replace {
+                    fail PdfError.new(.OutputExists, "$shown exists; --force replaces it")
+                }
+                mode = found.mode.to_u32() & 0o777
+                target = real_path(path, shown)?
+            } else {
+                direct = true
+            }
+        }
+        .Err(e) => {
+            if !(e.kind is .NotFound) {
+                fail write_problem(shown, e.kind)
+            }
+            // a link whose target is missing: writing through it could create a file anywhere
+            if (try std.sys.Fs.stat_os(path)) is .Ok(_) {
+                fail write_error("cannot write $shown: it is a link that leads nowhere")
+            }
+        }
+    }
+    let name: str = ""
+    if !direct {
+        let seed = std.sys.Fs.temp_seed("pdfblood")
+        name = ".pdfblood-${seed.0}-${seed.1}.tmp"
+    }
+    Destination { temporary: beside(target, name), target, replace, mode, direct }
+}
+
+/// `name` in the directory of `path`.
+pub fn beside(path: std.path.OsPath, name: str) -> std.path.OsPath {
+    match path.parent() {
+        .Some(dir) => std.path.OsPath.from_bytes(dir).join_str(name)
+        .None => std.path.OsPath.from_str(name)
+    }
+}
+
+/// The file a link leads to in the end; the path itself when it is none.
+priv fn real_path(path: std.path.OsPath, shown: str) -> std.path.OsPath needs { std.sys.Fs } fails { PdfError } {
+    let own = try std.sys.Fs.stat_os(path)
+    if own is .Ok(s) && !(s.kind is .Symlink) {
+        return path.clone()
+    }
+    if (try path.to_str()) is .Ok(name) {
+        if (try std.sys.Fs.resolve(name)) is .Ok(real) {
+            return std.path.OsPath.from_str(real)
+        }
+    }
+    fail write_error("cannot write $shown: the link could not be followed")
+}
+
+/// Removes what is left of a file that was never completed.
+pub fn Destination.sweep(d: Destination) needs { std.sys.Fs } {
+    if !d.direct {
+        let removed = try std.sys.Fs.remove_os(d.temporary)
+        if removed is .Err(_) {
+            // it was completed, or never begun
+        }
+    }
+}
+
+/// How much may wait in memory before it is written.
+const WAITING_BYTES: u64 = 262_144
+
+/// A file being written. It has to be ended with `commit` or `abandon`.
+pub linear struct OutputFile {
+    fd: Option<std.os.Fd>
+    place: Destination
+    /// The first thing that went wrong; nothing is written after it.
+    problem: Option<PdfError>
+    written: u64
+}
+
+pub fn OutputFile.create(place: Destination) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
+    let copy = Destination { target: place.target.clone(), temporary: place.temporary.clone(), replace: place.replace, mode: place.mode, direct: place.direct, stdout: place.stdout }
+    if place.stdout {
+        return OutputFile { fd: .None, place: copy, problem: .None, written: 0 }
+    }
+    let opened = try std.sys.Fs.open_mode_os(if place.direct { place.target } else { place.temporary }, if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode)
+    match move opened {
+        .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0 }
+        .Err(e) => fail write_problem(shown_path(place.target), e.kind)
+    }
+}
+
+/// Writes what `w` has once that is worth a call to the system. `source` holds the bytes of the document whose parts were
+/// added last. What goes wrong is kept for `commit`; false tells that there is no sense in going on.
+pub fn OutputFile.take(mut file: OutputFile, mut w: PdfWriter, source: [u8]) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if w.out.len() >= WAITING_BYTES || w.pieces.len() >= 64 {
+        file.write(mut w, source)
+    }
+    file.problem is .None
+}
+
+priv fn OutputFile.write(mut file: OutputFile, mut w: PdfWriter, source: [u8]) needs { std.sys.Fs, std.sys.Stdio } {
+    let failed: Option<std.sys.IoKind> = .None
+    if file.problem is .Some(_) {
+        return
+    }
+    let start = w.passed
+    if file.fd is .Some(fd) {
+        let _ = w.hand_on(source) { part =>
+            if part.len() > 0 {
+                let done = try std.sys.Fs.write_all(fd, part)
+                if done is .Err(e) {
+                    failed = .Some(e.kind)
+                }
+            }
+            failed is .None
+        }
+    } else {
+        let _ = w.hand_on(source) { part =>
+            if part.len() > 0 {
+                let done = try std.sys.Stdio.write_out_no_sigpipe(part)
+                if done is .Err(e) {
+                    failed = .Some(e.kind)
+                }
+            }
+            failed is .None
+        }
+    }
+    file.written += w.passed - start
+    if failed is .Some(kind) {
+        file.problem = .Some(write_problem(if file.place.stdout { "the output" } else { shown_path(file.place.target) }, kind))
+    }
+}
+
+/// Writes the rest and gives the file its name; the number of bytes in it.
+pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    file.write(mut w, source)
+    let OutputFile { fd, place, problem, written } = move file
+    let trouble = move problem
+    let shown = shown_path(place.target)
+    match move fd {
+        .Some(open) => {
+            let closed = try std.sys.Fs.close(move open)
+            if trouble is .None && closed is .Err(e) {
+                trouble = .Some(write_problem(shown, e.kind))
+            }
+        }
+        .None => {}
+    }
+    if trouble is .None && !place.direct {
+        trouble = place.publish(shown)
+    }
+    if trouble is .Some(e) {
+        place.sweep()
+        fail PdfError.new(e.code, e.message)
+    }
+    written
+}
+
+/// Gives the complete file its name.
+priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> needs { std.sys.Fs } {
+    if !d.replace {
+        // unlike a rename, a link never takes the place of a file that somebody else made in the meantime
+        let linked = try std.sys.Fs.link_os(d.temporary, d.target)
+        match linked {
+            .Ok(_) => {
+                d.sweep()
+                return .None
+            }
+            .Err(e) => if e.kind is .Exists {
+                return .Some(PdfError.new(.OutputExists, "$shown exists; --force replaces it"))
+            }
+        }
+        // some file systems have no links
+        if (try std.sys.Fs.stat_os(d.target)) is .Ok(_) {
+            return .Some(PdfError.new(.OutputExists, "$shown exists; --force replaces it"))
+        }
+    }
+    let renamed = try std.sys.Fs.rename_os(d.temporary, d.target)
+    match renamed {
+        .Ok(_) => .None
+        .Err(e) => .Some(write_problem(shown, e.kind))
+    }
+}
+
+/// Gives up: nothing is left of the file, and what stood in its place stays.
+pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
+    let OutputFile { fd, place, problem: _, written: _ } = move file
+    match move fd {
+        .Some(open) => {
+            let closed = try std.sys.Fs.close(move open)
+            if closed is .Err(_) {
+                // it is removed anyway
+            }
+        }
+        .None => {}
+    }
+    place.sweep()
+}
