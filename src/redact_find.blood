@@ -652,6 +652,89 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
     out
 }
 
+/// The letters at an end of a page, for texts that go on over it. Page numbers, headers and footers stand between them,
+/// so there are three of each: with all lines, without the outermost one and without two.
+pub struct PageEnds {
+    heads: Vec<Letters> = []
+    tails: Vec<Letters> = []
+    /// The boxes of the characters that the owners count.
+    boxes: Vec<Box4> = []
+}
+
+/// Letters of an end that are looked at: more than a name or an address has.
+const END_LETTERS: u64 = 240
+
+pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
+    let ends = PageEnds {}
+    for c in page.chars {
+        // the middle of it, so that it means no other
+        let x = (c.x0 + c.x1) * 0.5
+        let y = (c.top + c.bottom) * 0.5
+        let w = 0.2 * (c.x1 - c.x0)
+        let h = 0.2 * (c.bottom - c.top)
+        ends.boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
+    }
+    let count: u32 = 0
+    for r in lines.runs {
+        count = std.num.max(count, r.line + 1)
+    }
+    for skip in 0u32..3 {
+        let head = Letters {}
+        let from: Vec<u32> = []
+        let to: Vec<u32> = []
+        for r in lines.runs {
+            for k in r.from.to_u64()..r.to.to_u64() {
+                if r.line >= skip && from.len() < END_LETTERS {
+                    from.push(lines.members[k])
+                }
+                if r.line + skip < count {
+                    to.push(lines.members[k])
+                }
+            }
+        }
+        let tail = Letters {}
+        if to.len() > END_LETTERS {
+            to = to.view_of()[to.len() - END_LETTERS..].to_vec()
+        }
+        order_letters(page, from, mut head)
+        order_letters(page, to, mut tail)
+        head.name_owners(from)
+        tail.name_owners(to)
+        ends.heads.push(head)
+        ends.tails.push(tail)
+    }
+    ends
+}
+
+/// Owners as characters of the page, not as places in an order.
+priv fn Letters.name_owners(mut l: Letters, order: Vec<u32>) {
+    for k in 0..l.owners.len() {
+        l.owners[k] = order[l.owners[k].to_u64()]
+    }
+}
+
+/// Calls `each` with every wanted text that begins on one page and ends on the next: which, and its characters on both.
+pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32], [u32]) -> ()) {
+    if w.texts.len() == 0 {
+        return
+    }
+    for tail in a.tails {
+        for head in b.heads {
+            let l = Letters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone() }
+            let n = l.codes.len()
+            for k in 0..head.codes.len() {
+                l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)
+            }
+            w.each(l) { from, to, which =>
+                let end = to - w.texts[which].keep
+                if from < n && to > n {
+                    each(which, l.owners.view_of()[from..std.num.min(n, end)], l.owners.view_of()[n..std.num.max(n, end)])
+                }
+            }
+        }
+    }
+}
+
 /// Whether two characters are the same letter in nearly the same place.
 priv fn is_drawn_again(page: PageContent, i: u64, k: u64) -> bool {
     let a = page.chars[i]

@@ -495,6 +495,26 @@ def test_slanted():
     check("slanted: it says what the marks tell", b"slanted text" in r.stderr, r.stderr)
 
 
+def test_page_end():
+    """A name that begins on one page and ends on the next, with a number and a title between its parts."""
+    made = []
+    for i, (name, _) in enumerate((A, B)):
+        first, last = name.split()
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}>>").add("tree", "<</Type/Pages/Count 3/Kids[{p1}{p2}{p3}]>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k, (top, end) in enumerate((("It begins", f"we saw {first}"), (f"{last} left, and so on", "Page two"), ("it was so", "the end")), 1):
+            m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</Font<</H {{helv}}>>>>>>")
+            m.add(f"c{k}", "<<>>", f"BT /H 12 Tf 72 750 Td (A title) Tj 0 -30 Td ({top}) Tj 0 -600 Td ({end}) Tj 200 -60 Td ({k}) Tj ET".encode())
+        m.write("ends.pdf")
+        r = redact("page end", "ends.pdf", f"ends{i}.out.pdf", "--text", name)
+        data = bytes_of(f"ends{i}.out.pdf")
+        check("page end", first.lower().encode() not in data and last.lower().encode() not in data and b"we saw" in data and b"left, and" in data, data[:900])
+        check("page end: it was found", b"nowhere" not in r.stderr, r.stderr)
+        made.append((WORK / f"ends{i}.out.pdf").read_bytes())
+    check("page end: twins", made[0] == made[1])
+
+
 def test_area_fields():
     """A box over fields, notes and ticks takes what they hold, drawn or not."""
     m = page_doc("BT /H 12 Tf 72 745 Td (A form) Tj ET", more="/Annots[{a}{b}{c}{d}{e}]", catalog="/AcroForm<</Fields[{a}{b}{c}{e}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")

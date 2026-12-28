@@ -113,6 +113,37 @@ priv fn Redactor.page_scene(mut r: Redactor, mut doc: Document, mut store: FontS
     s
 }
 
+/// Looks for texts that began on the page before this one.
+priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
+    let new = page_ends(page, line_runs(page.chars.view_of()))
+    let old = std.mem.replace(mut r.ends, new)
+    if index == 0 {
+        return
+    }
+    let found: Vec<(u64, u64, Box4)> = []
+    r.wanted.over_pages(old, r.ends) { which, first, second =>
+        for i in first {
+            found.push((which, index - 1, old.boxes[i.to_u64()]))
+        }
+        for i in second {
+            found.push((which, index, r.ends.boxes[i.to_u64()]))
+        }
+    }
+    for f in found {
+        let known = for o in r.over {
+            if o.page == f.1 && o.box.x0 == f.2.x0 && o.box.y0 == f.2.y0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            r.over.push(PageSpot { page: f.1, box: f.2, label: r.wanted.texts[f.0].label.clone() })
+            r.over_texts.push(f.0)
+        }
+    }
+}
+
 /// All marks of a scene that was written.
 pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
     let marks: Vec<HideMark> = []
@@ -137,6 +168,9 @@ pub fn Redactor.note_marks(mut r: Redactor, marks: Vec<HideMark>, s: Scene, inde
 priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, info: PageRef, index: u64, what: Removal, parent: u32, number: u32, mut form: FormUse, mut outcomes: Vec<PageOutcome>) {
     r.page = index
     let s = r.page_scene(mut doc, mut store, info, index, what)
+    if r.dry && r.wanted.texts.len() > 0 {
+        r.look_over(s.page, index)
+    }
     // a picture that takes a twentieth of the page has room for a line of text
     let whole = s.page.geometry.width * s.page.geometry.height
     for im in s.page.images {
