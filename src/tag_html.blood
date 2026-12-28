@@ -33,6 +33,7 @@ priv struct AriaNames {
     role: u32
     hidden: u32
     label: u32
+    named: u32
     level: u32
     title: u32
     abbr: u32
@@ -47,6 +48,9 @@ pub struct TagMaker {
     states: Vec<TagState> = []
     /// Languages as they stand in `Tags.words`: the atom and the place.
     langs: Vec<(u32, u32)> = []
+    /// Elements by their `id`, once some element is named by others.
+    ids: Map<Vec<u8>, u32> = Map.new()
+    ids_ready: bool = false
 }
 
 /// Tables larger than this in cells are taken as they are.
@@ -249,6 +253,49 @@ priv fn neat(text: [u8]) -> str {
     std.text.from_utf8_lossy(out).trim()
 }
 
+/// The words of the elements whose `id` stand in the list `ids`, as `aria-labelledby` names them.
+priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
+    if !m.ids_ready {
+        m.ids_ready = true
+        for i in 1..doc.nodes.len() {
+            if doc.nodes[i].kind == .Element && doc.nodes[i].b > 0 && doc.has_attr(i.to_u32(), ATTR_ID) {
+                let id: Vec<u8> = doc.attr(i.to_u32(), ATTR_ID).to_vec()
+                if !m.ids.contains(id) {
+                    m.ids.insert(id, i.to_u32())
+                }
+            }
+        }
+    }
+    let out: str = ""
+    let from: u64 = 0
+    // a page could name long lists again and again
+    let count: u64 = 0
+    while from < ids.len() && count < 8 {
+        let to = from
+        while to < ids.len() && !is_blank(ids[to]) {
+            to += 1
+        }
+        if to > from {
+            count += 1
+            let id: Vec<u8> = ids[from..to].to_vec()
+            if m.ids.lookup(id) is .Some(n) {
+                let words: Vec<u8> = []
+                let at = doc.node(n).first
+                let steps: u64 = 0
+                while at != 0 && words.len() < LONGEST_ALT && steps < LONGEST_ALT {
+                    steps += 1
+                    words.push_bytes(doc.text_of(at))
+                    at = if doc.node(at).first != 0 { doc.node(at).first } else { doc.after(at, n) }
+                }
+                out.push(if out.len() > 0 { " " } else { "" })
+                out.push(neat(words))
+            }
+        }
+        from = to + 1
+    }
+    out
+}
+
 /// Some element inside is a block.
 priv fn holds_block(doc: Doc, styles: Styles, n: u32) -> bool {
     let at = doc.node(n).first
@@ -294,10 +341,9 @@ priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> boo
     }
     let rows: u64 = 0
     let cells: u64 = 0
-    let bordered: u64 = 0
+    // by side, how many cells have a line there
+    let lines: [u64; 4] = [0; 4]
     let filled: u64 = 0
-    let columns: u64 = 0
-    let in_row: u64 = 0
     // rows with a background of their own, by turns
     let turns: u64 = 0
     let before: u32 = 0
@@ -312,8 +358,6 @@ priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> boo
                 TAG_CAPTION | TAG_THEAD | TAG_TFOOT | TAG_TH | TAG_COL | TAG_COLGROUP => return true
                 TAG_TR => {
                     rows += 1
-                    columns = std.num.max(columns, in_row)
-                    in_row = 0
                     let color = styles.ground(styles.of(at)).color
                     if rows > 1 && color != before {
                         turns += 1
@@ -328,11 +372,12 @@ priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> boo
                         return true
                     }
                     cells += 1
-                    in_row += 1
                     let st = styles.of(at)
                     if st.edge != 0 {
                         let e = styles.edge(st)
-                        bordered += if e.width[0] > 0.0 && e.width[2] > 0.0 || e.width[1] > 0.0 && e.width[3] > 0.0 { 1 } else { 0 }
+                        for side in 0..4 {
+                            lines[side] += if e.width[side] > 0.0 { 1 } else { 0 }
+                        }
                     }
                     let color = styles.ground(st).color
                     filled += if color & 0xff != 0 && color != own { 1 } else { 0 }
@@ -344,18 +389,16 @@ priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> boo
         }
         at = if down != 0 && shown { down } else { doc.after(at, n) }
     }
-    columns = std.num.max(columns, in_row)
-    if cells <= 1 || rows <= 1 || columns <= 1 {
-        return false
-    }
-    bordered * 2 >= cells || filled * 2 >= cells || columns >= 5 || rows > 2 && turns + 1 >= rows
+    // half of the cells are enough: lines under the rows, a frame, a colour
+    let most = std.num.max(std.num.max(lines[0], lines[1]), std.num.max(lines[2], lines[3]))
+    cells > 1 && (most * 2 >= cells || filled * 2 >= cells || rows > 2 && turns + 1 >= rows)
 }
 
 /// Makes the tags of a page.
 pub fn make_tags(doc: Doc, styles: Styles) -> TagMaker {
     let m = TagMaker.new(doc.nodes.len())
     let names = AriaNames {
-        role: doc.atoms.find("role"), hidden: doc.atoms.find("aria-hidden"), label: doc.atoms.find("aria-label"), level: doc.atoms.find("aria-level"),
+        role: doc.atoms.find("role"), hidden: doc.atoms.find("aria-hidden"), label: doc.atoms.find("aria-label"), named: doc.atoms.find("aria-labelledby"), level: doc.atoms.find("aria-level"),
         title: doc.atoms.find("title"), abbr: doc.atoms.find("abbr"), headers: doc.atoms.find("headers"),
     }
     let root = m.add(0, TagNode { role: .Document, parent: 0 })
@@ -467,6 +510,10 @@ priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaN
     let role = if names.role != 0 { role_word(doc.attr(n, names.role)) } else { "" }
     let plain = role is "presentation" | "none"
     let label = if names.label != 0 { neat(doc.attr(n, names.label)) } else { "" }
+    if names.named != 0 && doc.has_attr(n, names.named) {
+        let other = m.words_named(doc, doc.attr(n, names.named))
+        label = if other.len() > 0 { other } else { label }
+    }
     if block {
         m.cut(at)
         if m.role(at) is .Cell | .HeadCell | .Body | .Link | .Caption | .Label {
@@ -481,7 +528,7 @@ priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaN
         let name = if label.len() > 0 { label } else { title }
         if !plain {
             let to = if block { m.block_parent(at) } else { m.text_parent(at) }
-            if name.len() == 0 && text {
+            if name.len() == 0 && text && role != "img" {
                 // its own words are read
                 if m.role(to) is .Document | .Article | .Section | .Block | .Quotation | .Note {
                     to = m.add(to, TagNode { role: .Paragraph, parent: 0, node: n })
