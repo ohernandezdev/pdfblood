@@ -301,15 +301,20 @@ and their pages. `--json` prints what was written, its size and all notes; `-o -
 **What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
 the same pages as before. When files are merged, names that two of them use for different things (destinations, form
-fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses them follows. Title, author,
+fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses
+them follows, but for scripts, which are not changed. Title, author,
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
 
-**What is left out**, and always said on standard error:
+Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
+over one that stays is kept.
+
+**What else is left out**, and always said on standard error:
 
 - a link to a page that is not in the output keeps its place on the page and leads nowhere;
 - tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
   files are merged. The fields of the form stay;
+- alternative settings of the layers, unless the document is alone and whole;
 - with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages`
   keeps both.
 
@@ -322,8 +327,10 @@ One password serves all files of a `merge`. Signatures hold for the bytes of the
 viewer will take them for valid, and that is said.
 
 **Damaged files.** What can be read is written into a sound file, the damage is reported and the status is 6. A file whose
-pages cannot be found is refused, and then nothing is written. The data of streams is copied without being looked into, so a
-damaged image stays as damaged as it was. `split` looks at all names first and writes nothing when one of them is taken.
+pages cannot be found is refused, and then nothing is written. The data of fonts and images is copied without being looked
+into: damage inside it goes along unnoticed. That of the content of pages is noticed when only some of them are taken.
+Wrong lengths of streams are corrected, with a note. `split` looks at all names first and writes nothing when one of them is
+taken.
 
 **Size and speed.** Streams that are compressed already are copied as they are; others are compressed when that makes them
 smaller. Objects go into object streams (PDF 1.5), but for PDF/A-1, which does not allow them. The same input always gives the
