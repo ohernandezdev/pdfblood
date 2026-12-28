@@ -27,6 +27,9 @@ pub struct Images {
     drawings: Vec<Drawing> = []
     /// For each picture of the kind Svg, its index in `drawings`.
     drawing_of: Vec<u32> = [0]
+    /// For each JPEG, how much of its file is the picture, and a mended file that stands for it when it was damaged.
+    ends: Vec<u64> = [0]
+    mended: Vec<Vec<u8>> = [[]]
 }
 
 /// Takes in a resource of the loader that a page uses as a picture: PNG, JPEG or SVG by its content. 0 and a note when it cannot
@@ -45,11 +48,23 @@ pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Note
     let kind = ImageKind.None
     let why: str = "is not a picture that can be shown: PNG, JPEG and SVG are"
     let drawing: u32 = 0
+    let end: u64 = d.len()
+    let mended: Vec<u8> = []
     if png_head(d) is .Some(h) {
         kind = .Png
         size = pixels(h.width, h.height)
     } else if jpeg_head(d) is .Some(h) {
-        kind = .Jpeg
+        let c = check_jpeg(d)
+        if c.good {
+            kind = .Jpeg
+            end = c.end
+            mended = c.mended
+            if c.partial {
+                notes.add(.Lost, "the picture ${loader.name(resource)} is damaged; what can be read of it is shown", "", 0)
+            }
+        } else {
+            why = "is damaged"
+        }
         size = if h.turn >= 5 { pixels(h.height, h.width) } else { pixels(h.width, h.height) }
     } else if read_drawing(d) is .Some(r) {
         kind = .Svg
@@ -73,11 +88,19 @@ pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Note
     im.resources.push(resource)
     im.kinds.push(kind)
     im.drawing_of.push(drawing)
+    im.ends.push(end)
+    im.mended.push(mended)
     if kind == .None { 0 } else { (im.kinds.len() - 1).to_u32() }
 }
 
 priv fn pixels(w: u32, h: u32) -> ImageSize {
     ImageSize { width: w.to_f32(), height: h.to_f32(), ratio: w.to_f32() / h.to_f32() }
+}
+
+/// The file of a picture as it goes into the PDF.
+pub fn Images.file(im: Images, loader: Loader, image: u32) -> [u8] {
+    let i = image.to_u64()
+    if im.mended[i].len() > 0 { im.mended[i].view_of() } else { loader.bytes(im.resources[i])[0..im.ends[i]] }
 }
 
 pub fn Images.size(im: Images, image: u32) -> ImageSize {

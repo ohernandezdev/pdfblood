@@ -21,5 +21,16 @@ while read -r digest name; do
   curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 3 --output "$target" "$base/$name"
 done < tools/corpus.sha256
 (cd corpus && sha256sum --check --quiet ../tools/corpus.sha256)
+# the tree construction tests for HTML parsers of web-platform-tests (3-clause BSD licence)
+base=https://raw.githubusercontent.com/web-platform-tests/wpt/afc95417eede8a4adacc640c8e6434f409cf257a/html/syntax/parsing/resources
+mkdir -p build/html-tree
+while read -r digest name; do
+  target=build/html-tree/$name
+  if [ -f "$target" ] && echo "$digest  $target" | sha256sum --check --status; then
+    continue
+  fi
+  curl --fail --silent --show-error --location --retry 8 --retry-all-errors --retry-delay 3 --output "$target" "$base/$name"
+done < tools/html_tree.sha256
+(cd build/html-tree && sha256sum --check --quiet ../../tools/html_tree.sha256)
 python3 -I benchmark/files.py  # the public files of the README's examples and of the benchmark
 echo "setup done: $(wc -l < tools/corpus.sha256) test files in corpus/"

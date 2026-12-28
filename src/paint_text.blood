@@ -270,13 +270,17 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
         }
         pen += g.advance.to_f64()
         if rtl && g.at < run.to {
-            let (first, end) = cluster_of(pages, run, i, from.to_u64(), to.to_u64())
+            let (a, b) = part_of(pages, run, i, from.to_u64(), to.to_u64())
             chars.clear()
-            if i == first {
-                for c in std.text.from_utf8_lossy(pages.text.view_of()[g.at.to_u64()..end]).chars() {
-                    let c: u32 = c
-                    chars.push(c)
-                }
+            for c in std.text.from_utf8_lossy(pages.text.view_of()[a..b]).chars() {
+                let c: u32 = c
+                chars.push(c)
+            }
+            if a == b {
+                p.silent(p.fonts[f].cid(open, g.id.to_u32(), []))
+                string = false
+                shown += written_width(open, g.id.to_u32()).to_f64() * size.to_f64() / 1000.0
+                continue
             }
             p.leftward(f, open, g.id.to_u32(), chars, size, mut string, mut shown)
             continue
@@ -286,11 +290,14 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
             // the glyph past the end of the run is the hyphen that ends a line
             cid = p.fonts[f].cid(open, g.id.to_u32(), b"-")
         } else {
-            // Of a cluster, the first glyph stands for all of it and the others for nothing: readers put glyphs in order by where
-            // they are, and a mark can lie further right than the letter after it.
-            let (first, end) = cluster_of(pages, run, i, from.to_u64(), to.to_u64())
-            let at = g.at.to_u64()
-            cid = p.fonts[f].cid(open, g.id.to_u32(), pages.text.view_of()[at..if i == first { end } else { at }])
+            let (a, b) = part_of(pages, run, i, from.to_u64(), to.to_u64())
+            cid = p.fonts[f].cid(open, g.id.to_u32(), pages.text.view_of()[a..b])
+            if a == b {
+                p.silent(cid)
+                string = false
+                shown += p.fonts[f].widths[cid.to_u64()].to_f64() * size.to_f64() / 1000.0
+                continue
+            }
         }
         put_code(mut p.ink.out, (cid >> 8).to_u8())
         put_code(mut p.ink.out, (cid & 255).to_u8())
@@ -348,20 +355,119 @@ priv fn cluster_of(pages: Pages, run: Run, i: u64, from: u64, to: u64) -> (u64, 
     (first, std.num.max(end, at).to_u64())
 }
 
+/// The part of the text that glyph `i` stands for. The first glyph of a cluster stands for its letters; each other one for one of
+/// the marks at its end, as far as there are any. But when a mark lies out of the order of the text, and always in text to the
+/// left, the first stands for all, since readers put characters in order by where they are.
+priv fn part_of(pages: Pages, run: Run, i: u64, from: u64, to: u64) -> (u64, u64) {
+    let (first, end) = cluster_of(pages, run, i, from, to)
+    let at = pages.glyphs[i].at.to_u64()
+    let last = i + 1
+    while last < to && pages.glyphs[last].at.to_u64() == at {
+        last += 1
+    }
+    if last - first < 2 {
+        return (at, end)
+    }
+    if run.level & 1 == 1 || !in_step(pages, first, last, if last == to { run.size * 0.02 } else { -0.001 }) {
+        return (at, if i == first { end } else { at })
+    }
+    // where the marks begin, the last one first
+    let marks: Vec<u64> = []
+    let k = end
+    while k > at && marks.len() < last - first - 1 {
+        let start = k - 1
+        while start > at && pages.text[start] & 0xc0 == 0x80 {
+            start -= 1
+        }
+        if start == at || !is_mark(pages.text.view_of()[start..k]) {
+            break
+        }
+        marks.push(start)
+        k = start
+    }
+    let own = marks.len()
+    let j = i - first
+    if j == 0 {
+        return (at, k)
+    }
+    if j > own {
+        return (end, end)
+    }
+    (marks[own - j], if j == own { end } else { marks[own - j - 1] })
+}
+
+/// If the glyphs of a cluster lie in the order in which they are painted, up to `room` before the next cluster begins. The end of
+/// a run needs some, since what follows is placed anew.
+priv fn in_step(pages: Pages, first: u64, last: u64, room: f32) -> bool {
+    let pen: f32 = 0.0
+    let before: f32 = 0.0
+    for k in first..last {
+        let g = pages.glyphs[k]
+        if pen + g.dx < before - 0.001 {
+            return false
+        }
+        before = pen + g.dx
+        pen += g.advance
+    }
+    before <= pen - room
+}
+
+priv fn is_mark(text: [u8]) -> bool {
+    for c in std.text.from_utf8_lossy(text).chars() {
+        let c: u32 = c
+        return pdfblood.is_mark_category(pdfblood.char_info(c).category)
+    }
+    false
+}
+
+/// Appends a glyph that has no text of its own to the open string. Said in the page, for to some readers a glyph without text in the
+/// font is an unknown character.
+priv fn Painter.silent(mut p: Painter, cid: u32) {
+    p.ink.out.push(')')
+    p.ink.word("]TJ")
+    p.ink.word("/Span<</ActualText()>>BDC")
+    p.ink.out.push('(')
+    put_code(mut p.ink.out, (cid >> 8).to_u8())
+    put_code(mut p.ink.out, (cid & 255).to_u8())
+    p.ink.out.push(')')
+    p.ink.word("Tj")
+    p.ink.word("EMC")
+    p.ink.out.push('[')
+}
+
 /// Appends a glyph of a text to the left to the open array. When it stands for several characters, because it is a ligature or
-/// has marks, it takes the last of them, the one furthest left; for each one before that comes a glyph without width or ink
-/// inside it, further right. So readers that turn the order of a line round find every character by itself.
+/// has marks, it takes the last letter, the one furthest left. Marks come before it and the other letters after it, further right
+/// inside it, as glyphs without width or ink. So readers that turn the order of a line round find every character by itself.
 pub fn Painter.leftward(mut p: Painter, f: u64, open: pdfblood.fonts.OpenFont, glyph: u32, chars: Vec<u32>, size: f32, mut string: bool, mut shown: f64) {
     let text: Vec<u8> = []
-    if chars.len() > 0 {
-        pdfblood.push_utf8(mut text, chars[chars.len() - 1])
+    let n = chars.len()
+    // a little inside the letter: at its edge some readers give the mark to the one further left, far inside others begin a new word
+    let inside = std.f64.floor(std.f64.min(60.0, written_width(open, glyph).to_f64() * 0.5))
+    if n > 1 && pdfblood.is_mark_category(pdfblood.char_info(chars[n - 1]).category) {
+        p.ink.out.push(')')
+        put_short(mut p.ink.out, 0.0 - inside, 0)
+        p.ink.out.push('(')
+        while n > 1 && pdfblood.is_mark_category(pdfblood.char_info(chars[n - 1]).category) {
+            n -= 1
+            text.clear()
+            pdfblood.push_utf8(mut text, chars[n])
+            let ghost = p.fonts[f].ghost(open, text, 0.0)
+            put_code(mut p.ink.out, (ghost >> 8).to_u8())
+            put_code(mut p.ink.out, (ghost & 255).to_u8())
+        }
+        p.ink.out.push(')')
+        put_short(mut p.ink.out, inside, 0)
+        p.ink.out.push('(')
+    }
+    text.clear()
+    if n > 0 {
+        pdfblood.push_utf8(mut text, chars[n - 1])
     }
     let cid = p.fonts[f].cid(open, glyph, text)
     put_code(mut p.ink.out, (cid >> 8).to_u8())
     put_code(mut p.ink.out, (cid & 255).to_u8())
     let width = p.fonts[f].widths[cid.to_u64()].to_f64()
     shown += width * size.to_f64() / 1000.0
-    let n = chars.len()
     if n < 2 {
         return
     }
