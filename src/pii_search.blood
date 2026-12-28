@@ -4,6 +4,8 @@ namespace pdfblood
 
 /// Texts are kept for the second round up to this many bytes; the pages beyond it are read again.
 const KEPT_TEXTS: u64 = 100_000_000
+/// Work of looking at one run of a page, in bytes read.
+const STEP_WORK: u64 = 32
 
 /// A page or a string and what was found in it.
 priv struct PiiPart {
@@ -22,7 +24,7 @@ priv struct PiiPart {
 priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiPage {
     let page = read_page(mut doc, mut store, info)
     weigh_page(mut doc, mut page)
-    PiiPage.new(x, page_pii_text(page, doc.rules))
+    PiiPage.new(x, page_pii_text(page, doc.rules), 0)
 }
 
 /// The parts of a page that a person has to look at.
@@ -63,6 +65,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         carried.give(x, text)
     }
     let spoken: Vec<FileText> = []
+    let limited = false
     let open: [Vec<OpenColumn>; 2] = [[], []]
     for index in pages {
         let page = read_page(mut doc, mut store, tree.pages[index])
@@ -80,8 +83,14 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             out.said.add(index + 1, PageNote.error(e))
             out.problems.push(e)
         }
-        let sheet = PiiPage.new(x, page_pii_text(page, doc.rules))
+        // what stands under what is work as well
+        let steps = std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK)
+        let sheet = PiiPage.new(x, page_pii_text(page, doc.rules), steps)
         let hits = sheet.search(x, dates, mut open)
+        for s in sheet.sheets {
+            let _ = doc.spend(STEP_WORK * (steps - s.steps))
+            limited = limited || s.steps == 0
+        }
         carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
         parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
@@ -103,7 +112,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         }
         let before: str = if f.label.len() > 0 { "${f.label}: " } else { "" }
         let whole: str = if before.len() > 0 { "$before${f.text}" } else { f.text.clone() }
-        let sheet = PiiPage.new(x, string_pii_text(std.bytes.of_str(whole).view_of()))
+        let sheet = PiiPage.new(x, string_pii_text(std.bytes.of_str(whole).view_of()), 0)
         let skip: u64 = 0
         while skip < sheet.sheets[0].t.spot.len() && sheet.sheets[0].t.spot[skip].to_u64() < before.len() {
             skip += 1
@@ -160,6 +169,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     }
     for f in follows {
         out.list[f.0].follows = numbers.lookup(f.1) ?? 0
+    }
+    if limited || carried.steps == 0 {
+        out.problems.push(PdfError.new(.LimitExceeded, "a page has more cells, or the file more names, than are compared; some places may be missing"))
     }
     for e in file_problems(doc, tree) {
         out.problems.push(e.clone())

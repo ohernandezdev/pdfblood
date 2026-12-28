@@ -5,6 +5,9 @@ namespace pdfblood
 
 /// Names and values that are carried through a file.
 const MOST_CARRIED: u64 = 100_000
+/// Comparisons of a word with a name or a value that one file may take, some seconds: a file can be made of nothing but
+/// people with the same surname.
+const CARRY_STEPS: u64 = 200_000_000
 
 priv struct CarriedWord {
     hash: u64
@@ -36,12 +39,22 @@ pub struct Carried {
     names: Vec<CarriedName> = []
     values: Vec<CarriedValue> = []
     /// By surname, by first name, and values by their first letters: places from 1, and the next of the same.
-    surnames: Map<u64, u32> = Map.new()
+    surnames: std.SecureMap<u64, u32> = carry_map()
     next_surname: Vec<u32> = []
-    firsts: Map<u64, u32> = Map.new()
-    heads: Map<u64, u32> = Map.new()
+    firsts: std.SecureMap<u64, u32> = carry_map()
+    heads: std.SecureMap<u64, u32> = carry_map()
     next_head: Vec<u32> = []
-    known: Map<u64, bool> = Map.new()
+    known: std.SecureMap<u64, u32> = carry_map()
+    steps: u64 = CARRY_STEPS
+}
+
+/// The keys come from the file, which could choose them to be alike.
+priv fn carry_map() -> std.SecureMap<u64, u32> {
+    std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x5au8, 0x13, 0xc7, 0x3e, 0x88, 0xf2, 0x41, 0x9d, 0x06, 0xb5, 0x6c, 0xe9, 0x27, 0xd0, 0x7b, 0x34]))
+}
+
+priv fn carried_at(m: std.SecureMap<u64, u32>, key: u64) -> u32 {
+    if m.get_view(key) is .Some(v) { v.to_owned() } else { 0 }
 }
 
 priv fn head_hash(packed: [u8]) -> u64 {
@@ -74,11 +87,11 @@ priv fn Carried.add_value(mut c: Carried, t: PiiText, from: u64, to: u64, kind: 
     if c.known.contains(mark) {
         return true
     }
-    c.known.insert(mark, true)
+    c.known.insert(mark, 1)
     let other = std.bytes.find_byte(packed.view_of(), 0, packed.len(), OTHER_LETTER) < packed.len()
     let n = c.values.len().to_u32()
     let head = head_hash(packed.view_of())
-    c.next_head.push(c.heads.lookup(head) ?? 0)
+    c.next_head.push(carried_at(c.heads, head))
     c.heads.insert(head, n + 1)
     c.values.push(CarriedValue { kind, packed, exact: if other { std.text.lower(t.value(from, to)) } else { "" }, given })
     true
@@ -117,9 +130,9 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
     if surname.long < 2 || c.known.contains(mark) {
         return
     }
-    c.known.insert(mark, true)
+    c.known.insert(mark, 1)
     let n = c.names.len().to_u32()
-    c.next_surname.push(c.surnames.lookup(surname.hash) ?? 0)
+    c.next_surname.push(carried_at(c.surnames, surname.hash))
     c.surnames.insert(surname.hash, n + 1)
     if given.len() > 0 && given[0].long > 2 && !c.firsts.contains(given[0].hash) {
         c.firsts.insert(given[0].hash, n + 1)
@@ -129,7 +142,7 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
 
 /// Takes what the user named: as a text, and as a name when it looks like one.
 pub fn Carried.give(mut c: Carried, x: PiiLexicon, text: str) {
-    let s = PiiSheet.new(x, string_pii_text(std.bytes.of_str(text).view_of()))
+    let s = PiiSheet.new(x, string_pii_text(std.bytes.of_str(text).view_of()), 0)
     let n = s.t.norm.len()
     let _ = c.add_value(s.t, 0, n, PII_TEXT, true)
     let plain = s.tokens.len() >= 2 && s.tokens.len() <= 5
@@ -192,7 +205,7 @@ priv fn PiiSheet.is_word(s: PiiSheet, k: u64, w: CarriedWord) -> bool {
 }
 
 /// Looks for all that is carried in one text, and adds it to its finds. `origins` gets the names that the new ones repeat.
-pub fn Carried.spread(c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
+pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
     if c.values.len() == 0 && c.names.len() == 0 {
         return
     }
@@ -206,7 +219,7 @@ pub fn Carried.spread(c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<Pi
     page.settle(mut hits)
 }
 
-priv fn Carried.spread_over(c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
+priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
     let n = s.tokens.len()
     for k in 0..n {
         let w = s.tokens[k]
@@ -223,8 +236,9 @@ priv fn Carried.spread_over(c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool,
                 }
                 i += 1
             }
-            let next = if have > 0 { c.heads.lookup(head_hash(head[0..have])) ?? 0 } else { 0 }
-            while next > 0 {
+            let next = if have > 0 { carried_at(c.heads, head_hash(head[0..have])) } else { 0 }
+            while next > 0 && c.steps > 0 {
+                c.steps -= 1
                 let v = c.values[next.to_u64() - 1]
                 next = c.next_head[next.to_u64() - 1]
                 if s.value_end(k, v) is .Some(to) {
@@ -238,19 +252,20 @@ priv fn Carried.spread_over(c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool,
         // a word that a line's end cuts: Ro-, e
         let hash = w.hash
         let last = k
-        let at = c.surnames.lookup(hash) ?? 0
+        let at = carried_at(c.surnames, hash)
         if at == 0 && k + 1 < n && s.tokens[k + 1].from == w.to + 2 && s.t.norm[w.to.to_u64()] == '-' && s.t.norm[w.to.to_u64() + 1] == '\n' {
             hash = HASH_START
             for b in s.t.small(from, s.tokens[k + 1].to.to_u64()) {
                 hash = mix(hash, b)
             }
             last = k + 1
-            at = c.surnames.lookup(hash) ?? 0
+            at = carried_at(c.surnames, hash)
         }
         if at > 0 {
             let best: Option<PiiHit> = .None
             let which: u32 = 0
-            while at > 0 {
+            while at > 0 && c.steps > 0 {
+                c.steps -= 1
                 let name = c.names[at.to_u64() - 1]
                 let first = at - 1
                 at = c.next_surname[at.to_u64() - 1]
@@ -267,9 +282,10 @@ priv fn Carried.spread_over(c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool,
                     origins.insert((h.from, cells), o)
                 }
             }
-        } else if c.firsts.lookup(w.hash) is .Some(first) {
+        } else {
             // a first name alone is a guess
-            if w.form & TOKEN_CAPITAL != 0 {
+            let first = carried_at(c.firsts, w.hash)
+            if first > 0 && w.form & TOKEN_CAPITAL != 0 {
                 let name = c.names[first.to_u64() - 1]
                 found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: SURE_LOW, how: HOW_SAME, phrase: NO_PHRASE, cells })
             }

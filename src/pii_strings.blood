@@ -36,6 +36,8 @@ priv struct TextNode {
     path: str
     label: str
     depth: u32
+    /// Of an array: the item to go on with, so that a long one is not laid out all at once.
+    next: u64 = 0
 }
 
 /// Keys whose values are no text, or lead back, or are read as pages.
@@ -236,15 +238,23 @@ pub fn file_texts(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> FileTex
             continue
         }
         if kind == .Array {
-            let i = doc.objs.array_len(h)
-            while i > 0 {
-                i -= 1
-                let item = doc.objs.item(h, i)
-                let what = doc.objs.kind(item)
-                if what == .Int || what == .Real || what == .Name || what == .Null || what == .Bool {
-                    continue
+            let i = here.next
+            let n = doc.objs.array_len(h)
+            while i < n {
+                let what = doc.objs.kind(doc.objs.item(h, i))
+                if !(what == .Int || what == .Real || what == .Name || what == .Null || what == .Bool) {
+                    break
                 }
-                stack.push(TextNode { h: item, object: here.object, place: here.place, page: here.page, path: "${here.path}/$i", label: here.label.clone(), depth: here.depth + 1 })
+                i += 1
+            }
+            if !doc.spend(i - here.next) {
+                f.limited = true
+            }
+            if i < n {
+                let item = doc.objs.item(h, i)
+                let path: str = "${here.path}/$i"
+                stack.push(TextNode { h, object: here.object, place: here.place, page: here.page, path: here.path.clone(), label: here.label.clone(), depth: here.depth, next: i + 1 })
+                stack.push(TextNode { h: item, object: here.object, place: here.place, page: here.page, path, label: here.label.clone(), depth: here.depth + 1 })
             }
             continue
         }
