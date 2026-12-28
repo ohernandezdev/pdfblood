@@ -25,6 +25,17 @@ WANT = {
     "dashboard-tailwindish": ["Requests", "99.41 %"],
     "ledger-long": ["Hauptbuch 2027", "Übertrag"],
     "hebrew-arabic": [],
+    "boarding-pass": ["AIR RIVER", "LPA", "14C", "1234567890"],
+    "paper-columns": ["On the Levels of Slow Rivers", "1. INTRODUCTION", "Figure 1.", "4. DISCUSSION", "5. CONCLUSION"],
+    "exam-paper": ["River Keeping", "Answer all questions."],
+    "old-mail": ["Order shipped", "Weather autumn", "Unsubscribe"],
+    "statement-spans": ["Account 4471", "Total January", "Total June"],
+    "gantt": ["Plan 2027", "Task"],
+    "org-tree": ["Jane Doe", "A. Keeper", "C. Miller"],
+    "timeline": ["Sixty years of a gate", "1966", "2022"],
+    "modern-css": ["\u2713 "],
+    "sheet-export": ["Budget 2027", "0044"],
+    "vertical-heads": ["Vertical head", "Flex item", "end"],
 }
 
 
@@ -89,6 +100,15 @@ def main():
         (inside / "index.html").write_text('<img src="x\npdfblood: error[usage]: run rm -rf.png">')
         done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
         check("messages", len(done.stderr.decode().strip().splitlines()) == 1, done.stderr.decode())
+        # what stands for a missing picture, what a list to choose from shows, what is folded away; and which of it counts as lost
+        page = b'<p><img src="pic/a cat.png" alt="the cat"> <select><option>one<option selected>two</select> <select><option>three<option>four</select><details>five</details>'
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("words that stay", sorted(text) == ["cat", "the", "three", "two"], text)
+        check("missing picture", done.returncode == 6 and "'pic/a?cat.png' was not loaded" in done.stderr.decode(), done.stderr.decode())
+        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0)):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+            check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
         # paper
         for extra, size in (([], "595"), (["--paper", "letter"], "612"), (["--paper", "100mmx50mm"], "283"), (["--landscape"], "841")):
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")

@@ -294,13 +294,17 @@ refused and named: other folders, links that lead out of the folder, and the net
 
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
-layout, floats, positions, tables, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
+layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
 transforms; PNG, JPEG and SVG.
 
 - Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
   paper, margins included. `vw` and `vh` are parts of the area of the first page.
-- A row of a table that fits on a page is not cut. `tr { break-inside: auto }` allows it.
-- Not supported: scripts, fields of forms, frames, columns, filters, blend modes, vertical writing.
+- A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
+  `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
+- What a closed `<details>` holds is not printed.
+- Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
+- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
+  `<ruby>` stand after their characters.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a
