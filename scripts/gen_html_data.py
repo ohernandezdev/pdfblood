@@ -177,7 +177,7 @@ xxx-large larger smaller ultra-condensed extra-condensed condensed semi-condense
 currentcolor transparent min-content max-content fit-content to at closest-side closest-corner farthest-side farthest-corner
 dense subgrid auto-fill auto-fit minmax fr counter counters attr open-quote close-quote no-open-quote no-close-quote
 disc square decimal decimal-leading-zero lower-roman upper-roman lower-alpha upper-alpha lower-latin upper-latin lower-greek armenian
-georgian hebrew cjk-decimal hiragana katakana
+georgian hebrew cjk-decimal hiragana katakana disclosure-open disclosure-closed
 calc min max clamp var env rgb rgba hsl hsla hwb lab lch oklab oklch color-mix srgb srgb-linear light-dark
 linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
 -webkit-linear-gradient -webkit-radial-gradient -webkit-gradient image-set -webkit-image-set url
