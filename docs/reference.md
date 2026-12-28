@@ -19,15 +19,32 @@ What pdfblood does with damaged and hostile files is in [robustness.md](robustne
 
 ## Installing
 
-`npx -y pdfblood read report.pdf` runs it without installing. `npm install -g pdfblood` keeps the command; where that asks for
-administrator rights, `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`. The package holds the binaries; no install script runs and
-nothing else is downloaded.
+Every way gives the same program, and none has to be run as administrator.
+
+| | Install | Remove |
+|---|---|---|
+| Linux, macOS | `curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.sh \| sh` | `rm ~/.local/bin/pdfblood` |
+| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\pdfblood` |
+| Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
+| Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
+| npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
+
+- **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
+  one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
+  them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
+- **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
+- **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
+  `--omit=optional` it is missing, and `pdfblood` says so. Where `npm install -g` asks for administrator rights,
+  `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
+- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
+
+It runs on:
 
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
-- macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. npm installs it
-  as it is and it runs, but Gatekeeper stops a copy that was downloaded with a browser. So npm is the way to install it.
-- Windows 10 or later, x86-64: one `pdfblood.exe` that needs nothing installed. It is not signed. It runs from a terminal, also
-  after a download with a browser; opened with a double click, such a copy is stopped by SmartScreen until you choose "Run anyway".
+- macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
+  it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser.
+- Windows 10 or later, x86-64: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
+  but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
 
 ## Commands
 
