@@ -1,0 +1,561 @@
+// One face of an OpenType or TrueType file: where its tables lie, its measures, and the glyph of a character.
+//
+// A Face holds numbers only. The bytes of the file stay with their owner and are given to every call, so a face is a
+// small copy. Everything read from the file goes through `u16_at` and its like, which answer 0 past the end: a damaged
+// font gives wrong glyphs, never a crash.
+namespace pdfblood.fonts
+
+@inline
+pub fn u8_at(d: [u8], at: u64) -> u32 {
+    if at < d.len() { d[at].to_u32() } else { 0 }
+}
+
+@inline
+pub fn u16_at(d: [u8], at: u64) -> u32 {
+    if at + 2 > d.len() {
+        return 0
+    }
+    (d[at].to_u32() << 8) | d[at + 1].to_u32()
+}
+
+@inline
+pub fn i16_at(d: [u8], at: u64) -> i32 {
+    u16_at(d, at).to_i16().to_i32()
+}
+
+@inline
+pub fn u32_at(d: [u8], at: u64) -> u32 {
+    if at + 4 > d.len() {
+        return 0
+    }
+    (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+}
+
+/// Four letters as a table, script or feature tag.
+@inline
+pub fn tag(name: str) -> u32 {
+    (name.byte(0).to_u32() << 24) | (name.byte(1).to_u32() << 16) | (name.byte(2).to_u32() << 8) | name.byte(3).to_u32()
+}
+
+/// A table: 0 and 0 when the font has none.
+@derive(Copy)
+pub struct Table {
+    at: u64 = 0
+    len: u64 = 0
+}
+
+@derive(Copy)
+pub struct Face {
+    /// Outlines: `glyf` with `loca`, or `CFF `. A face with neither draws nothing.
+    glyf: Table = Table {}
+    loca: Table = Table {}
+    long_loca: bool = false
+    cff: Table = Table {}
+    hmtx: Table = Table {}
+    gsub: Table = Table {}
+    gpos: Table = Table {}
+    gdef: Table = Table {}
+    kern: Table = Table {}
+    name: Table = Table {}
+    fvar: Table = Table {}
+    avar: Table = Table {}
+    gvar: Table = Table {}
+    hvar: Table = Table {}
+    cmap: Table = Table {}
+    /// The chosen subtable, as an offset in the file, and its format; 0 for none.
+    map: u64 = 0
+    map_format: u32 = 0
+    /// The characters of a symbol font lie from U+F000 on.
+    symbol: bool = false
+    /// The subtable for variation selectors.
+    selectors: u64 = 0
+    units: u32 = 1000
+    glyphs: u32 = 0
+    /// Glyphs with a width of their own; the rest have that of the last one.
+    widths: u32 = 0
+    ascent: i32 = 0
+    descent: i32 = 0
+    line_gap: i32 = 0
+    x_height: i32 = 0
+    cap_height: i32 = 0
+    /// The middle of the underline, and of the line through; up is positive.
+    underline: i32 = 0
+    underline_size: i32 = 0
+    strike: i32 = 0
+    strike_size: i32 = 0
+    /// The box around all glyphs.
+    x_min: i32 = 0
+    y_min: i32 = 0
+    x_max: i32 = 0
+    y_max: i32 = 0
+    weight: u32 = 400
+    /// Per cent of the normal width.
+    stretch: u32 = 100
+    italic: bool = false
+    /// Degrees, as `post` gives them, times 65536.
+    angle: i32 = 0
+    fixed_pitch: bool = false
+    /// The licence bits of OS/2 forbid embedding.
+    restricted: bool = false
+}
+
+/// The number of faces in a file: more than one for a collection. 0 when it is no font.
+pub fn face_count(d: [u8]) -> u32 {
+    let kind = u32_at(d, 0)
+    if kind == tag("ttcf") {
+        let n = u32_at(d, 8)
+        // more than any real collection
+        return if n > 256 { 256 } else { n }
+    }
+    if kind == 0x10000 || kind == tag("OTTO") || kind == tag("true") { 1 } else { 0 }
+}
+
+/// Where the table directory of a face begins.
+pub fn face_offset(d: [u8], index: u32) -> u64 {
+    if u32_at(d, 0) == tag("ttcf") { u32_at(d, 12 + 4 * index.to_u64()).to_u64() } else { 0 }
+}
+
+/// The per cent of each width class of OS/2, 1 to 9.
+pub const STRETCHES: [u8; 9] = [50, 63, 75, 88, 100, 113, 125, 150, 200]
+
+/// Reads the directory and the small tables. None when it cannot be used as a font: no character map, no widths, no glyphs.
+pub fn Face.read(d: [u8], index: u32) -> Option<Face> {
+    if index >= face_count(d) {
+        return .None
+    }
+    let start = face_offset(d, index)
+    let f = Face {}
+    let head = Table {}
+    let hhea = Table {}
+    let maxp = Table {}
+    let os2 = Table {}
+    let post = Table {}
+    for i in 0..u16_at(d, start + 4).to_u64() {
+        let row = start + 12 + 16 * i
+        if row + 16 > d.len() {
+            break
+        }
+        let at = u32_at(d, row + 8).to_u64()
+        if at >= d.len() {
+            continue
+        }
+        let len = u32_at(d, row + 12).to_u64()
+        let t = Table { at, len: if len > d.len() - at { d.len() - at } else { len } }
+        let name = u32_at(d, row)
+        if name == 0x676c7966 {
+            f.glyf = t
+        } else if name == 0x6c6f6361 {
+            f.loca = t
+        } else if name == 0x43464620 {
+            f.cff = t
+        } else if name == 0x686d7478 {
+            f.hmtx = t
+        } else if name == 0x47535542 {
+            f.gsub = t
+        } else if name == 0x47504f53 {
+            f.gpos = t
+        } else if name == 0x47444546 {
+            f.gdef = t
+        } else if name == 0x6b65726e {
+            f.kern = t
+        } else if name == 0x6e616d65 {
+            f.name = t
+        } else if name == 0x66766172 {
+            f.fvar = t
+        } else if name == 0x61766172 {
+            f.avar = t
+        } else if name == 0x67766172 {
+            f.gvar = t
+        } else if name == 0x48564152 {
+            f.hvar = t
+        } else if name == 0x636d6170 {
+            f.cmap = t
+        } else if name == 0x68656164 {
+            head = t
+        } else if name == 0x68686561 {
+            hhea = t
+        } else if name == 0x6d617870 {
+            maxp = t
+        } else if name == 0x4f532f32 {
+            os2 = t
+        } else if name == 0x706f7374 {
+            post = t
+        }
+    }
+    f.units = u16_at(d, head.at + 18)
+    f.glyphs = u16_at(d, maxp.at + 4)
+    f.widths = u16_at(d, hhea.at + 34)
+    // the bounds of the standard for the units; a font without them has no scale
+    if head.len < 54 || f.units < 16 || f.units > 16384 || maxp.len < 6 || f.glyphs == 0 || hhea.len < 36 || f.widths == 0 || f.hmtx.len == 0 {
+        return .None
+    }
+    f.x_min = i16_at(d, head.at + 36)
+    f.y_min = i16_at(d, head.at + 38)
+    f.x_max = i16_at(d, head.at + 40)
+    f.y_max = i16_at(d, head.at + 42)
+    f.long_loca = u16_at(d, head.at + 50) != 0
+    let mac_style = u16_at(d, head.at + 44)
+    f.italic = mac_style & 2 != 0
+    f.weight = if mac_style & 1 != 0 { 700 } else { 400 }
+    f.ascent = i16_at(d, hhea.at + 4)
+    f.descent = i16_at(d, hhea.at + 6)
+    f.line_gap = i16_at(d, hhea.at + 8)
+    if os2.len >= 78 {
+        let version = u16_at(d, os2.at)
+        let selection = u16_at(d, os2.at + 62)
+        f.weight = u16_at(d, os2.at + 4)
+        // old fonts count from 1 to 9
+        if f.weight < 10 {
+            f.weight *= 100
+        }
+        if f.weight == 0 {
+            f.weight = 400
+        }
+        let width = u16_at(d, os2.at + 6)
+        if width >= 1 && width <= 9 {
+            f.stretch = STRETCHES[width.to_u64() - 1].to_u32()
+        }
+        f.italic = f.italic || selection & 1 != 0 || (version >= 4 && selection & 0x200 != 0)
+        f.restricted = u16_at(d, os2.at + 8) & 0xf == 2
+        f.strike_size = i16_at(d, os2.at + 26)
+        f.strike = i16_at(d, os2.at + 28)
+        // the font asks for its typographic measures; or the others are missing
+        if selection & 0x80 != 0 || (f.ascent == 0 && f.descent == 0) {
+            f.ascent = i16_at(d, os2.at + 68)
+            f.descent = i16_at(d, os2.at + 70)
+            f.line_gap = i16_at(d, os2.at + 72)
+        }
+        if f.ascent == 0 && f.descent == 0 {
+            f.ascent = u16_at(d, os2.at + 74).to_i32()
+            f.descent = 0 - u16_at(d, os2.at + 76).to_i32()
+        }
+        if version >= 2 && os2.len >= 90 {
+            f.x_height = i16_at(d, os2.at + 86)
+            f.cap_height = i16_at(d, os2.at + 88)
+        }
+    }
+    if post.len >= 16 {
+        f.angle = u32_at(d, post.at + 4).to_i32()
+        f.underline = i16_at(d, post.at + 8)
+        f.underline_size = i16_at(d, post.at + 10)
+        f.fixed_pitch = u32_at(d, post.at + 12) != 0
+    }
+    f.choose_map(d)
+    if f.map == 0 {
+        return .None
+    }
+    .Some(f)
+}
+
+/// Picks the character map with the most characters: all of Unicode, then its first plane, then symbols, then Mac Roman.
+pub fn Face.choose_map(mut f: Face, d: [u8]) {
+    let best: u32 = 0
+    for i in 0..u16_at(d, f.cmap.at + 2).to_u64() {
+        let row = f.cmap.at + 4 + 8 * i
+        if row + 8 > d.len() {
+            break
+        }
+        let platform = u16_at(d, row)
+        let encoding = u16_at(d, row + 2)
+        let at = f.cmap.at + u32_at(d, row + 4).to_u64()
+        let format = u16_at(d, at)
+        if platform == 0 && encoding == 5 {
+            if format == 14 {
+                f.selectors = at
+            }
+            continue
+        }
+        if format != 0 && format != 4 && format != 6 && format != 10 && format != 12 && format != 13 {
+            continue
+        }
+        let rank: u32 = if platform == 3 && encoding == 10 {
+            10
+        } else if platform == 0 && encoding == 6 {
+            9
+        } else if platform == 0 && encoding == 4 {
+            8
+        } else if platform == 3 && encoding == 1 {
+            7
+        } else if platform == 0 && encoding <= 3 {
+            3 + encoding
+        } else if platform == 3 && encoding == 0 {
+            2
+        } else if platform == 1 && encoding == 0 {
+            1
+        } else {
+            0
+        }
+        if rank > best {
+            best = rank
+            f.map = at
+            f.map_format = format
+        }
+    }
+    f.symbol = best == 2
+}
+
+/// The glyph of a character, 0 when the font has none.
+pub fn Face.glyph(f: Face, d: [u8], c: u32) -> u32 {
+    let g = f.mapped(d, c)
+    if g == 0 && f.symbol && c <= 0xff {
+        g = f.mapped(d, 0xf000 + c)
+    }
+    if g < f.glyphs { g } else { 0 }
+}
+
+priv fn Face.mapped(f: Face, d: [u8], c: u32) -> u32 {
+    let at = f.map
+    if f.map_format == 4 {
+        if c > 0xffff {
+            return 0
+        }
+        let segments = u16_at(d, at + 6).to_u64() / 2
+        let ends = at + 14
+        let low: u64 = 0
+        let high = segments
+        while low < high {
+            let mid = (low + high) / 2
+            if u16_at(d, ends + 2 * mid) < c {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low >= segments {
+            return 0
+        }
+        let start = u16_at(d, ends + 2 + 2 * (segments + low))
+        if c < start {
+            return 0
+        }
+        let delta = u16_at(d, ends + 2 + 2 * (2 * segments + low))
+        let entry = ends + 2 + 2 * (3 * segments + low)
+        let range = u16_at(d, entry)
+        if range == 0 {
+            return (c + delta) & 0xffff
+        }
+        let g = u16_at(d, entry + range.to_u64() + 2 * (c - start).to_u64())
+        return if g == 0 { 0 } else { (g + delta) & 0xffff }
+    }
+    if f.map_format == 12 || f.map_format == 13 {
+        let low: u64 = 0
+        let high = u32_at(d, at + 12).to_u64()
+        // no more groups than the file has room for
+        if high > d.len() / 12 {
+            high = d.len() / 12
+        }
+        while low < high {
+            let mid = (low + high) / 2
+            let group = at + 16 + 12 * mid
+            if c < u32_at(d, group) {
+                high = mid
+            } else if c > u32_at(d, group + 4) {
+                low = mid + 1
+            } else {
+                let g = u32_at(d, group + 8).to_u64() + if f.map_format == 12 { (c - u32_at(d, group)).to_u64() } else { 0 }
+                return if g <= 0xffff { g.to_u32() } else { 0 }
+            }
+        }
+        return 0
+    }
+    if f.map_format == 0 {
+        // Mac Roman and Unicode agree on ASCII, and past it a map this old says nothing we can trust
+        return if c < 128 { u8_at(d, at + 6 + c.to_u64()) } else { 0 }
+    }
+    let wide = f.map_format == 10
+    let first = if wide { u32_at(d, at + 12) } else { u16_at(d, at + 6) }
+    let count = if wide { u32_at(d, at + 16) } else { u16_at(d, at + 8) }
+    if c < first || c - first >= count {
+        return 0
+    }
+    u16_at(d, at + (if wide { 20u64 } else { 10 }) + 2 * (c - first).to_u64())
+}
+
+@derive(Copy, Eq)
+pub enum Varied {
+    /// The font does not know the pair.
+    Unknown,
+    /// The usual glyph of the character is meant.
+    Usual,
+    Glyph { id: u32 }
+}
+
+/// The glyph of a character followed by a variation selector.
+pub fn Face.varied_glyph(f: Face, d: [u8], c: u32, selector: u32) -> Varied {
+    if f.selectors == 0 {
+        return .Unknown
+    }
+    let at = f.selectors
+    let count = u32_at(d, at + 6).to_u64()
+    let row: u64 = 0
+    let low: u64 = 0
+    let high = if count > d.len() / 11 { d.len() / 11 } else { count }
+    while low < high {
+        let mid = (low + high) / 2
+        let r = at + 10 + 11 * mid
+        let s = u32_at(d, r) >> 8
+        if s == selector {
+            row = r
+            break
+        }
+        if s < selector {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if row == 0 {
+        return .Unknown
+    }
+    let usual = u32_at(d, row + 3).to_u64()
+    if usual != 0 {
+        low = 0
+        high = u32_at(d, at + usual).to_u64()
+        if high > d.len() / 4 {
+            high = d.len() / 4
+        }
+        while low < high {
+            let mid = (low + high) / 2
+            let v = u32_at(d, at + usual + 4 + 4 * mid)
+            if c < v >> 8 {
+                high = mid
+            } else if c > (v >> 8) + (v & 0xff) {
+                low = mid + 1
+            } else {
+                return .Usual
+            }
+        }
+    }
+    let other = u32_at(d, row + 7).to_u64()
+    if other != 0 {
+        low = 0
+        high = u32_at(d, at + other).to_u64()
+        if high > d.len() / 5 {
+            high = d.len() / 5
+        }
+        while low < high {
+            let mid = (low + high) / 2
+            let r = at + other + 4 + 5 * mid
+            let v = u32_at(d, r) >> 8
+            if v == c {
+                let g = u16_at(d, r + 3)
+                return if g < f.glyphs { Varied.Glyph { id: g } } else { Varied.Unknown }
+            }
+            if v < c {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+    }
+    .Unknown
+}
+
+/// The width of a glyph in units of the font, as the file gives it for the default instance.
+@inline
+pub fn Face.advance(f: Face, d: [u8], glyph: u32) -> i32 {
+    let i = if glyph < f.widths { glyph } else { f.widths - 1 }
+    let at = 4 * i.to_u64()
+    if at + 2 > f.hmtx.len { 0 } else { u16_at(d, f.hmtx.at + at).to_i32() }
+}
+
+/// The left side bearing of a glyph as the file gives it.
+pub fn Face.bearing(f: Face, d: [u8], glyph: u32) -> i32 {
+    let at = if glyph < f.widths { 4 * glyph.to_u64() + 2 } else { 4 * f.widths.to_u64() + 2 * (glyph - f.widths).to_u64() }
+    if at + 2 > f.hmtx.len { 0 } else { i16_at(d, f.hmtx.at + at) }
+}
+
+/// Where the outline of a glyph lies in the file; empty for a blank one or one out of range.
+pub fn Face.outline(f: Face, d: [u8], glyph: u32) -> Table {
+    if glyph >= f.glyphs || f.glyf.len == 0 {
+        return Table {}
+    }
+    let g = glyph.to_u64()
+    let from: u64 = 0
+    let to: u64 = 0
+    if f.long_loca {
+        if 4 * g + 8 > f.loca.len {
+            return Table {}
+        }
+        from = u32_at(d, f.loca.at + 4 * g).to_u64()
+        to = u32_at(d, f.loca.at + 4 * g + 4).to_u64()
+    } else {
+        if 2 * g + 4 > f.loca.len {
+            return Table {}
+        }
+        from = 2 * u16_at(d, f.loca.at + 2 * g).to_u64()
+        to = 2 * u16_at(d, f.loca.at + 2 * g + 2).to_u64()
+    }
+    if to <= from || from >= f.glyf.len {
+        return Table {}
+    }
+    Table { at: f.glyf.at + from, len: (if to > f.glyf.len { f.glyf.len } else { to }) - from }
+}
+
+/// Appends a name of the `name` table as UTF-8: 1 family, 2 style, 4 full name, 6 PostScript name, 16 and 17 the typographic
+/// family and style. English first, then any language. False when there is none.
+pub fn Face.name_text(f: Face, d: [u8], id: u32, mut out: Vec<u8>) -> bool {
+    let count = u16_at(d, f.name.at + 2).to_u64()
+    let texts = f.name.at + u16_at(d, f.name.at + 4).to_u64()
+    let best: u32 = 0
+    let from: u64 = 0
+    let len: u64 = 0
+    let wide = true
+    for i in 0..count {
+        let row = f.name.at + 6 + 12 * i
+        if row + 12 > f.name.at + f.name.len {
+            break
+        }
+        if u16_at(d, row + 6) != id {
+            continue
+        }
+        let platform = u16_at(d, row)
+        let encoding = u16_at(d, row + 2)
+        let language = u16_at(d, row + 4)
+        let rank: u32 = if platform == 3 && language == 0x409 {
+            4
+        } else if platform == 0 {
+            3
+        } else if platform == 1 && encoding == 0 && language == 0 {
+            2
+        } else if platform == 3 {
+            1
+        } else {
+            0
+        }
+        if rank > best {
+            best = rank
+            wide = platform != 1
+            len = u16_at(d, row + 8).to_u64()
+            from = texts + u16_at(d, row + 10).to_u64()
+        }
+    }
+    if best == 0 || from + len > d.len() {
+        return false
+    }
+    // a name is a few words; the rest is no name
+    if len > 512 {
+        len = 512
+    }
+    if !wide {
+        for b in d[from..from + len] {
+            // only ASCII is the same everywhere
+            pdfblood.push_utf8(mut out, if b < 128 { b.to_u32() } else { 0xfffd })
+        }
+        return len > 0
+    }
+    let i: u64 = 0
+    while i + 2 <= len {
+        let c = u16_at(d, from + i)
+        i += 2
+        if c >= 0xd800 && c < 0xdc00 && i + 2 <= len {
+            let low = u16_at(d, from + i)
+            if low >= 0xdc00 && low < 0xe000 {
+                c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00)
+                i += 2
+            }
+        }
+        pdfblood.push_utf8(mut out, c)
+    }
+    len > 0
+}

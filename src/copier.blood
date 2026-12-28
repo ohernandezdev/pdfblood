@@ -1,0 +1,316 @@
+// Copying objects from an open document into a `PdfWriter`: each once, under a new number, as they are asked for. Only one
+// of them is in memory at a time.
+namespace pdfblood
+
+/// In `Copier.numbers`: this object is not to be copied; whoever names it finds nothing.
+pub const NOT_COPIED: u32 = 0xffffffff
+/// A stream without compression, or with one that is worth replacing, is compressed up to this size. Larger ones are copied.
+const MOST_RECOMPRESSED: u64 = 67_108_864
+/// Dictionaries with more entries than this are searched for repeated keys by sorting them.
+const FEW_ENTRIES: u64 = 24
+
+/// A new value for one key of an object; empty to take the key out.
+priv struct Change {
+    key: str
+    value: Vec<u8>
+}
+
+pub struct Copier {
+    /// By number in the document: the number in the new file, 0 while nothing has asked for the object.
+    numbers: Vec<u32> = []
+    /// Numbers in the document of objects that were asked for and are not written yet, from `next` on.
+    waiting: Vec<u32> = []
+    next: u64 = 0
+    /// The file is updated: objects keep their numbers and only those that change are written.
+    updates: bool = false
+    changes: Map<u32, Vec<Change>> = []
+    bodies: Map<u32, Vec<u8>> = []
+    /// Objects that the document has and that could not be read, and those read with something passed over.
+    lost: u64 = 0
+    doubtful: u64 = 0
+    /// Streams that the file ends in.
+    cut: u64 = 0
+    root: u32 = 0
+    info: u32 = 0
+    body: Vec<u8> = []
+    held: Vec<u8> = []
+}
+
+/// For a new file with objects of `doc`.
+pub fn Copier.new(doc: Document) -> Copier {
+    Copier { numbers: Vec.filled(doc.xref.len(), 0u32) }
+}
+
+/// For an update of `doc`.
+pub fn Copier.update(doc: Document) -> Copier {
+    Copier { numbers: Vec.filled(doc.xref.len(), 0u32), updates: true }
+}
+
+/// The number in the new file of object `num` of the document, which is copied when its turn comes. 0 when there is no such
+/// object or it is not to be copied.
+pub fn Copier.reference(mut c: Copier, mut w: PdfWriter, num: u32) -> u32 {
+    let i = num.to_u64()
+    if i >= c.numbers.len() {
+        return 0
+    }
+    if c.updates {
+        return num
+    }
+    let known = c.numbers[i]
+    if known == NOT_COPIED {
+        return 0
+    }
+    if known != 0 {
+        return known
+    }
+    let new = w.reserve()
+    c.numbers[i] = new
+    c.waiting.push(num)
+    new
+}
+
+/// Gives `key` of object `num` of the document another value, written with the `put_` functions. The references in it are
+/// numbers of the new file (`reference`). An empty value takes the key out.
+pub fn Copier.set(mut c: Copier, num: u32, key: str, value: [u8]) {
+    let list: Vec<Change> = []
+    if c.changes.remove(num) is .Some(old) {
+        for change in old {
+            if change.key != key {
+                list.push(Change { key: change.key.clone(), value: change.value.clone() })
+            }
+        }
+    }
+    list.push(Change { key: key.clone(), value: value.to_vec() })
+    c.changes.insert(num, list)
+    c.touch(num)
+}
+
+/// Writes `value` in the place of object `num` of the document.
+pub fn Copier.replace(mut c: Copier, num: u32, value: [u8]) {
+    c.bodies.insert(num, value.to_vec())
+    c.touch(num)
+}
+
+/// An update writes what changes and nothing else.
+priv fn Copier.touch(mut c: Copier, num: u32) {
+    if c.updates && num.to_u64() < c.numbers.len() && c.numbers[num.to_u64()] == 0 {
+        c.numbers[num.to_u64()] = num
+        c.waiting.push(num)
+    }
+}
+
+/// Asks for the whole document: its catalog and what that leads to. For an update that is what was changed.
+pub fn Copier.queue_document(mut c: Copier, mut w: PdfWriter, mut doc: Document) {
+    let root = doc.catalog_number()
+    c.root = c.reference(mut w, root)
+    let info = doc.objs.node(doc.info)
+    if info.kind == .Ref && !doc.leads_nowhere(doc.info) {
+        c.info = c.reference(mut w, info.a)
+    }
+}
+
+/// Ends a file made of the whole document.
+pub fn Copier.finish(c: Copier, mut w: PdfWriter, doc: Document) {
+    w.finish(c.root, c.info, doc.id0.view_of())
+}
+
+/// Writes the value `h` of the document with the numbers of the new file.
+pub fn Copier.value(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, mut out: Vec<u8>) {
+    let node = doc.objs.node(h)
+    match node.kind {
+        .Null => put_null(mut out)
+        .Bool => put_bool(mut out, node.v != 0)
+        .Int => put_int(mut out, node.v.to_i64())
+        .Real => put_number(mut out, std.f64.from_bits(node.v))
+        .Name => put_name(mut out, doc.objs.bytes(h))
+        .Text => put_string(mut out, doc.objs.bytes(h))
+        .Array => {
+            out.push('[')
+            for i in 0..node.b.to_u64() {
+                let item = doc.objs.item(h, i)
+                c.value(mut w, mut doc, item, mut out)
+            }
+            out.push(']')
+        }
+        .Dict => {
+            put(mut out, "<<")
+            c.entries(mut w, mut doc, h, 0, false, mut out)
+            put(mut out, ">>")
+        }
+        // only an object of its own can be a stream
+        .Stream => put_null(mut out)
+        .Ref => {
+            let new = if doc.leads_nowhere(h) { 0 } else { c.reference(mut w, node.a) }
+            if new == 0 {
+                put_null(mut out)
+            } else {
+                put_ref(mut out, new)
+            }
+        }
+    }
+}
+
+/// Which entries of a dictionary count: of a key that is there more than once, the last.
+priv fn last_ones(o: Objects, h: u32) -> Vec<bool> {
+    let n = o.dict_len(h)
+    let out: Vec<bool> = Vec.filled(n, true)
+    if n <= FEW_ENTRIES {
+        for i in 0..n {
+            let key = o.dict_key(h, i)
+            for k in i + 1..n {
+                if std.bytes.eq(key, o.dict_key(h, k)) {
+                    out[i] = false
+                    break
+                }
+            }
+        }
+        return out
+    }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { a, b => std.bytes.cmp(o.dict_key(h, a), o.dict_key(h, b)).then(a.cmp(b)) }
+    for i in 1..n {
+        if std.bytes.eq(o.dict_key(h, order[i - 1]), o.dict_key(h, order[i])) {
+            out[order[i - 1]] = false
+        }
+    }
+    out
+}
+
+/// Writes the entries of a dictionary, or of the dictionary of a stream, with the changes to object `num`; 0 for a
+/// dictionary inside another object. `/Length` of a stream is left out, and its filters with `plain`.
+priv fn Copier.entries(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, num: u32, plain: bool, mut out: Vec<u8>) {
+    let is_stream = doc.objs.kind(h) == .Stream
+    let counts = last_ones(doc.objs, h)
+    let changed: Vec<Change> = []
+    if num != 0 && c.changes.remove(num) is .Some(list) {
+        changed = list
+    }
+    for i in 0..counts.len() {
+        if !counts[i] {
+            continue
+        }
+        let key = doc.objs.dict_key(h, i)
+        if is_stream && (same_bytes(key, "Length") || (plain && (same_bytes(key, "Filter") || same_bytes(key, "DecodeParms") || same_bytes(key, "DP")))) {
+            continue
+        }
+        let replaced = false
+        for change in changed {
+            replaced = replaced || same_bytes(key, change.key)
+        }
+        let value = doc.objs.dict_value(h, i)
+        // an entry that is null is one that is not there
+        if replaced || doc.objs.is_null(value) {
+            continue
+        }
+        let start = out.len()
+        put_name(mut out, key)
+        let after = out.len()
+        c.value(mut w, mut doc, value, mut out)
+        if same_bytes(out.view_of()[after..], " null") {
+            out.truncate(start)
+        }
+    }
+    for change in changed {
+        if change.value.len() > 0 {
+            put_name(mut out, std.bytes.of_str(change.key).view_of())
+            if !is_delimiter(change.value[0]) {
+                put_gap(mut out)
+            }
+            out.push_bytes(change.value.view_of())
+        }
+    }
+}
+
+/// Copies the next object that was asked for; false when there is none left.
+pub fn Copier.step(mut c: Copier, mut w: PdfWriter, mut doc: Document) -> bool {
+    if c.next >= c.waiting.len() {
+        c.waiting.clear()
+        c.next = 0
+        return false
+    }
+    let num = c.waiting[c.next]
+    c.next += 1
+    let new = c.numbers[num.to_u64()]
+    if c.updates {
+        w.generation = doc.generation(num)
+    }
+    if c.bodies.remove(num) is .Some(body) {
+        w.add(new, body.view_of())
+        return true
+    }
+    let scanned = doc.scanned
+    let mark = doc.pass_by()
+    let h = doc.resolve(doc.load(num.to_u64()))
+    let state = doc.state_of(num)
+    if state == LOAD_BROKEN {
+        c.lost += 1
+    } else if state == LOAD_SUSPECT {
+        c.doubtful += 1
+    }
+    let body = std.mem.take(mut c.body)
+    body.clear()
+    if doc.objs.kind(h) == .Stream {
+        c.stream(mut w, mut doc, h, num, new, mut body)
+    } else if doc.objs.kind(h) == .Dict {
+        put(mut body, "<<")
+        c.entries(mut w, mut doc, h, num, false, mut body)
+        put(mut body, ">>")
+        w.add(new, body.view_of())
+    } else {
+        c.value(mut w, mut doc, h, mut body)
+        w.add(new, body.view_of())
+    }
+    c.body = body
+    doc.let_go(mark, scanned)
+    true
+}
+
+/// Copies a stream. Its data stays as it is when it is compressed; else it is compressed if that makes it smaller.
+priv fn Copier.stream(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, num: u32, new: u32, mut body: Vec<u8>) {
+    if doc.objs.stream_data(h) is .Some(info) && info.cut {
+        c.cut += 1
+    }
+    // metadata is meant to be found by programs that do not know PDF
+    let open = doc.objs.is_name(doc.get(h, "Type"), "Metadata") || w.options.level == 0
+    if !open && doc.unwrap_stream(h, MOST_RECOMPRESSED) is .Some(plain) {
+        c.entries(mut w, mut doc, h, num, true, mut body)
+        if plain.left is .Some(first) {
+            c.filters_from(mut w, mut doc, h, first, mut body)
+            w.add_encoded(new, body.view_of(), plain.data.view_of())
+        } else {
+            w.add_stream(new, body.view_of(), plain.data.view_of())
+        }
+        return
+    }
+    c.entries(mut w, mut doc, h, num, false, mut body)
+    let held = std.mem.take(mut c.held)
+    match doc.encoded_stream(h, mut held) {
+        .Some((start, len)) => w.add_piece(new, body.view_of(), doc.data.view_of(), start, len)
+        .None => w.add_encoded(new, body.view_of(), held.view_of())
+    }
+    c.held = held
+}
+
+/// Writes the filters of a stream from the one numbered `first` on, with their parameters.
+priv fn Copier.filters_from(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, first: u64, mut out: Vec<u8>) {
+    let filters = doc.get(h, "Filter")
+    let parms = doc.get(h, "DecodeParms")
+    let n = doc.objs.array_len(filters)
+    put(mut out, "/Filter[")
+    for i in first..n {
+        let filter = doc.item(filters, i)
+        c.value(mut w, mut doc, filter, mut out)
+    }
+    out.push(']')
+    if doc.objs.kind(parms) == .Array {
+        put(mut out, "/DecodeParms[")
+        for i in first..n {
+            let one = doc.item(parms, i)
+            c.value(mut w, mut doc, one, mut out)
+        }
+        out.push(']')
+    }
+}

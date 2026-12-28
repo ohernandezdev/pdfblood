@@ -1,0 +1,1088 @@
+// Grids (CSS Grid Layout 1): placement, track sizes, and rows over pages.
+namespace pdfblood.html
+
+/// Lines further out than this count as this one: a hostile page could ask for billions of tracks.
+priv const FARTHEST_LINE: i64 = 1000
+/// Auto rows may go on for longer: one for each child of a long grid.
+priv const MOST_CELLS: u64 = 8_000_000
+
+/// A child and the tracks it covers: from line `c0` to `c1` and `r0` to `r1`, counted from 0.
+@derive(Copy)
+pub struct GridItem {
+    box: u32
+    c0: i64 = 0
+    c1: i64 = 0
+    r0: i64 = 0
+    r1: i64 = 0
+    /// Contributions along the axis that is being sized.
+    minimum: f64 = 0.0
+    /// The minimum comes from its content, not from a width of its own.
+    free: bool = false
+    least: f64 = 0.0
+    most: f64 = 0.0
+    frag: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    /// The row's shared baseline minus its own.
+    lower: f64 = 0.0
+}
+
+/// How a track gets a size.
+@derive(Copy)
+pub struct GridTrack {
+    min: Size = AUTO
+    max: Size = AUTO
+    fr: f64 = 0.0
+    base: f64 = 0.0
+    limit: f64 = 0.0
+    /// It came from `auto-fit` and holds nothing.
+    gone: bool = false
+    grow: f64 = 0.0
+}
+
+/// What is known about the size along an axis: a length, or a wish.
+@derive(Copy, Eq)
+pub enum TrackWish { Definite, Least, Most, Free }
+
+// ---------------------------------------------------------------- tracks
+
+/// How often the tracks of `auto-fill` are repeated in `room`.
+priv fn repeats(s: Styles, tracks: [Track], at: u64, room: f64, gap: f64) -> u64 {
+    if !is_set(room) {
+        return 1
+    }
+    let n = tracks[at].count.to_u64()
+    let others = 0.0
+    let own = 0.0
+    let count: u64 = 0
+    for i in 0..tracks.len() {
+        if i == at {
+            continue
+        }
+        let t = tracks[i]
+        let v = length_of(s, t.max, room)
+        if !is_set(v) || t.fr > 0.0 {
+            v = or_zero(length_of(s, t.min, room))
+        } else {
+            v = std.f64.max(v, or_zero(length_of(s, t.min, room)))
+        }
+        if i > at && i <= at + n {
+            own += std.f64.max(v, 1.0)
+        } else {
+            others += v
+            count += 1
+        }
+    }
+    let left = room - others - gap * count.to_f64() + gap
+    let each = own + gap * n.to_f64()
+    if left < each { 1 } else { std.num.max(std.num.min(((left + CLOSE) / each).to_u64(), FARTHEST_LINE.to_u64()), 1) }
+}
+
+/// The explicit tracks written out. `fit` gets the range that `auto-fit` made.
+priv fn explicit_tracks(s: Styles, from: u32, count: u32, room: f64, gap: f64, mut fit: (u64, u64)) -> Vec<GridTrack> {
+    let out: Vec<GridTrack> = []
+    let tracks = s.tracks.view_of()[from.to_u64()..(from + count).to_u64()]
+    let i: u64 = 0
+    while i < tracks.len() {
+        let t = tracks[i]
+        if t.kind == .Size {
+            out.push(track_of(t))
+            i += 1
+            continue
+        }
+        let n = std.num.min(t.count.to_u64(), tracks.len() - i - 1)
+        let start = out.len()
+        for _ in 0..repeats(s, tracks, i, room, gap) {
+            for k in 0..n {
+                out.push(track_of(tracks[i + 1 + k]))
+            }
+        }
+        if t.kind == .AutoFit {
+            fit = (start, out.len())
+        }
+        i += 1 + n
+    }
+    out
+}
+
+priv fn track_of(t: Track) -> GridTrack {
+    GridTrack { min: t.min, max: t.max, fr: std.f64.max(bounded(t.fr.to_f64()), 0.0) }
+}
+
+/// The implicit track number `n` after (or, below 0, before) the explicit ones.
+priv fn auto_track(s: Styles, from: u32, count: u32, n: i64) -> GridTrack {
+    if count == 0 {
+        return GridTrack {}
+    }
+    let c = count.to_i64()
+    let k = ((n % c) + c) % c
+    track_of(s.tracks[from.to_u64() + k.to_u64()])
+}
+
+// ---------------------------------------------------------------- placement
+
+/// The lines that a pair of properties names; the start is missing when it is found by the flow. `count` is the number of explicit tracks.
+priv fn lines_of(a: GridLine, z: GridLine, count: i64) -> (Option<i64>, i64) {
+    let from = line_number(a, count)
+    let to = line_number(z, count)
+    let span = match a {
+        .Span(n) => n.to_i64()
+        _ => match z {
+            .Span(n) => n.to_i64()
+            _ => 1
+        }
+    }
+    span = std.num.max(std.num.min(span, FARTHEST_LINE), 1)
+    match from {
+        .Some(f) => match to {
+            .Some(t) => if f == t { (.Some(f), 1) } else if f < t { (.Some(f), t - f) } else { (.Some(t), f - t) }
+            .None => (.Some(f), span)
+        }
+        .None => match to {
+            .Some(t) => (.Some(t - span), span)
+            .None => (.None, span)
+        }
+    }
+}
+
+priv fn line_number(l: GridLine, count: i64) -> Option<i64> {
+    match l {
+        .Line(n) => {
+            let v = std.num.max(std.num.min(n.to_i64(), FARTHEST_LINE), 0 - FARTHEST_LINE)
+            if v > 0 { .Some(v - 1) } else if v < 0 { .Some(count + v + 1) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// Which cells are taken; `across` cells in each line of the flow.
+priv struct Taken {
+    across: u64
+    cells: Vec<bool> = []
+}
+
+priv fn Taken.fits(t: Taken, major: u64, minor: u64, high: u64, wide: u64) -> bool {
+    if minor + wide > t.across {
+        return false
+    }
+    for r in major..major + high {
+        for c in minor..minor + wide {
+            let at = r * t.across + c
+            if at < t.cells.len() && t.cells[at] {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn Taken.take(mut t: Taken, major: u64, minor: u64, high: u64, wide: u64) {
+    let end = std.num.min((major + high) * t.across, MOST_CELLS)
+    while t.cells.len() < end {
+        t.cells.push(false)
+    }
+    for r in major..major + high {
+        for c in minor..std.num.min(minor + wide, t.across) {
+            let at = r * t.across + c
+            if at < t.cells.len() {
+                t.cells[at] = true
+            }
+        }
+    }
+}
+
+/// Gives every item its place. Returns the first column and row, 0 or below, and how many there are.
+priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem>, columns: i64, rows: i64) -> (i64, i64, i64, i64) {
+    let column = it.flow_column
+    // along `major` the flow goes on, along `minor` it wraps
+    let majors: Vec<Option<i64>> = []
+    let minors: Vec<Option<i64>> = []
+    let highs: Vec<i64> = []
+    let wides: Vec<i64> = []
+    let first_major: i64 = 0
+    let first_minor: i64 = 0
+    let last_minor = if column { rows } else { columns }
+    let last_major = if column { columns } else { rows }
+    for x in items {
+        let own = s.item(l.style(s, x.box))
+        let (c, cn) = lines_of(own.column_start, own.column_end, columns)
+        let (r, rn) = lines_of(own.row_start, own.row_end, rows)
+        let major = if column { c } else { r }
+        let minor = if column { r } else { c }
+        let high = if column { cn } else { rn }
+        let wide = if column { rn } else { cn }
+        if major is .Some(v) {
+            first_major = std.num.min(first_major, v)
+            last_major = std.num.max(last_major, v + high)
+        }
+        if minor is .Some(v) {
+            first_minor = std.num.min(first_minor, v)
+            last_minor = std.num.max(last_minor, v + wide)
+        } else {
+            last_minor = std.num.max(last_minor, first_minor + wide)
+        }
+        majors.push(major)
+        minors.push(minor)
+        highs.push(high)
+        wides.push(wide)
+    }
+    let across = std.num.max(last_minor - first_minor, 1)
+    let taken = Taken { across: across.to_u64() }
+    let at_major: Vec<i64> = Vec.filled(items.len(), 0)
+    let at_minor: Vec<i64> = Vec.filled(items.len(), 0)
+    // both known
+    for i in 0..items.len() {
+        if majors[i] is .Some(a) {
+            if minors[i] is .Some(b) {
+                at_major[i] = a - first_major
+                at_minor[i] = b - first_minor
+                taken.take(at_major[i].to_u64(), at_minor[i].to_u64(), highs[i].to_u64(), wides[i].to_u64())
+            }
+        }
+    }
+    // the line of the flow known
+    for i in 0..items.len() {
+        if majors[i] is .Some(a) {
+            if minors[i] is .None {
+                let row = (a - first_major).to_u64()
+                let c: u64 = 0
+                while c + wides[i].to_u64() < taken.across && !taken.fits(row, c, highs[i].to_u64(), wides[i].to_u64()) {
+                    c += 1
+                }
+                at_major[i] = row.to_i64()
+                at_minor[i] = c.to_i64()
+                taken.take(row, c, highs[i].to_u64(), wides[i].to_u64())
+            }
+        }
+    }
+    // the rest, in order
+    let r: u64 = 0
+    let c: u64 = 0
+    // no line before this one has a free cell
+    let full: u64 = 0
+    for i in 0..items.len() {
+        if majors[i] is .Some(_) {
+            continue
+        }
+        let high = highs[i].to_u64()
+        let wide = wides[i].to_u64()
+        if it.dense {
+            while (full + 1) * taken.across <= taken.cells.len() && !any_free(taken, full) {
+                full += 1
+            }
+            r = full
+            c = 0
+        }
+        if minors[i] is .Some(b) {
+            let col = (b - first_minor).to_u64()
+            if col < c && !it.dense {
+                r += 1
+            }
+            c = col
+            while !taken.fits(r, c, high, wide) {
+                r += 1
+            }
+        } else {
+            while !taken.fits(r, c, high, wide) {
+                c += 1
+                if c + wide > taken.across {
+                    c = 0
+                    r += 1
+                }
+            }
+        }
+        at_major[i] = r.to_i64()
+        at_minor[i] = c.to_i64()
+        taken.take(r, c, high, wide)
+    }
+    let end_major = last_major - first_major
+    for i in 0..items.len() {
+        end_major = std.num.max(end_major, at_major[i] + highs[i])
+        if column {
+            items[i].c0 = at_major[i]
+            items[i].c1 = at_major[i] + highs[i]
+            items[i].r0 = at_minor[i]
+            items[i].r1 = at_minor[i] + wides[i]
+        } else {
+            items[i].r0 = at_major[i]
+            items[i].r1 = at_major[i] + highs[i]
+            items[i].c0 = at_minor[i]
+            items[i].c1 = at_minor[i] + wides[i]
+        }
+    }
+    if column { (first_major, first_minor, end_major, across) } else { (first_minor, first_major, across, end_major) }
+}
+
+priv fn any_free(t: Taken, row: u64) -> bool {
+    for i in row * t.across..(row + 1) * t.across {
+        if !t.cells[i] {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- sizes
+
+/// Adds `extra` to what the chosen tracks among `from..to` have: evenly, each up to its limit when `bound`, then beyond it.
+priv fn hand_out(mut tracks: Vec<GridTrack>, chosen: Vec<u64>, extra: f64, bound: bool, limits: bool, by_fr: bool) {
+    for k in chosen {
+        tracks[k].grow = 0.0
+    }
+    let left = extra
+    if by_fr {
+        let sum = 0.0
+        for k in chosen {
+            sum += tracks[k].fr
+        }
+        for k in chosen {
+            tracks[k].grow = if sum > 0.0 { left * tracks[k].fr / sum } else { left / chosen.len().to_f64() }
+        }
+        left = 0.0
+    }
+    let rounds: u64 = 0
+    while bound && left > CLOSE && rounds <= chosen.len() {
+        rounds += 1
+        let open: u64 = 0
+        for k in chosen {
+            if tracks[k].base + tracks[k].grow < tracks[k].limit - CLOSE {
+                open += 1
+            }
+        }
+        if open == 0 {
+            break
+        }
+        let each = left / open.to_f64()
+        for k in chosen {
+            let t = tracks[k]
+            if t.base + t.grow < t.limit - CLOSE {
+                let v = std.f64.min(each, t.limit - t.base - t.grow)
+                tracks[k].grow += v
+                left -= v
+            }
+        }
+    }
+    if left > 0.0 && chosen.len() > 0 {
+        for k in chosen {
+            tracks[k].grow += left / chosen.len().to_f64()
+        }
+    }
+    for k in chosen {
+        if limits {
+            tracks[k].limit = (if tracks[k].limit >= FARTHEST { tracks[k].base } else { tracks[k].limit }) + tracks[k].grow
+        } else {
+            tracks[k].base += tracks[k].grow
+        }
+    }
+}
+
+priv fn is_content(z: Size, room: f64) -> bool {
+    z.kind is .Auto | .MinContent | .MaxContent | .FitContent | .None || z.has_part() && !is_set(room)
+}
+
+/// The track sizing algorithm (chapter 12). `columns` says which lines of the items count.
+priv fn size_tracks(s: Styles, mut tracks: Vec<GridTrack>, items: Vec<GridItem>, columns: bool, room: f64, wish: TrackWish, gap: f64, stretch: bool) {
+    let gaps = 0.0
+    let shown: u64 = 0
+    for t in tracks {
+        if !t.gone {
+            shown += 1
+        }
+    }
+    if shown > 1 {
+        gaps = gap * (shown - 1).to_f64()
+    }
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        if t.gone {
+            tracks[i].base = 0.0
+            tracks[i].limit = 0.0
+            continue
+        }
+        let low = length_of(s, t.min, room)
+        let high = if t.fr > 0.0 || t.max.kind == .FitContent { UNSET } else { length_of(s, t.max, room) }
+        t.base = std.f64.max(or_zero(low), 0.0)
+        t.limit = if is_set(high) { std.f64.max(high, t.base) } else { FARTHEST }
+        tracks[i] = t
+    }
+    // items that cover one track, then two, and so on; those over flexible tracks last
+    let order: Vec<(i64, u32)> = []
+    for i in 0..items.len() {
+        let x = items[i]
+        let from = if columns { x.c0 } else { x.r0 }
+        let to = if columns { x.c1 } else { x.r1 }
+        let flex = false
+        for k in from..to {
+            flex = flex || tracks[k.to_u64()].fr > 0.0
+        }
+        order.push((to - from + if flex && to - from > 1 { 1_000_000 } else { 0 }, i.to_u32()))
+    }
+    order.sort_by { a, z => a.0.cmp(z.0) }
+    let chosen: Vec<u64> = []
+    for o in order {
+        let x = items[o.1.to_u64()]
+        let from = (if columns { x.c0 } else { x.r0 }).to_u64()
+        let to = (if columns { x.c1 } else { x.r1 }).to_u64()
+        if to - from == 1 {
+            let t = tracks[from]
+            if t.gone {
+                continue
+            }
+            if is_content(t.min, room) {
+                let v = match t.min.kind {
+                    .MinContent => x.least
+                    .MaxContent => x.most
+                    _ => {
+                        // the least the item can do with, but no more than a fixed maximum
+                        let own = x.minimum
+                        if t.limit < FARTHEST && !is_content(t.max, room) && t.fr == 0.0 { std.f64.min(own, std.f64.max(t.limit, 0.0)) } else { own }
+                    }
+                }
+                t.base = std.f64.max(t.base, v)
+            }
+            if t.fr == 0.0 && is_content(t.max, room) {
+                let v = if t.max.kind == .MinContent { x.least } else { x.most }
+                if t.max.kind == .FitContent {
+                    let cap = length_of(s, Size { kind: .Fixed, ..t.max }, room)
+                    if is_set(cap) {
+                        v = std.f64.min(v, std.f64.max(cap, 0.0))
+                    }
+                }
+                t.limit = if t.limit >= FARTHEST { v } else { std.f64.max(t.limit, v) }
+                // until every item was asked, a limit may be below the base
+            }
+            tracks[from] = t
+            continue
+        }
+        let flex = o.0 > 1_000_000
+        let inner = gap * (to - from - 1).to_f64()
+        // the bases: for the minimum, then the least, then the most
+        for phase in 0..3 {
+            // over flexible tracks the content asks for nothing by itself
+            let want = if phase == 0 { if flex && x.free { 0.0 } else { x.minimum } } else if phase == 1 { x.least } else { x.most }
+            let has = inner
+            chosen.clear()
+            for k in from..to {
+                has += tracks[k].base
+                if tracks[k].gone || flex && tracks[k].fr == 0.0 {
+                    continue
+                }
+                let kind = tracks[k].min.kind
+                let takes = is_content(tracks[k].min, room) && (phase == 0 || phase == 1 && kind is .MinContent | .MaxContent || phase == 2 && kind == .MaxContent)
+                if takes {
+                    chosen.push(k)
+                }
+            }
+            if want > has && chosen.len() > 0 {
+                for k in from..to {
+                    if tracks[k].limit < tracks[k].base {
+                        tracks[k].limit = tracks[k].base
+                    }
+                }
+                hand_out(mut tracks, chosen, want - has, true, false, flex)
+            }
+        }
+        if flex {
+            continue
+        }
+        // the limits
+        for phase in 0..2 {
+            let want = if phase == 0 { x.least } else { x.most }
+            let has = inner
+            chosen.clear()
+            for k in from..to {
+                has += if tracks[k].limit >= FARTHEST { tracks[k].base } else { std.f64.max(tracks[k].limit, tracks[k].base) }
+                let kind = tracks[k].max.kind
+                if !tracks[k].gone && is_content(tracks[k].max, room) && (phase == 0 || kind != .MinContent) {
+                    chosen.push(k)
+                }
+            }
+            if want > has && chosen.len() > 0 {
+                hand_out(mut tracks, chosen, want - has, false, true, false)
+            }
+        }
+    }
+    let sum = gaps
+    let flexible = 0.0
+    for i in 0..tracks.len() {
+        if tracks[i].limit >= FARTHEST || tracks[i].limit < tracks[i].base {
+            tracks[i].limit = tracks[i].base
+        }
+        sum += tracks[i].base
+        if !tracks[i].gone {
+            flexible += tracks[i].fr
+        }
+    }
+    // up to the limits
+    if wish == .Most || wish == .Free && !is_set(room) {
+        sum = gaps
+        for i in 0..tracks.len() {
+            if tracks[i].fr == 0.0 {
+                tracks[i].base = tracks[i].limit
+            }
+            sum += tracks[i].base
+        }
+    } else if is_set(room) && room > sum {
+        chosen.clear()
+        let most = 0.0
+        for i in 0..tracks.len() {
+            if tracks[i].fr == 0.0 && tracks[i].limit > tracks[i].base {
+                chosen.push(i)
+                most += tracks[i].limit - tracks[i].base
+            }
+        }
+        if chosen.len() > 0 {
+            hand_out(mut tracks, chosen, std.f64.min(room - sum, most), true, false, false)
+        }
+        sum = gaps
+        for t in tracks {
+            sum += t.base
+        }
+    }
+    // flexible tracks
+    if flexible > 0.0 && wish != .Least {
+        let unit = 0.0
+        if is_set(room) {
+            unit = fr_size(tracks, 0, tracks.len(), room - gaps)
+        } else {
+            for t in tracks {
+                if t.fr > 0.0 {
+                    unit = std.f64.max(unit, t.base / std.f64.max(t.fr, 1.0))
+                }
+            }
+            for x in items {
+                let from = (if columns { x.c0 } else { x.r0 }).to_u64()
+                let to = (if columns { x.c1 } else { x.r1 }).to_u64()
+                let any = false
+                for k in from..to {
+                    any = any || tracks[k].fr > 0.0
+                }
+                if any {
+                    unit = std.f64.max(unit, fr_size(tracks, from, to, x.most - gap * (to - from - 1).to_f64()))
+                }
+            }
+        }
+        let rest = 0.0
+        for i in 0..tracks.len() {
+            if tracks[i].fr > 0.0 && !tracks[i].gone {
+                let v = unit * tracks[i].fr
+                if v > tracks[i].base {
+                    let w = snap(v + rest + 0.0000001)
+                    rest += v - w
+                    tracks[i].base = w
+                }
+            }
+        }
+    }
+    // auto tracks take what is left
+    if stretch && is_set(room) && flexible == 0.0 {
+        sum = gaps
+        let count: u64 = 0
+        for t in tracks {
+            sum += t.base
+            if t.max.kind == .Auto && !t.gone {
+                count += 1
+            }
+        }
+        if room > sum && count > 0 {
+            let each = (room - sum) / count.to_f64()
+            for i in 0..tracks.len() {
+                if tracks[i].max.kind == .Auto && !tracks[i].gone {
+                    tracks[i].base += each
+                }
+            }
+        }
+    }
+}
+
+/// The size of 1fr when the tracks `from..to` fill `space`.
+priv fn fr_size(tracks: Vec<GridTrack>, from: u64, to: u64, space: f64) -> f64 {
+    let floor: f64 = 0.0
+    // tracks whose base is more than their share count as fixed: at most one more in each round
+    let unit: f64 = 0.0
+    for _ in from..to + 1 {
+        let left = space
+        let sum = 0.0
+        for k in from..to {
+            let t = tracks[k]
+            if t.gone {
+                continue
+            }
+            if t.fr > 0.0 && (floor == 0.0 || t.base <= t.fr * floor + CLOSE) {
+                sum += t.fr
+            } else {
+                left -= t.base
+            }
+        }
+        if sum == 0.0 {
+            return unit
+        }
+        unit = std.f64.max(left, 0.0) / std.f64.max(sum, 1.0)
+        let again = false
+        for k in from..to {
+            let t = tracks[k]
+            if !t.gone && t.fr > 0.0 && (floor == 0.0 || t.base <= t.fr * floor + CLOSE) && t.base > t.fr * unit + CLOSE {
+                again = true
+            }
+        }
+        if !again {
+            return unit
+        }
+        floor = std.f64.max(unit, 0.000001)
+    }
+    unit
+}
+
+// ---------------------------------------------------------------- the grid
+
+/// What the columns need of an item.
+pub fn Layout.grid_column_needs(mut l: Layout, s: Styles, mut x: GridItem) {
+    let st = l.style(s, x.box)
+    let w = l.outer_widths(s, x.box)
+    x.least = w.least
+    x.most = w.most
+    let hides = !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip)
+    let box = s.box(st)
+    let own = box.width.kind is .Fixed && box.width.part == 0.0
+    x.minimum = w.least
+    x.free = !own && box.min_width.kind == .Auto
+    if hides && !own && box.min_width.kind == .Auto {
+        x.minimum = l.frame(s, x.box, UNSET).across() + plain_margins(s, st, UNSET).across()
+    }
+}
+
+pub struct GridShape {
+    items: Vec<GridItem> = []
+    columns: Vec<GridTrack> = []
+    rows: Vec<GridTrack> = []
+    first_column: i64 = 0
+    first_row: i64 = 0
+}
+
+/// Places the items; `room` and `tall` are for `auto-fill`.
+pub fn Layout.grid_shape(mut l: Layout, s: Styles, b: u32, room: f64, tall: f64, gap_x: f64, gap_y: f64) -> GridShape {
+    let it = s.item(l.style(s, b))
+    let fit_c: (u64, u64) = (0, 0)
+    let fit_r: (u64, u64) = (0, 0)
+    let columns = explicit_tracks(s, it.columns, it.column_count, room, gap_x, mut fit_c)
+    let rows = explicit_tracks(s, it.rows, it.row_count, tall, gap_y, mut fit_r)
+    let own_columns = columns.len()
+    let own_rows = rows.len()
+    // areas can name more tracks than the lists have
+    while columns.len() < it.area_columns.to_u64() {
+        columns.push(auto_track(s, it.auto_columns, it.auto_column_count, (columns.len() - own_columns).to_i64()))
+    }
+    while rows.len() < it.area_rows.to_u64() {
+        rows.push(auto_track(s, it.auto_rows, it.auto_row_count, (rows.len() - own_rows).to_i64()))
+    }
+    let out = GridShape {}
+    for c in l.ordered_items(s, b) {
+        out.items.push(GridItem { box: c })
+    }
+    let (c0, r0, cn, rn) = place_items(s, l, it, mut out.items, columns.len().to_i64(), rows.len().to_i64())
+    out.first_column = c0
+    out.first_row = r0
+    for i in 0..cn {
+        let n = i + c0
+        out.columns.push(if n >= 0 && n < columns.len().to_i64() { columns[n.to_u64()] } else { auto_track(s, it.auto_columns, it.auto_column_count, if n < 0 { n } else { n - own_columns.to_i64() }) })
+    }
+    for i in 0..rn {
+        let n = i + r0
+        out.rows.push(if n >= 0 && n < rows.len().to_i64() { rows[n.to_u64()] } else { auto_track(s, it.auto_rows, it.auto_row_count, if n < 0 { n } else { n - own_rows.to_i64() }) })
+    }
+    // empty tracks of auto-fit are taken away
+    if fit_c.1 > fit_c.0 {
+        let used: Vec<bool> = Vec.filled(out.columns.len(), false)
+        for x in out.items {
+            for k in x.c0..x.c1 {
+                used[k.to_u64()] = true
+            }
+        }
+        for k in fit_c.0..fit_c.1 {
+            let at = (k.to_i64() - c0).to_u64()
+            out.columns[at].gone = !used[at]
+        }
+    }
+    if fit_r.1 > fit_r.0 {
+        let used: Vec<bool> = Vec.filled(out.rows.len(), false)
+        for x in out.items {
+            for k in x.r0..x.r1 {
+                used[k.to_u64()] = true
+            }
+        }
+        for k in fit_r.0..fit_r.1 {
+            let at = (k.to_i64() - r0).to_u64()
+            out.rows[at].gone = !used[at]
+        }
+    }
+    out
+}
+
+pub fn Layout.grid_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let it = s.item(l.style(s, b))
+    let gap = gap_of(s, it.column_gap, UNSET)
+    let shape = l.grid_shape(s, b, UNSET, UNSET, gap, 0.0)
+    for i in 0..shape.items.len() {
+        let x = shape.items[i]
+        l.grid_column_needs(s, mut x)
+        shape.items[i] = x
+    }
+    let out = Widths {}
+    let tracks = shape.columns.clone()
+    size_tracks(s, mut tracks, shape.items, true, UNSET, .Least, gap, false)
+    out.least = track_sum(tracks, gap)
+    size_tracks(s, mut shape.columns, shape.items, true, UNSET, .Most, gap, false)
+    out.most = track_sum(shape.columns, gap)
+    out
+}
+
+priv fn track_sum(tracks: Vec<GridTrack>, gap: f64) -> f64 {
+    let sum = 0.0
+    let n: u64 = 0
+    for t in tracks {
+        if !t.gone {
+            sum += t.base
+            n += 1
+        }
+    }
+    sum + if n > 1 { gap * (n - 1).to_f64() } else { 0.0 }
+}
+
+/// The start of every track, and after the last one its end; from 0, spread by `justify-content` or `align-content`.
+priv fn track_starts(tracks: Vec<GridTrack>, gap: f64, room: f64, how: Place, mut ends: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let n: u64 = 0
+    for t in tracks {
+        if !t.gone {
+            n += 1
+        }
+    }
+    let free = if is_set(room) { room - track_sum(tracks, gap) } else { 0.0 }
+    let (lead, between) = share_free(how, free, n)
+    let at = lead
+    ends.clear()
+    for t in tracks {
+        out.push(at)
+        ends.push(at + t.base)
+        if !t.gone {
+            at += t.base + gap + between
+        }
+    }
+    out
+}
+
+priv fn grid_place(p: Place) -> Place {
+    match p {
+        .Normal => Place.Stretch
+        .FlexStart | .Left | .LastBaseline => Place.Start
+        .FlexEnd | .Right => Place.End
+        _ => p
+    }
+}
+
+pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let st = l.style(s, b)
+    let it = s.item(st)
+    let frame = l.frame(s, b, ask.room)
+    let w = l.block_width(s, b, ask, frame)
+    let room = std.f64.max(w - frame.across(), 0.0)
+    let asked = l.own_height(s, b, ask, frame)
+    let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
+    let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
+    let rtl = s.text(st).rtl
+    let gap_x = gap_of(s, it.column_gap, room)
+    let gap_y = gap_of(s, it.row_gap, inner_h)
+    let shape = l.grid_shape(s, b, room, inner_h, gap_x, gap_y)
+    for i in 0..shape.items.len() {
+        let x = shape.items[i]
+        l.grid_column_needs(s, mut x)
+        shape.items[i] = x
+    }
+    size_tracks(s, mut shape.columns, shape.items, true, room, .Definite, gap_x, it.justify_content is .Normal | .Stretch)
+    let col_ends: Vec<f64> = []
+    let cols = track_starts(shape.columns, gap_x, room, it.justify_content, mut col_ends)
+    // widths of the items, then what the rows need of them
+    let shared: Vec<f64> = Vec.filled(shape.rows.len(), UNSET)
+    for i in 0..shape.items.len() {
+        let x = shape.items[i]
+        let area = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
+        l.grid_across(s, mut x, area)
+        x.x += cols[x.c0.to_u64()]
+        x.frag = l.lay(s, x.box, Ask { room: area, w: x.w })
+        let own = l.style(s, x.box)
+        let m = plain_margins(s, own, area)
+        let base = l.frags[x.frag.to_u64()].base.to_f64()
+        if s.item(own).align_self == .Baseline && is_set(base) {
+            let r = x.r0.to_u64()
+            shared[r] = std.f64.max(shared[r], base + m.top)
+        }
+        shape.items[i] = x
+    }
+    for i in 0..shape.items.len() {
+        let x = shape.items[i]
+        let own = l.style(s, x.box)
+        let area = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
+        let m = plain_margins(s, own, area)
+        let base = l.frags[x.frag.to_u64()].base.to_f64()
+        if s.item(own).align_self == .Baseline && is_set(base) {
+            x.lower = shared[x.r0.to_u64()] - base - m.top
+        }
+        let h = std.f64.max(l.high(x.frag) + m.down() + x.lower, 0.0)
+        x.least = h
+        x.most = h
+        x.minimum = h
+        shape.items[i] = x
+    }
+    size_tracks(s, mut shape.rows, shape.items, false, inner_h, if is_set(inner_h) { TrackWish.Definite } else { TrackWish.Free }, gap_y, it.align_content is .Normal | .Stretch)
+    let content_h = if is_set(inner_h) { inner_h } else { track_sum(shape.rows, gap_y) }
+    if !is_set(inner_h) && content_h < least_h {
+        // the least height is a definite one after all
+        content_h = least_h
+        size_tracks(s, mut shape.rows, shape.items, false, least_h, .Definite, gap_y, it.align_content is .Normal | .Stretch)
+    }
+    let row_ends: Vec<f64> = []
+    let rows = track_starts(shape.rows, gap_y, content_h, it.align_content, mut row_ends)
+    // heights and places of the items
+    for i in 0..shape.items.len() {
+        let x = shape.items[i]
+        let area_w = col_ends[(x.c1 - 1).to_u64()] - cols[x.c0.to_u64()]
+        let top = rows[x.r0.to_u64()]
+        l.grid_down(s, mut x, area_w, row_ends[(x.r1 - 1).to_u64()] - top)
+        x.y += top
+        shape.items[i] = x
+    }
+    if ask.paged {
+        let grown = l.page_grid(s, ask, mut shape.items, rows, row_ends, ask.y + frame.top())
+        if l.push {
+            return 0
+        }
+        if !is_set(inner_h) {
+            content_h += grown
+        }
+    }
+    let mark = l.stack.len()
+    let base = UNSET
+    let base_row: i64 = std.i64.MAX
+    for x in shape.items {
+        let own = l.style(s, x.box)
+        let moved = relative_shift(s, own, room, inner_h, rtl)
+        let px = if rtl { room - x.x - l.wide(x.frag) } else { x.x }
+        l.put(x.frag, frame.left() + px + moved.w, frame.top() + x.y + moved.h)
+        let v = l.frags[x.frag.to_u64()].base.to_f64()
+        if x.r0 < base_row {
+            base_row = x.r0
+            base = if is_set(v) { frame.top() + x.y + v } else { UNSET }
+        }
+    }
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        if l.boxes[c.to_u64()].flags & LAY_OUT != 0 {
+            l.grid_out(s, b, c, frame, shape, cols, col_ends, rows, row_ends, room, content_h)
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    let h = content_h + frame.down()
+    let broken = ask.paged && (l.any_broken(mark) || ask.y + h > l.page_end(s, ask.y, 0) + CLOSE)
+    l.close(mark, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: b, w: w.to_f32(), h, base: base.to_f32(), base_last: base.to_f32() })
+}
+
+/// Width and place of an item in an area `area` wide.
+pub fn Layout.grid_across(mut l: Layout, s: Styles, mut x: GridItem, area: f64) {
+    let st = l.style(s, x.box)
+    let frame = l.frame(s, x.box, area)
+    let m = margins_of(s, st, area)
+    let kind = l.boxes[x.box.to_u64()].kind
+    let place = grid_place(s.item(st).justify_self)
+    if kind == .Picture {
+        x.w = l.picture_size(s, x.box, Ask { room: area }, frame).w
+        if s.item(st).justify_self == .Normal {
+            place = .Start
+        }
+    } else {
+        let stretch = place == .Stretch && is_set(m.left) && is_set(m.right) && s.box(st).ratio == 0.0
+        x.w = l.block_width(s, x.box, Ask { room: area, shrink: !stretch }, frame)
+    }
+    let free = area - x.w - or_zero(m.left) - or_zero(m.right)
+    x.x = or_zero(m.left)
+    if !is_set(m.left) || !is_set(m.right) {
+        if free > 0.0 {
+            x.x += if is_set(m.left) { 0.0 } else if is_set(m.right) { free } else { snap(free / 2.0) }
+        }
+    } else {
+        x.x += match place {
+            .Center => snap(free / 2.0)
+            .End => free
+            _ => 0.0
+        }
+    }
+}
+
+/// Height and place of an item in an area `area` high.
+pub fn Layout.grid_down(mut l: Layout, s: Styles, mut x: GridItem, room: f64, area: f64) {
+    let st = l.style(s, x.box)
+    let frame = l.frame(s, x.box, room)
+    let m = margins_of(s, st, room)
+    let box = l.boxes[x.box.to_u64()]
+    let how = s.item(st).align_self
+    let place = grid_place(how)
+    let own = Ask { room, w: x.w, tall: area }
+    let auto = !is_set(l.asked_height(s, x.box, s.box(st).height, area, frame))
+    if place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && box.kind != .Picture && s.box(st).ratio == 0.0 {
+        let h = l.clamp_height(s, x.box, std.f64.max(area - m.top - m.bottom, 0.0), area, frame)
+        x.frag = l.set_height(s, x.box, x.frag, h, own)
+    } else if box.flags & LAY_TALL_PART != 0 {
+        x.frag = l.lay(s, x.box, own)
+    }
+    let free = area - l.high(x.frag) - or_zero(m.top) - or_zero(m.bottom)
+    x.y = or_zero(m.top) + x.lower
+    if !is_set(m.top) || !is_set(m.bottom) {
+        if free > 0.0 {
+            x.y += if is_set(m.top) { 0.0 } else if is_set(m.bottom) { free } else { snap(free / 2.0) }
+        }
+    } else {
+        x.y += match place {
+            .Center => snap(free / 2.0)
+            .End => free
+            _ => 0.0
+        }
+    }
+}
+
+/// Moves rows to the next page and cuts items at the end of one. Returns how much higher the grid got.
+pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridItem>, rows: Vec<f64>, ends: Vec<f64>, strip: f64) -> f64 {
+    // by the row they begin in
+    let order: Vec<(i64, u32)> = []
+    for i in 0..items.len() {
+        order.push((items[i].r0, i.to_u32()))
+    }
+    order.sort_by { a, z => a.0.cmp(z.0) }
+    // how much later each row ends than planned, because an item in it was cut
+    let late: Vec<f64> = Vec.filled(rows.len(), 0.0)
+    let shift = 0.0
+    let at: u64 = 0
+    let before: u32 = 0
+    for r in 0..rows.len() {
+        let from = at
+        while at < order.len() && order[at].0 == r.to_i64() {
+            at += 1
+        }
+        let top = strip + rows[r] + shift
+        if at > from && before != 0 {
+            let kind = Break.Auto
+            for k in from..at {
+                let v = l.break_between(s, before, items[order[k].1.to_u64()].box)
+                if v is .Page | .Left | .Right {
+                    kind = v
+                }
+            }
+            if kind != .Auto {
+                let to = l.force_page(s, top, l.starts_page(s, top, ask.inset), kind, l.sheets[l.sheet_at(s, top)].name, ask.inset)
+                shift += to - top
+                top = to
+            }
+        }
+        let tries: u64 = 0
+        loop {
+            let push = false
+            let made: Vec<(u64, u32)> = []
+            for k in from..at {
+                let i = order[k].1.to_u64()
+                let x = items[i]
+                let y = strip + x.y + shift
+                if y + l.high(x.frag) > l.page_end(s, y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
+                    let old = l.high(x.frag)
+                    let own = Ask { room: x.w, w: x.w, paged: true, y, inset: ask.inset }
+                    let f = l.lay(s, x.box, own)
+                    if l.push {
+                        l.push = false
+                        push = true
+                        break
+                    }
+                    if l.high(f) < old {
+                        f = l.set_height(s, x.box, f, old, own)
+                    }
+                    made.push((i, f))
+                }
+            }
+            tries += 1
+            if push && tries < 2 {
+                if r == 0 && !l.starts_page(s, ask.y, ask.inset) {
+                    l.push = true
+                    return 0.0
+                }
+                let to = l.next_start(s, top, ask.inset)
+                shift += to - top
+                top = to
+                continue
+            }
+            for m in made {
+                let x = items[m.0]
+                items[m.0].frag = m.1
+                let last = (x.r1 - 1).to_u64()
+                late[last] = std.f64.max(late[last], x.y + l.high(m.1) - ends[last])
+            }
+            break
+        }
+        for k in from..at {
+            items[order[k].1.to_u64()].y += shift
+            before = items[order[k].1.to_u64()].box
+        }
+        if late[r] > 0.0 {
+            shift += late[r]
+        }
+    }
+    shift
+}
+
+/// A child out of the flow: the area it may be placed against, and where it would stand by itself.
+pub fn Layout.grid_out(mut l: Layout, s: Styles, b: u32, c: u32, frame: Frame, shape: GridShape, cols: Vec<f64>, col_ends: Vec<f64>, rows: Vec<f64>, row_ends: Vec<f64>, room: f64, tall: f64) {
+    let own = s.item(l.style(s, c))
+    let explicit_c = cols.len().to_i64() + shape.first_column
+    let explicit_r = rows.len().to_i64() + shape.first_row
+    let (x0, x1) = area_edges(own.column_start, own.column_end, explicit_c, shape.first_column, cols, col_ends, 0.0 - frame.padding.left, room + frame.padding.right)
+    let (y0, y1) = area_edges(own.row_start, own.row_end, explicit_r, shape.first_row, rows, row_ends, 0.0 - frame.padding.top, tall + frame.padding.bottom)
+    let area = GridSpot { box: c, x: frame.left() + x0, y: frame.top() + y0, w: x1 - x0, h: y1 - y0 }
+    if l.boxes[c.to_u64()].holder == b && !(own.column_start == .Auto && own.column_end == .Auto && own.row_start == .Auto && own.row_end == .Auto) {
+        l.grid_areas.push(area)
+    }
+    let o = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+    let ax = 0.0
+    let ay = 0.0
+    if !(grid_place(own.justify_self) is .Stretch | .Start && grid_place(own.align_self) is .Stretch | .Start) {
+        let m = plain_margins(s, l.style(s, c), room)
+        let f = l.lay(s, c, Ask { room, tall, shrink: true })
+        let fx = room - l.wide(f) - m.across()
+        let fy = tall - l.high(f) - m.down()
+        ax = match grid_place(own.justify_self) {
+            .Center => fx / 2.0
+            .End => fx
+            _ => 0.0
+        }
+        ay = match grid_place(own.align_self) {
+            .Center => fy / 2.0
+            .End => fy
+            _ => 0.0
+        }
+    }
+    l.put(o, frame.left() + ax, frame.top() + ay)
+}
+
+priv fn area_edges(a: GridLine, z: GridLine, explicit: i64, first: i64, starts: Vec<f64>, ends: Vec<f64>, low: f64, high: f64) -> (f64, f64) {
+    let out0 = low
+    let out1 = high
+    let n = starts.len().to_i64()
+    if line_number(a, explicit) is .Some(v) {
+        let k = v - first
+        if k >= 0 && k <= n && n > 0 {
+            out0 = if k < n { starts[k.to_u64()] } else { ends[(n - 1).to_u64()] }
+        }
+    }
+    if line_number(z, explicit) is .Some(v) {
+        let k = v - first
+        if k >= 0 && k <= n && n > 0 {
+            out1 = if k > 0 { ends[(k - 1).to_u64()] } else { starts[0] }
+        }
+    }
+    (out0, std.f64.max(out1, out0))
+}

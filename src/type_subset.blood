@@ -1,0 +1,340 @@
+// A font file with only the glyphs that a document uses, for embedding.
+namespace pdfblood.fonts
+
+/// Reads the outlines that a subset of these glyphs needs, where the file is too large to have been read whole.
+pub fn OpenFont.fetch(mut f: OpenFont, glyphs: [u32]) needs { std.sys.Fs } {
+    if f.pieces.len() == 0 {
+        return
+    }
+    let t = f.layout.face.cff
+    if t.len > 0 {
+        // the parts between the outlines are small: dictionaries, subroutines, and the list of where each glyph is
+        f.need(t.at, PIECE_OF_CFF)
+        for _ in 0..3 {
+            if Cff.read(f.data, t) is .Some(c) {
+                f.need(c.glyphs.offsets, c.glyphs.data + 1 - c.glyphs.offsets)
+                f.need(c.subrs.offsets, c.subrs.end - c.subrs.offsets)
+                f.need(c.select, 3 * f.layout.face.glyphs.to_u64() + 5)
+                for p in c.parts {
+                    f.need(p.dict.at, p.dict.len + 4096)
+                    f.need(p.subrs.offsets, p.subrs.end - p.subrs.offsets)
+                }
+            } else {
+                // the lists of the font lie further back than usual
+                f.need(t.at, t.len)
+            }
+        }
+        if Cff.read(f.data, t) is .Some(c) {
+            for g in glyphs {
+                let item = c.glyphs.item(f.data, g)
+                f.need(item.at, item.len)
+            }
+        }
+        return
+    }
+    let list: Vec<u32> = glyphs.to_vec()
+    let i: u64 = 0
+    while i < list.len() && i < 70_000 {
+        let o = f.layout.face.outline(f.data, list[i])
+        f.need(o.at, o.len)
+        parts_of_glyph(f.data, o) { g =>
+            if !list.contains(g) {
+                list.push(g)
+            }
+        }
+        i += 1
+    }
+}
+
+priv const PIECE_OF_CFF: u64 = 65_536
+
+// Flags of the parts of a composite glyph.
+priv const PART_WORDS: u32 = 1
+priv const PART_SCALE: u32 = 8
+priv const PART_MORE: u32 = 0x20
+priv const PART_TWO_SCALES: u32 = 0x40
+priv const PART_MATRIX: u32 = 0x80
+priv const PART_PROGRAM: u32 = 0x100
+
+/// The length of the record of one part.
+@inline
+priv fn part_size(flags: u32) -> u64 {
+    let n: u64 = if flags & PART_WORDS != 0 { 8 } else { 6 }
+    if flags & PART_SCALE != 0 {
+        n += 2
+    } else if flags & PART_TWO_SCALES != 0 {
+        n += 4
+    } else if flags & PART_MATRIX != 0 {
+        n += 8
+    }
+    n
+}
+
+/// Calls `each` with the glyphs that a composite glyph is made of.
+priv fn parts_of_glyph(d: [u8], o: Table, each: (u32) -> ()) {
+    if o.len < 10 || i16_at(d, o.at) >= 0 {
+        return
+    }
+    let i = o.at + 10
+    while i + 4 <= o.at + o.len {
+        let flags = u16_at(d, i)
+        each(u16_at(d, i + 2))
+        if flags & PART_MORE == 0 {
+            break
+        }
+        i += part_size(flags)
+    }
+}
+
+/// The length of a simple glyph without the padding behind it; 0 when it is damaged.
+priv fn simple_length(d: [u8], o: Table) -> u64 {
+    let contours = i16_at(d, o.at).to_u64()
+    let i = o.at + 10 + 2 * contours
+    if contours == 0 {
+        return 0
+    }
+    let points = u16_at(d, i - 2).to_u64() + 1
+    i += 2 + u16_at(d, i).to_u64()
+    let end = o.at + o.len
+    let bytes: u64 = 0
+    let seen: u64 = 0
+    while seen < points {
+        if i >= end {
+            return 0
+        }
+        let flag = d[i].to_u32()
+        i += 1
+        let times: u64 = 1
+        if flag & 8 != 0 {
+            times += u8_at(d, i).to_u64()
+            i += 1
+        }
+        let x: u64 = if flag & 2 != 0 { 1 } else if flag & 16 != 0 { 0 } else { 2 }
+        let y: u64 = if flag & 4 != 0 { 1 } else if flag & 32 != 0 { 0 } else { 2 }
+        bytes += times * (x + y)
+        seen += times
+    }
+    if i + bytes > end { 0 } else { i + bytes - o.at }
+}
+
+/// Appends a glyph without its instructions, with the numbers of its parts changed.
+priv fn put_glyph(mut out: Vec<u8>, d: [u8], o: Table, numbers: Map<u32, u32>) {
+    if o.len < 10 {
+        return
+    }
+    let contours = i16_at(d, o.at)
+    if contours >= 0 {
+        let len = simple_length(d, o)
+        if len == 0 {
+            return
+        }
+        let head = 10 + 2 * contours.to_u64()
+        let program = u16_at(d, o.at + head).to_u64()
+        out.push_bytes(d[o.at..o.at + head])
+        out.push_u16_be(0)
+        out.push_bytes(d[o.at + head + 2 + program..o.at + len])
+        return
+    }
+    out.push_bytes(d[o.at..o.at + 10])
+    let i = o.at + 10
+    while i + 4 <= o.at + o.len {
+        let flags = u16_at(d, i)
+        let size = part_size(flags)
+        if i + size > o.at + o.len {
+            break
+        }
+        let more = flags & PART_MORE != 0 && i + size + 4 <= o.at + o.len
+        out.push_u16_be(((flags & ~(PART_PROGRAM | PART_MORE)) | if more { PART_MORE } else { 0 }).to_u16())
+        out.push_u16_be((numbers.lookup(u16_at(d, i + 2)) ?? 0).to_u16())
+        out.push_bytes(d[i + 4..i + size])
+        i += size
+        if !more {
+            break
+        }
+    }
+}
+
+priv fn checksum(d: [u8]) -> u32 {
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let v = if i + 4 <= d.len() { u32_at(d, i) } else {
+            let last: u32 = 0
+            for k in 0u64..4 {
+                last = (last << 8) | u8_at(d, i + k)
+            }
+            last
+        }
+        sum = (sum + v.to_u64()) & 0xffffffff
+        i += 4
+    }
+    sum.to_u32()
+}
+
+/// A TrueType file of the glyphs `glyphs`, in this order, and behind them the parts that some are made of.
+pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
+    let d: [u8] = f.data.view_of()
+    let face = f.layout.face
+    let list: Vec<u32> = glyphs.to_vec()
+    // the first number of each glyph
+    let numbers: Map<u32, u32> = Map.new()
+    for i in 0..glyphs.len() {
+        if !numbers.contains(glyphs[i]) {
+            numbers.insert(glyphs[i], i.to_u32())
+        }
+    }
+    let i: u64 = 0
+    while i < list.len() {
+        parts_of_glyph(d, face.outline(d, list[i])) { g =>
+            if !numbers.contains(g) && list.len() < 65535 {
+                numbers.insert(g, list.len().to_u32())
+                list.push(g)
+            }
+        }
+        i += 1
+    }
+    let n = list.len()
+    let glyf: Vec<u8> = []
+    let places: Vec<u32> = [0]
+    let metrics: Vec<u8> = []
+    for g in list {
+        put_glyph(mut glyf, d, face.outline(d, g), numbers)
+        while glyf.len() % 4 != 0 {
+            glyf.push(0)
+        }
+        places.push(glyf.len().to_u32())
+        metrics.push_u16_be(f.layout.advance(d, g).to_u16())
+        // a bearing that differs from the outline moves the glyph, so it is that of the font
+        metrics.push_u16_be(face.bearing(d, g).to_u16())
+    }
+    let long = glyf.len() > 131_070
+    let loca: Vec<u8> = []
+    for p in places {
+        if long {
+            loca.push_u32_be(p)
+        } else {
+            loca.push_u16_be((p / 2).to_u16())
+        }
+    }
+    let head: Vec<u8> = []
+    head.push_bytes(b"\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x5f\x0f\x3c\xf5\x00\x03")
+    head.push_u16_be(face.units.to_u16())
+    // always the first day of 2000: the same text gives the same file
+    for _ in 0..2 {
+        head.push_bytes(b"\x00\x00\x00\x00\xb4\x92\xf4\x00")
+    }
+    head.push_u16_be(face.x_min.to_u16())
+    head.push_u16_be(face.y_min.to_u16())
+    head.push_u16_be(face.x_max.to_u16())
+    head.push_u16_be(face.y_max.to_u16())
+    head.push_u16_be((if face.weight >= 600 { 1u32 } else { 0 } | if face.italic { 2u32 } else { 0 }).to_u16())
+    head.push_u16_be(6)
+    head.push_u16_be(2)
+    head.push_u16_be(if long { 1 } else { 0 })
+    head.push_u16_be(0)
+    let hhea: Vec<u8> = []
+    hhea.push_u32_be(0x10000)
+    hhea.push_u16_be(face.ascent.to_u16())
+    hhea.push_u16_be(face.descent.to_u16())
+    hhea.push_u16_be(face.line_gap.to_u16())
+    let widest: u32 = 0
+    for g in list {
+        widest = std.num.max(widest, f.layout.advance(d, g).to_u32())
+    }
+    hhea.push_u16_be(widest.to_u16())
+    for _ in 0..3 {
+        hhea.push_u16_be(0)
+    }
+    hhea.push_u16_be(1)
+    for _ in 0..7 {
+        hhea.push_u16_be(0)
+    }
+    hhea.push_u16_be(n.to_u16())
+    // the limits of the glyphs, which programs use to reserve memory: those of the whole font hold for a part of it
+    let maxp: Vec<u8> = []
+    let limits = f.table(0x6d617870)
+    if limits.len >= 32 {
+        maxp.push_bytes(d[limits.at..limits.at + 32])
+        // no instructions, no storage, no functions
+        for k in 14u64..28 {
+            maxp[k] = 0
+        }
+        maxp[15] = 2
+    } else {
+        maxp.push_u32_be(0x10000)
+        for _ in 0..14 {
+            maxp.push_u16_be(0)
+        }
+    }
+    maxp.put_u16_be(4, n.to_u16())
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x00\x01\x00\x00\x00\x06\x00\x40\x00\x02\x00\x20")
+    // in the order of their names
+    let names: [u32; 6] = [0x676c7966, 0x68656164, 0x68686561, 0x686d7478, 0x6c6f6361, 0x6d617870]
+    let at: u64 = 12 + 16 * 6
+    let head_at: u64 = 0
+    for k in 0u64..6 {
+        let table: [u8] = if k == 0 { glyf.view_of() } else if k == 1 { head.view_of() } else if k == 2 { hhea.view_of() } else if k == 3 { metrics.view_of() } else if k == 4 { loca.view_of() } else { maxp.view_of() }
+        out.push_u32_be(names[k])
+        out.push_u32_be(checksum(table))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(table.len().to_u32())
+        if k == 1 {
+            head_at = at
+        }
+        at += (table.len() + 3) / 4 * 4
+    }
+    for k in 0u64..6 {
+        let table: [u8] = if k == 0 { glyf.view_of() } else if k == 1 { head.view_of() } else if k == 2 { hhea.view_of() } else if k == 3 { metrics.view_of() } else if k == 4 { loca.view_of() } else { maxp.view_of() }
+        out.push_bytes(table)
+        while out.len() % 4 != 0 {
+            out.push(0)
+        }
+    }
+    let sum = checksum(out)
+    out.put_u32_be(head_at + 8, std.u32.wrapping_sub(0xb1b0afba, sum))
+    out
+}
+
+/// Where a table of the open face lies.
+pub fn OpenFont.table(f: OpenFont, name: u32) -> Table {
+    let start = face_offset(f.data, f.index)
+    for i in 0..u16_at(f.data, start + 4).to_u64() {
+        let row = start + 12 + 16 * i
+        if u32_at(f.data, row) == name {
+            let at = u32_at(f.data, row + 8).to_u64()
+            let len = u32_at(f.data, row + 12).to_u64()
+            if at + len <= f.data.len() {
+                return Table { at, len }
+            }
+        }
+    }
+    Table {}
+}
+
+/// The embedded form of a font.
+pub enum Embedded {
+    /// A TrueType file.
+    TrueType { file: Vec<u8> }
+    /// A bare CFF font whose CIDs are the numbers of its glyphs.
+    Compact { file: Vec<u8> }
+    /// It has no outlines that a subset can hold; its glyphs are pictures.
+    None
+}
+
+/// A font of the glyphs `glyphs`; the place of a glyph in the list is its number in the new font. The first is glyph 0.
+pub fn OpenFont.embed(mut f: OpenFont, glyphs: [u32], name: str) -> Embedded needs { std.sys.Fs } {
+    f.fetch(glyphs)
+    if f.layout.face.cff.len > 0 {
+        if Cff.read(f.data, f.layout.face.cff) is .Some(c) {
+            if c.subset(f.data, glyphs, name) is .Some(file) {
+                return Embedded.Compact { file }
+            }
+        }
+        return Embedded.None
+    }
+    if f.layout.face.glyf.len == 0 {
+        return Embedded.None
+    }
+    Embedded.TrueType { file: f.subset_glyf(glyphs) }
+}

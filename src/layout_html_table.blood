@@ -1,0 +1,1343 @@
+// Tables: the grid of cells, column widths, row heights, borders that collapse, and heads that come back on every page
+// (CSS 2.2 chapter 17, CSS Tables 3).
+namespace pdfblood.html
+
+/// More columns than this are not made; what stands further right joins the last one.
+priv const MOST_COLUMNS: u32 = 10_000
+/// More edges than this are not worked out one by one: the borders then stay with their cells.
+priv const MOST_EDGES: u64 = 16_000_000
+
+// ---------------------------------------------------------------- the grid
+
+/// The plan of a table, made on first use.
+pub fn Layout.plan_of(mut l: Layout, s: Styles, b: u32) -> u64 {
+    let known = l.boxes[b.to_u64()].extra
+    if known != 0 {
+        return known.to_u64()
+    }
+    let t = s.texts[l.boxes[b.to_u64()].text.to_u64()]
+    let plan = TablePlan { row_from: l.rows.len().to_u32(), column_from: l.columns.len().to_u32(), collapsed: t.border_collapse }
+    if !t.border_collapse {
+        plan.gap_x = std.f64.max(bounded(t.border_spacing_x.to_f64()), 0.0)
+        plan.gap_y = std.f64.max(bounded(t.border_spacing_y.to_f64()), 0.0)
+    }
+    // the first head and foot are special, further ones are plain groups
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.kind == .Group && box.flags & LAY_HEAD != 0 && plan.head == 0 {
+            plan.head = c
+        } else if box.kind == .Group && box.flags & LAY_FOOT != 0 && plan.foot == 0 {
+            plan.foot = c
+        }
+        if box.kind == .Column {
+            for _ in 0..box.extra {
+                l.columns.push(ColumnPlan { box: c })
+            }
+        } else if box.kind == .ColumnGroup {
+            let inner = box.first
+            if inner == 0 {
+                for _ in 0..box.extra {
+                    l.columns.push(ColumnPlan { group: c })
+                }
+            }
+            while inner != 0 {
+                for _ in 0..l.boxes[inner.to_u64()].extra {
+                    l.columns.push(ColumnPlan { box: inner, group: c })
+                }
+                inner = l.boxes[inner.to_u64()].next
+            }
+        }
+        c = box.next
+    }
+    if plan.head != 0 {
+        l.plan_group(plan, plan.head)
+        plan.head_rows = l.rows.len().to_u32() - plan.row_from
+    }
+    c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        if l.boxes[c.to_u64()].kind == .Group && c != plan.head && c != plan.foot {
+            l.plan_group(plan, c)
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    if plan.foot != 0 {
+        let before = l.rows.len().to_u32()
+        l.plan_group(plan, plan.foot)
+        plan.foot_rows = l.rows.len().to_u32() - before
+    }
+    plan.row_to = l.rows.len().to_u32()
+    plan.column_to = l.columns.len().to_u32()
+    if plan.collapsed {
+        let rows = (plan.row_to - plan.row_from).to_u64()
+        let columns = (plan.column_to - plan.column_from).to_u64()
+        if (rows + 1) * (columns + 1) > MOST_EDGES {
+            plan.collapsed = false
+        } else {
+            plan = l.collapse(s, b, plan)
+        }
+    }
+    l.tables.push(plan)
+    let n = l.tables.len() - 1
+    l.boxes[b.to_u64()].extra = n.to_u32()
+    n
+}
+
+/// Adds the rows of a group. Cells of a row take the first columns that no cell from above reaches into.
+pub fn Layout.plan_group(mut l: Layout, plan: TablePlan, group: u32) {
+    // how many more rows the cell above reaches down, by column
+    let busy: Vec<u32> = []
+    let r = l.boxes[group.to_u64()].first
+    let left: u32 = 0
+    let c = r
+    while c != 0 {
+        if l.boxes[c.to_u64()].kind == .Row {
+            left += 1
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    while r != 0 {
+        if l.boxes[r.to_u64()].kind == .Row {
+            let cell_from = l.cells.len().to_u32()
+            let column: u32 = 0
+            let cell = l.boxes[r.to_u64()].first
+            while cell != 0 {
+                let box = l.boxes[cell.to_u64()]
+                if box.kind == .Cell {
+                    while column.to_u64() < busy.len() && busy[column.to_u64()] > 0 {
+                        column += 1
+                    }
+                    let columns = std.num.max(box.extra & 0xffff, 1)
+                    let rows = box.extra >> 16
+                    rows = if rows == 0 { left } else { std.num.min(rows, left) }
+                    if column >= MOST_COLUMNS {
+                        column = MOST_COLUMNS - 1
+                    }
+                    columns = std.num.min(columns, MOST_COLUMNS - column)
+                    l.cells.push(CellPlan { box: cell, row: l.rows.len().to_u32() - plan.row_from, column, columns, rows })
+                    while busy.len() < (column + columns).to_u64() {
+                        busy.push(0)
+                    }
+                    for i in column..column + columns {
+                        busy[i.to_u64()] = rows
+                    }
+                    column += columns
+                }
+                cell = box.next
+            }
+            for i in 0..busy.len() {
+                if busy[i] > 0 {
+                    busy[i] -= 1
+                }
+            }
+            while l.columns.len() < plan.column_from.to_u64() + busy.len() {
+                l.columns.push(ColumnPlan {})
+            }
+            l.rows.push(RowPlan { box: r, group, cell_from, cell_to: l.cells.len().to_u32() })
+            left -= 1
+        }
+        r = l.boxes[r.to_u64()].next
+    }
+}
+
+// ---------------------------------------------------------------- collapsed borders
+
+priv fn style_rank(k: LineStyle) -> u8 {
+    match k {
+        .Double => 8
+        .Solid | .Wavy => 7
+        .Dashed => 6
+        .Dotted => 5
+        .Ridge => 4
+        .Outset => 3
+        .Groove => 2
+        .Inset => 1
+        _ => 0
+    }
+}
+
+/// Whether `b` wins over `a`, which was there first.
+priv fn beats(a: EdgeWin, b: EdgeWin) -> bool {
+    if a.style == .Hidden || b.style == .None {
+        return false
+    }
+    if b.style == .Hidden || a.style == .None {
+        return true
+    }
+    if a.width != b.width {
+        return b.width > a.width
+    }
+    if style_rank(a.style) != style_rank(b.style) {
+        return style_rank(b.style) > style_rank(a.style)
+    }
+    b.rank > a.rank
+}
+
+priv fn edge_win(s: Styles, st: Style, side: u64, rank: u8) -> EdgeWin {
+    let e = s.edge(st)
+    let w = borders_of(s, st)
+    let width = if side == TOP { w.top } else if side == RIGHT { w.right } else if side == BOTTOM { w.bottom } else { w.left }
+    EdgeWin { width: width.to_f32(), style: e.style[side], color: e.color[side], rank }
+}
+
+pub fn Layout.offer_down(mut l: Layout, at: u64, win: EdgeWin) {
+    if beats(l.lines_down[at], win) {
+        l.lines_down[at] = win
+    }
+}
+
+pub fn Layout.offer_across(mut l: Layout, at: u64, win: EdgeWin) {
+    if beats(l.lines_across[at], win) {
+        l.lines_across[at] = win
+    }
+}
+
+/// Offers the four borders of `st` to the edges of the rows `r0..r1` and columns `c0..c1` around.
+pub fn Layout.offer(mut l: Layout, s: Styles, plan: TablePlan, st: Style, rank: u8, r0: u64, r1: u64, c0: u64, c1: u64) {
+    if st.edge == 0 || r0 >= r1 || c0 >= c1 {
+        return
+    }
+    let columns = (plan.column_to - plan.column_from).to_u64()
+    let down = plan.down.to_u64()
+    let across = plan.across.to_u64()
+    let left = edge_win(s, st, LEFT, rank)
+    let right = edge_win(s, st, RIGHT, rank)
+    if left.style != .None || right.style != .None {
+        for r in r0..r1 {
+            l.offer_down(down + r * (columns + 1) + c0, left)
+            l.offer_down(down + r * (columns + 1) + c1, right)
+        }
+    }
+    let top = edge_win(s, st, TOP, rank)
+    let bottom = edge_win(s, st, BOTTOM, rank)
+    if top.style != .None || bottom.style != .None {
+        for c in c0..c1 {
+            l.offer_across(across + r0 * columns + c, top)
+            l.offer_across(across + r1 * columns + c, bottom)
+        }
+    }
+}
+
+/// Finds the border of every edge of the grid, and gives cells and table half of the ones around them.
+pub fn Layout.collapse(mut l: Layout, s: Styles, b: u32, made: TablePlan) -> TablePlan {
+    let plan = made
+    let rows = (plan.row_to - plan.row_from).to_u64()
+    let columns = (plan.column_to - plan.column_from).to_u64()
+    plan.down = l.lines_down.len().to_u32()
+    plan.across = l.lines_across.len().to_u32()
+    for _ in 0..rows * (columns + 1) {
+        l.lines_down.push(EdgeWin {})
+    }
+    for _ in 0..(rows + 1) * columns {
+        l.lines_across.push(EdgeWin {})
+    }
+    let first_row = plan.row_from.to_u64()
+    // cells first, as the first of two equal ones wins
+    for r in 0..rows {
+        let row = l.rows[first_row + r]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let c = cell.column.to_u64()
+            l.offer(s, plan, l.style(s, cell.box), 5, r, r + cell.rows.to_u64(), c, c + cell.columns.to_u64())
+        }
+    }
+    let from: u64 = 0
+    for r in 0..rows {
+        let row = l.rows[first_row + r]
+        l.offer(s, plan, l.style(s, row.box), 4, r, r + 1, 0, columns)
+        if r + 1 == rows || l.rows[first_row + r + 1].group != row.group {
+            l.offer(s, plan, l.style(s, row.group), 3, from, r + 1, 0, columns)
+            from = r + 1
+        }
+    }
+    from = 0
+    for c in 0..columns {
+        let column = l.columns[plan.column_from.to_u64() + c]
+        if column.box != 0 {
+            l.offer(s, plan, l.style(s, column.box), 2, 0, rows, c, c + 1)
+        }
+        if c + 1 == columns || l.columns[plan.column_from.to_u64() + c + 1].group != column.group {
+            if column.group != 0 {
+                l.offer(s, plan, l.style(s, column.group), 1, 0, rows, from, c + 1)
+            }
+            from = c + 1
+        }
+    }
+    l.offer(s, plan, l.style(s, b), 0, 0, rows, 0, columns)
+    // no edge runs through a cell
+    let down = plan.down.to_u64()
+    let across = plan.across.to_u64()
+    for r in 0..rows {
+        let row = l.rows[first_row + r]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let c0 = cell.column.to_u64()
+            let c1 = c0 + cell.columns.to_u64()
+            let r1 = r + cell.rows.to_u64()
+            if cell.columns > 1 {
+                for y in r..r1 {
+                    for x in c0 + 1..c1 {
+                        l.lines_down[down + y * (columns + 1) + x] = EdgeWin {}
+                    }
+                }
+            }
+            for y in r + 1..r1 {
+                for x in c0..c1 {
+                    l.lines_across[across + y * columns + x] = EdgeWin {}
+                }
+            }
+        }
+    }
+    let table = Sides {}
+    for r in 0..rows {
+        table.left = std.f64.max(table.left, l.half_down(down + r * (columns + 1)))
+        table.right = std.f64.max(table.right, l.half_down(down + r * (columns + 1) + columns))
+        let row = l.rows[first_row + r]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let c0 = cell.column.to_u64()
+            let c1 = c0 + cell.columns.to_u64()
+            let r1 = r + cell.rows.to_u64()
+            let e = Sides {}
+            for y in r..r1 {
+                e.left = std.f64.max(e.left, l.half_down(down + y * (columns + 1) + c0))
+                e.right = std.f64.max(e.right, l.half_down(down + y * (columns + 1) + c1))
+            }
+            for x in c0..c1 {
+                e.top = std.f64.max(e.top, l.half_across(across + r * columns + x))
+                e.bottom = std.f64.max(e.bottom, l.half_across(across + r1 * columns + x))
+            }
+            l.boxes[cell.box.to_u64()].edges = l.edges.len().to_u32()
+            l.edges.push(e)
+        }
+    }
+    for c in 0..columns {
+        if rows > 0 {
+            table.top = std.f64.max(table.top, l.half_across(across + c))
+            table.bottom = std.f64.max(table.bottom, l.half_across(across + rows * columns + c))
+        }
+    }
+    l.boxes[b.to_u64()].edges = l.edges.len().to_u32()
+    l.edges.push(table)
+    plan
+}
+
+pub fn Layout.half_down(l: Layout, at: u64) -> f64 {
+    let e = l.lines_down[at]
+    if e.style is .None | .Hidden { 0.0 } else { e.width.to_f64() / 2.0 }
+}
+
+pub fn Layout.half_across(l: Layout, at: u64) -> f64 {
+    let e = l.lines_across[at]
+    if e.style is .None | .Hidden { 0.0 } else { e.width.to_f64() / 2.0 }
+}
+
+// ---------------------------------------------------------------- column widths
+
+/// Shares `target` among columns: each gets at least its smallest width; then percentages, widths in pixels and the
+/// largest widths are reached in this order, and what is left over is spread.
+priv fn share_width(columns: [ColumnPlan], target: f64, mut out: Vec<f64>) {
+    out.clear()
+    let least = 0.0
+    let by_part = 0.0
+    let by_firm = 0.0
+    let most = 0.0
+    for c in columns {
+        let part = if is_set(c.part) { std.f64.max(c.part * target, c.least) } else { c.least }
+        least += c.least
+        by_part += part
+        by_firm += if is_set(c.part) { part } else if c.firm { c.most } else { c.least }
+        most += if is_set(c.part) { part } else { c.most }
+    }
+    let n = columns.len()
+    if n == 0 {
+        return
+    }
+    if target <= least {
+        for c in columns {
+            out.push(c.least)
+        }
+        return
+    }
+    if target < by_part {
+        let f = (target - least) / (by_part - least)
+        for c in columns {
+            out.push(if is_set(c.part) { c.least + (std.f64.max(c.part * target, c.least) - c.least) * f } else { c.least })
+        }
+    } else if target < by_firm {
+        let f = (target - by_part) / (by_firm - by_part)
+        for c in columns {
+            out.push(if is_set(c.part) { std.f64.max(c.part * target, c.least) } else if c.firm { c.least + (c.most - c.least) * f } else { c.least })
+        }
+    } else if target < most {
+        let f = (target - by_firm) / (most - by_firm)
+        for c in columns {
+            out.push(if is_set(c.part) { std.f64.max(c.part * target, c.least) } else if c.firm { c.most } else { c.least + (c.most - c.least) * f })
+        }
+    } else {
+        let extra = target - most
+        let free = 0.0
+        let free_count: u64 = 0
+        let firm = 0.0
+        let parts = 0.0
+        for c in columns {
+            if is_set(c.part) {
+                parts += c.part
+            } else if c.firm {
+                firm += c.most
+            } else {
+                free += c.most
+                free_count += 1
+            }
+        }
+        for c in columns {
+            let own = if is_set(c.part) { std.f64.max(c.part * target, c.least) } else { c.most }
+            let more = if free > 0.0 {
+                if !is_set(c.part) && !c.firm { extra * c.most / free } else { 0.0 }
+            } else if free_count > 0 {
+                if !is_set(c.part) && !c.firm { extra / free_count.to_f64() } else { 0.0 }
+            } else if firm > 0.0 {
+                if !is_set(c.part) && c.firm { extra * c.most / firm } else { 0.0 }
+            } else if parts > 0.0 {
+                extra * c.part / parts
+            } else {
+                extra / n.to_f64()
+            }
+            out.push(own + more)
+        }
+    }
+    // whole 64ths, the rest to the last one
+    let sum = 0.0
+    for i in 0..n {
+        out[i] = snap(out[i])
+        sum += out[i]
+    }
+    if target > sum {
+        out[n - 1] += target - sum
+    }
+}
+
+/// Works out the smallest and largest width of every column from its cells.
+pub fn Layout.measure_columns(mut l: Layout, s: Styles, b: u32) {
+    let n = l.plan_of(s, b)
+    let plan = l.tables[n]
+    if plan.known {
+        return
+    }
+    l.tables[n].known = true
+    let base = plan.column_from.to_u64()
+    let count = (plan.column_to - plan.column_from).to_u64()
+    for i in base..base + count {
+        let c = l.columns[i]
+        let from = if c.box != 0 { c.box } else { c.group }
+        if from != 0 {
+            let st = l.style(s, from)
+            if st.box != 0 {
+                let w = s.box(st).width
+                if w.kind == .Fixed && w.part > 0.0 {
+                    l.columns[i].part = w.part.to_f64()
+                } else if w.kind == .Fixed && w.px > 0.0 {
+                    l.columns[i].most = bounded(w.px.to_f64())
+                    l.columns[i].firm = true
+                }
+                let m = pixels_or_zero(s, s.box(st).min_width, UNSET)
+                l.columns[i].least = std.f64.max(m, 0.0)
+            }
+        }
+    }
+    // cells of one column, then wider ones, narrow before wide
+    let wide: Vec<(u32, u32)> = []
+    for r in plan.row_from.to_u64()..plan.row_to.to_u64() {
+        let row = l.rows[r]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            if cell.columns > 1 {
+                wide.push((cell.columns, i.to_u32()))
+                continue
+            }
+            let w = l.cell_widths(s, cell.box)
+            let at = base + cell.column.to_u64()
+            let c = l.columns[at]
+            c.least = std.f64.max(c.least, w.least)
+            if w.firm == c.firm {
+                c.most = std.f64.max(c.most, w.most)
+            } else if w.firm {
+                c.most = w.most
+                c.firm = true
+            }
+            if is_set(w.part) {
+                c.part = std.f64.max(c.part, w.part)
+            }
+            l.columns[at] = c
+        }
+    }
+    for i in base..base + count {
+        l.columns[i].most = std.f64.max(l.columns[i].most, l.columns[i].least)
+    }
+    wide.sort_by { a, z => a.0.cmp(z.0) }
+    let parts: Vec<f64> = []
+    let span: Vec<ColumnPlan> = []
+    for (columns, i) in wide {
+        let cell = l.cells[i.to_u64()]
+        let from = base + cell.column.to_u64()
+        let to = from + columns.to_u64()
+        let gaps = plan.gap_x * (columns - 1).to_f64()
+        let w = l.cell_widths(s, cell.box)
+        if is_set(w.part) {
+            // what the cell asks for beyond the percentages that its columns have
+            let has = 0.0
+            let open = 0.0
+            let open_count: u64 = 0
+            for k in from..to {
+                if is_set(l.columns[k].part) {
+                    has += l.columns[k].part
+                } else {
+                    open += l.columns[k].most
+                    open_count += 1
+                }
+            }
+            if w.part > has && open_count > 0 {
+                for k in from..to {
+                    if !is_set(l.columns[k].part) {
+                        l.columns[k].part = (w.part - has) * if open > 0.0 { l.columns[k].most / open } else { 1.0 / open_count.to_f64() }
+                    }
+                }
+            }
+        }
+        span.clear()
+        for k in from..to {
+            // a percentage has no meaning inside the cell
+            span.push(ColumnPlan { part: UNSET, ..l.columns[k] })
+        }
+        share_width(span, w.least - gaps, mut parts)
+        for k in from..to {
+            l.columns[k].least = std.f64.max(l.columns[k].least, parts[k - from])
+        }
+        for k in from..to {
+            let j = k - from
+            span[j].least = l.columns[k].least
+            span[j].most = std.f64.max(span[j].most, span[j].least)
+        }
+        share_width(span, std.f64.max(w.most, w.least) - gaps, mut parts)
+        for k in from..to {
+            l.columns[k].most = std.f64.max(std.f64.max(l.columns[k].most, l.columns[k].least), parts[k - from])
+        }
+    }
+    let least = 0.0
+    let most = 0.0
+    let part = 0.0
+    let plain = 0.0
+    let wanted = 0.0
+    for i in base..base + count {
+        let c = l.columns[i]
+        if is_set(c.part) {
+            // no more than all of the table together
+            c.part = std.f64.max(std.f64.min(c.part, 1.0 - part), 0.0)
+            l.columns[i].part = c.part
+            part += c.part
+            if c.part > 0.0 {
+                wanted = std.f64.max(wanted, c.most / c.part)
+            }
+        } else {
+            plain += c.most
+        }
+        least += c.least
+        most += c.most
+    }
+    if part > 0.0 && plain > 0.0 {
+        // so wide that the others have what they want in what the percentages leave
+        wanted = std.f64.max(wanted, if part < 1.0 { plain / (1.0 - part) } else { FARTHEST / 64.0 })
+    }
+    let gaps = plan.gap_x * if count > 0 { (count + 1).to_f64() } else { 0.0 }
+    l.tables[n].least = least + gaps
+    l.tables[n].most = std.f64.max(most, wanted) + gaps
+    let captions = 0.0
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        if l.boxes[c.to_u64()].kind == .Caption {
+            captions = std.f64.max(captions, l.outer_widths(s, c).least)
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    l.tables[n].captions = captions
+}
+
+@derive(Copy)
+pub struct CellWidths {
+    least: f64
+    most: f64
+    part: f64
+    firm: bool
+}
+
+pub fn Layout.cell_widths(mut l: Layout, s: Styles, b: u32) -> CellWidths {
+    let w = l.content_widths(s, b)
+    let out = CellWidths { least: w.least, most: w.most, part: UNSET, firm: false }
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return out
+    }
+    let box = s.box(st)
+    let frame = l.frame(s, b, UNSET)
+    if box.width.kind == .Fixed && box.width.part > 0.0 {
+        out.part = box.width.part.to_f64()
+    } else {
+        let own = l.asked_width(s, b, box.width, UNSET, frame)
+        if is_set(own) && box.width.px > 0.0 {
+            out.most = std.f64.max(own, out.least)
+            out.firm = true
+        }
+    }
+    let least = if box.min_width.kind == .Auto { UNSET } else { l.asked_width(s, b, box.min_width, UNSET, frame) }
+    if is_set(least) {
+        out.least = std.f64.max(out.least, least)
+        out.most = std.f64.max(out.most, least)
+    }
+    let most = if box.max_width.kind == .None { UNSET } else { l.asked_width(s, b, box.max_width, UNSET, frame) }
+    if is_set(most) {
+        out.most = std.f64.max(std.f64.min(out.most, most), out.least)
+    }
+    out
+}
+
+/// Of the whole table, border and padding included.
+pub fn Layout.table_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let n = l.plan_of(s, b)
+    l.measure_columns(s, b)
+    let plan = l.tables[n]
+    let around = l.frame(s, b, UNSET).across()
+    if l.is_fixed_table(s, b) {
+        let sum = l.fixed_columns(s, b, UNSET) + around
+        return Widths { least: std.f64.max(sum, plan.captions), most: std.f64.max(std.f64.max(sum, plan.captions), plan.most + around) }
+    }
+    let least = std.f64.max(plan.least + around, plan.captions)
+    Widths { least, most: std.f64.max(plan.most + around, least) }
+}
+
+pub fn Layout.is_fixed_table(l: Layout, s: Styles, b: u32) -> bool {
+    let st = l.style(s, b)
+    st.table_fixed && !(s.box(st).width.kind is .Auto | .MaxContent)
+}
+
+/// `table-layout: fixed`: widths of the columns from their `<col>` or the first row; UNSET stays for the others. Returns what the
+/// ones with a width in pixels need together, with the gaps.
+pub fn Layout.fixed_columns(mut l: Layout, s: Styles, b: u32, grid: f64) -> f64 {
+    let plan = l.tables[l.plan_of(s, b)]
+    let base = plan.column_from.to_u64()
+    let count = (plan.column_to - plan.column_from).to_u64()
+    let sum = plan.gap_x * (count + 1).to_f64()
+    let room = if is_set(grid) { grid - sum } else { UNSET }
+    for i in base..base + count {
+        l.columns[i].fixed = UNSET
+        let c = l.columns[i]
+        let from = if c.box != 0 { c.box } else { c.group }
+        if from != 0 {
+            let st = l.style(s, from)
+            if st.box != 0 {
+                l.columns[i].fixed = l.fixed_part(s, s.box(st).width, room)
+            }
+        }
+    }
+    if plan.row_to > plan.row_from {
+        let row = l.rows[plan.row_from.to_u64()]
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let st = l.style(s, cell.box)
+            if st.box == 0 {
+                continue
+            }
+            let size = s.box(st).width
+            let frame = l.frame(s, cell.box, UNSET)
+            let w = if size.kind == .Fixed && size.part > 0.0 { l.fixed_part(s, size, room) } else { l.asked_width(s, cell.box, size, room, frame) }
+            if is_set(w) {
+                let each = snap((w - plan.gap_x * (cell.columns - 1).to_f64()) / cell.columns.to_f64())
+                for k in 0..cell.columns.to_u64() {
+                    let at = base + cell.column.to_u64() + k
+                    if !is_set(l.columns[at].fixed) {
+                        l.columns[at].fixed = std.f64.max(each, 0.0)
+                    }
+                }
+            }
+        }
+    }
+    for i in base..base + count {
+        sum += or_zero(l.columns[i].fixed)
+    }
+    sum
+}
+
+pub fn Layout.fixed_part(l: Layout, s: Styles, size: Size, room: f64) -> f64 {
+    let v = length_of(s, size, room)
+    if is_set(v) && (v > 0.0 || size.part > 0.0) { std.f64.max(v, 0.0) } else { UNSET }
+}
+
+/// The widths of the columns when the grid, gaps included, is `grid` wide.
+pub fn Layout.column_widths(mut l: Layout, s: Styles, b: u32, grid: f64, mut out: Vec<f64>) {
+    let plan = l.tables[l.plan_of(s, b)]
+    let base = plan.column_from.to_u64()
+    let count = (plan.column_to - plan.column_from).to_u64()
+    out.clear()
+    if count == 0 {
+        return
+    }
+    let room = std.f64.max(grid - plan.gap_x * (count + 1).to_f64(), 0.0)
+    if !l.is_fixed_table(s, b) {
+        share_width(l.columns.view_of()[base..base + count], room, mut out)
+        return
+    }
+    let _ = l.fixed_columns(s, b, grid)
+    let sum = 0.0
+    let open: u64 = 0
+    for i in base..base + count {
+        let w = l.columns[i].fixed
+        if is_set(w) {
+            sum += w
+        } else {
+            open += 1
+        }
+    }
+    let left = room - sum
+    let given = 0.0
+    for i in base..base + count {
+        let w = l.columns[i].fixed
+        let v = if !is_set(w) { std.f64.max(snap(left / open.to_f64()), 0.0) } else if open == 0 && left > 0.0 { snap(if sum > 0.0 { w * room / sum } else { room / count.to_f64() }) } else { w }
+        out.push(v)
+        given += v
+    }
+    if left > 0.0 && room > given {
+        out[count - 1] += room - given
+    }
+}
+
+// ---------------------------------------------------------------- layout
+
+/// A cell that reaches over several rows, waiting for the last of them.
+@derive(Copy)
+priv struct Reach {
+    cell: u32
+    /// Where it began, against the top of the grid.
+    y: f64
+    last: u32
+    /// Index of the kid in the row that holds it, and that row's fragment: patched when the height is known.
+    kid: u32
+}
+
+/// Heights of the rows before anything is cut, by row.
+pub struct RowHeights {
+    list: Vec<f64> = []
+    base: Vec<f64> = []
+}
+
+pub fn Layout.table(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let n = l.plan_of(s, b)
+    l.measure_columns(s, b)
+    let box = l.boxes[b.to_u64()]
+    let st = l.style(s, b)
+    let frame = l.frame(s, b, ask.room)
+    // the width: what is asked for, but never less than the content needs
+    let need = l.content_widths(s, b)
+    let w = l.block_width(s, b, Ask { shrink: true, ..ask }, frame)
+    w = std.f64.max(w, need.least)
+    let plan = l.tables[n]
+    let widths: Vec<f64> = []
+    l.column_widths(s, b, w - frame.across(), mut widths)
+    let rtl = s.texts[box.text.to_u64()].rtl
+    // left edges of the columns inside the border
+    let lefts: Vec<f64> = []
+    let x = frame.left() + plan.gap_x
+    for v in widths {
+        lefts.push(x)
+        x += v + plan.gap_x
+    }
+    if rtl {
+        for i in 0..lefts.len() {
+            lefts[i] = frame.left() + (w - frame.border.right - frame.padding.right) - lefts[i] - widths[i]
+        }
+    }
+    let mark = l.stack.len()
+    let y = 0.0
+    y = l.captions(s, b, ask, w, y, false)
+    if l.push {
+        l.stack.truncate(mark)
+        return 0
+    }
+    let grid_top = y
+    let heights = RowHeights {}
+    l.row_heights(s, b, plan, widths, ask, frame, mut heights)
+    let grid_y = y + frame.top()
+    let end = l.place_rows(s, b, plan, widths, lefts, heights, ask, grid_y, w, frame)
+    if l.push {
+        l.stack.truncate(mark)
+        return 0
+    }
+    let grid_h = end - grid_top + frame.border.bottom + frame.padding.bottom
+    let asked = l.own_height(s, b, ask, frame)
+    if is_set(asked) {
+        grid_h = std.f64.max(grid_h, l.clamp_height(s, b, asked, ask.tall, frame))
+    } else {
+        grid_h = std.f64.max(grid_h, l.clamp_height(s, b, 0.0, ask.tall, frame))
+    }
+    y = l.captions(s, b, ask, w, grid_top + grid_h, true)
+    l.push = false
+    let base = UNSET
+    if plan.row_to > plan.row_from && heights.base.len() > 0 && is_set(heights.base[0]) {
+        base = grid_y + plan.gap_y + heights.base[0]
+    }
+    let broken = ask.paged && (l.any_broken(mark) || ask.y + y > l.page_end(s, ask.y, 0) + CLOSE)
+    l.close(mark, Frag {
+        kind: .Box,
+        flags: if broken { FRAG_BROKEN } else { 0 },
+        of: b,
+        w: w.to_f32(),
+        h: y,
+        base: base.to_f32(),
+        base_last: base.to_f32(),
+        more: grid_top.to_f32(),
+        a: grid_h.to_f32().to_bits(),
+        b: l.repeated,
+        run: n.to_u32(),
+    })
+}
+
+/// Lays out the captions above or below the grid. Returns where they end.
+pub fn Layout.captions(mut l: Layout, s: Styles, b: u32, ask: Ask, w: f64, from: f64, below: bool) -> f64 {
+    let y = from
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.kind == .Caption && s.texts[box.text.to_u64()].caption_below == below {
+            let st = l.style(s, c)
+            let m = plain_margins(s, st, w)
+            let f = l.lay(s, c, Ask { room: w, paged: ask.paged, y: ask.y + y + m.top, inset: ask.inset })
+            if l.push {
+                if !below {
+                    return y
+                }
+                l.push = false
+                y = l.next_start(s, ask.y + y, ask.inset) - ask.y - m.top
+                f = l.lay(s, c, Ask { room: w, paged: ask.paged, y: ask.y + y + m.top, inset: ask.inset })
+                l.push = false
+            }
+            l.put(f, place_across(s, st, l.wide(f), w, s.texts[box.text.to_u64()].rtl, .Start), y + m.top)
+            y += m.top + l.high(f) + m.bottom
+        } else if box.flags & LAY_OUT != 0 && !below {
+            let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+            l.put(f, 0.0, y)
+        }
+        c = box.next
+    }
+    y
+}
+
+/// The width of a cell over its columns.
+priv fn span_width(widths: Vec<f64>, cell: CellPlan, gap: f64) -> f64 {
+    let w = gap * (cell.columns - 1).to_f64()
+    for i in cell.column..cell.column + cell.columns {
+        w += widths[i.to_u64()]
+    }
+    w
+}
+
+/// How the content of a cell stands in its height.
+priv fn cell_align(st: Style) -> Align {
+    match st.align {
+        .Top | .Middle | .Bottom => st.align
+        _ => Align.Baseline
+    }
+}
+
+/// The height a cell asks for by itself, its `height` being the least.
+pub fn Layout.cell_least(l: Layout, s: Styles, b: u32) -> f64 {
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return 0.0
+    }
+    or_zero(l.asked_height(s, b, s.box(st).height, UNSET, l.frame(s, b, UNSET)))
+}
+
+/// The height of every row in one piece: contents, heights asked for, cells over several rows, then what the table has more.
+pub fn Layout.row_heights(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widths: Vec<f64>, ask: Ask, frame: Frame, mut out: RowHeights) {
+    let rows = (plan.row_to - plan.row_from).to_u64()
+    let reach: Vec<u32> = []
+    let table = l.style(s, b)
+    let asked = l.own_height(s, b, ask, frame)
+    let least = l.asked_height(s, b, s.box(table).min_height, ask.tall, frame)
+    if is_set(least) {
+        asked = std.f64.max(asked, least)
+    }
+    let room = if is_set(asked) { asked - frame.down() - plan.gap_y * (rows + 1).to_f64() } else { UNSET }
+    // 0 free, 1 a height of its own, 2 a percentage
+    let how: Vec<u8> = []
+    for r in 0..rows {
+        let row = l.rows[plan.row_from.to_u64() + r]
+        let st = l.style(s, row.box)
+        let kind: u8 = 0
+        let h = 0.0
+        if st.box != 0 {
+            let size = s.box(st).height
+            let v = length_of(s, size, if size.has_part() { room } else { UNSET })
+            if is_set(v) && (v > 0.0) {
+                h = v
+                kind = if size.has_part() { 2 } else { 1 }
+            }
+        }
+        let up = 0.0
+        let down = 0.0
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let w = span_width(widths, cell, plan.gap_x)
+            let f = l.lay(s, cell.box, Ask { room: w, w })
+            let style = l.style(s, cell.box)
+            let own = std.f64.max(l.high(f), l.cell_least(s, cell.box))
+            let base = l.frags[f.to_u64()].base.to_f64()
+            if cell_align(style) == .Baseline && is_set(base) {
+                up = std.f64.max(up, base)
+                if cell.rows == 1 {
+                    down = std.f64.max(down, own - base)
+                }
+            }
+            if cell.rows > 1 {
+                reach.push(i.to_u32())
+            } else {
+                h = std.f64.max(h, own)
+                if style.box != 0 {
+                    let size = s.box(style).height
+                    if size.kind == .Fixed && size.px > 0.0 && size.part == 0.0 && kind == 0 {
+                        kind = 1
+                    } else if size.has_part() && is_set(room) {
+                        let v = length_of(s, size, room)
+                        h = std.f64.max(h, or_zero(v))
+                        kind = 2
+                    }
+                }
+            }
+        }
+        h = std.f64.max(h, up + down)
+        if s.texts[l.boxes[row.box.to_u64()].text.to_u64()].collapse {
+            h = 0.0
+        }
+        out.list.push(h)
+        out.base.push(if up > 0.0 { up } else { UNSET })
+        how.push(kind)
+    }
+    // cells over several rows: the rows with content share what is missing, in proportion
+    for i in reach {
+        let cell = l.cells[i.to_u64()]
+        let w = span_width(widths, cell, plan.gap_x)
+        let f = l.lay(s, cell.box, Ask { room: w, w })
+        let need = std.f64.max(l.high(f), l.cell_least(s, cell.box)) - plan.gap_y * (cell.rows - 1).to_f64()
+        let r0 = cell.row.to_u64()
+        spread(mut out.list, how, r0, r0 + cell.rows.to_u64(), need)
+    }
+    if is_set(room) {
+        spread(mut out.list, how, 0, rows, room)
+    }
+}
+
+/// Makes the rows `r0..r1` at least `need` high together. Rows without a height of their own grow first.
+priv fn spread(mut list: Vec<f64>, how: Vec<u8>, r0: u64, r1: u64, need: f64) {
+    let sum = 0.0
+    let free = 0.0
+    let free_count: u64 = 0
+    for r in r0..r1 {
+        sum += list[r]
+        if how[r] == 0 {
+            free += list[r]
+            free_count += 1
+        }
+    }
+    let more = need - sum
+    if more <= CLOSE || r1 <= r0 {
+        return
+    }
+    let given = 0.0
+    let last = r0
+    for r in r0..r1 {
+        let part = if free > 0.0 {
+            if how[r] == 0 { list[r] / free } else { 0.0 }
+        } else if free_count > 0 {
+            if how[r] == 0 { 1.0 / free_count.to_f64() } else { 0.0 }
+        } else if sum > 0.0 {
+            list[r] / sum
+        } else {
+            1.0 / (r1 - r0).to_f64()
+        }
+        if part > 0.0 {
+            let v = snap(more * part)
+            list[r] += v
+            given += v
+            last = r
+        }
+    }
+    list[last] += more - given
+}
+
+/// Puts the content of a cell at its place in the height `h`: the same fragment, or a copy that is higher.
+pub fn Layout.fit_cell(mut l: Layout, s: Styles, cell: u32, f: u32, h: f64, base: f64) -> u32 {
+    let st = l.style(s, cell)
+    let frag = l.frags[f.to_u64()]
+    let free = h - frag.h
+    let down = 0.0
+    // the height that the cell asked for itself is part of its content height already
+    match cell_align(st) {
+        .Middle => down = snap(free / 2.0)
+        .Bottom => down = free
+        .Baseline => {
+            if is_set(base) && is_set(frag.base.to_f64()) {
+                down = base - frag.base.to_f64()
+            }
+        }
+        _ => {}
+    }
+    if frag.flags & FRAG_BROKEN != 0 {
+        down = 0.0
+    }
+    if free == 0.0 && down == 0.0 {
+        return f
+    }
+    down = std.f64.max(down, 0.0)
+    let mark = l.stack.len()
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        l.stack.push(Kid { y: k.y + down, ..k })
+    }
+    let up = if is_set(frag.base.to_f64()) { frag.base + down.to_f32() } else { frag.base }
+    l.close(mark, Frag { h, base: up, ..frag })
+}
+
+/// Lays out one cell at its final width and height.
+pub fn Layout.set_cell(mut l: Layout, s: Styles, cell: CellPlan, w: f64, h: f64, base: f64, ask: Ask, y: f64) -> u32 {
+    let first = Ask { room: w, w }
+    let f = l.lay(s, cell.box, first)
+    if l.boxes[cell.box.to_u64()].flags & LAY_TALL_PART != 0 {
+        // something inside is a part of the height of the cell
+        f = l.lay(s, cell.box, Ask { h, ..first })
+    }
+    if ask.paged && (l.boxes[cell.box.to_u64()].flags & LAY_FORCED != 0 || y + l.high(f) > l.page_end(s, y, ask.inset) + CLOSE) {
+        f = l.lay(s, cell.box, Ask { paged: true, y, inset: ask.inset, ..first })
+        if l.push {
+            return 0
+        }
+    }
+    l.fit_cell(s, cell.box, f, std.f64.max(h, l.high(f)), base)
+}
+
+/// Places the rows from `top` on, and puts the groups on the stack. Returns where the last gap ends.
+pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widths: Vec<f64>, lefts: Vec<f64>, heights: RowHeights, given: Ask, top: f64, w: f64, frame: Frame) -> f64 {
+    let ask = given
+    l.repeated = 0
+    let rows = (plan.row_to - plan.row_from).to_u64()
+    if rows == 0 {
+        return top
+    }
+    let left = frame.left() + plan.gap_x
+    let wide = std.f64.max(w - frame.across() - 2.0 * plan.gap_x, 0.0)
+    let first_row = plan.row_from.to_u64()
+    let head = plan.head_rows.to_u64()
+    let foot = plan.foot_rows.to_u64()
+    let head_h = 0.0
+    let foot_h = 0.0
+    for r in 0..head {
+        head_h += heights.list[r] + plan.gap_y
+    }
+    for r in rows - foot..rows {
+        foot_h += heights.list[r] + plan.gap_y
+    }
+    let repeats_head = false
+    let repeats_foot = false
+    let old_insets = l.insets.len()
+    if ask.paged {
+        // a head that takes much of the page is not worth repeating
+        let page = l.sheets[l.sheet_at(s, ask.y + top)].height
+        repeats_head = head > 0 && head < rows && head_h * 4.0 <= page
+        repeats_foot = foot > 0 && foot < rows && foot_h * 4.0 <= page
+        if repeats_head || repeats_foot {
+            l.insets.push(Inset { outer: ask.inset, top: if repeats_head { head_h } else { 0.0 }, bottom: if repeats_foot { foot_h } else { 0.0 }, from: ask.y + top })
+            ask.inset = (l.insets.len() - 1).to_u32()
+        }
+    }
+    let mark = l.stack.len()
+    let y = top + plan.gap_y
+    // where each row went, and what was on the stack before it: to go back to a better break
+    let tops: Vec<f64> = []
+    let bottoms: Vec<f64> = []
+    let made: Vec<u32> = []
+    // the first row that may not move back over a break
+    let floor: u64 = 0
+    let r: u64 = 0
+    // cells that reach further down
+    let reach: Vec<Reach> = []
+    let forced = UNSET
+    // some cell of the row wants to begin on the next page
+    let wants = false
+    while r < rows {
+        l.work += 1
+        let row = l.rows[first_row + r]
+        let is_foot = foot > 0 && r >= rows - foot
+        let inset = if is_foot { given.inset } else { ask.inset }
+        let own = Ask { inset, ..ask }
+        if is_set(forced) {
+            y = forced
+            forced = UNSET
+        } else if ask.paged && r > 0 && !(repeats_head && r < head) {
+            let kind = l.row_break(s, l.rows[first_row + r - 1], row)
+            if kind is .Page | .Left | .Right {
+                y = l.force_page(s, ask.y + y, l.starts_page(s, ask.y + y, inset), kind, l.sheets[l.sheet_at(s, ask.y + y)].name, inset) - ask.y
+                floor = r
+            }
+        }
+        if ask.paged && inset != 0 {
+            // a page can begin just here, with the head on top
+            y = std.f64.max(y, l.page_start(s, ask.y + y, inset) - ask.y)
+        }
+        let h = heights.list[r]
+        // cells from above that end here may need more
+        for x in reach {
+            if x.last.to_u64() == r {
+                let c = l.cells[x.cell.to_u64()]
+                let f = l.lay(s, c.box, Ask { room: span_width(widths, c, plan.gap_x), w: span_width(widths, c, plan.gap_x) })
+                h = std.f64.max(h, l.high(f) - (y - x.y))
+            }
+        }
+        if ask.paged && h > 0.0 {
+            let strip = ask.y + y
+            let need = h
+            if l.style(s, row.box).break_inside == .Avoid {
+                // nor should a cell that begins here and reaches further down be cut
+                for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+                    if l.cells[i].rows > 1 {
+                        let cw = span_width(widths, l.cells[i], plan.gap_x)
+                        need = std.f64.max(need, l.high(l.lay(s, l.cells[i].box, Ask { room: cw, w: cw })))
+                    }
+                }
+                if need > h && need > l.page_end(s, strip, inset) - l.page_start(s, strip, inset) {
+                    need = h
+                }
+            }
+            let over = strip + need > l.page_end(s, strip, inset) + CLOSE
+            if (over || wants) && !l.starts_page(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
+                // the default style of `<tr>` avoids a cut
+                wants = false
+                let next = l.next_start(s, strip, inset)
+                let back = r
+                while back > floor && l.row_break(s, l.rows[first_row + back - 1], l.rows[first_row + back]) == .Avoid {
+                    back -= 1
+                }
+                let begins = if repeats_head { head } else { 0 }
+                if back <= begins && !l.starts_page(s, given.y, given.inset) && floor == 0 {
+                    // nothing but the head would stay
+                    l.push = true
+                    l.insets.truncate(old_insets)
+                    return top
+                }
+                if back <= floor {
+                    back = r
+                }
+                // a head by itself is no use: the row after it is cut instead
+                let alone = r == begins && begins > 0 && floor == 0
+                let to = if back < r { l.next_start(s, ask.y + tops[back], inset) } else { next }
+                if !alone && (to - ask.y > y + CLOSE || back < r) {
+                    forced = to - ask.y
+                    r = back
+                    floor = back
+                    tops.truncate(back)
+                    bottoms.truncate(back)
+                    made.truncate(back)
+                    reach.retain({ x => l.cells[x.cell.to_u64()].row.to_u64() < back })
+                    continue
+                }
+            }
+        }
+        wants = false
+        // the cells
+        let kids = l.stack.len()
+        let tall = h
+        for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
+            let cell = l.cells[i]
+            let cw = span_width(widths, cell, plan.gap_x)
+            let cx = lefts[if s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl { cell.column + cell.columns - 1 } else { cell.column }.to_u64()] - left
+            if cell.rows > 1 {
+                // its height comes with its last row: this one stands for it until then
+                reach.push(Reach { cell: i.to_u32(), y, last: r.to_u32() + cell.rows - 1, kid: (l.stack.len() - kids).to_u32() })
+                l.put(0, cx, 0.0)
+                continue
+            }
+            let f = l.set_cell(s, cell, cw, h, heights.base[r], own, ask.y + y)
+            if l.push {
+                l.push = false
+                if !l.starts_page(s, ask.y + y, inset) {
+                    // its first content does not fit: the row goes to the next page
+                    wants = true
+                    break
+                }
+                f = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw }), h, heights.base[r])
+            }
+            tall = std.f64.max(tall, l.high(f))
+            l.put(f, cx, 0.0)
+        }
+        if wants {
+            l.stack.truncate(kids)
+            reach.retain({ x => l.cells[x.cell.to_u64()].row.to_u64() < r })
+            // the same place once more
+            forced = y
+            continue
+        }
+        if tall > h + CLOSE {
+            // some cell got higher because it was cut
+            for i in kids..l.stack.len() {
+                let k = l.stack[i]
+                if k.frag != 0 && l.high(k.frag) < tall {
+                    l.frags.push(Frag { h: tall, ..l.frags[k.frag.to_u64()] })
+                    l.stack[i].frag = (l.frags.len() - 1).to_u32()
+                }
+            }
+            h = tall
+        }
+        let c = l.boxes[row.box.to_u64()].first
+        while c != 0 {
+            if l.boxes[c.to_u64()].flags & LAY_OUT != 0 {
+                let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+                l.put(f, 0.0, 0.0)
+            }
+            c = l.boxes[c.to_u64()].next
+        }
+        let base = heights.base[r]
+        let broken = ask.paged && ask.y + y + h > l.page_end(s, ask.y + y, 0) + CLOSE
+        let f = l.close(kids, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: row.box, w: wide.to_f32(), h, base: base.to_f32(), base_last: base.to_f32() })
+        made.push(f)
+        tops.push(y)
+        bottoms.push(y + h)
+        y += h
+        // cells that end with this row
+        for x in reach {
+            if x.last.to_u64() == r {
+                let cell = l.cells[x.cell.to_u64()]
+                let cw = span_width(widths, cell, plan.gap_x)
+                let g = l.set_cell(s, cell, cw, y - x.y, heights.base[cell.row.to_u64()], own, ask.y + x.y)
+                if l.push {
+                    l.push = false
+                    g = l.fit_cell(s, cell.box, l.lay(s, cell.box, Ask { room: cw, w: cw }), y - x.y, UNSET)
+                }
+                let holder = l.frags[made[cell.row.to_u64()].to_u64()]
+                l.kids[(holder.first + x.kid).to_u64()].frag = g
+                if l.high(g) > y - x.y + CLOSE {
+                    let more = l.high(g) - (y - x.y)
+                    l.frags[f.to_u64()].h += more
+                    y += more
+                    bottoms[r] = y
+                }
+            }
+        }
+        reach.retain({ x => x.last.to_u64() > r })
+        y += plan.gap_y
+        r += 1
+    }
+    l.stack.truncate(mark)
+    l.put_columns(s, plan, widths, lefts, top + plan.gap_y, y - plan.gap_y - top - plan.gap_y)
+    // the groups, with their rows
+    let from: u64 = 0
+    for i in 0..rows {
+        let group = l.rows[first_row + i].group
+        if i + 1 < rows && l.rows[first_row + i + 1].group == group {
+            continue
+        }
+        let kids = l.stack.len()
+        for k in from..i + 1 {
+            l.put(made[k], 0.0, tops[k] - tops[from])
+        }
+        let broken = l.any_broken(kids)
+        let f = l.close(kids, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: group, w: wide.to_f32(), h: bottoms[i] - tops[from] })
+        l.put(f, left, tops[from])
+        if repeats_head && group == plan.head {
+            repeats_head = !broken
+            l.put_again(s, f, left, plan.gap_y, ask.y, tops[from], bottoms[rows - 1], given.inset, true, bottoms)
+        } else if repeats_foot && group == plan.foot {
+            l.put_again(s, f, left, plan.gap_y, ask.y, tops[head], tops[from], given.inset, false, bottoms)
+        }
+        from = i + 1
+    }
+    if ask.inset != given.inset {
+        l.repeats.push(l.insets[ask.inset.to_u64()])
+        l.repeated = (l.repeats.len() - 1).to_u32()
+    } else {
+        // tables inside have left theirs
+        l.repeated = 0
+    }
+    l.insets.truncate(old_insets)
+    y
+}
+
+/// The background of columns stands behind all rows.
+pub fn Layout.put_columns(mut l: Layout, s: Styles, plan: TablePlan, widths: Vec<f64>, lefts: Vec<f64>, y: f64, h: f64) {
+    let base = plan.column_from.to_u64()
+    for i in 0..widths.len() {
+        let c = l.columns[base + i]
+        if c.box != 0 && (i == 0 || l.columns[base + i - 1].box != c.box) {
+            let w = widths[i]
+            let j = i + 1
+            while j < widths.len() && l.columns[base + j].box == c.box {
+                w += plan.gap_x + widths[j]
+                j += 1
+            }
+            if l.all || l.style(s, c.box).ground != 0 {
+                let f = l.close(l.stack.len(), Frag { kind: .Box, of: c.box, w: w.to_f32(), h: std.f64.max(h, 0.0) })
+                l.put(f, std.f64.min(lefts[i], lefts[j - 1]), y)
+            }
+        }
+    }
+}
+
+/// Puts the head `f` at the top, or the foot at the bottom, of every page that the rows between `y0` and `y1` run over.
+pub fn Layout.put_again(mut l: Layout, s: Styles, f: u32, x: f64, gap: f64, strip: f64, y0: f64, y1: f64, inset: u32, head: bool, bottoms: Vec<f64>) {
+    let first = l.sheet_at(s, strip + y0)
+    let last = l.sheet_at(s, strip + y1 - CLOSE * 4.0)
+    if last <= first {
+        return
+    }
+    let of = l.frags[f.to_u64()]
+    let r: u64 = 0
+    for page in first..last + 1 {
+        if head && page == first || !head && page == last {
+            continue
+        }
+        let y = 0.0
+        if head {
+            y = l.sheet_start(page, inset) - strip
+        } else {
+            // under the last row of the page
+            let sheet = l.sheets[page]
+            let end = sheet.top + sheet.height - strip
+            while r + 1 < bottoms.len() && bottoms[r + 1] <= end + CLOSE {
+                r += 1
+            }
+            let room = l.page_end(s, sheet.top, inset) - strip - of.h - gap
+            let under = bottoms[r] + gap
+            y = if r + 1 < bottoms.len() && bottoms[r] > sheet.top - strip && under <= room + CLOSE && l.sheet_at(s, strip + bottoms[r] + CLOSE * 4.0) == page { under } else { room }
+        }
+        let g = l.close(l.stack.len(), Frag { kind: .Again, of: of.of, w: of.w, h: of.h, a: f })
+        l.put(g, x, y)
+    }
+}
+
+/// What the break between two rows must be.
+pub fn Layout.row_break(l: Layout, s: Styles, a: RowPlan, b: RowPlan) -> Break {
+    let sa = l.style(s, a.box)
+    let sb = l.style(s, b.box)
+    let after = sa.break_after
+    let before = sb.break_before
+    let avoid = after == .Avoid || before == .Avoid
+    if a.group != b.group {
+        let ga = l.style(s, a.group)
+        let gb = l.style(s, b.group)
+        avoid = avoid || ga.break_after == .Avoid || gb.break_before == .Avoid
+        if gb.break_before is .Page | .Left | .Right {
+            return gb.break_before
+        }
+        if ga.break_after is .Page | .Left | .Right {
+            return ga.break_after
+        }
+    } else if l.style(s, a.group).break_inside == .Avoid {
+        avoid = true
+    }
+    if before is .Page | .Left | .Right { before } else if after is .Page | .Left | .Right { after } else if avoid { Break.Avoid } else { Break.Auto }
+}

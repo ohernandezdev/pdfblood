@@ -1,0 +1,356 @@
+// Finding fonts: the folders of the system, the families in them, and a font for a character that the chosen ones lack.
+//
+// Opening every font of a computer to print one page would take longer than the page. So the names of the files are listed
+// first, which is quick, and a family is looked for in the files whose names look like it. Only when a family is not found
+// that way are the names inside all files read, once.
+namespace pdfblood.fonts
+
+/// No computer has as many; it bounds a folder that contains itself.
+priv const MOST_FILES: u64 = 50_000
+priv const DEEPEST_FOLDER: u64 = 8
+/// The part of a `name` table that is read. Families stand near the front even in the largest.
+priv const MOST_NAMES: u64 = 262_144
+
+pub struct FontFile {
+    path: str
+    /// The name of the file in small letters, only letters and digits, without its ending.
+    stem: str
+    /// Its faces are in `FontStore.faces`.
+    read: bool = false
+}
+
+/// A face as its file describes it.
+pub struct Known {
+    file: u32
+    index: u32
+    /// Family names in small letters without blanks: the typographic one, and the older one that may name a weight too.
+    family: str
+    other: str
+    /// The full and the PostScript name, for `local()`.
+    full: str
+    postscript: str
+    weight_low: u32 = 400
+    weight_high: u32 = 400
+    stretch_low: u32 = 100
+    stretch_high: u32 = 100
+    italic: bool = false
+    /// The font in `FontStore.fonts` once it is open; 0 before, and then for good when it cannot be read.
+    font: u32 = 0
+    failed: bool = false
+}
+
+pub struct FontStore {
+    /// Where to look: `font_folders()`.
+    folders: Vec<str> = []
+    files: Vec<FontFile> = []
+    faces: Vec<Known> = []
+    listed: bool = false
+    all_read: bool = false
+}
+
+/// Small letters without blanks, hyphens and the like.
+pub fn plain_name(name: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in name {
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128 {
+            out.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The folders in which the systems we run on keep fonts. Those that do not exist are passed over.
+pub fn font_folders() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.sys.Env.var("PDFBLOOD_FONTS") is .Some(own) && own.len() > 0 {
+        // the only place then: for tests, and for output that must not depend on the computer
+        out.push(own.clone())
+        return out
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() > 0 {
+        let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+        out.push(if data.len() > 0 { std.path.join(data, "fonts") } else { std.path.join(home, ".local/share/fonts") })
+        out.push(std.path.join(home, ".fonts"))
+        out.push(std.path.join(home, "Library/Fonts"))
+    }
+    out.push("/usr/local/share/fonts")
+    out.push("/usr/share/fonts")
+    out.push("/Library/Fonts")
+    out.push("/System/Library/Fonts")
+    let windows = std.sys.Env.var("WINDIR") ?? ""
+    if windows.len() > 0 {
+        out.push(std.path.join(windows, "Fonts"))
+    }
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if local.len() > 0 {
+        out.push(std.path.join(local, "Microsoft\\Windows\\Fonts"))
+    }
+    out
+}
+
+priv fn font_ending(name: str) -> u64 {
+    let n = name.len()
+    if n < 5 {
+        return 0
+    }
+    let end: [u8; 4] = [name.byte(n - 4), name.byte(n - 3) | 32, name.byte(n - 2) | 32, name.byte(n - 1) | 32]
+    if end[0] != '.' {
+        return 0
+    }
+    let known = (end[1] == 't' && end[2] == 't' && (end[3] == 'f' || end[3] == 'c')) || (end[1] == 'o' && end[2] == 't' && (end[3] == 'f' || end[3] == 'c'))
+    if known { n - 4 } else { 0 }
+}
+
+/// Lists the font files of the system, on first use.
+pub fn FontStore.list(mut s: FontStore) needs { std.sys.Fs } {
+    if s.listed {
+        return
+    }
+    s.listed = true
+    for i in 0..s.folders.len() {
+        s.list_folder(s.folders[i].clone(), 0)
+    }
+}
+
+pub fn FontStore.list_folder(mut s: FontStore, folder: str, depth: u64) needs { std.sys.Fs } {
+    if depth > DEEPEST_FOLDER {
+        return
+    }
+    let .Ok(entries) = try std.sys.Fs.list(folder) else { return }
+    for e in entries {
+        if s.files.len() >= MOST_FILES {
+            return
+        }
+        let end = font_ending(e.name)
+        if end != 0 && !(e.kind is .Dir) {
+            let stem = plain_name(std.bytes.of_str(e.name).view_of()[0..end])
+            s.files.push(FontFile { path: std.path.join(folder, e.name), stem })
+        } else if e.kind is .Dir | .Symlink {
+            s.list_folder(std.path.join(folder, e.name), depth + 1)
+        }
+    }
+}
+
+/// What the name of a file adds to the name of a family for its styles.
+priv const STYLE_WORDS: [str; 44] = [
+    "regular", "bold", "italic", "oblique", "roman", "book", "medium", "light", "thin", "black", "heavy", "semi", "demi", "extra",
+    "ultra", "condensed", "expanded", "variablefont", "variable", "upright", "normal", "wght", "wdth", "opsz", "slnt", "ital",
+    "vf", "bd", "bi", "it", "b", "i", "z", "r", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+]
+
+/// Whether a file is named like a family: its name, then nothing but styles. A collection may have only the beginning of the
+/// name that its families share, such as "Noto Sans CJK" for "Noto Sans CJK JP".
+priv fn named_like(stem: str, family: str, collection: bool) -> bool {
+    if family.len() == 0 {
+        return false
+    }
+    let at = std.bytes.common_prefix_len(stem, family)
+    if at < family.len() && !(collection && at >= 8) {
+        return false
+    }
+    let d: [u8] = stem
+    while at < d.len() {
+        let next = at
+        for w in STYLE_WORDS {
+            if at + w.len() <= d.len() && std.bytes.eq(d[at..at + w.len()], w) {
+                next = at + w.len()
+                break
+            }
+        }
+        if next == at {
+            return false
+        }
+        at = next
+    }
+    true
+}
+
+/// The faces of a family, by its plain name. `sure` reads every file when the names of the files did not lead to it.
+pub fn FontStore.family(mut s: FontStore, name: str, sure: bool, mut out: Vec<u32>) needs { std.sys.Fs } {
+    out.clear()
+    s.list()
+    if !s.all_read {
+        for i in 0..s.files.len() {
+            if !s.files[i].read && named_like(s.files[i].stem, name, s.files[i].path.ends_with("c")) {
+                s.read_file(i)
+            }
+        }
+    }
+    s.of_family(name, mut out)
+    if out.len() == 0 && sure && !s.all_read {
+        s.read_all()
+        s.of_family(name, mut out)
+    }
+}
+
+priv fn FontStore.of_family(s: FontStore, name: str, mut out: Vec<u32>) {
+    for i in 0..s.faces.len() {
+        if s.faces[i].family == name {
+            out.push(i.to_u32())
+        }
+    }
+    if out.len() == 0 {
+        for i in 0..s.faces.len() {
+            if s.faces[i].other == name {
+                out.push(i.to_u32())
+            }
+        }
+    }
+}
+
+pub fn FontStore.read_all(mut s: FontStore) needs { std.sys.Fs } {
+    s.list()
+    if s.all_read {
+        return
+    }
+    s.all_read = true
+    for i in 0..s.files.len() {
+        if !s.files[i].read {
+            s.read_file(i)
+        }
+    }
+}
+
+/// Reads the names and the style of the faces in a file, and nothing else of it.
+pub fn FontStore.read_file(mut s: FontStore, i: u64) needs { std.sys.Fs } {
+    s.files[i].read = true
+    let .Ok(fd) = try std.sys.Fs.open(s.files[i].path, .Read) else { return }
+    let head = std.bytes.Bytes.new()
+    let small = std.bytes.Bytes.new()
+    // the directory of a font with sixty tables fits
+    let _ = try std.sys.Fs.read_at(fd, 0, 1024, mut head)
+    let count = face_count(head)
+    for index in 0..count {
+        let start: u64 = 0
+        if u32_at(head, 0) == tag("ttcf") {
+            start = face_offset(head, index)
+            small.clear()
+            let _ = try std.sys.Fs.read_at(fd, start, 1024, mut small)
+        }
+        let known = Known { file: i.to_u32(), index, family: "", other: "", full: "", postscript: "" }
+        let directory: [u8] = if start == 0 { head.view_of() } else { small.view_of() }
+        let names = find_table(directory, 0x6e616d65)
+        let os2 = find_table(directory, 0x4f532f32)
+        let fvar = find_table(directory, 0x66766172)
+        if names.len == 0 {
+            continue
+        }
+        let table = std.bytes.Bytes.new()
+        let _ = try std.sys.Fs.read_at(fd, names.at, if names.len > MOST_NAMES { MOST_NAMES } else { names.len }, mut table)
+        known.family = plain_text_name(table, 16)
+        known.other = plain_text_name(table, 1)
+        if known.family.len() == 0 {
+            known.family = known.other.clone()
+        }
+        known.full = plain_text_name(table, 4)
+        known.postscript = plain_text_name(table, 6)
+        table.clear()
+        let _ = try std.sys.Fs.read_at(fd, os2.at, if os2.len > 96 { 96 } else { os2.len }, mut table)
+        if table.len() >= 64 {
+            let weight = u16_at(table, 4)
+            weight = if weight == 0 { 400 } else if weight < 10 { weight * 100 } else { weight }
+            let selection = u16_at(table, 62)
+            // some old bold fonts call themselves regular in one of the two places
+            if selection & 0x20 != 0 && weight < 600 {
+                weight = 700
+            }
+            known.weight_low = weight
+            known.weight_high = weight
+            known.italic = selection & 1 != 0 || (u16_at(table, 0) >= 4 && selection & 0x200 != 0)
+            let width = u16_at(table, 6)
+            if width >= 1 && width <= 9 {
+                known.stretch_low = STRETCHES[width.to_u64() - 1].to_u32()
+                known.stretch_high = known.stretch_low
+            }
+        }
+        if fvar.len >= 16 {
+            table.clear()
+            let _ = try std.sys.Fs.read_at(fd, fvar.at, if fvar.len > 1024 { 1024 } else { fvar.len }, mut table)
+            for a in 0..u16_at(table, 8).to_u64() {
+                let axis = u16_at(table, 4).to_u64() + 20 * a
+                let low = u32_at(table, axis + 4).to_i32() / 65536
+                let high = u32_at(table, axis + 12).to_i32() / 65536
+                if low <= 0 || high < low {
+                    continue
+                }
+                if u32_at(table, axis) == 0x77676874 {
+                    known.weight_low = low.to_u32()
+                    known.weight_high = high.to_u32()
+                } else if u32_at(table, axis) == 0x77647468 {
+                    known.stretch_low = low.to_u32()
+                    known.stretch_high = high.to_u32()
+                }
+            }
+        }
+        s.faces.push(known)
+    }
+    std.sys.Fs.close_quiet(move fd)
+}
+
+pub fn find_table(d: [u8], name: u32) -> Table {
+    for i in 0..u16_at(d, 4).to_u64() {
+        if u32_at(d, 12 + 16 * i) == name {
+            return Table { at: u32_at(d, 20 + 16 * i).to_u64(), len: u32_at(d, 24 + 16 * i).to_u64() }
+        }
+    }
+    Table {}
+}
+
+/// A name out of a `name` table that stands alone.
+priv fn plain_text_name(table: [u8], id: u32) -> str {
+    let text: Vec<u8> = []
+    let f = Face { name: Table { at: 0, len: table.len() } }
+    if f.name_text(table, id, mut text) { plain_name(text) } else { "" }
+}
+
+/// Of the faces `among`, the one that CSS picks for a style (CSS Fonts 4, section 5.2): width first, then slope, then weight.
+pub fn FontStore.closest(s: FontStore, among: [u32], weight: u32, stretch: u32, italic: bool) -> Option<u32> {
+    let best: Option<u32> = .None
+    let least: u32 = 0xffffffff
+    for i in among {
+        let f = s.faces[i.to_u64()]
+        if f.failed {
+            continue
+        }
+        let score = 1_000_000 * stretch_distance(f.stretch_low, f.stretch_high, stretch) + (if f.italic == italic { 0 } else { 100_000 }) + weight_distance(f.weight_low, f.weight_high, weight)
+        if score < least {
+            least = score
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// How far a range of widths is from the wanted one: narrower ones come first for a narrow or normal wish, wider ones for a wide one.
+pub fn stretch_distance(low: u32, high: u32, want: u32) -> u32 {
+    if want >= low && want <= high {
+        0
+    } else if want <= 100 {
+        if high < want { want - high } else { 1000 + low - want }
+    } else if low > want {
+        low - want
+    } else {
+        1000 + want - high
+    }
+}
+
+/// How far a range of weights is from the wanted one, below 100,000. From 400 to 500 the weights up to 500 come first, then lighter
+/// ones, then bolder ones; a light wish goes down first and a bold one up.
+pub fn weight_distance(low: u32, high: u32, want: u32) -> u32 {
+    if want >= low && want <= high {
+        return 0
+    }
+    if want >= 400 && want <= 500 {
+        if low > want && low <= 500 {
+            return low - want
+        }
+        return if high < want { 1000 + want - high } else { 3000 + low - want }
+    }
+    if want < 400 {
+        return if high < want { want - high } else { 2000 + low - want }
+    }
+    if low > want { low - want } else { 2000 + want - high }
+}

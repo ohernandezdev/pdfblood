@@ -1,0 +1,825 @@
+// Block layout: boxes under each other, margins that collapse, floats, and where pages end (CSS 2.2 chapters 8 to 10, CSS
+// Fragmentation 3 and 4).
+//
+// Margins. The top edge of a block is where its margin has collapsed with those of its first children, and of what follows
+// when these are empty. So before a block is placed `top_margin` looks ahead; inside, the first children then begin at 0.
+//
+// Pages. A child whose first content does not fit answers with `l.push`. The parent moves it to the next page when something
+// stands before it, else it passes the question on, so that a box never leaves an empty beginning behind.
+namespace pdfblood.html
+
+/// Where a block lies in the flow it takes part in.
+@derive(Copy)
+pub struct Within {
+    /// In `Layout.flows`.
+    flow: u64
+    /// Of its border box, against the root of the flow.
+    x: f64
+    y: f64
+    /// Its place already holds the margins of its first children.
+    joined: bool
+}
+
+@derive(Copy)
+pub struct BlockOut {
+    frag: u32 = 0
+    /// Margins at its bottom that are still open.
+    end: Margin = Margin {}
+    /// It is empty, and the margins above and below meet through it.
+    through: bool = false
+}
+
+@derive(Copy)
+pub struct FlowState {
+    /// The bottom of the last box, against the top of the content box.
+    y: f64 = 0.0
+    margin: Margin = Margin {}
+    /// Nothing stands between here and the top edge of the box.
+    top: bool = false
+    /// The last box in the flow, and where it began on the strip.
+    before: u32 = 0
+    before_y: f64 = 0.0
+    base: f64 = -1.0e30
+    base_last: f64 = -1.0e30
+}
+
+/// A place where the page may end, to come back to.
+@derive(Copy)
+priv struct BreakPlace {
+    child: u32
+    state: FlowState
+    stack: u64
+    floats: u64
+    y: f64
+}
+
+// ---------------------------------------------------------------- margins ahead
+
+pub fn Layout.is_flow_block(l: Layout, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    box.kind == .Block && box.flags & LAY_ROOT == 0
+}
+
+/// The height of a box does not follow its content, or cannot be less than something.
+pub fn Layout.has_height(l: Layout, s: Styles, b: u32) -> bool {
+    let st = l.style(s, b)
+    if st.box == 0 {
+        return false
+    }
+    let box = s.box(st)
+    let h = box.height
+    let m = box.min_height
+    let own = h.kind == .Fixed && h.part == 0.0 && h.px > 0.0
+    own || m.kind == .Fixed && m.part == 0.0 && m.px > 0.0 || box.ratio > 0.0
+}
+
+/// The width of the content of a block of the flow, when its parent has `room`.
+pub fn Layout.inner_room(mut l: Layout, s: Styles, b: u32, room: f64) -> f64 {
+    let frame = l.frame(s, b, room)
+    std.f64.max(l.block_width(s, b, Ask { room }, frame) - frame.across(), 0.0)
+}
+
+/// The margins that meet at the top edge of `b`, its own included.
+pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bool) -> TopMargin {
+    let i = b.to_u64()
+    if l.tops[i].room == room {
+        return l.tops[i]
+    }
+    let box = l.boxes[i]
+    let st = s.list[box.style.to_u64()]
+    let m = plain_margins(s, st, room)
+    let out = TopMargin { margin: Margin {}.with(m.top), lead: Margin {}.with(m.top), through: false, room }
+    if l.is_flow_block(b) {
+        let frame = l.frame(s, b, room)
+        if frame.top() == 0.0 {
+            let empty = box.para == 0
+            if empty && box.first != 0 {
+                let inner = if st.box == 0 { room } else { l.inner_room(s, b, room) }
+                let c = box.first
+                let seen = floats
+                while c != 0 {
+                    let child = l.boxes[c.to_u64()]
+                    if child.flags & (LAY_FLOAT | LAY_OUT) != 0 {
+                        seen = seen || child.flags & LAY_FLOAT != 0
+                    } else {
+                        if seen && s.list[child.style.to_u64()].clear != .None {
+                            // it goes below the float, and its margin with it
+                            empty = false
+                            break
+                        }
+                        let next = l.top_margin(s, c, inner, seen)
+                        out.margin = out.margin.and(next.margin)
+                        if !next.through {
+                            empty = false
+                            break
+                        }
+                    }
+                    c = child.next
+                }
+            }
+            if empty && frame.down() == 0.0 && !l.has_height(s, b) && box.extra == 0 {
+                out.through = true
+                out.lead = out.margin
+                out.margin = out.margin.with(m.bottom)
+            }
+        }
+    }
+    if box.flags & LAY_CLEARS == 0 {
+        // with a `clear` inside, the answer depends on the floats before it
+        l.tops[i] = out
+    }
+    out
+}
+
+// ---------------------------------------------------------------- widths and places
+
+/// The width of the border box of a block.
+pub fn Layout.block_width(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> f64 {
+    if is_set(ask.w) {
+        return std.f64.max(ask.w, frame.across())
+    }
+    let st = l.style(s, b)
+    let w = UNSET
+    if st.box != 0 {
+        w = l.asked_width(s, b, s.box(st).width, ask.room, frame)
+        if !is_set(w) && s.box(st).ratio > 0.0 {
+            let h = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
+            if is_set(h) {
+                w = l.across_ratio(s, st, h, frame)
+            }
+        }
+    }
+    if !is_set(w) {
+        let m = plain_margins(s, st, ask.room)
+        w = ask.room - m.across()
+        if ask.shrink {
+            let c = l.content_widths(s, b)
+            w = std.f64.max(c.least, std.f64.min(c.most, w))
+        }
+    }
+    l.clamp_width(s, b, w, ask.room, frame)
+}
+
+/// The width that `aspect-ratio` gives to the height `h`, both of the border box.
+pub fn Layout.across_ratio(l: Layout, s: Styles, st: Style, h: f64, frame: Frame) -> f64 {
+    let r = s.box(st).ratio.to_f64()
+    snap(bounded(if s.box(st).border_box { h * r } else { (h - frame.down()) * r + frame.across() }))
+}
+
+pub fn Layout.down_ratio(l: Layout, s: Styles, st: Style, w: f64, frame: Frame) -> f64 {
+    let r = s.box(st).ratio.to_f64()
+    snap(bounded(if s.box(st).border_box { w / r } else { (w - frame.across()) / r + frame.down() }))
+}
+
+/// The left edge of a border box of width `w` in a containing block of width `room`. `align` is of the text of that block: the
+/// `align` attribute of HTML moves blocks too.
+pub fn place_across(s: Styles, st: Style, w: f64, room: f64, rtl: bool, align: TextAlign) -> f64 {
+    let m = margins_of(s, st, room)
+    let free = room - w - or_zero(m.left) - or_zero(m.right)
+    if is_set(m.left) && is_set(m.right) && align is .BlockLeft | .BlockCenter | .BlockRight {
+        return m.left + if align == .BlockLeft || free < 0.0 { 0.0 } else if align == .BlockRight { free } else { snap(free / 2.0) }
+    }
+    if !is_set(m.left) && !is_set(m.right) {
+        if free > 0.0 { snap(free / 2.0) } else if rtl { free } else { 0.0 }
+    } else if !is_set(m.left) {
+        if free > 0.0 || rtl { free } else { 0.0 }
+    } else if rtl && is_set(m.right) {
+        room - m.right - w
+    } else {
+        m.left
+    }
+}
+
+// ---------------------------------------------------------------- floats
+
+/// The room between floats for something of height `h` at `y`, within `x0` and `x1`.
+pub fn Flow.slot(f: Flow, y: f64, h: f64, x0: f64, x1: f64) -> (f64, f64) {
+    let low = x0
+    let high = x1
+    let end = y + std.f64.max(h, 0.02)
+    for i in f.done..f.list.len() {
+        let p = f.list[i]
+        if p.y1 > y + CLOSE && p.y0 < end - CLOSE {
+            if p.left {
+                low = std.f64.max(low, p.x1)
+            } else {
+                high = std.f64.min(high, p.x0)
+            }
+        }
+    }
+    (low, high)
+}
+
+/// The next place below `y` where a float ends; UNSET when none does.
+pub fn Flow.below(f: Flow, y: f64) -> f64 {
+    let out = UNSET
+    for i in f.done..f.list.len() {
+        let e = f.list[i].y1
+        if e > y + CLOSE && (!is_set(out) || e < out) {
+            out = e
+        }
+    }
+    out
+}
+
+/// Nothing that is still to come lies above `y`: floats that end before it are out of the way.
+pub fn Flow.pass(mut f: Flow, y: f64) {
+    while f.done < f.list.len() && f.list[f.done].y1 <= y + CLOSE {
+        f.done += 1
+    }
+}
+
+/// Where a box that clears must not begin above; UNSET when it need not go down.
+pub fn Flow.cleared(f: Flow, c: Clear) -> f64 {
+    match c {
+        .None => UNSET
+        .Left => f.deepest_left
+        .Right => f.deepest_right
+        .Both => std.f64.max(f.deepest_left, f.deepest_right)
+    }
+}
+
+pub fn Flow.cut(mut f: Flow, count: u64) {
+    if f.list.len() <= count {
+        return
+    }
+    f.list.truncate(count)
+    f.done = 0
+    f.ceiling = 0.0
+    f.deepest_left = UNSET
+    f.deepest_right = UNSET
+    for p in f.list {
+        f.ceiling = std.f64.max(f.ceiling, p.y0)
+        if p.left {
+            f.deepest_left = std.f64.max(f.deepest_left, p.y1)
+        } else {
+            f.deepest_right = std.f64.max(f.deepest_right, p.y1)
+        }
+    }
+}
+
+/// A float that must stand in the content box `x0..x1` of the flow, not above `y`.
+@derive(Copy)
+pub struct FloatAsk {
+    box: u32
+    x0: f64
+    x1: f64
+    y: f64
+    /// With `strict`, it is placed only if it fits at `y` beside `used` pixels of a line.
+    strict: bool = false
+    used: f64 = 0.0
+}
+
+/// Places a float and puts it on the stack, `ox` and `oy` being the place of the flow's root against the box that gets it.
+/// False when it was not placed, with `strict`.
+pub fn Layout.place_float(mut l: Layout, s: Styles, at: FloatAsk, ask: Ask, flow: u64, strip: f64, ox: f64, oy: f64) -> bool {
+    let b = at.box
+    let st = l.style(s, b)
+    let room = at.x1 - at.x0
+    let m = plain_margins(s, st, room)
+    let first = Ask { room, tall: ask.tall, shrink: true }
+    let f = l.lay(s, b, first)
+    let w = l.wide(f) + m.across()
+    let h = l.high(f) + m.down()
+    let y = std.f64.max(at.y, l.flows[flow].ceiling)
+    let clear = l.flows[flow].cleared(st.clear)
+    if is_set(clear) {
+        y = std.f64.max(y, clear)
+    }
+    if at.strict && y > at.y + CLOSE {
+        return false
+    }
+    let left = st.float == .Left
+    let x = 0.0
+    loop {
+        let (low, high) = l.flows[flow].slot(y, h, at.x0, at.x1)
+        let free = low <= at.x0 && high >= at.x1
+        if w <= high - low - at.used + CLOSE || free && !at.strict {
+            x = if left { low } else { high - w }
+            break
+        }
+        if at.strict {
+            return false
+        }
+        let next = l.flows[flow].below(y)
+        if !is_set(next) {
+            x = if left { low } else { high - w }
+            break
+        }
+        y = next
+    }
+    if ask.paged {
+        // `strip` is where the root of the flow begins on the strip
+        let paged = Ask { paged: true, y: strip + y + m.top, inset: ask.inset, ..first }
+        let g = l.lay(s, b, paged)
+        if l.push {
+            l.push = false
+            let next = l.next_start(s, paged.y, ask.inset)
+            y = next - strip - m.top
+            g = l.lay(s, b, Ask { y: next, ..paged })
+            l.push = false
+        }
+        f = g
+        h = l.high(f) + m.down()
+    }
+    if w > 0.0 {
+        l.flows[flow].list.push(FloatPlace { left, x0: x, x1: x + w, y0: y, y1: y + h })
+    }
+    l.flows[flow].ceiling = std.f64.max(l.flows[flow].ceiling, y)
+    if left {
+        l.flows[flow].deepest_left = std.f64.max(l.flows[flow].deepest_left, y + h)
+    } else {
+        l.flows[flow].deepest_right = std.f64.max(l.flows[flow].deepest_right, y + h)
+    }
+    let moved = relative_shift(s, st, room, ask.tall, s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl)
+    l.put(f, x + m.left + ox + moved.w, y + m.top + oy + moved.h)
+    true
+}
+
+// ---------------------------------------------------------------- breaks between boxes
+
+/// The break asked for before or after a box, also by its first or last child, as they begin and end together.
+pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
+    let out = Break.Auto
+    let at = b
+    while at != 0 {
+        let box = l.boxes[at.to_u64()]
+        let st = s.list[box.style.to_u64()]
+        let own = if before { st.break_before } else { st.break_after }
+        // a forced break wins over one that is to be avoided
+        if own is .Page | .Left | .Right {
+            return own
+        }
+        if own == .Avoid {
+            out = .Avoid
+        }
+        if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
+            break
+        }
+        let next: u32 = 0
+        let c = box.first
+        while c != 0 {
+            if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+                next = c
+                if before {
+                    break
+                }
+            }
+            c = l.boxes[c.to_u64()].next
+        }
+        at = next
+    }
+    out
+}
+
+/// The name of the page on which a box begins or ends; `around` is that of its parent.
+pub fn Layout.edge_name(l: Layout, s: Styles, b: u32, before: bool) -> u32 {
+    let name: u32 = 0
+    let at = b
+    while at != 0 {
+        let box = l.boxes[at.to_u64()]
+        let st = s.list[box.style.to_u64()]
+        if st.page != 0 {
+            name = st.page
+        }
+        if box.kind != .Block {
+            break
+        }
+        let next: u32 = 0
+        let c = box.first
+        while c != 0 {
+            if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+                next = c
+                if before {
+                    break
+                }
+            }
+            c = l.boxes[c.to_u64()].next
+        }
+        at = next
+    }
+    if name == 0 {
+        let up = l.boxes[b.to_u64()].parent
+        while up != 0 && name == 0 {
+            name = s.list[l.boxes[up.to_u64()].style.to_u64()].page
+            up = l.boxes[up.to_u64()].parent
+        }
+    }
+    name
+}
+
+/// The name of the first page.
+pub fn Layout.first_name(l: Layout, s: Styles, root: u32) -> u32 {
+    if l.names { l.edge_name(s, root, true) } else { 0 }
+}
+
+/// What the break between two boxes that follow each other must be. A new page name forces one too.
+pub fn Layout.break_between(l: Layout, s: Styles, a: u32, b: u32) -> Break {
+    let after = l.edge_break(s, a, false)
+    let before = l.edge_break(s, b, true)
+    if before is .Page | .Left | .Right {
+        before
+    } else if after is .Page | .Left | .Right {
+        after
+    } else if l.names && l.edge_name(s, a, false) != l.edge_name(s, b, true) {
+        Break.Page
+    } else if before == .Avoid || after == .Avoid {
+        Break.Avoid
+    } else {
+        Break.Auto
+    }
+}
+
+// ---------------------------------------------------------------- blocks
+
+/// A block container with its lines or its children.
+pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) -> BlockOut {
+    let box = l.boxes[b.to_u64()]
+    let st = s.list[box.style.to_u64()]
+    let frame = l.frame(s, b, ask.room)
+    let root = box.flags & LAY_ROOT != 0
+    if ask.paged && st.break_inside == .Avoid && !root && box.flags & LAY_FORCED == 0 && !l.starts_page(s, ask.y, ask.inset) {
+        // in one piece if that fits, else on the next page
+        let floats = l.flows[within.flow].list.len()
+        let out = l.block(s, b, Ask { paged: false, ..ask }, within)
+        if ask.y + l.high(out.frag) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+            return out
+        }
+        l.flows[within.flow].cut(floats)
+        l.push = true
+        return BlockOut {}
+    }
+    let w = l.block_width(s, b, ask, frame)
+    let room = std.f64.max(w - frame.across(), 0.0)
+    let asked = l.own_height(s, b, ask, frame)
+    let by_ratio = false
+    if !is_set(asked) && st.box != 0 && s.box(st).ratio > 0.0 {
+        asked = l.down_ratio(s, st, w, frame)
+        by_ratio = true
+    }
+    // what percentages of the children are of
+    let tall = if is_set(asked) && (ask.firm || !is_set(ask.h)) { l.clamp_height(s, b, asked, ask.tall, frame) - frame.down() } else { UNSET }
+    if is_set(ask.h) && ask.firm {
+        tall = std.f64.max(ask.h - frame.down(), 0.0)
+    }
+    let mark = l.stack.len()
+    let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
+    let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
+    let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
+    if box.para != 0 {
+        let out = l.lines(s, b, box.para, inside, inner, frame, ask.y)
+        if l.push {
+            l.stack.truncate(mark)
+            return BlockOut {}
+        }
+        state = FlowState { y: out.h, base: out.base, base_last: out.base_last }
+    } else if box.first != 0 {
+        state = l.children(s, b, inside, inner, frame, ask.y, state)
+        if l.push {
+            l.stack.truncate(mark)
+            return BlockOut {}
+        }
+    }
+    let y = state.y
+    let end = state.margin
+    // the margin of the last child leaves through the bottom edge when nothing holds it
+    let open = !root && frame.border.bottom + frame.padding.bottom == 0.0 && !is_set(asked)
+    if state.top {
+        y = 0.0
+    }
+    // the margin at the end makes no page of its own
+    let open_end = !state.top && !is_set(asked) && frame.border.bottom + frame.padding.bottom == 0.0
+    if !open && !state.top {
+        y = std.f64.max(y + end.sum(), 0.0)
+    }
+    if root {
+        l.tail = if open_end { std.f64.max(end.sum(), 0.0) } else { 0.0 }
+        let f = l.flows[within.flow]
+        y = std.f64.max(y, std.f64.max(f.deepest_left, f.deepest_right) - frame.top())
+    }
+    let content = y + frame.down()
+    let h = l.clamp_height(s, b, if is_set(asked) && !(by_ratio && content > asked && s.box(st).min_height.kind == .Auto && st.overflow_y == .Visible) { asked } else { content }, ask.tall, frame)
+    if is_set(ask.h) {
+        h = std.f64.max(ask.h, frame.down())
+    }
+    if box.extra != 0 && box.kind == .Block {
+        l.put_marker(s, b, box.extra, frame, frame.left() + room, state)
+        h = std.f64.max(h, if is_set(asked) { 0.0 } else { l.marker_line(s, b, frame, state) })
+    }
+    let out = BlockOut {}
+    if !root {
+        let m = plain_margins(s, st, ask.room)
+        if open && h <= content + CLOSE {
+            out.end = end.with(m.bottom)
+            out.through = state.top && h <= CLOSE && frame.top() == 0.0 && box.para == 0 && box.extra == 0
+        } else {
+            out.end = Margin {}.with(m.bottom)
+        }
+        if state.top && !out.through && open && h <= content + CLOSE && frame.top() == 0.0 {
+            // the margins of its empty children have met its top already
+            out.end = Margin {}.with(m.bottom)
+        }
+    }
+    if box.para == 0 && box.first == 0 && !root && within.joined && h <= CLOSE && frame.down() == 0.0 && box.extra == 0 {
+        out.through = true
+    }
+    let broken = ask.paged && (l.any_broken(mark) || h > 0.0 && ask.y + h > l.page_end(s, ask.y, 0) + CLOSE)
+    out.frag = l.close(mark, Frag {
+        kind: .Box,
+        flags: if broken { FRAG_BROKEN } else { 0 },
+        of: b,
+        w: w.to_f32(),
+        h,
+        base: state.base.to_f32(),
+        base_last: state.base_last.to_f32(),
+    })
+    out
+}
+
+/// The children of a block container, one below the other. `strip` is where its border box begins on the strip.
+pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within, frame: Frame, strip: f64, start: FlowState) -> FlowState {
+    let state = start
+    let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
+    let align = s.texts[l.boxes[b.to_u64()].text.to_u64()].align
+    let flow = within.flow
+    let place = BreakPlace { child: 0, state, stack: 0, floats: 0, y: 0.0 }
+    // set when a child must begin a page: where
+    let forced_y = UNSET
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        let st = s.list[box.style.to_u64()]
+        if box.flags & LAY_OUT != 0 {
+            let y = if state.top { 0.0 } else { state.y + state.margin.sum() }
+            let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+            l.put(f, frame.left() + if rtl { ask.room } else { 0.0 }, frame.top() + y)
+            c = box.next
+            continue
+        }
+        if box.flags & LAY_FLOAT != 0 {
+            let y = if state.top { 0.0 } else { state.y + state.margin.sum() }
+            let at = FloatAsk { box: c, x0: within.x, x1: within.x + ask.room, y: within.y + y }
+            let _ = l.place_float(s, at, ask, flow, strip + frame.top() - within.y, frame.left() - within.x, frame.top() - within.y)
+            c = box.next
+            continue
+        }
+        l.work += 1
+        // where it would begin
+        let top = l.top_margin(s, c, ask.room, l.flows[flow].list.len() > l.flows[flow].done)
+        let y = 0.0
+        let fresh = false
+        if is_set(forced_y) {
+            y = forced_y
+            forced_y = UNSET
+            fresh = true
+            state.margin = Margin {}
+            state.top = false
+        } else {
+            if ask.paged && state.before != 0 && (box.flags & LAY_FORCED != 0 || l.boxes[state.before.to_u64()].flags & LAY_FORCED != 0 || l.names) {
+                let kind = l.break_between(s, state.before, c)
+                if kind is .Page | .Left | .Right {
+                    let here = ask.y + state.y
+                    // at the top of a page nothing more is needed, but on the first one
+                    let clean = l.sheet_at(s, here) > 0 && l.starts_page(s, here, ask.inset)
+                    let name = if l.names { l.edge_name(s, c, true) } else { 0 }
+                    let to = l.force_page(s, here, clean, kind, name, ask.inset)
+                    state.y = to - ask.y
+                    state.margin = Margin {}
+                    state.top = false
+                    place.child = 0
+                }
+            }
+            y = if state.top { 0.0 } else { state.y + state.margin.and(if top.through { top.lead } else { top.margin }).sum() }
+            if st.clear != .None {
+                let line = l.flows[flow].cleared(st.clear)
+                if is_set(line) && line - within.y > y + CLOSE {
+                    y = line - within.y
+                    fresh = true
+                    state.top = false
+                }
+            }
+            if ask.paged && ask.inset != 0 && ask.y + y < l.page_start(s, ask.y + y, ask.inset) - CLOSE {
+                // under the head of a table around, which stands at the top of the page
+                y = l.page_start(s, ask.y + y, ask.inset) - ask.y
+                fresh = true
+            }
+            if ask.paged && !state.top && !fresh && y > state.y + CLOSE {
+                // a margin does not reach over the end of a page
+                let here = ask.y + state.y
+                if l.sheet_at(s, here) != l.sheet_at(s, ask.y + y) || ask.y + y >= l.page_end(s, here, ask.inset) - CLOSE {
+                    if state.before != 0 || l.starts_page(s, strip, ask.inset) {
+                        y = l.next_start(s, here, ask.inset) - ask.y
+                        if l.starts_page(s, here, ask.inset) && state.before != 0 && l.sheet_at(s, state.before_y) != l.sheet_at(s, here) {
+                            y = state.y
+                        }
+                        fresh = true
+                    }
+                }
+            }
+        }
+        let floats = l.flows[flow].list.len()
+        if ask.paged && state.before != 0 && !(l.break_between(s, state.before, c) == .Avoid) {
+            place = BreakPlace { child: c, state, stack: l.stack.len(), floats, y: ask.y + y }
+        }
+        let joined = state.top || !fresh || top.through
+        let out = BlockOut {}
+        let x = 0.0
+        let tries: u64 = 0
+        let rewound = false
+        loop {
+            let child_strip = ask.y + y
+            let room = ask.room
+            if ask.follows && ask.paged {
+                room = std.f64.max(room + l.sheets[l.sheet_at(s, child_strip)].width - l.sheets[l.sheet_at(s, strip)].width, 0.0)
+            }
+            let child = Ask { room, tall: ask.tall, paged: ask.paged, y: child_strip, inset: ask.inset, follows: ask.follows }
+            if box.flags & LAY_ROOT != 0 {
+                let set = l.beside_floats(s, c, child, within, y, rtl, align)
+                out = BlockOut { frag: set.frag, end: Margin {}.with(plain_margins(s, st, ask.room).bottom) }
+                x = set.x
+                y = set.y
+            } else {
+                let frame_c = l.frame(s, c, room)
+                let w = l.block_width(s, c, child, frame_c)
+                x = place_across(s, st, w, room, rtl, align)
+                out = l.block(s, c, child, Within { flow, x: within.x + x, y: within.y + y, joined: true })
+            }
+            if !l.push {
+                break
+            }
+            // its first content wants the next page
+            l.push = false
+            l.flows[flow].cut(floats)
+            tries += 1
+            let page = l.sheet_at(s, ask.y + y)
+            let own_start = l.starts_page(s, strip, ask.inset)
+            if tries < 2 && state.before == 0 && !own_start {
+                l.push = true
+                return state
+            }
+            if tries < 2 && state.before != 0 && l.break_between(s, state.before, c) == .Avoid {
+                if place.child != 0 && l.sheet_at(s, place.y) == page && !l.starts_page(s, place.y, ask.inset) {
+                    rewound = true
+                    break
+                }
+                if !own_start && l.sheet_at(s, strip) == page {
+                    l.push = true
+                    return state
+                }
+            }
+            y = l.next_start(s, ask.y + y, ask.inset) - ask.y
+            state.top = false
+        }
+        if rewound {
+            // back to the last place where the page may end
+            forced_y = l.next_start(s, place.y, ask.inset) - ask.y
+            state = place.state
+            l.stack.truncate(place.stack)
+            l.flows[flow].cut(place.floats)
+            c = place.child
+            place.child = 0
+            continue
+        }
+        let moved = relative_shift(s, st, ask.room, ask.tall, rtl)
+        l.put(out.frag, frame.left() + x + moved.w, frame.top() + y + moved.h)
+        let f = l.frags[out.frag.to_u64()]
+        if out.through && top.through {
+            // nothing of it stands between what is above and below
+            state.margin = state.margin.and(top.margin)
+            if fresh {
+                state.y = y
+                state.margin = out.end
+                state.top = false
+            }
+        } else {
+            state.y = y + f.h
+            state.margin = out.end
+            state.top = false
+        }
+        state.before = c
+        state.before_y = ask.y + y
+        if is_set(f.base.to_f64()) {
+            let base = frame.top() + y + f.base.to_f64()
+            if !is_set(state.base) {
+                state.base = base
+            }
+            state.base_last = frame.top() + y + f.base_last.to_f64()
+        }
+        if floats == l.flows[flow].list.len() {
+            l.flows[flow].pass(within.y + y)
+        }
+        c = box.next
+    }
+    state
+}
+
+@derive(Copy)
+pub struct SetDown {
+    frag: u32
+    x: f64
+    y: f64
+}
+
+/// A box with a flow of its own, among the children of a block: beside the floats if there is room, else below them.
+pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: Within, y: f64, rtl: bool, align: TextAlign) -> SetDown {
+    let st = l.style(s, c)
+    let kind = l.boxes[c.to_u64()].kind
+    let shrinks = kind is .Table
+    let strip = ask.y - y
+    let at = y
+    let flow = within.flow
+    loop {
+        let (low, high) = l.flows[flow].slot(within.y + at, 0.0, within.x, within.x + ask.room)
+        let own = Ask { shrink: shrinks, y: strip + at, ..ask }
+        if low <= within.x && high >= within.x + ask.room {
+            let f = l.lay(s, c, own)
+            if l.push {
+                return SetDown { frag: 0, x: 0.0, y: at }
+            }
+            return SetDown { frag: f, x: place_across(s, st, l.wide(f), ask.room, rtl, align), y: at }
+        }
+        let m = plain_margins(s, st, ask.room)
+        // margins may lie under a float, the border box may not
+        let x0 = std.f64.max(low - within.x, m.left)
+        let x1 = std.f64.min(high - within.x, ask.room - m.right)
+        let frame = l.frame(s, c, ask.room)
+        let width = st.box != 0 && !(s.box(st).width.kind == .Auto) || kind == .Picture
+        let f: u32 = 0
+        let fits = true
+        if width || shrinks {
+            f = l.lay(s, c, if width { own } else { Ask { room: std.f64.max(x1 - x0, 0.0) + m.across(), ..own } })
+            fits = l.push || l.wide(f) <= x1 - x0 + CLOSE
+        } else {
+            let w = l.clamp_width(s, c, std.f64.max(x1 - x0, 0.0), ask.room, frame)
+            fits = w <= x1 - x0 + CLOSE && l.content_widths(s, c).least <= x1 - x0 + CLOSE
+            if fits {
+                f = l.lay(s, c, Ask { w, ..own })
+            }
+        }
+        if l.push {
+            return SetDown { frag: 0, x: 0.0, y: at }
+        }
+        if fits {
+            let (low2, high2) = l.flows[flow].slot(within.y + at, l.high(f), within.x, within.x + ask.room)
+            let left = std.f64.max(low2 - within.x, m.left)
+            let right = std.f64.min(high2 - within.x, ask.room - m.right)
+            if l.wide(f) <= right - left + CLOSE {
+                let free = right - left - l.wide(f)
+                let auto = margins_of(s, st, ask.room)
+                let x = if !is_set(auto.left) && !is_set(auto.right) { left + snap(free / 2.0) } else if !is_set(auto.left) || rtl { right - l.wide(f) } else { left }
+                return SetDown { frag: f, x, y: at }
+            }
+        }
+        let next = l.flows[flow].below(within.y + at)
+        if !is_set(next) {
+            let g = l.lay(s, c, own)
+            return SetDown { frag: g, x: place_across(s, st, l.wide(g), ask.room, rtl, align), y: at }
+        }
+        at = next - within.y
+    }
+}
+
+// ---------------------------------------------------------------- list markers
+
+/// Puts the marker of a list item beside its first line.
+pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: Frame, right: f64, state: FlowState) {
+    let st = l.style(s, marker)
+    let face = l.faces[st.text.to_u64()]
+    let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
+    let line = l.faces[l.boxes[b.to_u64()].text.to_u64()]
+    let base = if is_set(state.base) { state.base } else { frame.top() + line.above }
+    let f: u32 = 0
+    let x = 0.0
+    let w = 0.0
+    if st.bullet != .None {
+        w = bullet_size(face)
+        f = l.close(l.stack.len(), Frag { kind: .Box, of: marker, w: w.to_f32(), h: w })
+        // as far from the text as browsers put it
+        x = 0.0 - std.f64.floor(face.ascent * 2.0 / 3.0) - 7.0
+        l.put(f, if rtl { right - x - w } else { frame.left() + x }, base - face.ascent + bullet_top(face))
+        return
+    }
+    f = l.lay(s, marker, Ask { room: 0.0, w: l.content_widths(s, marker).most })
+    w = l.wide(f)
+    x = 0.0 - w
+    let own = l.frags[f.to_u64()].base.to_f64()
+    l.put(f, if rtl { right } else { frame.left() + x }, base - if is_set(own) { own } else { face.above })
+}
+
+/// The size of a disc, circle or square, and how far it lies below the top of the letters, as browsers draw them.
+pub fn bullet_size(face: LineFont) -> f64 {
+    std.f64.floor((std.f64.floor(face.ascent * 2.0 / 3.0) + 1.0) / 2.0)
+}
+
+pub fn bullet_top(face: LineFont) -> f64 {
+    std.f64.floor(3.0 * (face.ascent - std.f64.floor(face.ascent * 2.0 / 3.0)) / 2.0)
+}
+
+/// An item with nothing but a marker is as high as its line.
+pub fn Layout.marker_line(l: Layout, s: Styles, b: u32, frame: Frame, state: FlowState) -> f64 {
+    if is_set(state.base) {
+        0.0
+    } else {
+        l.faces[l.boxes[b.to_u64()].text.to_u64()].line + frame.down()
+    }
+}

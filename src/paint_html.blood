@@ -1,6 +1,499 @@
 // Painting: from pages of placed fragments to a PDF.
+//
+// A page is painted in CSS pixels with y pointing down, as layout gives them; one matrix at its start turns them into the
+// points of PDF. Fonts, pictures and graphics states are kept for the whole document and written once.
 namespace pdfblood.html
 
-/// Writes the PDF. `out` gives way to the writer of the engine when that is there.
-pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, mut out: std.bytes.Bytes, mut notes: Notes) needs { std.sys.Fs } {
+/// Points in a CSS pixel.
+const POINTS: f64 = 0.75
+
+/// A picture of `Images` or of a glyph as the PDF has it.
+@derive(Copy)
+pub struct Pictured {
+    key: u64
+    num: u32
+}
+
+pub struct Painter {
+    w: pdfblood.PdfWriter
+    ink: Ink = Ink {}
+    /// Content streams that wait while a layer inside them is painted.
+    waiting: Vec<Ink> = []
+    /// From the pixels of the page, or of the layer that is being painted, to its points.
+    page_matrix: pdfblood.Matrix = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    fonts: Vec<PdfFont> = []
+    /// For each font of the text interface, its place in `fonts` plus one.
+    font_of: Vec<u32> = []
+    /// Graphics states for opacity, by the two values.
+    alphas: Vec<(u32, u32)> = []
+    pictures: Vec<Pictured> = []
+    /// Inside a text object: where its line begins, and whether its matrix is set and slants.
+    in_text: bool = false
+    line_x: f32 = 0.0
+    line_y: f32 = 0.0
+    upright: bool = false
+    slanted: bool = false
+    /// The elements that have an `id`, in the order of those, once an SVG asks for one; and how many elements it may still paint.
+    ids: Vec<u32> = []
+    ids_ready: bool = false
+    svg_left: u64 = 0
+    /// Things that cannot be painted and were said.
+    said: Vec<str> = []
+}
+
+/// Writes the document into `w`, all but the end of the file: returns the numbers of the catalog and of the information
+/// dictionary for `PdfWriter.finish`. `after_page` is called when a page is complete, so that a large file can leave the memory.
+pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> (pdfblood.PdfWriter, u32, u32) needs { std.sys.Fs } {
+    let p = Painter { w }
+    let tree = p.w.reserve()
+    let numbers: Vec<u32> = []
+    for _ in pages.pages {
+        numbers.push(p.w.reserve())
+    }
+    let body: Vec<u8> = []
+    for i in 0..pages.pages.len() {
+        let page = pages.pages[i]
+        p.ink = Ink {}
+        p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS }
+        p.ink.transform(p.page_matrix)
+        let links: Vec<u8> = []
+        let layers: Vec<LayerKept> = []
+        for k in page.from.to_u64()..page.to.to_u64() {
+            p.item(doc, styles, images, loader, mut fonts, pages, k, numbers, mut links, mut layers, mut notes)
+        }
+        while layers.len() > 0 {
+            p.end_layer(mut layers)
+        }
+        p.end_text()
+        let content = p.w.reserve()
+        p.w.add_stream(content, [], p.ink.out.view_of())
+        body.clear()
+        pdfblood.put(mut body, "<</Type/Page/Parent")
+        pdfblood.put_ref(mut body, tree)
+        pdfblood.put(mut body, "/MediaBox[0 0")
+        put_short(mut body, page.width.to_f64() * POINTS, 2)
+        put_short(mut body, page.height.to_f64() * POINTS, 2)
+        pdfblood.put(mut body, "]/Resources")
+        p.ink.resources(mut body)
+        pdfblood.put(mut body, "/Contents")
+        pdfblood.put_ref(mut body, content)
+        if links.len() > 0 {
+            pdfblood.put(mut body, "/Annots[")
+            body.push_bytes(links.view_of())
+            pdfblood.put(mut body, "]")
+        }
+        pdfblood.put(mut body, ">>")
+        p.w.add(numbers[i], body)
+        after_page(mut p.w)
+    }
+    p.write_fonts(mut fonts, mut notes)
+    body.clear()
+    pdfblood.put(mut body, "<</Type/Pages/Count ${numbers.len()}/Kids[")
+    for n in numbers {
+        pdfblood.put_ref(mut body, n)
+    }
+    pdfblood.put(mut body, "]>>")
+    p.w.add(tree, body)
+    let outline = p.write_outline(doc, pages, numbers)
+    let catalog = p.w.reserve()
+    body.clear()
+    pdfblood.put(mut body, "<</Type/Catalog/Pages")
+    pdfblood.put_ref(mut body, tree)
+    if outline != 0 {
+        pdfblood.put(mut body, "/Outlines")
+        pdfblood.put_ref(mut body, outline)
+    }
+    if info.lang.len() > 0 {
+        pdfblood.put(mut body, "/Lang")
+        pdfblood.put_text(mut body, info.lang)
+    }
+    if info.title.len() > 0 {
+        // readers show the title in their window instead of the name of the file
+        pdfblood.put(mut body, "/ViewerPreferences<</DisplayDocTitle true>>")
+    }
+    pdfblood.put(mut body, ">>")
+    p.w.add(catalog, body)
+    let about = p.w.reserve()
+    body.clear()
+    pdfblood.put(mut body, "<</Producer(pdfblood)")
+    let keys: [str; 4] = ["/Title", "/Author", "/Subject", "/Keywords"]
+    for i in 0u64..4 {
+        let value: view str = if i == 0 { info.title } else if i == 1 { info.author } else if i == 2 { info.subject } else { info.keywords }
+        if value.len() > 0 {
+            pdfblood.put(mut body, keys[i])
+            pdfblood.put_text(mut body, value)
+        }
+    }
+    pdfblood.put(mut body, ">>")
+    p.w.add(about, body)
+    let Painter { w: done, .. } = move p
+    (done, catalog, about)
+}
+
+/// A clip or a layer that is open.
+@derive(Copy)
+pub struct LayerKept {
+    /// 0 for one that ends with a restored state; else the opacity, with the content painted apart.
+    opacity: f32
+    /// `Painter.page_matrix` outside.
+    matrix: pdfblood.Matrix
+}
+
+/// Says once that something cannot be painted.
+pub fn Painter.say(mut p: Painter, mut notes: Notes, text: str) {
+    if !p.said.contains(text) {
+        p.said.push(text.clone())
+        notes.add(.Unsupported, text, "", 0)
+    }
+}
+
+/// Paints item `k`.
+pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, k: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut layers: Vec<LayerKept>, mut notes: Notes) needs { std.sys.Fs } {
+    let item = pages.items[k]
+    if !(item is .Text { .. }) {
+        p.end_text()
+    }
+    match item {
+        .Box { rect, style, node, open, whole, before } => p.box(styles, images, loader, rect, style, open, whole, before, mut notes)
+        .Text { x, y, run, from, to, node } => p.text(styles, mut fonts, pages, x, y, pages.runs[run.to_u64()], from, to)
+        .Image { rect, image, style, node } => p.image(styles, images, loader, rect, image, style, mut notes)
+        .Svg { rect, node } => p.svg_element(doc, styles, images, loader, mut fonts, rect, node, mut notes)
+        .Line { x0, y0, x1, y1, width, style, color } => p.line(x0, y0, x1, y1, width, style, color)
+        .Clip { rect, style } => {
+            p.ink.save()
+            p.ink.rounded(p.padding_shape(styles, rect, styles.list[style.to_u64()]))
+            p.ink.clip(false)
+            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
+        }
+        .Layer { rect, style } => p.begin_layer(styles, rect, style, mut layers)
+        .End => p.end_layer(mut layers)
+        .Bullet { rect, shape, color, node } => p.bullet(rect, shape, color)
+        .Link { rect, target, node } => p.link(pages, rect, target, numbers, k, mut links)
+    }
+}
+
+pub fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u32, mut layers: Vec<LayerKept>) {
+    let s = styles.list[style.to_u64()]
+    let g = styles.ground(s)
+    p.ink.save()
+    let outside = p.page_matrix
+    if g.transform_count > 0 {
+        let ox = (rect.x + (styles.resolve(g.origin_x, rect.w) ?? 0.0)).to_f64()
+        let oy = (rect.y + (styles.resolve(g.origin_y, rect.h) ?? 0.0)).to_f64()
+        let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0 - ox, f: 0.0 - oy }
+        // the last function of the list is the first that a point goes through
+        let i = g.transforms.to_u64() + g.transform_count.to_u64()
+        while i > g.transforms.to_u64() {
+            i -= 1
+            m = m.then(match styles.transforms[i] {
+                .Matrix { a, b, c, d, e, f } => pdfblood.Matrix { a: a.to_f64(), b: b.to_f64(), c: c.to_f64(), d: d.to_f64(), e: e.to_f64(), f: f.to_f64() }
+                .Move { x, y } => pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (styles.resolve(x, rect.w) ?? 0.0).to_f64(), f: (styles.resolve(y, rect.h) ?? 0.0).to_f64() }
+            })
+        }
+        m = m.then(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: ox, f: oy })
+        p.ink.transform(m)
+        p.page_matrix = m.then(p.page_matrix)
+    }
+    if g.opacity < 1.0 {
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.waiting.push(outer)
+        // the form counts from its own origin
+        p.page_matrix = pdfblood.Matrix.identity()
+    }
+    layers.push(LayerKept { opacity: g.opacity, matrix: outside })
+}
+
+pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
+    if layers.len() == 0 {
+        return
+    }
+    p.end_text()
+    let layer = layers[layers.len() - 1]
+    layers.truncate(layers.len() - 1)
+    if layer.opacity < 1.0 && p.waiting.len() > 0 {
+        let form = p.form(std.mem.take(mut p.ink.out), true)
+        p.ink = p.waiting.pop() ?? Ink {}
+        p.alpha(layer.opacity, layer.opacity)
+        p.ink.name(.Object, form)
+        p.ink.word("Do")
+    }
+    p.ink.restore()
+    p.page_matrix = layer.matrix
+}
+
+/// Writes a content stream as a form, painted as one when `group`; the stream names what `p.ink` has named.
+pub fn Painter.form(mut p: Painter, content: Vec<u8>, group: bool) -> u32 {
+    let entries: Vec<u8> = []
+    // as large as a page can be, for a transformed layer may reach anywhere
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]")
+    if group {
+        pdfblood.put(mut entries, "/Group<</S/Transparency/CS/DeviceRGB>>")
+    }
+    pdfblood.put(mut entries, "/Resources")
+    p.ink.resources(mut entries)
+    let num = p.w.reserve()
+    p.w.add_stream(num, entries, content)
+    num
+}
+
+/// Sets the opacity of fills and strokes.
+pub fn Painter.alpha(mut p: Painter, fill: f32, stroke: f32) {
+    let a = (std.f32.clamp(fill, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    let b = (std.f32.clamp(stroke, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    if p.ink.state.fill_alpha == a && p.ink.state.stroke_alpha == b {
+        return
+    }
+    p.ink.state.fill_alpha = a
+    p.ink.state.stroke_alpha = b
+    let key = (a.to_u32() << 8) | b.to_u32()
+    let num: u32 = 0
+    for (k, n) in p.alphas {
+        if k == key {
+            num = n
+        }
+    }
+    if num == 0 {
+        num = p.w.reserve()
+        let body: Vec<u8> = []
+        pdfblood.put(mut body, "<</ca")
+        put_short(mut body, a.to_f64() / 255.0, 3)
+        pdfblood.put(mut body, "/CA")
+        put_short(mut body, b.to_f64() / 255.0, 3)
+        pdfblood.put(mut body, ">>")
+        p.w.add(num, body)
+        p.alphas.push((key, num))
+    }
+    p.ink.name(.State, num)
+    p.ink.word("gs")
+}
+
+/// Sets the colour of fills, and their opacity from its alpha.
+pub fn Painter.fill_color(mut p: Painter, color: u32) {
+    p.alpha((color & 255).to_f32() / 255.0, p.ink.state.stroke_alpha.to_f32() / 255.0)
+    if p.ink.state.fill >> 8 != color >> 8 {
+        p.ink.state.fill = color
+        p.ink.color(color, "g", "rg")
+    }
+}
+
+pub fn Painter.stroke_color(mut p: Painter, color: u32) {
+    p.alpha(p.ink.state.fill_alpha.to_f32() / 255.0, (color & 255).to_f32() / 255.0)
+    if p.ink.state.stroke >> 8 != color >> 8 {
+        p.ink.state.stroke = color
+        p.ink.color(color, "G", "RG")
+    }
+}
+
+pub fn Painter.bullet(mut p: Painter, rect: Rect, shape: Bullet, color: u32) {
+    let half = Rounded {
+        rect,
+        rx: [rect.w / 2.0, rect.w / 2.0, rect.w / 2.0, rect.w / 2.0],
+        ry: [rect.h / 2.0, rect.h / 2.0, rect.h / 2.0, rect.h / 2.0],
+    }
+    match shape {
+        .Square => {
+            p.fill_color(color)
+            p.ink.rectangle(rect)
+            p.ink.word("f")
+        }
+        .Disc => {
+            p.fill_color(color)
+            p.ink.rounded(half)
+            p.ink.word("f")
+        }
+        .Circle => {
+            p.stroke_color(color)
+            p.ink.line_width(1.0)
+            p.ink.dash([], 0.0)
+            // the line lies inside the box
+            let inner = Rounded { rect: Rect { x: rect.x + 0.5, y: rect.y + 0.5, w: rect.w - 1.0, h: rect.h - 1.0 }, ..half }
+            for i in 0u64..4 {
+                inner.rx[i] = inner.rect.w / 2.0
+                inner.ry[i] = inner.rect.h / 2.0
+            }
+            p.ink.rounded(inner)
+            p.ink.word("S")
+        }
+        .None => {}
+    }
+}
+
+// ---------------------------------------------------------------- links and bookmarks
+
+/// The height of a page of `pages` in points, and a place on it.
+priv fn put_place(mut out: Vec<u8>, pages: Pages, numbers: Vec<u32>, spot: Spot) {
+    let page = pages.pages[spot.page.to_u64()]
+    pdfblood.put(mut out, "[")
+    pdfblood.put_ref(mut out, numbers[spot.page.to_u64()])
+    pdfblood.put(mut out, "/XYZ")
+    put_short(mut out, spot.x.to_f64() * POINTS, 1)
+    put_short(mut out, (page.height - spot.y).to_f64() * POINTS, 1)
+    pdfblood.put(mut out, " 0]")
+}
+
+pub fn Painter.link(mut p: Painter, pages: Pages, rect: Rect, target: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
+    let t = pages.targets[target.to_u64()]
+    let page: u64 = 0
+    while page + 1 < pages.pages.len() && item >= pages.pages[page].to.to_u64() {
+        page += 1
+    }
+    let body: Vec<u8> = []
+    pdfblood.put(mut body, "<</Type/Annot/Subtype/Link/Border[0 0 0]/F 4/Rect[")
+    let height = pages.pages[page].height
+    put_short(mut body, rect.x.to_f64() * POINTS, 2)
+    put_short(mut body, (height - rect.y - rect.h).to_f64() * POINTS, 2)
+    put_short(mut body, (rect.x + rect.w).to_f64() * POINTS, 2)
+    put_short(mut body, (height - rect.y).to_f64() * POINTS, 2)
+    pdfblood.put(mut body, "]")
+    if t.url.len() > 0 {
+        pdfblood.put(mut body, "/A<</S/URI/URI")
+        pdfblood.put_string(mut body, ascii_url(t.url).view_of())
+        pdfblood.put(mut body, ">>")
+    } else {
+        let found: Option<Spot> = .None
+        for s in pages.spots {
+            if s.node == t.node {
+                found = .Some(s)
+                break
+            }
+        }
+        let .Some(spot) = found else { return }
+        pdfblood.put(mut body, "/Dest")
+        put_place(mut body, pages, numbers, spot)
+    }
+    pdfblood.put(mut body, ">>")
+    let num = p.w.reserve()
+    p.w.add(num, body)
+    pdfblood.put_ref(mut links, num)
+}
+
+/// An address with everything but plain ASCII written as `%XX`, as the standard wants it in a PDF.
+priv fn ascii_url(url: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(url) {
+        if c <= 0x20 || c >= 0x7f {
+            out.push('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// The words of an element, with blanks as one.
+priv fn words_of(doc: Doc, node: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = doc.node(node).first
+    let blank = false
+    while n != 0 {
+        let e = doc.node(n)
+        if e.kind == .Text {
+            for c in doc.text_of(n) {
+                if c == ' ' || (c >= 9 && c <= 13) {
+                    blank = out.len() > 0
+                } else {
+                    if blank {
+                        out.push_byte(' ')
+                        blank = false
+                    }
+                    out.push_byte(c)
+                }
+            }
+        } else if e.tag == TAG_BR {
+            blank = out.len() > 0
+        }
+        n = if e.first != 0 && e.tag != TAG_MARKER { e.first } else { doc.after(n, node) }
+        // a title is a line, not a chapter
+        if out.len() > 1000 {
+            break
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@derive(Copy)
+priv struct Bookmark {
+    num: u32
+    level: u8
+    parent: u32
+    prev: u32
+    next: u32
+    first: u32
+    last: u32
+    count: u32
+    spot: u32
+}
+
+/// Bookmarks from the headings. Returns the number of the outline, 0 when there are no headings.
+pub fn Painter.write_outline(mut p: Painter, doc: Doc, pages: Pages, numbers: Vec<u32>) -> u32 {
+    // entry 0 is the outline itself
+    let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0, spot: 0 }]
+    let titles: Vec<str> = [""]
+    let open: Vec<u32> = [0]
+    for i in 0..pages.spots.len() {
+        let s = pages.spots[i]
+        if s.level == 0 || s.page.to_u64() >= numbers.len() {
+            continue
+        }
+        let title = words_of(doc, s.node)
+        if title.len() == 0 {
+            continue
+        }
+        if marks.len() == 1 {
+            marks[0].num = p.w.reserve()
+        }
+        while open.len() > 1 && marks[open[open.len() - 1].to_u64()].level >= s.level {
+            open.truncate(open.len() - 1)
+        }
+        let parent = open[open.len() - 1]
+        let own = marks.len().to_u32()
+        let prev = marks[parent.to_u64()].last
+        marks.push(Bookmark { num: p.w.reserve(), level: s.level, parent, prev, next: 0, first: 0, last: 0, count: 0, spot: i.to_u32() })
+        titles.push(title)
+        if prev != 0 {
+            marks[prev.to_u64()].next = own
+        } else {
+            marks[parent.to_u64()].first = own
+        }
+        marks[parent.to_u64()].last = own
+        for o in open {
+            marks[o.to_u64()].count += 1
+        }
+        open.push(own)
+    }
+    if marks.len() == 1 {
+        return 0
+    }
+    let body: Vec<u8> = []
+    for i in 0..marks.len() {
+        let m = marks[i]
+        body.clear()
+        pdfblood.put(mut body, if i == 0 { "<</Type/Outlines" } else { "<</Title" })
+        if i > 0 {
+            pdfblood.put_text(mut body, titles[i])
+            pdfblood.put(mut body, "/Parent")
+            pdfblood.put_ref(mut body, marks[m.parent.to_u64()].num)
+            if m.prev != 0 {
+                pdfblood.put(mut body, "/Prev")
+                pdfblood.put_ref(mut body, marks[m.prev.to_u64()].num)
+            }
+            if m.next != 0 {
+                pdfblood.put(mut body, "/Next")
+                pdfblood.put_ref(mut body, marks[m.next.to_u64()].num)
+            }
+            pdfblood.put(mut body, "/Dest")
+            put_place(mut body, pages, numbers, pages.spots[m.spot.to_u64()])
+        }
+        if m.first != 0 {
+            pdfblood.put(mut body, "/First")
+            pdfblood.put_ref(mut body, marks[m.first.to_u64()].num)
+            pdfblood.put(mut body, "/Last")
+            pdfblood.put_ref(mut body, marks[m.last.to_u64()].num)
+            pdfblood.put(mut body, "/Count ${m.count}")
+        }
+        pdfblood.put(mut body, ">>")
+        p.w.add(m.num, body)
+    }
+    marks[0].num
 }

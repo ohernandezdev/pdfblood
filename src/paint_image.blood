@@ -1,0 +1,395 @@
+// Pictures in the PDF: PNG and JPEG, each stored once.
+//
+// A JPEG goes in as it is. So does a PNG without opacity: PDF knows its compression and its row filters. Only opacity has to be
+// taken apart from the colours, for PDF keeps it in a picture of its own.
+namespace pdfblood.html
+
+/// The content box of a picture with `object-fit` and `object-position`.
+pub fn Painter.image(mut p: Painter, styles: Styles, images: Images, loader: Loader, rect: Rect, image: u32, style: u32, mut notes: Notes) needs { std.sys.Fs } {
+    let s = styles.list[style.to_u64()]
+    if image == 0 || rect.w <= 0.0 || rect.h <= 0.0 || styles.text(s).hidden {
+        return
+    }
+    let g = styles.ground(s)
+    let own = images.size(image)
+    let place = fitted(styles, g, own, rect)
+    let shape = p.content_shape(styles, rect, s)
+    let cut = !shape.is_square() || place.x < rect.x - 0.01 || place.y < rect.y - 0.01 || place.w > rect.w + 0.01 || place.h > rect.h + 0.01
+    if cut {
+        p.ink.save()
+        p.ink.rounded(shape)
+        p.ink.clip(false)
+    }
+    p.picture(images, loader, image, place, mut notes)
+    if cut {
+        p.ink.restore()
+    }
+}
+
+priv fn fitted(styles: Styles, g: GroundStyle, own: ImageSize, rect: Rect) -> Rect {
+    let w = rect.w
+    let h = rect.h
+    if g.fit != .Fill && own.width > 0.0 && own.height > 0.0 {
+        let scale = if g.fit == .Contain {
+            std.f32.min(w / own.width, h / own.height)
+        } else if g.fit == .Cover {
+            std.f32.max(w / own.width, h / own.height)
+        } else if g.fit == .ScaleDown {
+            std.f32.min(1.0, std.f32.min(w / own.width, h / own.height))
+        } else {
+            1.0
+        }
+        w = own.width * scale
+        h = own.height * scale
+    }
+    Rect { x: rect.x + (styles.resolve(g.fit_x, rect.w - w) ?? 0.0), y: rect.y + (styles.resolve(g.fit_y, rect.h - h) ?? 0.0), w, h }
+}
+
+/// The content box with the corners that the border leaves it.
+priv fn Painter.content_shape(p: Painter, styles: Styles, rect: Rect, s: Style) -> Rounded {
+    let edge = styles.edge(s)
+    let sizes = styles.box(s).padding
+    let by: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0u64..4 {
+        by[i] = edge.width[i] + (styles.resolve(sizes[i], rect.w) ?? 0.0)
+    }
+    corners(styles, rect.outset(by), edge, 0).inside(by)
+}
+
+/// Paints a picture into a rectangle.
+pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, image: u32, r: Rect, mut notes: Notes) needs { std.sys.Fs } {
+    let i = image.to_u64()
+    if image == 0 || r.w <= 0.0 || r.h <= 0.0 {
+        return
+    }
+    let num: u32 = 0
+    let known = false
+    for k in p.pictures {
+        if k.key == i {
+            num = k.num
+            known = true
+        }
+    }
+    let d = loader.bytes(images.resources[i])
+    let turn: u32 = 1
+    if images.kinds[i] == .Jpeg && jpeg_head(d) is .Some(h) {
+        turn = h.turn
+    }
+    if !known {
+        if images.kinds[i] == .Png {
+            num = p.add_png(d)
+        } else if images.kinds[i] == .Jpeg {
+            num = p.add_jpeg(d)
+        }
+        if num == 0 {
+            notes.add(.Lost, "the picture ${loader.name(images.resources[i])} is damaged", "", 0)
+        }
+        p.pictures.push(Pictured { key: i, num })
+    }
+    if num != 0 {
+        p.alpha(1.0, 1.0)
+        p.draw(num, r, turn)
+    }
+}
+
+/// Draws an image object into a rectangle, turned as EXIF says.
+pub fn Painter.draw(mut p: Painter, num: u32, r: Rect, turn: u32) {
+    let x = r.x.to_f64()
+    let y = r.y.to_f64()
+    let w = r.w.to_f64()
+    let h = r.h.to_f64()
+    p.ink.save()
+    // the unit square of the picture has its origin at the lower left, and the page is upside down
+    let m = if turn == 2 {
+        pdfblood.Matrix { a: 0.0 - w, b: 0.0, c: 0.0, d: 0.0 - h, e: x + w, f: y + h }
+    } else if turn == 3 {
+        pdfblood.Matrix { a: 0.0 - w, b: 0.0, c: 0.0, d: h, e: x + w, f: y }
+    } else if turn == 4 {
+        pdfblood.Matrix { a: w, b: 0.0, c: 0.0, d: h, e: x, f: y }
+    } else if turn == 5 {
+        pdfblood.Matrix { a: 0.0, b: h, c: 0.0 - w, d: 0.0, e: x + w, f: y }
+    } else if turn == 6 {
+        pdfblood.Matrix { a: 0.0, b: h, c: w, d: 0.0, e: x, f: y }
+    } else if turn == 7 {
+        pdfblood.Matrix { a: 0.0, b: 0.0 - h, c: w, d: 0.0, e: x, f: y + h }
+    } else if turn == 8 {
+        pdfblood.Matrix { a: 0.0, b: 0.0 - h, c: 0.0 - w, d: 0.0, e: x + w, f: y + h }
+    } else {
+        pdfblood.Matrix { a: w, b: 0.0, c: 0.0, d: 0.0 - h, e: x, f: y + h }
+    }
+    p.ink.transform(m)
+    p.ink.name(.Object, num)
+    p.ink.word("Do")
+    p.ink.restore()
+}
+
+priv fn Painter.add_jpeg(mut p: Painter, d: [u8]) -> u32 {
+    let .Some(h) = jpeg_head(d) else { return 0 }
+    let space = if h.parts == 1 { "/DeviceGray" } else if h.parts == 3 { "/DeviceRGB" } else { "/DeviceCMYK" }
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/ColorSpace$space/BitsPerComponent 8/Filter/DCTDecode")
+    if h.parts == 4 && h.adobe {
+        pdfblood.put(mut entries, "/Decode[1 0 1 0 1 0 1 0]")
+    }
+    let num = p.w.reserve()
+    p.w.add_encoded(num, entries, d)
+    num
+}
+
+/// The chunks of a PNG that matter for its look.
+priv struct PngParts {
+    data: Vec<u8>
+    palette: Vec<u8>
+    clear: Vec<u8>
+}
+
+priv fn png_parts(d: [u8]) -> PngParts {
+    let parts = PngParts { data: [], palette: [], clear: [] }
+    let i: u64 = 8
+    while i + 12 <= d.len() {
+        let len = pdfblood.fonts.u32_at(d, i).to_u64()
+        let end = if len > d.len() - i - 8 { d.len() } else { i + 8 + len }
+        let name = d[i + 4..i + 8]
+        if std.bytes.eq(name, b"IDAT") {
+            parts.data.push_bytes(d[i + 8..end])
+        } else if std.bytes.eq(name, b"PLTE") {
+            parts.palette = d[i + 8..end].to_vec()
+        } else if std.bytes.eq(name, b"tRNS") {
+            parts.clear = d[i + 8..end].to_vec()
+        } else if std.bytes.eq(name, b"IEND") {
+            break
+        }
+        i = end + 4
+    }
+    parts
+}
+
+priv fn Painter.add_png(mut p: Painter, d: [u8]) -> u32 {
+    let .Some(h) = png_head(d) else { return 0 }
+    let parts = png_parts(d)
+    let channels: u64 = if h.color == 2 { 3 } else if h.color == 4 { 2 } else if h.color == 6 { 4 } else { 1 }
+    let row = (h.width.to_u64() * channels * h.bits.to_u64() + 7) / 8
+    // the rows with a byte for the filter of each; an interlaced picture has seven small ones instead
+    let want = if h.interlaced { laced_size(h, channels) } else { (row + 1) * h.height.to_u64() }
+    let raw: Vec<u8> = []
+    let _ = pdfblood.flate_decode(parts.data, want, mut raw)
+    if raw.len() == 0 {
+        return 0
+    }
+    let whole = raw.len() == want
+    let palette = parts.palette.len() / 3
+    if h.color == 3 && palette == 0 {
+        return 0
+    }
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}")
+    let clear = h.color >= 4 || parts.clear.len() > 0
+    if whole && !clear && !h.interlaced {
+        put_png_space(mut entries, h, parts.palette)
+        pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors $channels/BitsPerComponent ${h.bits}/Columns ${h.width}>>")
+        let num = p.w.reserve()
+        p.w.add_encoded(num, entries, parts.data)
+        return num
+    }
+    // what a cut file lacks stays white
+    while raw.len() < want {
+        raw.push(0)
+    }
+    let samples = if h.interlaced { unlace(raw, h, channels) } else { unfilter(raw, row, h.height.to_u64(), std.num.max(1, channels * h.bits.to_u64() / 8)) }
+    if !clear {
+        put_png_space(mut entries, h, parts.palette)
+        pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}")
+        let num = p.w.reserve()
+        p.w.add_stream(num, entries, samples)
+        return num
+    }
+    if h.color == 0 || h.color == 2 {
+        // one colour is clear: PDF has the same as a range from it to itself
+        if parts.clear.len() < 2 * channels {
+            return 0
+        }
+        put_png_space(mut entries, h, [])
+        pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}/Mask[")
+        for c in 0..channels {
+            let v = pdfblood.fonts.u16_at(parts.clear, 2 * c) & ((1u32 << h.bits) - 1)
+            pdfblood.put_int(mut entries, v.to_i64())
+            pdfblood.put_int(mut entries, v.to_i64())
+        }
+        pdfblood.put(mut entries, "]")
+        let num = p.w.reserve()
+        p.w.add_stream(num, entries, samples)
+        return num
+    }
+    // colours and opacity each on their own; of 16 bits the upper 8 are enough for both
+    let n = h.width.to_u64() * h.height.to_u64()
+    let colors: Vec<u8> = []
+    let alpha: Vec<u8> = Vec.with_capacity(n)
+    if h.color == 3 {
+        for y in 0..h.height.to_u64() {
+            for x in 0..h.width.to_u64() {
+                let at = x * h.bits.to_u64()
+                let index = (samples[y * row + at / 8].to_u32() >> (8 - h.bits - (at % 8).to_u32())) & ((1u32 << h.bits) - 1)
+                alpha.push(if index.to_u64() < parts.clear.len() { parts.clear[index.to_u64()] } else { 255 })
+            }
+        }
+        put_png_space(mut entries, h, parts.palette)
+        pdfblood.put(mut entries, "/BitsPerComponent ${h.bits}")
+        colors = samples
+    } else {
+        let step = h.bits.to_u64() / 8
+        let size = channels * step
+        colors = Vec.with_capacity(n * (channels - 1))
+        for i in 0..n {
+            for c in 0..channels - 1 {
+                colors.push(samples[i * size + c * step])
+            }
+            alpha.push(samples[i * size + (channels - 1) * step])
+        }
+        pdfblood.put(mut entries, if channels == 4 { "/ColorSpace/DeviceRGB/BitsPerComponent 8" } else { "/ColorSpace/DeviceGray/BitsPerComponent 8" })
+    }
+    let seen = for a in alpha {
+        if a != 255 {
+            break true
+        }
+    } else {
+        false
+    }
+    if seen {
+        let mask = p.w.reserve()
+        p.add_samples(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/ColorSpace/DeviceGray/BitsPerComponent 8"), alpha, h.width.to_u64(), 1)
+        pdfblood.put(mut entries, "/SMask")
+        pdfblood.put_ref(mut entries, mask)
+    }
+    let num = p.w.reserve()
+    if h.color == 3 {
+        p.w.add_stream(num, entries, colors)
+    } else {
+        p.add_samples(num, entries, colors, h.width.to_u64() * (channels - 1), channels - 1)
+    }
+    num
+}
+
+/// Writes rows of 8-bit samples as differences to the row above, which compress far better for drawings and photographs.
+priv fn Painter.add_samples(mut p: Painter, num: u32, entries: Vec<u8>, samples: Vec<u8>, row: u64, channels: u64) {
+    let rows = samples.len() / row
+    let out: Vec<u8> = Vec.with_capacity(samples.len() + rows)
+    for y in 0..rows {
+        out.push(if y == 0 { 0 } else { 2 })
+        for x in 0..row {
+            let v = samples[y * row + x]
+            out.push(if y == 0 { v } else { std.u8.wrapping_sub(v, samples[(y - 1) * row + x]) })
+        }
+    }
+    let packed = std.compress.deflate.deflate_zlib_level(out, 6)
+    let all = entries.clone()
+    pdfblood.put(mut all, "/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors $channels/Columns ${row / channels}>>")
+    p.w.add_encoded(num, all, packed)
+}
+
+priv fn put_png_space(mut out: Vec<u8>, h: PngHead, palette: Vec<u8>) {
+    if h.color == 3 {
+        let n = std.num.min(palette.len() / 3, 256)
+        pdfblood.put(mut out, "/ColorSpace[/Indexed/DeviceRGB ${n - 1}")
+        pdfblood.put_string(mut out, palette.view_of()[0..3 * n])
+        pdfblood.put(mut out, "]")
+    } else {
+        pdfblood.put(mut out, if h.color == 0 || h.color == 4 { "/ColorSpace/DeviceGray" } else { "/ColorSpace/DeviceRGB" })
+    }
+}
+
+/// Undoes the row filters of PNG (section 9 of the standard). `raw` has a byte for the filter before each row.
+priv fn unfilter(raw: [u8], row: u64, rows: u64, step: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(row * rows)
+    for y in 0..rows {
+        let kind = raw[y * (row + 1)]
+        let from = y * (row + 1) + 1
+        let at = out.len()
+        for x in 0..row {
+            let v = raw[from + x].to_u32()
+            let left: u32 = if x >= step { out[at + x - step].to_u32() } else { 0 }
+            let up: u32 = if y > 0 { out[at + x - row].to_u32() } else { 0 }
+            let add: u32 = if kind == 1 {
+                left
+            } else if kind == 2 {
+                up
+            } else if kind == 3 {
+                (left + up) / 2
+            } else if kind == 4 {
+                let corner: u32 = if x >= step && y > 0 { out[at + x - row - step].to_u32() } else { 0 }
+                nearest(left, up, corner)
+            } else {
+                0
+            }
+            out.push(((v + add) & 255).to_u8())
+        }
+    }
+    out
+}
+
+/// The Paeth predictor.
+@inline
+priv fn nearest(a: u32, b: u32, c: u32) -> u32 {
+    let p = a.to_i32() + b.to_i32() - c.to_i32()
+    let pa = (p - a.to_i32()).abs()
+    let pb = (p - b.to_i32()).abs()
+    let pc = (p - c.to_i32()).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// The seven passes of an interlaced PNG: first column and row, and the steps between.
+priv const PASSES: [u8; 28] = [0, 0, 8, 8, 4, 0, 8, 8, 0, 4, 4, 8, 2, 0, 4, 4, 0, 2, 2, 4, 1, 0, 2, 2, 0, 1, 1, 2]
+
+priv fn pass_size(h: PngHead, k: u64) -> (u64, u64) {
+    let x0 = PASSES[4 * k].to_u64()
+    let y0 = PASSES[4 * k + 1].to_u64()
+    let dx = PASSES[4 * k + 2].to_u64()
+    let dy = PASSES[4 * k + 3].to_u64()
+    let w = h.width.to_u64()
+    let t = h.height.to_u64()
+    (if w > x0 { (w - x0 + dx - 1) / dx } else { 0 }, if t > y0 { (t - y0 + dy - 1) / dy } else { 0 })
+}
+
+priv fn laced_size(h: PngHead, channels: u64) -> u64 {
+    let sum: u64 = 0
+    for k in 0u64..7 {
+        let (w, t) = pass_size(h, k)
+        if w > 0 {
+            sum += t * (1 + (w * channels * h.bits.to_u64() + 7) / 8)
+        }
+    }
+    sum
+}
+
+/// Puts the passes of an interlaced picture together to plain rows.
+priv fn unlace(raw: Vec<u8>, h: PngHead, channels: u64) -> Vec<u8> {
+    let depth = channels * h.bits.to_u64()
+    let row = (h.width.to_u64() * depth + 7) / 8
+    let out: Vec<u8> = Vec.filled(row * h.height.to_u64(), 0)
+    let at: u64 = 0
+    for k in 0u64..7 {
+        let (w, t) = pass_size(h, k)
+        if w == 0 || t == 0 {
+            continue
+        }
+        let line = (w * depth + 7) / 8
+        let size = t * (line + 1)
+        let part = unfilter(raw.view_of()[at..at + size], line, t, std.num.max(1, depth / 8))
+        at += size
+        for y in 0..t {
+            let ty = PASSES[4 * k + 1].to_u64() + y * PASSES[4 * k + 3].to_u64()
+            for x in 0..w {
+                let tx = PASSES[4 * k].to_u64() + x * PASSES[4 * k + 2].to_u64()
+                if depth >= 8 {
+                    let b = depth / 8
+                    for c in 0..b {
+                        out[ty * row + tx * b + c] = part[y * line + x * b + c]
+                    }
+                } else {
+                    let v = (part[y * line + x * depth / 8] >> (8 - depth - x * depth % 8).to_u8()) & ((1u8 << depth.to_u8()) - 1)
+                    out[ty * row + tx * depth / 8] |= v << (8 - depth - tx * depth % 8).to_u8()
+                }
+            }
+        }
+    }
+    out
+}

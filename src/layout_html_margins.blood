@@ -1,0 +1,187 @@
+// What stands in the margins of pages: the sixteen boxes of `@page`, with page numbers (CSS Paged Media 3, chapters 4 and 5).
+namespace pdfblood.html
+
+/// A margin box that has something in it, while its page is made.
+@derive(Copy)
+pub struct MarginMade {
+    box: u32
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+/// Lays out and paints the margin boxes of every page. Comes after everything else, as the number of pages must be known.
+pub fn Layout.put_margins(mut l: Layout, mut p: PagePainter, s: Styles, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let count = p.origins.len()
+    for x in p.puts {
+        count = std.num.max(count, x.page.to_u64() + 1)
+    }
+    for i in 0..count {
+        let sheet = if i < l.sheets.len() { l.sheets[i] } else { l.sheets[l.sheets.len() - 1] }
+        let page = s.page_style(sheet.name, i + 1, sheet.blank)
+        if page.boxes.len() == 0 {
+            continue
+        }
+        // by place, clockwise from the top left corner
+        let made: Vec<Option<MarginMade>> = Vec.filled(16, .None)
+        for m in page.boxes {
+            let text: Vec<u8> = []
+            for t in m.content {
+                match t {
+                    .Words { from, len } => text.push_bytes(s.words.view_of()[from.to_u64()..(from + len).to_u64()])
+                    .Page { style } => counter_text(style, (i + 1).to_i64(), mut text)
+                    .PageCount { style } => counter_text(style, count.to_i64(), mut text)
+                }
+            }
+            if m.content.len() > 0 {
+                made[place_number(m.place)] = .Some(MarginMade { box: l.margin_box(s, mut fonts, mut notes, m.style, text) })
+            }
+        }
+        let w = page.width.to_f64()
+        let h = page.height.to_f64()
+        let top = page.margin[TOP].to_f64()
+        let right = page.margin[RIGHT].to_f64()
+        let bottom = page.margin[BOTTOM].to_f64()
+        let left = page.margin[LEFT].to_f64()
+        let inner_w = std.f64.max(w - left - right, 0.0)
+        let inner_h = std.f64.max(h - top - bottom, 0.0)
+        place_margin(mut made, 0, Area { x: 0.0, y: 0.0, w: left, h: top })
+        place_margin(mut made, 4, Area { x: w - right, y: 0.0, w: right, h: top })
+        place_margin(mut made, 8, Area { x: w - right, y: h - bottom, w: right, h: bottom })
+        place_margin(mut made, 12, Area { x: 0.0, y: h - bottom, w: left, h: bottom })
+        l.share_margin(s, mut made, [1, 2, 3], Area { x: left, y: 0.0, w: inner_w, h: top }, true)
+        l.share_margin(s, mut made, [5, 6, 7], Area { x: w - right, y: top, w: right, h: inner_h }, false)
+        l.share_margin(s, mut made, [11, 10, 9], Area { x: left, y: h - bottom, w: inner_w, h: bottom }, true)
+        l.share_margin(s, mut made, [15, 14, 13], Area { x: 0.0, y: top, w: left, h: inner_h }, false)
+        let _ = l.origin(mut p, s, i)
+        p.page = i.to_i64()
+        let o = p.origins[i]
+        for k in 0..16 {
+            if made[k] is .Some(m) {
+                l.paint_margin(mut p, s, m, o)
+            }
+        }
+        p.page = -1
+    }
+}
+
+priv fn place_number(p: MarginPlace) -> u64 {
+    match p {
+        .TopLeftCorner => 0
+        .TopLeft => 1
+        .TopCenter => 2
+        .TopRight => 3
+        .TopRightCorner => 4
+        .RightTop => 5
+        .RightMiddle => 6
+        .RightBottom => 7
+        .BottomRightCorner => 8
+        .BottomRight => 9
+        .BottomCenter => 10
+        .BottomLeft => 11
+        .BottomLeftCorner => 12
+        .LeftBottom => 13
+        .LeftMiddle => 14
+        .LeftTop => 15
+    }
+}
+
+priv fn place_margin(mut made: Vec<Option<MarginMade>>, at: u64, a: Area) {
+    if made[at] is .Some(m) {
+        made[at] = .Some(MarginMade { x: a.x, y: a.y, w: a.w, h: a.h, ..m })
+    }
+}
+
+/// A box with one paragraph.
+pub fn Layout.margin_box(mut l: Layout, s: Styles, mut fonts: Fonts, mut notes: Notes, style: u32, text: Vec<u8>) -> u32 needs { std.sys.Fs } {
+    let st = s.list[style.to_u64()]
+    let b = l.add(LayBox { kind: .Block, flags: LAY_ROOT, style, text: st.text })
+    let g = Gather { box: b, used: true }
+    l.know_face(s, mut fonts, mut notes, st.text)
+    g.add_text(s, text, 0, style, st.text)
+    if g.shows {
+        l.boxes[b.to_u64()].para = l.paragraph(s, mut fonts, mut notes, g)
+    }
+    b
+}
+
+/// Shares one side of the page among its three boxes. The one in the middle stays in the middle; the others get what is left.
+pub fn Layout.share_margin(mut l: Layout, s: Styles, mut made: Vec<Option<MarginMade>>, which: [u64; 3], a: Area, across: bool) {
+    let room = if across { a.w } else { a.h }
+    let want: [f64; 3] = [0.0, 0.0, 0.0]
+    let fixed: [bool; 3] = [false, false, false]
+    let any = false
+    for k in 0..3 {
+        if made[which[k]] is .Some(m) {
+            any = true
+            let st = l.style(s, m.box)
+            let frame = l.frame(s, m.box, a.w)
+            let sides = plain_margins(s, st, a.w)
+            if across {
+                let own = l.asked_width(s, m.box, s.box(st).width, a.w, frame)
+                fixed[k] = is_set(own)
+                want[k] = (if is_set(own) { own } else { l.content_widths(s, m.box).most }) + sides.across()
+            } else {
+                let own = l.asked_height(s, m.box, s.box(st).height, a.h, frame)
+                fixed[k] = is_set(own)
+                want[k] = (if is_set(own) { own } else { l.high(l.lay(s, m.box, Ask { room: a.w })) }) + sides.down()
+            }
+        }
+    }
+    if !any {
+        return
+    }
+    let size = want
+    if made[which[1]] is .Some(_) {
+        let sides = 2.0 * std.f64.max(want[0], want[2])
+        if !fixed[1] && want[1] + sides > 0.0 {
+            size[1] = if sides == 0.0 { room } else { room * want[1] / (want[1] + sides) }
+        }
+        let rest = std.f64.max((room - size[1]) / 2.0, 0.0)
+        for k in [0u64, 2u64] {
+            if !fixed[k] {
+                size[k] = rest
+            }
+        }
+    } else {
+        let free = room - want[0] - want[2]
+        let sum = (if fixed[0] { 0.0 } else { want[0] }) + if fixed[2] { 0.0 } else { want[2] }
+        for k in [0u64, 2u64] {
+            if !fixed[k] && sum > 0.0 {
+                size[k] = std.f64.max(want[k] + free * want[k] / sum, 0.0)
+            }
+        }
+    }
+    let starts: [f64; 3] = [0.0, (room - size[1]) / 2.0, room - size[2]]
+    for k in 0..3 {
+        if made[which[k]] is .Some(m) {
+            made[which[k]] = .Some(if across { MarginMade { x: a.x + starts[k], y: a.y, w: size[k], h: a.h, ..m } } else { MarginMade { x: a.x, y: a.y + starts[k], w: a.w, h: size[k], ..m } })
+        }
+    }
+}
+
+pub fn Layout.paint_margin(mut l: Layout, mut p: PagePainter, s: Styles, m: MarginMade, o: Origin) {
+    let st = l.style(s, m.box)
+    let sides = plain_margins(s, st, m.w)
+    let frame = l.frame(s, m.box, m.w)
+    let w = l.asked_width(s, m.box, s.box(st).width, m.w, frame)
+    let h = l.asked_height(s, m.box, s.box(st).height, m.h, frame)
+    w = if is_set(w) { w } else { std.f64.max(m.w - sides.across(), 0.0) }
+    h = if is_set(h) { h } else { std.f64.max(m.h - sides.down(), 0.0) }
+    let own = l.high(l.lay(s, m.box, Ask { room: m.w, w }))
+    let free = h - own
+    let down = match st.align {
+        .Middle => free / 2.0
+        .Bottom => free
+        _ => 0.0
+    }
+    // the box is as high as it should be, its text stands inside of that
+    let f = l.lay(s, m.box, Ask { room: m.w, w, h })
+    let frag = l.frags[f.to_u64()]
+    let at = Where { x: m.x + sides.left - o.x, y: m.y + sides.top - o.y, wrap: 0, cut: NO_CUT }
+    if st.edge != 0 || st.ground != 0 {
+        l.put_box(mut p, s, at, Area { x: at.x, y: at.y, w: frag.w.to_f64(), h: frag.h }, l.boxes[m.box.to_u64()].style, 0, 0)
+    }
+    l.paint_kids(mut p, s, frag, Where { y: at.y + down, ..at }, .Lines)
+}

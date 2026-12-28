@@ -1,0 +1,370 @@
+// Where a line may end: the Unicode line breaking algorithm (UAX #14, Unicode 17).
+//
+// The rules look at units: a character with the marks that follow it (LB9). A first pass resolves the units, a second
+// walks over them once with what the rules need to remember, so the time is linear in the length of the text.
+namespace pdfblood
+
+pub const BREAK_NO: u8 = 0
+pub const BREAK_MAY: u8 = 1
+pub const BREAK_MUST: u8 = 2
+
+/// Small kana may begin a line (CSS `line-break: normal` and `loose`).
+pub const BREAK_KANA: u32 = 1
+/// Hangul breaks at spaces only (CSS `word-break: keep-all`), and so do ideographs.
+pub const BREAK_KEEP_ALL: u32 = 2
+/// Letters and digits break like ideographs (CSS `word-break: break-all`).
+pub const BREAK_ALL: u32 = 4
+
+priv const UNIT_EAST_ASIAN: u8 = 1
+priv const UNIT_INITIAL: u8 = 2
+priv const UNIT_FINAL: u8 = 4
+priv const UNIT_CIRCLE: u8 = 8
+priv const UNIT_RESERVED_PICTURE: u8 = 16
+
+/// The end or the start of the text, beside the classes.
+priv const LB_NONE: u8 = 255
+
+/// Buffers of `line_breaks`, kept between calls.
+pub struct BreakSpace {
+    class: Vec<u8>
+    bits: Vec<u8>
+    place: Vec<u32>
+}
+
+pub fn BreakSpace.new() -> BreakSpace {
+    BreakSpace { class: [], bits: [], place: [] }
+}
+
+@inline
+priv fn ends_line(c: u8) -> bool {
+    c >= LB_BK && c <= LB_NL
+}
+
+@inline
+priv fn as_letter(c: u8) -> bool {
+    c == LB_AL || c == LB_HL
+}
+
+@inline
+priv fn as_ideograph(c: u8) -> bool {
+    c == LB_ID || c == LB_EB || c == LB_EM
+}
+
+@inline
+priv fn as_hangul(c: u8) -> bool {
+    c >= LB_JL && c <= LB_H3
+}
+
+@inline
+priv fn as_aksara(c: u8, bits: u8) -> bool {
+    c == LB_AK || c == LB_AS || (bits & UNIT_CIRCLE) != 0
+}
+
+/// LB1, and the changes that CSS asks for.
+priv fn resolved_class(info: CharInfo, options: u32) -> u8 {
+    let c = info.line
+    if c == LB_SA {
+        return if info.category == GC_MN || info.category == GC_MC { LB_CM } else { LB_AL }
+    }
+    if c == LB_CJ {
+        c = if options & BREAK_KANA != 0 { LB_ID } else { LB_NS }
+    }
+    if options & BREAK_KEEP_ALL != 0 && (c == LB_ID || as_hangul(c)) {
+        return LB_AL
+    }
+    if options & BREAK_ALL != 0 && (c == LB_AL || c == LB_HL || c == LB_NU) {
+        return LB_ID
+    }
+    c
+}
+
+/// Fills `out` with one entry per character, for the place before it, and one for the end of the text, which is
+/// always `BREAK_MUST`. The start of the text is `BREAK_NO`.
+pub fn line_breaks(text: [u32], options: u32, mut space: BreakSpace, mut out: Vec<u8>) {
+    out.clear()
+    space.class.clear()
+    space.bits.clear()
+    space.place.clear()
+    let joined = false
+    let last: u8 = LB_NONE
+    for i in 0..text.len() {
+        let c = text[i]
+        out.push(BREAK_NO)
+        let info = char_info(c)
+        let class = resolved_class(info, options)
+        let after_joiner = joined
+        joined = class == LB_ZWJ
+        if class == LB_CM || class == LB_ZWJ {
+            // LB9: a mark belongs to what it follows
+            if last != LB_NONE && !ends_line(last) && last != LB_SP && last != LB_ZW {
+                continue
+            }
+            // LB10
+            space.class.push(LB_AL)
+            space.bits.push(0)
+            last = LB_AL
+        } else {
+            let bits: u8 = 0
+            if info.flags & CHAR_EAST_ASIAN != 0 {
+                bits |= UNIT_EAST_ASIAN
+            }
+            if class == LB_QU {
+                if info.category == GC_PI {
+                    bits |= UNIT_INITIAL
+                } else if info.category == GC_PF {
+                    bits |= UNIT_FINAL
+                }
+            }
+            if c == 0x25cc {
+                bits |= UNIT_CIRCLE
+            }
+            if info.category == GC_CN && info.flags & CHAR_PICTOGRAPHIC != 0 {
+                bits |= UNIT_RESERVED_PICTURE
+            }
+            space.class.push(class)
+            space.bits.push(bits)
+            last = class
+        }
+        // LB8a: the highest bit marks the place after a joiner, where no rule allows a break
+        space.place.push(i.to_u32() | (if after_joiner { 0x80000000 } else { 0 }))
+    }
+    out.push(BREAK_MUST)
+    let class: [u8] = space.class.view_of()
+    let bits: [u8] = space.bits.view_of()
+    let n = class.len()
+    if n == 0 {
+        return
+    }
+    let seen = BreakState.first(class[0], bits[0])
+    for k in 1..n {
+        let place = space.place[k]
+        let b = class[k]
+        if place & 0x80000000 == 0 {
+            out[place.to_u64()] = seen.between(class, bits, k)
+        }
+        seen.pass(b, bits[k])
+    }
+}
+
+/// What the rules remember of the units before a place.
+@derive(Copy)
+priv struct BreakState {
+    /// The unit just before, and the one before that.
+    a: u8
+    a_bits: u8
+    z: u8
+    z_bits: u8
+    /// The last unit that is not a space.
+    before_spaces: u8
+    /// LB15a: that unit is an opening quotation mark in the place of one.
+    quote_opens: bool
+    /// LB25: the units up to here are a number, with separators and one closing bracket or without.
+    number: bool
+    number_closed: bool
+    /// Regional indicators in a row.
+    flags: u32
+}
+
+priv fn BreakState.first(class: u8, bits: u8) -> BreakState {
+    let s = BreakState { a: LB_NONE, a_bits: 0, z: LB_NONE, z_bits: 0, before_spaces: LB_NONE, quote_opens: false, number: false, number_closed: false, flags: 0 }
+    s.pass(class, bits)
+    s
+}
+
+priv fn BreakState.pass(mut s: BreakState, class: u8, bits: u8) {
+    if class != LB_SP {
+        if class == LB_QU && bits & UNIT_INITIAL != 0 {
+            let p = s.a
+            s.quote_opens = p == LB_NONE || ends_line(p) || p == LB_OP || p == LB_QU || p == LB_GL || p == LB_SP || p == LB_ZW
+        } else {
+            s.quote_opens = false
+        }
+        s.before_spaces = class
+    }
+    if class == LB_NU {
+        s.number = true
+        s.number_closed = false
+    } else if class == LB_SY || class == LB_IS {
+        s.number = s.number && !s.number_closed
+        s.number_closed = false
+    } else if class == LB_CL || class == LB_CP {
+        s.number_closed = s.number && !s.number_closed
+        s.number = s.number_closed
+    } else {
+        s.number = false
+        s.number_closed = false
+    }
+    s.flags = if class == LB_RI { s.flags + 1 } else { 0 }
+    s.z = s.a
+    s.z_bits = s.a_bits
+    s.a = class
+    s.a_bits = bits
+}
+
+/// The rules in their order, for the place between unit `k - 1` and unit `k`.
+priv fn BreakState.between(s: BreakState, class: [u8], bits: [u8], k: u64) -> u8 {
+    let a = s.a
+    let b = class[k]
+    let b_bits = bits[k]
+    // two letters: the usual case of all, which no rule before LB28 touches
+    if a == LB_AL && b == LB_AL {
+        return if (s.a_bits | b_bits) & UNIT_CIRCLE == 0 { BREAK_NO } else { s.of_letters(class, bits, k) }
+    }
+    // LB4, LB5
+    if ends_line(a) {
+        return if a == LB_CR && b == LB_LF { BREAK_NO } else { BREAK_MUST }
+    }
+    // LB6, LB7
+    if ends_line(b) || b == LB_SP || b == LB_ZW {
+        return BREAK_NO
+    }
+    // LB8
+    if s.before_spaces == LB_ZW {
+        return BREAK_MAY
+    }
+    // LB11, LB12, LB12a
+    if b == LB_WJ || a == LB_WJ || a == LB_GL {
+        return BREAK_NO
+    }
+    if b == LB_GL && a != LB_SP && a != LB_BA && a != LB_HY && a != LB_HH {
+        return BREAK_NO
+    }
+    // LB13, LB14
+    if b == LB_CL || b == LB_CP || b == LB_EX || b == LB_SY || s.before_spaces == LB_OP {
+        return BREAK_NO
+    }
+    // LB15a, LB15b
+    if s.quote_opens {
+        return BREAK_NO
+    }
+    let next = if k + 1 < class.len() { class[k + 1] } else { LB_NONE }
+    if b == LB_QU && b_bits & UNIT_FINAL != 0 {
+        if next == LB_NONE || ends_line(next) || next == LB_SP || next == LB_GL || next == LB_WJ || next == LB_CL || next == LB_QU || next == LB_CP || next == LB_EX || next == LB_IS || next == LB_SY || next == LB_ZW {
+            return BREAK_NO
+        }
+    }
+    // LB15c, LB15d
+    if b == LB_IS {
+        return if a == LB_SP && next == LB_NU { BREAK_MAY } else { BREAK_NO }
+    }
+    // LB16, LB17
+    if b == LB_NS && (s.before_spaces == LB_CL || s.before_spaces == LB_CP) {
+        return BREAK_NO
+    }
+    if b == LB_B2 && s.before_spaces == LB_B2 {
+        return BREAK_NO
+    }
+    // LB18
+    if a == LB_SP {
+        return BREAK_MAY
+    }
+    // LB19, LB19a
+    if b == LB_QU {
+        if b_bits & UNIT_INITIAL == 0 || s.a_bits & UNIT_EAST_ASIAN == 0 || next == LB_NONE || bits[k + 1] & UNIT_EAST_ASIAN == 0 {
+            return BREAK_NO
+        }
+    }
+    if a == LB_QU {
+        if s.a_bits & UNIT_FINAL == 0 || b_bits & UNIT_EAST_ASIAN == 0 || s.z == LB_NONE || s.z_bits & UNIT_EAST_ASIAN == 0 {
+            return BREAK_NO
+        }
+    }
+    // LB20, LB20a
+    if a == LB_CB || b == LB_CB {
+        return BREAK_MAY
+    }
+    let hyphen = a == LB_HY || a == LB_HH
+    if hyphen && as_letter(b) {
+        let z = s.z
+        if z == LB_NONE || ends_line(z) || z == LB_SP || z == LB_ZW || z == LB_CB || z == LB_GL {
+            return BREAK_NO
+        }
+    }
+    // LB21, LB21a, LB21b, LB22
+    if b == LB_BA || b == LB_HH || b == LB_HY || b == LB_NS || a == LB_BB || b == LB_IN {
+        return BREAK_NO
+    }
+    if hyphen && s.z == LB_HL && b != LB_HL {
+        return BREAK_NO
+    }
+    if a == LB_SY && b == LB_HL {
+        return BREAK_NO
+    }
+    // LB23, LB23a, LB24
+    if (as_letter(a) && b == LB_NU) || (a == LB_NU && as_letter(b)) {
+        return BREAK_NO
+    }
+    if (a == LB_PR && as_ideograph(b)) || (as_ideograph(a) && b == LB_PO) {
+        return BREAK_NO
+    }
+    if ((a == LB_PR || a == LB_PO) && as_letter(b)) || (as_letter(a) && (b == LB_PR || b == LB_PO)) {
+        return BREAK_NO
+    }
+    // LB25
+    if b == LB_PO || b == LB_PR {
+        if s.number {
+            return BREAK_NO
+        }
+    }
+    if a == LB_PO || a == LB_PR {
+        if b == LB_NU || (b == LB_OP && (next == LB_NU || (next == LB_IS && k + 2 < class.len() && class[k + 2] == LB_NU))) {
+            return BREAK_NO
+        }
+    }
+    if b == LB_NU && (a == LB_HY || a == LB_IS || (s.number && !s.number_closed)) {
+        return BREAK_NO
+    }
+    // LB26, LB27
+    if a == LB_JL && (b == LB_JL || b == LB_JV || b == LB_H2 || b == LB_H3) {
+        return BREAK_NO
+    }
+    if (a == LB_JV || a == LB_H2) && (b == LB_JV || b == LB_JT) {
+        return BREAK_NO
+    }
+    if (a == LB_JT || a == LB_H3) && b == LB_JT {
+        return BREAK_NO
+    }
+    if (as_hangul(a) && b == LB_PO) || (a == LB_PR && as_hangul(b)) {
+        return BREAK_NO
+    }
+    s.of_letters(class, bits, k)
+}
+
+/// LB28 to LB31.
+priv fn BreakState.of_letters(s: BreakState, class: [u8], bits: [u8], k: u64) -> u8 {
+    let a = s.a
+    let b = class[k]
+    let b_bits = bits[k]
+    if as_letter(a) && as_letter(b) {
+        return BREAK_NO
+    }
+    // LB28a
+    let next = if k + 1 < class.len() { class[k + 1] } else { LB_NONE }
+    let aksara = as_aksara(a, s.a_bits)
+    if as_aksara(b, b_bits) {
+        if a == LB_AP || (aksara && next == LB_VF) || (a == LB_VI && b != LB_AS && as_aksara(s.z, s.z_bits)) {
+            return BREAK_NO
+        }
+    }
+    if aksara && (b == LB_VF || b == LB_VI) {
+        return BREAK_NO
+    }
+    // LB29, LB30
+    if a == LB_IS && as_letter(b) {
+        return BREAK_NO
+    }
+    if (as_letter(a) || a == LB_NU) && b == LB_OP && b_bits & UNIT_EAST_ASIAN == 0 {
+        return BREAK_NO
+    }
+    if a == LB_CP && s.a_bits & UNIT_EAST_ASIAN == 0 && (as_letter(b) || b == LB_NU) {
+        return BREAK_NO
+    }
+    // LB30a, LB30b
+    if a == LB_RI && b == LB_RI && s.flags % 2 == 1 {
+        return BREAK_NO
+    }
+    if b == LB_EM && (a == LB_EB || s.a_bits & UNIT_RESERVED_PICTURE != 0) {
+        return BREAK_NO
+    }
+    BREAK_MAY
+}

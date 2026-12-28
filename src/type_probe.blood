@@ -1,0 +1,426 @@
+// A development tool, not part of the command: runs one text function over many cases from a file, so that
+// tools/type_test.py can compare the answers with the published ones.
+namespace pdfblood.probe
+
+/// The numbers of a line, in hexadecimal, separated by spaces.
+priv fn probe_numbers(line: [u8], mut out: Vec<u32>) {
+    out.clear()
+    let v: u32 = 0
+    let some = false
+    for c in line {
+        let digit: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else { 255 }
+        if digit != 255 {
+            v = v * 16 + digit
+            some = true
+        } else if some {
+            out.push(v)
+            v = 0
+            some = false
+        }
+    }
+    if some {
+        out.push(v)
+    }
+}
+
+/// Sets a paragraph into lines of `width`, a very small stand-in for layout, and returns the height below it.
+priv fn probe_lines(styles: pdfblood.html.Styles, mut fonts: pdfblood.html.Fonts, mut pages: pdfblood.html.Pages, line: [u8], top: f32, mut notes: pdfblood.html.Notes) -> f32 needs { std.sys.Fs, std.sys.Env } {
+    let from = pages.text.len().to_u32()
+    pages.text.push_bytes(line)
+    let to = pages.text.len().to_u32()
+    if from == to {
+        return top + 20.0
+    }
+    let breaks: Vec<u8> = []
+    let first = pages.runs.len()
+    let spans: [pdfblood.html.TextSpan; 1] = [pdfblood.html.TextSpan { from, to, text: 0 }]
+    let rtl = fonts.shape(styles, mut pages, from, to, spans, .Auto, mut breaks, mut notes)
+    let last = pages.runs.len()
+    // pieces of runs on this line: the run, and its glyphs; and the last place where the line may end, as a piece and a glyph
+    let pieces: Vec<(u64, u32, u32)> = []
+    let y = top
+    let used: f32 = 0.0
+    let r = first
+    let g = pages.runs[first].first
+    let start = g
+    let cut_run = first
+    let cut = g
+    let line_start = g
+    while r < last {
+        if g >= pages.runs[r].last {
+            pieces.push((r, start, g))
+            r += 1
+            if r < last {
+                g = pages.runs[r].first
+                start = g
+            }
+            continue
+        }
+        let glyph = pages.glyphs[g.to_u64()]
+        if breaks[(glyph.at - from).to_u64()] & pdfblood.html.BREAK_MAY != 0 && glyph.flags & pdfblood.html.GLYPH_JOINED == 0 {
+            cut_run = r
+            cut = g
+        }
+        if used + glyph.advance > 640.0 && cut > line_start {
+            // back to the cut: pieces past it go to the next line
+            pieces.push((r, start, g))
+            while pieces.len() > 0 && pieces[pieces.len() - 1].0 > cut_run {
+                pieces.truncate(pieces.len() - 1)
+            }
+            let (k, a, _) = pieces[pieces.len() - 1]
+            pieces[pieces.len() - 1] = (k, a, cut)
+            probe_line(mut pages, pieces, y, rtl)
+            pieces.clear()
+            y += 20.0
+            used = 0.0
+            r = cut_run
+            g = cut
+            start = cut
+            line_start = cut
+            continue
+        }
+        used += glyph.advance
+        g += 1
+    }
+    probe_line(mut pages, pieces, y, rtl)
+    y + 20.0
+}
+
+priv fn probe_line(mut pages: pdfblood.html.Pages, pieces: Vec<(u64, u32, u32)>, y: f32, rtl: bool) {
+    let levels: Vec<u8> = []
+    let width: f32 = 0.0
+    for (r, a, b) in pieces {
+        levels.push(pages.runs[r].level)
+        for g in a..b {
+            width += pages.glyphs[g.to_u64()].advance
+        }
+    }
+    let order: Vec<u32> = []
+    pdfblood.visual_order(levels, mut order)
+    let x: f32 = if rtl { 716.0 - width } else { 76.0 }
+    for o in order {
+        let (r, a, b) = pieces[o.to_u64()]
+        pages.items.push(pdfblood.html.Item.Text { x, y: y + 15.0, run: r.to_u32(), from: a, to: b, node: 0 })
+        for g in a..b {
+            x += pages.glyphs[g.to_u64()].advance
+        }
+    }
+}
+
+/// page TEXT OUT [FAMILY [WEIGHT [ITALIC]]]: a PDF with a paragraph for each line of a file.
+priv fn probe_page(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let start = std.perf.now_ns()
+    let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+    let doc = pdfblood.html.Doc.new()
+    let styles = pdfblood.html.Styles.new()
+    let names: Vec<pdfblood.html.FamilyName> = []
+    if args.len() > 3 {
+        names.push(pdfblood.html.FamilyName { name: args[3].clone(), generic: args[3] == "serif" || args[3] == "sans-serif" || args[3] == "monospace" })
+    }
+    styles.families = [pdfblood.html.Family { names }]
+    if args.len() > 4 {
+        styles.texts[0].weight = (std.num.parse_u64(args[4]) ?? 400).to_u16()
+    }
+    if args.len() > 5 {
+        styles.texts[0].slope = .Italic
+    }
+    let fonts = pdfblood.html.Fonts.new()
+    let loader = pdfblood.html.Loader { known: Map.new() }
+    let notes = pdfblood.html.Notes {}
+    fonts.prepare(doc, styles)
+    let pages = pdfblood.html.Pages {}
+    let y: f32 = 76.0
+    let at: u64 = 0
+    let from: u32 = 0
+    while at < text.len() {
+        let line = at
+        let end = std.bytes.next_line(text, mut at)
+        y = probe_lines(styles, mut fonts, mut pages, text.view_of()[line..end], y, mut notes)
+        if y > 1000.0 || at >= text.len() {
+            let to = pages.items.len().to_u32()
+            pages.pages.push(pdfblood.html.Page { width: 793.7, height: if y > 1080.0 { y + 40.0 } else { 1122.5 }, from, to })
+            from = to
+            y = 76.0
+        }
+    }
+    let laid = std.perf.now_ns()
+    let (w, root, info) = pdfblood.html.paint(doc, styles, pdfblood.html.Images {}, loader, mut fonts, pages, pdfblood.html.DocInfo { title: "Probe" }, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+    w.finish(root, info, [])
+    let file = w.into_bytes([])
+    let painted = std.perf.now_ns()
+    let wrote = try std.sys.Fs.write_atomic(args[2], file)
+    for m in notes.list {
+        std.sys.Stdio.eprintln(m.text)
+    }
+    std.sys.Stdio.eprintln("${pages.pages.len()} pages, ${pages.glyphs.len()} glyphs, ${file.len()} bytes; laid out in ${(laid - start) / 1000} us, painted in ${(painted - laid) / 1000} us")
+    if wrote.is_ok() { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: type_probe breaks|bidi|shape FILE")
+        return 2
+    }
+    if args[0] == "subset" {
+        // subset LIST: lines "FONT <tab> INDEX <tab> OUTPUT <tab> glyphs in hexadecimal"
+        let .Ok(list) = try std.sys.Fs.read(args[1]) else { return 1 }
+        let jobs = std.text.from_utf8_lossy(list)
+        for line in jobs.lines() {
+            let parts = line.split("\t")
+            if parts.len() != 4 {
+                continue
+            }
+            let glyphs: Vec<u32> = []
+            probe_numbers(std.bytes.of_str(parts[3]), mut glyphs)
+            let state: str = "cannot be opened"
+            let file: Vec<u8> = []
+            let opened = pdfblood.fonts.open_file(parts[0], (std.num.parse_u64(parts[1]) ?? 0).to_u32())
+            if opened is .Some(font) {
+                let f = font.clone()
+                match f.embed(glyphs, "ABCDEF+Test") {
+                    .TrueType { file: made } => {
+                        state = "glyf"
+                        file = made.clone()
+                    }
+                    .Compact { file: made } => {
+                        state = "cff"
+                        file = made.clone()
+                    }
+                    .None => state = "none"
+                }
+            }
+            let wrote = try std.sys.Fs.write_atomic(parts[2], file)
+            let _ = try std.sys.Stdio.write_out("$state ${wrote.is_ok()}\n")
+        }
+        return 0
+    }
+    if args[0] == "html" && args.len() >= 3 {
+        // html PAGE OUT: the whole way, with the time of each step
+        let start = std.perf.now_ns()
+        let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+        let notes = pdfblood.html.Notes {}
+        let folder = std.path.parent(args[1]) ?? "."
+        let ready = pdfblood.html.prepare(text, pdfblood.html.PageOptions { folder }, mut notes)
+        ready.fonts.prepare(ready.doc, ready.styles)
+        let styled = std.perf.now_ns()
+        let pages = pdfblood.html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
+        let laid = std.perf.now_ns()
+        let (w, root, info) = pdfblood.html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+        w.finish(root, info, [])
+        let file = w.into_bytes([])
+        let painted = std.perf.now_ns()
+        let wrote = try std.sys.Fs.write_atomic(args[2], file)
+        for m in notes.list {
+            std.sys.Stdio.eprintln("${m.text} (line ${m.line})")
+        }
+        std.sys.Stdio.eprintln("${pages.pages.len()} pages, ${file.len()} bytes; styled ${(styled - start) / 1000} us, laid out ${(laid - styled) / 1000} us, painted ${(painted - laid) / 1000} us")
+        return if wrote.is_ok() { 0 } else { 1 }
+    }
+    if args[0] == "image" && args.len() >= 3 {
+        // image OUT FILE...: each picture on a page of its own size
+        let loader = pdfblood.html.Loader { known: Map.new() }
+        let images = pdfblood.html.Images {}
+        let notes = pdfblood.html.Notes {}
+        let pages = pdfblood.html.Pages {}
+        let styles = pdfblood.html.Styles.new()
+        for i in 2..args.len() {
+            let bytes = std.sys.Fs.read(args[i]) ?? []
+            loader.list.push(pdfblood.html.Resource { name: args[i].clone(), bytes })
+            let image = images.add(loader, (loader.list.len() - 1).to_u32(), mut notes)
+            let size = images.size(image)
+            let k = pages.items.len().to_u32()
+            pages.items.push(pdfblood.html.Item.Image { rect: pdfblood.html.Rect { x: 0.0, y: 0.0, w: size.width, h: size.height }, image, style: 0, node: 0 })
+            pages.pages.push(pdfblood.html.Page { width: std.f32.max(size.width, 1.0), height: std.f32.max(size.height, 1.0), from: k, to: k + 1 })
+        }
+        let fonts = pdfblood.html.Fonts.new()
+        let (w, root, info) = pdfblood.html.paint(pdfblood.html.Doc.new(), styles, images, loader, mut fonts, pages, pdfblood.html.DocInfo {}, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+        w.finish(root, info, [])
+        let wrote = try std.sys.Fs.write_atomic(args[1], w.into_bytes([]))
+        for m in notes.list {
+            std.sys.Stdio.eprintln(m.text)
+        }
+        return if wrote.is_ok() { 0 } else { 1 }
+    }
+    if args[0] == "page" && args.len() >= 3 {
+        return probe_page(args)
+    }
+    if args[0] == "find" {
+        // find FAMILY: its faces, and how long each step took
+        let start = std.perf.now_ns()
+        let store = pdfblood.fonts.FontStore { folders: pdfblood.fonts.font_folders() }
+        store.list()
+        let listed = std.perf.now_ns()
+        let found: Vec<u32> = []
+        store.family(pdfblood.fonts.plain_name(args[1]), false, mut found)
+        let guessed = std.perf.now_ns()
+        for i in found {
+            let f = store.faces[i.to_u64()]
+            std.sys.Stdio.eprintln("${store.files[f.file.to_u64()].path} #${f.index} ${f.weight_low}..${f.weight_high} ${f.stretch_low}..${f.stretch_high} ${f.italic}")
+        }
+        let quick = found.len()
+        let before = std.perf.now_ns()
+        store.read_all()
+        let all = std.perf.now_ns()
+        store.family(pdfblood.fonts.plain_name(args[1]), true, mut found)
+        std.sys.Stdio.eprintln("${store.files.len()} files listed in ${(listed - start) / 1000} us, family in ${(guessed - listed) / 1000} us, all names in ${(all - before) / 1000} us; $quick faces by file name, ${found.len()} of ${store.faces.len()} in all")
+        return 0
+    }
+    if args[0] == "text" {
+        // text FILE FAMILY: shapes the file as one paragraph at 16 pixels and prints its runs
+        let out = std.bytes.Bytes.new()
+        let start = std.perf.now_ns()
+        let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+        let doc = pdfblood.html.Doc.new()
+        let styles = pdfblood.html.Styles.new()
+        let names: Vec<pdfblood.html.FamilyName> = []
+        if args.len() > 2 {
+            names.push(pdfblood.html.FamilyName { name: args[2].clone() })
+        }
+        styles.families = [pdfblood.html.Family { names }]
+        let fonts = pdfblood.html.Fonts.new()
+        let loader = pdfblood.html.Loader { known: Map.new() }
+        let notes = pdfblood.html.Notes {}
+        fonts.prepare(doc, styles)
+        let metrics = fonts.metrics(styles, 0)
+        let ready = std.perf.now_ns()
+        let n = text.len().to_u32()
+        let pages = pdfblood.html.Pages { text }
+        let breaks: Vec<u8> = []
+        let spans: [pdfblood.html.TextSpan; 1] = [pdfblood.html.TextSpan { from: 0, to: n, text: 0 }]
+        let rtl = fonts.shape(styles, mut pages, 0, n, spans, .Auto, mut breaks, mut notes)
+        let done = std.perf.now_ns()
+        for r in pages.runs {
+            let width: f32 = 0.0
+            for g in r.first.to_u64()..r.last.to_u64() {
+                width += pages.glyphs[g].advance
+            }
+            let open = fonts.set.open[r.font.to_u64()]
+            out.push_str("run ${r.from}..${r.to} level ${r.level} glyphs ${r.last - r.first} width ${width} ${open.path} ${std.text.from_utf8_lossy(pages.text.view_of()[r.from.to_u64()..r.to.to_u64()])}\n")
+        }
+        for b in breaks {
+            out.push_byte(if b & 2 != 0 { '!' } else if b & 4 != 0 { '-' } else if b & 1 != 0 { '/' } else if b & 8 != 0 { '.' } else { ' ' })
+        }
+        out.push_byte('\n')
+        let _ = try std.sys.Stdio.write_out(out)
+        for m in notes.list {
+            std.sys.Stdio.eprintln(m.text)
+        }
+        std.sys.Stdio.eprintln("rtl $rtl ascent ${metrics.ascent} descent ${metrics.descent} gap ${metrics.line_gap}; ready in ${(ready - start) / 1000} us, shaped ${pages.glyphs.len()} glyphs in ${(done - ready) / 1000} us")
+        return 0
+    }
+    let .Ok(input) = try std.sys.Fs.read(args[1]) else { return 1 }
+    let out = std.bytes.Bytes.new()
+    let numbers: Vec<u32> = []
+    let at: u64 = 0
+    if args[0] == "breaks" {
+        let space = pdfblood.BreakSpace.new()
+        let places: Vec<u8> = []
+        while at < input.len() {
+            let from = at
+            let end = std.bytes.next_line(input, mut at)
+            probe_numbers(input.view_of()[from..end], mut numbers)
+            pdfblood.line_breaks(numbers, 0, mut space, mut places)
+            for p in places {
+                out.push_byte('0' + p)
+            }
+            out.push_byte('\n')
+        }
+    }
+    if args[0] == "bidi" {
+        // each line: the level of the paragraph (2 finds it), then the characters
+        let space = pdfblood.BidiSpace.new()
+        let order: Vec<u32> = []
+        while at < input.len() {
+            let from = at
+            let end = std.bytes.next_line(input, mut at)
+            probe_numbers(input.view_of()[from..end], mut numbers)
+            let paragraph = space.resolve(numbers.view_of()[1..], numbers[0].to_u8())
+            out.push_u64(paragraph.to_u64())
+            out.push_byte('|')
+            for l in space.levels {
+                if l == pdfblood.LEVEL_NONE {
+                    out.push_byte('x')
+                } else {
+                    out.push_u64(l.to_u64())
+                }
+                out.push_byte(' ')
+            }
+            out.push_byte('|')
+            pdfblood.visual_order(space.levels, mut order)
+            for o in order {
+                if space.levels[o.to_u64()] != pdfblood.LEVEL_NONE {
+                    out.push_u64(o.to_u64())
+                    out.push_byte(' ')
+                }
+            }
+            out.push_byte('\n')
+        }
+    }
+    if args[0] == "shape" {
+        // Lines "F PATH INDEX" open a face; lines "S SCRIPT LANGUAGE RTL [TAG=VALUE,...]" set the kind of run, with OpenType
+        // language tags; every other line is the characters of a word.
+        let font: Vec<u8> = []
+        let layouts: Vec<pdfblood.fonts.Layout> = []
+        let shaper = pdfblood.fonts.Shaper.new()
+        let ats: Vec<u32> = []
+        let wanted: Vec<pdfblood.fonts.Wanted> = []
+        let script: u8 = 0
+        let languages: Vec<u32> = []
+        let rtl = false
+        while at < input.len() {
+            let from = at
+            let end = std.bytes.next_line(input, mut at)
+            let line = std.text.from_utf8_lossy(input.view_of()[from..end])
+            if line.starts_with("F ") {
+                let parts = line.split("\t")
+                font = std.sys.Fs.read(parts[1]) catch { _ => return 1 }
+                layouts.clear()
+                if pdfblood.fonts.Face.read(font, (std.num.parse_u64(parts[2]) ?? 0).to_u32()) is .Some(face) {
+                    layouts.push(pdfblood.fonts.Layout.new(font, face))
+                }
+                continue
+            }
+            if line.starts_with("S ") {
+                let parts = line.split(" ")
+                script = pdfblood.fonts.script_number(parts[1])
+                languages.clear()
+                if parts[2].len() == 4 {
+                    languages.push(pdfblood.fonts.tag(parts[2].replace("_", " ")))
+                }
+                rtl = parts[3] == "1"
+                wanted.clear()
+                if parts.len() > 4 {
+                    for w in parts[4].split(",") {
+                        wanted.push(pdfblood.fonts.Wanted { tag: pdfblood.fonts.tag(w), value: (std.num.parse_u64(w[5..]) ?? 0).to_u32() })
+                    }
+                }
+                continue
+            }
+            probe_numbers(input.view_of()[from..end], mut numbers)
+            ats.clear()
+            for i in 0..numbers.len() {
+                ats.push(i.to_u32())
+            }
+            if layouts.len() == 1 {
+                let plan = layouts[0].plan(font, script, languages, rtl, wanted)
+                shaper.shape(font, mut layouts[0], numbers, ats, pdfblood.fonts.RunKind { plan, rtl })
+                for g in shaper.slots {
+                    out.push_u64(g.glyph.to_u64())
+                    out.push_byte(',')
+                    out.push_i64(g.advance.to_i64())
+                    out.push_byte(',')
+                    out.push_i64(g.dx.to_i64())
+                    out.push_byte(',')
+                    out.push_i64(g.dy.to_i64())
+                    out.push_byte(' ')
+                }
+            } else {
+                out.push_byte('?')
+            }
+            out.push_byte('\n')
+        }
+    }
+    let written = try std.sys.Stdio.write_out_no_sigpipe(out.view_of())
+    if written.is_ok() { 0 } else { 1 }
+}

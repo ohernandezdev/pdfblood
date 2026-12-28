@@ -1,0 +1,164 @@
+// Letters and languages: capitals, the OpenType names of languages, and what we can do with each script.
+namespace pdfblood.fonts
+
+/// Letters whose capital is several characters (SpecialCasing.txt): the letter, then up to three characters, 0 for none.
+priv const LONG_CAPITALS: [u16; 72] = [
+    0xdf, 0x53, 0x53, 0, 0x149, 0x2bc, 0x4e, 0, 0x1f0, 0x4a, 0x30c, 0, 0x390, 0x399, 0x308, 0x301,
+    0x3b0, 0x3a5, 0x308, 0x301, 0x587, 0x535, 0x552, 0, 0x1e96, 0x48, 0x331, 0, 0x1e97, 0x54, 0x308, 0,
+    0x1e98, 0x57, 0x30a, 0, 0x1e99, 0x59, 0x30a, 0, 0xfb00, 0x46, 0x46, 0, 0xfb01, 0x46, 0x49, 0,
+    0xfb02, 0x46, 0x4c, 0, 0xfb03, 0x46, 0x46, 0x49, 0xfb04, 0x46, 0x46, 0x4c, 0xfb05, 0x53, 0x54, 0,
+    0xfb06, 0x53, 0x54, 0, 0x1e9a, 0x41, 0x2be, 0,
+]
+
+/// Appends the capital of a character; some, like ß, have two.
+pub fn upper_case(c: u32, mut out: Vec<u32>) {
+    if c < 0x80 {
+        out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+        return
+    }
+    for i in 0u64..18 {
+        if LONG_CAPITALS[4 * i].to_u32() == c {
+            for k in 1u64..4 {
+                if LONG_CAPITALS[4 * i + k] != 0 {
+                    out.push(LONG_CAPITALS[4 * i + k].to_u32())
+                }
+            }
+            return
+        }
+    }
+    // a refined number goes back to a plain one by its slot
+    let up: u32 = c
+    if std.text.Char.check(c) is .Some(v) {
+        let mapped: u32 = std.text.upper_char(v)
+        up = mapped
+    }
+    out.push(up)
+}
+
+pub fn lower_case(c: u32) -> u32 {
+    let low: u32 = c
+    if std.text.Char.check(c) is .Some(v) {
+        let mapped: u32 = std.text.lower_char(v)
+        low = mapped
+    }
+    low
+}
+
+/// The capital that begins a word: of the letters that are two in one, only the first part is large.
+pub fn title_case(c: u32, mut out: Vec<u32>) {
+    if c >= 0x1c4 && c <= 0x1cc {
+        out.push(if c <= 0x1c6 { 0x1c5 } else if c <= 0x1c9 { 0x1c8 } else { 0x1cb })
+    } else if c >= 0x1f1 && c <= 0x1f3 {
+        out.push(0x1f2)
+    } else if c == 0xdf {
+        out.push('S')
+        out.push('s')
+    } else if c >= 0xfb00 && c <= 0xfb06 {
+        let from = out.len()
+        upper_case(c, mut out)
+        for i in from + 1..out.len() {
+            out[i] = lower_case(out[i])
+        }
+    } else {
+        upper_case(c, mut out)
+    }
+}
+
+/// Languages for which fonts have forms of their own, as BCP 47 codes and OpenType tags. For any other language the font's
+/// usual forms are right.
+priv const LANGUAGES: str = "af AFK,ar ARA,as ASM,az AZE,be BEL,bg BGR,bs BOS,ca CAT,crh CRT,cs CSY,cy WEL,da DAN,de DEU,el ELL,en ENG,eo NTO,es ESP,et ETI,eu EUQ,fa FAR,fi FIN,fo FOS,fr FRA,fy FRI,ga IRI,gd GAE,gl GAL,ha HAU,he IWR,hr HRV,hsb USB,hu HUN,hy HYE HYE0,ig IBO,is ISL,it ITA,ja JAN,ka KAT,kk KAZ,kl GRN,ko KOR,ks KSH,ku KUR,ky KIR,la LAT,lb LTZ,lo LAO,lt LTH,lv LVI,mk MKD,mn MNG,mo MOL,mt MTS,nb NOR,nl NLD,nn NYN NOR,no NOR,oc OCI,os OSS,pl PLK,ps PAS,pt PTG,ro ROM,ru RUS,sd SND,se NSM,sk SKY,sl SLV,sq SQI,sr SRB,sv SVE,ta TAM,tg TAJ,th THA,tk TKM,tr TRK,tt TAT,ug UYG,uk UKR,ur URD,uz UZB,vi VIT,yi JII,yo YBA,zu ZUL"
+
+/// The OpenType language systems for a `lang`, best first; empty for none.
+pub fn language_tags(lang: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let low = std.bytes.Bytes.new()
+    for c in lang {
+        low.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == '_' { '-' } else { c })
+    }
+    let name = std.text.from_utf8_lossy(low.view_of())
+    let parts = name.split("-")
+    if parts[0] == "zh" || parts[0] == "yue" {
+        let hong_kong = parts.contains("hk") || parts.contains("mo") || parts[0] == "yue"
+        out.push(tag(if hong_kong { "ZHH " } else if parts.contains("tw") || parts.contains("hant") { "ZHT " } else { "ZHS " }))
+        if hong_kong {
+            out.push(tag("ZHT "))
+        }
+        return out
+    }
+    if parts[0] == "el" && parts.contains("polyton") {
+        out.push(tag("PGR "))
+        return out
+    }
+    if parts[0] == "ro" && parts.contains("md") {
+        out.push(tag("MOL "))
+        out.push(tag("ROM "))
+        return out
+    }
+    for entry in LANGUAGES.split(",") {
+        let words = entry.split(" ")
+        if words[0] == parts[0] {
+            for w in words.view_of()[1..] {
+                out.push(tag("$w   "))
+            }
+            return out
+        }
+    }
+    out
+}
+
+/// 0 when text in a script is shaped and broken as it should be; 1 when lines may end only at its blanks, for want of a
+/// dictionary; 2 when it needs shaping that is not here.
+pub fn script_support(script: u8) -> u32 {
+    if script == pdfblood.SCRIPT_THAI || script == pdfblood.SCRIPT_LAOO {
+        return 1
+    }
+    let ours: [u8; 24] = [
+        pdfblood.SCRIPT_LATN, pdfblood.SCRIPT_GREK, pdfblood.SCRIPT_CYRL, pdfblood.SCRIPT_ARMN, pdfblood.SCRIPT_GEOR, pdfblood.SCRIPT_HEBR,
+        pdfblood.SCRIPT_ARAB, pdfblood.SCRIPT_HANI, pdfblood.SCRIPT_HIRA, pdfblood.SCRIPT_KANA, pdfblood.SCRIPT_HANG, pdfblood.SCRIPT_BOPO,
+        pdfblood.SCRIPT_GOTH, pdfblood.SCRIPT_COPT, pdfblood.SCRIPT_GLAG, pdfblood.SCRIPT_CHER, pdfblood.SCRIPT_ETHI, pdfblood.SCRIPT_TFNG,
+        pdfblood.SCRIPT_OGAM, pdfblood.SCRIPT_RUNR, pdfblood.SCRIPT_VAII, pdfblood.SCRIPT_YIII, pdfblood.SCRIPT_LISU, 0,
+    ]
+    for s in ours {
+        if s == script {
+            return 0
+        }
+    }
+    2
+}
+
+/// The ISO 15924 code of a script.
+pub fn script_name(script: u8) -> str {
+    let at = 4 * script.to_u64()
+    std.text.from_utf8_lossy(pdfblood.TYPE_SCRIPTS[at..at + 4])
+}
+
+/// Whether the font has a feature for a script.
+pub fn Layout.has_feature(y: Layout, d: [u8], script: u8, feature: u32) -> bool {
+    let scripts: [u32; 1] = [script_tag(script)]
+    let found: u32 = 0
+    y.sub.feature(d, y.sub.language(d, scripts, [], mut found), feature) != 0
+}
+
+/// A font of the system by its full or PostScript name, as `local()` gives it.
+pub fn FontSet.local_font(mut s: FontSet, name: str) -> Option<u32> needs { std.sys.Fs } {
+    let plain = plain_name(std.bytes.of_str(name))
+    s.store.list()
+    // the file is mostly named like the font
+    for i in 0..s.store.files.len() {
+        if !s.store.files[i].read && s.store.files[i].stem == plain {
+            s.store.read_file(i)
+        }
+    }
+    while true {
+        for i in 0..s.store.faces.len() {
+            if s.store.faces[i].full == plain || s.store.faces[i].postscript == plain {
+                return s.open_known(i.to_u32())
+            }
+        }
+        if s.store.all_read {
+            return .None
+        }
+        s.store.read_all()
+    }
+    .None
+}
