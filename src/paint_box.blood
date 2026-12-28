@@ -174,14 +174,49 @@ pub fn Painter.part_shape(p: Painter, outer: Rounded, widths: [f32; 4], padding:
 
 // ---------------------------------------------------------------- borders
 
-/// The two colours of a border that looks raised or sunk: in shadow and in light. Black has no darker one, so both are greys.
-priv fn shades(color: u32) -> (u32, u32) {
+/// The two colours of a border that looks raised or sunk: in shadow and in light. A colour so dark that it has no shadow is made
+/// lighter first, and one that is nearly white is not made lighter, as browsers do.
+pub fn shades(color: u32) -> (u32, u32) {
+    let base = color
+    // squares of the distance: to black for #202020, and to white for #ebebeb
+    if far_from(color, 0) <= 3072 {
+        base = lighter(color)
+    }
+    let v = std.num.max(base >> 24, std.num.max((base >> 16) & 255, (base >> 8) & 255)).to_f32() / 255.0
+    let dark = if base == color { dimmed(color, std.f32.max(0.0, (v - 0.33) / v)) } else { base }
+    (dark, if far_from(base, 255) > 1200 { lighter(base) } else { base })
+}
+
+/// The square of the distance of a colour from a grey.
+priv fn far_from(color: u32, grey: i32) -> i32 {
+    let sum: i32 = 0
+    for shift in [24u32, 16, 8] {
+        let d = ((color >> shift) & 255).to_i32() - grey
+        sum += d * d
+    }
+    sum
+}
+
+priv fn lighter(color: u32) -> u32 {
     let most = std.num.max(color >> 24, std.num.max((color >> 16) & 255, (color >> 8) & 255))
     if most == 0 {
-        return (0x54545400 | (color & 255), 0xa8a8a800 | (color & 255))
+        return 0x54545400 | (color & 255)
     }
     let v = most.to_f32() / 255.0
-    (dimmed(color, std.f32.max(0.0, (v - 0.33) / v)), dimmed(color, std.f32.min(1.0, v + 0.33) / v))
+    dimmed(color, std.f32.min(1.0, v + 0.33) / v)
+}
+
+test "raised and sunk borders have the colours of a browser" {
+    // measured in Chromium: a colour, its side in shadow, its side in light
+    let known: [u32; 21] = [
+        0x000000ff, 0x545454ff, 0xa8a8a8ff, 0x808080ff, 0x2c2c2cff, 0xd4d4d4ff, 0xccccccff, 0x787878ff, 0xffffffff, 0xeeeeeeff, 0x9a9a9aff,
+        0xeeeeeeff, 0x333333ff, 0x000000ff, 0x878787ff, 0xaaaaaaff, 0x565656ff, 0xffffffff, 0xffffffff, 0xabababff, 0xffffffff,
+    ]
+    for i in 0u64..7 {
+        let (dark, light) = shades(known[3 * i])
+        assert dark == known[3 * i + 1]
+        assert light == known[3 * i + 2]
+    }
 }
 
 priv fn dimmed(color: u32, by: f32) -> u32 {
