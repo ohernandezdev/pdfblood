@@ -48,13 +48,23 @@ class Kind(NamedTuple):
     # 1.1 are the oldest that current versions of pip name.
     wheel: str
     program: str = "pdfblood"
+    # npm refused the plain name of the one for Windows as spam; a scope belongs to its owner
+    scope: str = ""
+
+    @property
+    def package(self) -> str:
+        return f"{self.scope}pdfblood-{self.npm}"
+
+    def packed(self, number: str) -> str:
+        """The name that `npm pack` gives the file."""
+        return f"{self.package.replace('@', '').replace('/', '-')}-{number}.tgz"
 
 
 KINDS = [
     Kind("linux-x64", "linux-x64", "Linux on x86-64", "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64"),
     Kind("linux-arm64", "linux-arm64", "Linux on arm64", "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64"),
     Kind("darwin-arm64", "macos-arm64", "macOS 15 or later on Apple silicon", "macosx_15_0_arm64"),
-    Kind("win32-x64", "windows-x64", "Windows on x86-64", "win_amd64", "pdfblood.exe"),
+    Kind("win32-x64", "windows-x64", "Windows on x86-64", "win_amd64", "pdfblood.exe", "@ohernandezdev/"),
 ]
 
 
@@ -200,8 +210,8 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number
         folders = []
         for kind in kinds:
             system, processor = kind.npm.split("-")
-            name = f"pdfblood-{kind.npm}"
-            folder = pathlib.Path(place, name)
+            name = kind.package
+            folder = pathlib.Path(place, f"pdfblood-{kind.npm}")
             folder.mkdir()
             shared = {key: about[key] for key in ("license", "author", "homepage", "repository", "bugs")}
             package = {"name": name, "version": number, "description": f"The pdfblood program for {kind.words}", **shared}
@@ -219,7 +229,7 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number
         (main / "bin" / "pdfblood.js").chmod(0o755)
         shutil.copy(ROOT / "README.md", main)
         about["version"] = number
-        about["optionalDependencies"] = {f"pdfblood-{kind.npm}": number for kind in kinds}
+        about["optionalDependencies"] = {kind.package: number for kind in kinds}
         (main / "package.json").write_text(json.dumps(about, indent=2) + "\n")
         for folder in [*folders, main]:
             for name in NOTICES:
@@ -325,7 +335,7 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     expected |= {"homebrew/pdfblood.rb", "scoop/pdfblood.json", *(f"winget/ohernandezdev.pdfblood{part}.yaml" for part in ("", ".installer", ".locale.en-US"))}
     for kind in KINDS:
         archive = f"github/pdfblood-{kind.release}." + ("zip" if kind.npm.startswith("win32") else "tar.gz")
-        expected |= {archive, f"npm/pdfblood-{kind.npm}-{number}.tgz", f"pypi/pdfblood-{number}-py3-none-{kind.wheel}.whl"}
+        expected |= {archive, f"npm/{kind.packed(number)}", f"pypi/pdfblood-{number}-py3-none-{kind.wheel}.whl"}
     have = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
     if have != expected:
         sys.exit(f"{out} is not a complete release of {number}:\n  missing: {sorted(expected - have)}\n  not known: {sorted(have - expected)}")
@@ -349,10 +359,10 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
         if given:
             want((given / kind.npm / kind.program).read_bytes() == program, f"{archive} holds another program than {given}")
         want({n.rpartition("/")[2]: d for n, (d, _) in files.items()} == {kind.program: program, **notices}, f"{archive} holds other files")
-        package = unpacked(out / "npm" / f"pdfblood-{kind.npm}-{number}.tgz")
+        package = unpacked(out / "npm" / kind.packed(number))
         about = json.loads(package["package/package.json"][0])
-        want(package.get(f"package/{kind.program}") == (program, 0o755), f"npm: pdfblood-{kind.npm} holds another program")
-        want((about["name"], about["version"], about["os"], about["cpu"]) == (f"pdfblood-{kind.npm}", number, *([x] for x in kind.npm.split("-"))), f"npm: pdfblood-{kind.npm} says something else")
+        want(package.get(f"package/{kind.program}") == (program, 0o755), f"npm: {kind.package} holds another program")
+        want((about["name"], about["version"], about["os"], about["cpu"]) == (kind.package, number, *([x] for x in kind.npm.split("-"))), f"npm: {kind.package} says something else")
         held = unpacked(out / "pypi" / f"pdfblood-{number}-py3-none-{kind.wheel}.whl")
         want(held.get(f"pdfblood-{number}.data/scripts/{kind.program}") == (program, 0o755), f"the wheel for {kind.npm} holds another program")
         info = f"pdfblood-{number}.dist-info"
@@ -368,7 +378,7 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     about = json.loads(main_package["package/package.json"][0])
     want(main_package["package/README.md"][0] == readme, "npm: pdfblood has another README")
     want(main_package["package/bin/pdfblood.js"][0] == committed("npm/bin/pdfblood.js"), "npm: pdfblood has another launcher")
-    want(about["optionalDependencies"] == {f"pdfblood-{k.npm}": number for k in KINDS} and about["version"] == number, "npm: pdfblood asks for other packages")
+    want(about["optionalDependencies"] == {k.package: number for k in KINDS} and about["version"] == number, "npm: pdfblood asks for other packages")
     if wrong:
         sys.exit("the release is not right:\n  " + "\n  ".join(wrong))
     return number

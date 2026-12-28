@@ -7,7 +7,8 @@ const { accessSync, chmodSync, constants } = require('node:fs')
 const path = require('node:path')
 
 const kind = `${process.platform}-${process.arch}`
-const name = `pdfblood-${kind}`
+// npm takes no package with the plain name for Windows, so that one is in the scope of the owner
+const name = (kind === 'win32-x64' ? '@ohernandezdev/' : '') + `pdfblood-${kind}`
 const program = process.platform === 'win32' ? 'pdfblood.exe' : 'pdfblood'
 
 function find () {
@@ -31,7 +32,7 @@ function find () {
 }
 
 function missing () {
-  const kinds = Object.keys(require('../package.json').optionalDependencies || {}).map((n) => n.slice('pdfblood-'.length))
+  const kinds = Object.keys(require('../package.json').optionalDependencies || {}).map((n) => n.replace(/^.*pdfblood-/, ''))
   if (kinds.includes(kind)) {
     console.error(`pdfblood: the package ${name}, which holds the program for this computer, is not installed`)
     console.error('npm leaves it out with --omit=optional or --no-optional, and with a lock file or a node_modules folder made on another kind of computer')

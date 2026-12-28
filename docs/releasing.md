@@ -44,7 +44,7 @@ told to look into no settings and no keyring. Do not put it into a command or an
 | Place | What the owner has to do |
 |---|---|
 | GitHub | nothing: `gh` is logged in. Releases without files stay as they are; `install.sh` works from the first one with files |
-| npm | nothing new: the four packages `pdfblood-linux-x64`, `-linux-arm64`, `-darwin-arm64` and `-win32-x64` are made by the first `npm publish`. Each of the five publications asks for the second factor; npm's page offers to not ask again for some minutes |
+| npm | nothing new: the four packages `pdfblood-linux-x64`, `pdfblood-linux-arm64`, `pdfblood-darwin-arm64` and `@ohernandezdev/pdfblood-win32-x64` are made by the first `npm publish`. The one for Windows is in the owner's scope, because npm refused `pdfblood-win32-x64` as spam. Each of the five publications asks for the second factor; npm's page offers to not ask again for some minutes |
 | PyPI | an account with a second factor, and an API token for the whole account for the first upload; after that, one for the project `pdfblood` alone |
 | Homebrew | nothing: the tap `ohernandezdev/homebrew-tap` exists |
 | Scoop | a public repository `ohernandezdev/scoop-bucket` with a folder `bucket/` |

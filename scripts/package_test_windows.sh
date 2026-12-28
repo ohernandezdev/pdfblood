@@ -51,7 +51,22 @@ python3 -m venv "$work/venv"
 same "$(ls "$work/got")" "pdfblood-$version-py3-none-win_amd64.whl" "pip on Windows takes the wheel"
 mkdir "$work/project"
 (cd "$work/project" && echo '{"private":true}' > package.json && npm install --silent --cache "$work/npm-cache" --registry "http://127.0.0.1:$port/npm/" --os win32 --cpu x64 pdfblood)
-same "$(ls "$work/project/node_modules")" $'pdfblood\npdfblood-win32-x64' "npm on Windows takes the package for it, and no other"
+same "$(cd "$work/project/node_modules" && ls -d pdfblood* @*/*)" $'@ohernandezdev/pdfblood-win32-x64\npdfblood' "npm on Windows takes the package for it, and no other"
+# the launcher as Windows would run it: it has to find that program, which cannot start here
+cat > "$work/windows.js" << 'JS'
+Object.defineProperty(process, 'platform', { value: 'win32' })
+Object.defineProperty(process, 'arch', { value: 'x64' })
+require('node:child_process').spawn = (file) => { console.log(file); return { on () {}, kill () {} } }
+require(process.argv[2])
+JS
+launcher=$work/project/node_modules/pdfblood/bin/pdfblood.js
+program=$work/project/node_modules/@ohernandezdev/pdfblood-win32-x64/pdfblood.exe
+same "$(node "$work/windows.js" "$launcher")" "$program" "the launcher on Windows finds the program beside it"
+mkdir "$work/project/node_modules/pdfblood/node_modules"
+mv "$work/project/node_modules/@ohernandezdev" "$work/project/node_modules/pdfblood/node_modules/"
+same "$(node "$work/windows.js" "$launcher")" "$work/project/node_modules/pdfblood/node_modules/@ohernandezdev/pdfblood-win32-x64/pdfblood.exe" "and inside, where npm install --global puts it"
+rm -r "$work/project/node_modules/pdfblood/node_modules"
+same "$(node "$work/windows.js" "$launcher" 2>&1 | head -n 1)" "pdfblood: the package @ohernandezdev/pdfblood-win32-x64, which holds the program for this computer, is not installed" "and says which package is missing"
 
 # ---- install.ps1 ----
 kill $server

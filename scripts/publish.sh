@@ -46,11 +46,13 @@ on_npm() { # NAME
   case $answer in *E404*) ;; *) stop "cannot ask npm about $1:" "$answer" ;; esac
 }
 sum_of() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"; }
-names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 pdfblood-win32-x64 pdfblood)
+names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 @ohernandezdev/pdfblood-win32-x64 pdfblood)
+# the file that npm pack makes of a package
+file_of() { local name=${1#@}; echo "$release/npm/${name//\//-}-$version.tgz"; }
 missing=()
 for name in "${names[@]}"; do
   out=$(on_npm "$name")
-  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$release/npm/$name-$version.tgz")" ]; then
+  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$(file_of "$name")")" ]; then
     stop "npm has another $name $version than this release: do not go on"
   fi
 done
@@ -89,7 +91,7 @@ if [ "$state" = true ]; then run gh release edit "v$version" --repo $repository 
 step "npm"
 [ ${#missing[@]} -gt 0 ] || echo "all packages are out already"
 for name in ${missing[@]+"${missing[@]}"}; do
-  run npm publish "$release/npm/$name-$version.tgz" --access public || stop "npm did not take $name. Run this again to go on from here"
+  run npm publish "$(file_of "$name")" --access public || stop "npm did not take $name. Run this again to go on from here"
 done
 
 # ---- PyPI ----

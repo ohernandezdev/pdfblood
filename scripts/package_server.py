@@ -17,6 +17,7 @@ import pathlib
 import re
 import sys
 import tarfile
+import urllib.parse
 
 RELEASE = pathlib.Path(sys.argv[1]).resolve()
 PORT = int(sys.argv[2])
@@ -50,7 +51,7 @@ def simple() -> bytes:
 def answer(path: str) -> "tuple[bytes, str] | None":
     if path == "/simple/pdfblood/":
         return simple(), "text/html"
-    match = re.fullmatch(r"/npm/([a-z0-9-]+)", path)
+    match = re.fullmatch(r"/npm/((?:@[a-z0-9-]+/)?[a-z0-9-]+)", urllib.parse.unquote(path))
     if match:
         found = npm_package(match[1])
         return (found, "application/json") if found else None
