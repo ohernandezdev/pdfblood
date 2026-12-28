@@ -80,10 +80,10 @@ pub fn PdfFont.cid(mut f: PdfFont, open: pdfblood.fonts.OpenFont, glyph: u32, te
     c.to_u32()
 }
 
-/// A CID that draws nothing and has no width, for a character that another glyph shows.
-priv fn PdfFont.ghost(mut f: PdfFont, open: pdfblood.fonts.OpenFont, text: [u8]) -> u32 {
+/// A CID that draws nothing, for a character that something else shows.
+pub fn PdfFont.ghost(mut f: PdfFont, open: pdfblood.fonts.OpenFont, text: [u8], width: f32) -> u32 {
     for c in f.ghosts {
-        if std.bytes.eq(f.words.view_of()[f.from[c.to_u64()].to_u64()..f.ends[c.to_u64()].to_u64()], text) {
+        if f.widths[c.to_u64()] == width && std.bytes.eq(f.words.view_of()[f.from[c.to_u64()].to_u64()..f.ends[c.to_u64()].to_u64()], text) {
             return c
         }
     }
@@ -93,7 +93,7 @@ priv fn PdfFont.ghost(mut f: PdfFont, open: pdfblood.fonts.OpenFont, text: [u8])
     f.words.push_bytes(text)
     f.ends.push(f.words.len().to_u32())
     f.next.push(0)
-    f.widths.push(0.0)
+    f.widths.push(width)
     f.ghosts.push(c)
     c
 }
@@ -117,7 +117,7 @@ priv fn extra_weight(size: f32) -> f32 {
 }
 
 /// Paints glyphs `from..to` of a run with the left end of the first at `x` and the baseline at `y`.
-pub fn Painter.text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) {
+pub fn Painter.text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) needs { std.sys.Fs } {
     let style = styles.texts[run.text.to_u64()]
     if style.hidden || to <= from || run.size <= 0.0 {
         return
@@ -127,38 +127,47 @@ pub fn Painter.text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pag
     while k > 0 {
         k -= 1
         let s = styles.shadows[style.shadows.to_u64() + k]
-        p.shadowed_glyphs(fonts, pages, x + s.x, y + s.y, run, from, to, s)
+        p.shadowed_glyphs(mut fonts, pages, x + s.x, y + s.y, run, from, to, s)
     }
-    p.glyphs(fonts, pages, x, y, run, from, to, style.color)
+    p.glyphs(mut fonts, pages, x, y, run, from, to, style.color)
 }
 
-/// A shadow of text. A blurred one is drawn as several faint copies in a ring, which looks soft at the size of text.
-pub fn Painter.shadowed_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, s: Shadow) {
-    if s.blur < 1.0 {
-        p.glyphs(fonts, pages, x, y, run, from, to, s.color)
+/// A shadow of text. A blurred one is drawn as many faint copies, near ones stronger than far ones, which together fade out like a
+/// blur does.
+pub fn Painter.shadowed_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, s: Shadow) needs { std.sys.Fs } {
+    if s.blur < 0.5 {
+        p.glyphs(mut fonts, pages, x, y, run, from, to, s.color)
         return
     }
-    let steps: [f32; 16] = [1.0f32, 0.0, 0.7071, 0.7071, 0.0, 1.0, -0.7071, 0.7071, -1.0, 0.0, -0.7071, -0.7071, 0.0, -1.0, 0.7071, -0.7071]
-    // nine layers that together are about as dark as the shadow in its middle
+    let sigma = s.blur / 2.0
+    // rings at these distances, in sigma, with so many copies; each stands for the part of the bell around it
+    let rings: [f32; 4] = [0.0f32, 0.7, 1.4, 2.1]
+    let copies: [u64; 4] = [1, 8, 12, 16]
+    let shares: [f32; 4] = [0.06f32, 0.36, 0.38, 0.2]
     let alpha = (s.color & 255).to_f32() / 255.0
-    let each = ((1.0 - std.f32.pow(1.0 - 0.95 * alpha, 1.0 / 6.0)) * 255.0 + 0.5).to_u32()
-    let color = (s.color & 0xffffff00) | each
-    p.glyphs(fonts, pages, x, y, run, from, to, color)
-    for i in 0u64..8 {
-        p.glyphs(fonts, pages, x + steps[2 * i] * s.blur * 0.45, y + steps[2 * i + 1] * s.blur * 0.45, run, from, to, color)
+    for k in 0u64..4 {
+        let each = std.f32.max(alpha * shares[k] * 1.3 / copies[k].to_f32() * 255.0, 1.0)
+        let color = (s.color & 0xffffff00) | std.num.min((each + 0.5).to_u32(), 255)
+        for i in 0..copies[k] {
+            let turn = (i.to_f32() + 0.5 * (k % 2).to_f32()) / copies[k].to_f32() * 6.2831853
+            p.glyphs(mut fonts, pages, x + rings[k] * sigma * std.f32.cos(turn), y + rings[k] * sigma * std.f32.sin(turn), run, from, to, color)
+        }
     }
 }
 
-pub fn Painter.glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) {
+pub fn Painter.glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) needs { std.sys.Fs } {
     if color & 255 == 0 {
         return
     }
-    let open = fonts.set.open[run.font.to_u64()]
-    if !open.layout.face.has_outlines() {
-        p.end_text()
-        p.picture_glyphs(open, pages, x, y, run, from, to)
-        return
+    if fonts.set.open[run.font.to_u64()].coloured {
+        p.coloured_glyphs(mut fonts, pages, x, y, run, from, to, color)
+    } else {
+        p.plain_glyphs(fonts, pages, x, y, run, from, to, color)
     }
+}
+
+pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) {
+    let open = fonts.set.open[run.font.to_u64()]
     let f = p.font(fonts, run.font)
     if run.embolden {
         p.stroke_color(color)
@@ -327,7 +336,7 @@ priv fn cluster_of(pages: Pages, run: Run, i: u64) -> (u64, u64, u64) {
 /// Appends a glyph of a text to the left to the open array. When it stands for several characters, because it is a ligature or
 /// has marks, it takes the last of them, the one furthest left; for each one before that comes a glyph without width or ink
 /// inside it, further right. So readers that turn the order of a line round find every character by itself.
-priv fn Painter.leftward(mut p: Painter, f: u64, open: pdfblood.fonts.OpenFont, glyph: u32, chars: Vec<u32>, size: f32, mut string: bool, mut shown: f64) {
+pub fn Painter.leftward(mut p: Painter, f: u64, open: pdfblood.fonts.OpenFont, glyph: u32, chars: Vec<u32>, size: f32, mut string: bool, mut shown: f64) {
     let text: Vec<u8> = []
     if chars.len() > 0 {
         pdfblood.push_utf8(mut text, chars[chars.len() - 1])
@@ -350,7 +359,7 @@ priv fn Painter.leftward(mut p: Painter, f: u64, open: pdfblood.fonts.OpenFont, 
         k -= 1
         text.clear()
         pdfblood.push_utf8(mut text, chars[k])
-        let ghost = p.fonts[f].ghost(open, text)
+        let ghost = p.fonts[f].ghost(open, text, 0.0)
         p.ink.out.push('(')
         put_code(mut p.ink.out, (ghost >> 8).to_u8())
         put_code(mut p.ink.out, (ghost & 255).to_u8())
@@ -544,6 +553,88 @@ priv fn unicode_map(f: PdfFont) -> Vec<u8> {
     out
 }
 
-/// Glyphs that are pictures, such as those of coloured emoji.
-pub fn Painter.picture_glyphs(mut p: Painter, open: pdfblood.fonts.OpenFont, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32) {
+/// Paints a run whose glyphs may be pictures or have coloured layers, such as emoji, one glyph after another.
+pub fn Painter.coloured_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) needs { std.sys.Fs } {
+    let k = run.font.to_u64()
+    let pen = x
+    let rtl = run.level & 1 == 1
+    for n in 0..to - from {
+        let i = if rtl { to - 1 - n } else { from + n }
+        let g = pages.glyphs[i.to_u64()]
+        let at_x = pen + g.dx
+        let at_y = y + g.dy
+        pen += g.advance
+        if g.flags & GLYPH_BLANK != 0 {
+            continue
+        }
+        let layers = fonts.set.open[k].glyph_layers(g.id.to_u32())
+        let picture: Option<pdfblood.fonts.GlyphPicture> = .None
+        if layers.len() == 0 {
+            picture = fonts.set.open[k].glyph_picture(g.id.to_u32())
+        }
+        if layers.len() == 0 && picture.is_none() {
+            if fonts.set.open[k].layout.face.has_outlines() {
+                p.plain_glyphs(fonts, pages, at_x - g.dx, y, run, i, i + 1, color)
+            }
+            continue
+        }
+        p.end_text()
+        if picture is .Some(q) {
+            let key = (1u64 << 63) | (run.font.to_u64() << 16) | g.id.to_u64()
+            let num: u32 = 0
+            let known = false
+            for old in p.pictures {
+                if old.key == key {
+                    num = old.num
+                    known = true
+                }
+            }
+            if !known {
+                num = p.add_png(fonts.set.open[k].data.view_of()[q.png.at..q.png.at + q.png.len])
+                p.pictures.push(Pictured { key, num })
+            }
+            if num != 0 {
+                p.alpha((color & 255).to_f32() / 255.0, 1.0)
+                p.draw(num, Rect { x: at_x + q.x * run.size, y: at_y - q.top * run.size, w: q.width * run.size, h: q.height * run.size }, 1)
+            }
+        }
+        for (glyph, tint) in layers {
+            // a page of one glyph without text: the text of the whole comes behind the layers
+            let one = Pages { glyphs: [Glyph { id: glyph.to_u16(), at: 0, advance: 0.0 }] }
+            p.plain_glyphs(fonts, one, at_x, at_y, Run { from: 0, to: 0xffffffff, first: 0, last: 1, level: 0, embolden: false, ..run }, 0, 1, if tint == 0 { color } else { tint })
+        }
+        p.unseen_text(mut fonts, pages, at_x, at_y, run, i, g.advance)
+    }
+}
+
+/// Writes the text of a cluster as one blank glyph as wide as the picture that shows it.
+pub fn Painter.unseen_text(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, i: u32, advance: f32) needs { std.sys.Fs } {
+    let (first, _, end) = cluster_of(pages, run, i.to_u64())
+    let at = pages.glyphs[i.to_u64()].at
+    if first != i.to_u64() || at >= run.to {
+        return
+    }
+    fonts.set.need_built_in()
+    let f = p.font(fonts, 0)
+    let text = pages.text.view_of()[at.to_u64()..end]
+    // whole tenths of the size, so that there are few of them
+    let width = std.f32.round(std.f32.clamp(advance / run.size, 0.0, 20.0) * 10.0) * 100.0
+    let cid = p.fonts[f].ghost(fonts.set.open[0], text, width)
+    p.ink.word("BT")
+    p.ink.state.font = p.fonts[f].num
+    p.ink.state.font_size = run.size
+    p.ink.name(.Font, p.fonts[f].num)
+    put_short(mut p.ink.out, run.size.to_f64(), 3)
+    p.ink.word("Tf")
+    p.ink.word("1 0 0 -1")
+    p.ink.out.truncate(p.ink.out.len() - 1)
+    p.ink.number(x)
+    p.ink.number(y)
+    p.ink.word("Tm")
+    p.ink.out.push('(')
+    put_code(mut p.ink.out, (cid >> 8).to_u8())
+    put_code(mut p.ink.out, (cid & 255).to_u8())
+    p.ink.out.push(')')
+    p.ink.word("Tj")
+    p.ink.word("ET")
 }
