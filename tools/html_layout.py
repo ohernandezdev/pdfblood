@@ -48,6 +48,13 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/edges/start-grid-pad": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/start-grid-after": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/start-column-pad": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/start-column-after": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/start-grid2-pad": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/start-grid2-after": "a break before the first item of a grid or a flex column with padding: the browser breaks before the container and once more inside, and leaves a page empty",
+    "paged/edges/tall-grid-flex-end": "an item at the lower end of a grid row that goes over the page: the browser moves the row to the next page first",
     "paged/edges/empty-forced-grid-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
     "paged/edges/empty-forced-grid-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
     "paged/edges/empty-forced-own-grid-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
