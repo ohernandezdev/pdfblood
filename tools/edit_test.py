@@ -410,6 +410,31 @@ def test_streams():
     check("streams that are left alone", all(got[k].raw == kinds[k][1] for k in ("broken", "own", "outside")))
 
 
+def test_large():
+    """The data of large images goes from file to file; what needs all of the file has it read whole."""
+    picture = lambda i: hashlib.shake_128(b"%d" % i).digest(1_500_000)
+    m = book(4)
+    for i in range(1, 5):
+        m.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1000/Height 500/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode>>", picture(i))
+    m.write("photos.pdf")
+    data = (WORK / "photos.pdf").read_bytes()
+    row = data.index(b" 00000 n", data.rindex(b"xref\n0"))
+    (WORK / "photos-bad.pdf").write_bytes(data[:row - 10] + b"0000000001" + data[row:])
+    for name in ("photos.pdf", "photos-bad.pdf"):
+        good(name, run("pages", name, "--keep", "4,2,2", "-o", "photos1.pdf", "--force"))
+        d = out("photos1.pdf")
+        got = [d[d.get(p, "Resources", "XObject", f"Im{i}") and d[d[p]["Resources"]]["XObject"][f"Im{i}"]].raw == picture(i) for p, i in zip(d.pages, (4, 2, 2))]
+        check(f"{name}: pictures", got == [True] * 3, got)
+    # such a file attached to another without compression: it is compressed now, and nothing of it may be missing
+    m = book(1, "/Names<</EmbeddedFiles<</Names[(a){file}]>>>>")
+    m.add("file", "<</Type/Filespec/F(a)/EF<</F{data}>>>>").add("data", "<<>>", data)
+    m.write("carrier.pdf")
+    good("an attached file", run("rotate", "carrier.pdf", "--by", "90", "-o", "carrier1.pdf"))
+    d = out("carrier1.pdf")
+    file = d[d.tree(d.root["Names"]["EmbeddedFiles"])[b"a"]]
+    check("an attached file is whole", d[file["EF"]["F"]].data() == data)
+
+
 def test_killed():
     """However the program ends, nothing unfinished stays behind."""
     m = book(1)

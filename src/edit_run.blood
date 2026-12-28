@@ -203,9 +203,13 @@ priv struct Outcome {
     warned: Vec<bool> = []
 }
 
-/// A run that has to be begun anew because a file turned out to be damaged, or cannot be done.
+/// How a file is read, as bits: by scanning, whatever its cross-reference data says; and whole, with its large images.
+const READ_ANEW: u8 = 1
+const READ_WHOLE: u8 = 2
+
+/// A run that has to be begun again with a file read in another way, or cannot be done.
 priv enum Setback {
-    Damaged { input: u64 },
+    Again { input: u64, way: u8 },
     Failed { name: str, code: ErrorCode, message: str },
 }
 
@@ -215,10 +219,10 @@ priv fn setback(name: str, e: PdfError) -> Setback {
 
 priv fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     // files that are read by scanning, whatever their cross-reference data says
-    let anew: Vec<bool> = Vec.filled(p.inputs.len(), false)
+    let how: Vec<u8> = Vec.filled(p.inputs.len(), 0u8)
     loop (round: u64 = 0) {
         let r = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), warned: Vec.filled(p.inputs.len(), false) }
-        let done = try p.attempt(o, password, anew, mut r)
+        let done = try p.attempt(o, password, how, mut r)
         match done {
             .Ok(_) => {
                 write_errors(r.err.view_of())
@@ -229,7 +233,7 @@ priv fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: s
                 return r.status
             }
             .Err(e) => match e {
-                .Damaged { input } => anew[input] = true
+                .Again { input, way } => how[input] |= way
                 .Failed { name, code, message } => {
                     write_errors(r.err.view_of())
                     let e = PdfError.new(code, message)
@@ -246,17 +250,28 @@ priv fn Plan.seed(p: Plan) -> u64 {
     std.hash.xxh64(p.place.temporary.view_of(), 0)
 }
 
-priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) -> Source needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, how: Vec<u8>, mut r: Outcome) -> Source needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
     let input = p.inputs[i]
     let named = p.inputs.len() > 1
-    let data = std.bytes.Bytes.new()
-    if read_input(input, named, mut data) is .Some(e) {
-        fail setback(input.name, e)
+    let sparse: Option<SparseBytes> = if input.stdin || input.problem.len() > 0 || how[i] != 0 { .None } else { read_sparsely(input.path) }
+    let bytes = match move sparse {
+        .Some(b) => b
+        .None => {
+            let data = std.bytes.Bytes.new()
+            if read_input(input, named, mut data) is .Some(e) {
+                fail setback(input.name, e)
+            }
+            SparseBytes { data: std.bytes.Bytes.into_vec(move data), gaps: [], far: .None }
+        }
     }
-    let opened = try open_source(std.bytes.Bytes.into_vec(move data), password.clone(), input.name, anew[i])
+    let partly = bytes.gaps.len() > 0
+    let opened = try open_source(move bytes, password.clone(), input.name, how[i] & READ_ANEW != 0)
     match move opened {
         .Ok(source) => {
             let s = source
+            if s.wants() is .Some(way) {
+                fail Setback.Again { input: i, way }
+            }
             let job = Job { name: input.name.clone(), named, first: true }
             if !r.warned[i] {
                 r.warned[i] = true
@@ -276,7 +291,20 @@ priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, anew: Vec<bool>, m
             }
             s
         }
-        .Err(e) => fail setback(input.name, e)
+        // what is missing can be the reason
+        .Err(e) => if how[i] == 0 && partly { fail Setback.Again { input: i, way: READ_WHOLE } } else { fail setback(input.name, e) }
+    }
+}
+
+/// Another way in which the file has to be read after all: a damaged one, or one of which something was needed that was
+/// left out.
+priv fn Source.wants(s: Source) -> Option<u8> {
+    if s.doc.gaps.len() > 0 && (s.doc.gap_hits > 0 || s.doc.scanned) {
+        .Some(READ_WHOLE)
+    } else if s.doc.scanned != s.scanned {
+        .Some(READ_ANEW)
+    } else {
+        .None
     }
 }
 
@@ -301,9 +329,9 @@ priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
     out
 }
 
-priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
     if o.command == EDIT_SPLIT {
-        p.split(o, password, anew, mut r)?
+        p.split(o, password, how, mut r)?
         return
     }
     let opened = try OutputFile.create(p.place)
@@ -311,7 +339,7 @@ priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: V
         .Ok(made) => {
             let file = made
             let a = Assembly.new(if o.command == EDIT_MERGE { Purpose.Merged } else { Purpose.Selected }, p.inputs.len(), p.seed())
-            let assembled = try p.assemble(o, password, anew, mut r, mut a, mut file)
+            let assembled = try p.assemble(o, password, how, mut r, mut a, mut file)
             match assembled {
                 .Ok(_) => {
                     a.finish()
@@ -336,7 +364,7 @@ priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: V
 }
 
 /// Puts the pages of all inputs together.
-priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome, mut a: Assembly, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut r: Outcome, mut a: Assembly, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
     // documents that come again stay open
     let open: Vec<Option<Source>> = []
     for _ in p.inputs {
@@ -348,7 +376,7 @@ priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: 
         let waiting = std.mem.replace(mut open[slot], .None)
         let s = match move waiting {
             .Some(source) => source
-            .None => p.open(i, password, anew, mut r)?
+            .None => p.open(i, password, how, mut r)?
         }
         let picks = try s.picks(o, p.pages[i])
         let list: Vec<Pick> = match picks {
@@ -362,8 +390,8 @@ priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: 
             a.add(mut s, part.0, part.1, mut file)
         }
         place += list.len()
-        if s.doc.scanned != s.scanned {
-            fail Setback.Damaged { input: slot }
+        if s.wants() is .Some(way) {
+            fail Setback.Again { input: slot, way }
         }
         let again = for k in i + 1..p.inputs.len() {
             if p.same[k] == slot {
@@ -501,8 +529,8 @@ priv struct SplitPart {
     title: Option<str>
 }
 
-priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
-    let s = p.open(0, password, anew, mut r)?
+priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, how: Vec<u8>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+    let s = p.open(0, password, how, mut r)?
     let listed = try s.parts(o, p.inputs[0])
     let parts: Vec<SplitPart> = []
     match move listed {
@@ -539,12 +567,12 @@ priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec
                 }
                 s.times = 0
                 a.add(mut s, picks, order, mut file)
-                if s.doc.scanned != s.scanned {
+                if s.wants() is .Some(way) {
                     file.abandon()
                     for k in 0..i {
                         let _ = try std.sys.Fs.remove_os(places[k].target)
                     }
-                    fail Setback.Damaged { input: 0 }
+                    fail Setback.Again { input: 0, way }
                 }
                 a.finish()
                 let saved = try file.commit(mut a.w, s.doc.data.view_of())
