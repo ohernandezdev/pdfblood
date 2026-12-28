@@ -742,6 +742,15 @@ def test_one_file():
     check("fields of one name in one file stay together", b"renamed" not in r.stderr and len(set(names)) == 3000, (r.stderr, len(set(names))))
 
 
+def test_loose_field():
+    """A form whose only field stands in its list, where a reference belongs."""
+    book(2, "/AcroForm<</Fields[<</T(loose)/FT/Tx/V(value)>>]>>").write("loose.pdf")
+    for args in (["merge", "loose.pdf", "a.pdf"], ["pages", "loose.pdf", "--keep", "z-1"]):
+        good("a loose field", run(*args, "-o", "loose1.pdf", "--force"))
+        d = out("loose1.pdf")
+        check(f"a loose field: {args[0]}", [d[f]["V"] for f in d[d.root.get("AcroForm", {"Fields": []})]["Fields"]] == [b"value"], d.root)
+
+
 def test_claims():
     """What the metadata claims of the first file may not hold for the output, which is said."""
     def one(name, metadata, tagged):

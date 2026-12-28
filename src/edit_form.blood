@@ -50,8 +50,9 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
             break true
         }
     } else {
-        false
+        whole && s.has_loose_fields(form)
     }
+    s.has_fields = used
     if !used {
         return
     }
@@ -100,6 +101,17 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
             s.c.set(num, "Q", value.view_of())
         }
     }
+}
+
+/// Whether a field stands in the list of the form itself.
+priv fn Source.has_loose_fields(mut s: Source, form: u32) -> bool {
+    let fields = s.doc.get(form, "Fields")
+    for i in 0..s.doc.objs.array_len(fields) {
+        if s.doc.objs.kind(s.doc.objs.item(fields, i)) == .Dict {
+            return true
+        }
+    }
+    false
 }
 
 /// Adds the resources of a form to those of the others: all of them, or those that the fields of some pages name. A font
@@ -206,19 +218,37 @@ priv fn Document.describe(mut doc: Document, h: u32, depth: u64, mut out: Vec<u8
 
 /// Adds the fields of a document whose pages are in.
 pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
+    let form = s.doc.get(s.doc.catalog(), "AcroForm")
+    let has_form = s.doc.objs.kind(form) == .Dict
     for num in s.roots_here(whole) {
         let scanned = s.doc.scanned
         let mark = s.doc.pass_by()
         let kind = s.doc.objs.kind(s.doc.load(num.to_u64()))
         s.doc.let_go(mark, scanned)
-        if kind == .Dict {
+        // of fields without a form only those count that a page shows
+        if kind == .Dict && (has_form || s.c.numbers[num.to_u64()] != 0) {
             put_ref(mut a.form.fields, s.c.reference(mut a.w, num))
         }
     }
-    let form = s.doc.get(s.doc.catalog(), "AcroForm")
-    if s.doc.objs.kind(form) != .Dict {
+    if !has_form {
         return
     }
+    if s.has_fields {
+        a.add_form_lists(mut s, form, whole)
+    }
+    let described = s.doc.objs.lookup(form, "XFA")
+    if s.doc.objs.is_null(s.doc.resolve(described)) {
+        return
+    }
+    if whole && a.parts == 1 && s.has_fields {
+        s.c.value(mut a.w, mut s.doc, described, mut a.form.xfa)
+    } else {
+        a.dropped.xfa = true
+    }
+}
+
+/// Adds what a form lists besides its fields, and what it says of all of them.
+priv fn Assembly.add_form_lists(mut a: Assembly, mut s: Source, form: u32, whole: bool) {
     // a field that stands in the list itself cannot be told to belong to a page
     let fields = s.doc.get(form, "Fields")
     for i in 0..(if whole { s.doc.objs.array_len(fields) } else { 0 }) {
@@ -240,15 +270,6 @@ pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
     }
     a.form.draws_anew = a.form.draws_anew || (s.doc.objs.boolean(s.doc.get(form, "NeedAppearances")) ?? false)
     a.form.signed = a.form.signed || (s.doc.get_int(form, "SigFlags") ?? 0) % 2 == 1
-    let described = s.doc.objs.lookup(form, "XFA")
-    if s.doc.objs.is_null(s.doc.resolve(described)) {
-        return
-    }
-    if whole && a.parts == 1 {
-        s.c.value(mut a.w, mut s.doc, described, mut a.form.xfa)
-    } else {
-        a.dropped.xfa = true
-    }
 }
 
 pub fn FormParts.write(f: FormParts, mut w: PdfWriter, mut catalog: Vec<u8>) {
