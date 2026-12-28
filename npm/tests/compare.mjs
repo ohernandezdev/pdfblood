@@ -59,7 +59,7 @@ async function get (call) {
 }
 
 const quiet = { onWarning () {} }
-const seen = { Info: [], Inspection: [], PageInspection: [], Form: [], ImageFile: [], ImageData: [], PartFile: [], PartData: [], Word: [], Char: [] }
+const seen = { Info: [], Inspection: [], PageInspection: [], Form: [], ImageFile: [], ImageData: [], PartFile: [], PartData: [], Word: [], Char: [], Link: [], Links: [] }
 
 async function report (file) {
   const pdf = await get(() => pdfblood.open(file, quiet))
@@ -79,9 +79,18 @@ async function report (file) {
       inspect: snake(inspect)
     })
   }
+  // By themselves: a message names the pages of one run, and with more kinds of results side by side than programs are kept, the runs
+  // of the two libraries do not begin at the same pages.
+  for await (const page of pdf) {
+    const links = await get(() => page.links())
+    if (typeof links !== 'string') seen.Link.push(...links)
+    pages[page.pageNumber - 1].links = snake(links)
+  }
   const info = await get(() => pdf.info())
   const inspect = await get(() => pdf.inspect())
-  const found = { count: pdf.pageCount, encrypted: pdf.encrypted, pages, info: snake(info), inspect: snake(inspect), markdown: await get(() => pdf.extractMarkdown()) }
+  const links = await get(() => pdf.links())
+  if (typeof links !== 'string') seen.Links.push(links)
+  const found = { count: pdf.pageCount, encrypted: pdf.encrypted, pages, info: snake(info), inspect: snake(inspect), links: snake(links), markdown: await get(() => pdf.extractMarkdown()) }
   found.messages = pdf.messages.map((m) => [m.partial, m.code, m.text]).sort((a, b) => a[2] < b[2] ? -1 : 1)
   await pdf.close()
   const [rotate, select, merge, flat, form, images, split] = await Promise.all([
@@ -108,7 +117,7 @@ function printed (file) {
     const { out, status } = command(what, '--json', '--', file)
     return { value: out.length > 0 ? JSON.parse(out) : null, status }
   }
-  const [text, words, tables, markdown, info, inspect] = ['text', 'words', 'tables', 'markdown', 'info', 'inspect'].map(read)
+  const [text, words, tables, markdown, links, info, inspect] = ['text', 'words', 'tables', 'markdown', 'links', 'info', 'inspect'].map(read)
   if (text.value === null) return null
   const of = (one, key) => key in one ? one[key] : `PdfbloodError ${one.error.code}`
   const whole = ({ value, status }) => status === 0 || status === 6 ? value : null
@@ -132,11 +141,13 @@ function printed (file) {
       tables: of(tables.value.pages[i], 'tables'),
       continues: tables.value.pages[i].continues_page ?? null,
       markdown: of(markdown.value.pages[i], 'markdown'),
+      links: of(links.value.pages[i], 'links'),
       size: 'width' in info.value.pages[i] ? [info.value.pages[i].width, info.value.pages[i].height, info.value.pages[i].rotation] : `PdfbloodError ${info.value.pages[i].error.code}`,
       inspect: 'width' in inspect.value.pages[i] ? inspect.value.pages[i] : `PdfbloodError ${inspect.value.pages[i].error.code}`
     })),
     info: whole(info),
     inspect: whole(inspect),
+    links: whole(links),
     markdown: command('markdown', '--', file).out.toString(),
     rotate: made('rotate', file, '--by', '90', '-o', '-'),
     select: made('pages', file, '--keep', '1', '-o', '-'),
@@ -212,7 +223,7 @@ if (args.types !== undefined) {
     // each shape once: with thousands of equal ones the check takes minutes
     const shapes = new Map()
     const shape = (value) => Array.isArray(value) ? `[${[...new Set(value.map(shape))].sort()}]` : value !== null && typeof value === 'object' ? `{${Object.entries(value).map(([k, v]) => `${k}:${shape(v)}`)}}` : typeof value === 'string' && value.length < 20 && /^[a-z_0-9]+$/.test(value) ? value : value === null ? 'null' : typeof value
-    const cut = (value) => Array.isArray(value) ? [...new Map(value.map((v) => [shape(v), v])).values()].map(cut) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ['box', 'dpi'].includes(k) ? v : cut(v)])) : value
+    const cut = (value) => Array.isArray(value) ? [...new Map(value.map((v) => [shape(v), v])).values()].map(cut) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ['box', 'dpi', 'areas'].includes(k) ? v : cut(v)])) : value
     for (const value of list) shapes.set(shape(value), cut(value))
     return `export const all${name}: p.${name}[] = ${JSON.stringify([...shapes.values()], null, 1)}\n`
   })

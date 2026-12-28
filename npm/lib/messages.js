@@ -35,7 +35,7 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 /** @typedef {{ kind: string, code: ErrorCode | null, text: string }} Said one line of the program */
 
 // options of the command, as they are called here; what stands in quotes comes from a file
-const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|min-size|font|flatten|paper|margin|base|allow|force)(?![\w-])/g
+const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force)(?![\w-])/g
 
 /** @param {string} text */
 const inOurWords = (text) => text.replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))

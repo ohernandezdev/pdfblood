@@ -32,7 +32,7 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 ```
 
 - [Opening](#opening), [pages](#pages) and large files
-- [Text, tables and Markdown](#text-tables-and-markdown), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
+- [Text, tables and Markdown](#text-tables-and-markdown), [links](#links), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
 - [New files](#new-files): merge, split, rotate, select pages, images
 - [Forms](#forms)
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
@@ -116,7 +116,8 @@ Summary by Received Date
 | `extractTables()` | each a list of rows, each a list of cells; a cell is a string, or `null` where there is none, as under a heading over several columns |
 | `extractTable()` | the largest table, or `null` |
 | `continuesPage()` | the page before, when the first table goes on from there; nothing is joined for you |
-| `extractMarkdown()` | headings, paragraphs, lists and tables; `pdf.extractMarkdown()` gives the whole file |
+| `extractMarkdown()` | headings, paragraphs, lists, tables and links to the web; `pdf.extractMarkdown()` gives the whole file |
+| `links()` | where its links and buttons lead, see [links](#links) |
 
 pdfplumber's settings are options here: `extractWords({ xTolerance: 2 })`, `extractTables({ verticalStrategy: 'lines' })`.
 
@@ -137,6 +138,29 @@ console.log(joined.length, 'tables, the first with', joined[0]?.length, 'rows')
 ```text
 2 tables, the first with 634 rows
 ```
+
+## Links
+
+`page.links()` lists where the links and buttons of a page lead, with the text under them and their boxes; `pdf.links()` has all pages and the
+bookmarks. Nothing is opened, and a target is what somebody wrote into the file: look at it before you use it.
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('bert-paper.pdf', { pages: [5, 6] })
+for await (const page of pdf) {
+  for (const link of await page.links()) if (link.kind === 'web') console.log(link.text, '->', link.target)
+}
+await pdf.close()
+```
+
+```text
+https://gluebenchmark.com/faq -> https://gluebenchmark.com/faq
+https://gluebenchmark.com/leaderboard -> https://gluebenchmark.com/leaderboard
+```
+
+In Markdown, links to the web, mail addresses and telephones are `[text](target)`. `extractMarkdown({ links: 'all' })` adds those to pages of the file, and
+`links: 'none'` leaves all out; `read` takes the same option. The fields and kinds are in the [reference](reference.md#links), here with names such as `toPage`.
 
 ## What needs OCR
 

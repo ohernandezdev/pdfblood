@@ -33,9 +33,9 @@ export const CALLS = {
         const pdf = await lib.open(data, options)
         const pages = []
         for await (const page of pdf) {
-          pages.push([await page.extractText(), await page.extractText({ layout: true }), await page.extractWords(), await page.extractTables(), await page.extractMarkdown(), await page.size(), await page.inspect(), await page.continuesPage()])
+          pages.push([await page.extractText(), await page.extractText({ layout: true }), await page.extractWords(), await page.extractTables(), await page.extractMarkdown(), await page.links(), await page.size(), await page.inspect(), await page.continuesPage()])
         }
-        out[name] = [pdf.pageCount, pdf.encrypted, pages, await pdf.info(), await pdf.inspect(), await pdf.extractMarkdown(), (await pdf.page(1).extractChars()).length]
+        out[name] = [pdf.pageCount, pdf.encrypted, pages, await pdf.info(), await pdf.inspect(), await pdf.extractMarkdown({ links: 'all' }), await pdf.links(), (await pdf.page(1).extractChars()).length]
         await pdf.close()
       } catch (error) {
         out[name] = [error.name, error.code, error.message]

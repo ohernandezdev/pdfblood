@@ -13,7 +13,7 @@ import process from 'node:process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
-import { form, line, manyPages } from './files.mjs'
+import { form, line, links, manyPages } from './files.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const MODULE = process.env.PDFBLOOD_MODULE ?? pathToFileURL(path.join(here, '..', 'lib', 'index.mjs')).href
@@ -189,6 +189,36 @@ test('results belong to the caller', async () => {
   const made = await pdfblood.rotate(manyPages(1), 90)
   assert.equal(made.buffer.byteLength, made.length)
   assert(Buffer.isBuffer(made))
+})
+
+test('links', async () => {
+  const name = path.join(folder, 'links.pdf')
+  fs.writeFileSync(name, links())
+  const want = camel(json('links', '--json', name))
+  await using_(open(name), async (pdf) => {
+    const found = await pdf.page(1).links()
+    assert.deepEqual(found.map(({ from, kind, target, text }) => [from, kind, target, text]), [
+      ['link', 'web', 'https://example.com/a_b', 'report'], ['link', 'page', '#page=2', 'next'], ['link', 'page', null, 'dead'], ['link', 'program', 'setup.exe', '']
+    ])
+    assert.deepEqual([found[1].toPage, found[1].toX, found[1].toTop, found[2].toPage, found[3].over], [2, 10, 50, null, 'nothing'])
+    assert.deepEqual(found, want.pages[0].links)
+    assert.deepEqual(await pdf.page(2).links(), [])
+    assert.deepEqual(await pdf.page(1).crop([0, 0, 200, 50]).links(), found.slice(0, 1))
+    const all = await pdf.links()
+    assert.deepEqual(all, want)
+    assert.deepEqual(all.bookmarks.map(({ text, level, target }) => [text, level, target]), [['One', 1, '#page=2'], ['Below', 2, 'https://example.com/below']])
+    const page = pdf.page(1)
+    assert.match(await page.extractMarkdown(), /See the \[report\]\(https:\/\/example\.com\/a_b\)/)
+    assert.ok(!(await page.extractMarkdown()).includes('#page=2'))
+    assert.match(await page.extractMarkdown({ links: 'all', xTolerance: undefined }), /\[next\]\(#page=2\)/)
+    assert.ok(!(await page.extractMarkdown({ links: 'none' })).includes(']('))
+    assert.equal(await pdf.extractMarkdown({ links: 'all' }), command(['markdown', '--links', 'all', name]).toString())
+    await assert.rejects(page.extractMarkdown({ links: 'some' }), (error) => error instanceof UsageError && error.message.startsWith('links takes'))
+  })
+  // the bookmarks belong to the whole file
+  await using_(open(name, { pages: [2] }), async (pdf) => assert.deepEqual(await pdf.links(), { pages: [{ page: 2, links: [] }] }))
+  assert.equal(await pdfblood.read(name, { links: 'none' }), command(['read', '--links', 'none', name]).toString())
+  assert.notEqual(await pdfblood.read(name, { links: 'none' }), await pdfblood.read(name))
 })
 
 test('read', async () => {

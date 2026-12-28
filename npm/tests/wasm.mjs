@@ -12,6 +12,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
+import { links } from './files.mjs'
 import { answers } from './wasm-calls.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -39,6 +40,7 @@ function long (count) {
 
 const files = {
   'long.pdf': long(40),
+  'links.pdf': links(),
   ...Object.fromEntries(fs.readdirSync(path.join(root, 'tests', 'cases')).filter((n) => /^[A-Z][0-9]+-.*\.pdf$/.test(n)).filter((n, i) => i % 6 === 0 || /^(A3-invoice|Y9-tables|N1-filled-form)\.pdf$/.test(n)).map((n) => [n, cases(n)])),
   'logo.png': fs.readFileSync(path.join(root, 'tests', 'paint', 'tile.png')),
   'font.ttf': fs.readFileSync(path.join(root, 'tests', 'fonts', 'axis.ttf')),

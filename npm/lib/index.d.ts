@@ -104,6 +104,14 @@ export interface TableSettings {
   textExpandLigatures?: boolean | undefined
 }
 
+/** Which links Markdown has as `[text](target)`: those to the web, mail addresses and telephones, also those to pages of the file, or none. */
+export type LinkMode = 'web' | 'all' | 'none'
+
+export interface MarkdownOptions extends TableSettings {
+  /** `'web'` unless something else is given. */
+  links?: LinkMode | undefined
+}
+
 export interface InspectOptions {
   /** Looks into the pictures too, for writing that the text does not have. Slower. */
   look?: boolean | undefined
@@ -195,6 +203,66 @@ export interface Inspection {
   /** The program that made the file; empty when it does not say. */
   producer: string
   pages: (PageInspection | LostPage<PageInspection>)[]
+  error?: Problem
+}
+
+interface LinkBase {
+  /** The words under it, whole; the title of a bookmark. */
+  text: string
+  /** The place on the page that it leads to, as far as the file says. */
+  toX?: number
+  toTop?: number
+  /** Its destination by name. */
+  name?: string
+  /** The target was longer than 8,192 bytes. */
+  targetCut?: true
+  /** There is more text under it. */
+  textCut?: true
+}
+
+/** A page of the same file, or `null` for a link that leads nowhere. */
+interface ToPage {
+  kind: 'page'
+  target: `#page=${number}` | null
+  toPage: number | null
+}
+
+/** What stands in the file, whoever wrote it: look at it before you open it. */
+interface ToElsewhere {
+  kind: 'web' | 'mail' | 'phone' | 'file' | 'program' | 'script' | 'data' | 'action' | 'other'
+  target: string
+  /** The page of another file. */
+  toPage?: number
+}
+
+/** Where a link of a page leads. Nothing of it was opened. */
+export type Link = LinkBase & (ToPage | ToElsewhere) & {
+  /** A link, a field of a form that does something when it is pressed, or another annotation with an action. */
+  from: 'link' | 'button' | 'note'
+  over: 'text' | 'picture' | 'nothing'
+  box: Box | null
+  /** One for each line, when there are several. */
+  areas?: Box[]
+  /** Viewers do not show it. */
+  hidden?: true
+}
+
+export type Bookmark = LinkBase & (ToPage | ToElsewhere) & {
+  from: 'bookmark'
+  /** How deep it stands, from 1. */
+  level: number
+}
+
+export interface PageLinks {
+  page: number
+  links: Link[]
+  error?: Problem
+}
+
+export interface Links {
+  pages: (PageLinks | LostPage<PageLinks>)[]
+  /** There when all pages of the file were asked for. */
+  bookmarks?: Bookmark[]
   error?: Problem
 }
 
@@ -355,7 +423,9 @@ export interface Page {
   extractTable(settings?: TableSettings): Promise<Table | null>
   /** The number of the page before, when the first table of this one goes on from its last; else `null`. */
   continuesPage(): Promise<number | null>
-  extractMarkdown(settings?: TableSettings): Promise<string>
+  extractMarkdown(options?: MarkdownOptions): Promise<string>
+  /** Where the links and buttons of the page lead, and the text under them. */
+  links(): Promise<Link[]>
   /** What the page holds, and what needs OCR. It is about the whole page, also after `crop`. */
   inspect(options?: InspectOptions): Promise<PageInspection>
 }
@@ -377,7 +447,9 @@ export interface PDF extends AsyncIterable<Page>, AsyncDisposable {
   /** What every page holds, and which need OCR. */
   inspect(options?: InspectOptions): Promise<Inspection>
   /** All pages as one text, with a line `<!-- page 2 -->` before each page after the first. */
-  extractMarkdown(settings?: TableSettings): Promise<string>
+  extractMarkdown(options?: MarkdownOptions): Promise<string>
+  /** The links of every page, and the bookmarks. */
+  links(): Promise<Links>
   /** Stops what reads on in the background. */
   close(): Promise<void>
 }
@@ -391,6 +463,8 @@ export interface ReadOptions extends RunOptions {
   find?: string | undefined
   /** 25,000 unless another number is given; 0 is no limit. */
   maxBytes?: number | undefined
+  /** `'web'` unless something else is given. */
+  links?: LinkMode | undefined
 }
 
 /** A file as Markdown for a reader with little room, such as a coding agent: as much as fits, an outline of the rest, and the

@@ -28,6 +28,22 @@ export async function results (pdf: PDF): Promise<void> {
     if (one.width !== undefined) one.height.toFixed()
     else one.error.message.trim()
   }
+  for (const link of await page.links()) {
+    if (link.kind === 'page') is<Same<typeof link.toPage, number | null>>()
+    else link.target.trim()
+    // @ts-expect-error a link that leads nowhere has no target
+    link.target.trim()
+    // @ts-expect-error only bookmarks have a level
+    link.level
+  }
+  const { pages, bookmarks } = await pdf.links()
+  for (const one of pages) {
+    if (one.links) one.links.length.toFixed()
+    else one.error.message.trim()
+  }
+  bookmarks?.[0]?.level.toFixed()
+  // @ts-expect-error there are web, all and none
+  await page.extractMarkdown({ links: 'some' })
   await using again = await open('a.pdf')
   void again
 }

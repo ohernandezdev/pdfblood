@@ -36,7 +36,9 @@ def report(path):
             }
             for page in pdf.pages
         ]
-        found = {"count": pdf.page_count, "encrypted": pdf.encrypted, "pages": pages, "info": get(pdf.info), "inspect": get(pdf.inspect), "markdown": get(pdf.extract_markdown)}
+        for page, one in zip(pdf.pages, pages):
+            one["links"] = get(lambda: page.links)
+        found = {"count": pdf.page_count, "encrypted": pdf.encrypted, "pages": pages, "info": get(pdf.info), "inspect": get(pdf.inspect), "links": get(pdf.links), "markdown": get(pdf.extract_markdown)}
         found["messages"] = sorted([m.kind == "error", m.code or None, m.text] for m in pdf.messages)
 
     def images():

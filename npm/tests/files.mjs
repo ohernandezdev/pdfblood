@@ -35,6 +35,27 @@ export function manyPages (count, damaged = 0) {
   return pdf(objects)
 }
 
+/** Two pages: links to an address, to the second page, to nowhere, and one that starts a program and has nothing under it; and two bookmarks. */
+export function links () {
+  const link = (box, action) => `<</Type/Annot/Subtype/Link/Rect[${box}]/A<<${action}>>>>`
+  const content = 'BT /F1 12 Tf 20 270 Td (See the report) Tj 0 -40 Td (next) Tj 0 -40 Td (dead) Tj ET'
+  return pdf([
+    '<</Type/Catalog/Pages 2 0 R/Outlines 11 0 R>>',
+    '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 200 300]/Resources<</Font<</F1 5 0 R>>>>>>',
+    '<</Type/Page/Parent 2 0 R/Contents 6 0 R/Annots[7 0 R 8 0 R 9 0 R 10 0 R]>>',
+    '<</Type/Page/Parent 2 0 R>>',
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
+    `<</Length ${content.length}>>stream\n${content}\nendstream`,
+    link('65 266 98 282', '/S/URI/URI(https://example.com/a_b)'),
+    link('18 226 45 242', '/S/GoTo/D[4 0 R/XYZ 10 250 0]'),
+    link('18 186 45 202', '/S/GoTo/D(missing)'),
+    link('100 10 150 20', '/S/Launch/F(setup.exe)'),
+    '<</Type/Outlines/First 12 0 R/Last 12 0 R/Count 2>>',
+    '<</Title(One)/Parent 11 0 R/Dest[4 0 R/Fit]/First 13 0 R/Last 13 0 R/Count 1>>',
+    '<</Title(Below)/Parent 12 0 R/A<</S/URI/URI(https://example.com/below)>>>>'
+  ])
+}
+
 /** A form with a text field, a checkbox, a list of several values, and a field that cannot be written. */
 export function form () {
   const widget = (body, box) => `<</Type/Annot/Subtype/Widget/P 3 0 R/F 4/Rect[${box}]${body}>>`

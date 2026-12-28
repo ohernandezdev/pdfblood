@@ -279,14 +279,15 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     }, 'warning', more)
   }
 
-  /** @param {Source} source @param {RunOptions & { pages?: PageSpec, find?: string, maxBytes?: number }} [options] */
+  /** @param {Source} source @param {import('./index').ReadOptions} [options] */
   async function read (source, options = {}) {
-    const { pages, find, maxBytes } = options
+    const { pages, find, maxBytes, links } = options
     /** @type {string[]} */
     const args = []
     if (pages !== undefined) args.push('--pages', pagesOf(pages))
     if (find !== undefined) args.push('--find', find)
     if (maxBytes !== undefined) args.push('--max-bytes', String(maxBytes))
+    if (links !== undefined) args.push('--links', links)
     return await calling(options, async (call) => {
       const { out, messages } = await call.run(['read', await call.source(source), ...args])
       return { value: textOf(out), messages }

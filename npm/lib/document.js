@@ -67,6 +67,11 @@ function settingsOf (settings) {
   return out
 }
 
+/** The options of Markdown. @param {import('./index').MarkdownOptions} [options] */
+function markdownOf ({ links, ...settings } = {}) {
+  return ['markdown', ...(links === undefined ? [] : ['--links', links]), ...settingsOf(settings)]
+}
+
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
   const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf, ahead } = runs
@@ -398,9 +403,14 @@ module.exports = (runs) => {
       return (await this.#file.page(['tables'], this.pageNumber, true)).continues_page ?? null
     }
 
-    /** @param {import('./index').TableSettings} [settings] */
-    async extractMarkdown (settings) {
-      return await this.#get('markdown', ...settingsOf(settings))
+    /** @param {import('./index').MarkdownOptions} [options] */
+    async extractMarkdown (options) {
+      return await this.#get(...markdownOf(options))
+    }
+
+    /** @returns {Promise<import('./index').Link[]>} */
+    async links () {
+      return fromJson(JSON.stringify(await this.#get('links')))
     }
 
     /** @param {{ look?: boolean | undefined }} [options] */
@@ -475,9 +485,13 @@ module.exports = (runs) => {
       return fromJson(await this.#command('inspect', '--json', ...(look ? ['--look'] : [])))
     }
 
-    /** @param {import('./index').TableSettings} [settings] */
-    async extractMarkdown (settings) {
-      return await this.#command('markdown', ...settingsOf(settings))
+    /** @param {import('./index').MarkdownOptions} [options] */
+    async extractMarkdown (options) {
+      return await this.#command(...markdownOf(options))
+    }
+
+    async links () {
+      return fromJson(await this.#command('links', '--json'))
     }
 
     async close () {
