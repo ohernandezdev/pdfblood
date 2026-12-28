@@ -8,8 +8,9 @@ pub const ORIGIN_PAGE: u8 = 1
 
 @derive(Copy)
 pub struct Rule {
-    /// A range of `Rules.decls`.
+    /// A range of `Rules.decls`, or while `waits` the tokens they are read from.
     decls: Span
+    waits: bool = false
     origin: u8
     /// An index in `Rules.layers`, 0 for none.
     layer: u32
@@ -233,6 +234,20 @@ priv fn Rules.loosen(mut r: Rules, selectors: Span, mut atoms: Atoms) {
 
 /// The declarations of a rule, and the rules nested in it.
 priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    // Of a whole framework a page uses a few rules, so a block is only read once an element asks for it; but rules inside it are
+    // to be known from the start.
+    let plain = for i in block.from..block.to {
+        let kind = css.tokens[i.to_u64()].kind
+        if kind == .OpenCurly || kind == .At {
+            break false
+        }
+    } else {
+        true
+    }
+    if plain {
+        r.file_rule(Rule { decls: block, waits: true, origin, layer }, selectors)
+        return
+    }
     let decls: Vec<Decl> = []
     let nested: Vec<Span> = []
     r.read_declarations(block, mut css, mut atoms, mut decls, mut nested)
@@ -241,15 +256,36 @@ priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span,
         for d in decls {
             r.decls.push(d)
         }
-        let rule = r.rules.len().to_u32()
-        r.rules.push(Rule { decls: Span { from, to: r.decls.len().to_u32() }, origin, layer })
-        for i in selectors.from..selectors.to {
-            r.file_entry(i, rule)
-        }
+        r.file_rule(Rule { decls: Span { from, to: r.decls.len().to_u32() }, origin, layer }, selectors)
     }
     for n in nested {
         r.read_rules(n, group, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
     }
+}
+
+priv fn Rules.file_rule(mut r: Rules, rule: Rule, selectors: Span) {
+    let number = r.rules.len().to_u32()
+    r.rules.push(rule)
+    for i in selectors.from..selectors.to {
+        r.file_entry(i, number)
+    }
+}
+
+/// The declarations of a rule, a range of `Rules.decls`.
+pub fn Rules.declarations(mut r: Rules, rule: u32, mut css: Css, mut atoms: Atoms) -> Span {
+    let own = r.rules[rule.to_u64()]
+    if !own.waits {
+        return own.decls
+    }
+    let decls: Vec<Decl> = []
+    let nested: Vec<Span> = []
+    r.read_declarations(own.decls, mut css, mut atoms, mut decls, mut nested)
+    let from = r.decls.len().to_u32()
+    r.decls.append_move(move decls)
+    let read = Span { from, to: r.decls.len().to_u32() }
+    r.rules[rule.to_u64()].decls = read
+    r.rules[rule.to_u64()].waits = false
+    read
 }
 
 /// Splits a block into its declarations, which are read, and nested rules, whose ranges are given back.
