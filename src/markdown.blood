@@ -15,9 +15,11 @@ priv fn body_size(pieces: Vec<Fragment>) -> f64 {
     main_size(sizes)
 }
 
-/// Escapes what Markdown would read as structure at the start of a line.
-priv fn push_line_start(mut out: std.bytes.Bytes, t: [u8]) {
-    if t.len() > 0 && (t[0] == '#' || t[0] == '>' || t[0] == '|') {
+/// What Markdown would read as structure at the start of a line.
+const LINE_MARKS: str = "#>|"
+
+priv fn push_mark(mut out: std.bytes.Bytes, t: [u8], marks: str) {
+    if t.len() > 0 && std.bytes.find_byte(std.bytes.of_str(marks).view_of(), 0, marks.len(), t[0]) < marks.len() {
         out.push_byte('\\')
     }
 }
@@ -31,12 +33,20 @@ priv struct Writer {
 
 /// Writes a part of a text with its links.
 priv fn Writer.put(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>) {
+    w.put_after(d, pool, at, len, spans, "")
+}
+
+/// The same at the start of a line, with a backslash before a first character that is one of `marks`. A line that starts
+/// with a link starts with its bracket, whatever the words of the link are.
+priv fn Writer.put_after(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, marks: str) {
     if w.linked.len() == 0 || spans.len() == 0 {
+        push_mark(mut w.out, pool[at..at + len], marks)
         w.out.push_bytes(pool[at..at + len])
         return
     }
     let text: Vec<u8> = []
     push_linked(pool, at, len, spans, d.links, WRITE_TEXT, mut w.linked, mut text)
+    push_mark(mut w.out, text.view_of(), marks)
     w.out.push_bytes(text.view_of())
 }
 
@@ -1260,8 +1270,7 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
         } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
             // one asterisk alone marks a note, not a list
             w.separate(false)
-            w.out.push_byte('\\')
-            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
+            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, "*")
         } else if b.kind == BLOCK_ITEM {
             // references in brackets are entries of their own, not Markdown items
             let bracket = text[0] == '['
@@ -1297,8 +1306,7 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
             }
         } else {
             w.separate(false)
-            push_line_start(mut w.out, text)
-            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
+            w.put_after(d, blocks.text.view_of(), b.at, b.len, blocks.links, LINE_MARKS)
         }
         before = b.kind
     }
@@ -1354,8 +1362,7 @@ priv fn write_margin(d: PageDraft, sheet: Sheet, margin: Reading, mut w: Writer)
         row_text(sheet, margin.order.view_of(), row, mut line, mut linked)
         if line.len() > 0 {
             w.separate(false)
-            push_line_start(mut w.out, line.view_of())
-            w.put(d, line.view_of(), 0, line.len(), linked)
+            w.put_after(d, line.view_of(), 0, line.len(), linked, LINE_MARKS)
         }
     }
 }

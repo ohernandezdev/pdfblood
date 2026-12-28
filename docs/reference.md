@@ -343,7 +343,7 @@ its links.
 - Other targets (scripts, programs, files, `data:`) are never links in Markdown; `links` lists them. So are those that are hidden, have nothing under them or
   are longer than 8,192 bytes.
 - In a target every character that is not plain ASCII, and every one that has a meaning in Markdown, is written `%XX`. So no target can end its link
-  early, look like a line of pdfblood, or pass for another by letters that look alike.
+  early, look like a line of pdfblood, or pass for another computer by letters that look alike: one whose name has such letters is shown even where the text writes it out.
 
 On 752 public files with such links they add 6 % to the tokens of the Markdown; to half of the files less than 0.5 %, to one in ten more than 13 %.
 

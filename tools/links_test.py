@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from processes import BIN, ROOT
@@ -30,7 +31,8 @@ def check(name: str, condition: bool, detail: object = "") -> None:
 
 
 def wide(text: str, size: float = 10) -> float:
-    return sum(WIDTHS[ord(c) - 32] for c in text) * size / 1000
+    # letters with an accent are as wide as the letter
+    return sum(WIDTHS[ord(unicodedata.normalize("NFD", c)[0]) - 32] for c in text) * size / 1000
 
 
 def string(text: str | bytes) -> bytes:
@@ -315,6 +317,21 @@ def test_hostile() -> None:
     ):
         p = Page().write(f"You can find all of it in {words} now, or ask the council.").link(words, uri("https://e.example/"))
         check(f"words {words}", f"in {want} now" in markdown(p), markdown(p))
+    for mark in ("#", ">", "|", "*"):
+        # at the start of a line: a link starts with its bracket, and text with a mark of Markdown gets a backslash
+        words = f"{mark} Information only"
+        for line in (words + " for the council, and for all who had asked for a copy of the report.", words):
+            p = Page().write(line).link(words, uri("https://e.example/"))
+            check(f"{mark} in a link at the start of a line", markdown(p).startswith(f"[{words}](https://e.example/)"), markdown(p))
+            check(f"{mark} at the start of a line", markdown(p, "--links", "none").startswith("\\" + words), markdown(p, "--links", "none"))
+        p = Page().write(words + " for the council, and for all who had asked for a copy of the report.").link("council", uri("https://e.example/"))
+        check(f"{mark} before a link", markdown(p).startswith(f"\\{words} for the [council](https://e.example/)"), markdown(p))
+    for text, target, want in (
+        ("p\xe4ypal.example", "https://p\xe4ypal.example/", "[p\xe4ypal.example](https://p%C3%A4ypal.example/)"), ("p\xe4ypal.example/", "p\xe4ypal.example", "[p\xe4ypal.example/](http://p%C3%A4ypal.example)"),
+        ("ad\xe4@e.example", "mailto:ad\xe4@e.example", "[ad\xe4@e.example](mailto:ad%C3%A4@e.example)"), ("e.example/\xe4", "https://e.example/\xe4", "e.example/\xe4"),
+    ):
+        p = Page().write(f"You can find all of it at {text} now, or ask the council.").link(text, uri(target.encode("utf-8")))
+        check(f"letters that are not plain in {target}", f"at {want} now" in markdown(p), markdown(p))
     p = Page().write("You can find it here!now and there\\too, or ask the council for it.").link("now", uri("https://e.example/")).link("too", uri("https://e.example/2"))
     check("a mark before the link", "here\\![now](https://e.example/) and there\\\\[too](https://e.example/2)," in markdown(p), markdown(p))
 
