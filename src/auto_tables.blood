@@ -1835,6 +1835,9 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
         }
     }
+    if !open && ruled_heads.len() == 0 {
+        keep_drawn_rows(area, blocks, spots, bands, mut row_cuts, mut first_row)
+    }
     first_row.push(row_cuts.len())
     row_cuts.push(ys[bands])
     // the cells
@@ -2037,6 +2040,78 @@ priv fn names_columns(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, column
         }
     }
     last > top
+}
+
+/// In a grid with a rule under every row the lines of a cell are one text: where only some of four drawn rows or more were cut
+/// by their text, those cuts go, but for rows with figures on three lines and rows whose pieces have text in all the same columns.
+priv fn keep_drawn_rows(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, bands: u64, mut row_cuts: Vec<f64>, mut first_row: Vec<u64>) {
+    let cut: u64 = 0
+    for r in 0..bands {
+        let end = if r + 1 < bands { first_row[r + 1] } else { row_cuts.len() }
+        if end - first_row[r] > 1 {
+            cut += 1
+        }
+    }
+    if bands < 4 || cut == 0 || cut * 2 > bands {
+        return
+    }
+    let cuts: Vec<f64> = []
+    let firsts: Vec<u64> = []
+    for r in 0..bands {
+        let from = first_row[r]
+        let end = if r + 1 < bands { first_row[r + 1] } else { row_cuts.len() }
+        firsts.push(cuts.len())
+        cuts.push(row_cuts[from])
+        if end - from > 1 && has_full_pieces(area, blocks, spots, r, row_cuts.view_of()[from..end]) {
+            for k in from + 1..end {
+                cuts.push(row_cuts[k])
+            }
+        }
+    }
+    row_cuts = cuts
+    first_row = firsts
+}
+
+/// Whether the pieces that `tops` cut a drawn row into have text in the same columns each, or three lines hold figures.
+priv fn has_full_pieces(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, tops: [f64]) -> bool {
+    let figures: u64 = 0
+    for l in band_lines(area, blocks, spots, r) {
+        if l.values {
+            figures += 1
+        }
+    }
+    if figures >= 3 {
+        return true
+    }
+    let held: Vec<Vec<u64>> = []
+    for _ in 0..tops.len() {
+        held.push([])
+    }
+    for p in spots {
+        if blocks[p.block].r0 != r {
+            continue
+        }
+        let s = area.segs[p.seg]
+        let y = (s.top + s.bottom) * 0.5
+        let k: u64 = 0
+        while k + 1 < tops.len() && y >= tops[k + 1] {
+            k += 1
+        }
+        if !held[k].contains(p.from) {
+            held[k].push(p.from)
+        }
+    }
+    for k in 1..held.len() {
+        if held[k].len() != held[0].len() {
+            return false
+        }
+        for c in held[k] {
+            if !held[0].contains(c) {
+                return false
+            }
+        }
+    }
+    held[0].len() >= 2
 }
 
 /// Whether a horizontal rule runs between two heights over some of `x0..x1`.
@@ -5687,8 +5762,8 @@ priv fn goes_beyond(ink: Ink, area: Region, prose: Vec<bool>, box: Box4) -> bool
         }
         let height = first.bottom - first.top
         let y = (first.top + first.bottom) * 0.5
-        let near = y < box.y0 && box.y0 - first.bottom < height || y >= box.y1 && first.top - box.y1 < height
-        if !near {
+        let gap = if y < box.y0 { box.y0 - first.bottom } else if y >= box.y1 { first.top - box.y1 } else { FAR }
+        if gap >= 2.5 * height {
             continue
         }
         let parts: u64 = 0
@@ -5698,7 +5773,7 @@ priv fn goes_beyond(ink: Ink, area: Region, prose: Vec<bool>, box: Box4) -> bool
                 parts += 1
             }
         }
-        if parts >= 2 {
+        if parts >= (if gap < height { 2u64 } else { 4u64 }) {
             return true
         }
     }
@@ -5860,7 +5935,12 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
             if taken {
                 break
             }
-            if gap > std.f64.max(height, usual) || running && parts.len() < 3 || parts[0].x0 < low || parts[parts.len() - 1].x1 > high {
+            // a name over each of three columns or more belongs to them from further away
+            let names = up && columns.len() >= 3 && parts.len() == columns.len()
+            for s in parts {
+                names = names && !s.value
+            }
+            if gap > (if names { 2.5 } else { 1.0 }) * std.f64.max(height, usual) || running && parts.len() < 3 || parts[0].x0 < low || parts[parts.len() - 1].x1 > high {
                 break
             }
             let sum = up || parts.len() == columns.len()
