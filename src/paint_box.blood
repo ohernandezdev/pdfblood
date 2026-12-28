@@ -805,11 +805,19 @@ pub enum GradientShape {
     Radial { fx: f32, fy: f32, fr: f32, cx: f32, cy: f32, r: f32 }
 }
 
-/// Fills the current clip with a gradient. `stops` may reach beyond 0 to 1; `matrix` turns the space of `shape` into that of the page;
-/// `repeat` 1 repeats and 2 mirrors it as far as `reach`, in lengths of the gradient on both sides.
-pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorStop>, matrix: pdfblood.Matrix, repeat: u8, reach: (f32, f32)) {
+/// A gradient ready to be written: its stops go from 0 to 1.
+pub struct ReadyGradient {
+    shape: GradientShape
+    stops: Vec<ColorStop>
+    /// Some stop is not opaque.
+    clear: bool
+}
+
+/// Makes the stops, which may reach beyond 0 to 1, go from 0 to 1 and cuts the shape to match. `repeat` 1 repeats the gradient and 2
+/// mirrors it as far as `reach`, in lengths of the gradient on both sides. None without stops.
+pub fn ready_gradient(shape: GradientShape, given: Vec<ColorStop>, repeat: u8, reach: (f32, f32)) -> Option<ReadyGradient> {
     if given.len() == 0 {
-        return
+        return .None
     }
     let stops = given.clone()
     if stops.len() == 1 {
@@ -841,7 +849,6 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
         high = low + 0.00001
         stops[stops.len() - 1].at = high
     }
-    // the function runs from 0 to 1, so the shape is cut to where the stops are
     let place = shape
     match shape {
         .Linear { x0, y0, x1, y1 } => place = GradientShape.Linear { x0: x0 + (x1 - x0) * low, y0: y0 + (y1 - y0) * low, x1: x0 + (x1 - x0) * high, y1: y0 + (y1 - y0) * high }
@@ -851,6 +858,7 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
                 let zero = (0.0 - fr) / (r - fr)
                 stops = stops_from(stops, zero)
                 low = zero
+                high = stops[stops.len() - 1].at
             }
             place = GradientShape.Radial { fx: fx + (cx - fx) * low, fy: fy + (cy - fy) * low, fr: std.f32.max(0.0, fr + (r - fr) * low), cx: fx + (cx - fx) * high, cy: fy + (cy - fy) * high, r: fr + (r - fr) * high }
         }
@@ -860,31 +868,60 @@ pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorSt
         stops[i].at = (stops[i].at - low) / (high - low)
         clear = clear || stops[i].color & 255 != 255
     }
+    .Some(ReadyGradient { shape: place, stops, clear })
+}
+
+/// Fills the current clip with a gradient; `matrix` turns the space of `shape` into that of the page.
+pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorStop>, matrix: pdfblood.Matrix, repeat: u8, reach: (f32, f32), opacity: f32) {
+    let .Some(g) = ready_gradient(shape, given, repeat, reach) else { return }
     p.ink.save()
-    if clear {
+    if g.clear {
         // the opacity is a gradient of its own, painted as a mask
         let outer = std.mem.replace(mut p.ink, Ink {})
         p.ink.transform(matrix)
-        let gray = p.shading(place, stops, true)
+        let gray = p.shading(g.shape, g.stops, true)
         p.ink.name(.Shading, gray)
         p.ink.word("sh")
-        let entries: Vec<u8> = []
-        pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/DeviceGray>>/Resources")
-        p.ink.resources(mut entries)
-        let form = p.w.reserve()
-        p.w.add_stream(form, entries, p.ink.out.view_of())
+        let content = std.mem.take(mut p.ink.out)
+        let state = p.soft_mask(content, true)
         p.ink = outer
-        let state = p.w.reserve()
-        p.w.add(state, std.bytes.of_str("<</SMask<</S/Luminosity/G $form 0 R>>>>").view_of())
         p.ink.name(.State, state)
         p.ink.word("gs")
     }
-    p.alpha(1.0, 1.0)
+    p.alpha(opacity, opacity)
     p.ink.transform(matrix)
-    let colors = p.shading(place, stops, false)
+    let colors = p.shading(g.shape, g.stops, false)
     p.ink.name(.Shading, colors)
     p.ink.word("sh")
     p.ink.restore()
+}
+
+/// A graphics state that lets through as much as `content` is bright. The content names what `p.ink` has named.
+pub fn Painter.soft_mask(mut p: Painter, content: Vec<u8>, gray: bool) -> u32 {
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/${if gray { "DeviceGray" } else { "DeviceRGB" }}>>/Resources")
+    p.ink.resources(mut entries)
+    let form = p.w.reserve()
+    p.w.add_stream(form, entries, content)
+    let state = p.w.reserve()
+    p.w.add(state, std.bytes.of_str("<</SMask<</S/Luminosity/G $form 0 R>>>>").view_of())
+    state
+}
+
+/// A gradient as a pattern, to paint lines with. `matrix` leads from its space to that of the page in points.
+pub fn Painter.gradient_pattern(mut p: Painter, g: ReadyGradient, matrix: pdfblood.Matrix) -> u32 {
+    let shading = p.shading(g.shape, g.stops, false)
+    let body: Vec<u8> = []
+    pdfblood.put(mut body, "<</Type/Pattern/PatternType 2/Shading")
+    pdfblood.put_ref(mut body, shading)
+    pdfblood.put(mut body, "/Matrix[")
+    for v in [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f] {
+        put_short(mut body, v, 5)
+    }
+    pdfblood.put(mut body, "]>>")
+    let num = p.w.reserve()
+    p.w.add(num, body)
+    num
 }
 
 /// The stops from a place on, with the colour at that place first.
@@ -1106,7 +1143,7 @@ pub fn Painter.linear(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
     let cx = r.x + r.w / 2.0
     let cy = r.y + r.h / 2.0
     let shape = GradientShape.Linear { x0: cx - dx * length / 2.0, y0: cy - dy * length / 2.0, x1: cx + dx * length / 2.0, y1: cy + dy * length / 2.0 }
-    p.gradient(shape, resolved_stops(styles, layer.stops, layer.stop_count, length), pdfblood.Matrix.identity(), if layer.repeating { 1 } else { 0 }, (0.0, 1.0))
+    p.gradient(shape, resolved_stops(styles, layer.stops, layer.stop_count, length), pdfblood.Matrix.identity(), if layer.repeating { 1 } else { 0 }, (0.0, 1.0), 1.0)
 }
 
 pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
@@ -1150,7 +1187,7 @@ pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
     ry = std.f32.max(ry, 0.001)
     let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: (ry / rx).to_f64(), e: (r.x + cx).to_f64(), f: (r.y + cy).to_f64() }
     let reach = std.f32.sqrt(far_x * far_x + far_y * rx / ry * (far_y * rx / ry)) / rx
-    p.gradient(GradientShape.Radial { fx: 0.0, fy: 0.0, fr: 0.0, cx: 0.0, cy: 0.0, r: rx }, resolved_stops(styles, layer.stops, layer.stop_count, rx), m, if layer.repeating { 1 } else { 0 }, (0.0, reach))
+    p.gradient(GradientShape.Radial { fx: 0.0, fy: 0.0, fr: 0.0, cx: 0.0, cy: 0.0, r: rx }, resolved_stops(styles, layer.stops, layer.stop_count, rx), m, if layer.repeating { 1 } else { 0 }, (0.0, reach), 1.0)
 }
 
 /// A gradient around a point, which PDF does not have: narrow wedges, each of one colour, which no eye tells from a smooth change.

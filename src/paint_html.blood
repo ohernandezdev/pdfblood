@@ -33,6 +33,10 @@ pub struct Painter {
     line_y: f32 = 0.0
     upright: bool = false
     slanted: bool = false
+    /// The elements that have an `id`, in the order of those, once an SVG asks for one; and how many elements it may still paint.
+    ids: Vec<u32> = []
+    ids_ready: bool = false
+    svg_left: u64 = 0
     /// Things that cannot be painted and were said.
     said: Vec<str> = []
 }
@@ -131,8 +135,8 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
 pub struct LayerKept {
     /// 0 for one that ends with a restored state; else the opacity, with the content painted apart.
     opacity: f32
-    /// Nothing at all to undo.
-    empty: bool
+    /// `Painter.page_matrix` outside.
+    matrix: pdfblood.Matrix
 }
 
 /// Says once that something cannot be painted.
@@ -159,7 +163,7 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
             p.ink.save()
             p.ink.rounded(p.padding_shape(styles, rect, styles.list[style.to_u64()]))
             p.ink.clip(false)
-            layers.push(LayerKept { opacity: 1.0, empty: false })
+            layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
         }
         .Layer { rect, style } => p.begin_layer(styles, rect, style, mut layers)
         .End => p.end_layer(mut layers)
@@ -172,6 +176,7 @@ pub fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u3
     let s = styles.list[style.to_u64()]
     let g = styles.ground(s)
     p.ink.save()
+    let outside = p.page_matrix
     if g.transform_count > 0 {
         let ox = (rect.x + (styles.resolve(g.origin_x, rect.w) ?? 0.0)).to_f64()
         let oy = (rect.y + (styles.resolve(g.origin_y, rect.h) ?? 0.0)).to_f64()
@@ -185,13 +190,17 @@ pub fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u3
                 .Move { x, y } => pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (styles.resolve(x, rect.w) ?? 0.0).to_f64(), f: (styles.resolve(y, rect.h) ?? 0.0).to_f64() }
             })
         }
-        p.ink.transform(m.then(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: ox, f: oy }))
+        m = m.then(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: ox, f: oy })
+        p.ink.transform(m)
+        p.page_matrix = m.then(p.page_matrix)
     }
     if g.opacity < 1.0 {
         let outer = std.mem.replace(mut p.ink, Ink {})
         p.waiting.push(outer)
+        // the form counts from its own origin
+        p.page_matrix = pdfblood.Matrix.identity()
     }
-    layers.push(LayerKept { opacity: g.opacity, empty: false })
+    layers.push(LayerKept { opacity: g.opacity, matrix: outside })
 }
 
 pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
@@ -209,6 +218,7 @@ pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
         p.ink.word("Do")
     }
     p.ink.restore()
+    p.page_matrix = layer.matrix
 }
 
 /// Writes a content stream as a form, painted as one when `group`; the stream names what `p.ink` has named.

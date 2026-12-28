@@ -1,5 +1,1571 @@
-// SVG: the shapes that logos and charts use, as PDF paths.
+// SVG: the shapes, text, gradients, clips, masks and markers that logos and charts use, as PDF paths.
+//
+// The cascade has worked out colours and line styles; geometry is read here from the attributes. Lengths are pixels of the SVG, and
+// the matrix of each element goes into the content stream, so numbers stay as they were written.
 namespace pdfblood.html
 
+/// Elements that one SVG may paint. `<use>` in `<use>` can ask for billions with a few lines.
+priv const MOST_SVG: u64 = 200_000
+priv const DEEPEST_SVG: u32 = 64
+
+/// What an element takes from around it.
+@derive(Copy)
+priv struct SvgSpace {
+    /// The size of the nearest viewport, for percentages.
+    w: f32
+    h: f32
+    depth: u32 = 0
+    /// Inside `<use>`: what the element there has, and what the original has in the same place. Values that an element of the original
+    /// has only from its parent are replaced by those around the `<use>`.
+    used: bool = false
+    paint: SvgStyle = SvgStyle {}
+    parent: SvgStyle = SvgStyle {}
+}
+
+/// A path: letters m, l, c and z, and the points they take.
+pub struct SvgPath {
+    ops: Vec<u8> = []
+    points: Vec<f32> = []
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// Reads numbers as SVG writes them: `1.5-2e3.5` are three.
+@derive(Copy)
+priv struct SvgReader {
+    d: [u8]
+    at: u64
+}
+
+@inline
+priv fn svg_blank(c: u8) -> bool {
+    c == ' ' || c == ',' || (c >= 9 && c <= 13)
+}
+
+priv fn SvgReader.skip(mut r: SvgReader) {
+    while r.at < r.d.len() && svg_blank(r.d[r.at]) {
+        r.at += 1
+    }
+}
+
+priv fn SvgReader.number(mut r: SvgReader) -> Option<f32> {
+    r.skip()
+    let i = r.at
+    let d = r.d
+    let minus = i < d.len() && d[i] == '-'
+    if i < d.len() && (d[i] == '-' || d[i] == '+') {
+        i += 1
+    }
+    let v: f64 = 0.0
+    let some = false
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' {
+        v = v * 10.0 + (d[i] - '0').to_f64()
+        i += 1
+        some = true
+    }
+    if i < d.len() && d[i] == '.' {
+        let unit: f64 = 0.1
+        let j = i + 1
+        while j < d.len() && d[j] >= '0' && d[j] <= '9' {
+            v += (d[j] - '0').to_f64() * unit
+            unit *= 0.1
+            j += 1
+            some = true
+        }
+        if some {
+            i = j
+        }
+    }
+    if !some {
+        return .None
+    }
+    // an exponent, but not the unit `em` or `ex`
+    if i + 1 < d.len() && (d[i] == 'e' || d[i] == 'E') {
+        let j = i + 1
+        let down = d[j] == '-'
+        if d[j] == '-' || d[j] == '+' {
+            j += 1
+        }
+        let e: i32 = 0
+        let digits = false
+        while j < d.len() && d[j] >= '0' && d[j] <= '9' {
+            if e < 100 {
+                e = e * 10 + (d[j] - '0').to_i32()
+            }
+            j += 1
+            digits = true
+        }
+        if digits {
+            v *= std.f64.pow(10.0, (if down { 0 - e } else { e }).to_f64())
+            i = j
+        }
+    }
+    r.at = i
+    if minus {
+        v = 0.0 - v
+    }
+    // no drawing is larger, and everything computed from it stays a number
+    .Some(std.f64.clamp(v, -1e7, 1e7).to_f32())
+}
+
+/// The flag of an arc: one digit, which the next number may follow without a blank.
+priv fn SvgReader.flag(mut r: SvgReader) -> Option<bool> {
+    r.skip()
+    if r.at < r.d.len() && (r.d[r.at] == '0' || r.d[r.at] == '1') {
+        r.at += 1
+        return .Some(r.d[r.at - 1] == '1')
+    }
+    .None
+}
+
+/// A length with its unit; percentages are of `whole`.
+priv fn svg_length(text: [u8], whole: f32, size: f32) -> Option<f32> {
+    let r = SvgReader { d: text, at: 0 }
+    let v = r.number()?
+    let rest = text[r.at..]
+    let unit: f32 = if rest.len() >= 1 && rest[0] == '%' {
+        return .Some(v * whole / 100.0)
+    } else if rest.len() < 2 {
+        1.0
+    } else {
+        let a = rest[0] | 32
+        let b = rest[1] | 32
+        if a == 'p' && b == 't' {
+            4.0 / 3.0
+        } else if a == 'p' && b == 'c' {
+            16.0
+        } else if a == 'm' && b == 'm' {
+            96.0 / 25.4
+        } else if a == 'c' && b == 'm' {
+            96.0 / 2.54
+        } else if a == 'i' && b == 'n' {
+            96.0
+        } else if a == 'e' && b == 'm' {
+            size
+        } else if a == 'e' && b == 'x' {
+            size / 2.0
+        } else {
+            1.0
+        }
+    }
+    .Some(v * unit)
+}
+
+priv fn length_of(doc: Doc, n: u32, name: u32, whole: f32, usual: f32) -> f32 {
+    svg_length(doc.attr(n, name), whole, 16.0) ?? usual
+}
+
+/// The size of an `<svg>` element of the document by itself, from its attributes and `viewBox`.
+pub fn svg_size(doc: Doc, node: u32) -> ImageSize {
+    let width = doc.attr(node, ATTR_WIDTH)
+    let height = doc.attr(node, ATTR_HEIGHT)
+    let s = ImageSize {}
+    // a percentage says nothing about the drawing by itself
+    if width.len() > 0 && width[width.len() - 1] != '%' {
+        s.width = std.f32.max(0.0, svg_length(width, 0.0, 16.0) ?? 0.0)
+    }
+    if height.len() > 0 && height[height.len() - 1] != '%' {
+        s.height = std.f32.max(0.0, svg_length(height, 0.0, 16.0) ?? 0.0)
+    }
+    if s.width > 0.0 && s.height > 0.0 {
+        s.ratio = s.width / s.height
+    } else if view_box(doc, node) is .Some(v) {
+        s.ratio = v.w / v.h
+    }
+    s
+}
+
+priv fn view_box(doc: Doc, node: u32) -> Option<Rect> {
+    let r = SvgReader { d: doc.attr(node, ATTR_VIEWBOX), at: 0 }
+    let x = r.number()?
+    let y = r.number()?
+    let w = r.number()?
+    let h = r.number()?
+    if w > 0.0 && h > 0.0 { .Some(Rect { x, y, w, h }) } else { .None }
+}
+
+/// The matrix of a `transform` attribute.
+priv fn svg_transform(d: [u8]) -> pdfblood.Matrix {
+    let m = pdfblood.Matrix.identity()
+    let r = SvgReader { d, at: 0 }
+    while true {
+        r.skip()
+        let from = r.at
+        while r.at < d.len() && d[r.at] != '(' {
+            r.at += 1
+        }
+        if r.at >= d.len() {
+            break
+        }
+        let name = std.text.from_utf8_lossy(d[from..r.at])
+        r.at += 1
+        let v: [f64; 6] = [0.0f64; 6]
+        let n: u64 = 0
+        while n < 6 {
+            let .Some(x) = r.number() else { break }
+            v[n] = x.to_f64()
+            n += 1
+        }
+        while r.at < d.len() && d[r.at] != ')' {
+            r.at += 1
+        }
+        r.at += 1
+        if r.at > d.len() {
+            r.at = d.len()
+        }
+        let turn = v[0] * 3.141592653589793 / 180.0
+        let one = pdfblood.Matrix.identity()
+        let word = name.trim()
+        if word == "matrix" && n == 6 {
+            one = pdfblood.Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+        } else if word == "translate" && n >= 1 {
+            one.e = v[0]
+            one.f = v[1]
+        } else if word == "scale" && n >= 1 {
+            one.a = v[0]
+            one.d = if n >= 2 { v[1] } else { v[0] }
+        } else if word == "rotate" && n >= 1 {
+            let c = std.f64.cos(turn)
+            let s = std.f64.sin(turn)
+            one = pdfblood.Matrix { a: c, b: s, c: 0.0 - s, d: c, e: v[1] - v[1] * c + v[2] * s, f: v[2] - v[1] * s - v[2] * c }
+        } else if word == "skewX" && n == 1 {
+            one.c = std.f64.tan(turn)
+        } else if word == "skewY" && n == 1 {
+            one.b = std.f64.tan(turn)
+        }
+        // the last one written is the first a point goes through
+        m = one.then(m)
+    }
+    m
+}
+
+// ---------------------------------------------------------------- paths
+
+pub fn SvgPath.move_to(mut s: SvgPath, x: f32, y: f32) {
+    s.ops.push('m')
+    s.points.push(x)
+    s.points.push(y)
+}
+
+pub fn SvgPath.line_to(mut s: SvgPath, x: f32, y: f32) {
+    s.ops.push('l')
+    s.points.push(x)
+    s.points.push(y)
+}
+
+pub fn SvgPath.curve_to(mut s: SvgPath, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+    s.ops.push('c')
+    for v in [a, b, c, d, x, y] {
+        s.points.push(v)
+    }
+}
+
+pub fn SvgPath.close(mut s: SvgPath) {
+    s.ops.push('z')
+}
+
+priv fn SvgPath.ellipse(mut s: SvgPath, cx: f32, cy: f32, rx: f32, ry: f32) {
+    let a = 0.5522847 * rx
+    let b = 0.5522847 * ry
+    s.move_to(cx + rx, cy)
+    s.curve_to(cx + rx, cy + b, cx + a, cy + ry, cx, cy + ry)
+    s.curve_to(cx - a, cy + ry, cx - rx, cy + b, cx - rx, cy)
+    s.curve_to(cx - rx, cy - b, cx - a, cy - ry, cx, cy - ry)
+    s.curve_to(cx + a, cy - ry, cx + rx, cy - b, cx + rx, cy)
+    s.close()
+}
+
+/// An arc of an ellipse as curves (SVG 1.1, appendix F.6).
+priv fn SvgPath.arc(mut s: SvgPath, x0: f32, y0: f32, given_x: f32, given_y: f32, turn: f32, large: bool, sweep: bool, x: f32, y: f32) {
+    let rx = std.f64.abs(given_x.to_f64())
+    let ry = std.f64.abs(given_y.to_f64())
+    if rx < 1e-6 || ry < 1e-6 {
+        s.line_to(x, y)
+        return
+    }
+    if x0 == x && y0 == y {
+        return
+    }
+    let phi = turn.to_f64() * 3.141592653589793 / 180.0
+    let c = std.f64.cos(phi)
+    let n = std.f64.sin(phi)
+    let dx = (x0 - x).to_f64() / 2.0
+    let dy = (y0 - y).to_f64() / 2.0
+    let u = c * dx + n * dy
+    let v = c * dy - n * dx
+    let over = u * u / (rx * rx) + v * v / (ry * ry)
+    if over > 1.0 {
+        // too small to reach: made just large enough
+        rx *= std.f64.sqrt(over)
+        ry *= std.f64.sqrt(over)
+    }
+    let below = rx * rx * v * v + ry * ry * u * u
+    let above = std.f64.max(0.0, rx * rx * ry * ry - below)
+    let k = (if large == sweep { -1.0 } else { 1.0 }) * std.f64.sqrt(if below > 0.0 { above / below } else { 0.0 })
+    let ux = k * rx * v / ry
+    let uy = 0.0 - k * ry * u / rx
+    let cx = c * ux - n * uy + (x0 + x).to_f64() / 2.0
+    let cy = n * ux + c * uy + (y0 + y).to_f64() / 2.0
+    let from = std.f64.atan2((v - uy) / ry, (u - ux) / rx)
+    let to = std.f64.atan2((0.0 - v - uy) / ry, (0.0 - u - ux) / rx)
+    let sum = to - from
+    let full = 6.283185307179586
+    if sweep && sum < 0.0 {
+        sum += full
+    } else if !sweep && sum > 0.0 {
+        sum -= full
+    }
+    let pieces = std.f64.max(1.0, std.f64.ceil(std.f64.abs(sum) / 1.5708)).to_u64()
+    let step = sum / pieces.to_f64()
+    let h = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    for i in 0..pieces {
+        let a = from + step * i.to_f64()
+        let b = a + step
+        let ax = std.f64.cos(a)
+        let ay = std.f64.sin(a)
+        let bx = std.f64.cos(b)
+        let by = std.f64.sin(b)
+        let p: [f64; 6] = [ax - h * ay, ay + h * ax, bx + h * by, by - h * bx, bx, by]
+        let q: [f32; 6] = [0.0f32; 6]
+        for j in 0u64..3 {
+            q[2 * j] = (cx + c * rx * p[2 * j] - n * ry * p[2 * j + 1]).to_f32()
+            q[2 * j + 1] = (cy + n * rx * p[2 * j] + c * ry * p[2 * j + 1]).to_f32()
+        }
+        if i + 1 == pieces {
+            q[4] = x
+            q[5] = y
+        }
+        s.curve_to(q[0], q[1], q[2], q[3], q[4], q[5])
+    }
+}
+
+/// Reads path data. What comes after a mistake is not drawn, as the standard says.
+pub fn read_path(d: [u8]) -> SvgPath {
+    let s = SvgPath {}
+    let r = SvgReader { d, at: 0 }
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let start_x: f32 = 0.0
+    let start_y: f32 = 0.0
+    // the last handle, for the smooth curves
+    let hx: f32 = 0.0
+    let hy: f32 = 0.0
+    let last: u8 = 0
+    let op: u8 = 0
+    while true {
+        r.skip()
+        if r.at >= d.len() {
+            break
+        }
+        let c = d[r.at]
+        if (c >= 'a' && c <= 'z' && c != 'e') || (c >= 'A' && c <= 'Z' && c != 'E') {
+            op = c
+            r.at += 1
+        } else if op == 'm' {
+            // more points after a move are lines
+            op = 'l'
+        } else if op == 'M' {
+            op = 'L'
+        } else if op == 0 || op == 'z' || op == 'Z' {
+            break
+        }
+        let near = op >= 'a'
+        let kind = op | 32
+        if s.ops.len() == 0 && kind != 'm' {
+            break
+        }
+        let ox: f32 = if near { x } else { 0.0 }
+        let oy: f32 = if near { y } else { 0.0 }
+        if kind == 'z' {
+            s.close()
+            x = start_x
+            y = start_y
+        } else {
+            if s.ops.len() > 0 && s.ops[s.ops.len() - 1] == 'z' && kind != 'm' {
+                s.move_to(x, y)
+            }
+            let need: u64 = if kind == 'm' || kind == 'l' || kind == 't' { 2 } else if kind == 'h' || kind == 'v' { 1 } else if kind == 'c' { 6 } else if kind == 's' || kind == 'q' { 4 } else if kind == 'a' { 7 } else { 0 }
+            if need == 0 {
+                break
+            }
+            let v: [f32; 7] = [0.0f32; 7]
+            let good = true
+            for i in 0..need {
+                if kind == 'a' && (i == 3 || i == 4) {
+                    let .Some(f) = r.flag() else {
+                        good = false
+                        break
+                    }
+                    v[i] = if f { 1.0 } else { 0.0 }
+                    continue
+                }
+                let .Some(n) = r.number() else {
+                    good = false
+                    break
+                }
+                v[i] = n
+            }
+            if !good {
+                break
+            }
+            if kind == 'm' {
+                x = ox + v[0]
+                y = oy + v[1]
+                start_x = x
+                start_y = y
+                s.move_to(x, y)
+            } else if kind == 'l' {
+                x = ox + v[0]
+                y = oy + v[1]
+                s.line_to(x, y)
+            } else if kind == 'h' {
+                x = ox + v[0]
+                s.line_to(x, y)
+            } else if kind == 'v' {
+                y = oy + v[0]
+                s.line_to(x, y)
+            } else if kind == 'c' {
+                s.curve_to(ox + v[0], oy + v[1], ox + v[2], oy + v[3], ox + v[4], oy + v[5])
+                hx = ox + v[2]
+                hy = oy + v[3]
+                x = ox + v[4]
+                y = oy + v[5]
+            } else if kind == 's' {
+                let smooth = last == 'c' || last == 's'
+                s.curve_to(if smooth { 2.0 * x - hx } else { x }, if smooth { 2.0 * y - hy } else { y }, ox + v[0], oy + v[1], ox + v[2], oy + v[3])
+                hx = ox + v[0]
+                hy = oy + v[1]
+                x = ox + v[2]
+                y = oy + v[3]
+            } else if kind == 'q' || kind == 't' {
+                let smooth = last == 'q' || last == 't'
+                let qx = if kind == 'q' { ox + v[0] } else if smooth { 2.0 * x - hx } else { x }
+                let qy = if kind == 'q' { oy + v[1] } else if smooth { 2.0 * y - hy } else { y }
+                let ex = if kind == 'q' { ox + v[2] } else { ox + v[0] }
+                let ey = if kind == 'q' { oy + v[3] } else { oy + v[1] }
+                s.curve_to(x + (qx - x) * 2.0 / 3.0, y + (qy - y) * 2.0 / 3.0, ex + (qx - ex) * 2.0 / 3.0, ey + (qy - ey) * 2.0 / 3.0, ex, ey)
+                hx = qx
+                hy = qy
+                x = ex
+                y = ey
+            } else {
+                s.arc(x, y, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, ox + v[5], oy + v[6])
+                x = ox + v[5]
+                y = oy + v[6]
+            }
+        }
+        last = kind
+    }
+    s
+}
+
+/// The outline of a shape; none for an element that is no shape or draws nothing.
+priv fn shape_path(doc: Doc, n: u32, z: SvgSpace) -> Option<SvgPath> {
+    let tag = doc.node(n).tag
+    let s = SvgPath {}
+    // the measure of percentages that belong to neither side
+    let diagonal = std.f32.sqrt((z.w * z.w + z.h * z.h) / 2.0)
+    if tag == TAG_PATH {
+        s = read_path(doc.attr(n, ATTR_D))
+    } else if tag == TAG_RECT {
+        let w = length_of(doc, n, ATTR_WIDTH, z.w, 0.0)
+        let h = length_of(doc, n, ATTR_HEIGHT, z.h, 0.0)
+        if w <= 0.0 || h <= 0.0 {
+            return .None
+        }
+        let x = length_of(doc, n, ATTR_X, z.w, 0.0)
+        let y = length_of(doc, n, ATTR_Y, z.h, 0.0)
+        let rx = length_of(doc, n, ATTR_RX, z.w, -1.0)
+        let ry = length_of(doc, n, ATTR_RY, z.h, -1.0)
+        if rx < 0.0 {
+            rx = ry
+        }
+        if ry < 0.0 {
+            ry = rx
+        }
+        rx = std.f32.min(rx, w / 2.0)
+        ry = std.f32.min(ry, h / 2.0)
+        if rx > 0.0 && ry > 0.0 {
+            let a = 0.4477153 * rx
+            let b = 0.4477153 * ry
+            s.move_to(x + rx, y)
+            s.line_to(x + w - rx, y)
+            s.curve_to(x + w - a, y, x + w, y + b, x + w, y + ry)
+            s.line_to(x + w, y + h - ry)
+            s.curve_to(x + w, y + h - b, x + w - a, y + h, x + w - rx, y + h)
+            s.line_to(x + rx, y + h)
+            s.curve_to(x + a, y + h, x, y + h - b, x, y + h - ry)
+            s.line_to(x, y + ry)
+            s.curve_to(x, y + b, x + a, y, x + rx, y)
+        } else {
+            s.move_to(x, y)
+            s.line_to(x + w, y)
+            s.line_to(x + w, y + h)
+            s.line_to(x, y + h)
+        }
+        s.close()
+    } else if tag == TAG_CIRCLE {
+        let r = length_of(doc, n, ATTR_R, diagonal, 0.0)
+        if r <= 0.0 {
+            return .None
+        }
+        s.ellipse(length_of(doc, n, ATTR_CX, z.w, 0.0), length_of(doc, n, ATTR_CY, z.h, 0.0), r, r)
+    } else if tag == TAG_ELLIPSE {
+        let rx = length_of(doc, n, ATTR_RX, z.w, -1.0)
+        let ry = length_of(doc, n, ATTR_RY, z.h, -1.0)
+        if rx < 0.0 {
+            rx = ry
+        }
+        if ry < 0.0 {
+            ry = rx
+        }
+        if rx <= 0.0 || ry <= 0.0 {
+            return .None
+        }
+        s.ellipse(length_of(doc, n, ATTR_CX, z.w, 0.0), length_of(doc, n, ATTR_CY, z.h, 0.0), rx, ry)
+    } else if tag == TAG_LINE {
+        s.move_to(length_of(doc, n, ATTR_X1, z.w, 0.0), length_of(doc, n, ATTR_Y1, z.h, 0.0))
+        s.line_to(length_of(doc, n, ATTR_X2, z.w, 0.0), length_of(doc, n, ATTR_Y2, z.h, 0.0))
+    } else if tag == TAG_POLYLINE || tag == TAG_POLYGON {
+        let r = SvgReader { d: doc.attr(n, ATTR_POINTS), at: 0 }
+        while true {
+            let .Some(x) = r.number() else { break }
+            let .Some(y) = r.number() else { break }
+            if s.ops.len() == 0 {
+                s.move_to(x, y)
+            } else {
+                s.line_to(x, y)
+            }
+        }
+        if tag == TAG_POLYGON && s.ops.len() > 0 {
+            s.close()
+        }
+    } else {
+        return .None
+    }
+    if s.ops.len() == 0 { .None } else { .Some(s) }
+}
+
+/// The box around a path, without its line.
+priv fn SvgPath.box(s: SvgPath) -> Rect {
+    let x0: f32 = 1e9
+    let y0: f32 = 1e9
+    let x1: f32 = -1e9
+    let y1: f32 = -1e9
+    let k: u64 = 0
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for op in s.ops {
+        if op == 'z' {
+            continue
+        }
+        let n: u64 = if op == 'c' { 6 } else { 2 }
+        let ex = s.points[k + n - 2]
+        let ey = s.points[k + n - 1]
+        x0 = std.f32.min(x0, ex)
+        x1 = std.f32.max(x1, ex)
+        y0 = std.f32.min(y0, ey)
+        y1 = std.f32.max(y1, ey)
+        if op == 'c' {
+            // sixteen points of the curve are near enough for a gradient
+            for i in 1u64..16 {
+                let t = i.to_f32() / 16.0
+                let u = 1.0 - t
+                let x = u * u * u * px + 3.0 * u * u * t * s.points[k] + 3.0 * u * t * t * s.points[k + 2] + t * t * t * ex
+                let y = u * u * u * py + 3.0 * u * u * t * s.points[k + 1] + 3.0 * u * t * t * s.points[k + 3] + t * t * t * ey
+                x0 = std.f32.min(x0, x)
+                x1 = std.f32.max(x1, x)
+                y0 = std.f32.min(y0, y)
+                y1 = std.f32.max(y1, y)
+            }
+        }
+        px = ex
+        py = ey
+        k += n
+    }
+    if x1 < x0 { Rect {} } else { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
+}
+
+priv fn SvgPath.turned(s: SvgPath, m: pdfblood.Matrix) -> SvgPath {
+    let out = SvgPath { ops: s.ops.clone() }
+    let k: u64 = 0
+    while k + 1 < s.points.len() {
+        let (x, y) = through(m, s.points[k], s.points[k + 1])
+        out.points.push(x)
+        out.points.push(y)
+        k += 2
+    }
+    out
+}
+
+priv fn through(m: pdfblood.Matrix, x: f32, y: f32) -> (f32, f32) {
+    ((m.a * x.to_f64() + m.c * y.to_f64() + m.e).to_f32(), (m.b * x.to_f64() + m.d * y.to_f64() + m.f).to_f32())
+}
+
+priv fn backwards(m: pdfblood.Matrix) -> Option<pdfblood.Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if std.f64.abs(det) < 1e-12 {
+        return .None
+    }
+    .Some(pdfblood.Matrix { a: m.d / det, b: 0.0 - m.b / det, c: 0.0 - m.c / det, d: m.a / det, e: (m.c * m.f - m.d * m.e) / det, f: (m.b * m.e - m.a * m.f) / det })
+}
+
+pub fn Ink.path(mut k: Ink, s: SvgPath) {
+    let i: u64 = 0
+    for op in s.ops {
+        let n: u64 = if op == 'z' { 0 } else if op == 'c' { 6 } else { 2 }
+        for j in i..i + n {
+            put_short(mut k.out, s.points[j].to_f64(), 3)
+        }
+        i += n
+        k.word(if op == 'm' { "m" } else if op == 'l' { "l" } else if op == 'c' { "c" } else { "h" })
+    }
+}
+
+// ---------------------------------------------------------------- elements
+
+/// An `<svg>` element of the document in its content box.
 pub fn Painter.svg_element(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, node: u32, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return
+    }
+    p.svg_left = MOST_SVG
+    p.svg_view(doc, styles, images, loader, mut fonts, rect, node, SvgSpace { w: rect.w, h: rect.h }, true, mut notes)
+    if p.svg_left == 0 {
+        notes.add(.Lost, "an SVG with more than $MOST_SVG elements is not whole", "", doc.node(node).line)
+    }
+}
+
+/// How `viewBox` is put into a rectangle (`preserveAspectRatio`).
+priv fn view_matrix(doc: Doc, node: u32, rect: Rect) -> (pdfblood.Matrix, f32, f32) {
+    let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: rect.x.to_f64(), f: rect.y.to_f64() }
+    let .Some(v) = view_box(doc, node) else { return (m, rect.w, rect.h) }
+    let how = std.text.from_utf8_lossy(doc.attr(node, ATTR_PRESERVEASPECTRATIO))
+    let sx = rect.w / v.w
+    let sy = rect.h / v.h
+    let x = rect.x
+    let y = rect.y
+    if !how.contains("none") {
+        let s = if how.contains("slice") { std.f32.max(sx, sy) } else { std.f32.min(sx, sy) }
+        let left = rect.w - v.w * s
+        let above = rect.h - v.h * s
+        x += if how.contains("xMin") { 0.0 } else if how.contains("xMax") { left } else { left / 2.0 }
+        y += if how.contains("YMin") { 0.0 } else if how.contains("YMax") { above } else { above / 2.0 }
+        sx = s
+        sy = s
+    }
+    (pdfblood.Matrix { a: sx.to_f64(), b: 0.0, c: 0.0, d: sy.to_f64(), e: (x - v.x * sx).to_f64(), f: (y - v.y * sy).to_f64() }, v.w, v.h)
+}
+
+/// The children of an `<svg>` or `<symbol>` in a viewport of their own.
+priv fn Painter.svg_view(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, node: u32, z: SvgSpace, cut: bool, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let (m, w, h) = view_matrix(doc, node, rect)
+    let outside = p.page_matrix
+    p.ink.save()
+    if cut {
+        p.ink.rectangle(rect)
+        p.ink.clip(false)
+    }
+    p.ink.transform(m)
+    p.page_matrix = m.then(p.page_matrix)
+    let inner = SvgSpace { w, h, ..z }
+    p.svg_children(doc, styles, images, loader, mut fonts, node, inner, mut notes)
+    p.end_text()
+    p.ink.restore()
+    p.page_matrix = outside
+}
+
+priv fn Painter.svg_children(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, node: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if z.depth >= DEEPEST_SVG {
+        return
+    }
+    let n = doc.node(node).first
+    while n != 0 {
+        if doc.node(n).kind == .Element {
+            p.svg_node(doc, styles, images, loader, mut fonts, n, SvgSpace { depth: z.depth + 1, ..z }, mut notes)
+        }
+        n = doc.node(n).next
+    }
+}
+
+/// The paint of an element, inside `<use>` with what it inherits from there.
+priv fn paint_of(styles: Styles, node: u32, z: SvgSpace) -> SvgStyle {
+    let own = styles.svgs[styles.of(node).svg.to_u64()]
+    if !z.used {
+        return own
+    }
+    let a = z.parent
+    let b = z.paint
+    if same_paint(own.fill, a.fill) {
+        own.fill = b.fill
+    }
+    if same_paint(own.stroke, a.stroke) {
+        own.stroke = b.stroke
+    }
+    if own.fill_opacity == a.fill_opacity {
+        own.fill_opacity = b.fill_opacity
+    }
+    if own.stroke_opacity == a.stroke_opacity {
+        own.stroke_opacity = b.stroke_opacity
+    }
+    if own.stroke_width == a.stroke_width {
+        own.stroke_width = b.stroke_width
+    }
+    if own.fill_evenodd == a.fill_evenodd {
+        own.fill_evenodd = b.fill_evenodd
+    }
+    if own.cap == a.cap {
+        own.cap = b.cap
+    }
+    if own.join == a.join {
+        own.join = b.join
+    }
+    if own.dashes == a.dashes && own.dash_count == a.dash_count {
+        own.dashes = b.dashes
+        own.dash_count = b.dash_count
+    }
+    own
+}
+
+priv fn same_paint(a: SvgPaint, b: SvgPaint) -> bool {
+    match a {
+        .None => b is .None
+        .Color { color } => if b is .Color { color: other } { color == other } else { false }
+        .Server { node, .. } => if b is .Server { node: other, .. } { node == other } else { false }
+    }
+}
+
+priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let tag = doc.node(n).tag
+    // definitions are painted where they are used
+    if tag == TAG_DEFS || tag == TAG_SYMBOL || tag == TAG_LINEARGRADIENT || tag == TAG_RADIALGRADIENT || tag == TAG_CLIPPATH || tag == TAG_MASK || tag == TAG_PATTERN || tag == TAG_SVG_MARKER || tag == TAG_TITLE || tag == TAG_DESC || tag == TAG_METADATA || tag == TAG_STYLE || tag == TAG_SCRIPT {
+        return
+    }
+    if p.svg_left == 0 || styles.of_node[n.to_u64()] == 0 {
+        return
+    }
+    let style = styles.of(n)
+    if style.display == .None {
+        return
+    }
+    p.svg_left -= 1
+    let paint = paint_of(styles, n, z)
+    let ground = styles.ground(style)
+    let m = svg_transform(doc.attr(n, ATTR_TRANSFORM))
+    if !doc.has_attr(n, ATTR_TRANSFORM) && ground.transform_count > 0 {
+        m = css_transform(styles, ground, z)
+    }
+    let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
+    let grouped = ground.opacity < 1.0
+    let outside = p.page_matrix
+    let shape = shape_path(doc, n, z)
+    let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0
+    if kept {
+        p.end_text()
+        p.ink.save()
+        if !plain {
+            p.ink.transform(m)
+            p.page_matrix = m.then(p.page_matrix)
+        }
+        let box = if shape is .Some(s) { s.box() } else { Rect { x: 0.0, y: 0.0, w: z.w, h: z.h } }
+        if paint.clip_path != 0 {
+            p.svg_clip(doc, styles, paint.clip_path, box, z)
+        }
+        if paint.mask != 0 {
+            p.svg_mask(doc, styles, images, loader, mut fonts, paint.mask, box, z, mut notes)
+        }
+        if grouped {
+            let outer = std.mem.replace(mut p.ink, Ink {})
+            p.waiting.push(outer)
+        }
+    }
+    let within = p.page_matrix
+    if grouped {
+        p.page_matrix = pdfblood.Matrix.identity()
+    }
+    let inner = SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, ..z }
+    if shape is .Some(s) {
+        if !styles.text(style).hidden {
+            p.svg_shape(doc, styles, images, loader, mut fonts, s, paint, inner, tag, mut notes)
+        }
+    } else if tag == TAG_G || tag == TAG_A || tag == TAG_SWITCH {
+        p.svg_children(doc, styles, images, loader, mut fonts, n, inner, mut notes)
+    } else if tag == TAG_SVG {
+        let rect = Rect { x: length_of(doc, n, ATTR_X, z.w, 0.0), y: length_of(doc, n, ATTR_Y, z.h, 0.0), w: length_of(doc, n, ATTR_WIDTH, z.w, z.w), h: length_of(doc, n, ATTR_HEIGHT, z.h, z.h) }
+        if rect.w > 0.0 && rect.h > 0.0 {
+            p.svg_view(doc, styles, images, loader, mut fonts, rect, n, inner, true, mut notes)
+        }
+    } else if tag == TAG_USE {
+        p.svg_use(doc, styles, images, loader, mut fonts, n, inner, mut notes)
+    } else if tag == TAG_TEXT {
+        p.svg_text(doc, styles, mut fonts, n, inner, mut notes)
+    } else if tag == TAG_IMAGE {
+        p.svg_image(doc, styles, images, loader, n, z, mut notes)
+    } else if tag == TAG_FOREIGNOBJECT {
+        p.say(mut notes, "HTML inside an SVG (foreignObject) is not painted")
+    }
+    if kept {
+        p.end_text()
+        if grouped {
+            let form = p.form(std.mem.take(mut p.ink.out), true)
+            p.ink = p.waiting.pop() ?? Ink {}
+            p.alpha(ground.opacity, ground.opacity)
+            p.ink.name(.Object, form)
+            p.ink.word("Do")
+        }
+        p.ink.restore()
+    }
+    p.page_matrix = outside
+}
+
+/// `transform` from a style sheet: its lengths are already pixels, and its origin is the origin of the SVG.
+priv fn css_transform(styles: Styles, g: GroundStyle, z: SvgSpace) -> pdfblood.Matrix {
+    let m = pdfblood.Matrix.identity()
+    let i = g.transforms.to_u64() + g.transform_count.to_u64()
+    while i > g.transforms.to_u64() {
+        i -= 1
+        m = m.then(match styles.transforms[i] {
+            .Matrix { a, b, c, d, e, f } => pdfblood.Matrix { a: a.to_f64(), b: b.to_f64(), c: c.to_f64(), d: d.to_f64(), e: e.to_f64(), f: f.to_f64() }
+            .Move { x, y } => pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (styles.resolve(x, z.w) ?? 0.0).to_f64(), f: (styles.resolve(y, z.h) ?? 0.0).to_f64() }
+        })
+    }
+    m
+}
+
+/// The element that a reference like `#name` names; 0 for none.
+priv fn Painter.named(mut p: Painter, doc: Doc, n: u32) -> u32 {
+    let href = doc.attr(n, ATTR_HREF)
+    if href.len() == 0 {
+        href = doc.attr(n, ATTR_XLINK_HREF)
+    }
+    if href.len() < 2 || href[0] != '#' {
+        return 0
+    }
+    if !p.ids_ready {
+        p.ids_ready = true
+        for i in 1..doc.nodes.len() {
+            if doc.attr(i.to_u32(), ATTR_ID).len() > 0 {
+                p.ids.push(i.to_u32())
+            }
+        }
+        p.ids.sort_by { a, b =>
+            let order = std.bytes.cmp(doc.attr(a, ATTR_ID), doc.attr(b, ATTR_ID))
+            if order == .Equal { a.cmp(b) } else { order }
+        }
+    }
+    let want = href[1..]
+    let low: u64 = 0
+    let high = p.ids.len()
+    // the first of several with one name counts
+    while low < high {
+        let mid = (low + high) / 2
+        if std.bytes.cmp(doc.attr(p.ids[mid], ATTR_ID), want) == .Less {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if low < p.ids.len() && std.bytes.eq(doc.attr(p.ids[low], ATTR_ID), want) { p.ids[low] } else { 0 }
+}
+
+priv fn Painter.svg_use(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let target = p.named(doc, n)
+    if target == 0 || z.depth >= DEEPEST_SVG {
+        return
+    }
+    let x = length_of(doc, n, ATTR_X, z.w, 0.0)
+    let y = length_of(doc, n, ATTR_Y, z.h, 0.0)
+    let above = doc.node(target).parent
+    let parent = if above != 0 && styles.of_node[above.to_u64()] != 0 { styles.svgs[styles.of(above).svg.to_u64()] } else { SvgStyle {} }
+    let inner = SvgSpace { used: true, paint: z.paint, parent, depth: z.depth + 1, ..z }
+    let tag = doc.node(target).tag
+    if tag == TAG_SYMBOL || tag == TAG_SVG {
+        let rect = Rect { x, y, w: length_of(doc, n, ATTR_WIDTH, z.w, length_of(doc, target, ATTR_WIDTH, z.w, z.w)), h: length_of(doc, n, ATTR_HEIGHT, z.h, length_of(doc, target, ATTR_HEIGHT, z.h, z.h)) }
+        if styles.of_node[target.to_u64()] != 0 {
+            inner.paint = paint_of(styles, target, inner)
+            inner.parent = styles.svgs[styles.of(target).svg.to_u64()]
+        }
+        p.svg_view(doc, styles, images, loader, mut fonts, rect, target, inner, true, mut notes)
+        return
+    }
+    let outside = p.page_matrix
+    p.end_text()
+    p.ink.save()
+    let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() }
+    p.ink.transform(m)
+    p.page_matrix = m.then(p.page_matrix)
+    p.svg_node(doc, styles, images, loader, mut fonts, target, inner, mut notes)
+    p.end_text()
+    p.ink.restore()
+    p.page_matrix = outside
+}
+
+priv fn Painter.svg_image(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let image = doc.node(n).image
+    if image == 0 {
+        return
+    }
+    let own = images.size(image)
+    let rect = Rect { x: length_of(doc, n, ATTR_X, z.w, 0.0), y: length_of(doc, n, ATTR_Y, z.h, 0.0), w: length_of(doc, n, ATTR_WIDTH, z.w, own.width), h: length_of(doc, n, ATTR_HEIGHT, z.h, own.height) }
+    if rect.w <= 0.0 || rect.h <= 0.0 || own.width <= 0.0 || own.height <= 0.0 {
+        return
+    }
+    let how = std.text.from_utf8_lossy(doc.attr(n, ATTR_PRESERVEASPECTRATIO))
+    let r = rect
+    if !how.contains("none") {
+        let sx = rect.w / own.width
+        let sy = rect.h / own.height
+        let s = if how.contains("slice") { std.f32.max(sx, sy) } else { std.f32.min(sx, sy) }
+        r = Rect { x: rect.x + (rect.w - own.width * s) / 2.0, y: rect.y + (rect.h - own.height * s) / 2.0, w: own.width * s, h: own.height * s }
+    }
+    p.ink.save()
+    p.ink.rectangle(rect)
+    p.ink.clip(false)
+    p.picture(images, loader, image, r, mut notes)
+    p.ink.restore()
+}
+
+// ---------------------------------------------------------------- painting a shape
+
+priv fn with_opacity(color: u32, opacity: f32) -> u32 {
+    (color & 0xffffff00) | std.num.min(((color & 255).to_f32() * std.f32.clamp(opacity, 0.0, 1.0) + 0.5).to_u32(), 255)
+}
+
+priv fn Painter.svg_shape(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, s: SvgPath, paint: SvgStyle, z: SvgSpace, tag: u32, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    p.end_text()
+    let width = styles.resolve(paint.stroke_width, std.f32.sqrt((z.w * z.w + z.h * z.h) / 2.0)) ?? 1.0
+    let fill = paint.fill
+    let stroke = if width > 0.0 { paint.stroke } else { SvgPaint.None }
+    if fill is .Server { node, color } {
+        if p.svg_server(doc, styles, images, loader, mut fonts, node, s, paint, z, mut notes) {
+            fill = .None
+        } else {
+            fill = .Color { color }
+        }
+    }
+    let fills = false
+    if fill is .Color { color } && color & 255 != 0 && tag != TAG_LINE {
+        fills = true
+        p.fill_color(with_opacity(color, paint.fill_opacity))
+    }
+    let strokes = false
+    let pattern = false
+    match stroke {
+        .None => {}
+        .Color { color } => if color & 255 != 0 {
+            strokes = true
+            p.stroke_color(with_opacity(color, paint.stroke_opacity))
+        }
+        .Server { node, color } => {
+            if p.server_gradient(doc, styles, node, s.box(), z) is .Some((g, m)) {
+                strokes = true
+                pattern = true
+                p.ink.save()
+                p.alpha(paint.fill_opacity, paint.stroke_opacity)
+                let num = p.gradient_pattern(g, m.then(p.page_matrix))
+                p.ink.word("/Pattern CS")
+                p.ink.name(.Pattern, num)
+                p.ink.word("SCN")
+            } else if color & 255 != 0 {
+                strokes = true
+                p.stroke_color(with_opacity(color, paint.stroke_opacity))
+            }
+        }
+    }
+    if strokes {
+        p.ink.line_width(width)
+        p.ink.line_cap(paint.cap)
+        p.ink.line_join(paint.join, paint.miter)
+        let dashes: Vec<f32> = []
+        let sum: f32 = 0.0
+        for i in 0..paint.dash_count.to_u64() {
+            let v = styles.dashes[paint.dashes.to_u64() + i]
+            sum += v
+            dashes.push(std.f32.max(0.0, v))
+        }
+        if sum <= 0.0 {
+            dashes.clear()
+        }
+        if dashes.len() % 2 == 1 {
+            // an odd list is read twice, which PDF does too, but not every reader of PDF
+            let n = dashes.len()
+            for i in 0..n {
+                dashes.push(dashes[i])
+            }
+        }
+        p.ink.dash(dashes, paint.dash_offset)
+    }
+    if fills || strokes {
+        p.ink.path(s)
+        p.ink.word(if fills && strokes { if paint.fill_evenodd { "B*" } else { "B" } } else if strokes { "S" } else if paint.fill_evenodd { "f*" } else { "f" })
+    }
+    if pattern {
+        p.ink.restore()
+    }
+    if paint.marker_start != 0 || paint.marker_mid != 0 || paint.marker_end != 0 {
+        if tag == TAG_PATH || tag == TAG_LINE || tag == TAG_POLYLINE || tag == TAG_POLYGON {
+            p.svg_markers(doc, styles, images, loader, mut fonts, s, paint, width, z, mut notes)
+        }
+    }
+}
+
+/// An attribute of a gradient or pattern, from the one it refers to when it has none itself.
+priv fn Painter.server_attr(mut p: Painter, doc: Doc, node: u32, name: u32) -> u32 {
+    let n = node
+    // references in a ring end here
+    for _ in 0..16 {
+        if doc.has_attr(n, name) {
+            return n
+        }
+        n = p.named(doc, n)
+        if n == 0 {
+            break
+        }
+    }
+    node
+}
+
+/// Reads a coordinate of a gradient: a part of the box, or a length.
+priv fn Painter.server_length(mut p: Painter, doc: Doc, node: u32, name: u32, boxed: bool, whole: f32, usual: f32) -> f32 {
+    let n = p.server_attr(doc, node, name)
+    svg_length(doc.attr(n, name), if boxed { 1.0 } else { whole }, 16.0) ?? if boxed { usual } else { usual * whole }
+}
+
+/// A gradient element for a shape with this box, and the matrix from its space to that of the shape.
+priv fn Painter.server_gradient(mut p: Painter, doc: Doc, styles: Styles, node: u32, box: Rect, z: SvgSpace) -> Option<(ReadyGradient, pdfblood.Matrix)> {
+    let tag = doc.node(node).tag
+    if tag != TAG_LINEARGRADIENT && tag != TAG_RADIALGRADIENT {
+        return .None
+    }
+    // the stops are those of the first in the chain that has any
+    let stops: Vec<ColorStop> = []
+    let n = node
+    for _ in 0..16 {
+        let c = doc.node(n).first
+        while c != 0 {
+            if doc.node(c).tag == TAG_STOP && styles.of_node[c.to_u64()] != 0 {
+                let paint = styles.svgs[styles.of(c).svg.to_u64()]
+                let at = std.f32.clamp(svg_length(doc.attr(c, ATTR_OFFSET), 1.0, 16.0) ?? 0.0, 0.0, 1.0)
+                if stops.len() > 0 {
+                    at = std.f32.max(at, stops[stops.len() - 1].at)
+                }
+                stops.push(ColorStop { at, color: with_opacity(paint.stop_color, paint.stop_opacity) })
+            }
+            c = doc.node(c).next
+        }
+        if stops.len() > 0 {
+            break
+        }
+        n = p.named(doc, n)
+        if n == 0 {
+            break
+        }
+    }
+    if stops.len() == 0 {
+        return .None
+    }
+    let units = p.server_attr(doc, node, ATTR_GRADIENTUNITS)
+    let boxed = !std.bytes.eq(doc.attr(units, ATTR_GRADIENTUNITS), b"userSpaceOnUse")
+    let turned = p.server_attr(doc, node, ATTR_GRADIENTTRANSFORM)
+    let m = svg_transform(doc.attr(turned, ATTR_GRADIENTTRANSFORM))
+    if boxed {
+        if box.w <= 0.0 || box.h <= 0.0 {
+            return .None
+        }
+        m = m.then(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: box.x.to_f64(), f: box.y.to_f64() })
+    }
+    let spread = p.server_attr(doc, node, ATTR_SPREADMETHOD)
+    let method = doc.attr(spread, ATTR_SPREADMETHOD)
+    let repeat: u8 = if std.bytes.eq(method, b"repeat") { 1 } else if std.bytes.eq(method, b"reflect") { 2 } else { 0 }
+    let shape = GradientShape.Linear { x0: 0.0, y0: 0.0, x1: 1.0, y1: 0.0 }
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    // the corners of the box in the space of the gradient say how far it is seen
+    let corners: Vec<f32> = []
+    if backwards(m) is .Some(back) {
+        for k in [(box.x, box.y), (box.x + box.w, box.y), (box.x, box.y + box.h), (box.x + box.w, box.y + box.h)] {
+            let (x, y) = through(back, k.0, k.1)
+            corners.push(x)
+            corners.push(y)
+        }
+    } else {
+        return .None
+    }
+    if tag == TAG_LINEARGRADIENT {
+        let x0 = p.server_length(doc, node, ATTR_X1, boxed, z.w, 0.0)
+        let y0 = p.server_length(doc, node, ATTR_Y1, boxed, z.h, 0.0)
+        let x1 = p.server_length(doc, node, ATTR_X2, boxed, z.w, 1.0)
+        let y1 = p.server_length(doc, node, ATTR_Y2, boxed, z.h, 0.0)
+        let size = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
+        if size <= 0.0 {
+            // without a length it is all the last colour
+            stops = [ColorStop { at: 0.0, color: stops[stops.len() - 1].color }]
+            size = 1.0
+        }
+        for k in 0u64..4 {
+            let t = ((corners[2 * k] - x0) * (x1 - x0) + (corners[2 * k + 1] - y0) * (y1 - y0)) / size
+            low = std.f32.min(low, t)
+            high = std.f32.max(high, t)
+        }
+        shape = .Linear { x0, y0, x1, y1 }
+    } else {
+        let diagonal = std.f32.sqrt((z.w * z.w + z.h * z.h) / 2.0)
+        let cx = p.server_length(doc, node, ATTR_CX, boxed, z.w, 0.5)
+        let cy = p.server_length(doc, node, ATTR_CY, boxed, z.h, 0.5)
+        let r = p.server_length(doc, node, ATTR_R, boxed, diagonal, 0.5)
+        let has_x = doc.has_attr(p.server_attr(doc, node, ATTR_FX), ATTR_FX)
+        let has_y = doc.has_attr(p.server_attr(doc, node, ATTR_FY), ATTR_FY)
+        let fx = if has_x { p.server_length(doc, node, ATTR_FX, boxed, z.w, 0.5) } else { cx }
+        let fy = if has_y { p.server_length(doc, node, ATTR_FY, boxed, z.h, 0.5) } else { cy }
+        let fr = p.server_length(doc, node, ATTR_FR, boxed, diagonal, 0.0)
+        if r <= 0.0 {
+            stops = [ColorStop { at: 0.0, color: stops[stops.len() - 1].color }]
+            r = 1.0
+        }
+        let away = std.f32.sqrt((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy))
+        if away > 0.99 * r {
+            // a focus on the edge or outside is moved in
+            fx = cx + (fx - cx) * 0.99 * r / away
+            fy = cy + (fy - cy) * 0.99 * r / away
+        }
+        for k in 0u64..4 {
+            let dx = corners[2 * k] - cx
+            let dy = corners[2 * k + 1] - cy
+            high = std.f32.max(high, std.f32.sqrt(dx * dx + dy * dy) / r + 1.0)
+        }
+        shape = .Radial { fx, fy, fr, cx, cy, r }
+    }
+    let .Some(g) = ready_gradient(shape, stops, repeat, (low, high)) else { return .None }
+    .Some((g, m))
+}
+
+/// Fills a shape with a gradient or a pattern element; false when it cannot be used.
+priv fn Painter.svg_server(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, node: u32, s: SvgPath, paint: SvgStyle, z: SvgSpace, mut notes: Notes) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if node == 0 {
+        return false
+    }
+    if p.server_gradient(doc, styles, node, s.box(), z) is .Some((g, m)) {
+        p.ink.save()
+        p.ink.path(s)
+        p.ink.clip(paint.fill_evenodd)
+        // the stops are ready, so they go through once more unchanged
+        p.gradient(g.shape, g.stops, m, 0, (0.0, 1.0), paint.fill_opacity)
+        p.ink.restore()
+        return true
+    }
+    if doc.node(node).tag != TAG_PATTERN || z.depth >= DEEPEST_SVG {
+        return false
+    }
+    let box = s.box()
+    let units = p.server_attr(doc, node, ATTR_PATTERNUNITS)
+    let boxed = !std.bytes.eq(doc.attr(units, ATTR_PATTERNUNITS), b"userSpaceOnUse")
+    let sx = if boxed { box.w } else { 1.0 }
+    let sy = if boxed { box.h } else { 1.0 }
+    let x = p.server_length(doc, node, ATTR_X, boxed, z.w, 0.0) * sx + if boxed { box.x } else { 0.0 }
+    let y = p.server_length(doc, node, ATTR_Y, boxed, z.h, 0.0) * sy + if boxed { box.y } else { 0.0 }
+    let w = p.server_length(doc, node, ATTR_WIDTH, boxed, z.w, 0.0) * sx
+    let h = p.server_length(doc, node, ATTR_HEIGHT, boxed, z.h, 0.0) * sy
+    if w <= 0.0 || h <= 0.0 {
+        return false
+    }
+    let turned = p.server_attr(doc, node, ATTR_PATTERNTRANSFORM)
+    let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() }.then(svg_transform(doc.attr(turned, ATTR_PATTERNTRANSFORM)))
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let outside = p.page_matrix
+    p.page_matrix = pdfblood.Matrix.identity()
+    let viewed = p.server_attr(doc, node, ATTR_VIEWBOX)
+    let content = p.server_children(doc, node)
+    if doc.has_attr(viewed, ATTR_VIEWBOX) {
+        let (v, _, _) = view_matrix(doc, viewed, Rect { x: 0.0, y: 0.0, w, h })
+        p.ink.transform(v)
+    } else {
+        let inner_units = p.server_attr(doc, node, ATTR_PATTERNCONTENTUNITS)
+        if std.bytes.eq(doc.attr(inner_units, ATTR_PATTERNCONTENTUNITS), b"objectBoundingBox") {
+            p.ink.transform(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: 0.0, f: 0.0 })
+        } else {
+            // the content is drawn in the space of the shape, not of the tile
+            p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (0.0 - x).to_f64(), f: (0.0 - y).to_f64() })
+        }
+    }
+    p.svg_children(doc, styles, images, loader, mut fonts, content, SvgSpace { used: false, ..z }, mut notes)
+    p.end_text()
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0")
+    put_short(mut entries, w.to_f64(), 4)
+    put_short(mut entries, h.to_f64(), 4)
+    pdfblood.put(mut entries, "]/XStep")
+    put_short(mut entries, w.to_f64(), 4)
+    pdfblood.put(mut entries, "/YStep")
+    put_short(mut entries, h.to_f64(), 4)
+    pdfblood.put(mut entries, "/Matrix[")
+    let whole = m.then(outside)
+    for v in [whole.a, whole.b, whole.c, whole.d, whole.e, whole.f] {
+        put_short(mut entries, v, 5)
+    }
+    pdfblood.put(mut entries, "]/Resources")
+    p.ink.resources(mut entries)
+    let num = p.w.reserve()
+    p.w.add_stream(num, entries, p.ink.out.view_of())
+    p.ink = outer
+    p.page_matrix = outside
+    p.ink.save()
+    p.alpha(paint.fill_opacity, paint.fill_opacity)
+    p.ink.word("/Pattern cs")
+    p.ink.name(.Pattern, num)
+    p.ink.word("scn")
+    p.ink.path(s)
+    p.ink.word(if paint.fill_evenodd { "f*" } else { "f" })
+    p.ink.restore()
+    true
+}
+
+/// The element of a chain of references that has children.
+priv fn Painter.server_children(mut p: Painter, doc: Doc, node: u32) -> u32 {
+    let n = node
+    for _ in 0..16 {
+        let c = doc.node(n).first
+        while c != 0 {
+            if doc.node(c).kind == .Element {
+                return n
+            }
+            c = doc.node(c).next
+        }
+        n = p.named(doc, n)
+        if n == 0 {
+            break
+        }
+    }
+    node
+}
+
+/// Clips to the shapes of a `<clipPath>`.
+priv fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, box: Rect, z: SvgSpace) {
+    if doc.node(node).tag != TAG_CLIPPATH {
+        return
+    }
+    let m = svg_transform(doc.attr(node, ATTR_TRANSFORM))
+    if std.bytes.eq(doc.attr(node, ATTR_CLIPPATHUNITS), b"objectBoundingBox") {
+        m = m.then(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: box.x.to_f64(), f: box.y.to_f64() })
+    }
+    let some = false
+    let odd = false
+    let n = doc.node(node).first
+    while n != 0 {
+        if doc.node(n).kind == .Element && styles.of_node[n.to_u64()] != 0 {
+            let shape = n
+            let own = svg_transform(doc.attr(n, ATTR_TRANSFORM))
+            if doc.node(n).tag == TAG_USE {
+                shape = p.named(doc, n)
+                own = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: length_of(doc, n, ATTR_X, z.w, 0.0).to_f64(), f: length_of(doc, n, ATTR_Y, z.h, 0.0).to_f64() }.then(own)
+                own = svg_transform(doc.attr(shape, ATTR_TRANSFORM)).then(own)
+            }
+            if shape != 0 && shape_path(doc, shape, z) is .Some(s) {
+                p.ink.path(s.turned(own.then(m)))
+                some = true
+                odd = odd || styles.svgs[styles.of(n).svg.to_u64()].clip_evenodd
+            }
+        }
+        n = doc.node(n).next
+    }
+    if !some {
+        // nothing inside: nothing is seen
+        p.ink.rectangle(Rect {})
+    }
+    p.ink.clip(odd)
+}
+
+/// Lets what follows through where a `<mask>` is bright.
+priv fn Painter.svg_mask(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, node: u32, box: Rect, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if doc.node(node).tag != TAG_MASK || z.depth >= DEEPEST_SVG {
+        return
+    }
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    let outside = p.page_matrix
+    p.page_matrix = pdfblood.Matrix.identity()
+    if std.bytes.eq(doc.attr(node, ATTR_MASKCONTENTUNITS), b"objectBoundingBox") {
+        p.ink.transform(pdfblood.Matrix { a: box.w.to_f64(), b: 0.0, c: 0.0, d: box.h.to_f64(), e: box.x.to_f64(), f: box.y.to_f64() })
+    }
+    // deeper than any mask that is meant: a mask that masks itself ends
+    p.svg_children(doc, styles, images, loader, mut fonts, node, SvgSpace { used: false, depth: z.depth + 8, ..z }, mut notes)
+    p.end_text()
+    let content = std.mem.take(mut p.ink.out)
+    let state = p.soft_mask(content, false)
+    p.ink = outer
+    p.page_matrix = outside
+    p.ink.name(.State, state)
+    p.ink.word("gs")
+}
+
+// ---------------------------------------------------------------- markers
+
+/// Draws the markers at the points of a path.
+priv fn Painter.svg_markers(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, s: SvgPath, paint: SvgStyle, width: f32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if z.depth >= DEEPEST_SVG {
+        return
+    }
+    // each point with the direction in which the line arrives and leaves
+    let spots: Vec<(f32, f32, f32, f32, f32, f32)> = []
+    let k: u64 = 0
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    let sx: f32 = 0.0
+    let sy: f32 = 0.0
+    for op in s.ops {
+        let n: u64 = if op == 'z' { 0 } else if op == 'c' { 6 } else { 2 }
+        let ex = if op == 'z' { sx } else { s.points[k + n - 2] }
+        let ey = if op == 'z' { sy } else { s.points[k + n - 1] }
+        if op == 'm' {
+            sx = ex
+            sy = ey
+            spots.push((ex, ey, 0.0, 0.0, 0.0, 0.0))
+        } else {
+            let out_x = ex - px
+            let out_y = ey - py
+            let in_x = out_x
+            let in_y = out_y
+            if op == 'c' {
+                if s.points[k] != px || s.points[k + 1] != py {
+                    out_x = s.points[k] - px
+                    out_y = s.points[k + 1] - py
+                }
+                if ex != s.points[k + 2] || ey != s.points[k + 3] {
+                    in_x = ex - s.points[k + 2]
+                    in_y = ey - s.points[k + 3]
+                }
+            }
+            let last = spots.len() - 1
+            spots[last] = (spots[last].0, spots[last].1, spots[last].2, spots[last].3, out_x, out_y)
+            spots.push((ex, ey, in_x, in_y, 0.0, 0.0))
+        }
+        px = ex
+        py = ey
+        k += n
+    }
+    for i in 0..spots.len() {
+        let node = if i == 0 { paint.marker_start } else if i + 1 == spots.len() { paint.marker_end } else { paint.marker_mid }
+        if node == 0 || doc.node(node).tag != TAG_SVG_MARKER || p.svg_left == 0 {
+            continue
+        }
+        p.svg_left -= 1
+        let q = spots[i]
+        let a = unit(q.2, q.3)
+        let b = unit(q.4, q.5)
+        let turn = std.f64.atan2((a.1 + b.1).to_f64(), (a.0 + b.0).to_f64())
+        let orient = std.text.from_utf8_lossy(doc.attr(node, ATTR_ORIENT))
+        if orient == "auto-start-reverse" && i == 0 {
+            turn += 3.141592653589793
+        } else if !orient.starts_with("auto") {
+            turn = (svg_length(std.bytes.of_str(orient), 0.0, 16.0) ?? 0.0).to_f64() * 3.141592653589793 / 180.0
+        }
+        let scale = if std.bytes.eq(doc.attr(node, ATTR_MARKERUNITS), b"userSpaceOnUse") { 1.0 } else { width }
+        let w = length_of(doc, node, ATTR_MARKERWIDTH, z.w, 3.0)
+        let h = length_of(doc, node, ATTR_MARKERHEIGHT, z.h, 3.0)
+        if w <= 0.0 || h <= 0.0 {
+            continue
+        }
+        let (v, vw, vh) = view_matrix(doc, node, Rect { x: 0.0, y: 0.0, w, h })
+        // the reference point lies on the point of the path
+        let (rx, ry) = through(v, length_of(doc, node, ATTR_REFX, vw, 0.0), length_of(doc, node, ATTR_REFY, vh, 0.0))
+        let c = std.f64.cos(turn) * scale.to_f64()
+        let n = std.f64.sin(turn) * scale.to_f64()
+        let place = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (0.0 - rx).to_f64(), f: (0.0 - ry).to_f64() }.then(pdfblood.Matrix { a: c, b: n, c: 0.0 - n, d: c, e: q.0.to_f64(), f: q.1.to_f64() })
+        let outside = p.page_matrix
+        p.ink.save()
+        p.ink.transform(place)
+        p.page_matrix = place.then(p.page_matrix)
+        p.ink.rectangle(Rect { x: 0.0, y: 0.0, w, h })
+        p.ink.clip(false)
+        p.ink.transform(v)
+        p.page_matrix = v.then(p.page_matrix)
+        p.svg_children(doc, styles, images, loader, mut fonts, node, SvgSpace { w: vw, h: vh, used: false, ..z }, mut notes)
+        p.end_text()
+        p.ink.restore()
+        p.page_matrix = outside
+    }
+}
+
+priv fn unit(x: f32, y: f32) -> (f32, f32) {
+    let n = std.f32.sqrt(x * x + y * y)
+    if n > 0.0 { (x / n, y / n) } else { (0.0, 0.0) }
+}
+
+// ---------------------------------------------------------------- text
+
+/// Where the pen of an SVG text is, and the piece of it that is anchored together.
+priv struct SvgPen {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Runs since the last given place: run, place relative to the start, colour.
+    runs: Vec<(u32, f32, f32, u32)> = []
+    width: f32 = 0.0
+    anchor: u8 = 0
+    /// The last character was a blank, so the next one does not count.
+    blank: bool = true
+}
+
+priv fn Painter.svg_text(mut p: Painter, doc: Doc, styles: Styles, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let pages = Pages {}
+    let pen = SvgPen {}
+    p.text_node(doc, styles, mut fonts, n, z, mut pages, mut pen, mut notes)
+    p.flush_text(styles, mut fonts, pages, mut pen)
+}
+
+/// Paints the runs that wait for their common width.
+priv fn Painter.flush_text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pages, mut pen: SvgPen) {
+    let shift = if pen.anchor == 1 { pen.width / 2.0 } else if pen.anchor == 2 { pen.width } else { 0.0 }
+    for (run, x, y, color) in pen.runs {
+        let r = pages.runs[run.to_u64()]
+        p.glyphs(fonts, pages, pen.x + x - shift, pen.y + y, r, r.first, r.last, color)
+    }
+    pen.x += pen.width - shift
+    pen.width = 0.0
+    pen.runs.clear()
+}
+
+priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, mut fonts: Fonts, n: u32, z: SvgSpace, mut pages: Pages, mut pen: SvgPen, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if styles.of_node[n.to_u64()] == 0 || z.depth >= DEEPEST_SVG {
+        return
+    }
+    let style = styles.of(n)
+    let paint = paint_of(styles, n, z)
+    let size = styles.text(style).size
+    let xs = SvgReader { d: doc.attr(n, ATTR_X), at: 0 }
+    let ys = SvgReader { d: doc.attr(n, ATTR_Y), at: 0 }
+    // a list of places gives one to each character
+    let many = list_length(doc.attr(n, ATTR_X)) > 1 || list_length(doc.attr(n, ATTR_Y)) > 1
+    if doc.has_attr(n, ATTR_X) || doc.has_attr(n, ATTR_Y) {
+        p.flush_text(styles, mut fonts, pages, mut pen)
+        if !many {
+            pen.x = svg_length(doc.attr(n, ATTR_X), z.w, size) ?? pen.x
+            pen.y = svg_length(doc.attr(n, ATTR_Y), z.h, size) ?? pen.y
+        }
+    }
+    let dx = svg_length(doc.attr(n, ATTR_DX), z.w, size) ?? 0.0
+    let dy = svg_length(doc.attr(n, ATTR_DY), z.h, size) ?? 0.0
+    if dx != 0.0 || dy != 0.0 {
+        p.flush_text(styles, mut fonts, pages, mut pen)
+        pen.x += dx
+        pen.y += dy
+    }
+    pen.anchor = paint.anchor
+    let color: u32 = match paint.fill {
+        .None => 0
+        .Color { color } => with_opacity(color, paint.fill_opacity)
+        .Server { color, .. } => {
+            p.say(mut notes, "text in an SVG is filled with one colour, not with a gradient or pattern")
+            if color & 255 != 0 { color } else { BLACK }
+        }
+    }
+    if !(paint.stroke is .None) && color == 0 {
+        if paint.stroke is .Color { color: line } {
+            color = line
+        }
+    }
+    let rise = baseline_shift(mut fonts, styles, style.text, paint.baseline)
+    let c = doc.node(n).first
+    while c != 0 {
+        let node = doc.node(c)
+        if node.kind == .Text {
+            let text: Vec<u8> = []
+            for b in doc.text_of(c) {
+                if b == ' ' || (b >= 9 && b <= 13) {
+                    if !pen.blank {
+                        text.push(' ')
+                    }
+                    pen.blank = true
+                } else {
+                    text.push(b)
+                    pen.blank = false
+                }
+            }
+            if node.next == 0 && doc.node(n).tag == TAG_TEXT && text.len() > 0 && text[text.len() - 1] == ' ' {
+                text.truncate(text.len() - 1)
+            }
+            if many {
+                // each character at its own place, while there are places
+                let i: u64 = 0
+                while i < text.len() {
+                    let j = i + 1
+                    while j < text.len() && text[j] & 0xc0 == 0x80 {
+                        j += 1
+                    }
+                    let x = xs.number()
+                    let y = ys.number()
+                    if x is .Some(_) || y is .Some(_) {
+                        p.flush_text(styles, mut fonts, pages, mut pen)
+                        pen.x = x ?? pen.x
+                        pen.y = y ?? pen.y
+                    }
+                    p.add_text(styles, mut fonts, text.view_of()[i..j], style.text, rise, color, mut pages, mut pen, mut notes)
+                    i = j
+                }
+            } else {
+                p.add_text(styles, mut fonts, text.view_of(), style.text, rise, color, mut pages, mut pen, mut notes)
+            }
+        } else if node.kind == .Element && (node.tag == TAG_TSPAN || node.tag == TAG_A) {
+            p.text_node(doc, styles, mut fonts, c, SvgSpace { depth: z.depth + 1, paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, ..z }, mut pages, mut pen, mut notes)
+        } else if node.kind == .Element && node.tag == TAG_TEXTPATH {
+            p.say(mut notes, "text along a path is painted straight")
+            p.text_node(doc, styles, mut fonts, c, SvgSpace { depth: z.depth + 1, paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, ..z }, mut pages, mut pen, mut notes)
+        }
+        c = node.next
+    }
+}
+
+priv fn list_length(d: [u8]) -> u64 {
+    let r = SvgReader { d, at: 0 }
+    let n: u64 = 0
+    while n < 2 && r.number() is .Some(_) {
+        n += 1
+        // past a unit
+        while r.at < d.len() && !svg_blank(d[r.at]) {
+            r.at += 1
+        }
+    }
+    n
+}
+
+/// How far below the given place the baseline of the font goes for `dominant-baseline`.
+priv fn baseline_shift(mut fonts: Fonts, styles: Styles, text: u32, baseline: u8) -> f32 needs { std.sys.Fs, std.sys.Env } {
+    if baseline == 0 {
+        return 0.0
+    }
+    let m = fonts.metrics(styles, text)
+    if baseline == 1 {
+        m.x_height / 2.0
+    } else if baseline == 2 {
+        (m.ascent - m.descent) / 2.0
+    } else if baseline == 3 {
+        m.ascent * 0.8
+    } else if baseline == 4 {
+        m.ascent
+    } else {
+        0.0 - m.descent
+    }
+}
+
+priv fn Painter.add_text(mut p: Painter, styles: Styles, mut fonts: Fonts, text: [u8], style: u32, rise: f32, color: u32, mut pages: Pages, mut pen: SvgPen, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if text.len() == 0 {
+        return
+    }
+    let from = pages.text.len().to_u32()
+    pages.text.push_bytes(text)
+    let to = pages.text.len().to_u32()
+    let first = pages.runs.len()
+    let breaks: Vec<u8> = []
+    let spans: [TextSpan; 1] = [TextSpan { from, to, text: style }]
+    let rtl = fonts.shape(styles, mut pages, from, to, spans, if styles.texts[style.to_u64()].rtl { BaseDirection.RightToLeft } else { BaseDirection.LeftToRight }, mut breaks, mut notes)
+    let levels: Vec<u8> = []
+    for r in first..pages.runs.len() {
+        levels.push(pages.runs[r].level)
+    }
+    let order: Vec<u32> = []
+    visual_order(levels, mut order)
+    for o in order {
+        let r = first + o.to_u64()
+        pen.runs.push((r.to_u32(), pen.width, rise, color))
+        for g in pages.runs[r].first.to_u64()..pages.runs[r].last.to_u64() {
+            pen.width += pages.glyphs[g].advance
+        }
+    }
 }
