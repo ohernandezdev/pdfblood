@@ -6,8 +6,16 @@ namespace pdfblood
 /// it by themselves.
 const REDACT_WORK: u64 = 6
 
+/// What came of a run.
+priv struct RedactOutcome {
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    status: u8 = 0
+    notes: Vec<str> = []
+}
+
 pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let r = FormOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    let r = RedactOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
     let done = try p.redact_file(o, password, mut r)
     match done {
         .Ok(_) => {
@@ -35,7 +43,7 @@ priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys
     std.bytes.Bytes.into_vec(move data)
 }
 
-priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: FormOutcome) needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: RedactOutcome) needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let what = o.redact
     let query = what.query.clone()
     if query.text_file.len() > 0 {
@@ -73,9 +81,20 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     let word: str = if what.word.len() > 0 { what.word.clone() } else { "REDACTED" }
     let wanted = Wanted {}
-    for text in query.texts {
+    let same = Wanted {}
+    let removed: Vec<str> = []
+    // the place in the list as it was given
+    let numbers: Vec<u64> = []
+    for k in 0..query.texts.len() {
+        let text = query.texts[k]
+        let before = wanted.texts.len()
         if !wanted.add(std.bytes.of_str(text).view_of(), word, query.keep_last ?? 0) {
             fail PdfError.new(.Usage, "a text to remove has no letters or figures")
+        }
+        let _ = same.add(std.bytes.of_str(text).view_of(), word, 0)
+        removed.push(text.clone())
+        if wanted.texts.len() > before {
+            numbers.push(k)
         }
     }
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
@@ -86,6 +105,8 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if maker.problem is .Some(e) {
         fail e.clone()
     }
+    let bytes: Vec<u8> = []
+    let proof = ProofResult {}
     if !what.dry_run {
         outcomes.clear()
         maker.settle_fonts(mut doc, store)
@@ -94,24 +115,168 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         if maker.problem is .Some(e) {
             fail e.clone()
         }
+        let _ = maker.w.hand_on() { part, _from, _len, _digest =>
+            bytes.push_bytes(part)
+            true
+        }
+        proof = prove(mut bytes, proof_texts(move same, removed), count)?
+        if proof.found.len() > 0 {
+            let more = proof.found.len() - 1
+            fail PdfError.new(.UnsupportedFeature, "nothing was written: a text to remove could still be read in the new file, in ${proof.found[0]}${if more > 0 { " and $more more places" } else { "" }}")
+        }
     }
     let marks: u64 = 0
     for one in outcomes {
         marks += one.marks
     }
+    r.tell_redaction(maker, proof, numbers, marks, what)
     if what.dry_run {
-        r.out.push_str("$marks ${if marks == 1 { "mark" } else { "marks" }} on ${outcomes.len()} ${if outcomes.len() == 1 { "page" } else { "pages" }}\n")
+        r.redaction(o, count, marks, 0, outcomes)
         return
     }
     let opened = try p.begin_file(p.place)
     match move opened {
         .Ok(made) => {
             let file = made
-            let bytes = file.commit(mut maker.w, [])?
+            let w = PdfWriter.new(PdfWriterOptions {})
+            w.out = move bytes
+            let written = file.commit(mut w, [])?
             if !p.place.stdout {
-                r.out.push_str("${shown_path(o.output)}: $count ${if count == 1 { "page" } else { "pages" }}, $marks ${if marks == 1 { "mark" } else { "marks" }}, $bytes bytes\n")
+                r.redaction(o, count, marks, written, outcomes)
             }
         }
         .Err(e) => fail e
     }
+}
+
+priv fn RedactOutcome.tell(mut r: RedactOutcome, kind: str, code: str, text: str) {
+    message_line(mut r.err, nobody(), kind, code, text)
+    r.notes.push(text.clone())
+}
+
+/// `1 thing` or `7 things`.
+priv fn counted(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "$n $many" }
+}
+
+/// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
+priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, marks: u64, what: RedactOptions) {
+    let left = m.left
+    let missing: Vec<u64> = []
+    let texts = numbers.len()
+    for i in 0..texts {
+        if i >= m.hits.len() || m.hits[i] == 0 {
+            missing.push(numbers[i])
+        }
+    }
+    if missing.len() > 0 && missing.len() == texts {
+        r.tell("warning", "", if texts == 1 { "the text to remove was found nowhere in the file" } else { "none of the $texts texts to remove was found in the file" })
+    } else if missing.len() > 0 {
+        r.tell("warning", "", "${counted(missing.len(), "text", "texts")} of $texts to remove ${if missing.len() == 1 { "was" } else { "were" }} found nowhere: number ${numbers_text(missing)} in the order given")
+    }
+    if proof.words > 0 {
+        r.tell("warning", "", "single words of the removed texts still stand in ${counted(proof.words, "place", "places")}, on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
+    }
+    if m.nameless > 0 {
+        r.status = 6
+        r.tell("error", "unsupported_feature", "${counted(m.nameless, "character", "characters")} cannot be told, because their fonts do not say what they are, on ${page_words(m.nameless_on.view_of())}: a person has to look at them")
+    }
+    if m.unread > 0 {
+        r.status = 6
+        r.tell("error", "damaged_file", "${counted(m.unread, "part", "parts")} of the content could not be read and ${if m.unread == 1 { "is" } else { "are" }} not in the new file, or only as far as they could")
+    }
+    if m.pictures_on.len() > 0 {
+        r.tell("note", "", "text in pictures cannot be read: a person has to look at ${page_words(m.pictures_on.view_of())}")
+    }
+    if m.pictures_gone > 0 {
+        r.tell("note", "", "${counted(m.pictures_gone, "picture", "pictures")} could not be cleaned and went whole")
+    }
+    if m.reached > 0 {
+        r.tell("note", "", "${counted(m.reached, "drawing", "drawings")} reached out of an area and went whole")
+    }
+    if left.notes + left.links > 0 {
+        r.tell("note", "", "${counted(left.notes + left.links, "annotation or link that lay over a removed text or named it was", "annotations or links that lay over a removed text or named it were")} left out")
+    }
+    if left.texts > 0 {
+        r.tell("note", "", "${counted(left.texts, "text", "texts")} beside the pages, such as values of fields, bookmarks and notes, ${if left.texts == 1 { "was" } else { "were" }} changed")
+    }
+    let gone: Vec<str> = []
+    if left.metadata {
+        gone.push("the information about the document (title, author, dates)")
+    }
+    if left.tags {
+        gone.push("the tags for accessibility")
+    }
+    if left.attachments > 0 {
+        gone.push(counted(left.attachments, "attachment", "attachments"))
+    }
+    if left.media > 0 {
+        gone.push(counted(left.media, "annotation with a file, sound or film", "annotations with files, sounds or films"))
+    }
+    if left.scripts {
+        gone.push("scripts")
+    }
+    if left.xfa {
+        gone.push("the XFA description of the form")
+    }
+    if left.signatures > 0 {
+        gone.push(counted(left.signatures, "signature", "signatures"))
+    }
+    if left.threads {
+        gone.push("article threads")
+    }
+    if left.outside > 0 {
+        gone.push(counted(left.outside, "link to another file or program", "links to other files or programs"))
+    }
+    if gone.len() > 0 {
+        let list: str = ""
+        for i in 0..gone.len() {
+            list.push(if i == 0 { "" } else if i + 1 == gone.len() { " and " } else { ", " })
+            list.push(gone[i])
+        }
+        r.tell("note", "", "left out, as it could hold anything: $list")
+    }
+    if what.fixed && marks > 0 {
+        r.tell("note", "", "with --keep-places the gaps tell how wide the removed texts were, which can be enough to guess them")
+    }
+}
+
+priv fn numbers_text(list: Vec<u64>) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(list.len(), 10) {
+        out.push(if i == 0 { "" } else { ", " })
+        out.push("${list[i] + 1}")
+    }
+    if list.len() > 10 {
+        out.push(" and others")
+    }
+    out
+}
+
+/// What was written, or would be.
+priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>) {
+    let dry = o.redact.dry_run
+    if o.json {
+        r.out.push_str("{")
+        if !dry {
+            json_path(mut r.out, o.output)
+            r.out.push_str(",\"bytes\":$bytes,")
+        }
+        r.out.push_str("\"pages\":$pages,\"marks\":$marks,\"marked_pages\":[")
+        for i in 0..outcomes.len() {
+            r.out.push_str("${if i > 0 { "," } else { "" }}{\"page\":${outcomes[i].page + 1},\"marks\":${outcomes[i].marks}}")
+        }
+        r.out.push_str("],\"notes\":")
+        push_texts(mut r.out, r.notes)
+        r.out.push_str("}\n")
+        return
+    }
+    if dry {
+        for one in outcomes {
+            r.out.push_str("page ${one.page + 1}: ${counted(one.marks, "mark", "marks")}\n")
+        }
+        r.out.push_str("${counted(marks, "mark", "marks")} on ${counted(outcomes.len(), "page", "pages")} of $pages; nothing was written\n")
+        return
+    }
+    r.out.push_str("${shown_path(o.output)}: ${counted(pages, "page", "pages")}, ${counted(marks, "mark", "marks")}, $bytes bytes\n")
 }

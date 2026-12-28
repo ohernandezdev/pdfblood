@@ -835,8 +835,6 @@ pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut
     let t = new_interpreter(ctm, doc.limits)
     let rules = doc.rules
     let pos: u64 = 0
-    let floor: u64 = 0
-    let image_from: u64 = 0
     while pos < data.len() {
         let c = data[pos]
         if is_content_space(c) {
@@ -883,17 +881,10 @@ pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut
         let word: [u8] = data[pos..end]
         pos = end
         if same_bytes(word, "BI") {
-            image_from = t.operands.len()
-            continue
-        }
-        if same_bytes(word, "ID") {
-            let from = std.num.min(image_from, t.operands.len())
-            let image = t.inline_entries(from, mut doc, info.resources)
-            let stop = inline_end(mut doc, data, end, image)
-            p.inline_image(mut r, mut doc, s, t, from, data[end..std.num.max(end, stop.0)], stop.1)
-            t.clear_stack(from)
-            image_from = 0
-            pos = stop.0
+            let (dict, from, to, next) = inline_parts(mut doc, data, end, info.resources)
+            p.inline_image(mut r, mut doc, s, dict, data[from..to])
+            t.clear_stack(0)
+            pos = std.num.max(next, end)
             continue
         }
         if same_bytes(word, "true") || same_bytes(word, "false") {
@@ -1305,6 +1296,7 @@ priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, t: I
             }
         }
         if mark.kept {
+            put_gap(mut line)
             put(mut line, "BDC\n")
             let top = p.top()
             mark.level = top
@@ -1349,25 +1341,16 @@ priv fn Scribe.draw(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store
     let kind = doc.get(object, "Subtype")
     if doc.objs.is_name(kind, "Image") {
         let holes = holes_in(s, p.levels[level].want)
-        number = r.picture(mut doc, entry, object, p.resources, holes)
+        number = r.picture(mut doc, object, p.resources, holes)
     } else if s.drawn.lookup(p.visit.to_u64() << 32 | op.to_u64()) is .Some(inner) {
         number = r.form(mut doc, mut store, mut s, inner, entry, object, p.levels[level].want)
     }
-    if number == 0 {
-        return
-    }
-    p.settle()
-    p.flush()
-    p.end_text()
-    let value: Vec<u8> = []
-    put_ref(mut value, number)
-    p.names.put(NAME_DRAWING, number.to_u64(), value.view_of(), mut p.out)
-    put(mut p.out, " Do\n")
+    p.put_drawing(number)
 }
 
 /// The parts of a picture that lose their pixels: four corners each, in the unit square of the picture.
-pub fn holes_in(s: Scene, m: Matrix) -> Vec<[Point; 4]> {
-    let out: Vec<[Point; 4]> = []
+pub fn holes_in(s: Scene, m: Matrix) -> Vec<Hole> {
+    let out: Vec<Hole> = []
     if s.plan.blanks.len() == 0 {
         return out
     }
@@ -1377,28 +1360,28 @@ pub fn holes_in(s: Scene, m: Matrix) -> Vec<[Point; 4]> {
     let up = g.height + g.y_shift
     for b in s.plan.blanks {
         if overlaps(b, box) {
-            out.push([
+            out.push(Hole { corners: [
                 at_matrix(back, b.x0 - g.x_shift, up - b.y0),
                 at_matrix(back, b.x1 - g.x_shift, up - b.y0),
                 at_matrix(back, b.x1 - g.x_shift, up - b.y1),
                 at_matrix(back, b.x0 - g.x_shift, up - b.y1),
-            ])
+            ] })
         }
     }
     out
 }
 
-/// The keys of a picture inside the content, short and long.
-const INLINE_KEYS: [(str, str); 9] = [("W", "Width"), ("H", "Height"), ("BPC", "BitsPerComponent"), ("CS", "ColorSpace"), ("F", "Filter"), ("DP", "DecodeParms"), ("D", "Decode"), ("IM", "ImageMask"), ("I", "Interpolate")]
-
-/// A picture written inside the content, with `data` from behind `ID` to behind `EI`.
-priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, t: Interpreter, from: u64, data: [u8], ends: bool) {
-    if p.swallowed > 0 {
+/// A picture written inside the content becomes an object like the others.
+priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, dict: u32, data: [u8]) {
+    if p.swallowed > 0 || dict == 0 {
         return
     }
-    let level = p.top()
-    let holes = holes_in(s, p.levels[level].want)
-    let number = r.inline_picture(mut doc, t, from, data, p.resources, holes)
+    let holes = holes_in(s, p.levels[p.top()].want)
+    p.put_drawing(r.make_picture_object(mut doc, dict, data.to_vec(), p.resources, holes))
+}
+
+/// Draws a form or picture by its number; nothing for 0.
+priv fn Scribe.put_drawing(mut p: Scribe, number: u32) {
     if number == 0 {
         return
     }

@@ -1,0 +1,301 @@
+// The proof at the end: the new file is opened like any other and searched for all that was removed, in what its pages show,
+// in every string and name, and in the bytes of every stream and of the file itself, written in the ways in which programs
+// write text. Whatever the parts before this one did wrong, a file that still says a removed text is not handed out.
+namespace pdfblood
+
+/// Texts as bytes, in small letters, found at any place of some data.
+priv struct ByteSearch {
+    patterns: Vec<Vec<u8>> = []
+    /// By the first four bytes, mixed: which patterns begin so; and whether any does.
+    starts: Map<u32, Vec<u32>> = []
+    quick: Vec<bool> = []
+}
+
+@inline
+priv fn small(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+@inline
+priv fn four(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    a.to_u32() << 24 | b.to_u32() << 16 | c.to_u32() << 8 | d.to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn mixed(v: u32) -> u64 {
+    ((v * 2654435761u32) >> 16).to_u64()
+}
+
+/// Adds bytes to look for; short ones would be found by chance.
+priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8]) {
+    if bytes.len() < 6 {
+        return
+    }
+    if s.quick.len() == 0 {
+        s.quick = Vec.filled(65_536, false)
+    }
+    let low: Vec<u8> = []
+    for b in bytes {
+        low.push(small(b))
+    }
+    for p in s.patterns {
+        if p == low {
+            return
+        }
+    }
+    let key = four(low[0], low[1], low[2], low[3])
+    s.quick[mixed(key)] = true
+    let list = s.starts.remove(key) ?? []
+    list.push(s.patterns.len().to_u32())
+    s.starts.insert(key, list)
+    s.patterns.push(low)
+}
+
+/// A figure or a point before or behind a number makes another number of it.
+priv fn more_figures(d: [u8], at: u64) -> bool {
+    at < d.len() && (is_digit(d[at]) || d[at] == '.')
+}
+
+priv fn ByteSearch.finds(s: ByteSearch, d: [u8]) -> bool {
+    if s.patterns.len() == 0 || d.len() < 6 {
+        return false
+    }
+    let key = four(0, small(d[0]), small(d[1]), small(d[2]))
+    for i in 3..d.len() {
+        key = (key << 8) | small(d[i]).to_u32()
+        if !s.quick[mixed(key)] {
+            continue
+        }
+        let .Some(list) = s.starts.get_view(key) else { continue }
+        for index in list {
+            let p: [u8] = s.patterns[index.to_u64()].view_of()
+            let from = i - 3
+            if from + p.len() > d.len() {
+                continue
+            }
+            let same = for k in 4..p.len() {
+                if small(d[from + k]) != p[k] {
+                    break false
+                }
+            } else {
+                true
+            }
+            if same && !(is_digit(p[0]) && from > 0 && more_figures(d, from - 1)) && !(is_digit(p[p.len() - 1]) && more_figures(d, from + p.len())) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn turned_bytes(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = d.len()
+    while i > 0 {
+        i -= 1
+        out.push(d[i])
+    }
+    out
+}
+
+/// A text in the ways in which files hold it.
+priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
+    let plain = std.bytes.of_str(text)
+    // Latin letters in one byte each, and all in two, both ways round
+    let latin: Vec<u8> = []
+    let wide: Vec<u8> = []
+    let wide_back: Vec<u8> = []
+    let fits = true
+    for c in text.chars() {
+        let v: u32 = c
+        fits = fits && v < 256
+        latin.push((v & 255).to_u8())
+        if v < 0x10000 {
+            wide.push((v >> 8).to_u8())
+            wide.push((v & 255).to_u8())
+            wide_back.push((v & 255).to_u8())
+            wide_back.push((v >> 8).to_u8())
+        }
+    }
+    let forms: Vec<Vec<u8>> = [plain.view_of().to_vec(), wide, wide_back]
+    if fits {
+        forms.push(latin)
+    }
+    for form in forms {
+        s.add(form.view_of())
+        s.add(turned_bytes(form.view_of()).view_of())
+        let digits: Vec<u8> = []
+        for b in form {
+            let set = "0123456789abcdef"
+            digits.push(set.byte((b >> 4).to_u64()))
+            digits.push(set.byte((b & 15).to_u64()))
+        }
+        s.add(digits.view_of())
+    }
+    let coded = text.replace(" ", "%20")
+    s.add(std.bytes.of_str(coded).view_of())
+    let joined = text.replace(" ", "+")
+    s.add(std.bytes.of_str(joined).view_of())
+}
+
+/// Where something was found, in words that do not say what.
+pub struct ProofResult {
+    found: Vec<str> = []
+    /// Pages on which single words of a removed text still stand.
+    words_on: Vec<u64> = []
+    words: u64 = 0
+}
+
+/// What is looked for: the texts, and the words that they are made of.
+pub struct ProofTexts {
+    whole: Wanted
+    words: Wanted = Wanted {}
+    bytes: ByteSearch = ByteSearch {}
+}
+
+/// Makes ready what the proof looks for. `texts` are those that were removed as they were written.
+pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
+    let p = ProofTexts { whole: move whole }
+    for text in texts {
+        p.bytes.add_text(text)
+        let letters: str = ""
+        let words: Vec<str> = []
+        let word: str = ""
+        for c in text.chars() {
+            let v: u32 = c
+            if is_no_letter(v) {
+                if word.len() > 0 {
+                    words.push(std.mem.replace(mut word, ""))
+                }
+            } else {
+                letters.push_char(c)
+                word.push_char(c)
+            }
+        }
+        if word.len() > 0 {
+            words.push(word)
+        }
+        p.bytes.add_text(letters)
+        if words.len() > 1 {
+            for one in words {
+                // initials and small words stand everywhere
+                if one.char_count() >= 3 {
+                    let _ = p.words.add(std.bytes.of_str(one).view_of(), "", 0)
+                }
+            }
+        }
+    }
+    p
+}
+
+/// Searches a finished file; its bytes come back in `data`.
+pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64) -> ProofResult fails { PdfError } {
+    let out = ProofResult {}
+    if texts.bytes.finds(data.view_of()) {
+        out.found.push("the bytes of the file")
+    }
+    let doc = Document.empty()
+    let opened = try open_document(std.mem.take(mut data), .None, pii_rules(Rules.better()), mut doc)
+    if opened is .Err(_) {
+        fail PdfError.new(.Internal, "the new file cannot be read again")
+    }
+    doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
+    let tree = doc.page_tree()
+    if doc.scanned || tree.pages.len() != pages {
+        fail PdfError.new(.Internal, "the new file is not what it should be")
+    }
+    let store = FontStore.new()
+    for i in 0..tree.pages.len() {
+        let page = read_page(mut doc, mut store, tree.pages[i])
+        if page.failed is .Some(e) {
+            fail e.clone()
+        }
+        let lines = line_runs(page.chars.view_of())
+        let orders = page_orders(page.chars.view_of(), lines)
+        let said = for v in texts.whole.on_page(page, orders) {
+            if v != 0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if said {
+            out.found.push("page ${i + 1}")
+        }
+        if texts.words.texts.len() > 0 {
+            let before: u32 = 0
+            let any = false
+            for v in texts.words.on_page(page, orders) {
+                if v != 0 && v != before {
+                    out.words += 1
+                    any = true
+                }
+                before = v
+            }
+            if any {
+                out.words_on.push(i)
+            }
+        }
+    }
+    // every object by itself, whether anything leads to it or not
+    for num in 1..doc.xref.len() {
+        if doc.xref[num].kind != ENTRY_AT && doc.xref[num].kind != ENTRY_PACKED {
+            continue
+        }
+        let scanned = doc.scanned
+        let mark = doc.pass_by()
+        let h = doc.load(num)
+        if says(doc.objs, h, texts, 0) {
+            out.found.push("an object of the file")
+        }
+        if doc.objs.kind(h) == .Stream {
+            let kind = doc.get(h, "Subtype")
+            let read = doc.decode_stream(h, doc.limits.stream)
+            if texts.bytes.finds(read.data.view_of()) {
+                out.found.push(if doc.objs.is_name(kind, "Image") { "a picture" } else { "a stream of the file" })
+            }
+        }
+        doc.let_go(mark, scanned)
+    }
+    data = std.mem.take(mut doc.data)
+    out
+}
+
+/// Whether a string or name in a value says one of the texts, as it is, backwards, or as figures of its bytes.
+priv fn says(o: Objects, h: u32, texts: ProofTexts, depth: u64) -> bool {
+    if depth > 200 {
+        return false
+    }
+    match o.kind(h) {
+        .Text | .Name => {
+            let bytes = o.bytes(h)
+            let text = text_string(bytes)
+            let plain = std.bytes.of_str(text)
+            let back: str = ""
+            let letters: Vec<std.text.Char> = []
+            for c in text.chars() {
+                letters.push(c)
+            }
+            while (try letters.pop()).ok() is .Some(c) {
+                back.push_char(c)
+            }
+            texts.whole.is_in(plain.view_of()) || texts.whole.is_in(bytes) || texts.whole.is_in(std.bytes.of_str(back).view_of()) || texts.bytes.finds(bytes)
+        }
+        .Array => for i in 0..o.array_len(h) {
+            if says(o, o.item(h, i), texts, depth + 1) {
+                break true
+            }
+        } else {
+            false
+        }
+        .Dict | .Stream => for i in 0..o.dict_len(h) {
+            if texts.whole.is_in(o.dict_key(h, i)) || says(o, o.dict_value(h, i), texts, depth + 1) {
+                break true
+            }
+        } else {
+            false
+        }
+        _ => false
+    }
+}

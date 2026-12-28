@@ -1,0 +1,518 @@
+// Takes parts out of a JPEG picture without touching the rest. The coefficients of its blocks are read, those of the blocks
+// under a hole are set to nothing, and all are written again as they were: every other pixel stays the same, which
+// decoding and encoding would not give. The waves of a block reach all of its pixels, so a hole takes whole blocks: what
+// is left around a letter in its block would still show its outline.
+namespace pdfblood
+
+/// A part of a picture that has to go: four corners in its unit square, y upwards.
+@derive(Copy)
+pub struct Hole {
+    corners: [Point; 4]
+}
+
+/// The columns that a hole covers between two rows of a picture of `width` by `height`, a pixel more on every side; none
+/// when it does not reach them.
+pub fn hole_span(hole: Hole, width: u64, height: u64, from: f64, to: f64) -> Option<(f64, f64)> {
+    let low = 1000000000.0f64
+    let high = -1000000000.0f64
+    let top = from - 1.0
+    let bottom = to + 1.0
+    let any = false
+    for k in 0u64..4 {
+        let a = hole.corners[k]
+        let b = hole.corners[(k + 1) % 4]
+        let ax = a.x * width.to_f64()
+        let ay = (1.0 - a.y) * height.to_f64()
+        let bx = b.x * width.to_f64()
+        let by = (1.0 - b.y) * height.to_f64()
+        if ay > by {
+            std.mem.swap(mut ax, mut bx)
+            std.mem.swap(mut ay, mut by)
+        }
+        if by < top || ay > bottom {
+            continue
+        }
+        any = true
+        // the part of this side between the two rows
+        let slope = if by - ay > 1e-9 { (bx - ax) / (by - ay) } else { 0.0 }
+        let level = by - ay <= 1e-9
+        let p = if level || ay >= top { ax } else { ax + (top - ay) * slope }
+        let q = if level || by <= bottom { bx } else { ax + (bottom - ay) * slope }
+        low = std.f64.min(low, std.f64.min(p, q))
+        high = std.f64.max(high, std.f64.max(p, q))
+    }
+    if !any || high < -1.0 || low > width.to_f64() + 1.0 {
+        return .None
+    }
+    .Some((low - 1.0, high + 1.0))
+}
+
+/// The coefficients of all components as the file has them; none for a file that cannot be read whole.
+priv fn Jpeg.read_coefficients(mut j: Jpeg, d: [u8], mut left: u64) -> Option<Vec<Vec<i16>>> {
+    for _ in 0u64..4 {
+        j.tables.push([1i32; 64])
+        j.dc.push(no_codes())
+        j.ac.push(no_codes())
+    }
+    let stores: Vec<Vec<i16>> = []
+    let at: u64 = 0
+    let scans: u64 = 0
+    while at + 4 <= d.len() {
+        if d[at] != 0xff || d[at + 1] == 0 || d[at + 1] == 0xff {
+            at += 1
+            continue
+        }
+        let marker = d[at + 1]
+        at += 2
+        if marker == 0xd8 || marker == 0x01 || marker >= 0xd0 && marker <= 0xd7 {
+            continue
+        }
+        if marker == 0xd9 {
+            break
+        }
+        let length = d[at].to_u64() * 256 + d[at + 1].to_u64()
+        if length < 2 || at + length > d.len() {
+            return .None
+        }
+        let body: [u8] = d[at + 2..at + length]
+        at += length
+        if marker == 0xdb {
+            j.read_tables(body)
+        } else if marker == 0xc4 {
+            j.read_huffman(body)
+        } else if marker == 0xdd && body.len() >= 2 {
+            j.interval = body[0].to_u64() * 256 + body[1].to_u64()
+        } else if marker == 0xc0 || marker == 0xc1 || marker == 0xc2 {
+            if j.parts.len() > 0 || !j.read_frame(body) || j.width * j.height > MAX_MADE / 2 {
+                return .None
+            }
+            j.progressive = marker == 0xc2
+            for c in j.parts {
+                stores.push(Vec.filled(c.stored_across * c.stored_down * 64, 0i16))
+            }
+        } else if marker > 0xc2 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 {
+            return .None
+        } else if marker == 0xda {
+            scans += 1
+            if j.parts.len() == 0 || scans > 64 || !take_work(mut left, j.width * j.height) {
+                return .None
+            }
+            let .Some(next) = j.scan_coefficients(d, at, body, mut stores) else { return .None }
+            at = next
+        }
+    }
+    if scans == 0 { .None } else { .Some(stores) }
+}
+
+priv fn Jpeg.scan_coefficients(mut j: Jpeg, d: [u8], from: u64, head: [u8], mut stores: Vec<Vec<i16>>) -> Option<u64> {
+    let n = if head.len() > 0 { head[0].to_u64() } else { 0 }
+    if n == 0 || n > j.parts.len() || head.len() < 4 + 2 * n {
+        return .None
+    }
+    let used: Vec<u64> = []
+    for i in 0..n {
+        for k in 0..j.parts.len() {
+            if j.parts[k].id == head[1 + 2 * i] && !used.contains(k) {
+                j.parts[k].dc = ((head[2 + 2 * i] >> 4) & 3).to_u64()
+                j.parts[k].ac = (head[2 + 2 * i] & 3).to_u64()
+                j.parts[k].last = 0
+                used.push(k)
+                break
+            }
+        }
+    }
+    let first = head[1 + 2 * n].to_u64()
+    let end = head[2 + 2 * n].to_u64()
+    let high = head[3 + 2 * n] >> 4
+    let low = (head[3 + 2 * n] & 15).to_u32()
+    if used.len() != n || first > 63 || end > 63 || low > 13 {
+        return .None
+    }
+    let r = BitReader { at: from, bits: 0, count: 0, ended: false }
+    let single = n == 1
+    let across = if single { j.parts[used[0]].across } else { (j.width + 8 * j.unit_h - 1) / (8 * j.unit_h) }
+    let down = if single { j.parts[used[0]].down } else { (j.height + 8 * j.unit_v - 1) / (8 * j.unit_v) }
+    let skip: u64 = 0
+    let left = j.interval
+    for uy in 0..down {
+        for ux in 0..across {
+            if j.interval > 0 {
+                if left == 0 {
+                    if !next_interval(mut r, d) {
+                        return .None
+                    }
+                    for k in used {
+                        j.parts[k].last = 0
+                    }
+                    r.padding = 0
+                    skip = 0
+                    left = j.interval
+                }
+                left -= 1
+            }
+            for k in used {
+                let c = j.parts[k]
+                let bh: u64 = if single { 1 } else { c.h }
+                let bv: u64 = if single { 1 } else { c.v }
+                for by in 0..bv {
+                    for bx in 0..bh {
+                        let at = ((uy * bv + by) * c.stored_across + ux * bh + bx) * 64
+                        if !j.progressive {
+                            j.read_whole(mut r, d, k, mut stores[k], at)
+                        } else if high != 0 {
+                            refine_pass(mut r, d, j.ac[c.ac], first, end, low, mut skip, mut stores[k], at)
+                        } else {
+                            j.read_pass(mut r, d, k, first, end, low, mut skip, true, mut stores[k], at)
+                        }
+                    }
+                }
+            }
+            if r.ran_out() {
+                return .None
+            }
+        }
+    }
+    .Some(r.at)
+}
+
+/// One block of a sequential file, in the order in which it is stored.
+priv fn Jpeg.read_whole(mut j: Jpeg, mut r: BitReader, d: [u8], k: u64, mut store: Vec<i16>, at: u64) {
+    let c = j.parts[k]
+    let bits = (r.symbol(d, j.dc[c.dc]) & 15).to_u32()
+    let last = clamp_coefficient(c.last + r.value(d, bits))
+    j.parts[k].last = last
+    store[at] = last.to_i16()
+    let i: u64 = 1
+    while i < 64 {
+        let s = r.symbol(d, j.ac[c.ac])
+        let size = (s & 15).to_u32()
+        let zeros = (s >> 4).to_u64()
+        if size == 0 {
+            if zeros != 15 {
+                break
+            }
+            i += 16
+            continue
+        }
+        i += zeros
+        let v = r.value(d, size)
+        if i < 64 {
+            store[at + i] = clamp_coefficient(v).to_i16()
+        }
+        i += 1
+    }
+}
+
+/// Codes for the symbols of one table, by how often each occurs (T.81, annex K.2).
+priv struct CodeMaker {
+    counts: Vec<u64>
+    codes: Vec<u32> = []
+    lengths: Vec<u32> = []
+    /// As the file lists them.
+    listed: Vec<u8> = []
+}
+
+priv fn CodeMaker.new() -> CodeMaker {
+    CodeMaker { counts: Vec.filled(257, 0u64) }
+}
+
+priv fn CodeMaker.make(mut m: CodeMaker) {
+    // one symbol that is never used keeps the code of ones only free
+    m.counts[256] = 1
+    let sizes: Vec<u64> = Vec.filled(257, 0u64)
+    let others: Vec<i64> = Vec.filled(257, -1i64)
+    let left = m.counts.clone()
+    while true {
+        let a: u64 = 999
+        let b: u64 = 999
+        for i in 0u64..257 {
+            if left[i] > 0 && (a == 999 || left[i] <= left[a]) {
+                b = a
+                a = i
+            } else if left[i] > 0 && (b == 999 || left[i] <= left[b]) {
+                b = i
+            }
+        }
+        if b == 999 {
+            break
+        }
+        left[a] += left[b]
+        left[b] = 0
+        let i = a
+        sizes[i] += 1
+        while others[i] >= 0 {
+            i = others[i].to_u64()
+            sizes[i] += 1
+        }
+        others[i] = b.to_i64()
+        i = b
+        sizes[i] += 1
+        while others[i] >= 0 {
+            i = others[i].to_u64()
+            sizes[i] += 1
+        }
+    }
+    let bits: Vec<u64> = Vec.filled(300, 0u64)
+    for s in sizes {
+        if s > 0 {
+            bits[s] += 1
+        }
+    }
+    // codes longer than 16 bits are made shorter at the cost of others
+    let i: u64 = 299
+    while i > 16 {
+        while bits[i] > 0 {
+            let k = i - 2
+            while bits[k] == 0 {
+                k -= 1
+            }
+            bits[i] -= 2
+            bits[i - 1] += 1
+            bits[k + 1] += 2
+            bits[k] -= 1
+        }
+        i -= 1
+    }
+    while i > 0 && bits[i] == 0 {
+        i -= 1
+    }
+    bits[i] -= 1
+    m.listed.clear()
+    for n in 1u64..17 {
+        m.listed.push(bits[n].to_u8())
+    }
+    m.codes = Vec.filled(256, 0u32)
+    m.lengths = Vec.filled(256, 0u32)
+    let order: Vec<u64> = []
+    for s in 1u64..300 {
+        for k in 0u64..256 {
+            if sizes[k] == s {
+                order.push(k)
+                m.listed.push(k.to_u8())
+            }
+        }
+    }
+    let code: u32 = 0
+    let next: u64 = 0
+    for n in 1u64..17 {
+        for _ in 0..bits[n] {
+            m.codes[order[next]] = code
+            m.lengths[order[next]] = n.to_u32()
+            code += 1
+            next += 1
+        }
+        code <<= 1
+    }
+}
+
+priv struct CodeWriter {
+    out: Vec<u8> = []
+    held: u64 = 0
+    count: u32 = 0
+}
+
+@inline
+priv fn CodeWriter.put(mut w: CodeWriter, bits: u32, n: u32) {
+    w.held = (w.held << n) | bits.to_u64()
+    w.count += n
+    while w.count >= 8 {
+        let b = ((w.held >> (w.count - 8)) & 255).to_u8()
+        w.out.push(b)
+        if b == 0xff {
+            w.out.push(0)
+        }
+        w.count -= 8
+    }
+    w.held = w.held & ((1u64 << w.count) - 1)
+}
+
+@inline
+priv fn size_of_value(v: i32) -> u32 {
+    let n: u32 = 0
+    let a = if v < 0 { 0 - v } else { v }
+    while a > 0 {
+        n += 1
+        a >>= 1
+    }
+    n
+}
+
+/// Counts the symbols of a block, or writes it once the codes are made.
+priv fn code_block(store: Vec<i16>, at: u64, mut last: i32, mut dc: CodeMaker, mut ac: CodeMaker, writes: bool, mut w: CodeWriter) {
+    let first = store[at].to_i32()
+    let step = first - last
+    last = first
+    let n = size_of_value(step)
+    if writes {
+        w.put(dc.codes[n.to_u64()], dc.lengths[n.to_u64()])
+        if n > 0 {
+            w.put((if step < 0 { step - 1 } else { step }).to_u32() & ((1u32 << n) - 1), n)
+        }
+    } else {
+        dc.counts[n.to_u64()] += 1
+    }
+    let zeros: u64 = 0
+    for i in 1u64..64 {
+        let v = store[at + i].to_i32()
+        if v == 0 {
+            zeros += 1
+            continue
+        }
+        while zeros > 15 {
+            if writes {
+                w.put(ac.codes[0xf0], ac.lengths[0xf0])
+            } else {
+                ac.counts[0xf0] += 1
+            }
+            zeros -= 16
+        }
+        let n = size_of_value(v)
+        let s = zeros << 4 | n.to_u64()
+        if writes {
+            w.put(ac.codes[s], ac.lengths[s])
+            w.put((if v < 0 { v - 1 } else { v }).to_u32() & ((1u32 << n) - 1), n)
+        } else {
+            ac.counts[s] += 1
+        }
+        zeros = 0
+    }
+    if zeros > 0 {
+        if writes {
+            w.put(ac.codes[0], ac.lengths[0])
+        } else {
+            ac.counts[0] += 1
+        }
+    }
+}
+
+/// Codes one scan of the components `used`: once to count, once to write.
+priv fn Jpeg.code_scan(j: Jpeg, stores: Vec<Vec<i16>>, used: Vec<u64>, mut dc: Vec<CodeMaker>, mut ac: Vec<CodeMaker>, writes: bool, mut w: CodeWriter) {
+    let single = used.len() == 1
+    let across = if single { j.parts[used[0]].across } else { (j.width + 8 * j.unit_h - 1) / (8 * j.unit_h) }
+    let down = if single { j.parts[used[0]].down } else { (j.height + 8 * j.unit_v - 1) / (8 * j.unit_v) }
+    let last: [i32; 4] = [0i32; 4]
+    for uy in 0..down {
+        for ux in 0..across {
+            for k in used {
+                let c = j.parts[k]
+                let t = if k == 0 || k == 3 { 0u64 } else { 1 }
+                let bh: u64 = if single { 1 } else { c.h }
+                let bv: u64 = if single { 1 } else { c.v }
+                for by in 0..bv {
+                    for bx in 0..bh {
+                        code_block(stores[k], ((uy * bv + by) * c.stored_across + ux * bh + bx) * 64, mut last[k], mut dc[t], mut ac[t], writes, mut w)
+                    }
+                }
+            }
+        }
+    }
+    if writes && w.count > 0 {
+        w.put((1u32 << (8 - w.count)) - 1, 8 - w.count)
+    }
+}
+
+/// The file with nothing in the blocks that a hole reaches. None when it cannot be read whole.
+pub fn blank_jpeg(d: [u8], holes: Vec<Hole>, mut left: u64) -> Option<Vec<u8>> {
+    let j = Jpeg { full: true }
+    let read = j.read_coefficients(d, mut left)
+    let .Some(stores) = move read else { return .None }
+    for k in 0..j.parts.len() {
+        let c = j.parts[k]
+        // pixels of the picture under one block
+        let w = 8 * j.unit_h / c.h
+        let h = 8 * j.unit_v / c.v
+        for row in 0..c.stored_down {
+            for hole in holes {
+                let .Some((x0, x1)) = hole_span(hole, j.width, j.height, (row * h).to_f64(), ((row + 1) * h).to_f64()) else { continue }
+                let from = std.f64.max(x0, 0.0).to_u64() / w
+                let to = std.num.min(std.f64.max(x1, 0.0).to_u64() / w + 1, c.stored_across)
+                for column in from..to {
+                    let at = (row * c.stored_across + column) * 64
+                    for i in 0u64..64 {
+                        stores[k][at + i] = 0
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<u8> = [0xffu8, 0xd8]
+    // the marks that say what the colours are
+    let kept = plain_jpeg(d)
+    let i: u64 = 2
+    while i + 4 <= kept.len() && kept[i] == 0xff && kept[i + 1] != 0xda && kept[i + 1] != 0xd9 {
+        let len = kept[i + 2].to_u64() * 256 + kept[i + 3].to_u64()
+        if kept[i + 1] == 0xe0 || kept[i + 1] == 0xee {
+            out.push_bytes(kept.view_of()[i..std.num.min(i + 2 + len, kept.len())])
+        }
+        i += 2 + len
+    }
+    let wide = false
+    let named: [bool; 4] = [false; 4]
+    for c in j.parts {
+        named[c.table] = true
+    }
+    for t in 0u64..4 {
+        if !named[t] {
+            continue
+        }
+        let large = j.tables[t].any { v => v > 255 }
+        wide = wide || large
+        out.push_bytes([0xffu8, 0xdb, 0, if large { 131 } else { 67 }, (if large { 16 } else { 0 }) | t.to_u8()])
+        for v in j.tables[t] {
+            if large {
+                out.push((v >> 8 & 255).to_u8())
+            }
+            out.push((v & 255).to_u8())
+        }
+    }
+    let n = j.parts.len()
+    out.push_bytes([0xffu8, if wide { 0xc1 } else { 0xc0 }, 0, (8 + 3 * n).to_u8(), 8, (j.height >> 8).to_u8(), (j.height & 255).to_u8(), (j.width >> 8).to_u8(), (j.width & 255).to_u8(), n.to_u8()])
+    let units: u64 = 0
+    for c in j.parts {
+        out.push_bytes([c.id, (c.h << 4 | c.v).to_u8(), c.table.to_u8()])
+        units += c.h * c.v
+    }
+    // all components in one scan, or one each where a unit would have too many blocks
+    let scans: Vec<Vec<u64>> = []
+    if units <= 10 {
+        let all: Vec<u64> = []
+        for k in 0..n {
+            all.push(k)
+        }
+        scans.push(all)
+    } else {
+        for k in 0..n {
+            scans.push([k])
+        }
+    }
+    let dc: Vec<CodeMaker> = [CodeMaker.new(), CodeMaker.new()]
+    let ac: Vec<CodeMaker> = [CodeMaker.new(), CodeMaker.new()]
+    let nothing = CodeWriter {}
+    for s in scans {
+        j.code_scan(stores, s, mut dc, mut ac, false, mut nothing)
+    }
+    for t in 0u64..(if n > 1 { 2 } else { 1 }) {
+        dc[t].make()
+        ac[t].make()
+        for class in 0u64..2 {
+            let listed: Vec<u8> = if class == 0 { dc[t].listed.clone() } else { ac[t].listed.clone() }
+            let len = 3 + listed.len()
+            out.push_bytes([0xffu8, 0xc4, (len >> 8).to_u8(), (len & 255).to_u8(), (class << 4 | t).to_u8()])
+            out.push_bytes(listed.view_of())
+        }
+    }
+    for s in scans {
+        out.push_bytes([0xffu8, 0xda, 0, (6 + 2 * s.len()).to_u8(), s.len().to_u8()])
+        for k in s {
+            let t: u8 = if k == 0 || k == 3 { 0 } else { 1 }
+            out.push(j.parts[k].id)
+            out.push(t << 4 | t)
+        }
+        out.push_bytes([0u8, 63, 0])
+        let w = CodeWriter {}
+        j.code_scan(stores, s, mut dc, mut ac, true, mut w)
+        out.push_bytes(w.out.view_of())
+    }
+    out.push_bytes([0xffu8, 0xd9])
+    .Some(out)
+}

@@ -54,6 +54,12 @@ pub struct Redactor {
     unread: u64 = 0
     /// Characters whose font does not say what they are.
     nameless: u64 = 0
+    /// Pages with such characters, and pages with pictures that may show text.
+    nameless_on: Vec<u64> = []
+    pictures_on: Vec<u64> = []
+    page: u64 = 0
+    /// How often each text was found.
+    hits: Vec<u64> = []
     /// How deep patterns, masks and glyphs are nested.
     depth: u64 = 0
     problem: Option<PdfError> = Option.None
@@ -102,6 +108,9 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.asides_gone = 0
     r.unread = 0
     r.nameless = 0
+    r.nameless_on.clear()
+    r.pictures_on.clear()
+    r.hits.clear()
     for i in 0..r.fonts.len() {
         r.fonts[i].number = 0
     }
@@ -565,6 +574,13 @@ pub fn Redactor.layer_entry(mut r: Redactor, mut doc: Document, dict: u32, mut o
 pub fn Redactor.clean_text(mut r: Redactor, text: str) -> str {
     if r.wanted.cleaned(text) is .Some(new) {
         r.left.texts += 1
+        let found: Vec<u64> = []
+        let l = Letters {}
+        l.add(std.bytes.of_str(text).view_of(), 0)
+        r.wanted.each(l) { _from, _to, which => found.push(which) }
+        for which in found {
+            r.count_hit(which)
+        }
         return new
     }
     text.clone()
@@ -695,10 +711,23 @@ pub fn Redactor.words_for_marks(r: Redactor) -> Vec<str> {
 }
 
 /// For each character of a scene the text it belongs to, from 1, or 0.
-pub fn Redactor.search(r: Redactor, page: PageContent) -> Vec<u32> {
+pub fn Redactor.search(mut r: Redactor, page: PageContent) -> Vec<u32> {
     let lines = line_runs(page.chars.view_of())
     let orders = page_orders(page.chars.view_of(), lines)
-    r.wanted.on_page(page, orders)
+    let out = r.wanted.on_page(page, orders)
+    for v in out {
+        if v != 0 {
+            r.count_hit(v.to_u64() - 1)
+        }
+    }
+    out
+}
+
+priv fn Redactor.count_hit(mut r: Redactor, text: u64) {
+    while r.hits.len() < r.wanted.texts.len() {
+        r.hits.push(0)
+    }
+    r.hits[text] += 1
 }
 
 /// Notes what could not be read of a scene: nobody can say whether it is clean.
@@ -717,6 +746,9 @@ pub fn Redactor.check_scene(mut r: Redactor, s: Scene) {
         // `(cid:12)` is what a character is called that its font does not name
         if c.len > 6 && s.page.text[c.at.to_u64()] == '(' {
             r.nameless += 1
+            if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page {
+                r.nameless_on.push(r.page)
+            }
         }
     }
 }
