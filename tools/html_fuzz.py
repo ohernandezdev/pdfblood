@@ -110,6 +110,10 @@ def files():
     blocks = b"".join(bytes([len(bits[i:i + 50])]) + bits[i:i + 50] for i in range(0, len(bits), 50))
     out["gif"] = [b"GIF89a" + struct.pack("<HHBBB", 16, 16, 0xa2, 0, 0) + bytes(range(0, 240, 10)) + b"!\xf9\4\1\0\0\3\0" + b"," + struct.pack("<HHHHB", 2, 3, 12, 12, 0x40)
                   + b"\3" + blocks + b"\0;"]
+    # 18 by 17 places with opacity, lossy and lossless
+    out["webp"] = [base64.b64decode("UklGRqoAAABXRUJQVlA4WAoAAAAQAAAAEQAAEAAAQUxQSBsAAAABD/Ct/4iIQJBts+QA87c8xRgi+h+ewDoLTyAAVlA4IGgAAACQBACdASoSABEAPu1kq02pr6SiMBgMAfAdi"
+                                    "WoAsR7jfjDgGAN/JCkCMvMEgNAA/vERAZvBX58Oc5i6WYaFZOrpeVk+5KzQxqubRhKa8IHQsjpNelrRZjt2WsF4KSFKoosoL0IRujcAAA=="),
+                   base64.b64decode("UklGRmIAAABXRUJQVlA4TFYAAAAvEQAEELkyRPQ/BmLBZP7Q3SHUP/ofwYOCtm0kMyh/vtvuBTAOE0CQbVPP8Z3zatu2YeQpvZyBzMyzKldqI1rrDnENRkT8jnGTRQURe+aO9Yph3Df/JA==")]
     # the first picture inside a PDF of the tests
     for pdf in sorted((root / "tests").rglob("*jpeg.pdf")):
         data = pdf.read_bytes()
@@ -144,7 +148,7 @@ def broken(r, kind):
 
 
 def resources(r):
-    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
+    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'webp', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
     if r.random() < .6:
         text += f"<style>@font-face{{font-family:F;src:url({broken(r, 'font')})}}</style><p style='font:20px F'>Wort AV fi 123 {element(r, 1)}</p>"
     return text + f"<div style=\"width:50px;height:50px;background:url({broken(r, 'png')}) {value(r)}\">x</div>"
