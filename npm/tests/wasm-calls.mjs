@@ -1,0 +1,111 @@
+// The calls that the tests of WebAssembly make, for every place that runs JavaScript: nothing here belongs to one of them. What they give is
+// compared with what the program gives for the same calls.
+
+/** Bytes as something short that can be compared. */
+export function digest (bytes) {
+  let a = 0x811c9dc5
+  let b = 0x9e3779b9
+  for (const byte of bytes) {
+    a = Math.imul(a ^ byte, 0x01000193)
+    b = Math.imul(b + byte, 0x85ebca6b) ^ (b >>> 13)
+  }
+  return `${bytes.length}:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`
+}
+
+const plain = (value) => value instanceof Uint8Array ? digest(value) : Array.isArray(value) ? value.map(plain)
+  : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)])) : value
+
+const SHEET = '<!doctype html><title>t</title><link rel="stylesheet" href="css/a.css"><h1>Zoë €</h1><img src="logo.png"><table border=1><tr><td>17<td>Ωμέγα</table><p class="own">Weight'
+
+/** Every call gets the library, the files by name, and a list for the warnings. */
+export const CALLS = {
+  async reading (lib, files, said) {
+    const out = {}
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
+      const options = { onWarning: (m) => { said.push([name, m.partial, m.code, m.text]) } }
+      try {
+        const pdf = await lib.open(data, options)
+        const pages = []
+        for await (const page of pdf) {
+          pages.push([await page.extractText(), await page.extractText({ layout: true }), await page.extractWords(), await page.extractTables(), await page.extractMarkdown(), await page.size(), await page.inspect(), await page.continuesPage()])
+        }
+        out[name] = [pdf.pageCount, pdf.encrypted, pages, await pdf.info(), await pdf.inspect(), await pdf.extractMarkdown(), (await pdf.page(1).extractChars()).length]
+        await pdf.close()
+      } catch (error) {
+        out[name] = [error.name, error.code, error.message]
+      }
+    }
+    return out
+  },
+  async settings (lib, files) {
+    const pdf = await lib.open(files['A3-invoice.pdf'], { compat: 'pdfplumber' })
+    const page = pdf.page(1)
+    const { width } = await page.size()
+    const out = [await page.crop([0, 0, width / 2, 300]).extractText(), await page.extractTables({ verticalStrategy: 'lines' }), await page.extractWords({ xTolerance: 1 }), await page.extractTable()]
+    await pdf.close()
+    return [...out, await lib.read(files['A3-invoice.pdf'], { find: 'Cable' })]
+  },
+  async editing (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
+    const a = files['A3-invoice.pdf']
+    const b = files['Y9-tables.pdf']
+    const both = await lib.merge([a, { source: b, pages: '1' }, a], options)
+    return [both, await lib.rotate(both, 90, { pages: [1, 3], ...options }), await lib.selectPages(both, { keep: 'z-1', ...options }), await lib.split(both, { ranges: ['1-2', [2, 3]], ...options }),
+      await lib.extractImages(await lib.fromHtml('<img src="logo.png">', { files: { 'logo.png': files['logo.png'] }, fonts: [] }))]
+  },
+  async forms (lib, files) {
+    const form = files['N1-filled-form.pdf']
+    const filled = await lib.fillForm(form, { t: 'Grace' })
+    return [await lib.readForm(form), filled, (await lib.readForm(filled)).fields, await lib.fillForm(form, { t: 'Zoë' }, { flatten: true, font: files['font.ttf'] })]
+  },
+  async html (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
+    const given = { 'css/a.css': '.own { font-family: "Pdfblood Test"; background: url(../logo.png) } h1::after { content: " 17" }', 'logo.png': files['logo.png'] }
+    return [await lib.fromHtml(SHEET, { files: given, fonts: [files['font.ttf']], ...options }), await lib.fromHtml(SHEET, { fonts: [], paper: 'A5', landscape: true, margin: '10mm 20mm', ...options }),
+      await lib.fromHtml(files['page.html'], { fonts: [], ...options })]
+  },
+  async errors (lib, files) {
+    const a = files['A3-invoice.pdf']
+    const calls = [() => lib.open(new Uint8Array(30)), () => lib.open(a, { pages: [7] }), () => lib.selectPages(a, { keep: 9 }), () => lib.rotate(a, 45), () => lib.fillForm(files['N1-filled-form.pdf'], { nobody: 1 }), () => lib.fromHtml('no tag'),
+      () => lib.fromHtml('<p>', { files: { '../a.css': '' } }), () => lib.fromHtml('<p>', { paper: 'huge' }), () => lib.open(files['locked.pdf']), () => lib.open(files['locked.pdf'], { password: 'wrong' }), () => lib.fromHtml('<img src=a.png>', { strict: true, fonts: [] }),
+      () => lib.open(a, { maxMemory: '1M' }), () => lib.open(a, { signal: AbortSignal.abort(new Error('enough')) })]
+    const out = []
+    for (const call of calls) out.push(await call().then(() => 'no error', (error) => [error.name, error.code, error.message]))
+    const pdf = await lib.open(files['locked.pdf'], { password: 'pass€' })
+    return [...out, await pdf.page(1).extractText()]
+  }
+}
+
+/** Makes all calls. @returns {Promise<Record<string, string>>} */
+export async function answers (lib, files) {
+  const out = {}
+  for (const [name, call] of Object.entries(CALLS)) {
+    const said = []
+    let value
+    try {
+      value = plain(await call(lib, files, said))
+    } catch (error) {
+      value = `${error?.name}: ${error?.message}`
+    }
+    out[name] = JSON.stringify([value, said])
+  }
+  return out
+}
+
+/** What only an engine inside this process has to do: a file that takes too much ends that call alone. */
+export async function faults (lib, files) {
+  const problems = []
+  const a = files['A3-invoice.pdf']
+  const text = async () => { const pdf = await lib.open(a); const got = await pdf.page(1).extractText(); await pdf.close(); return got }
+  const want = await text()
+  const error = await (async () => { const pdf = await lib.open(files['bomb'], { maxMemory: '64M', onWarning () {} }); for await (const page of pdf) await page.extractText() })().then(() => null, (e) => e)
+  if (error?.code !== 'limit_exceeded' || !(error instanceof lib.PdfbloodError)) problems.push(`a file that takes too much memory: ${error?.code} ${error?.message}`)
+  if (await text() !== want) problems.push('the next file is not read as before')
+  const many = await Promise.all(Array.from({ length: 50 }, text))
+  if (many.some((one) => one !== want)) problems.push('many at once')
+  for (const [name, call] of Object.entries({ path: () => lib.open('a.pdf'), output: () => lib.fromHtml('<p>x', { output: 'a.pdf' }), file: () => lib.fromHtml({ file: 'a.html' }) })) {
+    const said = await call().then(() => null, (e) => e)
+    if (said?.code !== 'usage' || !said.message.includes('there are no files here')) problems.push(`${name}: ${said?.message}`)
+  }
+  return problems
+}

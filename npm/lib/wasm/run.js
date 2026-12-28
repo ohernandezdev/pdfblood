@@ -15,6 +15,10 @@ const PAGE = 65536
 /** An instance that has grown beyond this is let go: memory of WebAssembly never gets smaller. */
 const LARGE = 64 << 20
 
+/** The number with which Blood says that there was no more memory. */
+const OUT_OF_MEMORY = 7
+class NoMemory extends Error {}
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -107,16 +111,10 @@ module.exports = (place) => {
     return ready.engine
   }
 
-  /** What the engine says of its own end, such as that there was no more memory. @param {Engine} engine */
-  function lastWords (engine) {
-    try {
-      const at = (engine.__blood_last_trap_ptr?.() ?? 0) >>> 0
-      if (at === 0) return ''
-      const all = new Uint8Array(engine.memory.buffer, at, Math.min(300, engine.memory.buffer.byteLength - at))
-      return decoder.decode(all.slice(0, Math.max(0, all.indexOf(0))))
-    } catch {
-      return ''
-    }
+  /** Why the engine has stopped: the number that it leaves behind, or 0. @param {Engine} engine */
+  function lastFault (engine) {
+    const at = (engine.__blood_last_trap_ptr?.() ?? 0) >>> 0
+    return at === 0 ? 0 : new DataView(engine.memory.buffer).getUint8(at) & 127
   }
 
   /** One command over files in memory.
@@ -138,7 +136,7 @@ module.exports = (place) => {
     const answers = []
     try {
       const start = engine.blood_alloc(request.size, 16) >>> 0
-      if (start === 0) throw new RangeError('no memory for what is read')
+      if (start === 0) throw new NoMemory()
       let end = start
       const memory = new Uint8Array(engine.memory.buffer)
       for (const part of request.parts) {
@@ -146,7 +144,7 @@ module.exports = (place) => {
         end += part.length
       }
       const answer = engine.pdfblood_run(start, request.size) >>> 0
-      if (answer === 0) throw new RangeError('no memory for the answer')
+      if (answer === 0) throw new NoMemory()
       const view = new DataView(engine.memory.buffer)
       const size = view.getUint32(answer, true)
       for (let from = answer + 4; from < answer + 4 + size;) {
@@ -159,13 +157,13 @@ module.exports = (place) => {
       engine.blood_free(start, request.size)
     } catch (cause) {
       // Whatever went wrong inside, this instance is not used again: the next call gets one that is as new.
-      const words = lastWords(engine)
-      const full = engine.memory.buffer.byteLength + (LARGE >> 2) > limit || /memory/i.test(words)
       ready = null
+      if (cause instanceof NoMemory || (cause instanceof WebAssembly.RuntimeError && lastFault(engine) === OUT_OF_MEMORY)) {
+        throw new PdfbloodError(`this takes more than ${Math.floor(limit / 1048576)} MB of memory (maxMemory allows more)`, 'limit_exceeded', null, { cause })
+      }
+      // also when the calls inside one another take more than the place allows
       if (cause instanceof WebAssembly.RuntimeError || cause instanceof RangeError) {
-        throw full
-          ? new PdfbloodError(`this takes more than ${Math.floor(limit / 1048576)} MB of memory (maxMemory allows more)`, 'limit_exceeded', null, { cause })
-          : new PdfbloodError(`pdfblood itself failed on this. Please report it${words === '' ? '' : ` (${words})`}`, 'internal_error', null, { cause })
+        throw new PdfbloodError(`pdfblood itself failed on this. Please report it (${cause.message}, ${lastFault(engine)})`, 'internal_error', null, { cause })
       }
       throw cause
     }
