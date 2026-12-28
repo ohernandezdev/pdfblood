@@ -1,0 +1,1003 @@
+// Selectors: reading them and matching them against elements (Selectors Level 3, and of Level 4 `:is`, `:where`, `:not` with lists,
+// `:has`, `:nth-child(... of ...)` and nesting with `&`).
+//
+// A selector is stored in the order in which it is tested: the parts of its last compound first, then a combinator, then the
+// compound before it, and so on.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum PartKind {
+    /// `a` in small letters, `b` as written.
+    Tag, Class, Id,
+    /// `a` and `b` as for a tag, `c` the token of the value or 0, `d` ATTR_TEST_ bits.
+    Attribute,
+    /// `a` step, `b` offset, `c` a list after `of` or 0, `d` which: 1 from the end, 2 of the same type.
+    Nth,
+    /// `a` is a list.
+    Is, Not, Has,
+    /// `a` first token, `b` count of tokens.
+    Lang,
+    Root, Empty, Link, Checked, Disabled, Enabled, Optional, Required,
+    /// True for nothing on paper, such as `:hover`.
+    Never,
+    /// The element that a `:has()` is about.
+    Anchor,
+    // combinators
+    Inside, Child, Next, Later,
+}
+
+@derive(Copy)
+pub struct Part {
+    kind: PartKind
+    a: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    d: u32 = 0
+}
+
+const ATTR_TEST_IS: u32 = 1
+const ATTR_TEST_WORD: u32 = 2
+const ATTR_TEST_DASH: u32 = 3
+const ATTR_TEST_BEGIN: u32 = 4
+const ATTR_TEST_FINISH: u32 = 5
+const ATTR_TEST_HAS: u32 = 6
+const ATTR_ANY_CASE: u32 = 8
+
+/// Which box of the element a selector is about.
+@derive(Copy, Eq)
+pub enum Aspect { Itself, Before, After, Marker, FirstLine, FirstLetter, Other }
+
+@derive(Copy)
+pub struct Selector {
+    first: u32
+    last: u32
+    /// Identifiers, classes and tags in ten bits each.
+    weight: u32
+    aspect: Aspect = Aspect.Itself
+}
+
+pub struct Selectors {
+    parts: Vec<Part> = []
+    list: Vec<Selector> = []
+    /// Lists in functions: first and last index in `list`. Entry 0 is empty.
+    groups: Vec<Span> = [Span {}]
+    /// Whether some selector counts elements, so that `Facts` has to.
+    counting: bool = false
+}
+
+const DEEPEST_SELECTOR: u64 = 16
+const MOST_WEIGHT: u32 = 1023
+
+priv fn weigh(weight: u32, more: u32) -> u32 {
+    let ids = std.num.min((weight >> 20) + (more >> 20), MOST_WEIGHT)
+    let classes = std.num.min(((weight >> 10) & 1023) + ((more >> 10) & 1023), MOST_WEIGHT)
+    let tags = std.num.min((weight & 1023) + (more & 1023), MOST_WEIGHT)
+    (ids << 20) | (classes << 10) | tags
+}
+
+const ONE_ID: u32 = 1_048_576
+const ONE_CLASS: u32 = 1024
+
+/// The next comma outside of parentheses, or the end.
+priv fn next_comma(css: Css, from: u32, to: u32) -> u32 {
+    let i = from
+    while i < to && css.token(i).kind != .Comma {
+        i = css.skip(i, to)
+    }
+    i
+}
+
+/// Reads a list of selectors and appends them; returns their range in `list`, or none when one of them is wrong. In a forgiving
+/// list wrong ones are left out. `parent` is the list that `&` stands for, 0 for the root.
+pub fn Selectors.read(mut s: Selectors, css: Css, range: Span, parent: u32, nested: bool, forgiving: bool, relative: bool, mut atoms: Atoms, depth: u64) -> Option<Span> {
+    let good: Vec<Selector> = []
+    let i = range.from
+    if depth > DEEPEST_SELECTOR {
+        return .None
+    }
+    while true {
+        let end = next_comma(css, i, range.to)
+        let one = s.read_one(css, css.trimmed(Span { from: i, to: end }), parent, nested, relative, mut atoms, depth)
+        if one is .Some(sel) {
+            good.push(sel)
+        } else if !forgiving {
+            return .None
+        }
+        if end >= range.to {
+            break
+        }
+        i = end + 1
+    }
+    let first = s.list.len().to_u32()
+    for sel in good {
+        s.list.push(sel)
+    }
+    .Some(Span { from: first, to: s.list.len().to_u32() })
+}
+
+priv fn combinator(t: Token) -> Option<PartKind> {
+    if t.kind != .Delim {
+        return .None
+    }
+    match t.flag {
+        '>' => .Some(.Child)
+        '+' => .Some(.Next)
+        '~' => .Some(.Later)
+        _ => .None
+    }
+}
+
+priv fn Selectors.read_one(mut s: Selectors, css: Css, range: Span, parent: u32, nested: bool, relative: bool, mut atoms: Atoms, depth: u64) -> Option<Selector> {
+    let compounds: Vec<Vec<Part>> = []
+    // the combinator in front of each compound
+    let joins: Vec<PartKind> = []
+    let weight: u32 = 0
+    let aspect = Aspect.Itself
+    let i = range.from
+    if i >= range.to {
+        return .None
+    }
+    let lead = combinator(css.token(i))
+    let refers = false
+    if nested {
+        let k = i
+        while k < range.to {
+            let t = css.token(k)
+            refers = refers || t.kind == .Delim && t.flag == '&'
+            k += 1
+        }
+    }
+    if relative || nested && (!refers || lead.is_some()) {
+        // what it is relative to comes in front
+        if relative {
+            compounds.push([Part { kind: .Anchor }])
+        } else {
+            compounds.push([s.nest(parent, mut weight)])
+        }
+        joins.push(.Inside)
+        if lead is .Some(join) {
+            joins.push(join)
+            i = css.solid(i + 1, range.to)
+        } else {
+            joins.push(.Inside)
+        }
+    } else {
+        if lead.is_some() {
+            return .None
+        }
+        joins.push(.Inside)
+    }
+    while true {
+        let parts: Vec<Part> = []
+        let begin = i
+        while i < range.to {
+            let t = css.token(i)
+            let further = aspect != .Itself
+            match t.kind {
+                .Ident if i == begin => {
+                    parts.push(Part { kind: .Tag, a: t.word, b: css.exact(t, mut atoms) })
+                    weight = weigh(weight, 1)
+                    i += 1
+                    // a namespace in front
+                    if css.token(i).kind == .Delim && css.token(i).flag == '|' && i < range.to {
+                        return .None
+                    }
+                }
+                .Hash if t.flag == 1 && !further => {
+                    parts.push(Part { kind: .Id, a: css.exact(t, mut atoms) })
+                    weight = weigh(weight, ONE_ID)
+                    i += 1
+                }
+                .Delim => {
+                    if t.flag == '*' && i == begin {
+                        i += 1
+                        if css.token(i).kind == .Delim && css.token(i).flag == '|' && i < range.to {
+                            i += 1
+                            begin = i
+                        }
+                    } else if t.flag == '.' && !further {
+                        let name = css.token(i + 1)
+                        if name.kind != .Ident || i + 1 >= range.to {
+                            return .None
+                        }
+                        parts.push(Part { kind: .Class, a: css.exact(name, mut atoms) })
+                        weight = weigh(weight, ONE_CLASS)
+                        i += 2
+                    } else if t.flag == '&' && !further {
+                        parts.push(s.nest(parent, mut weight))
+                        i += 1
+                        // `&div` is allowed
+                        if css.token(i).kind == .Ident && i < range.to {
+                            begin = i
+                        }
+                    } else {
+                        break
+                    }
+                }
+                .OpenSquare if !further => {
+                    let end = css.skip(i, range.to)
+                    parts.push(read_attribute(css, css.trimmed(Span { from: i + 1, to: end - 1 }), mut atoms)?)
+                    weight = weigh(weight, ONE_CLASS)
+                    i = end
+                }
+                .Colon => {
+                    i += 1
+                    let double = css.token(i).kind == .Colon
+                    if double {
+                        i += 1
+                    }
+                    let name = css.token(i)
+                    if i >= range.to || name.kind != .Ident && name.kind != .Function {
+                        return .None
+                    }
+                    let end = css.skip(i, range.to)
+                    let old = name.word == W_BEFORE || name.word == W_AFTER || name.word == W_FIRST_LINE || name.word == W_FIRST_LETTER
+                    if double || old {
+                        if further {
+                            return .None
+                        }
+                        aspect = match name.word {
+                            W_BEFORE => .Before
+                            W_AFTER => .After
+                            TAG_SVG_MARKER => .Marker
+                            W_FIRST_LINE => .FirstLine
+                            W_FIRST_LETTER => .FirstLetter
+                            _ => .Other
+                        }
+                        weight = weigh(weight, 1)
+                    } else if further {
+                        // `::before:hover` and the like
+                        parts.push(Part { kind: .Never })
+                    } else {
+                        parts.push(s.read_pseudo(css, name, css.trimmed(Span { from: i + 1, to: if name.kind == .Function { end - 1 } else { i + 1 } }), parent, nested, mut weight, mut atoms, depth)?)
+                    }
+                    i = end
+                }
+                _ => break
+            }
+        }
+        if i == begin && parts.len() == 0 {
+            return .None
+        }
+        compounds.push(parts)
+        if i >= range.to {
+            break
+        }
+        let after = css.solid(i, range.to)
+        let join = PartKind.Inside
+        if combinator(css.token(after)) is .Some(k) {
+            join = k
+            after = css.solid(after + 1, range.to)
+        } else if after == i {
+            return .None
+        }
+        if after >= range.to || aspect != .Itself {
+            return .None
+        }
+        joins.push(join)
+        i = after
+    }
+    let first = s.parts.len().to_u32()
+    let k = compounds.len()
+    while k > 0 {
+        k -= 1
+        for p in compounds[k] {
+            s.parts.push(p)
+        }
+        if k > 0 {
+            s.parts.push(Part { kind: joins[k] })
+        }
+    }
+    .Some(Selector { first, last: s.parts.len().to_u32(), weight, aspect })
+}
+
+/// `&`: what the parent rule selects.
+priv fn Selectors.nest(s: Selectors, parent: u32, mut weight: u32) -> Part {
+    if parent == 0 {
+        weight = weigh(weight, ONE_CLASS)
+        return Part { kind: .Root }
+    }
+    weight = weigh(weight, s.heaviest(parent))
+    Part { kind: .Is, a: parent }
+}
+
+priv fn Selectors.heaviest(s: Selectors, group: u32) -> u32 {
+    let g = s.groups[group.to_u64()]
+    let most: u32 = 0
+    for i in g.from..g.to {
+        most = std.num.max(most, s.list[i.to_u64()].weight)
+    }
+    most
+}
+
+priv fn Selectors.read_group(mut s: Selectors, css: Css, r: Span, parent: u32, forgiving: bool, relative: bool, mut atoms: Atoms, depth: u64) -> Option<u32> {
+    if r.from == r.to {
+        return .None
+    }
+    // `&` inside a function stands for the parent, but nothing is put in front
+    let list = s.read(css, r, parent, false, forgiving, relative, mut atoms, depth + 1)?
+    s.groups.push(list)
+    .Some((s.groups.len() - 1).to_u32())
+}
+
+priv fn Selectors.read_pseudo(mut s: Selectors, css: Css, name: Token, r: Span, parent: u32, nested: bool, mut weight: u32, mut atoms: Atoms, depth: u64) -> Option<Part> {
+    if name.kind == .Function {
+        match name.word {
+            W_IS | W_WHERE | W_NOT | W_HAS | W_MATCHES | W_ANY | W_WEBKIT_ANY => {
+                let not = name.word == W_NOT
+                let has = name.word == W_HAS
+                let group = s.read_group(css, r, parent, !not && !has, has, mut atoms, depth)?
+                if name.word != W_WHERE {
+                    weight = weigh(weight, s.heaviest(group))
+                }
+                return .Some(Part { kind: if not { .Not } else if has { .Has } else { .Is }, a: group })
+            }
+            _ => {}
+        }
+        weight = weigh(weight, ONE_CLASS)
+        return match name.word {
+            W_NTH_CHILD | W_NTH_LAST_CHILD | W_NTH_OF_TYPE | W_NTH_LAST_OF_TYPE => {
+                let of = r.from
+                while of < r.to && !(css.token(of).kind == .Ident && css.token(of).word == W_OF) {
+                    of += 1
+                }
+                let step = read_step(css, css.trimmed(Span { from: r.from, to: of }))?
+                let group: u32 = 0
+                let typed = name.word == W_NTH_OF_TYPE || name.word == W_NTH_LAST_OF_TYPE
+                if of < r.to {
+                    if typed {
+                        return .None
+                    }
+                    group = s.read_group(css, css.trimmed(Span { from: of + 1, to: r.to }), parent, false, false, mut atoms, depth)?
+                    weight = weigh(weight, s.heaviest(group))
+                }
+                s.counting = true
+                let back: u32 = if name.word == W_NTH_LAST_CHILD || name.word == W_NTH_LAST_OF_TYPE { 1 } else { 0 }
+                .Some(Part { kind: .Nth, a: step.0.to_u32(), b: step.1.to_u32(), c: group, d: back + if typed { 2 } else { 0 } })
+            }
+            ATTR_LANG => .Some(Part { kind: .Lang, a: r.from, b: r.to - r.from })
+            // no page is written in a direction that the elements do not say
+            ATTR_DIR | W_HOST => .Some(Part { kind: .Never })
+            _ => .None
+        }
+    }
+    weight = weigh(weight, ONE_CLASS)
+    let nth: Option<(u32, u32)> = match name.word {
+        W_FIRST_CHILD => .Some((0u32, 0u32))
+        W_LAST_CHILD => .Some((1u32, 0u32))
+        W_FIRST_OF_TYPE => .Some((2u32, 0u32))
+        W_LAST_OF_TYPE => .Some((3u32, 0u32))
+        _ => .None
+    }
+    if nth is .Some(which) {
+        s.counting = true
+        return .Some(Part { kind: .Nth, a: 0, b: 1, d: which.0 })
+    }
+    let kind: PartKind = match name.word {
+        W_ROOT | W_SCOPE => .Root
+        W_EMPTY => .Empty
+        TAG_LINK | W_ANY_LINK | W_WEBKIT_ANY_LINK => .Link
+        ATTR_CHECKED => .Checked
+        ATTR_DISABLED => .Disabled
+        W_ENABLED => .Enabled
+        W_OPTIONAL => .Optional
+        ATTR_REQUIRED => .Required
+        // two in one: alone among all, and alone among its type
+        W_ONLY_CHILD | W_ONLY_OF_TYPE => {
+            s.counting = true
+            let from = s.parts.len().to_u32()
+            let which: u32 = if name.word == W_ONLY_CHILD { 0 } else { 2 }
+            s.parts.push(Part { kind: .Nth, a: 0, b: 1, d: which })
+            s.parts.push(Part { kind: .Nth, a: 0, b: 1, d: which + 1 })
+            s.list.push(Selector { first: from, last: from + 2, weight: 0 })
+            s.groups.push(Span { from: s.list.len().to_u32() - 1, to: s.list.len().to_u32() })
+            return .Some(Part { kind: .Is, a: s.groups.len().to_u32() - 1 })
+        }
+        W_DEFINED => {
+            s.groups.push(Span {})
+            return .Some(Part { kind: .Not, a: s.groups.len().to_u32() - 1 })
+        }
+        W_VISITED | W_ACTIVE | W_HOVER | W_FOCUS | W_FOCUS_VISIBLE | W_FOCUS_WITHIN | ATTR_TARGET | W_READ_ONLY | W_READ_WRITE | W_PLACEHOLDER_SHOWN => .Never
+        W_INDETERMINATE | W_DEFAULT | W_VALID | W_INVALID | W_IN_RANGE | W_OUT_OF_RANGE | W_USER_VALID | W_USER_INVALID | W_HOST | W_FULLSCREEN | W_LEFT | W_RIGHT | W_FIRST | W_BLANK => .Never
+        _ => return .None
+    }
+    .Some(Part { kind })
+}
+
+/// `even`, `odd`, `3`, `2n + 1`.
+priv fn read_step(css: Css, r: Span) -> Option<(i32, i32)> {
+    let t = css.token(r.from)
+    if r.from >= r.to {
+        return .None
+    }
+    if t.kind == .Ident && r.len() == 1 && (t.word == W_EVEN || t.word == W_ODD) {
+        return .Some((2, if t.word == W_ODD { 1 } else { 0 }))
+    }
+    // the tokens cut it in many ways, so the text is read again
+    let text: Vec<u8> = []
+    for i in r.from..r.to {
+        let k = css.token(i)
+        match k.kind {
+            .Blank => text.push(' ')
+            .Delim => text.push(k.flag)
+            .Number | .Dimension => {
+                if k.flag != 1 {
+                    return .None
+                }
+                if k.signed && k.num >= 0.0 {
+                    text.push('+')
+                }
+                text.push_i64(k.num.to_i64())
+                if k.kind == .Dimension {
+                    text.push_bytes(css.name(k))
+                }
+            }
+            .Ident => text.push_bytes(css.name(k))
+            _ => return .None
+        }
+    }
+    let i: u64 = 0
+    let step: i64 = 0
+    let has_n = false
+    for c in text {
+        has_n = has_n || c == 'n' || c == 'N'
+    }
+    if has_n {
+        let n = signed_number(text, 0)
+        i = n.1
+        step = if i == 0 { 1 } else if i == 1 && text[0] == '-' { -1 } else if i == 1 && text[0] == '+' { 1 } else { n.0 }
+        if i >= text.len() || text[i] != 'n' && text[i] != 'N' {
+            return .None
+        }
+        i += 1
+        while i < text.len() && text[i] == ' ' {
+            i += 1
+        }
+        if i == text.len() {
+            return .Some((step.to_i32(), 0))
+        }
+        if text[i] != '+' && text[i] != '-' {
+            return .None
+        }
+        let minus = text[i] == '-'
+        i += 1
+        while i < text.len() && text[i] == ' ' {
+            i += 1
+        }
+        let m = signed_number(text, i)
+        if m.1 != text.len() || m.1 == i || !is_figure(text[i]) {
+            return .None
+        }
+        return .Some((step.to_i32(), if minus { (0 - m.0).to_i32() } else { m.0.to_i32() }))
+    }
+    let m = signed_number(text, 0)
+    if m.1 != text.len() || r.len() != 1 { .None } else { .Some((0, m.0.to_i32())) }
+}
+
+/// A whole number with its sign, and the place after it.
+priv fn signed_number(d: [u8], at: u64) -> (i64, u64) {
+    let i = at
+    let minus = i < d.len() && d[i] == '-'
+    if i < d.len() && (d[i] == '-' || d[i] == '+') {
+        i += 1
+    }
+    let v: i64 = 0
+    while i < d.len() && is_figure(d[i]) {
+        v = std.num.min(v * 10 + (d[i] - '0').to_i64(), 1_000_000_000)
+        i += 1
+    }
+    (if minus { 0 - v } else { v }, i)
+}
+
+/// Attributes whose values HTML compares without regard to case.
+priv fn any_case_attribute(name: u32) -> bool {
+    match name {
+        ATTR_TYPE | ATTR_ALIGN | ATTR_VALIGN | ATTR_DIR | ATTR_LANG | ATTR_BGCOLOR | ATTR_COLOR | ATTR_FACE | ATTR_CLEAR | ATTR_MEDIA | ATTR_REL | ATTR_SCOPE | ATTR_FRAME | ATTR_RULES | ATTR_NOWRAP | ATTR_CHARSET | ATTR_CHECKED | ATTR_DISABLED | ATTR_SELECTED | ATTR_COMPACT | ATTR_HTTP_EQUIV | ATTR_NOSHADE | ATTR_TARGET | ATTR_TEXT | ATTR_LINK | ATTR_VLINK | ATTR_ALINK => true
+        _ => false
+    }
+}
+
+priv fn read_attribute(css: Css, r: Span, mut atoms: Atoms) -> Option<Part> {
+    let i = r.from
+    let name = css.token(i)
+    if name.kind == .Delim && (name.flag == '*' || name.flag == '|') {
+        // any namespace, or none
+        i += if name.flag == '*' { 2 } else { 1 }
+        name = css.token(i)
+    }
+    if name.kind != .Ident || i >= r.to {
+        return .None
+    }
+    let part = Part { kind: .Attribute, a: name.word, b: css.exact(name, mut atoms) }
+    i = css.solid(i + 1, r.to)
+    if i >= r.to {
+        return .Some(part)
+    }
+    let t = css.token(i)
+    if t.kind != .Delim {
+        return .None
+    }
+    let how_to: u32 = match t.flag {
+        '=' => ATTR_TEST_IS
+        '~' => ATTR_TEST_WORD
+        '|' => ATTR_TEST_DASH
+        '^' => ATTR_TEST_BEGIN
+        '$' => ATTR_TEST_FINISH
+        '*' => ATTR_TEST_HAS
+        _ => return .None
+    }
+    if how_to != ATTR_TEST_IS {
+        i += 1
+        if css.token(i).kind != .Delim || css.token(i).flag != '=' {
+            return .None
+        }
+    }
+    i = css.solid(i + 1, r.to)
+    let value = css.token(i)
+    if i >= r.to || value.kind != .Ident && value.kind != .String {
+        return .None
+    }
+    part.c = i
+    part.d = how_to + if any_case_attribute(name.word) { ATTR_ANY_CASE } else { 0 }
+    i = css.solid(i + 1, r.to)
+    if i < r.to {
+        let how = css.token(i)
+        if how.kind != .Ident || how.word != TAG_I && how.word != TAG_S || css.solid(i + 1, r.to) < r.to {
+            return .None
+        }
+        part.d = how_to + if how.word == TAG_I { ATTR_ANY_CASE } else { 0 }
+    }
+    .Some(part)
+}
+
+// ---------------------------------------------------------------- matching
+
+/// What selectors ask of the elements, worked out once.
+pub struct Facts {
+    /// Classes of node n: `classes[class_at[n]..class_at[n + 1]]`; only those that some sheet names.
+    class_at: Vec<u32> = []
+    classes: Vec<u32> = []
+    ids: Vec<u32> = []
+    /// Places among the elements of the same parent, from 1: from the start, from the end, and among those of the same name.
+    index: Vec<u32> = []
+    index_back: Vec<u32> = []
+    type_index: Vec<u32> = []
+    type_back: Vec<u32> = []
+    /// Tests that may still be made: honest pages stay far below, and without it a small sheet could take hours.
+    budget: u64 = MOST_TESTS
+}
+
+/// About ten seconds of work.
+const MOST_TESTS: u64 = 3_000_000_000
+
+/// Names in small letters where a page without DOCTYPE does not tell them from others.
+priv fn known_name(name: [u8], atoms: Atoms, any_case: bool) -> u32 {
+    if any_case {
+        let small: Vec<u8> = Vec.with_capacity(name.len())
+        for c in name {
+            small.push(lower(c))
+        }
+        return atoms.find(small)
+    }
+    atoms.find(name)
+}
+
+pub fn Facts.of(doc: Doc, counting: bool) -> Facts {
+    let f = Facts {}
+    let n = doc.nodes.len()
+    f.class_at.reserve(n + 1)
+    f.ids.reserve(n)
+    for i in 0..n {
+        f.class_at.push(f.classes.len().to_u32())
+        let node = doc.nodes[i]
+        let id: u32 = 0
+        if node.kind == .Element && node.b > 0 {
+            for k in node.a.to_u64()..(node.a + node.b).to_u64() {
+                let a = doc.attrs[k]
+                if a.name != ATTR_ID && a.name != ATTR_CLASS {
+                    continue
+                }
+                let value = doc.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()]
+                if a.name == ATTR_ID {
+                    id = known_name(value, doc.atoms, doc.quirks)
+                    continue
+                }
+                let from: u64 = 0
+                while from < value.len() {
+                    let to = from
+                    while to < value.len() && !is_blank(value[to]) {
+                        to += 1
+                    }
+                    if to > from {
+                        let atom = known_name(value[from..to], doc.atoms, doc.quirks)
+                        if atom != 0 {
+                            f.classes.push(atom)
+                        }
+                    }
+                    from = to + 1
+                }
+            }
+        }
+        f.ids.push(id)
+    }
+    f.class_at.push(f.classes.len().to_u32())
+    if counting {
+        f.count(doc)
+    }
+    f
+}
+
+priv fn Facts.count(mut f: Facts, doc: Doc) {
+    let n = doc.nodes.len()
+    f.index = Vec.filled(n, 0)
+    f.index_back = Vec.filled(n, 0)
+    f.type_index = Vec.filled(n, 0)
+    f.type_back = Vec.filled(n, 0)
+    // how many of each name were seen, cleared again after each parent
+    let seen: Vec<u32> = Vec.filled(doc.atoms.starts.len(), 0)
+    for parent in 0..n {
+        let node = doc.nodes[parent]
+        if node.first == 0 {
+            continue
+        }
+        let k: u32 = 0
+        let child = node.first
+        while child != 0 {
+            let c = doc.nodes[child.to_u64()]
+            if c.kind == .Element {
+                k += 1
+                f.index[child.to_u64()] = k
+                seen[c.tag.to_u64()] += 1
+                f.type_index[child.to_u64()] = seen[c.tag.to_u64()]
+            }
+            child = c.next
+        }
+        child = node.first
+        while child != 0 {
+            seen[doc.nodes[child.to_u64()].tag.to_u64()] = 0
+            child = doc.nodes[child.to_u64()].next
+        }
+        k = 0
+        child = node.last
+        while child != 0 {
+            let c = doc.nodes[child.to_u64()]
+            if c.kind == .Element {
+                k += 1
+                f.index_back[child.to_u64()] = k
+                seen[c.tag.to_u64()] += 1
+                f.type_back[child.to_u64()] = seen[c.tag.to_u64()]
+            }
+            child = c.prev
+        }
+        child = node.first
+        while child != 0 {
+            seen[doc.nodes[child.to_u64()].tag.to_u64()] = 0
+            child = doc.nodes[child.to_u64()].next
+        }
+    }
+}
+
+/// The outcome of a test: it fits; it does not; it would not for any ancestor either; nor for any sibling before.
+const FITS: u8 = 0
+const FAILS: u8 = 1
+const FAILS_ABOVE: u8 = 2
+const FAILS_BESIDE: u8 = 3
+
+pub fn Facts.matches(mut f: Facts, doc: Doc, css: Css, s: Selectors, sel: Selector, n: u32) -> bool {
+    f.fit(doc, css, s, sel.first, sel.last, n, 0) == FITS
+}
+
+priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, last: u32, n: u32, anchor: u32) -> u8 {
+    let i = first.to_u64()
+    while i < last.to_u64() {
+        let p = s.parts[i]
+        i += 1
+        if f.budget == 0 {
+            return FAILS_ABOVE
+        }
+        f.budget -= 1
+        match p.kind {
+            .Inside => {
+                let at = doc.nodes[n.to_u64()].parent
+                while at != 0 {
+                    let r = f.fit(doc, css, s, i.to_u32(), last, at, anchor)
+                    if r == FITS || r == FAILS_ABOVE {
+                        return r
+                    }
+                    at = doc.nodes[at.to_u64()].parent
+                }
+                return FAILS_ABOVE
+            }
+            .Child => {
+                let at = doc.nodes[n.to_u64()].parent
+                if at == 0 {
+                    return FAILS_ABOVE
+                }
+                let r = f.fit(doc, css, s, i.to_u32(), last, at, anchor)
+                return if r == FAILS_BESIDE { FAILS } else { r }
+            }
+            .Next | .Later => {
+                let at = element_before(doc, n)
+                if at == 0 {
+                    return FAILS_BESIDE
+                }
+                if p.kind == .Next {
+                    return f.fit(doc, css, s, i.to_u32(), last, at, anchor)
+                }
+                while at != 0 {
+                    let r = f.fit(doc, css, s, i.to_u32(), last, at, anchor)
+                    if r != FAILS {
+                        return r
+                    }
+                    at = element_before(doc, at)
+                }
+                return FAILS_BESIDE
+            }
+            _ => {
+                if !f.simple(doc, css, s, p, n, anchor) {
+                    return FAILS
+                }
+            }
+        }
+    }
+    FITS
+}
+
+priv fn element_before(doc: Doc, n: u32) -> u32 {
+    let at = doc.nodes[n.to_u64()].prev
+    while at != 0 && doc.nodes[at.to_u64()].kind != .Element {
+        at = doc.nodes[at.to_u64()].prev
+    }
+    at
+}
+
+priv fn Facts.any_of(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n: u32, anchor: u32) -> bool {
+    let g = s.groups[group.to_u64()]
+    for i in g.from..g.to {
+        let sel = s.list[i.to_u64()]
+        if sel.aspect == .Itself && f.fit(doc, css, s, sel.first, sel.last, n, anchor) == FITS {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n: u32, anchor: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    match p.kind {
+        .Tag => if node.space == .Html { node.tag == p.a } else { node.tag == p.b }
+        .Class => {
+            for k in f.class_at[n.to_u64()].to_u64()..f.class_at[n.to_u64() + 1].to_u64() {
+                if f.classes[k] == p.a {
+                    return true
+                }
+            }
+            false
+        }
+        .Id => f.ids[n.to_u64()] == p.a
+        .Attribute => attribute_fits(doc, css, p, n)
+        .Nth => {
+            let at: u32 = 0
+            if p.c != 0 {
+                // counted among those that fit the list
+                if !f.any_of(doc, css, s, p.c, n, anchor) {
+                    return false
+                }
+                at = 1
+                let k = if p.d & 1 == 1 { node.next } else { node.prev }
+                while k != 0 {
+                    let other = doc.nodes[k.to_u64()]
+                    if other.kind == .Element && f.any_of(doc, css, s, p.c, k, anchor) {
+                        at += 1
+                    }
+                    k = if p.d & 1 == 1 { other.next } else { other.prev }
+                    if f.budget == 0 {
+                        return false
+                    }
+                }
+            } else {
+                at = match p.d {
+                    0 => f.index[n.to_u64()]
+                    1 => f.index_back[n.to_u64()]
+                    2 => f.type_index[n.to_u64()]
+                    _ => f.type_back[n.to_u64()]
+                }
+            }
+            let step = p.a.to_i32().to_i64()
+            let rest = at.to_i64() - p.b.to_i32().to_i64()
+            if step == 0 { rest == 0 } else { rest % step == 0 && rest / step >= 0 }
+        }
+        .Is => f.any_of(doc, css, s, p.a, n, anchor)
+        .Not => !f.any_of(doc, css, s, p.a, n, anchor)
+        .Has => f.has(doc, css, s, p.a, n)
+        .Lang => language_fits(doc, css, p, n)
+        .Root => node.parent == 0
+        .Empty => {
+            let c = node.first
+            while c != 0 {
+                let child = doc.nodes[c.to_u64()]
+                if child.kind == .Element || child.kind == .Text && child.b > 0 {
+                    return false
+                }
+                c = child.next
+            }
+            true
+        }
+        .Link => (node.tag == TAG_A || node.tag == TAG_AREA) && (doc.has_attr(n, ATTR_HREF) || node.space == .Svg && doc.has_attr(n, ATTR_XLINK_HREF))
+        .Checked => doc.has_attr(n, ATTR_CHECKED) || node.tag == TAG_OPTION && doc.has_attr(n, ATTR_SELECTED)
+        .Disabled => is_control(node.tag) && doc.has_attr(n, ATTR_DISABLED)
+        .Enabled => is_control(node.tag) && !doc.has_attr(n, ATTR_DISABLED)
+        .Required => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && doc.has_attr(n, ATTR_REQUIRED)
+        .Optional => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && !doc.has_attr(n, ATTR_REQUIRED)
+        .Anchor => n == anchor
+        _ => false
+    }
+}
+
+priv fn is_control(tag: u32) -> bool {
+    match tag {
+        TAG_INPUT | TAG_BUTTON | TAG_SELECT | TAG_TEXTAREA | TAG_OPTION | TAG_OPTGROUP | TAG_FIELDSET => true
+        _ => false
+    }
+}
+
+/// Whether some element that lies below or behind `n` fits one of the relative selectors.
+priv fn Facts.has(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32, n: u32) -> bool {
+    let g = s.groups[group.to_u64()]
+    for i in g.from..g.to {
+        let sel = s.list[i.to_u64()]
+        // the join with the anchor is the part before the last
+        let join = s.parts[sel.last.to_u64() - 2].kind
+        let beside = join == .Next || join == .Later
+        let root = if beside { doc.nodes[n.to_u64()].parent } else { n }
+        let at = if beside { doc.nodes[n.to_u64()].next } else { doc.nodes[n.to_u64()].first }
+        while at != 0 && at != root {
+            let node = doc.nodes[at.to_u64()]
+            if node.kind == .Element && f.fit(doc, css, s, sel.first, sel.last, at, n) == FITS {
+                return true
+            }
+            if f.budget == 0 {
+                return false
+            }
+            at = if node.first != 0 { node.first } else { doc.after(at, root) }
+        }
+    }
+    false
+}
+
+priv fn attribute_fits(doc: Doc, css: Css, p: Part, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    let html = node.space == .Html
+    for k in node.a.to_u64()..(node.a + node.b).to_u64() {
+        let a = doc.attrs[k]
+        if a.name != (if html { p.a } else { p.b }) {
+            continue
+        }
+        if p.c == 0 {
+            return true
+        }
+        let v = doc.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()]
+        let want = css.name(css.token(p.c))
+        let loose = p.d & ATTR_ANY_CASE != 0
+        let w = want.len()
+        return match p.d & 7 {
+            ATTR_TEST_IS => equal(v, want, loose)
+            ATTR_TEST_DASH => equal(v, want, loose) || v.len() > w && v[w] == '-' && equal(v[0..w], want, loose)
+            ATTR_TEST_BEGIN => w > 0 && v.len() >= w && equal(v[0..w], want, loose)
+            ATTR_TEST_FINISH => w > 0 && v.len() >= w && equal(v[v.len() - w..], want, loose)
+            ATTR_TEST_HAS => {
+                let i: u64 = 0
+                while w > 0 && i + w <= v.len() {
+                    if equal(v[i..i + w], want, loose) {
+                        return true
+                    }
+                    i += 1
+                }
+                false
+            }
+            _ => {
+                let from: u64 = 0
+                while w > 0 && from < v.len() {
+                    let to = from
+                    while to < v.len() && !is_blank(v[to]) {
+                        to += 1
+                    }
+                    if equal(v[from..to], want, loose) {
+                        return true
+                    }
+                    from = to + 1
+                }
+                false
+            }
+        }
+    }
+    false
+}
+
+priv fn equal(a: [u8], b: [u8], loose: bool) -> bool {
+    if loose { same_letters(a, b) } else { a.eq(b) }
+}
+
+/// The `lang` in force for an element.
+pub fn language_of(doc: Doc, n: u32) -> [u8] from { doc } {
+    let at = n
+    while at != 0 {
+        if doc.has_attr(at, ATTR_LANG) {
+            return doc.attr(at, ATTR_LANG)
+        }
+        if doc.has_attr(at, ATTR_XML_LANG) {
+            return doc.attr(at, ATTR_XML_LANG)
+        }
+        at = doc.nodes[at.to_u64()].parent
+    }
+    doc.attr(0, ATTR_LANG)
+}
+
+priv fn language_fits(doc: Doc, css: Css, p: Part, n: u32) -> bool {
+    let have = language_of(doc, n)
+    for i in p.a..p.a + p.b {
+        let t = css.token(i)
+        if t.kind == .Ident || t.kind == .String {
+            let want = css.name(t)
+            if want.len() > 0 && starts_with_letters(have, want) && (have.len() == want.len() || have[want.len()] == '-') {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The nodes that a selector fits in a page, as their identifiers.
+priv fn fitting(html: str, selector: str) -> str {
+    let doc = parse_html(html, false)
+    let css = Css {}
+    let s = Selectors {}
+    // token 0 is no value
+    let _ = css.cut(" ", mut doc.atoms)
+    let r = css.cut(selector, mut doc.atoms)
+    if s.read(css, css.trimmed(r), 0, false, false, false, mut doc.atoms, 0) is .Some(list) {
+        let f = Facts.of(doc, true)
+        let out: str = ""
+        for i in 1..doc.nodes.len() {
+            if doc.nodes[i].kind == .Element {
+                for k in list.from..list.to {
+                    if f.matches(doc, css, s, s.list[k.to_u64()], i.to_u32()) {
+                        out.push(std.text.from_utf8_lossy(doc.attr(i.to_u32(), ATTR_ID)))
+                        out.push(" ")
+                        break
+                    }
+                }
+            }
+        }
+        return out.trim()
+    }
+    "wrong"
+}
+
+test "selectors" {
+    let page = "<div id=a class='x y'><p id=b>t</p><p id=c class=y lang=de-AT><b id=d></b></p><i id=e data-k='one two'></i></div><p id=f></p>"
+    assert fitting(page, "p") == "b c f"
+    assert fitting(page, "div p") == "b c"
+    assert fitting(page, "div > p.y") == "c"
+    assert fitting(page, ".x.y, #f") == "a f"
+    assert fitting(page, "p + p") == "c"
+    assert fitting(page, "p ~ i") == "e"
+    assert fitting(page, "p:first-child") == "b"
+    assert fitting(page, "div :nth-child(2n+1)") == "b d e"
+    assert fitting(page, "p:nth-last-of-type(1)") == "c f"
+    assert fitting(page, "div :only-child") == "d"
+    assert fitting(page, "i:nth-child(-n + 3)") == "e"
+    assert fitting(page, "p:not(.y, #f)") == "b"
+    assert fitting(page, "div:has(> i) p") == "b c"
+    assert fitting(page, "p:has(+ p)") == "b"
+    assert fitting(page, "p:empty") == "f"
+    assert fitting(page, ":lang(de)") == "c d"
+    assert fitting(page, "[data-k~=two]") == "e"
+    assert fitting(page, "[data-k^='one']") == "e"
+    assert fitting(page, "[ID=A i]") == "a"
+    assert fitting(page, ":is(b, i, ::before)") == "d e"
+    assert fitting(page, "p:nth-child(1 of .y)") == "c"
+    assert fitting(page, "p..x") == "wrong"
+    assert fitting(page, "p >") == "wrong"
+    assert fitting(page, "p:what") == "wrong"
+}

@@ -1,0 +1,478 @@
+// The tokens of CSS (CSS Syntax Module Level 3, chapter 4). A sheet is cut into tokens once; rules, selectors and values then
+// are ranges of them.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    Ident, Function, At, Hash, String, BadString, Url, BadUrl, Delim, Number, Percent, Dimension, Blank, Colon, Semicolon, Comma,
+    OpenSquare, CloseSquare, OpenParen, CloseParen, OpenCurly, CloseCurly, End,
+}
+
+@derive(Copy)
+pub struct Token {
+    kind: TokenKind
+    /// Delim: the character. Number and Dimension: 1 for a whole number. Hash: 1 when it could be an identifier.
+    flag: u8 = 0
+    /// Number and Dimension: written with a sign, which An+B needs to know.
+    signed: bool = false
+    /// The name of an Ident, Function (without its parenthesis), At or Hash, or the unit of a Dimension, in small letters, as an atom.
+    word: u32 = 0
+    /// The name or the string as it was written, with its escapes resolved, in `Css.text`.
+    from: u32 = 0
+    len: u32 = 0
+    /// The value of a Number, Percent (50 for 50 %) or Dimension.
+    num: f32 = 0.0
+}
+
+pub const END: Token = Token { kind: TokenKind.End, flag: 0, signed: false, word: 0, from: 0, len: 0, num: 0.0 }
+
+/// The text of all sheets and their tokens.
+pub struct Css {
+    text: Vec<u8> = []
+    tokens: Vec<Token> = []
+}
+
+/// A run of tokens.
+@derive(Copy, Eq)
+pub struct Span {
+    from: u32 = 0
+    to: u32 = 0
+}
+
+pub fn Span.len(s: Span) -> u64 {
+    (s.to - s.from).to_u64()
+}
+
+pub fn Css.token(c: Css, i: u32) -> Token {
+    if i.to_u64() < c.tokens.len() { c.tokens[i.to_u64()] } else { END }
+}
+
+/// The text of a name or a string.
+pub fn Css.name(c: Css, t: Token) -> [u8] from { c } {
+    let text: [u8] = c.text.view_of()
+    text[t.from.to_u64()..(t.from + t.len).to_u64()]
+}
+
+/// The atom of a name with its capitals.
+pub fn Css.exact(c: Css, t: Token, mut atoms: Atoms) -> u32 {
+    let name = c.name(t)
+    for b in name {
+        if b >= 'A' && b <= 'Z' {
+            return atoms.add(name)
+        }
+    }
+    if t.word != 0 { t.word } else { atoms.add(name) }
+}
+
+@inline
+priv fn starts_name(c: u8) -> bool {
+    is_letter(c) || c == '_' || c >= 0x80
+}
+
+@inline
+priv fn in_name(c: u8) -> bool {
+    starts_name(c) || is_figure(c) || c == '-'
+}
+
+@inline
+priv fn at(d: [u8], i: u64) -> u8 {
+    if i < d.len() { d[i] } else { 0 }
+}
+
+priv fn begins_name(d: [u8], i: u64) -> bool {
+    let a = at(d, i)
+    if a == '-' {
+        let b = at(d, i + 1)
+        return starts_name(b) || b == '-' || b == '\\' && i + 2 < d.len() && d[i + 2] != '\n'
+    }
+    starts_name(a) || a == '\\' && i + 1 < d.len() && d[i + 1] != '\n'
+}
+
+priv fn begins_number(d: [u8], i: u64) -> bool {
+    let a = at(d, i)
+    let k = if a == '+' || a == '-' { i + 1 } else { i }
+    is_figure(at(d, k)) || at(d, k) == '.' && is_figure(at(d, k + 1))
+}
+
+/// Reads the escape after a backslash at `i` and appends its character; returns the place after it.
+priv fn push_escape(d: [u8], i: u64, mut out: Vec<u8>) -> u64 {
+    let k = i + 1
+    if k >= d.len() {
+        out.push_str("\u{fffd}")
+        return k
+    }
+    if hex_value(d[k]) == 16 {
+        // the rest of a longer character follows as it is
+        out.push(d[k])
+        return k + 1
+    }
+    let value: u32 = 0
+    let n: u64 = 0
+    while n < 6 && k < d.len() && hex_value(d[k]) < 16 {
+        value = value * 16 + hex_value(d[k])
+        k += 1
+        n += 1
+    }
+    if k < d.len() && is_blank(d[k]) {
+        k += 1
+    }
+    let _ = out.push_scalar(if value == 0 || value > 0x10_ffff || value >= 0xd800 && value < 0xe000 { 0xfffd } else { value })
+    k
+}
+
+/// The end of a name, and whether it is written plainly, with no escape and no NUL.
+priv fn name_end(d: [u8], from: u64, mut plain: bool) -> u64 {
+    let i = from
+    while i < d.len() {
+        if in_name(d[i]) {
+            i += 1
+        } else if d[i] == '\\' && i + 1 < d.len() && d[i + 1] != '\n' {
+            plain = false
+            i += 2
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Reads a name. The text of a plain one is where it stands; that of another is appended to `extra`.
+priv fn read_name(d: [u8], from: u64, base: u64, mut extra: Vec<u8>, mut start: u64, mut len: u64) -> u64 {
+    let plain = true
+    let end = name_end(d, from, mut plain)
+    if plain {
+        start = base + from
+        len = end - from
+        return end
+    }
+    let before = extra.len()
+    let i = from
+    while i < d.len() {
+        if in_name(d[i]) {
+            extra.push(d[i])
+            i += 1
+        } else if d[i] == '\\' && i + 1 < d.len() && d[i + 1] != '\n' {
+            i = push_escape(d, i, mut extra)
+        } else {
+            break
+        }
+    }
+    start = base + d.len() + before
+    len = extra.len() - before
+    i
+}
+
+/// Reads a number as CSS writes it.
+priv fn read_number(d: [u8], from: u64, mut whole: bool, mut value: f32) -> u64 {
+    let i = from
+    let minus = d[i] == '-'
+    if d[i] == '+' || d[i] == '-' {
+        i += 1
+    }
+    let sum: f64 = 0.0
+    while i < d.len() && is_figure(d[i]) {
+        sum = sum * 10.0 + (d[i] - '0').to_f64()
+        i += 1
+    }
+    whole = true
+    if at(d, i) == '.' && is_figure(at(d, i + 1)) {
+        whole = false
+        i += 1
+        let part: f64 = 0.0
+        let scale: f64 = 1.0
+        while i < d.len() && is_figure(d[i]) {
+            // digits beyond these change nothing
+            if scale < 1000000000000000.0 {
+                part = part * 10.0 + (d[i] - '0').to_f64()
+                scale = scale * 10.0
+            }
+            i += 1
+        }
+        sum += part / scale
+    }
+    let e = at(d, i)
+    if (e == 'e' || e == 'E') && (is_figure(at(d, i + 1)) || (at(d, i + 1) == '-' || at(d, i + 1) == '+') && is_figure(at(d, i + 2))) {
+        whole = false
+        let down = d[i + 1] == '-'
+        i += if is_figure(d[i + 1]) { 1 } else { 2 }
+        let power: i64 = 0
+        while i < d.len() && is_figure(d[i]) {
+            power = std.num.min(power * 10 + (d[i] - '0').to_i64(), 400)
+            i += 1
+        }
+        while power > 0 && sum != 0.0 {
+            sum = if down { sum / 10.0 } else { sum * 10.0 }
+            power -= 1
+        }
+    }
+    // no length on paper is near this, and sums of such numbers stay finite
+    value = std.f64.min(if minus { 0.0 - sum } else { sum }, MOST_NUMBER).to_f32()
+    value = std.f32.max(value, 0.0 - MOST_NUMBER.to_f32())
+    i
+}
+
+pub const MOST_NUMBER: f64 = 1000000000.0
+
+/// The unit or name in small letters.
+priv fn small_atom(name: [u8], mut atoms: Atoms) -> u32 {
+    for b in name {
+        if b >= 'A' && b <= 'Z' {
+            let small: Vec<u8> = Vec.with_capacity(name.len())
+            for c in name {
+                small.push(lower(c))
+            }
+            return atoms.add(small)
+        }
+    }
+    atoms.add(name)
+}
+
+/// Cuts `d` into tokens and appends them; returns their range. `d` is UTF-8 with line feeds only.
+pub fn Css.cut(mut c: Css, d: [u8], mut atoms: Atoms) -> Span {
+    let base = c.text.len()
+    let first = c.tokens.len().to_u32()
+    // names with escapes go behind the sheet
+    let extra: Vec<u8> = []
+    c.tokens.reserve(d.len() / 4 + 4)
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        let start: u64 = 0
+        let len: u64 = 0
+        if is_blank(b) {
+            while i < d.len() && is_blank(d[i]) {
+                i += 1
+            }
+            c.tokens.push(Token { kind: .Blank, from: (base + i).to_u32() })
+            continue
+        }
+        if b == '/' && at(d, i + 1) == '*' {
+            i = std.num.min(std.bytes.find(d, i + 2, d.len(), "*/") + 2, d.len())
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let k = i + 1
+            let before = extra.len()
+            let plain = true
+            let bad = false
+            while k < d.len() && d[k] != b {
+                if d[k] == '\n' {
+                    bad = true
+                    break
+                }
+                if d[k] == '\\' {
+                    if plain {
+                        plain = false
+                        extra.push_bytes(d[i + 1..k])
+                    }
+                    if k + 1 < d.len() && d[k + 1] == '\n' {
+                        k += 2
+                    } else if k + 1 < d.len() {
+                        k = push_escape(d, k, mut extra)
+                    } else {
+                        k += 1
+                    }
+                    continue
+                }
+                if !plain {
+                    extra.push(d[k])
+                }
+                k += 1
+            }
+            if plain {
+                start = base + i + 1
+                len = k - i - 1
+            } else {
+                start = base + d.len() + before
+                len = extra.len() - before
+            }
+            c.tokens.push(Token { kind: if bad { .BadString } else { .String }, from: start.to_u32(), len: len.to_u32() })
+            i = if bad { k } else { k + 1 }
+            continue
+        }
+        if begins_number(d, i) {
+            let whole = false
+            let value: f32 = 0.0
+            let signed = b == '+' || b == '-'
+            i = read_number(d, i, mut whole, mut value)
+            let flag: u8 = if whole { 1 } else { 0 }
+            if at(d, i) == '%' {
+                i += 1
+                c.tokens.push(Token { kind: .Percent, flag, signed, num: value, from: (base + i).to_u32() })
+            } else if begins_name(d, i) {
+                i = read_name(d, i, base, mut extra, mut start, mut len)
+                let word = if start < base + d.len() { small_atom(d[start - base..start - base + len], mut atoms) } else { small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
+                c.tokens.push(Token { kind: .Dimension, flag, signed, word, num: value, from: start.to_u32(), len: len.to_u32() })
+            } else {
+                c.tokens.push(Token { kind: .Number, flag, signed, num: value, from: (base + i).to_u32() })
+            }
+            continue
+        }
+        if b == '<' && i + 3 < d.len() && d[i..i + 4].eq("<!--") {
+            i += 4
+            continue
+        }
+        if b == '-' && i + 2 < d.len() && d[i + 1] == '-' && d[i + 2] == '>' {
+            i += 3
+            continue
+        }
+        if begins_name(d, i) || (b == '@' && begins_name(d, i + 1)) || (b == '#' && (in_name(at(d, i + 1)) || at(d, i + 1) == '\\' && at(d, i + 2) != '\n')) {
+            let kind = if b == '@' { TokenKind.At } else if b == '#' { TokenKind.Hash } else { TokenKind.Ident }
+            if kind != .Ident {
+                i += 1
+            }
+            let flag: u8 = if kind == .Hash && begins_name(d, i) { 1 } else { 0 }
+            i = read_name(d, i, base, mut extra, mut start, mut len)
+            let word = if start < base + d.len() { small_atom(d[start - base..start - base + len], mut atoms) } else { small_atom(extra.view_of()[start - base - d.len()..], mut atoms) }
+            if kind == .Ident && at(d, i) == '(' {
+                i += 1
+                kind = .Function
+                if word == W_URL {
+                    let k = i
+                    while k < d.len() && is_blank(d[k]) {
+                        k += 1
+                    }
+                    if at(d, k) != '"' && at(d, k) != '\'' {
+                        i = read_url(d, k, base, mut extra, mut start, mut len)
+                        c.tokens.push(Token { kind: if start == 0 { .BadUrl } else { .Url }, from: start.to_u32(), len: len.to_u32() })
+                        continue
+                    }
+                }
+            }
+            c.tokens.push(Token { kind, flag, word, from: start.to_u32(), len: len.to_u32() })
+            continue
+        }
+        let kind: TokenKind = match b {
+            ':' => .Colon
+            ';' => .Semicolon
+            ',' => .Comma
+            '[' => .OpenSquare
+            ']' => .CloseSquare
+            '(' => .OpenParen
+            ')' => .CloseParen
+            '{' => .OpenCurly
+            '}' => .CloseCurly
+            _ => .Delim
+        }
+        c.tokens.push(Token { kind, flag: b, from: (base + i).to_u32() })
+        i += 1
+    }
+    c.text.push_bytes(d)
+    c.text.push_bytes(extra)
+    Span { from: first, to: c.tokens.len().to_u32() }
+}
+
+/// An address without quotes, from its first character on. `start` is 0 for a bad one.
+priv fn read_url(d: [u8], from: u64, base: u64, mut extra: Vec<u8>, mut start: u64, mut len: u64) -> u64 {
+    let before = extra.len()
+    let i = from
+    while i < d.len() && d[i] != ')' {
+        if is_blank(d[i]) {
+            let k = i
+            while k < d.len() && is_blank(d[k]) {
+                k += 1
+            }
+            if k == d.len() || d[k] == ')' {
+                i = k
+                break
+            }
+            start = 0
+        }
+        if is_blank(d[i]) || d[i] == '"' || d[i] == '\'' || d[i] == '(' {
+            // the rest of a bad address is skipped
+            start = 0
+            len = 0
+            while i < d.len() && d[i] != ')' {
+                i += if d[i] == '\\' { 2 } else { 1 }
+            }
+            return std.num.min(i + 1, d.len())
+        }
+        if d[i] == '\\' {
+            i = push_escape(d, i, mut extra)
+        } else {
+            extra.push(d[i])
+            i += 1
+        }
+    }
+    start = base + d.len() + before
+    len = extra.len() - before
+    std.num.min(i + 1, d.len())
+}
+
+/// The token after the block, function or parenthesis that opens at `i`; after a single token otherwise.
+pub fn Css.skip(c: Css, i: u32, to: u32) -> u32 {
+    let depth: u64 = 0
+    let k = i
+    while k < to {
+        match c.tokens[k.to_u64()].kind {
+            .Function | .OpenParen | .OpenSquare | .OpenCurly => depth += 1
+            .CloseParen | .CloseSquare | .CloseCurly => {
+                if depth <= 1 {
+                    return k + 1
+                }
+                depth -= 1
+            }
+            _ => {}
+        }
+        k += 1
+        if depth == 0 {
+            return k
+        }
+    }
+    to
+}
+
+/// The next token that is not a blank.
+pub fn Css.solid(c: Css, i: u32, to: u32) -> u32 {
+    let k = i
+    while k < to && c.tokens[k.to_u64()].kind == .Blank {
+        k += 1
+    }
+    k
+}
+
+/// A range without the blanks at its ends.
+pub fn Css.trimmed(c: Css, s: Span) -> Span {
+    let from = c.solid(s.from, s.to)
+    let to = s.to
+    while to > from && c.tokens[to.to_u64() - 1].kind == .Blank {
+        to -= 1
+    }
+    Span { from, to }
+}
+
+priv fn shown(css: str) -> str {
+    let c = Css {}
+    let atoms = Atoms.new()
+    let s = c.cut(css, mut atoms)
+    let out: str = ""
+    for i in s.from..s.to {
+        let t = c.token(i)
+        let name = std.text.from_utf8_lossy(c.name(t))
+        out.push(match t.kind {
+            .Ident => "i:$name "
+            .Function => "f:$name "
+            .At => "@:$name "
+            .Hash => "#:$name "
+            .String => "s:$name "
+            .Url => "u:$name "
+            .BadUrl => "badurl "
+            .BadString => "badstring "
+            .Number => "n:${t.num.to_f64()} "
+            .Percent => "%:${t.num.to_f64()} "
+            .Dimension => "d:${t.num.to_f64()}$name "
+            .Blank => "_ "
+            _ => "${std.text.from_utf8_lossy([t.flag])} "
+        })
+    }
+    out.trim()
+}
+
+test "tokens of CSS" {
+    assert shown("a{b:-1.5e1px}") == "i:a { i:b : d:-15.0px }"
+    assert shown("#a1 .x>y") == "#:a1 _ . i:x > i:y"
+    assert shown("url( a.png ) url('b') url(a b)") == "u:a.png _ f:url s:b ) _ badurl"
+    assert shown("'a\\'b\\41 c' \\31 23") == "s:a'bAc _ i:123"
+    assert shown("--x: 50%/* c */;@media +3n-1") == "i:--x : _ %:50.0 ; @:media _ d:3.0n-1"
+    assert shown("<!-- 'a\nb -->") == "_ badstring _ i:b _"
+}

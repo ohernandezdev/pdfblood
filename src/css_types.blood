@@ -106,8 +106,9 @@ pub enum Align { Baseline, Sub, Super, TextTop, TextBottom, Middle, Top, Bottom,
 @derive(Copy, Eq)
 pub enum Bidi { Normal, Embed, Isolate, Override, IsolateOverride, Plaintext }
 
+/// The last three are what `<center>` and the `align` attribute of blocks and cells do: they move the blocks inside too.
 @derive(Copy, Eq)
-pub enum TextAlign { Start, End, Left, Right, Center, Justify }
+pub enum TextAlign { Start, End, Left, Right, Center, Justify, BlockLeft, BlockRight, BlockCenter }
 
 /// `collapse` and `wrap` of the older `white-space`.
 @derive(Copy, Eq)
@@ -196,6 +197,8 @@ pub struct TextStyle {
     letter_spacing: f32 = 0.0
     word_spacing: f32 = 0.0
     align: TextAlign = TextAlign.Start
+    /// `text-wrap: balance`: lines of about the same length.
+    balance: bool = false
     /// `None` stands for `auto`.
     align_last: Option<TextAlign> = Option.None
     indent: Size = ZERO
@@ -224,6 +227,16 @@ pub struct TextStyle {
     /// First and count in `Styles.shadows`.
     shadows: u32 = 0
     shadow_count: u32 = 0
+    /// The rest serves the cascade only: `line-height` as a number (0 for none), the keyword that gave the font size, whether
+    /// the family is `monospace` alone, and the properties of lists and quotes, which it has already worked into the tree.
+    line_factor: f32 = 0.0
+    size_word: u8 = 4
+    fixed: bool = false
+    list_type: CounterStyle = CounterStyle.Disc
+    list_text: Span = Span {}
+    list_inside: bool = false
+    list_image: Span = Span {}
+    quotes: Span = Span {}
 }
 
 /// Sizes and place of a box.
@@ -323,7 +336,12 @@ pub struct ItemStyle {
     area_count: u32 = 0
     area_rows: u32 = 0
     area_columns: u32 = 0
-    /// Named lines have been resolved against the parent's tracks and areas where they name them.
+    /// The names of lines, in `Styles.grid_names`; only the cascade needs them.
+    column_names: u32 = 0
+    column_name_count: u32 = 0
+    row_names: u32 = 0
+    row_name_count: u32 = 0
+    /// Lines given by name have been looked up in the tracks and areas of the parent.
     column_start: GridLine = GridLine.Auto
     column_end: GridLine = GridLine.Auto
     row_start: GridLine = GridLine.Auto
@@ -355,6 +373,13 @@ pub struct Track {
     /// The maximum as `fr`; 0 for none.
     fr: f32 = 0.0
     count: u32 = 0
+}
+
+/// A name of the grid line `line`, from 1.
+@derive(Copy)
+pub struct GridName {
+    name: u32
+    line: u32
 }
 
 /// A named area, in lines from 1.
@@ -390,6 +415,7 @@ pub struct SvgStyle {
     /// 0 alphabetic, 1 middle, 2 central, 3 hanging, 4 text-before-edge, 5 text-after-edge.
     baseline: u8 = 0
     stop_color: u32 = BLACK
+    stop_opacity: f32 = 1.0
     /// Nodes that `url(#...)` of these properties names; 0 for none.
     clip_path: u32 = 0
     mask: u32 = 0
@@ -435,6 +461,8 @@ pub struct Style {
     page: u32 = 0
     /// Of a TAG_MARKER element: drawn as this shape instead of its text; and `list-style-position: inside`.
     bullet: Bullet = Bullet.None
+    /// It was in a line before `position` or `float` made it a block: its static position is there.
+    was_inline: bool = false
     marker_inside: bool = false
 }
 
@@ -529,14 +557,21 @@ pub struct Feature {
     value: u32
 }
 
-/// A `font-family` list, the names in order. Generic names are atoms like others: `serif`, `sans-serif`, `monospace`.
+/// A `font-family` list, the names in order as they were written. Compare them without regard to case.
 pub struct Family {
-    names: Vec<u32>
+    names: Vec<FamilyName>
+}
+
+pub struct FamilyName {
+    name: str
+    /// Written without quotes, `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui` and the `ui-` names stand for
+    /// whatever font the system has of that kind.
+    generic: bool = false
 }
 
 /// An `@font-face` rule.
 pub struct FontFace {
-    family: u32
+    family: str
     /// The range of weights and stretches it serves.
     weight_low: u16 = 400
     weight_high: u16 = 400
@@ -580,8 +615,8 @@ pub enum MarginPlace {
 
 pub struct MarginBox {
     place: MarginPlace
-    /// As for a block; `vertical-align` is in `align`.
-    style: Style
+    /// An index in `Styles.list`, as for a block; `vertical-align` is in `align`.
+    style: u32
     content: Vec<MarginText> = []
 }
 
@@ -591,8 +626,8 @@ pub struct PageStyle {
     width: f32
     height: f32
     margin: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
-    /// Border, padding and background of the page box itself.
-    style: Style = Style {}
+    /// Border, padding and background of the page box itself: an index in `Styles.list`.
+    style: u32 = 0
     boxes: Vec<MarginBox> = []
 }
 
@@ -619,6 +654,7 @@ pub struct Styles {
     dashes: Vec<f32> = []
     tracks: Vec<Track> = []
     areas: Vec<GridArea> = []
+    grid_names: Vec<GridName> = []
     families: Vec<Family>
     faces: Vec<FontFace> = []
     words: Vec<u8> = []
