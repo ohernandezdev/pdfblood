@@ -1,0 +1,106 @@
+// Prints the computed style of every element as JSON lines, to be compared with a browser. Not part of the command:
+// `blood build pdfblood.htmlstyle.main`.
+namespace pdfblood.htmlstyle
+
+priv fn put(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(",\"$name\":")
+    pdfblood.json_text(mut out, value)
+}
+
+priv fn number(v: f32) -> str {
+    // a thousandth of a pixel is enough to compare
+    let k = std.f64.round(v.to_f64() * 1000.0) / 1000.0
+    let s: str = ""
+    std.text.push_f64_shortest(mut s, if k == 0.0 { 0.0 } else { k })
+    s
+}
+
+priv fn size(s: pdfblood.html.Size) -> str {
+    match s.kind {
+        .Fixed => if s.part == 0.0 { "${number(s.px)}px" } else if s.px == 0.0 { "${number(s.part * 100.0)}%" } else { "calc(${number(s.part * 100.0)}% + ${number(s.px)}px)" }
+        .Auto => "auto"
+        .None => "none"
+        .MinContent => "min-content"
+        .MaxContent => "max-content"
+        .FitContent => "fit-content"
+        .Math => "math"
+    }
+}
+
+priv fn color(c: u32) -> str {
+    let a = c & 255
+    let rgb = "${c >> 24}, ${(c >> 16) & 255}, ${(c >> 8) & 255}"
+    if a == 255 { "rgb($rgb)" } else { "rgba($rgb, ${number((a.to_f64() / 255.0).to_f32())})" }
+}
+
+/// Reads the page named by the argument.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Fs.read(args[0])?
+    let notes = pdfblood.html.Notes {}
+    let folder = std.path.parent_in(std.path.host_flavor(), args[0]) ?? ""
+    let page = pdfblood.html.prepare(input, pdfblood.html.PageOptions { folder }, mut notes)
+    let out = std.bytes.Bytes.new()
+    let quiet = args.len() > 1
+    let sides: [str; 4] = ["top", "right", "bottom", "left"]
+    for i in 1..page.doc.nodes.len() {
+        let node = page.doc.nodes[i]
+        if node.kind != .Element || quiet || page.styles.of_node[i] == 0 {
+            continue
+        }
+        let s = page.styles.of(i.to_u32())
+        let t = page.styles.text(s).clone()
+        let b = page.styles.box(s).clone()
+        let e = page.styles.edge(s).clone()
+        let g = page.styles.ground(s).clone()
+        let f = page.styles.item(s).clone()
+        out.push_str("{\"tag\":")
+        pdfblood.json_text(mut out, std.text.from_utf8_lossy(page.doc.atoms.name(node.tag)))
+        put(mut out, "line", "${node.line}")
+        put(mut out, "display", "${s.display}")
+        put(mut out, "position", "${s.position}")
+        put(mut out, "float", "${s.float}")
+        put(mut out, "color", color(t.color))
+        put(mut out, "font-size", "${number(t.size)}px")
+        put(mut out, "font-weight", "${t.weight}")
+        put(mut out, "font-style", "${t.slope}")
+        put(mut out, "line-height", if t.line_height < 0.0 { "normal" } else { "${number(t.line_height)}px" })
+        put(mut out, "letter-spacing", if t.letter_spacing == 0.0 { "normal" } else { "${number(t.letter_spacing)}px" })
+        put(mut out, "text-align", "${t.align}")
+        put(mut out, "white-space", "${t.space}")
+        put(mut out, "text-transform", "${t.transform}")
+        put(mut out, "text-indent", size(t.indent))
+        put(mut out, "background-color", color(g.color))
+        put(mut out, "opacity", number(g.opacity))
+        put(mut out, "vertical-align", if s.align == .Length { size(b.raise) } else { "${s.align}" })
+        put(mut out, "border-spacing", "${number(t.border_spacing_x)}px ${number(t.border_spacing_y)}px")
+        put(mut out, "border-collapse", if t.border_collapse { "collapse" } else { "separate" })
+        put(mut out, "box-sizing", if b.border_box { "border-box" } else { "content-box" })
+        put(mut out, "max-width", size(b.max_width))
+        put(mut out, "break-inside", "${s.break_inside}")
+        put(mut out, "break-before", "${s.break_before}")
+        put(mut out, "flex-grow", number(f.grow))
+        put(mut out, "flex-shrink", number(f.shrink))
+        put(mut out, "justify-content", "${f.justify_content}")
+        let names = page.styles.families[t.family.to_u64()].names
+        let family: str = ""
+        for n in names {
+            family.push(if family.len() > 0 { ", " } else { "" })
+            family.push(n.name)
+        }
+        put(mut out, "font-family", family)
+        for k in 0u64..4 {
+            put(mut out, "margin-${sides[k]}", size(b.margin[k]))
+            put(mut out, "padding-${sides[k]}", size(b.padding[k]))
+            put(mut out, "border-${sides[k]}-width", "${number(e.width[k])}px")
+            put(mut out, "border-${sides[k]}-style", "${e.style[k]}")
+            put(mut out, "border-${sides[k]}-color", color(e.color[k]))
+        }
+        out.push_str("}\n")
+    }
+    for n in notes.list {
+        std.sys.Stdio.eprintln("${n.file}:${n.line}: ${n.text} (${n.count})")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

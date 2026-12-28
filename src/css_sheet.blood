@@ -1,0 +1,1046 @@
+// Style sheets: rules and at-rules. Media queries and `@supports` are decided while a sheet is read, so that what does not hold
+// for paper is never looked at again.
+namespace pdfblood.html
+
+/// Where the declarations of a rule come from; a later one wins over an earlier one of the same weight.
+pub const ORIGIN_BROWSER: u8 = 0
+pub const ORIGIN_PAGE: u8 = 1
+
+@derive(Copy)
+pub struct Rule {
+    /// A range of `Rules.decls`.
+    decls: Span
+    origin: u8
+    /// An index in `Rules.layers`, 0 for none.
+    layer: u32
+}
+
+/// A selector and its rule, in a list by the class, identifier or tag that an element must have.
+@derive(Copy)
+pub struct Entry {
+    selector: u32
+    rule: u32
+    next: u32
+}
+
+pub struct Layer {
+    /// Its full name; empty for one without.
+    name: str
+    parent: u32
+    /// Its place among the layers: a higher one wins.
+    rank: u32 = 0
+}
+
+/// A sheet, to find the file and the line of a token.
+pub struct Sheet {
+    /// Where its text begins in `Css.text`.
+    from: u64
+    /// Empty for the page itself.
+    name: str
+    line: u32
+    /// The resource that relative addresses in it start from.
+    base: u32
+}
+
+/// An `@page` rule.
+pub struct PageRule {
+    name: u32 = 0
+    /// 1 :first, 2 :left, 4 :right, 8 :blank.
+    sides: u8 = 0
+    decls: Span
+    boxes: Vec<PageRuleBox> = []
+}
+
+@derive(Copy)
+pub struct PageRuleBox {
+    place: MarginPlace
+    decls: Span
+}
+
+/// An `@property` rule.
+@derive(Copy)
+pub struct Registered {
+    name: u32
+    inherits: bool = true
+    initial: Span = Span {}
+}
+
+pub struct Rules {
+    selectors: Selectors
+    decls: Vec<Decl> = []
+    rules: Vec<Rule> = []
+    /// Entry 0 ends every list.
+    entries: Vec<Entry> = [Entry { selector: 0, rule: 0, next: 0 }]
+    /// The first entry for each atom, and the one for selectors that ask for none of the three.
+    by_id: Vec<u32> = []
+    by_class: Vec<u32> = []
+    by_tag: Vec<u32> = []
+    for_all: u32 = 0
+    layers: Vec<Layer>
+    sheets: Vec<Sheet> = []
+    pages: Vec<PageRule> = []
+    faces: Vec<FontFace> = []
+    registered: Vec<Registered> = []
+    declarer: Declarer
+    /// The area of the first page, for units of the window.
+    width: f32 = 719.7
+    height: f32 = 1048.5
+    /// The room on the paper that the user gave, for media queries: like browsers, they do not look at `@page`.
+    media_width: f32 = 719.7
+    media_height: f32 = 1048.5
+    /// The sheet of paper when the page names none, and whether the user has fixed it or its margins.
+    paper_width: f32 = 793.7008
+    paper_height: f32 = 1122.5197
+    paper_margin: [f32; 4] = [DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN]
+    paper_fixed: bool = false
+    margin_fixed: bool = false
+    /// Some selector is about `::after`.
+    any_after: bool = false
+}
+
+pub fn Rules.new(quirks: bool) -> Rules {
+    Rules { selectors: Selectors {}, layers: [Layer { name: "", parent: 0 }], declarer: Declarer.new(quirks) }
+}
+
+/// The file and the line of a token.
+pub fn Rules.place(r: Rules, css: Css, token: u32) -> (str, u32) {
+    let at = css.token(token).from.to_u64()
+    let i = r.sheets.len()
+    while i > 0 {
+        i -= 1
+        if r.sheets[i].from <= at {
+            let s = r.sheets[i].from
+            return (r.sheets[i].name.clone(), r.sheets[i].line + std.bytes.count_byte(css.text.view_of()[s..std.num.min(at, css.text.len())], '\n').to_u32())
+        }
+    }
+    ("", 0)
+}
+
+pub fn Rules.base_of(r: Rules, css: Css, token: u32) -> u32 {
+    let at = css.token(token).from.to_u64()
+    let low: u64 = 0
+    let high = r.sheets.len()
+    // the last sheet that begins at or before it
+    while low < high {
+        let mid = (low + high) / 2
+        if r.sheets[mid].from <= at {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    if low == 0 { 0 } else { r.sheets[low - 1].base }
+}
+
+const DEEPEST_IMPORT: u64 = 16
+const DEEPEST_RULE: u64 = 32
+const MOST_RULES: u64 = 4_000_000
+
+/// Reads a sheet. `text` is UTF-8 with line feeds only; `name`, `line` and `base` say where it stands.
+pub fn Rules.add_sheet(mut r: Rules, text: [u8], name: str, line: u32, base: u32, origin: u8, media: [u8], mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes) needs { std.sys.Fs } {
+    if media.len() > 0 {
+        let m = css.cut(media, mut atoms)
+        if !r.media_holds(css, css.trimmed(m)) {
+            return
+        }
+    }
+    r.read_sheet(text, name, line, base, origin, 0, mut css, mut atoms, mut loader, mut notes, 0)
+}
+
+priv fn Rules.read_sheet(mut r: Rules, text: [u8], name: str, line: u32, base: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    r.sheets.push(Sheet { from: css.text.len(), name: name.clone(), line, base })
+    let range = css.cut(text, mut atoms)
+    r.read_rules(range, 0, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+}
+
+/// The rules in a range of tokens. `parent` is the list of selectors that `&` stands for, 0 outside of a style rule.
+priv fn Rules.read_rules(mut r: Rules, range: Span, parent: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    let i = css.solid(range.from, range.to)
+    while i < range.to {
+        let begin = i
+        let t = css.token(i)
+        // up to the block or the semicolon
+        while i < range.to && css.token(i).kind != .OpenCurly && !(t.kind == .At && css.token(i).kind == .Semicolon) {
+            i = css.skip(i, range.to)
+        }
+        let head = css.trimmed(Span { from: begin, to: i })
+        let block = Span { from: i, to: i }
+        if css.token(i).kind == .OpenCurly && i < range.to {
+            let end = css.skip(i, range.to)
+            // a block that the file does not close ends with it
+            block = Span { from: i + 1, to: if css.token(end - 1).kind == .CloseCurly && end - 1 > i { end - 1 } else { end } }
+            i = end
+        } else {
+            i += 1
+        }
+        if t.kind == .At {
+            r.at_rule(t.word, Span { from: css.solid(begin + 1, head.to), to: head.to }, block, parent, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+        } else if block.from > head.to || block.len() > 0 {
+            r.style_rule(head, block, parent, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+        }
+        i = css.solid(i, range.to)
+    }
+}
+
+priv fn Rules.style_rule(mut r: Rules, head: Span, block: Span, parent: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    if depth >= DEEPEST_RULE || r.rules.len() >= MOST_RULES {
+        return
+    }
+    let list = r.selectors.read(css, head, parent, parent != 0, false, false, mut atoms, 0)
+    if list is .Some(selectors) {
+        // names in small letters where the page does not tell them apart
+        if r.declarer.quirks {
+            r.loosen(selectors, mut atoms)
+        }
+        r.selectors.groups.push(selectors)
+        let group = (r.selectors.groups.len() - 1).to_u32()
+        r.read_block(block, group, selectors, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+    } else {
+        // the rule is dropped, as in browsers; a selector for another browser is no surprise
+        for i in head.from..head.to {
+            let n = css.name(css.token(i))
+            if css.token(i).kind == .Ident && n.len() > 1 && n[0] == '-' {
+                return
+            }
+        }
+        let where_ = r.place(css, head.from)
+        notes.add(.Unsupported, "a rule with a selector that is not understood was left out", where_.0, where_.1)
+    }
+}
+
+priv fn Rules.loosen(mut r: Rules, selectors: Span, mut atoms: Atoms) {
+    for i in selectors.from..selectors.to {
+        let s = r.selectors.list[i.to_u64()]
+        for k in s.first.to_u64()..s.last.to_u64() {
+            let p = r.selectors.parts[k]
+            if p.kind == .Class || p.kind == .Id {
+                let small: Vec<u8> = []
+                for c in atoms.name(p.a) {
+                    small.push(lower(c))
+                }
+                r.selectors.parts[k].a = atoms.add(small)
+            }
+        }
+    }
+}
+
+/// The declarations of a rule, and the rules nested in it.
+priv fn Rules.read_block(mut r: Rules, block: Span, group: u32, selectors: Span, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    let decls: Vec<Decl> = []
+    let nested: Vec<Span> = []
+    r.read_declarations(block, mut css, mut atoms, mut decls, mut nested)
+    if decls.len() > 0 {
+        let from = r.decls.len().to_u32()
+        for d in decls {
+            r.decls.push(d)
+        }
+        let rule = r.rules.len().to_u32()
+        r.rules.push(Rule { decls: Span { from, to: r.decls.len().to_u32() }, origin, layer })
+        for i in selectors.from..selectors.to {
+            r.file_entry(i, rule)
+        }
+    }
+    for n in nested {
+        r.read_rules(n, group, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
+    }
+}
+
+/// Splits a block into its declarations, which are read, and nested rules, whose ranges are given back.
+pub fn Rules.read_declarations(mut r: Rules, block: Span, mut css: Css, mut atoms: Atoms, mut decls: Vec<Decl>, mut nested: Vec<Span>) {
+    let i = block.from
+    while i < block.to {
+        let t = css.token(i)
+        if t.kind == .Blank || t.kind == .Semicolon {
+            i += 1
+            continue
+        }
+        let begin = i
+        let colon = css.solid(i + 1, block.to)
+        let named = t.kind == .Ident && colon < block.to && css.token(colon).kind == .Colon
+        let custom = named && t.len > 2 && css.name(t)[0] == '-' && css.name(t)[1] == '-'
+        let curly: u32 = 0
+        while i < block.to && css.token(i).kind != .Semicolon {
+            if css.token(i).kind == .OpenCurly && curly == 0 {
+                curly = i
+                if !custom {
+                    // a nested rule ends with its block
+                    i = css.skip(i, block.to)
+                    break
+                }
+            }
+            i = css.skip(i, block.to)
+        }
+        if curly != 0 && !custom {
+            nested.push(Span { from: begin, to: i })
+            continue
+        }
+        if t.kind == .At {
+            nested.push(Span { from: begin, to: i })
+            continue
+        }
+        if !named {
+            // up to the semicolon it is all wrong
+            continue
+        }
+        let value = css.trimmed(Span { from: colon + 1, to: i })
+        let important = false
+        if value.len() >= 2 {
+            let last = css.token(value.to - 1)
+            if last.kind == .Ident && last.word == W_IMPORTANT {
+                let k = value.to - 1
+                while k > value.from && css.token(k - 1).kind == .Blank {
+                    k -= 1
+                }
+                if k > value.from && css.token(k - 1).kind == .Delim && css.token(k - 1).flag == '!' {
+                    important = true
+                    value = css.trimmed(Span { from: value.from, to: k - 1 })
+                }
+            }
+        }
+        r.declarer.read(mut css, begin, value, important, mut atoms, mut decls)
+    }
+}
+
+/// Puts a selector where its last compound says it is to be looked for.
+priv fn Rules.file_entry(mut r: Rules, selector: u32, rule: u32) {
+    let s = r.selectors.list[selector.to_u64()]
+    if s.aspect == .Other || s.aspect == .FirstLine || s.aspect == .FirstLetter {
+        return
+    }
+    r.any_after = r.any_after || s.aspect == .After
+    let id: u32 = 0
+    let class: u32 = 0
+    let tag: u32 = 0
+    for k in s.first.to_u64()..s.last.to_u64() {
+        let p = r.selectors.parts[k]
+        match p.kind {
+            .Id => id = p.a
+            .Class => class = p.a
+            // elements of SVG are found by the name as it was written
+            .Tag => tag = p.a
+            .Inside | .Child | .Next | .Later => break
+            .Never => return
+            _ => {}
+        }
+    }
+    let at = r.entries.len().to_u32()
+    let most = std.num.max(std.num.max(id, class), tag).to_u64()
+    while r.by_id.len() <= most {
+        r.by_id.push(0)
+        r.by_class.push(0)
+        r.by_tag.push(0)
+    }
+    let next: u32 = 0
+    if id != 0 {
+        next = r.by_id[id.to_u64()]
+        r.by_id[id.to_u64()] = at
+    } else if class != 0 {
+        next = r.by_class[class.to_u64()]
+        r.by_class[class.to_u64()] = at
+    } else if tag != 0 {
+        next = r.by_tag[tag.to_u64()]
+        r.by_tag[tag.to_u64()] = at
+    } else {
+        next = r.for_all
+        r.for_all = at
+    }
+    r.entries.push(Entry { selector, rule, next })
+}
+
+// ---------------------------------------------------------------- at-rules
+
+priv fn Rules.at_rule(mut r: Rules, name: u32, head: Span, block: Span, parent: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    if depth >= DEEPEST_RULE {
+        return
+    }
+    match name {
+        ATTR_MEDIA => {
+            if r.media_holds(css, head) {
+                r.read_group(block, parent, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
+            }
+        }
+        W_SUPPORTS => {
+            if r.supports(mut css, head, mut atoms, 0) {
+                r.read_group(block, parent, origin, layer, mut css, mut atoms, mut loader, mut notes, depth + 1)
+            }
+        }
+        W_LAYER => {
+            if block.len() == 0 && block.from == head.to {
+                // only the order of the names
+                let i = head.from
+                while i < head.to {
+                    let end = list_end(css, i, head.to)
+                    let _ = r.layer(css, css.trimmed(Span { from: i, to: end }), layer)
+                    i = end + 1
+                }
+            } else {
+                let inner = r.layer(css, head, layer)
+                r.read_group(block, parent, origin, inner, mut css, mut atoms, mut loader, mut notes, depth + 1)
+            }
+        }
+        W_IMPORT => r.import(head, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+        W_FONT_FACE => r.font_face(block, mut css, mut atoms, mut loader, mut notes)
+        W_PAGE => r.page_rule(head, block, mut css, mut atoms, mut notes)
+        W_PROPERTY => r.register(head, block, mut css, mut atoms)
+        // nothing moves on paper, and names of namespaces are not used
+        W_KEYFRAMES | W_WEBKIT_KEYFRAMES | ATTR_CHARSET | W_NAMESPACE | W_STARTING_STYLE | W_VIEW_TRANSITION => {}
+        W_SCOPE | W_CONTAINER | W_COUNTER_STYLE | W_FONT_FEATURE_VALUES | W_FONT_PALETTE_VALUES => {
+            let where_ = r.place(css, head.from)
+            let shown = pdfblood.quoted(std.text.from_utf8_lossy(atoms.name(name)))
+            notes.add(.Unsupported, "@$shown is not supported", where_.0, where_.1)
+        }
+        _ => {
+            let n = atoms.name(name)
+            if n.len() > 0 && n[0] != '-' {
+                let where_ = r.place(css, head.from)
+                let shown = pdfblood.quoted(std.text.from_utf8_lossy(n))
+                notes.add(.Unsupported, "the rule @$shown is not known", where_.0, where_.1)
+            }
+        }
+    }
+}
+
+/// The inside of `@media` and its like: rules, and inside a style rule declarations too.
+priv fn Rules.read_group(mut r: Rules, block: Span, parent: u32, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    if parent != 0 {
+        let selectors = r.selectors.groups[parent.to_u64()]
+        r.read_block(block, parent, selectors, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+    } else {
+        r.read_rules(block, 0, origin, layer, mut css, mut atoms, mut loader, mut notes, depth)
+    }
+}
+
+/// The layer with a name like `a.b` inside `parent`, made when it is new.
+priv fn Rules.layer(mut r: Rules, css: Css, head: Span, parent: u32) -> u32 {
+    let at = parent
+    let any = false
+    for i in head.from..head.to {
+        let t = css.token(i)
+        if t.kind != .Ident {
+            continue
+        }
+        any = true
+        let name = "${r.layers[at.to_u64()].name}.${std.text.from_utf8_lossy(css.name(t))}"
+        let found: u32 = 0
+        for k in 1..r.layers.len() {
+            if r.layers[k].name == name {
+                found = k.to_u32()
+            }
+        }
+        if found == 0 {
+            found = r.layers.len().to_u32()
+            r.layers.push(Layer { name, parent: at })
+        }
+        at = found
+    }
+    if !any {
+        at = r.layers.len().to_u32()
+        // a name that nobody can write
+        r.layers.push(Layer { name: "${r.layers[parent.to_u64()].name}. $at", parent })
+    }
+    at
+}
+
+/// Gives the layers their order, once all sheets are read: a layer comes after the ones inside it, and what is in none after all.
+pub fn Rules.rank_layers(mut r: Rules) {
+    let rank: u32 = 0
+    r.rank_inside(0, mut rank, 0)
+    r.layers[0].rank = rank
+}
+
+priv fn Rules.rank_inside(mut r: Rules, parent: u32, mut rank: u32, depth: u64) {
+    if depth > DEEPEST_RULE {
+        return
+    }
+    for k in 1..r.layers.len() {
+        if r.layers[k].parent == parent {
+            r.rank_inside(k.to_u32(), mut rank, depth + 1)
+            r.layers[k].rank = rank
+            rank += 1
+        }
+    }
+}
+
+priv fn Rules.import(mut r: Rules, head: Span, origin: u8, layer: u32, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes, depth: u64) needs { std.sys.Fs } {
+    let first = css.token(head.from)
+    let address = if first.kind == .String { first } else { address_token(css, head.from) }
+    if address.kind == .End || depth >= DEEPEST_IMPORT {
+        return
+    }
+    let rest = Span { from: css.solid(css.skip(head.from, head.to), head.to), to: head.to }
+    let inner = layer
+    let t = css.token(rest.from)
+    if rest.len() > 0 && t.word == W_LAYER && (t.kind == .Ident || t.kind == .Function) {
+        let end = css.skip(rest.from, rest.to)
+        inner = r.layer(css, if t.kind == .Function { Span { from: rest.from + 1, to: end - 1 } } else { Span {} }, layer)
+        rest.from = css.solid(end, rest.to)
+    }
+    let s = css.token(rest.from)
+    if rest.len() > 0 && s.kind == .Function && s.word == W_SUPPORTS {
+        let end = css.skip(rest.from, rest.to)
+        if !r.supports(mut css, css.trimmed(Span { from: rest.from + 1, to: end - 1 }), mut atoms, 0) {
+            return
+        }
+        rest.from = css.solid(end, rest.to)
+    }
+    if !r.media_holds(css, rest) {
+        return
+    }
+    let where_ = r.place(css, head.from)
+    let id = loader.open(css.name(address), r.base_of(css, head.from), where_.0, where_.1, mut notes)
+    if id == 0 {
+        return
+    }
+    let known = true
+    let text = decode_text(loader.bytes(id), .None, true, mut known)
+    r.read_sheet(text, loader.name(id).to_owned(), 1, id, origin, inner, mut css, mut atoms, mut loader, mut notes, depth + 1)
+}
+
+/// The descriptors of an at-rule: names and the ranges of their values.
+priv fn descriptors(css: Css, block: Span) -> Vec<(u32, Span)> {
+    let out: Vec<(u32, Span)> = []
+    let i = block.from
+    while i < block.to {
+        let begin = i
+        while i < block.to && css.token(i).kind != .Semicolon {
+            i = css.skip(i, block.to)
+        }
+        let name = css.solid(begin, i)
+        let colon = css.solid(name + 1, i)
+        if css.token(name).kind == .Ident && colon < i && css.token(colon).kind == .Colon {
+            out.push((css.token(name).word, css.trimmed(Span { from: colon + 1, to: i })))
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn Rules.font_face(mut r: Rules, block: Span, mut css: Css, mut atoms: Atoms, mut loader: Loader, mut notes: Notes) needs { std.sys.Fs } {
+    let where_ = r.place(css, block.from)
+    let face = FontFace { family: "", line: where_.1 }
+    let z = Sizing {}
+    for d in descriptors(css, block) {
+        let v = d.1
+        let t = css.token(v.from)
+        match d.0 {
+            W_FONT_FAMILY => {
+                let name: str = ""
+                for i in v.from..v.to {
+                    let k = css.token(i)
+                    if k.kind == .String || k.kind == .Ident {
+                        name.push(if name.len() > 0 { " " } else { "" })
+                        name.push(std.text.from_utf8_lossy(css.name(k)))
+                    }
+                }
+                face.family = name
+            }
+            W_FONT_WEIGHT => {
+                let low = weight_of(css, mut v, z)
+                let high = if v.len() > 0 { weight_of(css, mut v, z) } else { low }
+                if low > 0 && high > 0 {
+                    face.weight_low = std.num.min(low, high)
+                    face.weight_high = std.num.max(low, high)
+                }
+            }
+            W_FONT_STRETCH => {
+                if read_stretch(css, mut v, z) is .Some(low) {
+                    face.stretch_low = low
+                    face.stretch_high = low
+                    if v.len() > 0 && read_stretch(css, mut v, z) is .Some(high) {
+                        face.stretch_high = std.num.max(low, high)
+                    }
+                }
+            }
+            W_FONT_STYLE => face.slope = if t.word == W_ITALIC { .Italic } else if t.word == W_OBLIQUE { .Oblique } else { .Normal }
+            W_UNICODE_RANGE => face.ranges = character_ranges(css, v)
+            ATTR_SRC => {
+                let i = v.from
+                while i < v.to {
+                    let end = list_end(css, i, v.to)
+                    r.font_source(css, css.trimmed(Span { from: i, to: end }), mut face, where_, mut loader)
+                    i = end + 1
+                }
+            }
+            _ => {}
+        }
+    }
+    if face.family.len() > 0 && face.sources.len() > 0 {
+        r.faces.push(face.clone())
+    }
+}
+
+priv fn weight_of(css: Css, mut r: Span, z: Sizing) -> u16 {
+    match read_word(css, mut r) {
+        W_NORMAL => 400
+        W_BOLD => 700
+        0 => {
+            let v = read_number_value(css, mut r, z) ?? 0.0
+            if v >= 1.0 && v <= 1000.0 { v.to_u16() } else { 0 }
+        }
+        _ => 0
+    }
+}
+
+/// One entry of `src`. Files are only opened when a page uses the family: see `load_faces`.
+priv fn Rules.font_source(mut r: Rules, css: Css, s: Span, mut face: FontFace, where_: (str, u32), mut loader: Loader) {
+    let t = css.token(s.from)
+    if t.kind == .Function && t.word == W_LOCAL {
+        let name: str = ""
+        for i in s.from + 1..css.skip(s.from, s.to) {
+            let k = css.token(i)
+            if k.kind == .String || k.kind == .Ident {
+                name.push(if name.len() > 0 { " " } else { "" })
+                name.push(std.text.from_utf8_lossy(css.name(k)))
+            }
+        }
+        face.sources.push(FontSource { local: name })
+        return
+    }
+    let address = address_token(css, s.from)
+    if address.kind == .End {
+        return
+    }
+    let format: str = ""
+    for i in s.from..s.to {
+        let k = css.token(i)
+        if k.kind == .Function && k.word == W_FORMAT {
+            let v = css.token(css.solid(i + 1, s.to))
+            format = std.text.from_utf8_lossy(css.name(v))
+        }
+    }
+    face.sources.push(FontSource { format, address: std.text.from_utf8_lossy(css.name(address)), base: r.base_of(css, s.from), file: where_.0.clone() })
+}
+
+/// `U+26, U+0-7F, U+4??`, which the tokenizer cuts into odd pieces: read from the text again.
+priv fn character_ranges(css: Css, v: Span) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if v.len() == 0 {
+        return out
+    }
+    let text: [u8] = css.text.view_of()
+    // from the first name to the end of the declaration
+    let i = css.token(v.from).from.to_u64()
+    while i + 1 < text.len() && text[i] != ';' && text[i] != '}' {
+        if (text[i] == 'U' || text[i] == 'u') && text[i + 1] == '+' {
+            i += 2
+            let low: u32 = 0
+            let high: u32 = 0
+            let n: u64 = 0
+            while i < text.len() && n < 6 && (hex_value(text[i]) < 16 || text[i] == '?') {
+                let wild = text[i] == '?'
+                low = low * 16 + if wild { 0 } else { hex_value(text[i]) }
+                high = high * 16 + if wild { 15 } else { hex_value(text[i]) }
+                i += 1
+                n += 1
+            }
+            if i < text.len() && text[i] == '-' {
+                i += 1
+                high = 0
+                n = 0
+                while i < text.len() && n < 6 && hex_value(text[i]) < 16 {
+                    high = high * 16 + hex_value(text[i])
+                    i += 1
+                    n += 1
+                }
+            }
+            if high >= low {
+                out.push(low)
+                out.push(high)
+            }
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn Rules.register(mut r: Rules, head: Span, block: Span, mut css: Css, mut atoms: Atoms) {
+    let t = css.token(head.from)
+    if t.kind != .Ident {
+        return
+    }
+    let p = Registered { name: css.exact(t, mut atoms) }
+    for d in descriptors(css, block) {
+        if d.0 == W_INHERITS {
+            p.inherits = css.token(d.1.from).word != W_FALSE
+        } else if d.0 == W_INITIAL_VALUE {
+            p.initial = d.1
+        }
+    }
+    r.registered.push(p)
+}
+
+// ---------------------------------------------------------------- pages
+
+priv fn margin_place(word: u32) -> Option<MarginPlace> {
+    match word {
+        W_TOP_LEFT_CORNER => .Some(.TopLeftCorner)
+        W_TOP_LEFT => .Some(.TopLeft)
+        W_TOP_CENTER => .Some(.TopCenter)
+        W_TOP_RIGHT => .Some(.TopRight)
+        W_TOP_RIGHT_CORNER => .Some(.TopRightCorner)
+        W_RIGHT_TOP => .Some(.RightTop)
+        W_RIGHT_MIDDLE => .Some(.RightMiddle)
+        W_RIGHT_BOTTOM => .Some(.RightBottom)
+        W_BOTTOM_RIGHT_CORNER => .Some(.BottomRightCorner)
+        W_BOTTOM_RIGHT => .Some(.BottomRight)
+        W_BOTTOM_CENTER => .Some(.BottomCenter)
+        W_BOTTOM_LEFT => .Some(.BottomLeft)
+        W_BOTTOM_LEFT_CORNER => .Some(.BottomLeftCorner)
+        W_LEFT_BOTTOM => .Some(.LeftBottom)
+        W_LEFT_MIDDLE => .Some(.LeftMiddle)
+        W_LEFT_TOP => .Some(.LeftTop)
+        _ => .None
+    }
+}
+
+priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut atoms: Atoms, mut notes: Notes) {
+    let decls: Vec<Decl> = []
+    let nested: Vec<Span> = []
+    // `size` and `marks` are known only here
+    r.read_declarations(block, mut css, mut atoms, mut decls, mut nested)
+    let from = r.decls.len().to_u32()
+    for d in decls {
+        r.decls.push(d)
+    }
+    let whole = Span { from, to: r.decls.len().to_u32() }
+    let boxes: Vec<PageRuleBox> = []
+    for n in nested {
+        let t = css.token(n.from)
+        let open = n.from
+        while open < n.to && css.token(open).kind != .OpenCurly {
+            open += 1
+        }
+        if t.kind == .At && open < n.to && margin_place(t.word) is .Some(place) {
+            let inner: Vec<Decl> = []
+            let ignored: Vec<Span> = []
+            r.read_declarations(Span { from: open + 1, to: n.to - 1 }, mut css, mut atoms, mut inner, mut ignored)
+            let start = r.decls.len().to_u32()
+            for d in inner {
+                r.decls.push(d)
+            }
+            boxes.push(PageRuleBox { place, decls: Span { from: start, to: r.decls.len().to_u32() } })
+        }
+    }
+    let i = head.from
+    while true {
+        let end = list_end(css, i, head.to)
+        let one = css.trimmed(Span { from: i, to: end })
+        let rule = PageRule { decls: whole, boxes: boxes.clone() }
+        let known = true
+        for k in one.from..one.to {
+            let t = css.token(k)
+            if t.kind == .Ident {
+                let pseudo = k > one.from && css.token(k - 1).kind == .Colon
+                if !pseudo {
+                    rule.name = css.exact(t, mut atoms)
+                } else {
+                    let bit: u8 = match t.word {
+                        W_FIRST => 1
+                        W_LEFT => 2
+                        W_RIGHT => 4
+                        W_BLANK => 8
+                        _ => 0
+                    }
+                    known = known && bit != 0
+                    rule.sides |= bit
+                }
+            }
+        }
+        if known {
+            r.pages.push(rule.clone())
+        } else {
+            let where_ = r.place(css, one.from)
+            notes.add(.Unsupported, "an @page rule with a selector that is not understood was left out", where_.0, where_.1)
+        }
+        if end >= head.to {
+            break
+        }
+        i = end + 1
+    }
+}
+
+/// `size`: one or two lengths, a name, `landscape`. The result is in pixels; `width` and `height` keep what they had for `auto`.
+pub fn read_page_size(css: Css, value: Span, mut width: f32, mut height: f32) -> bool {
+    let r = value
+    let w: f32 = 0.0
+    let h: f32 = 0.0
+    let turn: u32 = 0
+    while r.len() > 0 {
+        let word = read_word(css, mut r)
+        // millimetres and inches in pixels
+        let paper: (f32, f32) = match word {
+            0 => {
+                if w > 0.0 && h > 0.0 {
+                    return false
+                }
+                let v = read_length(css, mut r, Sizing {}, false) ?? -1.0
+                if v <= 0.0 {
+                    return false
+                }
+                if w == 0.0 { (v, 0.0) } else { (w, v) }
+            }
+            W_AUTO => (width, height)
+            W_LANDSCAPE | W_PORTRAIT => {
+                turn = word
+                (w, h)
+            }
+            W_A5 => (559.3701, 793.7008)
+            W_A4 => (793.7008, 1122.5197)
+            W_A3 => (1122.5197, 1587.4016)
+            W_B5 => (665.1968, 944.8819)
+            W_B4 => (944.8819, 1334.1732)
+            W_JIS_B5 => (687.8740, 971.3386)
+            W_JIS_B4 => (971.3386, 1375.7480)
+            W_LETTER => (816.0, 1056.0)
+            W_LEGAL => (816.0, 1344.0)
+            W_LEDGER => (1056.0, 1632.0)
+            _ => return false
+        }
+        w = paper.0
+        h = paper.1
+    }
+    if w == 0.0 {
+        w = width
+        h = height
+    } else if h == 0.0 {
+        h = w
+    }
+    if turn == W_LANDSCAPE && w < h || turn == W_PORTRAIT && w > h {
+        let k = w
+        w = h
+        h = k
+    }
+    width = w
+    height = h
+    true
+}
+
+// ---------------------------------------------------------------- conditions
+
+/// Dots for each pixel, as browsers tell it for print: 300 to the inch.
+const PAPER_RESOLUTION: f32 = 3.125
+
+/// Whether a list of media queries holds for a printed page of the size in `r`.
+pub fn Rules.media_holds(r: Rules, css: Css, list: Span) -> bool {
+    if list.from >= list.to {
+        return true
+    }
+    let i = list.from
+    while i < list.to {
+        let end = list_end(css, i, list.to)
+        if r.media_query(css, css.trimmed(Span { from: i, to: end })) {
+            return true
+        }
+        i = end + 1
+    }
+    false
+}
+
+priv fn Rules.media_query(r: Rules, css: Css, query: Span) -> bool {
+    let q = query
+    let not = false
+    if css.token(q.from).kind == .Ident && css.token(css.solid(q.from + 1, q.to)).kind == .Ident {
+        if read_word_if(css, mut q, W_NOT) {
+            not = true
+        } else {
+            let _ = read_word_if(css, mut q, W_ONLY)
+        }
+    }
+    let t = css.token(q.from)
+    if q.len() == 0 {
+        return false
+    }
+    let holds = true
+    if t.kind == .Ident && t.word != W_NOT {
+        holds = t.word == W_ALL || t.word == W_PRINT
+        q.from = css.solid(q.from + 1, q.to)
+        if q.len() > 0 {
+            if !read_word_if(css, mut q, W_AND) {
+                return false
+            }
+            holds = holds && (r.condition(css, q, 0) ?? false)
+        }
+        return holds != not
+    }
+    r.condition(css, q, 0) ?? false
+}
+
+/// `(...) and (...)`, `(...) or (...)`, `not (...)`. None for what is not understood, which holds in no case.
+priv fn Rules.condition(r: Rules, css: Css, range: Span, depth: u64) -> Option<bool> {
+    let q = range
+    if depth > DEEPEST_RULE {
+        return .None
+    }
+    if read_word_if(css, mut q, W_NOT) {
+        return .Some(!r.in_parens(css, mut q, depth)?)
+    }
+    let out = r.in_parens(css, mut q, depth)?
+    let join: u32 = 0
+    while q.len() > 0 {
+        let word = read_word(css, mut q)
+        if word != W_AND && word != W_OR || join != 0 && word != join {
+            return .None
+        }
+        join = word
+        let next = r.in_parens(css, mut q, depth)?
+        out = if word == W_AND { out && next } else { out || next }
+    }
+    .Some(out)
+}
+
+priv fn Rules.in_parens(r: Rules, css: Css, mut q: Span, depth: u64) -> Option<bool> {
+    if css.token(q.from).kind != .OpenParen || q.len() == 0 {
+        return .None
+    }
+    let inside = read_inside(css, mut q)
+    let t = css.token(inside.from)
+    if t.kind == .OpenParen || t.kind == .Ident && t.word == W_NOT {
+        return r.condition(css, inside, depth + 1)
+    }
+    r.feature(css, inside)
+}
+
+/// The value of a feature of the paper, in pixels where it is a length.
+priv fn Rules.feature_value(r: Rules, word: u32) -> Option<f32> {
+    match word {
+        W_WIDTH | W_DEVICE_WIDTH => .Some(r.media_width)
+        W_HEIGHT | W_DEVICE_HEIGHT => .Some(r.media_height)
+        W_ASPECT_RATIO | W_DEVICE_ASPECT_RATIO => .Some(r.media_width / r.media_height)
+        W_RESOLUTION | W_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION)
+        ATTR_COLOR => .Some(8.0)
+        W_MONOCHROME | W_COLOR_INDEX | W_GRID => .Some(0.0)
+        _ => .None
+    }
+}
+
+/// The number that a feature is compared with.
+priv fn read_feature_value(css: Css, mut v: Span) -> Option<f32> {
+    let t = css.token(v.from)
+    if t.kind == .Dimension && (t.word == W_DPI || t.word == W_DPCM || t.word == W_DPPX || t.word == ATTR_X) {
+        v.from = css.solid(v.from + 1, v.to)
+        return .Some(if t.word == W_DPI { t.num / 96.0 } else if t.word == W_DPCM { t.num / 37.795276 } else { t.num })
+    }
+    let a = read_amount(css, mut v, Sizing {})?
+    if a.kind == .Number && read_sign(css, mut v, '/') {
+        let b = read_number_value(css, mut v, Sizing {})?
+        return if b == 0.0 { .None } else { .Some(a.px / b) }
+    }
+    if a.percent || a.steps.len() > 0 { .None } else { .Some(a.px) }
+}
+
+/// `<`, `<=`, `>`, `>=` or `=` as -2, -1, 2, 1 and 0.
+priv fn read_comparison(css: Css, mut v: Span) -> Option<i32> {
+    let t = css.token(v.from)
+    if t.kind != .Delim || v.len() == 0 || t.flag != '<' && t.flag != '>' && t.flag != '=' {
+        return .None
+    }
+    let with = css.token(v.from + 1).kind == .Delim && css.token(v.from + 1).flag == '='
+    v.from = css.solid(v.from + if with && t.flag != '=' { 2 } else { 1 }, v.to)
+    .Some(if t.flag == '=' { 0 } else if t.flag == '<' { if with { -1 } else { -2 } } else if with { 1 } else { 2 })
+}
+
+priv fn compared(a: f32, how: i32, b: f32) -> bool {
+    match how {
+        -2 => a < b
+        -1 => a <= b
+        1 => a >= b
+        2 => a > b
+        _ => a == b
+    }
+}
+
+priv fn Rules.feature(r: Rules, css: Css, range: Span) -> Option<bool> {
+    let q = range
+    let t = css.token(q.from)
+    if t.kind != .Ident {
+        // `400px <= width <= 700px`
+        let low = read_feature_value(css, mut q)?
+        let how = read_comparison(css, mut q)?
+        let have = r.feature_value(read_word(css, mut q))?
+        let holds = compared(low, how, have)
+        if q.len() > 0 {
+            let how2 = read_comparison(css, mut q)?
+            holds = compared(have, how2, read_feature_value(css, mut q)?) && holds
+        }
+        return .Some(holds)
+    }
+    let name = read_word(css, mut q)
+    if q.len() == 0 {
+        // the feature by itself: whether it is there at all
+        return match name {
+            // nobody points at paper
+            W_HOVER | W_ANY_HOVER | W_POINTER | W_ANY_POINTER | W_PREFERS_REDUCED_MOTION | W_PREFERS_CONTRAST | W_SCRIPTING | W_UPDATE => .Some(false)
+            _ => .Some(r.feature_value(name)? != 0.0)
+        }
+    }
+    if css.token(q.from).kind != .Colon {
+        let have = r.feature_value(name)?
+        let how = read_comparison(css, mut q)?
+        return .Some(compared(have, how, read_feature_value(css, mut q)?))
+    }
+    q.from = css.solid(q.from + 1, q.to)
+    let word: u32 = if css.token(q.from).kind == .Ident { css.token(q.from).word } else { 0 }
+    match name {
+        W_ORIENTATION => .Some(word == if r.media_width > r.media_height { W_LANDSCAPE } else { W_PORTRAIT })
+        W_PREFERS_COLOR_SCHEME => .Some(word == W_LIGHT)
+        W_PREFERS_REDUCED_MOTION | W_PREFERS_CONTRAST | W_PREFERS_REDUCED_TRANSPARENCY | W_PREFERS_REDUCED_DATA => .Some(word == W_NO_PREFERENCE)
+        W_HOVER | W_ANY_HOVER | W_POINTER | W_ANY_POINTER | W_SCRIPTING | W_UPDATE | W_FORCED_COLORS | W_INVERTED_COLORS => .Some(word == W_NONE)
+        W_COLOR_GAMUT => .Some(word == W_SRGB)
+        W_DISPLAY_MODE => .Some(word == W_BROWSER)
+        W_MIN_WIDTH | W_MIN_DEVICE_WIDTH => .Some(r.media_width >= read_feature_value(css, mut q)?)
+        W_MAX_WIDTH | W_MAX_DEVICE_WIDTH => .Some(r.media_width <= read_feature_value(css, mut q)?)
+        W_MIN_HEIGHT | W_MIN_DEVICE_HEIGHT => .Some(r.media_height >= read_feature_value(css, mut q)?)
+        W_MAX_HEIGHT | W_MAX_DEVICE_HEIGHT => .Some(r.media_height <= read_feature_value(css, mut q)?)
+        W_MIN_ASPECT_RATIO => .Some(r.media_width / r.media_height >= read_feature_value(css, mut q)?)
+        W_MAX_ASPECT_RATIO => .Some(r.media_width / r.media_height <= read_feature_value(css, mut q)?)
+        W_MIN_RESOLUTION | W_MIN_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION >= read_feature_value(css, mut q)?)
+        W_MAX_RESOLUTION | W_MAX_DEVICE_PIXEL_RATIO => .Some(PAPER_RESOLUTION <= read_feature_value(css, mut q)?)
+        _ => .Some(r.feature_value(name)? == read_feature_value(css, mut q)?)
+    }
+}
+
+priv fn Rules.supports(mut r: Rules, mut css: Css, range: Span, mut atoms: Atoms, depth: u64) -> bool {
+    let q = range
+    if depth > DEEPEST_RULE || q.len() == 0 {
+        return false
+    }
+    if read_word_if(css, mut q, W_NOT) {
+        return !r.supports_one(mut css, mut q, mut atoms, depth)
+    }
+    let out = r.supports_one(mut css, mut q, mut atoms, depth)
+    while q.len() > 0 {
+        let word = read_word(css, mut q)
+        if word != W_AND && word != W_OR {
+            return false
+        }
+        let next = r.supports_one(mut css, mut q, mut atoms, depth)
+        out = if word == W_AND { out && next } else { out || next }
+    }
+    out
+}
+
+priv fn Rules.supports_one(mut r: Rules, mut css: Css, mut q: Span, mut atoms: Atoms, depth: u64) -> bool {
+    let t = css.token(q.from)
+    let bare = t.kind == .Ident
+    if t.kind == .Function {
+        let inside = read_inside(css, mut q)
+        if t.word == W_SELECTOR {
+            return r.selectors.read(css, inside, 0, false, false, false, mut atoms, 0).is_some()
+        }
+        return false
+    }
+    let inside = if bare { q } else { read_inside(css, mut q) }
+    let first = css.token(inside.from)
+    let colon = css.solid(inside.from + 1, inside.to)
+    if first.kind == .Ident && colon < inside.to && css.token(colon).kind == .Colon {
+        if bare {
+            q.from = q.to
+        }
+        let out: Vec<Decl> = []
+        r.declarer.read(mut css, inside.from, Span { from: colon + 1, to: inside.to }, false, mut atoms, mut out)
+        // what has no effect on paper is supported all the same
+        return if out.len() > 0 { out[0].how != .Unsupported } else { first.word >= HARMLESS_FIRST && first.word <= HARMLESS_LAST }
+    }
+    if bare { false } else { r.supports(mut css, inside, mut atoms, depth + 1) }
+}
