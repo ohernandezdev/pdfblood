@@ -35,6 +35,11 @@ WANT = {
     "timeline": ["Sixty years of a gate", "1966", "2022"],
     "modern-css": ["\u2713 "],
     "sheet-export": ["Budget 2027", "0044"],
+    "notion-export": ["Gate board", "Toggle"],
+    "shop-invoice": ["INVOICE 3-2-1", "GRAND TOTAL", "NOTICE:"],
+    "writer-export": ["Agreement", "Page two"],
+    "gdocs-export": ["Meeting notes", "\u25cf", "1. "],
+    "faded": ["plain faded red more under link", "half same quarter"],
     "vertical-heads": ["Vertical head", "Flex item", "end"],
 }
 

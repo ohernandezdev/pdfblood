@@ -31,6 +31,10 @@ pub struct Extra {
     counter_set: Span = Span {}
     lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
     line_bits: u8 = 0
+    /// Inline elements are painted in pieces, so their `opacity` goes into the colours: that of all inline elements around, and the
+    /// colour of the text without it, for boxes inside, which fade as a whole.
+    fade: f32 = 1.0
+    clear: u32 = BLACK
 }
 
 @derive(Copy)
@@ -804,6 +808,10 @@ pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Siz
     }
 }
 
+priv fn fade_color(color: u32, by: f32) -> u32 {
+    color & 0xffff_ff00 | std.f32.round((color & 255).to_f32() * by).to_u32()
+}
+
 priv fn as_block(display: Display) -> Display {
     match display {
         .Inline | .InlineBlock | .RowGroup | .HeaderGroup | .FooterGroup | .Row | .Cell | .Column | .ColumnGroup | .Caption => .Block
@@ -996,6 +1004,39 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
     if s.page == 0 {
         s.page = pstyle.page
     }
+    let faded = c.extras[parent.to_u64()].fade
+    let clear = d.text.color
+    if !svg && (faded < 1.0 || s.display == .Inline && d.ground.opacity < 1.0) {
+        // whether the colour is one of its own, not one that came faded from its parent
+        let own = c.stamps[W_COLOR.to_u64()] == c.stamp
+        if own {
+            let how = c.applied[c.winner[W_COLOR.to_u64()].to_u64() - 1].how
+            own = how != .Inherit && how != .Unset
+        }
+        if !own && faded < 1.0 {
+            clear = c.extras[parent.to_u64()].clear
+        }
+        if s.display == .Inline {
+            faded *= d.ground.opacity
+            d.text.color = fade_color(clear, faded)
+            d.ground.color = fade_color(d.ground.color, faded)
+            for k in 0..4 {
+                d.edge.color[k] = fade_color(d.edge.color[k], faded)
+            }
+            if d.line_color is .Some(v) {
+                d.line_color = .Some(fade_color(v, faded))
+            }
+        } else {
+            // a box of its own fades as a whole
+            d.text.color = clear
+            d.ground.opacity *= faded
+            d.touched |= TOUCHED_GROUND
+            faded = 1.0
+        }
+        d.touched |= TOUCHED_TEXT
+    } else {
+        faded = 1.0
+    }
     // ---- text
     if d.touched & TOUCHED_TEXT != 0 || d.text.line_height != c.styles.texts[pstyle.text.to_u64()].line_height {
         s.text = c.styles.texts.len().to_u32()
@@ -1103,7 +1144,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         s.svg = 0
     }
     c.styles.list.push(s)
-    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits })
+    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits, fade: faded, clear })
     c.styles.list.len().to_u32() - 1
 }
 
