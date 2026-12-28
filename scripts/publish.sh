@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Publishes a finished release, made by scripts/package.sh: on GitHub, npm, PyPI and in the Homebrew tap, in this order.
 #
-#   scripts/publish.sh --dry-run [RELEASE]     checks everything, says what it would do, and changes nothing
-#   scripts/publish.sh [RELEASE]               RELEASE is build/release when it is not given
+#   scripts/publish.sh --trusted [RELEASE]     GitHub and the tap only; .github/workflows/release.yml does npm and PyPI after that
+#   scripts/publish.sh [RELEASE]               all of it from here. RELEASE is build/release when it is not given
+#
+# With --dry-run before the others it checks everything, says what it would do, and changes nothing.
 #
 # It asks for the version, once, before anything goes out. After that only npm (the second factor, in the browser or as a code) and
 # twine (the PyPI token, which is typed at its prompt, is not shown, and goes into no file, argument or log) ask for something.
@@ -12,7 +14,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dry=
+trusted=
 [ "${1:-}" != --dry-run ] || { dry=1; shift; }
+[ "${1:-}" != --trusted ] || { trusted=1; shift; }
 release=$(cd "${1:-build/release}" && pwd)
 repository=ohernandezdev/pdfblood
 twine=twine==7.0.0
@@ -38,36 +42,26 @@ case $address in *@users.noreply.github.com) ;; *) stop "the author of $commit h
 tagged=$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)
 [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || stop "the tag v$version is there already, on another commit: $tagged"
 gh auth status > /dev/null 2>&1 || stop "log in first: gh auth login"
-if ! npm whoami > /dev/null 2>&1; then
+# The workflow runs what the tag holds, so nobody may move it. A token that may not ask gets no answer; the release is looked at below
+if [ -n "$trusted" ] && [ "$(gh api "repos/$repository/immutable-releases" --jq .enabled 2> /dev/null || true)" = false ]; then
+  [ -n "$dry" ] || stop "releases can still be changed: enable release immutability first, as docs/releasing.md says"
+  echo "NOT YET: releases can still be changed; enable release immutability first"
+fi
+if [ -z "$trusted" ] && ! npm whoami > /dev/null 2>&1; then
   [ -n "$dry" ] || stop "log in first: npm login"
   echo "NOT YET: npm is not logged in; run npm login first"
 fi
 
-# npm: what is out of a version, as a checksum. Nothing when it is not there; any other trouble stops here.
-on_npm() { # NAME
-  local answer
-  if answer=$(npm view "$1@$version" dist.integrity --prefer-online --loglevel error 2>&1); then echo "$answer"; return; fi
-  case $answer in *E404*) ;; *) stop "cannot ask npm about $1:" "$answer" ;; esac
-}
-sum_of() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"; }
-names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 @ohernandezdev/pdfblood-win32-x64 pdfblood)
-# the file that npm pack makes of a package
-file_of() { local name=${1#@}; echo "$release/npm/${name//\//-}-$version.tgz"; }
-missing=()
-for name in "${names[@]}"; do
-  out=$(on_npm "$name")
-  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$(file_of "$name")")" ]; then
-    stop "npm has another $name $version than this release: do not go on"
-  fi
-done
-echo "npm: ${#missing[@]} of ${#names[@]} packages are to go out"
-# PyPI: prints the files that are not out; stops when one is another
-to_pypi() { python3 -I scripts/package_files.py pypi "$release"; }
-wheels=$(to_pypi)
-echo "PyPI: $(grep -c . <<< "$wheels" || true) of $(find "$release/pypi" -type f | wc -l) files are to go out"
+# What npm and PyPI do not have. These stop when something else is out under one of our names
+npm_files=$(python3 -I scripts/package_files.py npm "$release")
+echo "npm: $(grep -c . <<< "$npm_files" || true) of $(find "$release/npm" -type f | wc -l) packages are to go out"
+pypi_files=$(python3 -I scripts/package_files.py pypi "$release")
+echo "PyPI: $(grep -c . <<< "$pypi_files" || true) of $(find "$release/pypi" -type f | wc -l) files are to go out"
+where="on GitHub, npm, PyPI and in the Homebrew tap"
+[ -z "$trusted" ] || where="on GitHub and in the Homebrew tap"
 
 if [ -z "$dry" ]; then
-  printf '\nThis publishes version %s on GitHub, npm, PyPI and in the Homebrew tap. A version cannot be taken back.\nType the version to go on: ' "$version"
+  printf '\nThis publishes version %s %s. A version cannot be taken back.\nType the version to go on: ' "$version" "$where"
   read -r answer
   [ "$answer" = "$version" ] || stop "nothing was published"
 fi
@@ -90,22 +84,29 @@ if [ -z "$dry" ]; then
   rm -f "${TMPDIR:-/tmp}/pdfblood-assets.$$"
 fi
 if [ "$state" = true ]; then run gh release edit "v$version" --repo $repository --draft=false --latest; else echo "the release v$version is out already, with these files"; fi
+if [ -n "$trusted" ] && [ -z "$dry" ]; then
+  [ "$(gh release view "v$version" --repo $repository --json isImmutable --jq .isImmutable)" = true ] || stop "the release v$version can still be changed: do not start the workflow, and run this without --trusted"
+  [ "$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)" = "$commit" ] || stop "the tag v$version is not on $commit: do not start the workflow"
+fi
 
-# ---- npm: the packages with the programs before the one that asks for them ----
-step "npm"
-[ ${#missing[@]} -gt 0 ] || echo "all packages are out already"
-for name in ${missing[@]+"${missing[@]}"}; do
-  run npm publish "$(file_of "$name")" --access public || stop "npm did not take $name. Run this again to go on from here"
-done
+if [ -z "$trusted" ]; then
+  # ---- npm: the packages with the programs before the one that asks for them ----
+  step "npm"
+  [ -n "$npm_files" ] || echo "all packages are out already"
+  mapfile -t files < <(printf '%s' "$npm_files")
+  for file in ${files[@]+"${files[@]}"}; do
+    run npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
+  done
 
-# ---- PyPI ----
-step "PyPI"
-if [ -z "$wheels" ]; then echo "all files are out already"; else
-  echo "twine asks for a password or an API token now: paste the token of PyPI. It is not shown, and is not kept"
-  mapfile -t files <<< "$wheels"
-  # no settings from files, the keyring or the environment: the token comes from the prompt and from nowhere else
-  run env -u TWINE_PASSWORD -u TWINE_USERNAME -u TWINE_REPOSITORY -u TWINE_REPOSITORY_URL PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring \
-    uvx --quiet "$twine" upload --config-file /dev/null --username __token__ "${files[@]}" || stop "PyPI did not take all files. Run this again to go on from here"
+  # ---- PyPI ----
+  step "PyPI"
+  if [ -z "$pypi_files" ]; then echo "all files are out already"; else
+    echo "twine asks for a password or an API token now: paste the token of PyPI. It is not shown, and is not kept"
+    mapfile -t files <<< "$pypi_files"
+    # no settings from files, the keyring or the environment: the token comes from the prompt and from nowhere else
+    run env -u TWINE_PASSWORD -u TWINE_USERNAME -u TWINE_REPOSITORY -u TWINE_REPOSITORY_URL PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring \
+      uvx --quiet "$twine" upload --config-file /dev/null --username __token__ "${files[@]}" || stop "PyPI did not take all files. Run this again to go on from here"
+  fi
 fi
 
 # ---- The Homebrew tap ----
@@ -124,6 +125,15 @@ else
     git -C "$tap" push --quiet
     echo "the tap has the formula of $version"
   fi
+fi
+
+if [ -n "$trusted" ]; then
+  step "npm and PyPI: now in the browser"
+  echo "https://github.com/$repository/actions/workflows/release.yml"
+  echo "Run workflow, from the tag v$version, with Publish ticked. Approve it only when its summary shows this checksum:"
+  sha256sum < "$release/github/SHA256SUMS" | cut -c 1-64
+  echo "On npmjs.com approve only what has these SHASUMs, and reject anything else:"
+  (cd "$release/npm" && sha1sum -- *.tgz)
 fi
 
 step "By hand, when you like"

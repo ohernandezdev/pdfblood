@@ -14,22 +14,55 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE scripts/package.sh
    scripts/package_test.sh                # clean Ubuntu, Debian, Alpine and Fedora; again with --arch arm64
    scripts/package_test_brew.sh           # Homebrew in its container
-   scripts/publish.sh --dry-run           # checks the release and the accounts, and says what would go out
-   scripts/publish.sh
+   scripts/publish.sh --dry-run --trusted # checks the release and the accounts, and says what would go out
+   scripts/publish.sh --trusted           # GitHub and Homebrew; it ends with a link and checksums
    ```
 
-4. **winget:** `wingetcreate submit build/release/winget` on Windows, or a pull request to `microsoft/winget-pkgs` that puts the
+4. **npm and PyPI, in the browser:** open the [release workflow](https://github.com/ohernandezdev/pdfblood/actions/workflows/release.yml)
+   and press *Run workflow*. Choose the tag of the version under *Use workflow from*, tick *Publish*, and start it. Without the tick it
+   is a dry run.
+   - When the first job is done, its summary shows a checksum. If it is the one that `publish.sh` printed, press *Review deployments*,
+     choose `release`, and *Approve and deploy*. Then PyPI gets the version. Reject any run that you did not start.
+   - npm has the five packages staged, which nobody can install yet. On npmjs.com open *Staged Packages* in your account.
+     Approve only what has the SHASUM that `publish.sh` printed: the four with the programs first, then `pdfblood`. Reject anything else. Each approval, or each batch where npm offers batches, asks for the second factor.
+   - `scripts/publish.sh --dry-run` now has to say `0 of 5` for both: it compares what is out with the files here.
+5. **winget:** `wingetcreate submit build/release/winget` on Windows, or a pull request to `microsoft/winget-pkgs` that puts the
    three files in `manifests/o/ohernandezdev/pdfblood/VERSION/`. Microsoft tests and merges it, usually within days.
-5. **Scoop:** put the file of `build/release/scoop` in `bucket/` of the bucket's repository.
+6. **Scoop:** put the file of `build/release/scoop` in `bucket/` of the bucket's repository.
+
+### What the workflow does
+
+`.github/workflows/release.yml` runs `scripts/trusted.sh`. It builds nothing and holds no secret: npm and PyPI trust the workflow
+itself. It starts by hand only, from the tag of a release.
+
+| Job | What it does | What it may do |
+|---|---|---|
+| check | downloads the release, compares it with `SHA256SUMS`, with the commit of the tag and with what npm and PyPI have; the commit has to be on `main`, and the environment `release` has to ask for an approval | read the repository |
+| npm | waits for the approval; stages what npm does not have | read the repository; show npm which workflow it is |
+| pypi | waits for the same approval; uploads what PyPI does not have | read the repository; show PyPI which workflow it is |
+
+- **What the check proves:** that the packages are what the commit makes of the programs in the archives, file by file, with nothing added.
+  It cannot prove that the programs were built from that commit. Only the checksum in the summary ties them to the files that you tested.
+- **After a stop:** press *Re-run failed jobs*, or start it again. It sends only what is missing. A package that is staged already is
+  refused: approve or reject it on npmjs.com.
+- **No provenance on npm:** npm would show the workflow as the place where the packages were built, and they were built elsewhere. PyPI's
+  attestations stay on: they say only that this workflow uploaded the files.
+- **Everything it runs is fixed by its content:** the one action by its commit, Node and PyPI's uploader by their checksums. To renew
+  them, change them in the workflow and in `scripts/trusted.sh`.
+- **To try a change of it:** `scripts/package_test_trusted.sh` runs its steps here against stand-ins for GitHub, npm and PyPI. Then
+  `actionlint` and `zizmor --persona auditor .github/workflows/release.yml`.
+- **Cost:** nothing, as GitHub's standard runners are free for public repositories. Each job stops after ten minutes at most.
 
 ### What `publish.sh` does
+
+It is also the second way, for when the workflow cannot be used: without `--trusted` it publishes on npm and PyPI from here as well.
 
 | Step | What goes out | What it asks | When it stops there |
 |---|---|---|---|
 | Checks | nothing | the version, typed once | nothing has happened |
 | GitHub | the tag and the release, with all files; a draft until every checksum on GitHub is right | nothing | at most a draft, which nobody else sees |
-| npm | the four packages with the programs, then `pdfblood` | the second factor, up to five times; npm's page offers not to ask again for some minutes | `npm install pdfblood` still gives the last version |
-| PyPI | four wheels, then the source package | the API token | `pip` gives the new version where its wheel is out, and the last one elsewhere |
+| npm (not with `--trusted`) | the four packages with the programs, then `pdfblood` | the second factor, up to five times; npm's page offers not to ask again for some minutes | `npm install pdfblood` still gives the last version |
+| PyPI (not with `--trusted`) | four wheels, then the source package | the API token | `pip` gives the new version where its wheel is out, and the last one elsewhere |
 | Homebrew | the formula, as a commit in the tap | nothing | `brew` still gives the last version |
 
 Run it again after a stop: it compares what is out with the files of the release, sends what is missing, and asks for no token when
@@ -43,12 +76,73 @@ told to look into no settings and no keyring. Do not put it into a command or an
 
 | Place | What the owner has to do |
 |---|---|
-| GitHub | nothing: `gh` is logged in. Releases without files stay as they are; `install.sh` works from the first one with files |
-| npm | nothing new: the four packages `pdfblood-linux-x64`, `pdfblood-linux-arm64`, `pdfblood-darwin-arm64` and `@ohernandezdev/pdfblood-win32-x64` are made by the first `npm publish`. The one for Windows is in the owner's scope, because npm refused `pdfblood-win32-x64` as spam. Each of the five publications asks for the second factor; npm's page offers to not ask again for some minutes |
-| PyPI | an account with a second factor, and an API token for the whole account for the first upload; after that, one for the project `pdfblood` alone |
+| GitHub | `gh` logged in, and the settings below |
+| npm and PyPI | the trust in the workflow, below. The package for Windows is in the owner's scope, because npm refused `pdfblood-win32-x64` as spam |
 | Homebrew | nothing: the tap `ohernandezdev/homebrew-tap` exists |
 | Scoop | a public repository `ohernandezdev/scoop-bucket` with a folder `bucket/` |
 | winget | a GitHub account, and Microsoft's contributor agreement, which a bot asks for in the first pull request |
+
+### The trust in the workflow
+
+First merge the workflow to `main`. Do the part of GitHub at any time, and the parts of npm and PyPI **on the day of a release**: npm forgets a
+new trust that has not published within two days.
+
+**1. GitHub**, in the settings of the repository:
+
+1. [Environments](https://github.com/ohernandezdev/pdfblood/settings/environments), *New environment*, name `release`, *Configure environment*.
+   - Tick *Required reviewers*, and add `ohernandezdev`. Leave *Prevent self-review* off, or you cannot approve your own releases.
+   - Untick *Allow administrators to bypass configured protection rules*. Press *Save protection rules*.
+   - *Deployment branches and tags*: *Selected branches and tags*, *Add deployment branch or tag rule*, ref type *Tag*, pattern `v*`.
+2. [General](https://github.com/ohernandezdev/pdfblood/settings), section *Releases*: tick *Enable release immutability*. From then on
+   nobody can change the files or the tag of a new release, and GitHub signs which files it had. `publish.sh --trusted` insists on it:
+   the workflow runs what the tag holds, so a tag that can be moved could bring other steps.
+3. [Actions, General](https://github.com/ohernandezdev/pdfblood/settings/actions): *Allow ohernandezdev, and select non-ohernandezdev, actions
+   and reusable workflows*, tick *Allow actions created by GitHub* and *Require actions to be pinned to a full-length commit SHA*. *Save*.
+
+**2. npm**, once for each of the five packages:
+[pdfblood](https://www.npmjs.com/package/pdfblood),
+[pdfblood-linux-x64](https://www.npmjs.com/package/pdfblood-linux-x64),
+[pdfblood-linux-arm64](https://www.npmjs.com/package/pdfblood-linux-arm64),
+[pdfblood-darwin-arm64](https://www.npmjs.com/package/pdfblood-darwin-arm64) and
+[@ohernandezdev/pdfblood-win32-x64](https://www.npmjs.com/package/@ohernandezdev/pdfblood-win32-x64).
+Open it, *Settings*, *Trusted publishing*, *GitHub Actions*, and type:
+
+| Field | Value |
+|---|---|
+| Organization or user | `ohernandezdev` |
+| Repository | `pdfblood` |
+| Workflow filename | `release.yml` |
+| Environment name | `release` |
+| Allowed actions | leave `npm publish` and `npm dist-tag` off: staging is always allowed |
+
+Or all five from a terminal, with one second factor when you let npm's page skip it for five minutes:
+
+```sh
+npm login
+for name in pdfblood pdfblood-{linux-x64,linux-arm64,darwin-arm64} @ohernandezdev/pdfblood-win32-x64; do
+  npm trust github "$name" --repo ohernandezdev/pdfblood --file release.yml --env release --allow-stage-publish --yes
+  sleep 2
+done
+```
+
+npm does not check what was typed; a mistake shows when the workflow runs. A trust cannot be changed, only deleted and made again.
+
+**3. PyPI:** open [your projects](https://pypi.org/manage/projects/), *Manage* beside pdfblood, *Publishing*, *GitHub*, and type owner
+`ohernandezdev`, repository name `pdfblood`, workflow name `release.yml`, environment name `release`. Press *Add*.
+
+**4. After the first release that went out this way:**
+
+1. On npm, for each package: *Settings*, *Publishing access*, *Require two-factor authentication and disallow tokens*. `publish.sh` still works.
+2. On PyPI, delete the [API tokens](https://pypi.org/manage/account/token/). The second way then needs a new one.
+
+### Who can publish
+
+The approval on npmjs.com needs the owner's second factor. The approval on GitHub does not: a classic token with the scope `repo`, which is
+what `gh auth login` gives, can approve a run and change the environment. So somebody with that token can publish on PyPI. On npm they can
+only stage something, and wait for the owner to approve it without comparing the SHASUM.
+To close this, give `gh` a fine-grained token (GitHub's *Settings*, *Developer settings*) for `pdfblood` and `homebrew-tap`,
+with *Contents*, *Workflows*, *Actions* and *Pull requests* to read and write, and without *Deployments* and *Administration*. Then
+approve in a browser on another device.
 
 ## Tests that need Windows
 

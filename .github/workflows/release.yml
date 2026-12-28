@@ -1,0 +1,79 @@
+# Publishes a finished GitHub release on npm and PyPI, which trust this file, by this name, in the environment `release`. The owner
+# starts it by hand from the tag of the release. docs/releasing.md says how, and what has to be set once.
+#
+# It builds nothing and holds no secret. What it does is in scripts/trusted.sh. No text from outside gets into a command here, no
+# files go from one job to another, and there is no cache: each job downloads the release and compares it with what was checked.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish. Without this everything is checked and nothing goes out
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare the release with its commit
+    if: github.repository == 'ohernandezdev/pdfblood' && github.triggering_actor == 'ohernandezdev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # to check out
+      actions: read # to see that the environment asks for an approval
+    outputs:
+      sums: ${{ steps.check.outputs.sums }}
+      npm: ${{ steps.check.outputs.npm }}
+      pypi: ${{ steps.check.outputs.pypi }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to see that the tag is on main
+      - id: check
+        run: scripts/trusted.sh check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  npm:
+    name: Stage on npm
+    needs: check
+    if: inputs.publish && needs.check.outputs.npm != '0' && github.triggering_actor == 'ohernandezdev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release # waits here for the owner
+    permissions:
+      contents: read # to check out
+      id-token: write # to show npm which workflow this is
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/trusted.sh npm "$SUMS"
+        env:
+          SUMS: ${{ needs.check.outputs.sums }}
+
+  pypi:
+    name: Upload to PyPI
+    needs: check
+    if: inputs.publish && needs.check.outputs.pypi != '0' && github.triggering_actor == 'ohernandezdev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release # one approval is for both jobs
+    permissions:
+      contents: read # to check out
+      id-token: write # to show PyPI which workflow this is
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/trusted.sh pypi "$SUMS"
+        env:
+          SUMS: ${{ needs.check.outputs.sums }}
