@@ -71,6 +71,22 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     ReadyPage { doc, styles, images, loader, fonts, info }
 }
 
+/// The margin of 0.4 inches that browsers print with when nobody says another one.
+const USUAL_MARGIN: f32 = 38.4
+
+/// What media queries take for the width or the height of the page: browsers count in whole points, the paper rounded up and each
+/// margin down, so that A4 with the usual margins is 720 pixels wide.
+priv fn printed_length(paper: f32, before: f32, after: f32) -> f32 {
+    let points = std.f32.ceil(paper * 0.75 - 0.001) - std.f32.floor(before * 0.75 + 0.001) - std.f32.floor(after * 0.75 + 0.001)
+    std.f32.max(points / 0.75, 1.0)
+}
+
+test "the width that media queries see" {
+    assert printed_length(793.7008, 38.4, 38.4) == 720.0
+    assert printed_length(600.0, 40.0, 40.0) == 520.0
+    assert printed_length(793.7008, 75.59, 75.59) > 645.3 && printed_length(793.7008, 75.59, 75.59) < 645.4
+}
+
 /// Reads the default sheet and those of the page.
 priv fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) -> Rules needs { std.sys.Fs } {
     let rules = Rules.new(doc.quirks)
@@ -80,10 +96,10 @@ priv fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader
     rules.paper_margin = options.margin
     rules.margin_fixed = options.fixed_margin
     // Media queries see the paper that is chosen for printing, less the margins that are; what `@page` says comes too late, as in browsers.
-    let around = options.margin
-    rules.media_width = std.f32.max(options.width - around[1] - around[3], 1.0)
+    let around = if options.fixed_margin { options.margin } else { [USUAL_MARGIN, USUAL_MARGIN, USUAL_MARGIN, USUAL_MARGIN] }
+    rules.media_width = printed_length(options.width, around[1], around[3])
+    rules.media_height = printed_length(options.height, around[0], around[2])
     rules.zoom = options.zoom
-    rules.media_height = std.f32.max(options.height - around[0] - around[2], 1.0)
     rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
     if doc.quirks {
         rules.add_sheet(QUIRKS_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
