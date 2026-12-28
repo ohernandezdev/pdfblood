@@ -125,9 +125,9 @@ priv fn probe_page(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
         styles.texts[0].slope = .Italic
     }
     let fonts = pdfblood.html.Fonts.new()
-    let loader = pdfblood.html.Loader {}
+    let loader = pdfblood.html.Loader { known: Map.new() }
     let notes = pdfblood.html.Notes {}
-    fonts.prepare(doc, styles, loader, mut notes)
+    fonts.prepare(doc, styles)
     let pages = pdfblood.html.Pages {}
     let y: f32 = 76.0
     let at: u64 = 0
@@ -195,9 +195,31 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         }
         return 0
     }
+    if args[0] == "html" && args.len() >= 3 {
+        // html PAGE OUT: the whole way, with the time of each step
+        let start = std.perf.now_ns()
+        let .Ok(text) = try std.sys.Fs.read(args[1]) else { return 1 }
+        let notes = pdfblood.html.Notes {}
+        let folder = std.path.parent(args[1]) ?? "."
+        let ready = pdfblood.html.prepare(text, pdfblood.html.PageOptions { folder }, mut notes)
+        ready.fonts.prepare(ready.doc, ready.styles)
+        let styled = std.perf.now_ns()
+        let pages = pdfblood.html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
+        let laid = std.perf.now_ns()
+        let (w, root, info) = pdfblood.html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+        w.finish(root, info, [])
+        let file = w.into_bytes([])
+        let painted = std.perf.now_ns()
+        let wrote = try std.sys.Fs.write_atomic(args[2], file)
+        for m in notes.list {
+            std.sys.Stdio.eprintln("${m.text} (line ${m.line})")
+        }
+        std.sys.Stdio.eprintln("${pages.pages.len()} pages, ${file.len()} bytes; styled ${(styled - start) / 1000} us, laid out ${(laid - styled) / 1000} us, painted ${(painted - laid) / 1000} us")
+        return if wrote.is_ok() { 0 } else { 1 }
+    }
     if args[0] == "image" && args.len() >= 3 {
         // image OUT FILE...: each picture on a page of its own size
-        let loader = pdfblood.html.Loader {}
+        let loader = pdfblood.html.Loader { known: Map.new() }
         let images = pdfblood.html.Images {}
         let notes = pdfblood.html.Notes {}
         let pages = pdfblood.html.Pages {}
@@ -226,7 +248,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if args[0] == "find" {
         // find FAMILY: its faces, and how long each step took
         let start = std.perf.now_ns()
-        let store = pdfblood.fonts.FontStore {}
+        let store = pdfblood.fonts.FontStore { folders: pdfblood.fonts.font_folders() }
         store.list()
         let listed = std.perf.now_ns()
         let found: Vec<u32> = []
@@ -257,9 +279,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         }
         styles.families = [pdfblood.html.Family { names }]
         let fonts = pdfblood.html.Fonts.new()
-        let loader = pdfblood.html.Loader {}
+        let loader = pdfblood.html.Loader { known: Map.new() }
         let notes = pdfblood.html.Notes {}
-        fonts.prepare(doc, styles, loader, mut notes)
+        fonts.prepare(doc, styles)
         let metrics = fonts.metrics(styles, 0)
         let ready = std.perf.now_ns()
         let n = text.len().to_u32()

@@ -34,29 +34,40 @@ pub struct Fonts {
 /// Finds out where fonts are; opens none.
 pub fn Fonts.new() -> Fonts needs { std.sys.Fs, std.sys.Env } {
     Fonts {
-        set: pdfblood.fonts.FontSet.new(),
+        set: pdfblood.fonts.FontSet.new(pdfblood.fonts.font_folders()),
         shaper: pdfblood.fonts.Shaper.new(),
         break_space: pdfblood.BreakSpace.new(),
         bidi: pdfblood.BidiSpace.new(),
     }
 }
 
-/// Takes in what the document says of fonts: names of families and languages, and the fonts it brings. To be called once
-/// between the cascade and layout.
-pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles, loader: Loader, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
-    f.families.clear()
-    for family in styles.families {
-        let names: Vec<str> = []
-        for n in family.names {
-            let plain = pdfblood.fonts.plain_name(std.bytes.of_str(n.name))
-            // "serif" in quotes is a font of that name, not the kind
-            names.push(if n.generic { plain } else if generic_name(plain) { "$plain in quotes" } else { plain })
+/// Takes in the fonts that the page brings with `@font-face`. One that no text asks for is never opened.
+pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut notes: Notes) {
+    for face in faces {
+        let sources: Vec<pdfblood.fonts.GivenSource> = []
+        for source in face.sources {
+            if source.local.len() > 0 {
+                sources.push(pdfblood.fonts.GivenSource { local: source.local.clone() })
+            } else if source.resource != 0 {
+                sources.push(pdfblood.fonts.GivenSource { name: loader.name(source.resource).to_owned(), bytes: loader.bytes(source.resource).to_vec() })
+            }
         }
-        f.families.push(names)
+        f.set.given.push(pdfblood.fonts.Given {
+            family: plain_family(FamilyName { name: face.family.clone() }),
+            weight_low: face.weight_low.to_u32(),
+            weight_high: face.weight_high.to_u32(),
+            stretch_low: face.stretch_low.to_u32(),
+            stretch_high: face.stretch_high.to_u32(),
+            italic: face.slope != .Normal,
+            ranges: face.ranges.clone(),
+            sources,
+            line: face.line,
+        })
     }
-    f.choices.clear()
-    f.languages.clear()
-    let asked: Vec<str> = []
+}
+
+/// Learns the names of the languages of the page. To be called once between the cascade and layout.
+pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles) {
     for t in styles.texts {
         let known = false
         for (atom, _) in f.languages {
@@ -66,56 +77,14 @@ pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles, loader: Loader, mut
             f.languages.push((t.lang, pdfblood.fonts.language_tags(doc.atoms.name(t.lang))))
         }
     }
-    for list in f.families {
-        for n in list {
-            if !asked.contains(n) {
-                asked.push(n.clone())
-            }
-        }
-    }
-    for face in styles.faces {
-        let family = pdfblood.fonts.plain_name(std.bytes.of_str(face.family))
-        // a font that no style names is not opened
-        if asked.contains(family) {
-            f.take_face(face, family, loader, mut notes)
-        }
-    }
 }
 
-priv fn generic_name(name: str) -> bool {
-    name == "serif" || name == "sansserif" || name == "monospace" || name == "cursive" || name == "fantasy" || name == "math" || name == "emoji"
-}
-
-/// Opens the first source of an `@font-face` that works.
-priv fn Fonts.take_face(mut f: Fonts, face: FontFace, family: str, loader: Loader, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
-    for source in face.sources {
-        let font: u32 = 0
-        if source.local.len() > 0 {
-            font = f.set.local_font(source.local) ?? 0
-        } else if source.resource != 0 {
-            let bytes = loader.bytes(source.resource)
-            if pdfblood.fonts.open_given(bytes) is .Some(open) {
-                f.set.open.push(open)
-                font = (f.set.open.len() - 1).to_u32()
-            } else {
-                let why = if pdfblood.fonts.u32_at(bytes, 0) == pdfblood.fonts.tag("wOF2") { "is WOFF2, which is not supported" } else { "is damaged or not a font" }
-                notes.add(.Lost, "the font ${loader.name(source.resource)} $why", "", face.line)
-            }
-        }
-        if font != 0 {
-            f.set.given.push(pdfblood.fonts.Given {
-                family: family.clone(),
-                weight_low: face.weight_low.to_u32(),
-                weight_high: face.weight_high.to_u32(),
-                stretch_low: face.stretch_low.to_u32(),
-                stretch_high: face.stretch_high.to_u32(),
-                italic: face.slope != .Normal,
-                ranges: face.ranges.clone(),
-                font,
-            })
-            return
-        }
-    }
+/// The name by which a family is looked up.
+priv fn plain_family(n: FamilyName) -> str {
+    let plain = pdfblood.fonts.plain_name(std.bytes.of_str(n.name))
+    let kind = plain == "serif" || plain == "sansserif" || plain == "monospace" || plain == "cursive" || plain == "fantasy" || plain == "math" || plain == "emoji"
+    // "serif" in quotes is a font of that name, not the kind
+    if kind && !n.generic { "$plain in quotes" } else { plain }
 }
 
 /// The choice of fonts for a TextStyle.
@@ -127,14 +96,20 @@ priv fn Fonts.choice(mut f: Fonts, styles: Styles, text: u32) -> u32 {
     if f.choices[i] == 0 {
         let t = styles.texts[i]
         let wish = pdfblood.fonts.Wish { weight: t.weight.to_u32(), stretch: t.stretch.to_u32(), italic: t.slope != .Normal }
-        let none: Vec<str> = []
-        let k = t.family.to_u64()
-        f.choices[i] = 1 + if k < f.families.len() { f.set.choose(f.families[k], wish) } else { f.set.choose(none, wish) }
+        // the cascade adds families as it goes
+        while f.families.len() < styles.families.len() {
+            let names: Vec<str> = []
+            for n in styles.families[f.families.len()].names {
+                names.push(plain_family(n))
+            }
+            f.families.push(names)
+        }
+        f.choices[i] = 1 + f.set.choose(f.families[t.family.to_u64()], wish)
     }
     f.choices[i] - 1
 }
 
-priv fn Fonts.main(mut f: Fonts, choice: u32) -> pdfblood.fonts.FontUse needs { std.sys.Fs, std.sys.Env } {
+priv fn Fonts.main(mut f: Fonts, choice: u32) -> pdfblood.fonts.FontUse needs { std.sys.Fs } {
     for (c, use) in f.mains {
         if c == choice {
             return use
@@ -143,10 +118,6 @@ priv fn Fonts.main(mut f: Fonts, choice: u32) -> pdfblood.fonts.FontUse needs { 
     let use = f.set.main_font(choice)
     f.mains.push((choice, use))
     use
-}
-
-/// Takes the `@font-face` rules that the page uses, with their files loaded, before any other question is asked.
-pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut notes: Notes) {
 }
 
 /// Measures of the first font of a style that exists, in pixels at its size. All are positive but for `line_gap`, which can be 0.
@@ -166,7 +137,7 @@ pub struct FontMetrics {
     strike_thickness: f32
 }
 
-pub fn Fonts.metrics(mut f: Fonts, styles: Styles, text: u32) -> FontMetrics needs { std.sys.Fs, std.sys.Env } {
+pub fn Fonts.metrics(mut f: Fonts, styles: Styles, text: u32) -> FontMetrics needs { std.sys.Fs } {
     let size = styles.texts[text.to_u64()].size
     let choice = f.choice(styles, text)
     let use = f.main(choice)
@@ -236,7 +207,7 @@ pub const BREAK_CHARACTER: u8 = 8
 /// The caller has collapsed white space, applied `transform_text`, put U+FFFC in the place of every inline box that is not
 /// text, and the control characters of `unicode-bidi` where they are needed. Breaks follow `white-space`, `word-break` and
 /// `line-break` of the styles; `nowrap` pieces have none inside. Control characters get glyphs with no width.
-pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], base: BaseDirection, mut breaks: Vec<u8>, mut notes: Notes) -> bool needs { std.sys.Fs, std.sys.Env } {
+pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], base: BaseDirection, mut breaks: Vec<u8>, mut notes: Notes) -> bool needs { std.sys.Fs } {
     f.read_text(pages.text.view_of()[from.to_u64()..to.to_u64()], from, spans)
     let n = f.chars.len()
     let rtl = false
@@ -434,7 +405,7 @@ priv fn joins_before(a: u32, c: u32) -> bool {
 }
 
 /// Chooses a font for every character: that of its style when it can, for a mark that of its letter.
-priv fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs { std.sys.Fs, std.sys.Env } {
+priv fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs { std.sys.Fs } {
     f.uses.clear()
     let n = f.chars.len()
     let span: u32 = 0xffffffff
@@ -504,7 +475,7 @@ priv fn has_or_makes(set: pdfblood.fonts.FontSet, font: u32, c: u32) -> bool {
 }
 
 /// Shapes the characters `i..j`, which have one style, font, script and level, and appends their run. `scale` makes them smaller.
-priv fn Fonts.shape_piece(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64, j: u64, end: u32, text: u32, empty: bool, scale: f32) needs { std.sys.Fs, std.sys.Env } {
+priv fn Fonts.shape_piece(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64, j: u64, end: u32, text: u32, empty: bool, scale: f32) needs { std.sys.Fs } {
     let style = styles.texts[text.to_u64()]
     if style.caps != .Normal && !empty && scale == 1.0 && f.make_small_caps(styles, mut pages, i, j, end, text) {
         return
@@ -586,7 +557,7 @@ priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, 
 }
 
 /// Small capitals of a font that has none: capitals at seven tenths of the size, as browsers make them. False when the font has its own.
-priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64, j: u64, end: u32, text: u32) -> bool needs { std.sys.Fs, std.sys.Env } {
+priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64, j: u64, end: u32, text: u32) -> bool needs { std.sys.Fs } {
     let k = f.uses[i].font.to_u64()
     if f.set.open[k].layout.has_feature(f.set.open[k].data, f.scripts[i], 0x736d6370) {
         return false
@@ -623,6 +594,10 @@ priv fn one_upper(c: u32) -> u32 {
 }
 
 priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
+    for (why, line) in f.set.failures {
+        notes.add(.Lost, why, "", line)
+    }
+    f.set.failures.clear()
     if f.set.missing.len() == 0 {
         return
     }
@@ -636,7 +611,7 @@ priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
 
 /// Shapes `from..to` of a run by itself, where a line ends inside a ligature or a joined word, and appends it as a new run.
 /// Returns the index of that run. With `hyphen`, a hyphen follows.
-pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32, from: u32, to: u32, hyphen: bool) -> u32 needs { std.sys.Fs, std.sys.Env } {
+pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32, from: u32, to: u32, hyphen: bool) -> u32 needs { std.sys.Fs } {
     let r = pages.runs[run.to_u64()]
     let style = styles.texts[r.text.to_u64()]
     let first = pages.glyphs.len().to_u32()

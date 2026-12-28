@@ -284,8 +284,18 @@ pub struct Given {
     italic: bool
     /// First and last characters it is for; empty for all.
     ranges: Vec<u32>
-    /// In `FontSet.open`.
-    font: u32
+    /// What it can be had from, best first; empty once that was tried.
+    sources: Vec<GivenSource>
+    line: u32 = 0
+    /// In `FontSet.open`; 0 before it is asked for, and when it cannot be had.
+    font: u32 = 0
+}
+
+/// `local()` or a file of the page.
+pub struct GivenSource {
+    local: str = ""
+    name: str = ""
+    bytes: Vec<u8> = []
 }
 
 /// The fonts for one list of families in one style. They are looked up one after another, as characters ask for them.
@@ -310,12 +320,14 @@ pub struct FontSet {
     recent: Vec<(u32, FontUse)> = []
     /// Characters that no font has.
     missing: Vec<u32> = []
+    /// Fonts of the page that could not be opened: why, and the line of the rule.
+    failures: Vec<(str, u32)> = []
     /// For each face, the blocks of 256 characters in which it has any; made when all else fails.
     blocks: Vec<u64> = []
 }
 
-pub fn FontSet.new() -> FontSet {
-    let s = FontSet { found: Map.new() }
+pub fn FontSet.new(folders: Vec<str>) -> FontSet {
+    let s = FontSet { store: FontStore { folders: folders.clone() }, found: Map.new() }
     s.open.push(open_bytes(built_in_font(), 0) ?? OpenFont { data: [], layout: Layout.new([], Face { units: 1000, widths: 1 }), used: [0] })
     s
 }
@@ -342,7 +354,7 @@ pub fn FontSet.open_known(mut s: FontSet, i: u32) -> Option<u32> needs { std.sys
 
 /// The faces of the first of `names` that is installed. Names are first looked for by the names of files, all of them, and only
 /// then in the files.
-priv fn FontSet.first_family(mut s: FontSet, names: [str], sure: bool, mut out: Vec<u32>) needs { std.sys.Fs, std.sys.Env } {
+priv fn FontSet.first_family(mut s: FontSet, names: [str], sure: bool, mut out: Vec<u32>) needs { std.sys.Fs } {
     for n in names {
         s.store.family(n, false, mut out)
         if out.len() > 0 {
@@ -361,7 +373,7 @@ priv fn FontSet.first_family(mut s: FontSet, names: [str], sure: bool, mut out: 
 }
 
 /// The font of a family for a style; none when the family is not there.
-priv fn FontSet.of_names(mut s: FontSet, names: [str], wish: Wish, sure: bool) -> Option<FontUse> needs { std.sys.Fs, std.sys.Env } {
+priv fn FontSet.of_names(mut s: FontSet, names: [str], wish: Wish, sure: bool) -> Option<FontUse> needs { std.sys.Fs } {
     let faces: Vec<u32> = []
     s.first_family(names, sure, mut faces)
     while faces.len() > 0 {
@@ -404,7 +416,7 @@ pub fn FontSet.choose(mut s: FontSet, names: [str], wish: Wish) -> u32 {
 }
 
 /// Looks up the next family of a choice; false when there is none left.
-priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs } {
     let i = s.choices[c].done
     let n = s.choices[c].names.len()
     if i > n {
@@ -414,31 +426,38 @@ priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs,
     let wish = s.choices[c].wish
     let name = if i < n { s.choices[c].names[i].clone() } else { "serif" }
     // fonts of the document come before those of the system
-    let best: Option<u64> = .None
-    let least: u32 = 0xffffffff
-    for g in 0..s.given.len() {
-        if s.given[g].family == name {
-            let w = s.given[g]
-            let score = 1_000_000 * stretch_distance(w.stretch_low, w.stretch_high, wish.stretch) + (if w.italic == wish.italic { 0 } else { 100_000 }) + weight_distance(w.weight_low, w.weight_high, wish.weight)
-            if score <= least {
-                least = score
-                best = .Some(g)
+    while true {
+        let best: Option<u64> = .None
+        let least: u32 = 0xffffffff
+        for g in 0..s.given.len() {
+            if s.given[g].family == name && (s.given[g].font != 0 || s.given[g].sources.len() > 0) {
+                let w = s.given[g]
+                let score = 1_000_000 * stretch_distance(w.stretch_low, w.stretch_high, wish.stretch) + (if w.italic == wish.italic { 0 } else { 100_000 }) + weight_distance(w.weight_low, w.weight_high, wish.weight)
+                if score <= least {
+                    least = score
+                    best = .Some(g)
+                }
             }
         }
-    }
-    if best is .Some(g) {
+        let .Some(g) = best else { break }
         // all the parts of a font that is split by characters; a later rule comes first
+        let some = false
         let k = s.given.len()
         while k > 0 {
             k -= 1
-            let a = s.given[k]
-            let b = s.given[g]
-            if a.family == name && a.weight_low == b.weight_low && a.weight_high == b.weight_high && a.italic == b.italic && a.stretch_low == b.stretch_low {
-                s.choices[c].fonts.push(FontUse { font: a.font, slant: wish.italic && !a.italic, embolden: wish.weight >= 600 && a.weight_high < 600 })
-                s.choices[c].given.push((k + 1).to_u32())
+            if s.given[k].family == name && s.given[k].weight_low == s.given[g].weight_low && s.given[k].weight_high == s.given[g].weight_high && s.given[k].italic == s.given[g].italic && s.given[k].stretch_low == s.given[g].stretch_low {
+                s.open_given_font(k)
+                if s.given[k].font != 0 {
+                    some = true
+                    s.choices[c].fonts.push(FontUse { font: s.given[k].font, slant: wish.italic && !s.given[k].italic, embolden: wish.weight >= 600 && s.given[k].weight_high < 600 })
+                    s.choices[c].given.push((k + 1).to_u32())
+                }
             }
         }
-        return true
+        if some {
+            return true
+        }
+        // none of them could be opened: the next best, or the system
     }
     let names: Vec<str> = []
     stand_ins(name, mut names)
@@ -452,8 +471,29 @@ priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs,
     true
 }
 
+/// Opens the first source of a font of the page that works.
+priv fn FontSet.open_given_font(mut s: FontSet, k: u64) needs { std.sys.Fs } {
+    let sources = std.mem.take(mut s.given[k].sources)
+    for source in move sources {
+        if source.local.len() > 0 {
+            if s.local_font(source.local) is .Some(font) {
+                s.given[k].font = font
+                return
+            }
+            continue
+        }
+        if open_given(source.bytes) is .Some(open) {
+            s.open.push(open)
+            s.given[k].font = (s.open.len() - 1).to_u32()
+            return
+        }
+        let why = if u32_at(source.bytes, 0) == tag("wOF2") { "is WOFF2, which is not supported" } else { "is damaged or not a font" }
+        s.failures.push(("the font ${source.name} $why", s.given[k].line))
+    }
+}
+
 /// The first font of a choice, whose measures its lines have.
-pub fn FontSet.main_font(mut s: FontSet, choice: u32) -> FontUse needs { std.sys.Fs, std.sys.Env } {
+pub fn FontSet.main_font(mut s: FontSet, choice: u32) -> FontUse needs { std.sys.Fs } {
     let c = choice.to_u64()
     while true {
         // a font for a part of the characters counts only when the blank is among them
@@ -496,7 +536,7 @@ pub fn FontSet.glyph(s: FontSet, font: u32, char: u32) -> u32 {
 }
 
 /// The font for a character: of the choice when one has it, else any that does.
-pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs, std.sys.Env } {
+pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs } {
     let c = choice.to_u64()
     let i: u64 = 0
     if !emoji {
@@ -522,7 +562,7 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
     use
 }
 
-priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs, std.sys.Env } {
+priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs } {
     let wish = s.choices[c].wish
     // the font that had the last one often has this one too, and a word looks better in one font
     let group = (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
@@ -593,7 +633,7 @@ priv fn FontSet.may_have(s: FontSet, i: u64, char: u32) -> bool {
 }
 
 /// Reads the character maps of all fonts and notes in which blocks each has characters.
-priv fn FontSet.map_blocks(mut s: FontSet) needs { std.sys.Fs, std.sys.Env } {
+priv fn FontSet.map_blocks(mut s: FontSet) needs { std.sys.Fs } {
     if s.blocks.len() > 0 {
         return
     }
