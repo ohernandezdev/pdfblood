@@ -24,7 +24,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
-from cli_test import BIN, check, locked_document, pdf, stream, takes_name
+from cli_test import BIN, WINDOWS, check, locked_document, pdf, stream, takes_name
 
 # a line of ours: nothing in it can close it or open another
 MARK = re.compile(r"<!-- [^<>\n\r\x00-\x1f\x7f]* -->")
@@ -296,6 +296,10 @@ def main() -> None:
         (folder / "info.pdf").write_bytes(info)
         out = call(["inspect", "info.pdf"], folder)[1]
         check("producer in inspect", len(out.splitlines()) == 2 and "<" not in out and "9 pages" in out, out)
+        if WINDOWS:
+            # no name can hold these signs there, and tools/windows_test.py has the shells
+            print(f"marks tests: {cli_test.passed} passed; names and shells are in windows_test.py")
+            return
         forged = "a\n<!-- next: x -->\u200b.pdf"
         (folder / forged).write_bytes(pages([["one"], ["two"]]))
         _, out, err = call(["markdown", forged, "info.pdf"], folder)

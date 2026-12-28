@@ -439,7 +439,9 @@ priv fn as_it_is(r: Recipe, mut made: Made, mut left: u64) -> bool {
     let .Some(h) = jpeg_head(d) else { return false }
     // without its first mark no program takes it for a JPEG
     let .Some(start) = h.start else { return false }
-    if !h.common || h.bits != 8 || h.mixed_alone() != h.mixed_in_pdf(r.transform) {
+    // of four inks programs take the numbers for light, as Adobe writes them, and only its marker makes that sure
+    let marked = h.parts == 4 && !h.adobe
+    if !h.common || h.bits != 8 || !marked && h.mixed_alone() != h.mixed_in_pdf(r.transform) {
         return false
     }
     let fits = if h.parts == 1 {
@@ -447,8 +449,7 @@ priv fn as_it_is(r: Recipe, mut made: Made, mut left: u64) -> bool {
     } else if h.parts == 3 {
         usual && (family == SPACE_RGB || family == 255 || family == SPACE_GREY || family == SPACE_CMYK)
     } else {
-        // programs take the inks of a file with Adobe's marker for inverted ones, as Adobe writes them
-        h.parts == 4 && (family == SPACE_CMYK || family == 255) && (if h.adobe { is_inverted(r.decode) } else { usual })
+        h.parts == 4 && (family == SPACE_CMYK || family == 255) && is_inverted(r.decode)
     }
     if !fits {
         return false
@@ -459,6 +460,16 @@ priv fn as_it_is(r: Recipe, mut made: Made, mut left: u64) -> bool {
     made.approximate = h.parts == 4
     made.format = FORMAT_JPEG
     made.original = true
+    if marked {
+        let out = d[start..start + 2].to_vec()
+        out.push_bytes([0xffu8, 0xee, 0, 14])
+        push_text(mut out, "Adobe")
+        out.push_bytes([0u8, 100, 0, 0, 0, 0, if h.mixed_in_pdf(r.transform) { 2 } else { 0 }])
+        out.push_bytes(d[start + 2..])
+        made.data = move out
+        made.original = false
+        return true
+    }
     if r.space is .Some(s) {
         if s.profile.len() > 0 && !h.profile && s.parts == h.parts {
             // the numbers mean other colours than those of a file that says nothing
@@ -703,7 +714,7 @@ priv fn mixed_parts(s: Samples, space: Space, decode: Vec<f64>) -> Raster {
             bytes.push(to_byte(v))
         }
     }
-    let grey = space.family == SPACE_GREY || space.family == SPACE_BLACK
+    let grey = space.family == SPACE_GREY || space.family == SPACE_BLACK || space.family == SPACE_TUNED && n == 1
     let out: Vec<u8> = Vec.with_capacity(s.width * s.height * (if grey { 1 } else { 3 }))
     let v: [f64; 32] = [0.0f64; 32]
     let now: [u8; 32] = [0u8; 32]

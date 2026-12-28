@@ -26,15 +26,18 @@ priv fn GivenFont.table(g: GivenFont, name: str) -> [u8] from { g } {
 
 /// Scripts whose letters change shape or place with their neighbours: a font alone does not write them.
 priv fn needs_shaping(c: u32) -> bool {
-    c >= 0x590 && c < 0x1100 || c >= 0x1780 && c < 0x1800 || c >= 0x1a00 && c < 0x1b00 || c >= 0xa800 && c < 0xac00 || c >= 0xfb1d && c < 0xfe00 || c >= 0xfe70 && c < 0xff00
+    c >= 0x590 && c < 0x10a0 || c >= 0x1780 && c < 0x1800 || c >= 0x1a00 && c < 0x1b00 || c >= 0xa800 && c < 0xac00 || c >= 0xfb1d && c < 0xfe00 || c >= 0xfe70 && c < 0xff00 || c >= 0x10800 && c < 0x12000 || c >= 0x1e800 && c < 0x1f000
 }
 
-pub fn read_given_font(move data: Vec<u8>) -> GivenFont fails { PdfError } {
-    let wrong = PdfError.new(.Usage, "--font takes a TrueType font (.ttf)")
+/// Reads the font of `--font`; `name` is that of its file.
+pub fn read_given_font(move data: Vec<u8>, name: str) -> GivenFont fails { PdfError } {
     let kind = be(data.view_of(), 0, 4)
     if data.len() < 12 || kind != 0x00010000 && kind != 0x74727565 {
-        fail wrong
+        // OTTO, ttcf, wOFF and wOF2
+        let what: str = if kind == 0x4f54544f { "has PostScript outlines (.otf)" } else if kind == 0x74746366 { "is a collection of fonts (.ttc)" } else if kind == 0x774f4646 || kind == 0x774f4632 { "is a font for the web (.woff)" } else { "is no TrueType font" }
+        fail PdfError.new(.Usage, "$name $what; --font takes a TrueType font (.ttf)")
     }
+    let wrong = PdfError.new(.Usage, "the font $name is damaged or lacks a table that it needs")
     let g = GivenFont { data, rise: 0.718, fall: 0.207 }
     let n = be(g.data.view_of(), 4, 2)
     for i in 0..n {
@@ -54,7 +57,10 @@ pub fn read_given_font(move data: Vec<u8>) -> GivenFont fails { PdfError } {
     if head.len() < 54 || across.len() < 36 || g.table("maxp").len() < 6 || g.table("glyf").len() == 0 || g.table("loca").len() == 0 || widths.len() < 4 {
         fail wrong
     }
-    let em = std.num.max(be(head, 18, 2), 1).to_f64()
+    let em = be(head, 18, 2).to_f64()
+    if em < 16.0 || em > 16384.0 || be(g.table("maxp"), 4, 2) == 0 {
+        fail wrong
+    }
     let long = be(head, 50, 2) != 0
     let count = be(g.table("maxp"), 4, 2)
     let metrics = std.num.clamp(be(across, 34, 2), 1, widths.len() / 4)
@@ -75,8 +81,17 @@ pub fn read_given_font(move data: Vec<u8>) -> GivenFont fails { PdfError } {
     g.fall = std.f64.clamp(fall, 0.1, 0.35)
     g.count = count
     g.long_places = long
-    if g.table("loca").len() < (count + 1) * (if long { 4 } else { 2 }) {
+    if g.table("loca").len() < (count + 1) * (if long { 4 } else { 2 }) || g.glyphs.len() == 0 {
         fail wrong
+    }
+    // the places of the outlines go up, or letters would be missing without a word
+    let last: u64 = 0
+    for i in 0..count + 1 {
+        let place = if long { be(g.table("loca"), 4 * i, 4) } else { 2 * be(g.table("loca"), 2 * i, 2) }
+        if place < last || place > g.table("glyf").len() {
+            fail wrong
+        }
+        last = place
     }
     g
 }
@@ -140,7 +155,9 @@ priv fn GivenFont.part(g: GivenFont, used: Vec<bool>) -> Vec<u8> {
             names.push(name.clone())
         }
     }
-    let out: Vec<u8> = [0, 1, 0, 0, 0, names.len().to_u8(), 0, 128, 0, 3, 0, ((names.len() - 8) * 16).to_u8()]
+    // six to nine tables: the largest power of two among them, and how far a search goes from there
+    let half: u64 = if names.len() >= 8 { 8 } else { 4 }
+    let out: Vec<u8> = [0, 1, 0, 0, 0, names.len().to_u8(), 0, (half * 16).to_u8(), 0, if half == 8 { 3 } else { 2 }, 0, ((names.len() - half) * 16).to_u8()]
     let body: Vec<u8> = []
     let start = 12 + 16 * names.len()
     for name in names {

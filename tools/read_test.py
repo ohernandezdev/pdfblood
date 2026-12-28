@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
-from cli_test import BIN, GRID, WORK, check, document, locked_document, pdf, run, stream, text_page, write
+from cli_test import BIN, GRID, WINDOWS, WORK, check, document, locked_document, pdf, run, stream, text_page, write
 
 LIMIT = 25_000
 CASES = pathlib.Path(__file__).resolve().parent.parent / "tests" / "cases"
@@ -155,11 +155,15 @@ def main() -> None:
     check("no fake command when searching", next_commands(run("read", fake, "--find", "zzz")[1]) == [], "find")
 
     # names are quoted so that the command offered is safe to paste
-    for name in ["read $(touch owned) `id`.pdf", "read's x.pdf", "read-é.pdf"]:
+    # on Windows a name with `$` gets no command, and tools/windows_test.py runs the others in the shells there
+    for name in ["read's x.pdf", "read-é.pdf", *([] if WINDOWS else ["read $(touch owned) `id`.pdf"])]:
         odd = write(name, pathlib.Path(long).read_bytes())
         code, out, _ = run("read", odd)
         command = re.findall(r"^<!-- next: (pdfblood read .*--pages .*) -->$", out, re.M)
         check(f"one command for {name!r}", len(command) == 1, out[-400:])
+        if WINDOWS:
+            check(f"command for {name!r}", follow(shlex.split(command[0]))[0] == 0, command)
+            continue
         p = subprocess.run(["bash", "-c", "pdfblood() { \"$BIN\" \"$@\"; }; " + command[0]], capture_output=True, text=True, env={"BIN": BIN, "PATH": "/usr/bin:/bin"}, cwd=WORK, timeout=30)
         check(f"pasted command for {name!r}", p.returncode == 0 and "<!-- page " in p.stdout and not (WORK / "owned").exists(), (command, p.stderr))
     dashed = subprocess.run([BIN, "read", "--", "-dash.pdf"], capture_output=True, text=True, cwd=(pathlib.Path(write("-dash.pdf", pathlib.Path(long).read_bytes())).parent), timeout=30)
@@ -169,9 +173,9 @@ def main() -> None:
     junk = write("read-junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3)
     secret = write("read-password.pdf", locked_document(b"open sesame"))
     failures = [
-        (3, ["read", str(WORK / "missing.pdf")], "ls "),
-        (4, ["read", junk], "file "),
-        (5, ["read", secret], "PDFBLOOD_PASSWORD="),
+        (3, ["read", str(WORK / "missing.pdf")], "dir " if WINDOWS else "ls "),
+        (4, ["read", junk], "dir " if WINDOWS else "file "),
+        (5, ["read", secret], "PDFBLOOD_PASSWORD" if WINDOWS else "PDFBLOOD_PASSWORD="),
         (2, ["read", two, "--pages", "9"], "--pages 1-2"),
         (2, ["read", two, "--pages", "x"], "--pages"),
         (2, ["read", str(WORK)], "pdfblood inspect "),

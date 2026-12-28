@@ -203,23 +203,41 @@ priv fn is_same(f: FormField, given: Given) -> bool {
         .Nothing => now.len() == 0 || f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_OTHER
         .Words(s) => now.len() == 1 && now[0] == s
         .Several(list) => list == now
-        .Switch(b) => (now.len() > 0 && now[0] != "Off") == b
+        // of a group of buttons this says too little
+        .Switch(b) => f.kind != FIELD_RADIO && (now.len() > 0 && now[0] != "Off") == b
     }
 }
 
 /// The names closest to one that no field has.
-priv fn near_names(form: Form, name: str) -> Vec<str> {
+/// `work` bounds what all of these searches together may cost.
+priv fn near_names(form: Form, name: str, mut work: u64) -> Vec<str> {
     let low = std.text.lower(name)
+    let most = std.num.max(low.len() / 3, 2)
     // how far off, and which field
     let scored: Vec<u64> = []
     for i in 0..form.fields.len() {
+        let cost = form.fields[i].name.len() + low.len() + 16
+        if cost > work {
+            work = 0
+            return []
+        }
+        work -= cost
         let other = std.text.lower(form.fields[i].name)
         // the last part alone is what people remember
         let last = other.clone()
         let parts = other.split(".")
         last = parts[parts.len() - 1].clone()
-        let score = if other == low || last == low { 0 } else if other.contains(low) || (low.contains(last) && last.len() > 3) { 1 } else { 2 + letters_apart(low, last) }
-        if score <= 2 + std.num.max(low.len() / 3, 2) {
+        let score: u64 = 3 + most
+        if other == low || last == low {
+            score = 0
+        } else if other.contains(low) || (low.contains(last) && last.len() > 3) {
+            score = 1
+        } else if last.len() <= low.len() + most && low.len() <= last.len() + most {
+            // names of other lengths cannot be that near
+            work -= std.num.min(work, std.num.min(low.len(), 64) * std.num.min(last.len(), 64))
+            score = 2 + letters_apart(low, last)
+        }
+        if score <= 2 + most {
             scored.push(score << 40 | i)
         }
     }
@@ -274,9 +292,10 @@ priv fn FormOutcome.note(mut r: FormOutcome, text: str) {
 
 pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     // a file that turns out to be damaged on the way is read again by scanning
+    let kept = FormBytes {}
     for round in 0u64..2 {
         let r = FormOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
-        let done = try p.form_round(o, password, round == 1, mut r)
+        let done = try p.form_round(o, password, round == 1, mut kept, mut r)
         match done {
             .Ok(again) => {
                 if again && round == 0 {
@@ -301,14 +320,32 @@ pub fn Plan.run_form(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
     1
 }
 
-/// One try. True when it has to be done again because the file is damaged.
-priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut r: FormOutcome) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
-    let data = std.bytes.Bytes.new()
-    if read_input(p.inputs[0], false, mut data) is .Some(e) {
-        fail e
+/// What was read in the first round: standard input is not there a second time.
+priv struct FormBytes {
+    file: Option<Vec<u8>> = Option.None
+    values: Option<Vec<u8>> = Option.None
+}
+
+/// The bytes that are kept, or else those of the input.
+priv fn read_once(mut kept: Option<Vec<u8>>, input: Input) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let held = std.mem.replace(mut kept, .None)
+    match move held {
+        .Some(bytes) => bytes
+        .None => {
+            let data = std.bytes.Bytes.new()
+            if read_input(input, false, mut data) is .Some(e) {
+                fail e
+            }
+            std.bytes.Bytes.into_vec(move data)
+        }
     }
+}
+
+/// One try. True when it has to be done again because the file is damaged.
+priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: bool, mut kept: FormBytes, mut r: FormOutcome) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let data = read_once(mut kept.file, p.inputs[0])?
     let doc = Document.empty()
-    open_document(std.bytes.Bytes.into_vec(move data), password, Rules.better(), mut doc)?
+    open_document(move data, password, Rules.better(), mut doc)?
     if anew && !doc.scanned {
         doc.read_by_scanning()
     }
@@ -344,14 +381,12 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     let values: Vec<(str, Given)> = []
     if o.form.fill.len() > 0 {
         let input = Input { path: o.form.fill.clone(), stdin: std.path.OsPath.is_dash(o.form.fill), name: shown_path(o.form.fill) }
-        let text = std.bytes.Bytes.new()
-        if read_input(input, false, mut text) is .Some(e) {
-            fail e
-        }
+        let text = read_once(mut kept.values, input)?
         if text.len() > MOST_VALUES {
             fail PdfError.new(.LimitExceeded, "the file with values is larger than 64 MB")
         }
         read_values(text.view_of(), form, mut values)?
+        kept.values = .Some(text)
     }
     for s in o.form.sets {
         values.push((s.0.clone(), .Words(s.1.clone())))
@@ -370,12 +405,20 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
             fail e
         }
         font = std.bytes.Bytes.into_vec(move held)
+        if font.len() == 0 {
+            fail PdfError.new(.Usage, "${input.name} is empty; --font takes a TrueType font (.ttf)")
+        }
     }
     let scanned = doc.scanned
-    let filler = Filler.new(doc, form, o.form.flatten, move font)?
+    let filler = Filler.new(mut doc, form, o.form.flatten, move font, shown_path(o.form.font))?
+    // the last value for a name counts
+    let last = name_map()
+    for i in 0..values.len() {
+        last.insert(values[i].0.clone(), i)
+    }
     let mistakes: Vec<str> = []
-    for v in values {
-        if filler.set(mut doc, form, v.0, v.1) is .Some(mistake) {
+    for i in 0..values.len() {
+        if place_in(last, values[i].0) == .Some(i) && filler.set(mut doc, form, values[i].0, values[i].1) is .Some(mistake) {
             mistakes.push(mistake)
         }
     }
@@ -387,7 +430,10 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
         fail PdfError { code: .Usage, message: "nothing was written$more: ${if mistakes.len() == 1 { "a value was" } else { "${mistakes.len()} values were" }} not accepted", step: .Some(step_with("form", std.path.OsPath.view_of(p.inputs[0].path))) }
     }
     filler.close(mut doc, form, tree)
-    let file = OutputFile.create(p.place)?
+    if filler.is_spent() {
+        fail PdfError.new(.LimitExceeded, "the values of this form are too long, or shown in too many places, to be drawn; nothing was written")
+    }
+    let file = p.begin_file(p.place)?
     filler.c.queue_document(mut filler.w, mut doc)
     while filler.c.step(mut filler.w, mut doc) {
         if !file.take(mut filler.w, doc.data.view_of()) {
@@ -396,6 +442,7 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
     }
     if doc.scanned != scanned && !anew {
         file.abandon()
+        kept.file = .Some(std.mem.replace(mut doc.data, []))
         return true
     }
     filler.c.finish(mut filler.w, doc)
@@ -416,11 +463,10 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
         r.note(text)
     }
     if !p.place.stdout {
-        let name = shown_path(o.output)
         let n = filler.changed
         if o.json {
-            r.out.push_str("{\"output\":")
-            json_text(mut r.out, name)
+            r.out.push_str("{")
+            json_path(mut r.out, o.output)
             r.out.push_str(",\"filled\":")
             r.out.push_u64(n)
             r.out.push_str(",\"bytes\":")
@@ -432,7 +478,7 @@ priv fn Plan.form_round(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew
             }
             r.out.push_str("]}\n")
         } else {
-            r.out.push_str("$name: $n ${if n == 1 { "field" } else { "fields" }} filled, $bytes bytes\n")
+            r.out.push_str("${shown_path(o.output)}: $n ${if n == 1 { "field" } else { "fields" }} filled, $bytes bytes\n")
         }
     }
     false
@@ -589,10 +635,16 @@ priv fn push_form_field(mut out: std.bytes.Bytes, f: FormField) {
     out.push_str(",\"label\":")
     if f.label.len() > 0 {
         json_text(mut out, f.label)
+        out.push_str(if f.guessed { ",\"label_guessed\":true" } else { "" })
     } else {
         out.push_str("null")
     }
     out.push_str(",\"places\":[")
+    let labels = name_map()
+    let states = if f.kind == FIELD_RADIO || f.kind == FIELD_CHECKBOX && f.widgets.len() > 1 { f.states() } else { [] }
+    for i in 0..states.len() {
+        labels.insert(states[i].0.clone(), i)
+    }
     for i in 0..f.widgets.len() {
         let w = f.widgets[i]
         out.push_str(if i > 0 { ",{\"page\":" } else { "{\"page\":" })
@@ -610,20 +662,15 @@ priv fn push_form_field(mut out: std.bytes.Bytes, f: FormField) {
         out.push_str("]")
         if f.kind == FIELD_RADIO || f.kind == FIELD_CHECKBOX && f.widgets.len() > 1 {
             out.push_str(",\"value\":")
-            json_text(mut out, if w.states.len() > 0 { label_of_state(f, name_text(w.states[0].view_of())) } else { "$i" })
+            json_text(mut out, if w.states.len() > 0 && place_in(labels, name_text(w.states[0].view_of())) is .Some(k) { states[k].1.clone() } else { "$i" })
+        }
+        if w.words.len() > 0 {
+            out.push_str(",\"words\":")
+            json_text(mut out, w.words)
         }
         out.push_str("}")
     }
     out.push_str("]}")
-}
-
-priv fn label_of_state(f: FormField, state: str) -> str {
-    for s in f.states() {
-        if s.0 == state {
-            return s.1.clone()
-        }
-    }
-    state.clone()
 }
 
 priv fn push_texts(mut out: std.bytes.Bytes, list: Vec<str>) {

@@ -30,6 +30,8 @@ const NO_PAGE: u64 = 0xffffffff
 const MOST_FIELD_NODES: u64 = 500_000
 const MOST_OPTIONS: u64 = 100_000
 const FIELD_WORK: u64 = 200
+/// For each byte of a name, value or choice that is kept for a field: many fields can share a long one.
+const HELD_WORK: u64 = 8
 
 /// One place on a page where a field shows.
 pub struct Widget {
@@ -48,6 +50,8 @@ pub struct Widget {
     states: Vec<Vec<u8>> = []
     /// Of a check box or radio button: a state has nothing drawn for it.
     undrawn: bool = false
+    /// Of a radio button: what stands beside it.
+    words: str = ""
 }
 
 /// What a field takes from the nodes above it.
@@ -72,11 +76,15 @@ pub struct FormField {
     nodes: Vec<(u32, u32)>
     widgets: Vec<Widget> = []
     values: Vec<str> = []
+    /// Of a combo box or list: which options these are.
+    picked: Vec<u64> = []
     standard: str = ""
     longest: Option<u64> = Option.None
     /// What a choice stores, and what it shows for it.
     options: Vec<(str, str)> = []
     label: str = ""
+    /// The label is not in the file: it is what stands beside the field.
+    guessed: bool = false
     /// The default appearance, a string object.
     look: u32 = 0
     /// 0 left, 1 middle, 2 right.
@@ -99,9 +107,18 @@ pub struct Form {
     damaged: bool = false
 }
 
+/// Places by name, for names that a file chose.
+priv fn name_map() -> std.SecureMap<str, u64> {
+    std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x1fu8, 0x82, 0x5c, 0xe0, 0x39, 0x74, 0xab, 0x06, 0xd8, 0x4d, 0x93, 0x2a, 0xf1, 0x67, 0xbe, 0x50]))
+}
+
+priv fn place_in(names: std.SecureMap<str, u64>, name: str) -> Option<u64> {
+    if names.get_view(name) is .Some(i) { .Some(i.to_owned()) } else { .None }
+}
+
 /// The place of the field with this full name.
 pub fn Form.find(form: Form, name: str) -> Option<u64> {
-    if form.by_name.get_view(name) is .Some(i) { .Some(i.to_owned()) } else { .None }
+    place_in(form.by_name, name)
 }
 
 pub fn FormField.is(f: FormField, bit: i64) -> bool {
@@ -142,7 +159,7 @@ priv fn own_or(doc: Document, dict: u32, key: str, handed: u32) -> u32 {
 
 /// Reads all fields of a document whose pages are `tree`.
 pub fn read_form(mut doc: Document, tree: PageTree) -> Form {
-    let form = Form { by_name: std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x1fu8, 0x82, 0x5c, 0xe0, 0x39, 0x74, 0xab, 0x06, 0xd8, 0x4d, 0x93, 0x2a, 0xf1, 0x67, 0xbe, 0x50])) }
+    let form = Form { by_name: name_map() }
     let catalog = doc.catalog()
     let entry = doc.objs.lookup(catalog, "AcroForm")
     form.dict = doc.resolve(entry)
@@ -259,6 +276,11 @@ priv fn Form.walk(mut form: Form, mut doc: Document, move stack: Vec<FieldNode>,
             let part = text_up_to(doc.objs.bytes(own), 10_000)
             name = if name.len() == 0 { part } else { "$name.$part" }
         }
+        if !doc.spend(HELD_WORK * name.len()) {
+            // a long name above many fields is written out for each of them
+            form.damaged = true
+            return
+        }
         let handed = Handed {
             kind: own_or(doc, dict, "FT", node.handed.kind),
             flags: own_or(doc, dict, "Ff", node.handed.flags),
@@ -355,6 +377,10 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
             break
         }
         let one = doc.item(options, i)
+        if !doc.spend(HELD_WORK * (doc.objs.bytes(one).len() + doc.objs.bytes(doc.item(one, 0)).len() + doc.objs.bytes(doc.item(one, 1)).len())) {
+            form.damaged = true
+            break
+        }
         if doc.objs.array_len(one) == 2 {
             let stored = doc.item(one, 0)
             let shown = doc.item(one, 1)
@@ -364,10 +390,55 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
             f.options.push((text.clone(), text))
         }
     }
+    if f.options.len() > 0 {
+        f.pick(mut doc, dict)
+    }
+    // all fields can share one long value or title
+    let length = f.label.len() + f.standard.len()
+    for v in f.values {
+        length += v.len()
+    }
+    if !doc.spend(HELD_WORK * length) {
+        form.damaged = true
+        f.values = []
+        f.picked = []
+    }
     let index = form.fields.len()
     form.by_name.insert(name.clone(), index)
     form.fields.push(move f)
     index
+}
+
+/// Finds the options that are chosen. Several can stand for the same value; then `/I` tells which it is.
+priv fn FormField.pick(mut f: FormField, mut doc: Document, dict: u32) {
+    if f.values.len() == 0 {
+        return
+    }
+    let values = name_map()
+    for v in f.values {
+        values.insert(v.clone(), 0)
+    }
+    let told = doc.get(dict, "I")
+    let good = doc.objs.array_len(told) == f.values.len()
+    for i in 0..std.num.min(doc.objs.array_len(told), f.values.len()) {
+        let at = doc.objs.int(doc.item(told, i)) ?? -1
+        if at < 0 || at.to_u64() >= f.options.len() || !values.contains(f.options[at.to_u64()].0) {
+            good = false
+            break
+        }
+        f.picked.push(at.to_u64())
+    }
+    if good {
+        return
+    }
+    f.picked = []
+    // the first option that stands for each value
+    for i in 0..f.options.len() {
+        if values.contains(f.options[i].0) {
+            f.picked.push(i)
+            values.remove(f.options[i].0)
+        }
+    }
 }
 
 /// White space of any kind as one blank.
@@ -417,15 +488,22 @@ priv fn Form.show(mut form: Form, mut doc: Document, index: u64, h: u32, page_of
     let page = page_of.lookup(num.to_u64()) ?? NO_PAGE
     let w = Widget { dict, num, page, rect, shown: rect, hidden: !is_shown(mut doc, dict) }
     let normal = doc.get(doc.get(dict, "AP"), "N")
+    let long: u64 = 0
     if doc.objs.kind(normal) == .Dict {
         for i in 0..std.num.min(doc.objs.dict_len(normal), 100) {
             let state = doc.objs.dict_key(normal, i)
             if !same_bytes(state, "Off") {
                 w.states.push(state.to_vec())
+                long += state.len()
                 let shown = doc.resolve(doc.objs.dict_value(normal, i))
-                w.undrawn = w.undrawn || doc.objs.kind(shown) != .Stream
+                // a drawing that does not say how large it is shows nowhere
+                w.undrawn = w.undrawn || doc.objs.kind(shown) != .Stream || doc.objs.lookup(shown, "BBox") == 0
             }
         }
+    }
+    if !doc.spend(HELD_WORK * long) {
+        form.damaged = true
+        return
     }
     w.undrawn = w.undrawn || w.states.len() == 0
     form.fields[index].widgets.push(move w)
@@ -435,28 +513,27 @@ priv fn Form.show(mut form: Form, mut doc: Document, index: u64, h: u32, page_of
 /// them for people where it does (`/Opt`).
 pub fn FormField.states(f: FormField) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
+    let known = name_map()
     for i in 0..f.widgets.len() {
         for s in f.widgets[i].states {
             let name = name_text(s.view_of())
-            let known = out.any { o => o.0 == name }
-            if !known {
+            if !known.contains(name) {
+                known.insert(name.clone(), 0)
                 let label = if i < f.options.len() && f.options.len() == f.widgets.len() { f.options[i].1.clone() } else { name.clone() }
                 out.push((name, label))
             }
         }
     }
-    for i in 1..out.len() {
-        let twice = false
-        for k in 0..i {
-            twice = twice || out[k].1 == out[i].1
-        }
-        if twice {
+    let labels = name_map()
+    for i in 0..out.len() {
+        if labels.contains(out[i].1) {
             // words that do not tell them apart are of no use
             for k in 0..out.len() {
                 out[k].1 = out[k].0.clone()
             }
             break
         }
+        labels.insert(out[i].1.clone(), 0)
     }
     if out.len() == 0 {
         // nothing is drawn for it yet
@@ -503,25 +580,65 @@ pub fn FormField.shown_values(f: FormField) -> Vec<str> {
     [f.values[0].clone()]
 }
 
+/// Whether the file has no value for it.
+pub fn FormField.has_nothing(f: FormField) -> bool {
+    f.values.len() == 0 || f.values[0].len() == 0 || (f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO) && f.values[0] == "Off"
+}
+
 // ---- Labels ----
 
-/// How far a label stands from its field: in heights of a line, beside it and above it.
-const LABEL_BESIDE: f64 = 2.5
-const LABEL_ABOVE: f64 = 1.2
 const LONGEST_LABEL: u64 = 120
+/// What the search for labels may cost on a page and in a file, in pairs of a run of words and a field.
+const LABEL_PAIRS: u64 = 20_000_000
 
-/// Gives the fields without a title the words that stand before them, after them (check boxes) or above them.
+/// How words stand to a field.
+const WORDS_BEFORE: u8 = 1
+const WORDS_AFTER: u8 = 2
+const WORDS_ABOVE: u8 = 3
+
+/// Words of a line that stand together, with no field between them.
+priv struct NearWords {
+    box: Box4
+    words: Vec<u64>
+    text: str = ""
+    /// The field that is nearest, as its place in the list of the page, how it stands to it, and how far off.
+    owner: u64 = 0xffffffff
+    how: u8 = 0
+    far: f64 = 1000.0
+}
+
+/// One place of a field on the page in hand.
+priv struct FieldPlace {
+    field: u64
+    widget: u64
+    box: Box4
+    /// A check box or radio button: its words stand after it.
+    small: bool
+}
+
+/// Guesses labels for the fields without a title: the words that stand before them, above them or, for buttons, after them.
+/// Words belong to the field that they are nearest to; where that is not clear there is no label.
 pub fn Form.find_labels(mut form: Form, mut doc: Document, tree: PageTree) {
-    let needed: Map<u64, bool> = []
-    for f in form.fields {
-        if f.label.len() == 0 && f.kind != FIELD_BUTTON && f.widgets.len() > 0 && f.widgets[0].page != NO_PAGE {
-            needed.insert(f.widgets[0].page, true)
+    // the places of all fields by page
+    let pages: Vec<Vec<(u64, u64)>> = []
+    for _ in tree.pages {
+        pages.push([])
+    }
+    let needed: Vec<bool> = Vec.filled(tree.pages.len(), false)
+    for i in 0..form.fields.len() {
+        for k in 0..form.fields[i].widgets.len() {
+            let p = form.fields[i].widgets[k].page
+            if p < pages.len() {
+                pages[p].push((i, k))
+                needed[p] = needed[p] || form.fields[i].kind == FIELD_RADIO || form.fields[i].label.len() == 0 && form.fields[i].kind != FIELD_BUTTON
+            }
         }
     }
     let store = FontStore.new()
     let settings = WordSettings {}
+    let left = 5 * LABEL_PAIRS
     for p in 0..tree.pages.len() {
-        if !needed.contains(p) {
+        if !needed[p] {
             continue
         }
         // without what the fields themselves show
@@ -534,26 +651,200 @@ pub fn Form.find_labels(mut form: Form, mut doc: Document, tree: PageTree) {
         doc.limit_hits = limits
         doc.rules = rules
         let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
-        let boxes: Vec<Box4> = []
-        for f in form.fields {
-            for w in f.widgets {
-                if w.page == p {
-                    boxes.push(page_box(page.geometry, w.rect))
-                }
-            }
+        let spots: Vec<FieldPlace> = []
+        for at in pages[p] {
+            let kind = form.fields[at.0].kind
+            spots.push(FieldPlace { field: at.0, widget: at.1, box: page_box(page.geometry, form.fields[at.0].widgets[at.1].rect), small: kind == FIELD_CHECKBOX || kind == FIELD_RADIO })
         }
-        if words.words.len() * boxes.len() > 20_000_000 {
+        let cost = words.words.len() * spots.len()
+        if cost > LABEL_PAIRS || cost > left {
             continue
         }
-        for i in 0..form.fields.len() {
-            if form.fields[i].label.len() > 0 || form.fields[i].widgets.len() == 0 || form.fields[i].widgets[0].page != p || form.fields[i].kind == FIELD_BUTTON {
-                continue
+        left -= cost
+        form.label_page(words, spots)
+    }
+}
+
+priv fn Form.label_page(mut form: Form, words: WordList, spots: Vec<FieldPlace>) {
+    let runs = runs_of(words, spots)
+    for r in 0..runs.len() {
+        for k in 0..spots.len() {
+            let near = nearness(runs[r].box, spots[k])
+            if near.1 < runs[r].far {
+                runs[r].far = near.1
+                runs[r].how = near.0
+                runs[r].owner = k
             }
-            let box = page_box(page.geometry, form.fields[i].widgets[0].rect)
-            let small = form.fields[i].kind == FIELD_CHECKBOX || form.fields[i].kind == FIELD_RADIO
-            form.fields[i].label = label_near(words, boxes, box, small)
         }
     }
+    let best: Vec<u64> = Vec.filled(spots.len(), std.u64.MAX)
+    for r in 0..runs.len() {
+        let k = runs[r].owner
+        if k < spots.len() && runs[r].text.len() > 0 && (best[k] == std.u64.MAX || runs[r].far < runs[best[k]].far) {
+            best[k] = r
+        }
+    }
+    for k in 0..spots.len() {
+        let s = spots[k]
+        let i = s.field
+        if form.fields[i].kind == FIELD_RADIO {
+            if best[k] != std.u64.MAX {
+                form.fields[i].widgets[s.widget].words = runs[best[k]].text.clone()
+            }
+            if s.widget == 0 && form.fields[i].label.len() == 0 {
+                form.fields[i].label = question_of(runs, spots, k)
+                form.fields[i].guessed = true
+            }
+            continue
+        }
+        if s.widget > 0 || form.fields[i].label.len() > 0 || form.fields[i].kind == FIELD_BUTTON {
+            continue
+        }
+        if best[k] != std.u64.MAX {
+            let label = whole_label(runs, best[k], false)
+            if says_enough(label, s.small) {
+                form.fields[i].label = label
+                form.fields[i].guessed = true
+            }
+        }
+    }
+}
+
+/// The lines of a page in runs: a wide gap or a field ends one.
+priv fn runs_of(words: WordList, spots: Vec<FieldPlace>) -> Vec<NearWords> {
+    let out: Vec<NearWords> = []
+    for i in 0..words.words.len() {
+        let w = words.words[i]
+        let height = w.bottom - w.top
+        let n = out.len()
+        let joined = n > 0 && std.f64.abs(out[n - 1].box.y0 - w.top) < 0.5 * height && w.x0 > out[n - 1].box.x1 - 0.3 * height && w.x0 - out[n - 1].box.x1 < 1.2 * height
+        if joined {
+            let middle = (w.top + w.bottom) * 0.5
+            let from = out[n - 1].box.x1
+            for s in spots {
+                joined = joined && !(s.box.x0 > from - 0.5 * height && s.box.x0 < w.x0 + 0.5 && s.box.y0 < middle && s.box.y1 > middle)
+            }
+        }
+        if joined {
+            out[n - 1].words.push(i)
+            out[n - 1].box.x1 = std.f64.max(out[n - 1].box.x1, w.x1)
+            out[n - 1].box.y1 = std.f64.max(out[n - 1].box.y1, w.bottom)
+        } else {
+            out.push(NearWords { box: Box4 { x0: w.x0, y0: w.top, x1: w.x1, y1: w.bottom }, words: [i] })
+        }
+    }
+    for r in 0..out.len() {
+        out[r].text = joined_words(words, out[r].words)
+    }
+    out
+}
+
+/// How a run of words stands to a field, and how far off in heights of a line; 1000 when it does not go with it.
+priv fn nearness(r: Box4, s: FieldPlace) -> (u8, f64) {
+    let h = std.f64.max(r.y1 - r.y0, 1.0)
+    let b = s.box
+    let middle = (r.y0 + r.y1) * 0.5
+    let out: (u8, f64) = (0, 1000.0)
+    // beside it; of a tall field the first lines count
+    if middle > b.y0 - 0.3 * h && middle < b.y1 + 0.3 * h && (b.y1 - b.y0 < 3.0 * h || middle < b.y0 + 2.0 * h) {
+        let after = (r.x0 - b.x1) / h
+        let before = (b.x0 - r.x1) / h
+        if after > -0.5 && after < (if s.small { 3.0 } else { 1.5 }) {
+            // after a field to write in stands a unit or a remark, unless there is nothing else
+            out = (WORDS_AFTER, std.f64.max(after, 0.0) + (if s.small { 0.0 } else { 2.0 }))
+        }
+        if before > -0.5 && before < 3.0 {
+            // what stands before a button is more often the words of the one before it
+            let far = std.f64.max(before, 0.0) + (if s.small { 0.8 } else { 0.0 })
+            if far < out.1 {
+                out = (WORDS_BEFORE, far)
+            }
+        }
+    }
+    // over it, begun where the field begins or set in its middle
+    let up = (b.y0 - r.y1) / h
+    if !s.small && up > -1.2 && up < 1.3 && r.y0 < b.y0 + 0.2 * h {
+        let shift = std.f64.abs(r.x0 - b.x0) / h
+        let centred = std.f64.abs(r.x0 + r.x1 - b.x0 - b.x1) * 0.5 / h
+        let off = std.f64.min(shift, centred)
+        if off < 2.0 && r.x0 < b.x1 && r.x1 > b.x0 {
+            let far = std.f64.max(up, 0.0) + 0.3 * off + 0.2
+            if far < out.1 {
+                out = (WORDS_ABOVE, far)
+            }
+        }
+    }
+    out
+}
+
+/// Whether words can be a name for a field: not a number, a letter or a hint in brackets such as `(dd/mm/yyyy)`.
+priv fn says_enough(text: str, small: bool) -> bool {
+    let longest: u64 = 0
+    let now: u64 = 0
+    let depth: u64 = 0
+    for b in std.bytes.of_str(text) {
+        depth = if b == '(' { depth + 1 } else if b == ')' { std.num.max(depth, 1) - 1 } else { depth }
+        now = if depth == 0 && (is_letter(b) || b >= 0x80) { now + 1 } else { 0 }
+        longest = std.num.max(longest, now)
+    }
+    longest >= (if small { 1 } else { 3 })
+}
+
+/// A run that goes on from the line above it, with that line and the ones before; or with `all` whatever it begins with,
+/// up to a number.
+priv fn whole_label(runs: Vec<NearWords>, r: u64, all: bool) -> str {
+    let text = runs[r].text.clone()
+    let at = r
+    for _ in 0..3 {
+        let first = text.byte(0)
+        if !(first >= 'a' && first <= 'z' || first == '(' || all && !is_digit(first)) {
+            break
+        }
+        let b = runs[at].box
+        let h = b.y1 - b.y0
+        let found: Option<u64> = .None
+        for k in 0..runs.len() {
+            let o = runs[k].box
+            if o.y1 < b.y0 + 0.5 * h && b.y0 - o.y1 < 0.6 * h && std.f64.abs(o.x0 - b.x0) < h && (all || runs[k].how != WORDS_BEFORE) && !(runs[k].how == WORDS_AFTER && runs[k].far < 1.5) && runs[k].text.len() > 0 {
+                found = .Some(k)
+            }
+        }
+        let .Some(k) = found else { break }
+        if text.len() + runs[k].text.len() > LONGEST_LABEL {
+            break
+        }
+        text = "${runs[k].text} $text"
+        at = k
+    }
+    text
+}
+
+/// What a group of buttons asks: the words before its first button, or the line above it that begins no further right.
+priv fn question_of(runs: Vec<NearWords>, spots: Vec<FieldPlace>, first: u64) -> str {
+    let b = spots[first].box
+    let best: Option<u64> = .None
+    let near = 1000.0
+    for r in 0..runs.len() {
+        let o = runs[r].box
+        let h = std.f64.max(o.y1 - o.y0, 1.0)
+        let middle = (o.y0 + o.y1) * 0.5
+        // the words of a button or of another field are no question
+        if runs[r].text.len() < 3 || runs[r].how == WORDS_AFTER && runs[r].far < 2.0 || runs[r].how != 0 && runs[r].owner != first && !spots[runs[r].owner].small {
+            continue
+        }
+        let beside = middle > b.y0 - 0.5 * h && middle < b.y1 + 0.5 * h && o.x1 < b.x0 + 0.5 * h
+        let above = o.y1 < b.y0 + 0.4 * h && o.x0 < b.x0 + 2.0 * h && b.x0 - o.x0 < 25.0 * h
+        let far = if beside { (b.x0 - o.x1) / h * 0.12 } else if above { (b.y0 - o.y1) / h + 0.3 } else { 1000.0 }
+        if far < 3.0 && far < near {
+            near = far
+            best = .Some(r)
+        }
+    }
+    let .Some(r) = best else { return "" }
+    let text = whole_label(runs, r, true)
+    // the middle of a sentence is no question
+    let first: u8 = if text.len() > 0 { text.byte(0) } else { 0 }
+    if says_enough(text, false) && !(first >= 'a' && first <= 'z') && first != '(' { text } else { "" }
 }
 
 /// A rectangle of the file in the coordinates of the output.
@@ -566,102 +857,29 @@ pub fn page_box(g: PageGeometry, r: Box4) -> Box4 {
     g.output(std.f64.min(ax, bx), std.f64.min(ay, by), std.f64.max(ax, bx), std.f64.max(ay, by))
 }
 
-priv fn label_near(words: WordList, boxes: Vec<Box4>, box: Box4, small: bool) -> str {
-    let after = words_beside(words, boxes, box, true)
-    let before = words_beside(words, boxes, box, false)
-    if small {
-        return if after.len() > 0 { after } else { before }
-    }
-    if before.len() > 0 {
-        return before
-    }
-    let above = words_above(words, box)
-    if above.len() > 0 { above } else { after }
-}
-
-/// The words on the line of a box, from its side up to a wide gap or another field.
-priv fn words_beside(words: WordList, boxes: Vec<Box4>, box: Box4, right: bool) -> str {
-    let edge = if right { box.x1 } else { box.x0 }
-    let picked: Vec<u64> = []
-    loop (n: u64 = 0) {
-        // the nearest word on the line, and the nearest field
-        let best: Option<u64> = .None
-        let near = 1000000.0
-        for i in 0..words.words.len() {
-            let w = words.words[i]
-            let middle = (w.top + w.bottom) * 0.5
-            let height = w.bottom - w.top
-            if middle < box.y0 - 0.2 * height || middle > box.y1 + 0.2 * height {
-                continue
-            }
-            // a tall box has several lines beside it: the first counts
-            if n > 0 && std.f64.abs(w.top - words.words[picked[0]].top) > 0.5 * height || n == 0 && box.y1 - box.y0 > 3.0 * height && middle > box.y0 + 2.0 * height {
-                continue
-            }
-            let gap = if right { w.x0 - edge } else { edge - w.x1 }
-            if gap > -0.3 * height && gap < near && gap < (if n == 0 { LABEL_BESIDE } else { 1.0 }) * height && !picked.contains(i) {
-                near = gap
-                best = .Some(i)
-            }
-        }
-        let .Some(i) = best else { break }
-        let w = words.words[i]
-        let crossed = false
-        for b in boxes {
-            let between = if right { b.x0 >= box.x1 - 0.5 && b.x0 < w.x0 + 0.5 } else { b.x1 <= box.x0 + 0.5 && b.x1 > w.x1 - 0.5 }
-            crossed = crossed || between && b.y0 < (w.top + w.bottom) * 0.5 && b.y1 > (w.top + w.bottom) * 0.5
-        }
-        if crossed || n >= 30 {
-            break
-        }
-        picked.push(i)
-        edge = if right { w.x1 } else { w.x0 }
-        continue(n + 1)
-    }
-    joined_words(words, picked, !right)
-}
-
-/// The line just above a box, as far as it stands over it.
-priv fn words_above(words: WordList, box: Box4) -> str {
-    let line: Option<f64> = .None
-    for w in words.words {
-        let height = w.bottom - w.top
-        if w.x1 > box.x0 - 2.0 && w.x0 < box.x1 && w.bottom <= box.y0 + 0.3 * height && box.y0 - w.bottom < LABEL_ABOVE * height {
-            line = .Some(if line is .Some(l) { std.f64.max(l, w.top) } else { w.top })
-        }
-    }
-    let .Some(top) = line else { return "" }
-    let picked: Vec<u64> = []
-    for i in 0..words.words.len() {
-        let w = words.words[i]
-        if std.f64.abs(w.top - top) < 0.5 * (w.bottom - w.top) && w.x1 > box.x0 - 2.0 && w.x0 < box.x1 && picked.len() < 30 {
-            picked.push(i)
-        }
-    }
-    picked.sort_by { a, b => if words.words[a].x0 < words.words[b].x0 { .Less } else if words.words[a].x0 > words.words[b].x0 { .Greater } else { a.cmp(b) } }
-    joined_words(words, picked, false)
-}
-
-priv fn joined_words(words: WordList, move picked: Vec<u64>, backwards: bool) -> str {
-    if backwards {
-        picked.reverse()
-    }
+priv fn joined_words(words: WordList, picked: Vec<u64>) -> str {
     let out: Vec<u8> = []
     for i in picked {
         let w = words.words[i]
+        let said: [u8] = words.text.view_of()[w.at..w.at + w.len]
+        let line = said.len() > 3 && said[0] == said[1] && said[1] == said[2] && !is_letter(said[0]) && !is_digit(said[0]) && said[0] < 0x80
+        if line {
+            // dots or strokes that lead to the field
+            continue
+        }
         if out.len() > 0 {
             out.push(' ')
         }
-        out.push_bytes(words.text.view_of()[w.at..w.at + w.len])
+        out.push_bytes(said)
         if out.len() > LONGEST_LABEL {
             break
         }
     }
     let text = std.text.from_utf8_lossy(out.view_of()).trim()
-    // lines to write on and dots are no words
+    // lines to write on, dots, arrows and signs of money are no words
     let said = false
     for b in std.bytes.of_str(text) {
-        said = said || is_letter(b) || is_digit(b) || b >= 0x80
+        said = said || is_letter(b) || is_digit(b) || b > 0xc2 && b != 0xe2
     }
     if said { text } else { "" }
 }

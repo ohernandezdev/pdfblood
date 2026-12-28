@@ -39,16 +39,21 @@ import os
 import pathlib
 import random
 import re
-import resource
 import signal
 import struct
 import sys
+import tempfile
 import time
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT, WINDOWS, measured
+
+if not WINDOWS:
+    import resource
+
 # ru_maxrss is in KiB, on macOS in bytes
 RSS_UNIT = 1024 if sys.platform == "darwin" else 1
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 3, 4, 5, 6}
 SECONDS = 20.0
 RSS_KB = 512 << 10
@@ -1231,6 +1236,10 @@ def run(binary: str, args: list[str], seconds: float, asan: bool, out_path: path
         # an instrumented program needs far more, and addresses without end
         args = [args[0], "--max-memory", "0", *args[1:]]
     err_path = out_path.with_suffix(".err")
+    if WINDOWS:
+        with out_path.open("wb") as out, err_path.open("wb") as err:
+            code, took, _, peak = measured([binary, *args], seconds + 1, out, err, {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"})
+        return code, took, peak, out_path, err_path.read_bytes()
     start = time.monotonic()
     pid = os.fork()
     if pid == 0:
@@ -1299,7 +1308,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
     docs = DOCS
     rng = random.Random(f"{seed}:command:{start}")
     command = rng.choice(PICTURE_COMMANDS if PICTURES else DRAWN_COMMANDS if DRAWN or NUMBERS else COMMANDS)
-    home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else "/tmp") / f"pdfblood-fuzz-{os.getpid()}"
+    home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()) / f"pdfblood-fuzz-{os.getpid()}"
     home.mkdir(exist_ok=True)
     files = []
     for i in range(start, start + count):
@@ -1351,24 +1360,8 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
 DOCS: list[Doc] = []
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "pdfblood"))
-    parser.add_argument("--corpus", default=str(ROOT / "corpus"))
-    parser.add_argument("--cases", type=int, default=8000)
-    parser.add_argument("--first", type=int, default=0)
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--threads", type=int, default=0, help="--jobs of the program; by default 1 or 3")
-    parser.add_argument("--seconds", type=float, default=1e9)
-    parser.add_argument("--asan", action="store_true", help="the binary is instrumented: more time, no memory limit")
-    parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
-    parser.add_argument("--drawn", action="store_true", help="crowded pages")
-    parser.add_argument("--numbers", action="store_true", help="numbers of any size")
-    parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
-    parser.add_argument("--only", type=int, help="write this case to --keep and stop")
-    args = parser.parse_args()
-
+def prepare(args: argparse.Namespace) -> None:
+    """The documents to start from, in this process."""
     global DRAWN, NUMBERS
     DRAWN, NUMBERS = args.drawn, args.numbers
     DOCS.extend(feature_docs(random.Random(0)))
@@ -1393,6 +1386,27 @@ def main() -> None:
     # derived once here, not in every worker
     for kind in CIPHERS:
         Cipher(kind)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", default=BIN)
+    parser.add_argument("--corpus", default=str(ROOT / "corpus"))
+    parser.add_argument("--cases", type=int, default=8000)
+    parser.add_argument("--first", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=0, help="--jobs of the program; by default 1 or 3")
+    parser.add_argument("--seconds", type=float, default=1e9)
+    parser.add_argument("--asan", action="store_true", help="the binary is instrumented: more time, no memory limit")
+    parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
+    parser.add_argument("--drawn", action="store_true", help="crowded pages")
+    parser.add_argument("--numbers", action="store_true", help="numbers of any size")
+    parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
+    parser.add_argument("--only", type=int, help="write this case to --keep and stop")
+    args = parser.parse_args()
+
+    prepare(args)
     pathlib.Path(args.keep).mkdir(parents=True, exist_ok=True)
     if args.only is not None:
         target = pathlib.Path(args.keep) / f"{args.seed}-{args.only}.pdf"
@@ -1404,7 +1418,9 @@ def main() -> None:
     batch = BATCH // 4 if args.asan else BATCH
     work = [(args.binary, args.corpus, args.seed, at, min(batch, args.first + args.cases - at), args.asan, args.keep, deadline, args.threads) for at in range(args.first, args.first + args.cases, batch)]
     cases, fails, slowest, most, codes = 0, [], 0.0, 0, collections.Counter()
-    with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
+    # where a process cannot be copied each one prepares for itself
+    context = {"context": "spawn", "more": {"initializer": prepare, "initargs": (args,)}} if WINDOWS else {"context": "fork", "more": {}}
+    with multiprocessing.get_context(context["context"]).Pool(args.jobs, **context["more"]) as pool:
         for n, found, took, rss, status in pool.imap_unordered(worker, work):
             cases += n
             fails += found

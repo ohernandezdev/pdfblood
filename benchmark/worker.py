@@ -1,6 +1,8 @@
 """Does one task on one file with one Python engine and prints the seconds it took, start-up left out.
 
-worker.py ENGINE TASK FILE SMALL_FILE
+worker.py ENGINE TASK SMALL_FILE FOLDER FILE...
+
+What a task writes goes into FOLDER. `merge` takes several files, the others one.
 
 The engine is imported and used once on a small file first, so that loading code and models is not counted.
 opendataloader starts a Java process for every call: the time of the call for the small file is taken off.
@@ -8,6 +10,7 @@ opendataloader starts a Java process for every call: the time of the call for th
 
 import json
 import logging
+import pathlib
 import sys
 import tempfile
 import time
@@ -51,8 +54,6 @@ def markitdown_markdown():
 
 
 def opendataloader_markdown():
-    import pathlib
-
     import opendataloader_pdf
 
     def work(path):
@@ -63,11 +64,54 @@ def opendataloader_markdown():
     return work
 
 
+def pymupdf_pictures(out):
+    import pymupdf
+
+    def work(path):
+        size, seen = 0, set()
+        with pymupdf.open(path) as pdf:
+            for page in pdf:
+                for number, *_ in page.get_images():
+                    if number not in seen:
+                        seen.add(number)
+                        picture = pdf.extract_image(number)
+                        size += (out / f"{number}.{picture['ext']}").write_bytes(picture["image"])
+        return size
+
+    return work
+
+
+def pypdf_edit(task, out):
+    from pypdf import PdfReader, PdfWriter
+
+    def merge(*paths):
+        writer = PdfWriter()
+        for path in paths:
+            writer.append(path)
+        writer.write(out / "new.pdf")
+
+    def split(path):
+        for i, page in enumerate(PdfReader(path).pages):
+            writer = PdfWriter()
+            writer.add_page(page)
+            writer.write(out / f"{i}.pdf")
+
+    def rotate(path):
+        writer = PdfWriter(clone_from=path)
+        for page in writer.pages:
+            page.rotate(90)
+        writer.write(out / "new.pdf")
+
+    return {"merge": merge, "split": split, "rotate": rotate}[task]
+
+
 def main() -> None:
-    engine, task, path, small = sys.argv[1:]
+    engine, task, small, folder, *paths = sys.argv[1:]
+    out = pathlib.Path(folder)
     logging.disable(logging.CRITICAL)
     work = {
-        "PyMuPDF": pymupdf_text,
+        "PyMuPDF": lambda: pymupdf_pictures(out) if task == "pictures" else pymupdf_text(),
+        "pypdf": lambda: pypdf_edit(task, out),
         "pdfplumber": lambda: pdfplumber_pages(task),
         "PyMuPDF4LLM": pymupdf4llm_markdown,
         "MarkItDown": markitdown_markdown,
@@ -77,8 +121,10 @@ def main() -> None:
     start = time.perf_counter()
     work(small)
     call = time.perf_counter() - start
+    for made in out.iterdir():
+        made.unlink()
     start = time.perf_counter()
-    size = work(path)
+    size = work(*paths)
     seconds = time.perf_counter() - start
     if engine == "opendataloader":
         seconds = max(0.0, seconds - call)

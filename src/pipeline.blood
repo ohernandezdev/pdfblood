@@ -95,12 +95,17 @@ pub fn read_input(input: Input, named: bool, mut data: std.bytes.Bytes) -> Optio
             }
         } else {
             // a listed name may have become a pipe since: opening it must not wait for a writer
-            let fd = std.sys.Fs.open_os(input.path, if input.listed { std.sys.OpenHow.ReadNonBlock } else { std.sys.OpenHow.Read })?
+            let fd = std.sys.Fs.open_os(reachable(input.path), if input.listed { std.sys.OpenHow.ReadNonBlock } else { std.sys.OpenHow.Read })?
             let found = try std.sys.Fs.stat_fd(fd)
             let regular = found is .Ok(s) && s.kind is .File
             if input.listed && !regular {
                 std.sys.Fs.close(move fd)?
                 return .Some(PdfError.new(.IoError, "not a regular file"))
+            }
+            // CON, NUL and the like, which Windows has in every folder and with every ending: reading one can wait for ever
+            if std.os.target() is .Windows && !regular {
+                std.sys.Fs.close(move fd)?
+                return .Some(PdfError.new(.IoError, "this is the name of a device, not of a file"))
             }
             let size: u64 = 0
             if regular && found is .Ok(s) {
@@ -168,7 +173,7 @@ pub fn write_errors(bytes: [u8]) needs { std.sys.Stdio } {
 }
 
 priv fn job_of(inputs: Inputs, i: u64) -> Job {
-    Job { name: inputs.list[i].name.clone(), named: inputs.named, first: i == 0, stem: if inputs.named && i < inputs.stems.len() { "${inputs.stems[i]}-" } else { "" } }
+    Job { name: inputs.list[i].name.clone(), named: inputs.named, first: i == 0, temporary: inputs.temporary.clone(), stem: if inputs.named && i < inputs.stems.len() { "${inputs.stems[i]}-" } else { "" } }
 }
 
 priv fn copy_password(password: Option<Vec<u8>>) -> Option<Vec<u8>> {
@@ -261,7 +266,7 @@ priv fn known_size(input: Input) -> Option<u64> needs { std.sys.Fs } {
     if input.stdin || input.problem.len() > 0 {
         return if input.stdin { .None } else { .Some(0) }
     }
-    let found = try std.sys.Fs.stat_follow_os(input.path)
+    let found = try std.sys.Fs.stat_follow_os(reachable(input.path))
     match found {
         .Ok(s) => if s.kind is .File { .Some(s.len) } else { .None }
         .Err(_) => .Some(0)

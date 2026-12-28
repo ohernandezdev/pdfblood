@@ -76,6 +76,8 @@ pub struct Dress {
     font: Vec<u8> = []
     /// The sign that a check box shows (`/CA`), a code of ZapfDingbats.
     sign: u8 = 0
+    /// 0 left, 1 middle, 2 right.
+    side: i64 = 0
 }
 
 /// Colour operators for the numbers of an `/MK` entry.
@@ -95,12 +97,14 @@ priv fn colour_of(mut doc: Document, h: u32, stroke: bool) -> Vec<u8> {
     out
 }
 
-pub fn read_dress(mut doc: Document, w: Widget, look: u32) -> Dress {
+const LONGEST_LOOK: u64 = 1000
+
+pub fn read_dress(mut doc: Document, w: Widget, f: FormField) -> Dress {
     let across = w.rect.x1 - w.rect.x0
     let down = w.rect.y1 - w.rect.y0
     let looks = doc.get(w.dict, "MK")
     let turn = ((doc.get_int(looks, "R") ?? 0) % 360 + 360) % 360
-    let d = Dress { width: if turn % 180 == 90 { down } else { across }, height: if turn % 180 == 90 { across } else { down }, turn }
+    let d = Dress { width: if turn % 180 == 90 { down } else { across }, height: if turn % 180 == 90 { across } else { down }, turn, side: doc.get_int(w.dict, "Q") ?? f.side }
     let ground = doc.get(looks, "BG")
     d.ground = colour_of(mut doc, ground, false)
     let edge = doc.get(looks, "BC")
@@ -118,12 +122,57 @@ pub fn read_dress(mut doc: Document, w: Widget, look: u32) -> Dress {
             d.line = std.f64.clamp(doc.objs.number(doc.item(old, 2)) ?? 1.0, 0.0, 100.0)
         }
     }
+    if d.line == 0.0 && d.edge.len() > 0 {
+        // no border, unless the file has drawn one all the same
+        match drawn_line(mut doc, w.dict) {
+            .Some(line) => d.line = line
+            .None => d.edge.clear()
+        }
+    }
     let caption = doc.objs.bytes(doc.get(looks, "CA"))
     d.sign = if caption.len() == 1 { caption[0] } else { 0 }
     let own = doc.get(w.dict, "DA")
-    let text = doc.objs.bytes(if doc.objs.kind(own) == .Text { own } else { look }).to_vec()
+    let text = doc.objs.bytes(if doc.objs.kind(own) == .Text { own } else { f.look }).to_vec()
+    // a font and a colour take less than this, and all fields can share one
+    text.truncate(LONGEST_LOOK)
     d.read_look(text.view_of())
     d
+}
+
+/// The width of the border that the file has drawn for a field, if it has: some programs round what `/BS` says of thin ones to
+/// 0. What follows the start of the value is not the border.
+priv fn drawn_line(mut doc: Document, note: u32) -> Option<f64> {
+    let form = appearance_of(mut doc, note)
+    if doc.objs.kind(form) != .Stream {
+        return .None
+    }
+    let text = doc.decode_stream(form, 4096).data
+    let d: [u8] = text.view_of()
+    let line: f64 = 1.0
+    let last: f64 = 0.0
+    let i: u64 = 0
+    while i < d.len() {
+        if is_space(d[i]) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < d.len() && !is_space(d[i]) {
+            i += 1
+        }
+        let word: [u8] = d[start..i]
+        if same_bytes(word, "BMC") || same_bytes(word, "BT") {
+            break
+        }
+        if same_bytes(word, "w") {
+            line = last
+        } else if same_bytes(word, "S") || same_bytes(word, "s") || same_bytes(word, "B") || same_bytes(word, "b") {
+            return .Some(std.f64.clamp(line, 0.0, 1.0))
+        }
+        let n = read_number(d, start)
+        last = if n.ok { n.value_of() } else { 0.0 }
+    }
+    .None
 }
 
 /// Takes a default appearance such as `0 0 0 rg /Helv 10 Tf` apart.
@@ -211,17 +260,18 @@ priv fn Dress.border(d: Dress) -> f64 {
     if d.style == 'B' || d.style == 'I' { 2.0 * drawn } else { drawn }
 }
 
-/// The background and the edge.
-priv fn Dress.frame(d: Dress, mut out: Vec<u8>) {
+/// The background and the edge; with `cells` above 1 also the lines between them, which are part of the edge.
+priv fn Dress.frame(d: Dress, cells: u64, mut out: Vec<u8>) {
     if d.ground.len() > 0 {
         put(mut out, "q ")
         out.push_bytes(d.ground.view_of())
         put_rect(mut out, 0.0, 0.0, d.width, d.height)
         put(mut out, "f Q ")
     }
-    if d.edge.len() == 0 || d.line <= 0.0 {
+    if d.edge.len() == 0 {
         return
     }
+    // a width of 0 is the thinnest line there is
     put(mut out, "q ")
     out.push_bytes(d.edge.view_of())
     put_length(mut out, d.line)
@@ -247,7 +297,50 @@ priv fn Dress.frame(d: Dress, mut out: Vec<u8>) {
         return
     }
     put_rect(mut out, half, half, d.width - d.line, d.height - d.line)
+    let raised = d.style == 'B'
+    if raised || d.style == 'I' {
+        put(mut out, "S Q ")
+        // the sides that the light falls on, and those in the shade
+        d.shade(if raised { "1 g" } else { "0.5 g" }, true, mut out)
+        d.shade(if raised { "0.5 g" } else { "0.75 g" }, false, mut out)
+        return
+    }
+    if cells > 1 && d.shows_cells(cells) {
+        for i in 1..cells {
+            let x = d.width * i.to_f64() / cells.to_f64()
+            for step in [(d.height - half, " m "), (half, " l ")] {
+                put_length(mut out, x)
+                put_length(mut out, step.0)
+                put(mut out, step.1)
+            }
+        }
+    }
     put(mut out, "S Q ")
+}
+
+/// Cells narrower than this, in points, would run into one another, and no form has as many as that.
+const NARROWEST_CELL: f64 = 3.0
+const MOST_CELLS: u64 = 1000
+
+/// Whether the lines between cells are drawn: `/MaxLen` can be any number.
+priv fn Dress.shows_cells(d: Dress, cells: u64) -> bool {
+    cells <= MOST_CELLS && cells.to_f64() * NARROWEST_CELL <= d.width
+}
+
+/// One half of the inner edge that makes a field look raised or sunk: along the left and the top, or the other two sides.
+priv fn Dress.shade(d: Dress, colour: str, lit: bool, mut out: Vec<u8>) {
+    let t = d.line
+    let w = d.width
+    let h = d.height
+    put(mut out, "q $colour")
+    let a = if lit { (t, h - t) } else { (w - t, t) }
+    let b = if lit { (2.0 * t, h - 2.0 * t) } else { (w - 2.0 * t, 2.0 * t) }
+    for p in [(t, t), a, (w - t, h - t), (w - 2.0 * t, h - 2.0 * t), b, (2.0 * t, 2.0 * t)] {
+        put_length(mut out, p.0)
+        put_length(mut out, p.1)
+        put(mut out, if p.0 == t && p.1 == t { " m" } else { " l" })
+    }
+    put(mut out, " f Q ")
 }
 
 /// Sizes that are tried when the form leaves the size open, from the usual one down to the smallest that can be read.
@@ -263,7 +356,6 @@ pub struct Setting {
     several: bool = false
     /// Letters in cells of one width.
     cells: u64 = 0
-    side: i64 = 0
 }
 
 /// Breaks a text into lines where it has line ends, and with `width` above 0 at blanks too.
@@ -312,7 +404,7 @@ priv fn lines_of(f: ValueFont, text: str, width: f64) -> Vec<Vec<u32>> {
 /// The content that shows `text`, and whether all of it fits.
 pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, bool) {
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(how.cells, mut out)
     if text.len() == 0 {
         put(mut out, "/Tx BMC EMC")
         return (out, true)
@@ -360,11 +452,16 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
     // one line stands in the middle, several begin at the top
     let base = if how.several { d.height - border - 1.0 - TALLEST_LETTER * size } else { (d.height - (f.rise + f.fall) * size) * 0.5 + f.fall * size }
     if how.cells > 0 {
-        let cell = d.width / how.cells.to_f64()
+        // a thick edge with a light and a dark side has the cells inside
+        let inset = if d.style == 'B' || d.style == 'I' { border } else { 0.0 }
+        let cell = (d.width - 2.0 * inset) / how.cells.to_f64()
+        // cells stay empty before a value that stands on the right or in the middle
+        let free = how.cells - std.num.min(rows[0].len(), how.cells)
+        let first = if d.side == 1 { free / 2 } else if d.side == 2 { free } else { 0 }
         for i in 0..rows[0].len() {
             let one: [u32; 1] = [rows[0][i]]
             put(mut out, "1 0 0 1")
-            put_length(mut out, cell * (i.to_f64() + 0.5) - f.width(one) * size * 0.5)
+            put_length(mut out, inset + cell * ((first + i).to_f64() + 0.5) - f.width(one) * size * 0.5)
             put_length(mut out, base)
             put(mut out, " Tm ")
             f.put_line(one, mut out)
@@ -381,7 +478,7 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
                 ends += 1
             }
             let seen = f.width(rows[i].view_of()[0..rows[i].len() - ends]) * size
-            let to = if how.side == 1 { (d.width - seen) * 0.5 } else if how.side == 2 { d.width - pad - seen } else { pad }
+            let to = if d.side == 1 { (d.width - seen) * 0.5 } else if d.side == 2 { d.width - pad - seen } else { pad }
             // what is too long begins where it can be read
             to = std.f64.max(to, pad)
             let down = base - i.to_f64() * LEADING * size
@@ -401,9 +498,13 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
 
 /// The content of a list: its options from the top, those that are chosen on a coloured ground. It is scrolled to the first
 /// of them.
-pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u64>, side: i64) -> (Vec<u8>, bool, u64) {
+pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u64>) -> (Vec<u8>, bool, u64) {
+    let marked: Vec<bool> = Vec.filled(options.len(), false)
+    for c in chosen {
+        marked[c] = true
+    }
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(0, mut out)
     let border = d.border()
     let size = if d.size == 0.0 { LARGEST_OPEN } else { d.size }
     let step = size * LEADING
@@ -417,7 +518,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
     put(mut out, "W n ")
     let last = std.num.min(first + shown + 1, options.len())
     for i in first..last {
-        if chosen.contains(i) {
+        if marked[i] {
             put(mut out, "0.6 0.757 0.855 rg ")
             put_rect(mut out, border, d.height - border - (i - first + 1).to_f64() * step, d.width - 2.0 * border, step)
             put(mut out, "f ")
@@ -439,7 +540,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
         let wide = f.width(line.view_of()) * size
         let pad = border + 2.0
         put(mut out, "1 0 0 1")
-        put_length(mut out, std.f64.max(if side == 1 { (d.width - wide) * 0.5 } else if side == 2 { d.width - pad - wide } else { pad }, pad))
+        put_length(mut out, std.f64.max(if d.side == 1 { (d.width - wide) * 0.5 } else if d.side == 2 { d.width - pad - wide } else { pad }, pad))
         put_length(mut out, d.height - border - (i - first).to_f64() * step - f.rise * size - (step - (f.rise + f.fall) * size) * 0.5)
         put(mut out, " Tm ")
         f.put_line(line.view_of(), mut out)
@@ -456,7 +557,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
 /// widths are those of `4 5 6 7 8 H l n u`, or nothing but its frame when it is off.
 pub fn draw_mark(d: Dress, on: bool, radio: bool) -> Vec<u8> {
     let out: Vec<u8> = []
-    d.frame(mut out)
+    d.frame(0, mut out)
     if !on {
         return out
     }

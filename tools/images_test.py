@@ -11,6 +11,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from processes import may_link  # noqa: E402
 
 WORK = ROOT / "build" / "images"
 failures: list[str] = []
@@ -170,6 +171,49 @@ def files() -> None:
     check("jpeg with a mask", (found[0]["format"], {p[3] for p in png(found[0]["path"])[2]}), ("png", {128}))
 
 
+def inks() -> None:
+    """A JPEG of four inks stays a JPEG only where programs show it right: the numbers are light, and Adobe's marker says so."""
+    source = (ROOT / "tests/pictures/jpeg.pdf").read_bytes()
+    kinds = {}
+    for title in (b"CMYK, stored as light", b"YCCK, stored as light"):
+        entry = source[source.rindex(b"obj", 0, source.index(title)):]
+        data = entry[entry.index(b"stream\n") + 7:entry.index(b"\nendstream")]
+        size = [int(entry[entry.index(k) + len(k):].split()[0]) for k in (b"/Width", b"/Height")]
+        kinds[title[:4].decode()] = (data, *size)
+    for kind, (data, width, height) in kinds.items():
+        at = data.index(b"\xff\xee")
+        bare = data[:at] + data[at + 2 + int.from_bytes(data[at + 2:at + 4], "big"):]
+        change = 1 if kind == "YCCK" else 0
+        for marker, jpeg in (("marked", data), ("bare", bare)):
+            for light in (True, False):
+                entries = f"/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /DecodeParms << /ColorTransform {change} >>" + (" /Decode [1 0 1 0 1 0 1 0]" if light else "")
+                found, _ = run("inks", one_page(b"/I0 Do", [image(width, height, jpeg, entries)]))
+                p, name = found[0], f"{kind}, {marker}, {'light' if light else 'inks'}"
+                check(name, (p["format"], p["original"], p["approximate"]), ("jpeg" if light else "png", light and marker == "marked", True))
+                if light:
+                    out = pathlib.Path(p["path"]).read_bytes()
+                    i = out.find(b"\xff\xee")
+                    check(f"{name}: the marker", (out[i + 4:i + 9], out[i + 15], out[i + 16:] if marker == "bare" else b""), (b"Adobe", 2 * change, bare[2:] if marker == "bare" else b""))
+
+
+def tuned() -> None:
+    """Colours told by exponents and a matrix."""
+    def shown(v: float) -> int:
+        return round(255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))
+    def space(name: str, gamma: str, matrix: str = "") -> str:
+        return f"/ColorSpace [/{name} << /WhitePoint [0.9505 1 1.089] /Gamma {gamma} {matrix} >>] /BitsPerComponent 8"
+    srgb = "/Matrix [0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]"
+    grey = drawn("cal-grey", image(3, 1, b"\x00\x80\xff", space("CalGray", "1")))[2]
+    check("grey with exponent 1", [p[0] for p in grey], [0, shown(128 / 255), 255])
+    usual = drawn("cal-usual", image(2, 1, b"\x00\x80\xff\x10\x20\x30", space("CalRGB", "[2.2 2.2 2.2]", srgb)))[2]
+    check("as good as sRGB", usual, opaque((0, 128, 255), (16, 32, 48)))
+    linear = drawn("cal-rgb", image(2, 1, b"\x80\x80\x80\xff\x00\x40", space("CalRGB", "[1 1 1]", srgb)))[2]
+    want = [(shown(128 / 255),) * 3, (255, 0, shown(64 / 255))]
+    check("light as it is", all(abs(a - b) <= 2 for p, q in zip(linear, want) for a, b in zip(p, q)), True)
+    turned = drawn("cal-turned", image(1, 1, b"\xff\x00\x00", space("CalRGB", "[2.2 2.2 2.2]", "/Matrix [0.1805 0.0722 0.9505 0.3576 0.7152 0.1192 0.4124 0.2126 0.0193]")))[2]
+    check("red and blue in each other's place", turned[0][2] > 250 and turned[0][0] < 5, True)
+
+
 def places() -> None:
     grey = image(2, 2, b"\x00\x40\x80\xff", "/ColorSpace /DeviceGray /BitsPerComponent 8")
     twin = image(2, 2, b"\x00\x40\x80\xff", "/ColorSpace /DeviceGray /BitsPerComponent 8")
@@ -190,6 +234,10 @@ def places() -> None:
                stream(b"/OC /L BDC /I0 Do EMC"), grey, b"<< /Type /OCG /Name (x) >>"])
     found, err = run("layer", off)
     check("on a layer that is off", (found, "switched off" in err), ([], True))
+    third = pdf([b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>", b"<< /Type /Pages /Kids [7 0 R 7 0 R 3 0 R] /Count 3 >>",
+                 b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /I0 5 0 R >> /Properties << /L 6 0 R >> >> >>",
+                 stream(b"/OC /L BDC /I0 Do EMC"), grey, b"<< /Type /OCG /Name (x) >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"])
+    check("the page that has the layer", "page 3" in run("layer3", third)[1], True)
     small = image(1, 1, b"\x00", "/ColorSpace /DeviceGray /BitsPerComponent 8")
     found, err = run("small", one_page(b"/I0 Do /I1 Do", [small, grey]), "--min-size", "2")
     check("small pictures", ([os.path.basename(p["path"]) for p in found], "smaller than" in err), (["p001-02.png"], True))
@@ -217,18 +265,27 @@ def refusals() -> None:
     target = folder / "outside"
     target.write_text("mine")
     (folder / "out/p001-01.png").unlink()
-    (folder / "out/p001-01.png").symlink_to(folder / "elsewhere")
-    linked = subprocess.run(call, capture_output=True, text=True)
-    check("a link that leads out of the directory", (linked.returncode, (folder / "elsewhere").exists()), (1, False))
-    # the compiler refuses a package with links in it
-    (folder / "out/p001-01.png").unlink()
+    if may_link(folder):
+        (folder / "out/p001-01.png").symlink_to(folder / "elsewhere")
+        linked = subprocess.run(call, capture_output=True, text=True)
+        check("a link that leads out of the directory", (linked.returncode, (folder / "elsewhere").exists()), (1, False))
+        # with --force the link itself is replaced
+        for goal in (target, folder / "elsewhere", folder):
+            (folder / "out/p001-01.png").unlink(missing_ok=True)
+            (folder / "out/p001-01.png").symlink_to(goal, target_is_directory=goal == folder)
+            forced = subprocess.run([*call, "--force"], capture_output=True, text=True)
+            check(f"a link to {goal.name} with --force", (forced.returncode, (folder / "out/p001-01.png").is_symlink(), target.read_text(), (folder / "elsewhere").exists()), (0, False, "mine", False))
+        # the compiler refuses a package with links in it
+        (folder / "out/p001-01.png").unlink()
+    (folder / "out/p001-01.png").mkdir()
+    check("a directory of that name stays", (subprocess.run([*call, "--force"], capture_output=True).returncode, (folder / "out/p001-01.png").is_dir()), (1, True))
     check("no directory given", subprocess.run([BIN, "images", str(source)], capture_output=True).returncode, 2)
     many = subprocess.run([BIN, "images", str(source), str(source), "-o", str(folder / "many")], capture_output=True, text=True)
     check("the names of several files", (many.returncode, sorted(os.listdir(folder / "many"))), (0, ["in-2-p001-01.png", "in-p001-01.png"]))
 
 
 if __name__ == "__main__":
-    for part in (colours, masks, files, places, refusals):
+    for part in (colours, masks, files, inks, tuned, places, refusals):
         part()
     print("\n".join(failures) or f"images: {checks} checks, all as expected")
     sys.exit(1 if failures else 0)

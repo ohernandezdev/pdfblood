@@ -11,6 +11,7 @@ which must stay under 1 GB together and give the same output as one job.
   hostile.py                 everything
   hostile.py --mutants 40    more mutations per file
   hostile.py --part bombs    one part: oss-fuzz, bombs, small, pictures, annotations, cuts
+  hostile.py --part bombs --share 1/4   the first of four shares of the bombs, which take the longest
   hostile.py --files 100     cut and mutate a seeded sample of that many files
 """
 
@@ -20,16 +21,22 @@ import itertools
 import os
 import pathlib
 import random
-import resource
 import signal
 import struct
+import subprocess
 import sys
+import threading
 import time
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT, WINDOWS, measured
+
+if not WINDOWS:
+    import resource
+
 # ru_maxrss is in KiB, on macOS in bytes
 RSS_UNIT = 1024 if sys.platform == "darwin" else 1
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 ALLOWED = {0, 2, 3, 4, 5, 6}
 # of the processor, on the computer where the limits were set; `slowdown` tells how much longer this one may take
 SECONDS = 20.0
@@ -381,20 +388,35 @@ def said_losses() -> dict[str, bytes]:
     return out
 
 
+def beside(action):
+    """Does something while the program reads; what comes back waits for its end. A process of its own, but on Windows, which
+    cannot copy one: a thread and the fork of `run` would not go together."""
+    if WINDOWS:
+        other = threading.Thread(target=action)
+        other.start()
+        return other.join
+    pid = os.fork()
+    if pid == 0:
+        action()
+        os._exit(0)
+    return lambda: os.waitpid(pid, 0)
+
+
 def grows_while_read(work: pathlib.Path, check_one) -> None:
     """Appends to a file from another process while the command reads it."""
     target = work / "growing.pdf"
     whole = one_page(b"BT /F1 12 Tf 72 700 Td (x) Tj ET") + b"\n" * (30 << 20)
     for i in range(6):
         target.write_bytes(whole)
-        pid = os.fork()
-        if pid == 0:
+
+        def grow() -> None:
             with target.open("ab") as f:
                 for _ in range(200):
                     f.write(b"9 0 obj\n<< /Growing true >>\nendobj\n" * 5000)
-            os._exit(0)
+
+        done = beside(grow)
         check_one(f"growing-{i}", target)
-        os.waitpid(pid, 0)
+        done()
     target.unlink()
 
 
@@ -415,6 +437,11 @@ def near_the_limit(work: pathlib.Path) -> list[tuple[str, pathlib.Path, int]]:
 
 def all_at_once(binary: str, paths: list[pathlib.Path], jobs: int, out: pathlib.Path, command: tuple[str, ...] = ("text",)) -> tuple[int, int, bytes]:
     """Status, peak memory and a digest of what one run over many files gives."""
+    if WINDOWS:
+        with out.open("wb") as f:
+            code, _, _, peak = measured([binary, *command, "--jsonl", "--jobs", str(jobs), *map(str, paths)], 600, f, subprocess.DEVNULL)
+        with out.open("rb") as f:
+            return code, peak, hashlib.file_digest(f, "sha256").digest()
     pid = os.fork()
     if pid == 0:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -544,13 +571,14 @@ def truncated_while_read(binary: str, work: pathlib.Path, check_one) -> None:
                  stream(b"BT /F1 12 Tf 72 700 Td (x) Tj ET"), stream(os.urandom(200 << 20), flate=False)])
     for i, delay in enumerate(range(0, 170, 8)):
         big.write_bytes(whole)
-        pid = os.fork()
-        if pid == 0:
+
+        def cut() -> None:
             time.sleep(delay / 1000)
             os.truncate(big, len(whole) // (2 + i % 5))
-            os._exit(0)
+
+        done = beside(cut)
         check_one(f"truncated-after-{delay}ms", big)
-        os.waitpid(pid, 0)
+        done()
     big.unlink()
 
 
@@ -598,6 +626,13 @@ def slowdown() -> float:
 def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[int, float, int, bytes]:
     """Exit status (negative for a signal), seconds of work, peak RSS in KiB and stderr. On a busy machine a run waits
     long for its turn, so what counts is the time it was given; one that never ends or only sleeps is stopped all the same."""
+    if WINDOWS:
+        said = pathlib.Path(path).with_suffix(".err")
+        with said.open("wb") as f:
+            code, _, seconds, peak = measured([binary, *args, path], 20 * SECONDS * slower, subprocess.DEVNULL, f)
+        err = said.read_bytes()[:2000]
+        said.unlink()
+        return code, seconds, peak, err
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -623,17 +658,19 @@ def run(binary: str, args: list[str], path: str, slower: float = 1.0) -> tuple[i
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "pdfblood"))
+    parser.add_argument("--binary", default=BIN)
     parser.add_argument("--corpus", default=str(ROOT / "corpus"))
     parser.add_argument("--work", default=str(ROOT / "build" / "hostile"))
     parser.add_argument("--mutants", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--files", type=int, default=0, help="how many corpus files to cut and mutate; 0 is all")
     parser.add_argument("--part", choices=["oss-fuzz", "bombs", "small", "pictures", "annotations", "cuts"], help="only this part")
+    parser.add_argument("--share", default="1/1", help="K/N: with --part bombs, only the K-th of N shares; all at once with the last")
     args = parser.parse_args()
+    share, shares = map(int, args.share.split("/"))
 
     corpus = pathlib.Path(args.corpus)
-    work = pathlib.Path(args.work) / (args.part or "all")
+    work = pathlib.Path(args.work) / f"{args.part or 'all'}-{share}"
     work.mkdir(parents=True, exist_ok=True)
     fails = []
     count = 0
@@ -679,20 +716,21 @@ def main() -> None:
             paths.append(work / f"{name}.pdf")
             paths[-1].write_bytes(data)
         del data
-        for path in paths:
+        for path in paths[share - 1 :: shares]:
             # the ones that take the whole budget of work need not take it ten times
             check(f"bomb:{path.stem}", path, COMMANDS[:1] + COMMANDS[2:3] if path.stem.startswith("pages-share") else COMMANDS[:2] + COMMANDS[3:4] if path.stem.startswith("crowded") else COMMANDS)
         print(f"bombs done: {count} runs, {len(fails)} failures", flush=True)
         whole = [p for p in paths if p.stem != "pages-share-many-chars"]
-        alone = all_at_once(args.binary, whole, 1, work / "one-job.out")
-        for jobs in (8, 16):
+        last = share == shares
+        alone = all_at_once(args.binary, whole, 1, work / "one-job.out") if last else None
+        for jobs in (8, 16) if last else ():
             together = all_at_once(args.binary, whole, jobs, work / "jobs.out")
             count += 1
             print(f"all bombs with {jobs} jobs: {together[1] >> 10} MB")
             if together[1] > TOGETHER_KB or together[0] != alone[0] or together[2] != alone[2]:
                 fails.append(f"all bombs with {jobs} jobs: {together[1] >> 10} MB, status {together[0]} and {alone[0]}, same output: {together[2] == alone[2]}")
         for path in [*paths, work / "one-job.out", work / "jobs.out"]:
-            path.unlink()
+            path.unlink(missing_ok=True)
 
     if wanted("small"):
         for name, data in said_losses().items():

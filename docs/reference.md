@@ -4,6 +4,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 
 - [Installing](#installing)
 - [Commands](#commands)
+- [On Windows](#on-windows)
 - [read](#read)
 - [Output](#output) and exit status
 - [Behaviour, and `--compat pdfplumber`](#behaviour-and---compat-pdfplumber)
@@ -19,13 +20,32 @@ What pdfblood does with damaged and hostile files is in [robustness.md](robustne
 
 ## Installing
 
-`npx -y pdfblood read report.pdf` runs it without installing. `npm install -g pdfblood` keeps the command; where that asks for
-administrator rights, `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`. The package holds the binaries; no install script runs and
-nothing else is downloaded.
+Every way gives the same program, and none has to be run as administrator.
+
+| | Install | Remove |
+|---|---|---|
+| Linux, macOS | `curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.sh \| sh` | `rm ~/.local/bin/pdfblood` |
+| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\pdfblood` |
+| Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
+| Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
+| npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
+
+- **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
+  one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
+  them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
+- **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
+- **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
+  `--omit=optional` it is missing, and `pdfblood` says so. Where `npm install -g` asks for administrator rights,
+  `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
+- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
+
+It runs on:
 
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
-- macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. npm installs it
-  as it is and it runs, but Gatekeeper stops a copy that was downloaded with a browser. So npm is the way to install it.
+- macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
+  it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser.
+- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
+  but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
 
 ## Commands
 
@@ -53,12 +73,31 @@ pdfblood --licenses | --version | --help
   which can be named once. In a directory, a `.pdf` name that is not a regular file is reported, not opened, and links
   to directories are not followed (which is said).
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
-  backslash is doubled, so that two files never look alike.
+  backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
   order and does not depend on `N`.
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+
+## On Windows
+
+Commands, output and exit statuses are the same as on the other systems, to the byte: UTF-8, and lines that end with a line feed.
+
+- `cmd` and PowerShell hand patterns on as they are, so `FILE` can be one: `*` stands for any characters and `?` for one, in every
+  part of the path (`reports\*\q?.pdf`). Large and small letters are the same.
+- A path can have `\` or `/`, start with a drive, `\\server\share` or `\\?\`, and be longer than 260 characters. In output it is
+  written as it was given; a backslash is not doubled, because no name can hold one.
+- The names of devices (`CON`, `NUL`, `COM1`, ...) are reported, not read. A file that another program keeps for itself cannot be
+  read: status 3.
+- On a console text appears whole whatever its code page is. Windows PowerShell 5.1 decodes what it *captures* (`$x = pdfblood ...`,
+  `pdfblood ... > file`) by the console's code page. For letters beyond ASCII say this first, once in a session:
+  `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. Even then its `>` writes UTF-16; `cmd` writes the bytes as they are.
+- The commands that pdfblood offers give the same in `cmd`, PowerShell and the bash of Git. No command is given for a name with
+  `%`, `$`, `!`, a backtick or typographic double quotes, which some of these take for their own.
+- A new file cannot have a name that Windows does not take (`a:b.pdf`, `con.pdf`, one that ends with a dot), and one that another
+  program has open is not replaced: both are said, and nothing is written.
+- After Ctrl+C the status is that of Windows, 0xC000013A. A file that was being written is removed.
 
 ## read
 
@@ -76,7 +115,7 @@ as by `inspect` alone. Those of them that hold pictures and no text are named to
 
 What pdfblood says itself in Markdown is always a whole line `<!-- ... -->`; the first one of `read` names the file and its
 number of pages. Those that start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the
-same in sh, dash, bash and zsh. After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
+same in sh, dash, bash and zsh ([on Windows](#on-windows) in the shells there). After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
 `try: ...`. For a file whose name cannot be quoted safely
 in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
 said.
@@ -300,14 +339,16 @@ appearances of annotations. A picture in a layer that is switched off is left ou
 
 **Names.** `p003-02` is the second picture of page 3, where it is drawn first. The number does not depend on `--pages`,
 and with `--min-size` the others keep their names. Nothing in the file has a say in the names, and nothing is written outside the directory: a
-link in it that has the name of a picture is not followed. Files that are there already are replaced only with `--force`.
+link in it that has the name of a picture is not followed. Files that are there already are replaced only with `--force`, and
+then a link is replaced itself.
 
 **Format.** A JPEG or JPEG 2000 picture is written as it is in the file, byte for byte, when any program shows it right
 that way (`"original": true`). Everything else becomes PNG without loss, with the number of bits it has: pictures of 1 to
-16 bits, fax, JBIG2, palettes, and also JPEG with a mask, turned values, or inks. Masks become the transparency of the picture;
+16 bits, fax, JBIG2, palettes, and also JPEG with a mask or turned values. A JPEG of four inks (CMYK) stays one where its
+numbers stand for light, as programs take them; if it lacks the marker of Adobe that says so, that is put in and the rest is as it was. Masks become the transparency of the picture;
 a stencil is written in the colour that it is painted with. RGB profiles stay in the PNG.
 
-Colours for printing (CMYK, spot colours) are brought to RGB by formula, without the profile of the press. They can differ from
+Grey and RGB with exponents of their own (`CalGray`, `CalRGB`) are converted to sRGB. Colours for printing (CMYK, spot colours) are brought to RGB by formula, without the profile of the press. They can differ from
 what a viewer shows, and `"approximate": true` says so.
 
 **`--json`** gives one object with `images`; with several files one for each, with `file`:
@@ -336,18 +377,31 @@ pdfblood form form.pdf --set name=Ada --flatten -o out.pdf
 
 **Listing** gives for each field its full name, `type` (`text`, `checkbox`, `radio`, `combo`, `list`, `button`, `signature`),
 `value`, the values that it takes (`allowed`, and `shown_as` where the reader sees other words), `max_length`, `required`,
-`read_only`, a `label` and its `places`: page and box. The label is the one the file gives, or else words found beside
-the field, which is a guess.
+`read_only`, a `label` and its `places`: page and box. The label is the one the file gives. Where it gives none, the words
+nearest to the field are taken, or the question over a group of radio buttons; then `label_guessed` is true. Where it is not clear
+which words belong to a field, there is no label. The places of a radio group have the `value` that each button stands for, and
+the `words` beside it.
 
 **Filling** takes `--set 'NAME=VALUE'`, any number of times, and `--fill` with a JSON file or `-`: `{"name": "value"}`, or what
-`--json` printed. A list that takes several values is given an array. Either all values are accepted or nothing is written. A
+`--json` printed. A list that takes several values is given an array. The last value for a name counts. Either all values are accepted or nothing is written. A
 field that is not there, is read-only, takes other values or fewer letters is named, with what it does take or the names that come close.
 
-pdfblood draws the fields itself, with the font, size, colour and alignment that the form asks for. Letters which that font does not have
-are drawn with a font of the form that has them. Otherwise the value is refused; `--font FILE.ttf` gives a font for them, and the
+A check box takes its own value, or `yes`, `true` and `on`; `Off`, `no`, `false` and nothing leave it empty. A group of radio buttons, and
+a check box with several choices, takes only what is `allowed`; `Off` or nothing leaves it empty. Required fields that are empty after filling are named.
+
+pdfblood draws the fields itself, with the font, size, colour, alignment, border and cells that the form asks for. Letters which that font does not have
+are drawn with one of the standard fonts. Otherwise the value is refused; `--font FILE.ttf` gives a TrueType font for them, and the
 letters used are put into the output. Writing systems that need shaping, such as Arabic and Indic ones, are not drawn.
 
-`--flatten` makes the fields part of the page. Other annotations stay.
+Fields that are not named keep their look. Some files ask viewers to draw all fields anew (`/NeedAppearances`), as their own
+drawings may be old; that wish stays in the output.
+
+`--flatten` makes the fields part of the page. Other annotations stay. Buttons that are for the screen, such as "Print" or "Clear form", are
+left out, which is said; one that is printed and only shows something, or holds a picture, stays. Fields without a drawing, and all fields of a file that
+asks for new ones, are drawn from their values and signs, much as viewers do; colours of lists and heights of a line can differ a little.
+
+What is drawn for one file has a limit, far above what forms need: 20 MB and 200 bytes for each of the file's own. A file made to go
+beyond that, by one long value in thousands of places for instance, is refused with status 4, and nothing is written.
 
 **What is not done**, and is said when the file has it:
 
@@ -373,19 +427,35 @@ pdfblood pages all.pdf --keep 3,1-2 -o some.pdf  # these pages in this order; z-
 pdfblood pages all.pdf --drop 4 -o rest.pdf
 ```
 
-These commands write new files and never change the ones they read. An output that is also an input, under any name or
-link, is refused, and a file that is there already is replaced only with `--force`. The new file gets its name when it is
-complete: until then it is `.pdfblood-....tmp` beside it, and nothing is left of it when something goes wrong. `--pages` of
+These commands write new files and never change the ones they read. An output that is also an input, under any name or link,
+is refused, also when it is the file behind standard input or standard output. A file that is there already is replaced only
+with `--force`. The new file gets its name when it is complete: until then it is `.pdfblood-....tmp` beside it, and nothing
+is left of it when something goes wrong. When `split` is stopped or fails on the way, the parts that are complete by then
+stay. A link in the directory that has the name of a part is never followed; `--force` replaces the link itself. `--pages` of
 `merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split` are named after the file
-and their pages. `--json` prints what was written, its size and all notes; `-o -` writes to standard output.
+and their pages. `-o -` writes to standard output, once the file is complete: until then all of it is in memory.
+`pdfblood merge --help` and the like tell the options of one command.
+
+`--json` prints what was written, its size and all notes. `output` is the name of the file as it is, not as messages show it;
+for a name that is not UTF-8 there is also `output_hex`, its bytes.
+
+A file that is replaced keeps its permissions, and a link to it stays a link. Its owner, its extended attributes and access
+lists, and other hard links to it are not carried over: the new file is another one with the same name. It is on the disk
+before it takes the place of the old one, so that a power cut leaves one of the two.
+
+Files over 1 GiB are refused, for editing as for reading. So is an output that would be more than 100 times as large as its input and
+100 MB: that comes only of files that are made to fill a disk.
 
 **What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
-the same pages as before. When files are merged, names that two of them use for different things (destinations, form
+the same pages as before. When files are merged, or a page is taken twice, names that are in use already (destinations, form
 fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses
 them follows, but for scripts, which are not changed. Title, author,
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
+
+The metadata may claim PDF/A or PDF/UA. When the claim no longer holds, because tags are left out or a file without that claim
+is added, a note says so; the metadata is not changed.
 
 Bookmarks and named destinations that lead to none of the pages taken are left out with those pages; a bookmark that stands
 over one that stays is kept.
@@ -395,13 +465,21 @@ over one that stays is kept.
 - a link to a page that is not in the output keeps its place on the page and leads nowhere;
 - tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
   files are merged. The fields of the form stay;
+- private data of programs, when only some pages are taken: `/PieceInfo`, keys that no page has by the standard, and those of
+  notes, fields, bookmarks, destinations, layers and page labels that lead to other objects;
 - alternative settings of the layers, unless the document is alone and whole;
-- with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages`
-  keeps both.
+- with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages` and
+  `merge --pages` keep both; a note says so for attachments, since these can belong to other pages.
 
-A page that is taken alone brings nothing of the others: fonts, images, form fields and layers it does not use are left
-out, also where the file lists them for every page. To be sure of that its content is searched for the names it uses; when it
-cannot be read, all that the page lists is kept.
+When a page is taken alone, fonts, images and layers whose names its content does not use stay behind, and so do the form fields of
+other pages. That holds also where the file lists them for every page, or for a drawing, a pattern, a note, a font or a form on it: all
+their content is searched for names. A name counts wherever it stands, so an image can come along because a font or a word on the page is
+called the same. Where content cannot be read, or the lists would grow out of proportion, all that is listed there is kept, and a note
+says so. Without a note, what a drawing or an action names under a key that is not in the standard also comes along.
+
+What a page uses comes whole: a font with all its letters, a form field with the value it shares with its other places, a note with
+the one that it answers. What describes the document as a whole also stays: title, author and metadata, and the titles of bookmarks over
+one that is kept.
 
 **Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
 One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no

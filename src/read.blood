@@ -473,7 +473,7 @@ priv fn ReadRun.footer(r: ReadRun, rest: [u64]) -> str {
     if r.stdin {
         out.push(note("give it the same input again, or save it to a file first"))
     }
-    out.push(note("to search the file: the same command with --find 'WORDS'"))
+    out.push(note(in_these_quotes("to search the file: the same command with --find 'WORDS'")))
     out
 }
 
@@ -926,6 +926,16 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
         return if e.code == .BadPageRange { Step.Next { args: "read - --pages 1-$count" } } else { Step.Next { args: "--help" } }
     }
     let .Some(file) = file_word(raw) else { return Step.Unsafe }
+    if std.os.target() is .Windows {
+        // what cmd, PowerShell and the bash of Git all have
+        match e.code {
+            .IoError => return Step.Try { command: "dir ${in_quotes(folder_of(raw) ?? ".")}" }
+            .Encrypted => return Step.Try { command: "set the environment variable PDFBLOOD_PASSWORD to the password, then run $program read $file" }
+            .BadPageRange | .LimitExceeded => ()
+            // PowerShell takes `[a]` for a pattern
+            _ => return Step.Try { command: "dir ${in_quotes(if file.contains("[") { folder_of(raw) ?? "." } else { file })}" }
+        }
+    }
     match e.code {
         .IoError => Step.Try { command: "ls -la ${folder_of(raw) ?? "."}" }
         .Encrypted => Step.Try { command: "PDFBLOOD_PASSWORD='the password' $program read $file" }
@@ -935,15 +945,22 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
     }
 }
 
+/// A word of a command in double quotes: outside them `dir` of cmd takes what follows a `/` for an option.
+priv fn in_quotes(word: str) -> str {
+    if word.starts_with("\"") { word.clone() } else { "\"$word\"" }
+}
+
 priv fn folder_of(raw: [u8]) -> Option<str> {
     let slash: Option<u64> = .None
     for i in 0..raw.len() {
-        if raw[i] == '/' {
+        if parts_path(raw[i]) {
             slash = .Some(i)
         }
     }
     let .Some(at) = slash else { return .None }
-    file_word(if at == 0 { raw[0..1] } else { raw[0..at] })
+    // `C:` is not the root of that disk, `C:\` is
+    let root = at == 0 || (std.os.target() is .Windows && raw[at - 1] == ':')
+    file_word(if root { raw[0..at + 1] } else { raw[0..at] })
 }
 
 /// Runs `read` over one input. The answer is written at once, because its first lines depend on all
