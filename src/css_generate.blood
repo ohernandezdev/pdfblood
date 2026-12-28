@@ -957,9 +957,68 @@ pub fn Cascade.fill(mut c: Cascade, mut doc: Doc, n: u32, style: u32, css: Css, 
     if image == 0 && node.tag == TAG_IMG {
         // the words that stand for it
         let words = doc.attr(n, ATTR_ALT).to_vec()
-        c.make_text(mut doc, n, words, style)
+        if words.len() == 0 && !doc.has_attr(n, ATTR_ALT) {
+            words = doc.attr(n, ATTR_TITLE).to_vec()
+        }
+        c.missing_picture(mut doc, n, style, words)
     }
 }
+
+/// Browsers show a sign of 16 pixels where a picture is missing, and the words after it in a box of their own. With a DOCTYPE no `width` or
+/// `height` of the picture changes that box; without one it is as large as they say, with a thin frame, and a square when only one is there.
+/// We draw no sign and keep its place, so that all else stands where it does there.
+priv fn Cascade.missing_picture(mut c: Cascade, mut doc: Doc, n: u32, style: u32, words: [u8]) {
+    let own = c.styles.list[style.to_u64()]
+    let box = c.styles.boxes[own.box.to_u64()]
+    let sign = Size.px(16.0)
+    let sized = box.width.kind != .Auto || box.height.kind != .Auto
+    if words.len() == 0 {
+        if doc.has_attr(n, ATTR_ALT) || doc.attr(n, ATTR_SRC).len() == 0 || sized {
+            return
+        }
+        box.width = sign
+        box.height = sign
+    } else {
+        let text = c.styles.texts[own.text.to_u64()]
+        text.indent = sign
+        if own.display == .Inline {
+            own.display = .InlineBlock
+            if doc.quirks && sized {
+                if box.width.kind == .Auto {
+                    box.width = box.height
+                } else if box.height.kind == .Auto {
+                    box.height = box.width
+                }
+                box.border_box = true
+                box.padding = [Size.px(1.0), Size.px(1.0), Size.px(1.0), Size.px(1.0)]
+                own.overflow_x = .Hidden
+                own.overflow_y = .Hidden
+                if own.edge == 0 {
+                    own.edge = c.styles.edges.len().to_u32()
+                    c.styles.edges.push(EdgeStyle { width: [1.0f32, 1.0, 1.0, 1.0], style: [LineStyle.Solid, LineStyle.Solid, LineStyle.Solid, LineStyle.Solid], color: [FRAME, FRAME, FRAME, FRAME] })
+                }
+                if box.height.kind == .Fixed && box.height.px < 20.0 || box.width.kind == .Fixed && box.width.px < 20.0 {
+                    // too low for the sign
+                    text.indent = ZERO
+                }
+            } else {
+                box.width = AUTO
+                box.height = AUTO
+                box.ratio = 0.0
+            }
+        }
+        own.text = c.styles.texts.len().to_u32()
+        c.styles.texts.push(text)
+    }
+    own.box = c.styles.boxes.len().to_u32()
+    c.styles.boxes.push(box)
+    let index = c.add_style(style, own)
+    c.styles.of_node[n.to_u64()] = index
+    c.make_text(mut doc, n, words, index)
+}
+
+/// Light grey, around the place of a missing picture.
+const FRAME: u32 = 0xc0c0c0ff
 
 /// The picture that an `<image>` of a drawing names.
 pub fn Cascade.picture_in_svg(mut c: Cascade, mut doc: Doc, n: u32, mut loader: Loader, mut images: Images, mut notes: Notes) needs { std.sys.Fs } {
