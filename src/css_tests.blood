@@ -1,0 +1,135 @@
+// The cascade from end to end: a page goes in, and the style or the text of an element is looked at.
+namespace pdfblood.html
+
+/// Prepares a page and gives the wanted property of the element `x` as text; `text` gives all its text, made content included.
+priv fn asked(page: str, what: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let notes = Notes {}
+    let ready = prepare(std.bytes.of_str(page), PageOptions {}, mut notes)
+    if what == "notes" {
+        let all: str = ""
+        for n in notes.list {
+            all.push("${n.text}@${n.line};")
+        }
+        return all
+    }
+    let x: u32 = 0
+    for i in 1..ready.doc.nodes.len() {
+        if ready.doc.nodes[i].kind == .Element && ready.doc.attr(i.to_u32(), ATTR_ID).eq("x") {
+            x = i.to_u32()
+        }
+    }
+    let s = ready.styles.of(x)
+    let t = ready.styles.text(s).clone()
+    let b = ready.styles.box(s).clone()
+    match what {
+        "color" => {
+            let out = std.bytes.Bytes.new()
+            out.push_hex(t.color.to_u64(), 8, .Lower)
+            out.to_str() ?? ""
+        }
+        "size" => "${t.size.to_f64()}"
+        "line" => "${t.line_height.to_f64()}"
+        "weight" => "${t.weight}"
+        "display" => "${s.display}"
+        "width" => "${b.width.px.to_f64()}+${b.width.part.to_f64()}"
+        "left" => "${b.margin[LEFT].px.to_f64()}"
+        "grid" => {
+            let item = ready.styles.item(s).clone()
+            "${item.column_start} ${item.column_end}"
+        }
+        _ => {
+            let out: Vec<u8> = []
+            let at = ready.doc.nodes[x.to_u64()].first
+            while at != 0 {
+                out.push_bytes(ready.doc.text_of(at))
+                at = if ready.doc.nodes[at.to_u64()].first != 0 { ready.doc.nodes[at.to_u64()].first } else { ready.doc.after(at, x) }
+            }
+            std.text.from_utf8_lossy(out)
+        }
+    }
+}
+
+test "the order of the cascade" {
+    provide { std.sys.Host } {
+        assert asked("<style>p{color:red}.a{color:blue}</style><p class=a id=x>", "color") == "0000ffff"
+        assert asked("<style>#x{color:red}p.a{color:blue}</style><p class=a id=x>", "color") == "ff0000ff"
+        assert asked("<style>p{color:red!important}#x{color:blue}</style><p id=x style='color:lime'>", "color") == "ff0000ff"
+        assert asked("<style>p{color:red;color:nonsense}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>@layer a,b;@layer b{p{color:red}}@layer a{#x{color:blue}}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>@layer a,b;@layer b{p{color:red!important}}@layer a{p{color:blue!important}}</style><p id=x>", "color") == "0000ffff"
+        assert asked("<style>div{color:red}</style><div><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>p{all:unset}</style><p id=x>", "display") == "Display.Inline"
+        assert asked("<style>div{display:inline}#x{display:revert}</style><div id=x>", "display") == "Display.Block"
+        assert asked("<style>.a{color:red;& b{color:blue}}</style><p class=a><b id=x>", "color") == "0000ffff"
+        assert asked("<style>.a{&:is(p){color:blue}}</style><p class=a id=x>", "color") == "0000ffff"
+    }
+}
+
+test "custom properties" {
+    provide { std.sys.Host } {
+        assert asked("<style>:root{--a:red}p{color:var(--a)}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>p{color:var(--a,blue)}</style><p id=x>", "color") == "0000ffff"
+        // where it is given counts, not where it is used
+        assert asked("<style>:root{--a:red;--b:var(--a)}p{--a:blue;color:var(--b)}</style><p id=x>", "color") == "ff0000ff"
+        // one that names itself is no value, and the property inherits
+        assert asked("<style>div{color:lime}p{--a:var(--b);--b:var(--a);color:var(--a)}</style><div><p id=x>", "color") == "00ff00ff"
+        assert asked("<style>p{--w:10px;margin:0 var(--w)}</style><p id=x>", "left") == "10.0"
+        assert asked("<style>@property --c{syntax:'<color>';inherits:false;initial-value:blue}div{--c:red}p{color:var(--c)}</style><div><p id=x>", "color") == "0000ffff"
+    }
+}
+
+test "sizes of fonts and lengths" {
+    provide { std.sys.Host } {
+        assert asked("<div style='font-size:20px'><p id=x style='font-size:1.5em'>", "size") == "30.0"
+        assert asked("<code id=x>", "size") == "13.0"
+        assert asked("<!doctype html><div style='font-size:20px;line-height:1.5'><p id=x style='font-size:10px'>", "line") == "15.0"
+        assert asked("<!doctype html><div style='font-size:20px;line-height:150%'><p id=x style='font-size:10px'>", "line") == "30.0"
+        assert asked("<b><b id=x>", "weight") == "900"
+        assert asked("<p id=x style='width:calc(50% - 10px)'>", "width") == "-10.0+0.5"
+        assert asked("<table><td id=x width=50%>", "width") == "0.0+0.5"
+        assert asked("<!doctype html><p id=x style='margin-left:10'>", "left") == "0.0"
+        assert asked("<p id=x style='margin-left:10'>", "left") == "10.0"
+    }
+}
+
+test "media, supports and conditions" {
+    provide { std.sys.Host } {
+        assert asked("<style>@media print{p{color:red}}@media screen{p{color:blue}}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>@media (min-width:500px) and (max-width:900px){p{color:red}}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>@media (400px<=width<=500px),not all{p{color:red}}</style><p id=x>", "color") == "000000ff"
+        assert asked("<style>@supports (display:grid) and (not (display:nope)){p{color:red}}</style><p id=x>", "color") == "ff0000ff"
+        assert asked("<style>@supports selector(:has(a)){p{color:red}}</style><p id=x>", "color") == "ff0000ff"
+    }
+}
+
+test "generated content and counters" {
+    provide { std.sys.Host } {
+        assert asked("<style>p::before{content:'[' attr(title) ']'}p::after{content:' end'}</style><p id=x title=T>a</p>", "text") == "[T]a end"
+        assert asked("<ol><li>a<li id=x>b</ol>", "text") == "2. b"
+        assert asked("<ol start=5 reversed><li>a<li id=x>b</ol>", "text") == "4. b"
+        assert asked("<ol type=a><li value=27 id=x>b</ol>", "text") == "aa. b"
+        assert asked("<style>ol{counter-reset:n}li{counter-increment:n;display:block}li::before{content:counters(n,'.') ' '}</style><ol><li>a<li>b<ol><li id=x>c</ol></ol>", "text") == "2.1 c"
+        assert asked("<p id=x><q>a<q>b</q></q></p>", "text") == "\u{201c}a\u{2018}b\u{2019}\u{201d}"
+        assert asked("<img id=x src='' alt='a word'>", "text") == "a word"
+        assert asked("<style>p::first-letter{color:red}</style><p id=x> \u{ab}Ab</p>", "text") == "\u{ab}Ab"
+    }
+}
+
+test "grid lines by name" {
+    provide { std.sys.Host } {
+        assert asked("<style>div{display:grid;grid-template-areas:'a b b'}p{grid-area:b}</style><div><p id=x></div>", "grid") == "GridLine.Line { n: 2 } GridLine.Line { n: 4 }"
+        assert asked("<style>div{display:grid;grid-template-columns:[one] 1fr [two] 1fr [end]}p{grid-column:two / end}</style><div><p id=x></div>", "grid") == "GridLine.Line { n: 2 } GridLine.Line { n: 3 }"
+        // an area that only the names of its lines make
+        assert asked("<style>div{display:grid;grid-template-columns:[all-start] 1fr [in-start] 1fr [in-end] 1fr [all-end]}p{grid-column:in}</style><div><p id=x></div>", "grid") == "GridLine.Line { n: 2 } GridLine.Line { n: 3 }"
+        assert asked("<style>div{display:grid;grid-template-areas:'a b b'}p{grid-column:a-start / b-end}</style><div><p id=x></div>", "grid") == "GridLine.Line { n: 1 } GridLine.Line { n: 4 }"
+    }
+}
+
+test "what is said" {
+    provide { std.sys.Host } {
+        assert asked("<p style='filter:blur(1px)'>a\n<p style='filter:blur(2px)'>", "notes") == "the property 'filter' is not supported@1;"
+        assert asked("<img src='https://example.org/a.png'>", "notes").contains("no access to the network")
+        assert asked("<img src='../../../../../../../../etc/hostname'>", "notes").contains("outside the folder")
+        assert asked("<style>p{cursor:pointer;-moz-x:y}</style><p>", "notes") == ""
+    }
+}

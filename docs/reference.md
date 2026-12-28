@@ -10,6 +10,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+- [from-html](#from-html)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
 
@@ -34,6 +35,7 @@ pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -275,3 +277,31 @@ advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI ag
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
 
+## from-html
+
+`pdfblood from-html invoice.html -o invoice.pdf` makes a PDF from a page of HTML and CSS: invoices, reports, letters, tickets. There is no
+browser in it and it runs no scripts. What a page shows only with scripts is not there; `<noscript>` is shown.
+
+- `FILE` is a page, or `-` for standard input. `-o -` writes to standard output. An output that exists is replaced only with `--force`.
+- `--paper` is `A3`, `A4`, `A5`, `A6`, `letter`, `legal` or a size such as `210mmx297mm`; `--landscape` turns it; `--margin` takes one to four
+  lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
+  margins of about a centimetre.
+- `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
+
+**Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. `--allow DIR` lets in one
+more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
+refused and named: other folders, links that lead out of the folder, and the network, which is never used.
+
+**What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
+`@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
+layout, floats, positions, tables, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
+transforms; PNG, JPEG and SVG.
+
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and the width is that of the paper less its margins, whatever `@page`
+  says. `vw` and `vh` are parts of the area of the first page.
+- A row of a table that fits on a page is not cut. `tr { break-inside: auto }` allows it.
+- Not supported: scripts, fields of forms, frames, columns, filters, blend modes, vertical writing.
+
+**Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
+is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a
+picture that cannot be read; the PDF is written all the same and the exit status is 6. When nothing can be made, no file is left behind.

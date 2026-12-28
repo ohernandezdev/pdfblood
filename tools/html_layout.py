@@ -104,7 +104,7 @@ def words(chars: list) -> list:
     """Characters that touch on a line, together."""
     out: list = []
     end = 0.0
-    for t, x, y, w in sorted((c for c in chars if c[0].strip()), key=lambda c: (round(c[2]), c[1])):
+    for t, x, y, w in sorted((c for c in chars if c[0].strip() and c[1] > -0.5), key=lambda c: (round(c[2]), c[1])):
         if out and abs(out[-1][2] - y) < 0.6 and abs(end - x) < 0.6:
             out[-1][0] += t
         else:

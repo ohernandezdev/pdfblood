@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Makes pages of broken and hostile HTML and CSS, and checks that from-html neither crashes, hangs nor takes too much memory, and
+that what it writes is a good PDF.
+
+  python3 -I tools/html_fuzz.py [--binary ./pdfblood] [--cases 2000] [--first 0] [--jobs 4] [--qpdf PATH]
+
+Case N is the same on every run. Files of failures stay in build/html-fuzz.
+"""
+import argparse
+import collections
+import concurrent.futures
+import pathlib
+import random
+import resource
+import subprocess
+import time
+
+TAGS = """html head body div p span a b i u em strong font table tr td th tbody thead tfoot caption col colgroup ul ol li dl dt dd h1 h2 h3 h6 pre
+code br hr img svg g path rect circle text tspan use defs linearGradient stop clipPath mask pattern marker symbol foreignObject title desc math mi
+select option optgroup input button textarea form fieldset legend details summary template script style noscript iframe object ruby rt rp
+center nobr marquee plaintext xmp x-y section header footer figure sup sub q blockquote picture source label""".split()
+ATTRIBUTES = """class id style align valign width height colspan rowspan span border cellpadding cellspacing bgcolor color face size dir lang type
+start value reversed href src nowrap hidden viewBox d x y r cx cy points transform fill stroke xlink:href alt background media rel""".split()
+PROPERTIES = """display position float clear width height min-width max-width min-height max-height margin margin-left margin-top padding border
+border-width border-radius border-collapse border-spacing font font-size font-family font-weight line-height letter-spacing word-spacing
+text-align text-indent text-transform text-decoration white-space vertical-align color background background-image background-size
+background-position background-repeat box-shadow text-shadow opacity transform transform-origin overflow z-index top left right bottom inset
+flex flex-direction flex-wrap flex-basis flex-grow flex-shrink justify-content align-items align-self align-content order gap grid grid-area
+grid-template grid-template-columns grid-template-rows grid-template-areas grid-column grid-row grid-auto-flow grid-auto-rows content
+counter-reset counter-increment counter-set quotes list-style list-style-type break-before break-after break-inside page widows orphans
+box-sizing object-fit aspect-ratio direction unicode-bidi writing-mode table-layout caption-side empty-cells tab-size word-break
+overflow-wrap hyphens visibility columns all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate""".split()
+VALUES = """0 1 -1 auto none normal inherit initial unset revert 1px -5px 1e9px 1e38px -1e38px 0.001px 100% -50% 1000% 1e9% 2em 1e6em 50vw 3ch 1fr
+0fr 1e9fr block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-row-group table-caption
+table-column list-item contents flow-root absolute relative fixed sticky left right both center justify hidden scroll page avoid always
+nowrap pre pre-wrap break-all anywhere red transparent currentColor #123 #12345678 rgb(1,2,3) hsl(1e9,50%,50%) oklch(.5_.2_1e9)
+url(x.png) url(data:image/png;base64,iVBORw0KGgo=) linear-gradient(red,blue) radial-gradient(circle_at_1e9px_0,red,blue_0%)
+conic-gradient(red,blue) repeating-linear-gradient(red_0,blue_0.0001px) var(--a) var(--b) var(--a,var(--b)) calc(1px_+_1e30%) calc(1/0)
+min(1px,50%) clamp(1px,50%,3px) max(1e30px,1%) repeat(9999,1px) repeat(auto-fill,1px) repeat(auto-fill,minmax(0,1fr)) minmax(1px,1fr)
+minmax(100px,auto) span_9999 1/-1 -9999 9999999 "a_b"_"c_a" "a_a"_"b_c" counter(c) counters(c,".") open-quote close-quote attr(class) "x"
+c_1 c_99999999999 rotate(1rad) scale(0) scale(1e20) matrix(0,0,0,0,0,0) translate(1e30px,1e30%) solid dashed double 1px_solid 5px_double_red
+serif monospace "No_Such_Font",serif bold 1 999 1000 decimal lower-roman upper-alpha hebrew all_small-caps 0_0_1e9px_red ltr rtl
+isolate-override plaintext stretch space-between baseline dense column subgrid cover contain fill 1/0 16/9""".split()
+SELECTORS = """* div p .a .b #a td tr:nth-child(2n+1) :not(p) :is(a,b,.a) p>span p~p p+p div_div_div ::before ::after ::marker li::marker
+:has(p) :root [class] [class~=a] :first-child :last-child :empty :nth-last-of-type(3n-1) :nth-child(-n+3_of_.a) a:hover .a::first-line &""".split()
+WORDS = ["text ", "a", "\u05d0\u05d1 ", "\u0645\u0631 ", "\u4e2d\u6587", "\U0001f600", "e\u0301", "\u00ad", "\u200b", "\u202e", " ", "\n", "&amp;", "&#0;",
+         "&#x10FFFF;", "&nope", "\0", "Wort " * 30, "x" * 300, "\t", "\u2028", "12.50 "]
+
+
+def value(r):
+    return " ".join(r.choice(VALUES).replace("_", " ") for _ in range(r.choice([1, 1, 1, 2, 3, 4])))
+
+
+def declarations(r, most=6):
+    return ";".join(f"{r.choice(PROPERTIES)}:{value(r)}{'!important' if r.random() < .05 else ''}" for _ in range(r.randrange(most + 1)))
+
+
+def rule(r, depth=0):
+    k = r.random()
+    if k < .75 or depth > 3:
+        inner = declarations(r) + (";" + rule(r, depth + 1) if r.random() < .1 else "")
+        return f"{','.join(r.choice(SELECTORS).replace('_', ' ') for _ in range(r.choice([1, 1, 2])))}{{{inner}}}"
+    if k < .85:
+        return f"@page {r.choice(['', ':first', 'a', ':left', 'a:right'])}{{size:{r.choice(['A4', 'A5 landscape', '1px 1px', '10mm 5000mm', '0 0', '50px'])};" \
+               f"margin:{value(r)};@bottom-center{{content:counter(page) '/' counter(pages);{declarations(r, 3)}}}}}"
+    head = r.choice(["@media print", "@media (min-width:1px)", "@media not all", "@supports (display:grid)", "@layer a", "@layer b, a", "@font-face", "@media ((("])
+    return f"{head}{{{rule(r, depth + 1)}}}"
+
+
+def element(r, depth):
+    if depth <= 0 or r.random() < .3:
+        return "".join(r.choice(WORDS) for _ in range(r.randrange(6)))
+    tag = r.choice(TAGS)
+    attributes = ""
+    for _ in range(r.choice([0, 0, 1, 2, 3])):
+        name = r.choice(ATTRIBUTES)
+        text = declarations(r, 4) if name == "style" else r.choice(["a", "b", "a b", "#a", "0", "1", "3", "1000", "65535", "-1", "50%", "auto", "center", "M0 0L9 9Z", "0 0 1e9 1e-9", "url(#a)"])
+        attributes += f' {name}="{text}"'
+    inside = "".join(element(r, depth - 1) for _ in range(r.randrange(4)))
+    return f"<{tag}{attributes}>{inside}" + (f"</{r.choice(TAGS) if r.random() < .1 else tag}>" if r.random() < .85 else "")
+
+
+def table(r):
+    rows = "".join("<tr>" + "".join(f"<td rowspan={r.choice([0, 1, 1, 2, 5, 65534])} colspan={r.choice([1, 1, 2, 7, 1000])} style='{declarations(r, 2)}'>{element(r, 1)}"
+                                    for _ in range(r.randrange(6))) for _ in range(r.randrange(40)))
+    return f"<table style='{declarations(r, 3)}'><thead><tr><th>{element(r, 1)}</thead>{rows}</table>"
+
+
+def many(r):
+    one = r.choice(["<div>", "<b>", "<table><tr><td>", "<ul><li>", "<span style='display:inline-block'>", "<div style='display:flex'>", "<div style='display:grid'>",
+                    "<div style='float:left'>", "<div style='position:absolute'>", "<p>x", "<a href=x><p>y", "<svg><g>", "<div style='columns:2'>", "<q>",
+                    "<div style='padding:1px 1%'>", "<fieldset>", "<sup>", "<div style='page-break-after:always'>z</div>", "<br>", "<hr>"])
+    return one * r.choice([10, 100, 600, 3000]) + "x"
+
+
+def page(number):
+    r = random.Random(number)
+    css = "\n".join(rule(r) for _ in range(r.randrange(12)))
+    body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r)])() for _ in range(r.randrange(1, 5)))
+    text = f"{r.choice(['<!doctype html>', ''])}<style>{css}</style>{body}"
+    data = bytearray(text.encode("utf-8", "surrogatepass"))
+    if r.random() < .4:
+        for _ in range(r.randrange(1, 30)):
+            k = r.randrange(len(data))
+            how = r.random()
+            if how < .4:
+                data[k] = r.randrange(256)
+            elif how < .7:
+                del data[k:k + r.randrange(1, 20)]
+                data = data or bytearray(b"x")
+            else:
+                a = r.randrange(len(data))
+                data[k:k] = data[a:a + r.randrange(1, 60)]
+    if r.random() < .1:
+        data = data[:r.randrange(len(data) + 1)]
+    return bytes(data)
+
+
+def limits():
+    resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30))
+
+
+def one(args, number):
+    folder = args.folder
+    out = folder / f"{number}.pdf"
+    data = page(number)
+    start = time.monotonic()
+    try:
+        done = subprocess.run([args.binary, "from-html", "-", "-o", out, "--force", "--max-memory", "1G"], input=data, capture_output=True, timeout=args.seconds, preexec_fn=limits)
+    except subprocess.TimeoutExpired:
+        (folder / f"{number}.html").write_bytes(data)
+        return number, "hang", ""
+    seconds = time.monotonic() - start
+    problem = ""
+    if done.returncode not in (0, 6):
+        problem = f"exit {done.returncode}"
+    elif args.qpdf and number % args.every == 0:
+        checked = subprocess.run([args.qpdf, "--check", out], capture_output=True, timeout=60)
+        if checked.returncode:
+            problem = "bad PDF"
+            done = checked
+    if problem:
+        (folder / f"{number}.html").write_bytes(data)
+    out.unlink(missing_ok=True)
+    return number, problem, done.stderr.decode(errors="replace").strip().splitlines()[-1][:200] if problem and done.stderr else f"{seconds:.2f}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--binary", default="./pdfblood")
+    parser.add_argument("--cases", type=int, default=2000)
+    parser.add_argument("--first", type=int, default=0)
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--seconds", type=float, default=20)
+    parser.add_argument("--qpdf")
+    parser.add_argument("--every", type=int, default=20, help="check every so manieth output with qpdf")
+    parser.add_argument("--folder", type=pathlib.Path, default=pathlib.Path("build/html-fuzz"))
+    args = parser.parse_args()
+    args.folder.mkdir(parents=True, exist_ok=True)
+    problems, slowest = collections.defaultdict(list), (0.0, 0)
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for number, problem, text in pool.map(lambda n: one(args, n), range(args.first, args.first + args.cases)):
+            if problem:
+                problems[problem, text].append(number)
+            else:
+                slowest = max(slowest, (float(text), number))
+    for (problem, text), numbers in sorted(problems.items(), key=lambda p: -len(p[1])):
+        print(f"{problem}: {len(numbers)} cases, such as {numbers[:6]}: {text}")
+    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, slowest {slowest[0]:.2f} s (case {slowest[1]})")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -348,7 +348,8 @@ pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             return 0
         }
         if !is_set(inner_h) {
-            content_h = std.f64.max(content_h, grown)
+            // gaps that ended with a page are gone
+            content_h = std.f64.max(grown, least_h)
         }
     }
     let base = UNSET
@@ -587,6 +588,9 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
     let bottom: f64 = 0.0
     let shift: f64 = 0.0
     let first = true
+    let frame = l.frame(s, b, ask.room)
+    // what comes after the last items and stays with them
+    let foot = if is_set(l.own_height(s, b, ask, frame)) { 0.0 } else { ask.foot + frame.border.bottom + frame.padding.bottom }
     let order: Vec<u64> = []
     for n in 0..lines.len() {
         order.push(n)
@@ -607,9 +611,15 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                 seq.reverse()
             }
             let before: u32 = 0
+            let ended = 0.0
             for k in seq {
                 let x = items[k]
                 let y = x.y + shift
+                let foot = if k == seq[seq.len() - 1] { foot + x.m1 } else { 0.0 }
+                if before != 0 && l.page_between(s, strip + ended, strip + y) {
+                    // a gap or margin ends with the page
+                    y = l.page_start(s, strip + y, ask.inset) - strip
+                }
                 if before != 0 {
                     let kind = l.break_between(s, before, x.box)
                     if kind is .Page | .Left | .Right {
@@ -618,11 +628,11 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                     }
                 }
                 let old = l.high(x.frag)
-                let own = Ask { paged: true, y: strip + y, inset: ask.inset, h: UNSET, ..l.item_ask(s, x, column, room, tall) }
-                if strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
+                let own = Ask { paged: true, y: strip + y, foot, inset: ask.inset, h: UNSET, ..l.item_ask(s, x, column, room, tall) }
+                if strip + y + old + foot > l.page_end(s, strip + y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
                     let f = l.lay(s, x.box, own)
                     if l.push {
-                        if before == 0 && !l.starts_page(s, ask.y, ask.inset) {
+                        if before == 0 && !l.is_held(s, ask.y, ask.inset) {
                             return 0.0
                         }
                         l.push = false
@@ -638,6 +648,7 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                 shift = y - x.y + std.f64.max(l.high(x.frag) - old, 0.0)
                 x.y = y
                 bottom = std.f64.max(bottom, y + l.high(x.frag) + x.m1)
+                ended = y + l.high(x.frag)
                 items[k] = x
                 before = x.box
             }
@@ -645,19 +656,23 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
         }
         // a row: its items run over the end of the page side by side, or all go to the next one
         let top = line.at + shift
+        let foot = if n == order[order.len() - 1] { foot } else { 0.0 }
+        if !first && l.page_between(s, strip + bottom, strip + top) {
+            top = l.page_start(s, strip + top, ask.inset) - strip
+        }
         let tries: u64 = 0
         let high = line.cross
         loop {
             let push = false
             high = line.cross
             let here = strip + top
-            let crosses = here + line.cross > l.page_end(s, here, ask.inset) + CLOSE
+            let crosses = here + line.cross + foot > l.page_end(s, here, ask.inset) + CLOSE
             for k in line.from..line.to {
                 let x = items[k]
                 let y = top + (x.y - line.at)
                 let forced = l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0
-                if crosses && strip + y + l.high(x.frag) > l.page_end(s, strip + y, ask.inset) + CLOSE || forced {
-                    let own = Ask { paged: true, y: strip + y, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
+                if crosses && strip + y + l.high(x.frag) + foot > l.page_end(s, strip + y, ask.inset) + CLOSE || forced {
+                    let own = Ask { paged: true, y: strip + y, foot, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
                     let old = l.high(x.frag)
                     let f = l.lay(s, x.box, own)
                     if l.push {
@@ -676,7 +691,7 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
             if !push || tries > 1 {
                 break
             }
-            if first && !l.starts_page(s, ask.y, ask.inset) {
+            if first && !l.is_held(s, ask.y, ask.inset) {
                 l.push = true
                 return 0.0
             }

@@ -100,7 +100,7 @@ rtc data time code var samp kbd sub sup i b u mark bdi bdo span br wbr ins del p
 audio track map area table caption colgroup col tbody thead tfoot tr td th form label input button select datalist optgroup option
 textarea output progress meter fieldset legend details summary dialog slot canvas search applet basefont bgsound big blink center dir
 font frame frameset image isindex keygen listing marquee nextid nobr noembed noframes plaintext strike tt xmp acronym"""
-MADE = "::before ::after ::marker"
+MADE = "::before ::after ::marker ::letter"
 SVG = """svg g defs symbol use path rect circle ellipse line polyline polygon text tspan textPath linearGradient radialGradient stop
 clipPath mask pattern marker foreignObject desc metadata switch math mi mo mn ms mtext annotation-xml malignmark mglyph"""
 ATTRIBUTES = """id class href src alt width height colspan rowspan start value reversed type align valign bgcolor background border

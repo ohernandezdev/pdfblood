@@ -22,6 +22,8 @@ pub struct Variable {
 pub struct Extra {
     /// The kind of layout its children are in: its own display, or that of its parent for `display: contents`.
     inside: Display = Display.Block
+    /// The style of that container, which places its items.
+    container: u32 = 0
     scope: u32 = 0
     content: Span = Span {}
     counter_reset: Span = Span {}
@@ -121,6 +123,10 @@ pub struct Cascade {
     root_line: f32 = 18.0
     ids: Map<u32, u32>
     ids_known: bool = false
+    /// The scope that the element in hand made, 0 when it only has that of its parent.
+    own_scope: u32 = 0
+    /// The style that pages inherit from: none for the first look at their size, then that of the root.
+    page_parent: u32 = 0
     /// Tokens that `var()` may still produce.
     room: u64 = MOST_VAR_TOKENS
 }
@@ -167,12 +173,22 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
     if c.facts.budget == 0 {
         notes.add(.Lost, "the selectors of the style sheets need too much work; some rules were left out", "", 0)
     }
+    // margin boxes take their font and colour from the root
+    if c.rules.pages.len() > 0 && doc.nodes[0].first != 0 {
+        let at = doc.nodes[0].first
+        while at != 0 && doc.nodes[at.to_u64()].kind != .Element {
+            at = doc.nodes[at.to_u64()].next
+        }
+        c.page_parent = c.styles.of_node[at.to_u64()]
+        let first_time = Notes {}
+        c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut first_time)
+    }
     let Cascade { styles: out, .. } = move c
     out
 }
 
 priv fn is_made(tag: u32) -> bool {
-    tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER
+    tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER || tag == TAG_LETTER
 }
 
 /// Gives one node its style, on the way down. True when its children are to be visited.
@@ -212,6 +228,10 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if before {
         c.make_aspect(mut doc, n, index, .Before, mut css, mut loader, mut images, mut fonts, mut notes)
+        c.collect(doc, css, n)
+    }
+    if c.has_aspect(.FirstLetter) && node.space == .Html {
+        c.make_letter(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
     }
     true
 }
@@ -315,6 +335,7 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
         .Itself => if node.space == .Svg { 1 } else { 0 }
         .Before => 2
         .After => 3
+        .FirstLetter => 5
         _ => 4
     }
     let auto = if itself && node.b > 0 && same_letters(doc.attr(n, ATTR_DIR), "auto") { if runs_left(doc, n) { 2u32 } else { 1u32 } } else { 0u32 }
@@ -475,6 +496,10 @@ pub fn Cascade.variable(c: Cascade, name: u32, scope: u32, mut found_in: u32) ->
     let own_only = false
     for r in c.rules.registered {
         own_only = own_only || r.name == name && !r.inherits
+    }
+    if own_only && scope != c.own_scope {
+        // the values around do not reach in here
+        at = 0
     }
     while at != 0 {
         let s = c.scopes[at.to_u64()]
@@ -700,6 +725,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
     let ptext = c.styles.texts[pstyle.text.to_u64()]
     let pline = c.styles.of_line(ptext)
     let scope = c.scope_with(c.extras[parent.to_u64()].scope)
+    c.own_scope = if scope != c.extras[parent.to_u64()].scope { scope } else { 0 }
     c.settle_vars(scope, from_browser, mut css, mut doc.atoms)
     let d = Draft { text: ptext }
     if svg {
@@ -919,7 +945,9 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         s.ground = c.styles.grounds.len().to_u32()
         c.styles.grounds.push(d.ground)
     }
-    let pitem = c.styles.items[pstyle.item.to_u64()]
+    // a parent with `display: contents` is no container: its own is
+    let holder = if pstyle.display == .Contents { c.extras[parent.to_u64()].container } else { parent }
+    let pitem = c.styles.items[c.styles.list[holder.to_u64()].item.to_u64()]
     if d.touched & TOUCHED_ITEM != 0 || pitem.align_items != .Normal || pitem.justify_items != .Normal {
         if d.item.align_self == .Normal {
             d.item.align_self = pitem.align_items
@@ -929,7 +957,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         }
         for k in 0u64..4 {
             if d.line_names[k] != 0 {
-                c.find_line(mut d, k, pitem)
+                c.find_line(mut d, k, pitem, doc.atoms)
             }
         }
         s.item = c.styles.items.len().to_u32()
@@ -956,7 +984,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         s.svg = 0
     }
     c.styles.list.push(s)
-    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits })
+    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits })
     c.styles.list.len().to_u32() - 1
 }
 
@@ -983,43 +1011,40 @@ pub fn Cascade.node_with(mut c: Cascade, mut doc: Doc, id: u32) -> u32 {
     c.ids.lookup(id) ?? 0
 }
 
-/// Looks up a grid line by its name: an area of the parent, or a name between its tracks.
-pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle) {
-    let name = d.line_names[k]
+/// Looks up a grid line by its name: an area of the parent, `NAME-start` and `NAME-end` for an area without that name, or a name
+/// between its tracks.
+pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle, atoms: Atoms) {
+    let name = atoms.name(d.line_names[k]).to_vec()
     let column = k < 2
     let end = k % 2 == 1
-    let nth: i32 = 1
     let old = match k {
         0 => d.item.column_start
         1 => d.item.column_end
         2 => d.item.row_start
         _ => d.item.row_end
     }
-    if old is .Line { n } {
-        nth = n
-    } else {
-        // a span up to a name is rare; it counts as a span of that many tracks
-        return
-    }
+    // a span up to a name is rare; it counts as a span of that many tracks
+    let .Line { n } = old else { return }
     let line: i32 = 0
+    let whole = name.clone()
+    whole.push_str(if end { "-end" } else { "-start" })
+    // `a-start` is the first line of the area a
+    let cut = if name.view_of().ends_with("-start") { name.len() - 6 } else if name.view_of().ends_with("-end") { name.len() - 4 } else { 0 }
+    let last = if cut > 0 { name.view_of().ends_with("-end") } else { end }
+    let area = atoms.find(if cut > 0 { name.view_of()[0..cut] } else { name.view_of() })
     for i in grid.areas.to_u64()..(grid.areas + grid.area_count).to_u64() {
         let a = c.styles.areas[i]
-        if a.name == name {
-            line = (if column { if end { a.column_end } else { a.column_start } } else if end { a.row_end } else { a.row_start }).to_i32()
+        if a.name == area {
+            line = (if column { if last { a.column_end } else { a.column_start } } else if last { a.row_end } else { a.row_start }).to_i32()
         }
     }
+    let from = if column { grid.column_names } else { grid.row_names }
+    let count = if column { grid.column_name_count } else { grid.row_name_count }
     if line == 0 {
-        let from = if column { grid.column_names } else { grid.row_names }
-        let count = if column { grid.column_name_count } else { grid.row_name_count }
-        let seen: i32 = 0
-        for i in from.to_u64()..(from + count).to_u64() {
-            if c.styles.grid_names[i].name == name {
-                seen += 1
-                if seen == nth {
-                    line = c.styles.grid_names[i].line.to_i32()
-                }
-            }
-        }
+        line = c.nth_line(atoms.find(whole), 1, from, count)
+    }
+    if line == 0 {
+        line = c.nth_line(d.line_names[k], n, from, count)
     }
     let found: GridLine = if line == 0 { .Auto } else { .Line { n: line } }
     match k {
@@ -1028,6 +1053,18 @@ pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle) 
         2 => d.item.row_start = found
         _ => d.item.row_end = found
     }
+}
+
+/// The line that has a name for the n-th time, from the end when n is negative; 0 for none.
+pub fn Cascade.nth_line(c: Cascade, name: u32, n: i32, from: u32, count: u32) -> i32 {
+    let seen: Vec<i32> = []
+    for i in from.to_u64()..(from + count).to_u64() {
+        if name != 0 && c.styles.grid_names[i].name == name {
+            seen.push(c.styles.grid_names[i].line.to_i32())
+        }
+    }
+    let at = if n > 0 { n.to_i64() - 1 } else { seen.len().to_i64() + n.to_i64() }
+    if at >= 0 && at < seen.len().to_i64() { seen[at.to_u64()] } else { 0 }
 }
 
 /// Puts the background together, loads its pictures, and joins the four ways to transform.
