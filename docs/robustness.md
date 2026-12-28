@@ -23,7 +23,8 @@ Standard input, which cannot be read twice, is read by itself. With `--jobs N` t
 small part of it, a file that needs more waits for its turn and is then read alone, and at most 16 are worked on at
 once. All the hostile inputs together take under 500 MB with 8 or with 16 jobs, and the check fails above 1 GB. On
 macOS, whose memory functions give less back to the system, one takes up to 700 MB and all together 1.3 GB, and the
-check allows 800 MB and 1.5 GB. The cryptography used to open encrypted files is unaudited.
+check allows 800 MB and 1.5 GB. On Windows a job object holds the second process: it ends with the first, however that
+ends, and has a second limit of twice the ceiling and 256 MB on what it asks for, used or not. The cryptography used to open encrypted files is unaudited.
 
 `tools/fuzz.py` builds PDFs from their objects, damages the objects and writes them out well formed; `tools/mutants.py`
 damages bytes of good files and lists every run that loses text without saying so. `fuzz.py --drawn` makes pages crowded

@@ -15,6 +15,21 @@ limiter) in front of heavy commands.
 
 `scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
 
+## Windows
+
+`scripts/windows.sh` builds `pdfblood.exe` in `build/windows-x64`, on Linux or macOS, from the libraries that `xwin splat` lays out (the
+script says where it looks for them). What differs from system to system is in `src/system.blood`.
+
+The tests run on Windows with Python 3.12 or later, from a copy of the repository with `pdfblood.exe` in its root or named by
+`PDFBLOOD_BIN`. Use an account without administrator rights:
+
+```powershell
+python -X utf8 tools\windows_test.py    # paths, patterns, devices, held files, shells, memory
+python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, hostile.py and fuzz.py
+```
+
+The unit tests, the parity with pdfplumber and the examples of the README run on Linux and macOS only.
+
 ## Numbers and examples in the README
 
 No measured number in the README is typed by hand. They come from two files:

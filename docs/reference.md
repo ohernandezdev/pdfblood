@@ -4,6 +4,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 
 - [Installing](#installing)
 - [Commands](#commands)
+- [On Windows](#on-windows)
 - [read](#read)
 - [Output](#output) and exit status
 - [Behaviour, and `--compat pdfplumber`](#behaviour-and---compat-pdfplumber)
@@ -22,6 +23,8 @@ nothing else is downloaded.
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. npm installs it
   as it is and it runs, but Gatekeeper stops a copy that was downloaded with a browser. So npm is the way to install it.
+- Windows 10 or later, x86-64: one `pdfblood.exe` that needs nothing installed. It is not signed. It runs from a terminal, also
+  after a download with a browser; opened with a double click, such a copy is stopped by SmartScreen until you choose "Run anyway".
 
 ## Commands
 
@@ -41,12 +44,29 @@ pdfblood --licenses | --version | --help
   which can be named once. In a directory, a `.pdf` name that is not a regular file is reported, not opened, and links
   to directories are not followed (which is said).
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
-  backslash is doubled, so that two files never look alike.
+  backslash is doubled (not on Windows), so that two files never look alike.
 - `--jobs N` reads several files at the same time (default: the CPU count, at most 8). The output is always in input
   order and does not depend on `N`.
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
 - A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+
+## On Windows
+
+Commands, output and exit statuses are the same as on the other systems, to the byte: UTF-8, and lines that end with a line feed.
+
+- `cmd` and PowerShell hand patterns on as they are, so `FILE` can be one: `*` stands for any characters and `?` for one, in every
+  part of the path (`reports\*\q?.pdf`). Large and small letters are the same.
+- A path can have `\` or `/`, start with a drive, `\\server\share` or `\\?\`, and be longer than 260 characters. In output it is
+  written as it was given; a backslash is not doubled, because no name can hold one.
+- The names of devices (`CON`, `NUL`, `COM1`, ...) are reported, not read. A file that another program keeps for itself cannot be
+  read: status 3.
+- On a console text appears whole whatever its code page is. Windows PowerShell 5.1 decodes what it *captures* (`$x = pdfblood ...`,
+  `pdfblood ... > file`) by the console's code page. For letters beyond ASCII say this first, once in a session:
+  `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. Even then its `>` writes UTF-16; `cmd` writes the bytes as they are.
+- The commands that pdfblood offers give the same in `cmd`, PowerShell and the bash of Git. No command is given for a name with
+  `%`, `$`, `!`, a backtick or typographic double quotes, which some of these take for their own.
+- After Ctrl+C the status is that of Windows, 0xC000013A.
 
 ## read
 
@@ -64,7 +84,7 @@ as by `inspect` alone. Those of them that hold pictures and no text are named to
 
 What pdfblood says itself in Markdown is always a whole line `<!-- ... -->`; the first one of `read` names the file and its
 number of pages. Those that start with `next:` can be run as they are: they are pdfblood again, on the same file, and give the
-same in sh, dash, bash and zsh. After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
+same in sh, dash, bash and zsh ([on Windows](#on-windows) in the shells there). After an error standard error has such a command as a plain line, `next: ...`, or a suggestion,
 `try: ...`. For a file whose name cannot be quoted safely
 in all of these (control or invisible characters, bytes that are not UTF-8, `\`, `<`, `>`), no command is given, and that is
 said.
