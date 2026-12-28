@@ -46,7 +46,7 @@ pub fn Layout.column_content(mut l: Layout, s: Styles, b: u32) -> Widths {
 }
 
 /// The content on a strip of columns with these heights, the last one standing for all that follow. Returns its fragment and
-/// how many columns it takes; `l.sheets` is left as the strip of columns for `cut_strip`.
+/// how many columns it takes; `l.sheets` is left as the strip of columns for `split`.
 priv fn on_columns(mut l: Layout, s: Styles, b: u32, width: f64, heights: Vec<f64>) -> (u32, u64) {
     l.column_heights = heights.clone()
     l.sheets = [PageSheet { top: 0.0, height: heights[0], width, name: 0, blank: false }]
@@ -138,18 +138,19 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         used = count
     }
     // the pieces, by column
-    let pieces: Vec<Kid> = []
-    let tops: Vec<f64> = []
+    let pieces: Vec<Kid> = Vec.filled(used, Kid { frag: NO_PIECE, x: 0.0, y: 0.0 })
+    let found: Vec<Piece> = []
+    l.split(f, 0.0, 0.0, used, 0, mut found)
+    for x in found {
+        pieces[x.column] = Kid { y: x.kid.y - l.sheets[x.column].top, ..x.kid }
+    }
+    let ends: Vec<f64> = Vec.filled(used, 0.0)
+    l.content_ends(f, 0.0, 0, mut ends)
     let highs: Vec<f64> = []
     for c in 0..used {
-        let top = if c < l.sheets.len() { l.sheets[c].top } else { l.sheets[l.sheets.len() - 1].top }
-        let h = if c < l.sheets.len() { l.sheets[c].height } else { 0.0 }
-        tops.push(top)
-        let last = c + 1 == used
-        let piece = l.cut_strip(f, top, if last { FARTHEST } else { top + h })
-        pieces.push(Kid { frag: piece.0, x: 0.0, y: piece.1 - top })
+        let top = l.sheets[c].top
         // how far its content reaches: the pieces of boxes that go on fill the column
-        highs.push(if last { l.high(f) - top } else { std.f64.min(l.content_end(f, top, top + h) - top, h) })
+        highs.push(if c + 1 == used { l.high(f) - top } else { std.f64.min(ends[c] - top, l.sheets[c].height) })
     }
     l.trial = trial
     l.sheets = sheets
@@ -196,9 +197,10 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
 
 /// Something solid sticks out of a column that was made too low for it.
 priv fn overflows(l: Layout, f: u32, count: u64) -> bool {
+    let ends: Vec<f64> = Vec.filled(count, 0.0)
+    l.content_ends(f, 0.0, 0, mut ends)
     for c in 0..count {
-        let sheet = l.sheets[c]
-        if l.content_end(f, sheet.top, sheet.top + sheet.height) > sheet.top + sheet.height + CLOSE {
+        if ends[c] > l.sheets[c].top + l.sheets[c].height + CLOSE {
             return true
         }
     }
@@ -218,81 +220,95 @@ pub fn Layout.cut_solids(l: Layout, s: Styles, f: u32) -> u64 {
     out
 }
 
-/// How far down the lines and solid boxes reach that begin between `y0` and `y1` of a fragment.
-pub fn Layout.content_end(l: Layout, f: u32, y0: f64, y1: f64) -> f64 {
-    let frag = l.frags[f.to_u64()]
-    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
-        return if y0 <= CLOSE && y1 > CLOSE { frag.h } else { 0.0 }
-    }
-    let out = if frag.h <= y1 { frag.h } else { 0.0 }
-    for i in l.first_from(frag, y0)..(frag.first + frag.count).to_u64() {
-        let k = l.kids[i]
-        if k.y >= y1 && frag.flags & FRAG_ROWS != 0 {
-            break
-        }
-        if k.y < y1 - CLOSE {
-            let e = l.content_end(k.frag, y0 - k.y, y1 - k.y)
-            if e > 0.0 {
-                out = std.f64.max(out, k.y + e)
-            }
-        }
-    }
-    out
+pub const NO_PIECE: u32 = 0xffff_ffff
+
+/// A piece of a fragment in one column, at its place on the strip.
+@derive(Copy)
+priv struct Piece {
+    column: u64
+    kid: Kid
 }
 
-/// The first child that may reach below `y`. Without a search each column would go through all children of a long strip.
-priv fn Layout.first_from(l: Layout, frag: Frag, y: f64) -> u64 {
-    let first = frag.first.to_u64()
-    if frag.flags & FRAG_ROWS == 0 {
-        return first
+/// The last of the first `count` columns that begins at `y` or above. `near` is one that does, or 0.
+priv fn Layout.column_at(l: Layout, y: f64, near: u64, count: u64) -> u64 {
+    let low = near
+    if low + 1 >= count || l.sheets[low + 1].top > y {
+        return low
     }
-    // the last child that begins above `y`, then the first one of its row
-    let at = first_at(l, first, first + frag.count.to_u64(), y - CLOSE)
-    if at == first { first } else { first_at(l, first, at, l.kids[at - 1].y) }
-}
-
-/// The first of these children that begins at `y` or below.
-priv fn first_at(l: Layout, from: u64, to: u64, y: f64) -> u64 {
-    let low = from
-    let high = to
-    while low < high {
+    let high = count
+    while low + 1 < high {
         let mid = (low + high) / 2
-        if l.kids[mid].y < y {
-            low = mid + 1
-        } else {
+        if l.sheets[mid].top > y {
             high = mid
+        } else {
+            low = mid
         }
     }
     low
 }
 
-pub const NO_PIECE: u32 = 0xffff_ffff
-
-/// The piece of a fragment between `y0` and `y1`, and where it begins; NO_PIECE when nothing of it is there. What has no break
-/// inside is not cut: it belongs to where it begins.
-pub fn Layout.cut_strip(mut l: Layout, f: u32, y0: f64, y1: f64) -> (u32, f64) {
+/// How far down the lines and solid boxes reach that begin in each column, for the fragment `f` that lies at `y`.
+priv fn Layout.content_ends(l: Layout, f: u32, y: f64, near: u64, mut ends: Vec<f64>) {
     let frag = l.frags[f.to_u64()]
-    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
-        return if y0 <= CLOSE && y1 > CLOSE { (f, 0.0) } else { (NO_PIECE, 0.0) }
+    let first = l.column_at(y + CLOSE, near, ends.len())
+    let solid = frag.kind != .Box || frag.flags & FRAG_BROKEN == 0
+    let last = if solid { first } else { l.column_at(y + frag.h - CLOSE, first, ends.len()) }
+    ends[last] = std.f64.max(ends[last], y + frag.h)
+    if solid {
+        return
     }
-    let top = std.f64.max(y0, 0.0)
-    let end = std.f64.min(y1, frag.h)
-    if y1 <= CLOSE || y0 >= frag.h - CLOSE && y0 > CLOSE {
-        return (NO_PIECE, 0.0)
-    }
-    let mark = l.stack.len()
-    for i in l.first_from(frag, y0)..(frag.first + frag.count).to_u64() {
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
         let k = l.kids[i]
-        if k.y >= y1 && frag.flags & FRAG_ROWS != 0 {
-            break
-        }
-        let piece = l.cut_strip(k.frag, y0 - k.y, y1 - k.y)
-        if piece.0 != NO_PIECE {
-            l.put(piece.0, k.x.to_f64(), k.y + piece.1 - top)
+        l.content_ends(k.frag, y + k.y, if k.y >= 0.0 { first } else { 0 }, mut ends)
+    }
+}
+
+/// Cuts the fragment `f` that lies at (x, y) into its pieces in the first `count` columns. What has no break inside is not cut: it
+/// belongs to where it begins. In one walk: a walk for each column takes too long on a long strip.
+priv fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u64, mut out: Vec<Piece>) {
+    let frag = l.frags[f.to_u64()]
+    let first = l.column_at(y + CLOSE, near, count)
+    if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
+        out.push(Piece { column: first, kid: Kid { frag: f, x: x.to_f32(), y } })
+        return
+    }
+    let last = l.column_at(y + frag.h - CLOSE, first, count)
+    let mark = out.len()
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        l.split(k.frag, k.x.to_f64(), y + k.y, count, if k.y >= 0.0 { first } else { 0 }, mut out)
+    }
+    // the pieces of the children by column, in their order
+    let starts: Vec<u64> = Vec.filled(last - first + 2, 0)
+    for i in mark..out.len() {
+        let c = out[i].column
+        if c >= first && c <= last {
+            starts[c - first + 1] += 1
         }
     }
-    let flags = frag.flags & ~FRAG_BROKEN | (if y0 > CLOSE { FRAG_OPEN_TOP } else { 0 }) | if y1 < frag.h - CLOSE { FRAG_OPEN_BOTTOM } else { 0 }
-    let h = std.f64.max(end - top, 0.0)
-    let g = l.close(mark, Frag { flags, h, ..frag })
-    (g, top)
+    for c in 0..last - first + 1 {
+        starts[c + 1] += starts[c]
+    }
+    let place = starts.clone()
+    let kids: Vec<Kid> = Vec.filled(starts[last - first + 1], Kid { frag: 0, x: 0.0, y: 0.0 })
+    for i in mark..out.len() {
+        let c = out[i].column
+        if c >= first && c <= last {
+            kids[place[c - first]] = out[i].kid
+            place[c - first] += 1
+        }
+    }
+    out.truncate(mark)
+    for c in first..last + 1 {
+        let top = std.f64.max(l.sheets[c].top, y)
+        let end = if c + 1 == count { y + frag.h } else { std.f64.min(l.sheets[c].top + l.sheets[c].height, y + frag.h) }
+        let old = l.stack.len()
+        for i in starts[c - first]..starts[c - first + 1] {
+            let k = kids[i]
+            l.put(k.frag, k.x.to_f64(), k.y - top)
+        }
+        let flags = frag.flags & ~FRAG_BROKEN | (if top > y + CLOSE { FRAG_OPEN_TOP } else { 0 }) | if end < y + frag.h - CLOSE { FRAG_OPEN_BOTTOM } else { 0 }
+        let g = l.close(old, Frag { flags, h: std.f64.max(end - top, 0.0), ..frag })
+        out.push(Piece { column: c, kid: Kid { frag: g, x: x.to_f32(), y: top } })
+    }
 }
