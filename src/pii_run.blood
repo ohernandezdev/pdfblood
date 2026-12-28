@@ -1,0 +1,141 @@
+// The command `pii`: what personal data is in a file, where, and how sure that is.
+namespace pdfblood
+
+/// The columns of the plain form.
+priv fn push_row(mut out: std.bytes.Bytes, job: Job, page: u64, place: u8, kind: str, value: str, sure: str, why: str) {
+    if job.named {
+        out.push_str(job.name)
+        out.push_byte('\t')
+    }
+    if page == NO_PAGE {
+        out.push_str(place_name(place))
+    } else {
+        out.push_str("page ")
+        out.push_u64(page + 1)
+        if place != IN_PAGE {
+            out.push_str(" ")
+            out.push_str(place_name(place))
+        }
+    }
+    out.push_byte('\t')
+    out.push_str(kind)
+    out.push_byte('\t')
+    push_field(mut out, std.bytes.of_str(value).view_of())
+    out.push_byte('\t')
+    out.push_str(sure)
+    out.push_byte('\t')
+    out.push_str(why)
+    out.push_byte('\n')
+}
+
+/// Why a part of the file is to be looked at, in words.
+priv fn unread_words(why: str) -> str {
+    let words: str = if why == "scan" { "a scan" } else if why == "picture" { "a picture" } else if why == "drawn_text" { "letters drawn as shapes" } else if why == "undecodable" { "a font that does not say what its letters are" } else if why == "damaged" { "a damaged part" } else if why == "attachment" { "an attached file" } else { "a part" }
+    "$words, whose text cannot be read here; a person has to look"
+}
+
+/// The finds and the unread places of one page, or of no page, as the inside of a JSON object.
+priv fn push_part(mut out: std.bytes.Bytes, found: Findings, only: Option<u64>, show: bool) {
+    out.push_str("\"findings\":[")
+    let first = true
+    for i in 0..found.list.len() {
+        if only is .Some(page) && found.list[i].page != page {
+            continue
+        }
+        out.push_str(if first { "" } else { "," })
+        first = false
+        push_finding(mut out, found.list[i], i + 1, show)
+    }
+    out.push_str("],\"unread\":[")
+    first = true
+    for u in found.unread {
+        if only is .Some(page) && u.page != page {
+            continue
+        }
+        out.push_str(if first { "" } else { "," })
+        first = false
+        push_unread(mut out, u)
+    }
+    out.push_str("]")
+}
+
+priv fn hex_text(bytes: [u8]) -> str {
+    let digits: str = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Searches an open document and says what there is.
+pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, job: Job, emit: (move Chunk) -> bool) -> FileResult {
+    let found = find_personal(mut doc, tree, pages, o.pii)
+    if doc.wants_more() {
+        return FileResult { status: 0, produced: false, again: true }
+    }
+    let chunk = Chunk.new()
+    doc_warnings(mut doc, job, mut chunk.err)
+    let status: u8 = if found.problems.len() > 0 { 6 } else { 0 }
+    if o.format == FORMAT_JSON {
+        chunk.out.push_str("{")
+        if job.named {
+            chunk.out.push_str("\"file\":")
+            json_text(mut chunk.out, job.name)
+            chunk.out.push_str(",")
+        }
+        chunk.out.push_str("\"profile\":\"")
+        chunk.out.push_str(profile_name(o.pii.profile))
+        chunk.out.push_str("\",\"sha256\":\"")
+        chunk.out.push_str(hex_text(std.crypto.sha256(doc.data.view_of())))
+        chunk.out.push_str(if o.show { "\",\"values\":\"shown\"," } else { "\",\"values\":\"hidden\"," })
+        push_part(mut chunk.out, found, .None, o.show)
+        chunk.out.push_str(",\"less_sure\":")
+        chunk.out.push_u64(found.unsure)
+        if found.problems.len() > 0 {
+            chunk.out.push_str(",\"error\":")
+            json_error(mut chunk.out, found.problems[0])
+        }
+        chunk.out.push_str("}\n")
+    } else if o.format == FORMAT_JSONL {
+        let places = pages.clone()
+        places.push(NO_PAGE)
+        for page in places {
+            chunk.out.push_str("{\"file\":")
+            json_text(mut chunk.out, job.name)
+            chunk.out.push_str(",\"page\":")
+            push_page_number(mut chunk.out, page)
+            chunk.out.push_str(",\"result\":{")
+            push_part(mut chunk.out, found, .Some(page), o.show)
+            chunk.out.push_str("},\"error\":")
+            if page == NO_PAGE && found.problems.len() > 0 {
+                json_error(mut chunk.out, found.problems[0])
+            } else {
+                chunk.out.push_str("null")
+            }
+            chunk.out.push_str("}\n")
+        }
+    } else {
+        if job.first {
+            chunk.out.push_str(if job.named { "# file\tplace\ttype\tvalue\tsure\twhy\n" } else { "# place\ttype\tvalue\tsure\twhy\n" })
+        }
+        for f in found.list {
+            push_row(mut chunk.out, job, f.page, f.place, kind_name(f.kind), if o.show { f.value.clone() } else { half_hidden(f.kind, f.value) }, sure_name(f.sure), f.why)
+        }
+        for u in found.unread {
+            push_row(mut chunk.out, job, u.page, u.place, "unread", "", "", unread_words(u.why))
+        }
+    }
+    found.said.print(job, mut chunk.err)
+    for e in found.problems {
+        error_line(mut chunk.err, job, e)
+    }
+    if found.unsure > 0 {
+        let n = found.unsure
+        message_line(mut chunk.err, job, "note", "", if n == 1 { "1 less sure find was left out; --sure low shows it" } else { "$n less sure finds were left out; --sure low shows them" })
+    }
+    chunk.last = true
+    let _ = emit(move chunk)
+    FileResult { status, produced: true }
+}

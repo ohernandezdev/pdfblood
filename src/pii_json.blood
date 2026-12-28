@@ -1,0 +1,228 @@
+// Finds as JSON, and back. What `pii --json` prints is what `redact --from` takes: a program or a person can leave finds out
+// of the list, or add some, before it is given back.
+namespace pdfblood
+
+/// Finds in a list that is given back.
+const MOST_GIVEN: u64 = 1_000_000
+
+priv fn push_boxes(mut out: std.bytes.Bytes, boxes: Vec<Box4>) {
+    out.push_str("[")
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        let sides: [f64; 4] = [b.x0, b.y0, b.x1, b.y1]
+        out.push_str(if i > 0 { ",[" } else { "[" })
+        for k in 0u64..4 {
+            out.push_str(if k > 0 { "," } else { "" })
+            json_number(mut out, std.f64.round(sides[k] * 1000.0) / 1000.0)
+        }
+        out.push_str("]")
+    }
+    out.push_str("]")
+}
+
+priv fn push_page_number(mut out: std.bytes.Bytes, page: u64) {
+    if page == NO_PAGE {
+        out.push_str("null")
+    } else {
+        out.push_u64(page + 1)
+    }
+}
+
+/// One find. `number` is its place in the list, from 1. `show` gives the value as it is.
+pub fn push_finding(mut out: std.bytes.Bytes, f: Finding, number: u64, show: bool) {
+    out.push_str("{\"id\":")
+    out.push_u64(number)
+    out.push_str(",\"type\":\"")
+    out.push_str(kind_name(f.kind))
+    out.push_str("\",\"value\":")
+    json_text(mut out, if show { f.value.clone() } else { half_hidden(f.kind, f.value) })
+    out.push_str(",\"sure\":\"")
+    out.push_str(sure_name(f.sure))
+    out.push_str("\",\"why\":")
+    json_text(mut out, f.why)
+    out.push_str(",\"in\":\"")
+    out.push_str(place_name(f.place))
+    out.push_str("\",\"page\":")
+    push_page_number(mut out, f.page)
+    if f.place == IN_PAGE {
+        out.push_str(",\"boxes\":")
+        push_boxes(mut out, f.boxes)
+        out.push_str(",\"remove\":")
+        push_boxes(mut out, f.cut)
+        if f.unseen {
+            out.push_str(",\"unseen\":true")
+        }
+    } else {
+        out.push_str(",\"object\":")
+        out.push_u64(f.object.to_u64())
+        out.push_str(",\"path\":")
+        json_text(mut out, f.path)
+        out.push_str(",\"remove\":[")
+        for i in 0..f.spans.len() {
+            out.push_str(if i > 0 { ",[" } else { "[" })
+            out.push_u64(f.spans[i].0)
+            out.push_str(",")
+            out.push_u64(f.spans[i].1)
+            out.push_str("]")
+        }
+        out.push_str("]")
+    }
+    if f.rest.len() > 0 {
+        out.push_str(",\"keeps\":")
+        json_text(mut out, f.rest)
+    }
+    if f.follows > 0 {
+        out.push_str(",\"same_as\":")
+        out.push_u64(f.follows)
+    }
+    out.push_str("}")
+}
+
+pub fn push_unread(mut out: std.bytes.Bytes, u: UnreadPlace) {
+    out.push_str("{\"in\":\"")
+    out.push_str(place_name(u.place))
+    out.push_str("\",\"page\":")
+    push_page_number(mut out, u.page)
+    out.push_str(",\"why\":\"")
+    out.push_str(u.why)
+    out.push_str("\"")
+    if u.box is .Some(b) {
+        let one: Vec<Box4> = [b]
+        out.push_str(",\"boxes\":")
+        push_boxes(mut out, one)
+    }
+    if u.object > 0 {
+        out.push_str(",\"object\":")
+        out.push_u64(u.object.to_u64())
+    }
+    out.push_str("}")
+}
+
+/// What `redact --from` reads: where something has to go.
+pub struct GivenFindings {
+    /// SHA-256 of the file they are of, as 64 hexadecimal digits; empty when the list does not say.
+    digest: str = ""
+    profile: u8 = PROFILE_ALL
+    /// `value` is empty: hidden values are not values.
+    list: Vec<Finding> = []
+}
+
+priv fn given_error(message: str) -> PdfError {
+    PdfError.new(.Usage, "the list of finds $message")
+}
+
+priv fn given_number(v: Json) -> Option<f64> {
+    let .Number(text) = v else { return .None }
+    let parsed = try std.num.parse_f64(text)
+    if parsed is .Ok(n) && std.f64.is_finite(n) && std.f64.abs(n) < 1e9 { .Some(n) } else { .None }
+}
+
+/// Rows of `width` numbers.
+priv fn given_rows(v: Json, width: u64) -> Option<Vec<f64>> {
+    let .List(rows) = v else { return .None }
+    let out: Vec<f64> = []
+    for row in rows {
+        let .List(sides) = row else { return .None }
+        if sides.len() != width {
+            return .None
+        }
+        for side in sides {
+            let .Some(n) = given_number(side) else { return .None }
+            out.push(n)
+        }
+    }
+    .Some(out)
+}
+
+/// Reads what `pii --json` printed for one file.
+pub fn read_findings(text: [u8]) -> GivenFindings fails { PdfError } {
+    let made: Vec<u8> = []
+    let wide = is_utf16(text)
+    if wide {
+        let .Some(plain) = from_utf16(text) else { fail given_error("begins as UTF-16 and is not UTF-16 throughout") }
+        made = plain
+    }
+    let .Some(root) = read_json(if wide { made.view_of() } else { text }) else { fail given_error("is not valid JSON; it is what pdfblood pii FILE --json prints, for one file") }
+    let .Object(top) = root else { fail given_error("is no JSON object") }
+    let .Some(entry) = json_entry(top, "findings") else { fail given_error("has no \"findings\"") }
+    let .List(list) = entry else { fail given_error("has \"findings\" that are no list") }
+    if list.len() > MOST_GIVEN {
+        fail given_error("has more than $MOST_GIVEN finds")
+    }
+    let out = GivenFindings {}
+    if json_entry(top, "sha256") is .Some(.Text(digest)) {
+        out.digest = std.text.lower(digest)
+    }
+    if json_entry(top, "profile") is .Some(.Text(name)) {
+        for i in 0u64..3 {
+            if PROFILE_NAMES[i] == name {
+                out.profile = i.to_u8()
+            }
+        }
+    }
+    for i in 0..list.len() {
+        let number = i + 1
+        let .Object(one) = list[i] else { fail given_error("has a find $number that is no object") }
+        let kind: u8 = PII_TEXT
+        if json_entry(one, "type") is .Some(.Text(name)) {
+            let .Some(known) = kind_of(name) else { fail given_error("has a type in find $number that pdfblood does not know") }
+            kind = known
+        }
+        let place = IN_PAGE
+        if json_entry(one, "in") is .Some(.Text(name)) {
+            let known = false
+            for k in 0u64..10 {
+                if PLACE_NAMES[k] == name {
+                    place = k.to_u8()
+                    known = true
+                }
+            }
+            if !known {
+                fail given_error("has a place in find $number that pdfblood does not know")
+            }
+        }
+        let page = NO_PAGE
+        if json_entry(one, "page") is .Some(v) && given_number(v) is .Some(n) {
+            if n < 1.0 {
+                fail given_error("has a page in find $number that is no page")
+            }
+            page = n.to_u64() - 1
+        }
+        let f = Finding { kind, value: "", sure: SURE_HIGH, why: "", place, page }
+        if json_entry(one, "keeps") is .Some(.Text(rest)) {
+            f.rest = rest
+        }
+        let rows: Option<Vec<f64>> = if json_entry(one, "remove") is .Some(v) { given_rows(v, if place == IN_PAGE { 4 } else { 2 }) } else { .None }
+        let .Some(sides) = rows else { fail given_error("does not say what to remove in find $number") }
+        if place == IN_PAGE {
+            if page == NO_PAGE {
+                fail given_error("does not say on which page find $number is")
+            }
+            let k: u64 = 0
+            while k < sides.len() {
+                f.cut.push(Box4 { x0: sides[k], y0: sides[k + 1], x1: sides[k + 2], y1: sides[k + 3] })
+                k += 4
+            }
+            f.boxes = f.cut.clone()
+        } else {
+            let object = if json_entry(one, "object") is .Some(v) { given_number(v) ?? 0.0 } else { 0.0 }
+            if object < 1.0 || object > 4e9 {
+                fail given_error("does not say in which object find $number is")
+            }
+            f.object = object.to_u32()
+            if json_entry(one, "path") is .Some(.Text(path)) {
+                f.path = path
+            }
+            let k: u64 = 0
+            while k < sides.len() {
+                if sides[k] < 0.0 || sides[k + 1] < sides[k] {
+                    fail given_error("has a part in find $number that ends before it begins")
+                }
+                f.spans.push((sides[k].to_u64(), sides[k + 1].to_u64()))
+                k += 2
+            }
+        }
+        out.list.push(f)
+    }
+    out
+}

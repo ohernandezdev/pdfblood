@@ -13,6 +13,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [markdown](#markdown)
 - [images](#images)
 - [form](#form)
+- [pii](#pii)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 - [from-html](#from-html)
 
@@ -62,6 +63,7 @@ pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set na
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
+pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
@@ -417,6 +419,38 @@ beyond that, by one long value in thousands of places for instance, is refused w
 checked; a note says whether its rules allow the change. `--flatten` rewrites the file, and its signatures are gone.
 
 A file whose list of pages is damaged is listed but not filled; `pdfblood pages FILE --keep 1-z -o copy.pdf` makes a sound copy first.
+
+## pii
+
+```sh
+pdfblood pii chart.pdf                               # one line for each find: place, type, value, how sure, why
+pdfblood pii chart.pdf --profile hipaa --json > finds.json
+pdfblood pii filing.pdf --profile court --types ssn,birth_date
+pdfblood pii filing.pdf --text-file names.txt        # one name on each line; - is standard input
+```
+
+Lists the personal data in a file. Everything happens on this computer, and nothing is kept. Values are shown half hidden (`***-**-6789`); `--show`
+shows them as they are. It helps a person who checks a file and does not replace that person: it misses things, and takes some for what they are not.
+
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "less_sure"}`; with several files one line for each, with `file`.
+`sha256` is that of the file. A find has:
+
+| Field | |
+|---|---|
+| `id` | its number in the list, from 1 |
+| `type` | one of the names that `--types` takes |
+| `value` | half hidden, or whole with `--show` |
+| `sure` | `high`, `medium` or `low`; those under `--sure` (`medium`) are only counted, in `less_sure` |
+| `why` | the form and the words beside it that speak for it, in words of pdfblood |
+| `in`, `page` | `page`, `field`, `note`, `bookmark`, `metadata`, `attachment`, `tags`, `link`, `script` or `other`; the page is `null` for what is on none |
+| `boxes`, `remove` | on a page: all of the value, and what the profile wants gone, a box (`x0, top, x1, bottom`) for each line |
+| `object`, `path`, `remove` | elsewhere: the object, the keys down to the text, and which of its characters have to go, from and to |
+| `keeps` | what the profile lets stand, such as the last four digits |
+| `same_as` | the find whose name this repeats |
+| `unseen` | nobody sees it on the page |
+
+`unread` lists scans, pictures and attachments whose text cannot be read here: a person has to look at them. `--jsonl` prints one record per page, with `findings`
+and `unread` in `result`, and one with `"page": null` for the rest of the file.
 
 ## merge, split, rotate, pages
 

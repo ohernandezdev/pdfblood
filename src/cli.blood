@@ -12,6 +12,7 @@ pub const COMMAND_INSPECT: u8 = 5
 pub const COMMAND_MARKDOWN: u8 = 6
 pub const COMMAND_READ: u8 = 7
 pub const COMMAND_IMAGES: u8 = 8
+pub const COMMAND_PII: u8 = 9
 
 pub const FORMAT_PLAIN: u8 = 0
 pub const FORMAT_JSON: u8 = 1
@@ -53,6 +54,9 @@ pub struct Options {
     /// `images`: smaller pictures are left out.
     least_width: u64 = 0
     least_height: u64 = 0
+    /// `pii`: what to look for, and whether its values are shown whole.
+    pii: PiiQuery = PiiQuery {}
+    show: bool = false
 }
 
 pub const USAGE: str = """
@@ -68,6 +72,7 @@ pub const USAGE: str = """
       inspect    what each page holds: text, scan, mixed or empty; whether it needs OCR
       info       encryption, page count and page sizes, as JSON
       images     writes the pictures of the pages into a directory: images FILE -o DIR
+      pii        personal data: what kind, where, and how sure; values half hidden
 
     commands that write a new PDF, and never change the ones they read:
       merge      A.pdf [--pages SPEC] B.pdf [--pages SPEC]... -o OUT.pdf
@@ -112,6 +117,11 @@ pub const USAGE: str = """
       -o, --output DIR       images: where the pictures go
       --min-size N or WxH    images: leave out pictures with fewer pixels across or down
       --force                replace files that are there
+      --profile NAME         pii: hipaa, court or all (default)
+      --types LIST           pii: only these kinds, such as ssn,phone,name
+      --text WORDS           pii: a name or other words to find too; --text-file FILE has one on each line
+      --sure LEVEL           pii: low, medium (default) or high
+      --show                 pii: values as they are, not half hidden
       --recursive            look into the directories inside a directory
       --licenses             licences and notices
       --version, --help
@@ -505,8 +515,8 @@ priv fn parse_compat(value: str) -> Rules fails { PdfError } {
 }
 
 priv fn command_of(name: str) -> Option<u8> {
-    let names: [str; 9] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images"]
-    for i in 0u64..9 {
+    let names: [str; 10] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images", "pii"]
+    for i in 0u64..10 {
         if names[i] == name {
             return .Some(i.to_u8())
         }
@@ -569,6 +579,35 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             continue
         }
         let arg = std.text.from_utf8_lossy(raw)
+        // the options of `pii`, whose values no message repeats
+        let taken = false
+        for option in PII_OPTIONS {
+            let value: Option<Vec<u8>> = .None
+            if arg == option {
+                if i >= args.len() {
+                    fail usage_error("$option needs a value")
+                }
+                value = .Some(args[i].view_of().to_vec())
+                i += 1
+            } else if option_value(arg, option) is .Some(_) {
+                value = .Some(raw[option.len() + 1..].to_vec())
+            }
+            if value is .Some(v) {
+                if o.command != COMMAND_PII {
+                    fail usage_error("$option is for pii")
+                }
+                o.pii.take(option, v.view_of())?
+                taken = true
+                break
+            }
+        }
+        if taken {
+            continue
+        }
+        if arg == "--show" {
+            o.show = true
+            continue
+        }
         if arg == "--" {
             only_files = true
             continue
@@ -717,6 +756,12 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
     } else if o.output.len() > 0 || o.force || o.least_width > 0 {
         fail usage_error("-o, --force and --min-size are for images")
     }
+    if o.show && o.command != COMMAND_PII {
+        fail usage_error("--show is for pii")
+    }
+    if o.command == COMMAND_PII && (layout || strategy.len() > 0 || o.crop is .Some(_) || o.look) {
+        fail usage_form("pii takes only --profile, --types, --text, --text-file, --sure, --show, --pages, --json and --jsonl", "pdfblood pii FILE")
+    }
     if (json && csv) || (jsonl && (json || csv)) {
         fail usage_error("choose one of --json, --jsonl and --csv")
     }
@@ -764,6 +809,9 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
         if std.path.OsPath.is_dash(f) {
             dashes += 1
         }
+    }
+    if o.pii.text_file.is_dash() {
+        dashes += 1
     }
     if dashes > 1 {
         fail usage_error("standard input (-) can be named only once")

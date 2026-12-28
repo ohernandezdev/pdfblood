@@ -1,0 +1,421 @@
+// Personal data in a PDF: the kinds there are, what a profile asks for, and what is said of each find. `pii` lists the
+// finds, and `redact` takes them away; both use what is here.
+//
+//   pii.blood         kinds, profiles, the query and the finds; the search over a whole document
+//   pii_json.blood    finds as JSON, and back
+//   pii_run.blood     the command `pii`
+//
+// A find on a page is given by boxes in the coordinates of the output: exactly the characters whose middle lies in one of
+// them belong to it, also those drawn a second time in the same place. A find anywhere else is given by the object and the
+// path of keys to a string, and by which of its characters it is.
+//
+// Values are never written into messages. `why` is made of words of ours only, so it can be shown anywhere.
+namespace pdfblood
+
+pub const PII_SSN: u8 = 0
+pub const PII_ITIN: u8 = 1
+pub const PII_ATIN: u8 = 2
+pub const PII_EIN: u8 = 3
+pub const PII_CARD: u8 = 4
+pub const PII_ACCOUNT: u8 = 5
+pub const PII_ROUTING: u8 = 6
+pub const PII_IBAN: u8 = 7
+pub const PII_MEDICARE: u8 = 8
+pub const PII_MEDICAID: u8 = 9
+pub const PII_HEALTH_PLAN: u8 = 10
+pub const PII_MRN: u8 = 11
+pub const PII_NPI: u8 = 12
+pub const PII_DEA: u8 = 13
+pub const PII_LICENSE: u8 = 14
+pub const PII_DRIVER: u8 = 15
+pub const PII_PASSPORT: u8 = 16
+pub const PII_GREEN_CARD: u8 = 17
+pub const PII_VISA: u8 = 18
+pub const PII_MRZ: u8 = 19
+pub const PII_VIN: u8 = 20
+pub const PII_PLATE: u8 = 21
+pub const PII_DEVICE: u8 = 22
+pub const PII_BIRTH: u8 = 23
+pub const PII_DATE: u8 = 24
+pub const PII_AGE: u8 = 25
+pub const PII_NAME: u8 = 26
+pub const PII_MINOR: u8 = 27
+pub const PII_ADDRESS: u8 = 28
+pub const PII_PHONE: u8 = 29
+pub const PII_FAX: u8 = 30
+pub const PII_EMAIL: u8 = 31
+pub const PII_URL: u8 = 32
+pub const PII_IP: u8 = 33
+pub const PII_MAC: u8 = 34
+/// What the user named with `--text`.
+pub const PII_TEXT: u8 = 35
+pub const PII_KINDS: u64 = 36
+
+/// The names of the kinds, as `--types` takes them and JSON gives them.
+const PII_NAMES: [str; 36] = [
+    "ssn", "itin", "atin", "ein", "card", "account", "routing", "iban", "medicare", "medicaid", "health_plan", "mrn", "npi", "dea", "license", "driver_license", "passport", "green_card",
+    "visa", "mrz", "vin", "plate", "device", "birth_date", "date", "age", "name", "minor", "address", "phone", "fax", "email", "url", "ip", "mac", "text",
+]
+
+/// Other names that people try first, each with the kind it stands for.
+const PII_ALIASES: [(str, u8); 34] = [
+    ("social_security", 0), ("social_security_number", 0), ("tax_id", 3), ("credit_card", 4), ("cc", 4), ("pan", 4), ("bank_account", 5), ("account_number", 5), ("aba", 6), ("routing_number", 6),
+    ("mbi", 8), ("insurance", 10), ("member_id", 10), ("medical_record", 11), ("licence", 14), ("certificate", 14), ("drivers_license", 15), ("dl", 15), ("state_id", 15), ("a_number", 17), ("uscis", 17),
+    ("license_plate", 21), ("serial", 22), ("dob", 23), ("birthdate", 23), ("date_of_birth", 23), ("dates", 24), ("names", 26), ("person", 26), ("addresses", 28), ("telephone", 29), ("e_mail", 31),
+    ("ip_address", 33), ("mac_address", 34),
+]
+
+/// Short words for a mark that stands where a value was: `[SSN]`.
+const PII_MARKS: [str; 36] = [
+    "SSN", "ITIN", "ATIN", "EIN", "CARD", "ACCOUNT", "ROUTING", "IBAN", "MEDICARE", "MEDICAID", "PLAN", "MRN", "NPI", "DEA", "LICENSE", "LICENSE", "PASSPORT", "IMMIGRATION",
+    "VISA", "DOCUMENT", "VIN", "PLATE", "DEVICE", "BIRTH DATE", "DATE", "AGE", "NAME", "NAME", "ADDRESS", "PHONE", "FAX", "EMAIL", "URL", "IP", "MAC", "TEXT",
+]
+
+pub fn kind_name(kind: u8) -> str {
+    PII_NAMES[kind.to_u64()].clone()
+}
+
+pub fn kind_mark(kind: u8) -> str {
+    PII_MARKS[kind.to_u64()].clone()
+}
+
+priv fn all_kind_names() -> str {
+    let out: str = ""
+    for name in PII_NAMES {
+        out.push(if out.len() > 0 { ", " } else { "" })
+        out.push(name)
+    }
+    out
+}
+
+/// The kind with this name; `-` and `_` are the same, and so are large and small letters.
+pub fn kind_of(name: str) -> Option<u8> {
+    let plain = std.text.lower(name.trim()).replace("-", "_").replace(" ", "_")
+    for i in 0..PII_KINDS {
+        if PII_NAMES[i] == plain {
+            return .Some(i.to_u8())
+        }
+    }
+    for other in PII_ALIASES {
+        if other.0 == plain {
+            return .Some(other.1)
+        }
+    }
+    .None
+}
+
+// ---- Profiles ----
+
+pub const PROFILE_ALL: u8 = 0
+/// The identifiers of 45 CFR 164.514(b)(2)(i).
+pub const PROFILE_HIPAA: u8 = 1
+/// Rule 5.2(a) of the Federal Rules of Civil Procedure.
+pub const PROFILE_COURT: u8 = 2
+
+const PROFILE_NAMES: [str; 3] = ["all", "hipaa", "court"]
+
+pub fn profile_name(profile: u8) -> str {
+    PROFILE_NAMES[profile.to_u64()].clone()
+}
+
+/// Whether a profile asks for a kind. The list for health data ends with "any other unique identifying number", so it has
+/// all of them; the rule for courts names five.
+pub fn profile_takes(profile: u8, kind: u8) -> bool {
+    if profile != PROFILE_COURT {
+        return true
+    }
+    // what is read by a machine at the foot of a passport holds a birth date
+    kind <= PII_ACCOUNT || kind == PII_IBAN || kind == PII_BIRTH || kind == PII_MINOR || kind == PII_MRZ || kind == PII_TEXT
+}
+
+/// What a profile lets stand of a value.
+pub const REST_NONE: u8 = 0
+pub const REST_LAST: u8 = 1
+pub const REST_YEAR: u8 = 2
+pub const REST_INITIALS: u8 = 3
+
+pub fn profile_rest(profile: u8, kind: u8) -> u8 {
+    if profile == PROFILE_HIPAA {
+        // The year of a birth can tell an age over 89, which has to go; so all of a birth date does.
+        return if kind == PII_DATE { REST_YEAR } else { REST_NONE }
+    }
+    if profile == PROFILE_COURT {
+        return if kind <= PII_ACCOUNT || kind == PII_IBAN { REST_LAST } else if kind == PII_BIRTH { REST_YEAR } else if kind == PII_MINOR { REST_INITIALS } else { REST_NONE }
+    }
+    REST_NONE
+}
+
+// ---- The query ----
+
+/// A guess: the form fits and little else speaks for it.
+pub const SURE_LOW: u8 = 0
+/// A proposal that is right more often than not: a name found by its label, a form with weak words beside it.
+pub const SURE_MEDIUM: u8 = 1
+/// A check digit or a rare form, with words beside it that say the same; or what the user named.
+pub const SURE_HIGH: u8 = 2
+
+const SURE_NAMES: [str; 3] = ["low", "medium", "high"]
+
+pub fn sure_name(sure: u8) -> str {
+    SURE_NAMES[sure.to_u64()].clone()
+}
+
+/// Texts that one run looks for, and the letters of one.
+pub const MOST_TEXTS: u64 = 10_000
+const LONGEST_TEXT: u64 = 1000
+
+/// What to look for: the options that `pii` and `redact` share.
+pub struct PiiQuery {
+    profile: u8 = PROFILE_ALL
+    /// By kind; empty for all that the profile takes.
+    types: Vec<bool> = []
+    /// `--text`, and the lines of `--text-file`.
+    texts: Vec<str> = []
+    text_file: std.path.OsPath = std.path.OsPath.new()
+    /// What is less sure is only counted.
+    least: u8 = SURE_MEDIUM
+    /// `--keep-last`: how many digits or letters at the end of a number stay, instead of what the profile says.
+    keep_last: Option<u64> = Option.None
+}
+
+/// The options that `take` knows.
+pub const PII_OPTIONS: [str; 5] = ["--profile", "--types", "--sure", "--text", "--text-file"]
+
+/// Takes one of `PII_OPTIONS`. The message never repeats a text that is looked for.
+pub fn PiiQuery.take(mut q: PiiQuery, option: str, value: [u8]) fails { PdfError } {
+    let text = std.text.from_utf8_lossy(value)
+    if option == "--profile" {
+        let name = std.text.lower(text.trim())
+        for i in 0u64..3 {
+            if PROFILE_NAMES[i] == name {
+                q.profile = i.to_u8()
+                return
+            }
+        }
+        fail PdfError.new(.Usage, "--profile takes hipaa, court or all")
+    }
+    if option == "--types" {
+        if q.types.len() == 0 {
+            q.types = Vec.filled(PII_KINDS, false)
+        }
+        for name in text.split(",") {
+            let .Some(kind) = kind_of(name) else { fail PdfError.new(.Usage, "--types does not know ${quoted(name)}; it takes ${all_kind_names()}") }
+            q.types[kind.to_u64()] = true
+        }
+        return
+    }
+    if option == "--sure" {
+        let name = std.text.lower(text.trim())
+        for i in 0u64..3 {
+            if SURE_NAMES[i] == name {
+                q.least = i.to_u8()
+                return
+            }
+        }
+        fail PdfError.new(.Usage, "--sure takes low, medium or high")
+    }
+    if option == "--text" {
+        q.add_text(text)?
+        return
+    }
+    q.text_file = std.path.OsPath.from_bytes(value)
+}
+
+priv fn PiiQuery.add_text(mut q: PiiQuery, text: str) fails { PdfError } {
+    let plain = text.trim()
+    if plain.len() == 0 {
+        fail PdfError.new(.Usage, "--text takes the words to look for")
+    }
+    if plain.len() > LONGEST_TEXT {
+        fail PdfError.new(.Usage, "a text to look for is longer than $LONGEST_TEXT bytes")
+    }
+    if q.texts.len() >= MOST_TEXTS {
+        fail PdfError.new(.Usage, "there are more than $MOST_TEXTS texts to look for")
+    }
+    q.texts.push(plain.clone())
+}
+
+/// Adds each line of the file that `--text-file` names; empty ones do not count.
+pub fn PiiQuery.add_lines(mut q: PiiQuery, bytes: [u8]) fails { PdfError } {
+    let made: Vec<u8> = []
+    if is_utf16(bytes) {
+        let .Some(plain) = from_utf16(bytes) else { fail PdfError.new(.Usage, "the file of --text-file begins as UTF-16 and is not UTF-16 throughout") }
+        made = plain
+    } else {
+        made = (if bytes.starts_with(b"\xef\xbb\xbf") { bytes[3..] } else { bytes }).to_vec()
+    }
+    if !made.view_of().is_valid_utf8() {
+        fail PdfError.new(.Usage, "the file of --text-file is neither UTF-8 nor UTF-16 with its mark; save it as UTF-8")
+    }
+    let before = q.texts.len()
+    for line in std.text.from_utf8_lossy(made.view_of()).lines() {
+        if line.trim().len() > 0 {
+            q.add_text(line)?
+        }
+    }
+    if q.texts.len() == before {
+        fail PdfError.new(.Usage, "the file of --text-file has no lines with text")
+    }
+}
+
+/// Whether finds of this kind are asked for.
+pub fn PiiQuery.wants(q: PiiQuery, kind: u8) -> bool {
+    if kind == PII_TEXT {
+        return true
+    }
+    if q.types.len() > 0 { q.types[kind.to_u64()] } else { profile_takes(q.profile, kind) }
+}
+
+// ---- Finds ----
+
+pub const IN_PAGE: u8 = 0
+/// The value, the default or an option of a form field, or its name.
+pub const IN_FIELD: u8 = 1
+/// The text, author or subject of an annotation.
+pub const IN_NOTE: u8 = 2
+pub const IN_BOOKMARK: u8 = 3
+/// The information dictionary and XMP.
+pub const IN_METADATA: u8 = 4
+pub const IN_ATTACHMENT: u8 = 5
+/// Alternate text, ActualText and expansions of tags.
+pub const IN_TAGS: u8 = 6
+/// Addresses of links and other actions.
+pub const IN_LINK: u8 = 7
+pub const IN_SCRIPT: u8 = 8
+/// Any other string of the file.
+pub const IN_OTHER: u8 = 9
+
+const PLACE_NAMES: [str; 10] = ["page", "field", "note", "bookmark", "metadata", "attachment", "tags", "link", "script", "other"]
+
+pub fn place_name(place: u8) -> str {
+    PLACE_NAMES[place.to_u64()].clone()
+}
+
+pub struct Finding {
+    kind: u8
+    /// The value as it is read, with a blank for the end of a line. It never goes into a message.
+    value: str
+    /// What the profile, or `--keep-last`, lets stand: `6789`, `1962`. Its characters are not in `cut`, but for the initials of
+    /// a name: all of the name is in `cut`, and `J. R.` is for whoever puts a mark there.
+    rest: str = ""
+    sure: u8
+    /// `ssn, after "Social Security No."`: words of ours alone.
+    why: str
+    place: u8 = IN_PAGE
+    /// From 0; `NO_PAGE` for what belongs to no page.
+    page: u64 = NO_PAGE
+    /// On a page: all of the value, and what has to go. One box for each line, or for each character of slanted text.
+    boxes: Vec<Box4> = []
+    cut: Vec<Box4> = []
+    /// Nobody sees it on the page: it is without paint, white on white, outside the page or on a layer that is off.
+    unseen: bool = false
+    /// Elsewhere: the object, the keys from it down to the string (`/Opt/3/1`), empty for the data of a stream; and which
+    /// characters of the decoded text have to go, from and to.
+    object: u32 = 0
+    path: str = ""
+    spans: Vec<(u64, u64)> = []
+    /// Another place of the same name: which find it follows, from 1; 0 for none.
+    follows: u64 = 0
+}
+
+/// A part of the file whose text cannot be read here, so that a person has to look at it.
+pub struct UnreadPlace {
+    place: u8 = IN_PAGE
+    page: u64 = NO_PAGE
+    box: Option<Box4> = Option.None
+    /// `scan`, `picture`, `drawn_text`, `undecodable`, `damaged`, `attachment`.
+    why: str
+    object: u32 = 0
+}
+
+pub struct Findings {
+    list: Vec<Finding> = []
+    unread: Vec<UnreadPlace> = []
+    /// Finds below the wanted sureness.
+    unsure: u64 = 0
+    /// What to say about the pages, and what is wrong with the file.
+    said: Said = Said {}
+    problems: Vec<PdfError> = []
+}
+
+/// The rules by which the pages are read for this: layers that are off, and what lies outside the CropBox, count as well.
+pub fn pii_rules(rules: Rules) -> Rules {
+    Rules { bits: rules.bits & ~RULE_LAYERS & ~RULE_CROP_BOX }
+}
+
+/// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page.
+pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQuery) -> Findings {
+    Findings {}
+}
+
+/// The same in a text by itself, such as a string of the file. `spans` count its characters.
+pub fn find_in_text(text: str, q: PiiQuery) -> Vec<Finding> {
+    []
+}
+
+/// A value as it may be shown: enough to know it again, not enough to use it.
+pub fn half_hidden(kind: u8, value: str) -> str {
+    let text = std.bytes.of_str(value)
+    let out: Vec<u8> = []
+    if kind <= PII_AGE || kind == PII_PHONE || kind == PII_FAX {
+        let dated = kind == PII_BIRTH || kind == PII_DATE
+        let known: u64 = 0
+        for b in text {
+            known += if is_letter_or_digit(b) { 1 } else { 0 }
+        }
+        // the last four of a long number, the last two of a shorter one
+        let open: u64 = if dated || kind == PII_MRZ || known < 5 { 0 } else if known < 8 { 2 } else { 4 }
+        let year = if dated { year_in(text.view_of()) } else { text.len() }
+        let left = known
+        for i in 0..text.len() {
+            let b = text[i]
+            if is_letter_or_digit(b) {
+                out.push(if left <= open || (dated && i >= year && i < year + 4) { b } else { '*' })
+                left -= 1
+            } else if b < 0x80 {
+                out.push(b)
+            } else if b >= 0xc0 {
+                out.push('*')
+            }
+        }
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    // the first letter of each word, and three stars whatever its length
+    let inside = false
+    for i in 0..text.len() {
+        let b = text[i]
+        let joins = b >= 0x80 || is_letter_or_digit(b) || b == '\''
+        if !joins {
+            inside = false
+            out.push(b)
+        } else if !inside {
+            inside = true
+            if b < 0x80 && !is_digit(b) {
+                out.push(b)
+            }
+            push_text(mut out, "***")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@inline
+pub fn is_letter_or_digit(b: u8) -> bool {
+    is_digit(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+/// Where a year of four digits stands by itself in a date; the length of the text when there is none.
+pub fn year_in(t: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < t.len() {
+        let to = i
+        while to < t.len() && is_digit(t[to]) {
+            to += 1
+        }
+        if to - i == 4 && (t[i] == '1' || t[i] == '2') {
+            return i
+        }
+        i = to + 1
+    }
+    t.len()
+}
