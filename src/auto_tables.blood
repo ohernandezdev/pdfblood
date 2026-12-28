@@ -612,7 +612,7 @@ priv fn is_register(area: Region) -> bool {
 
 /// Whether words begin at `x0..x1` on three lines and on two in three of those that have text at both sides, hardly a word crosses
 /// that place, and one gap in three at
-/// least is wider than a space, and the lines do not all say the same.
+/// least is wider than a space (or a dozen lines agree), and the lines do not all say the same.
 priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let begins: u64 = 0
     let others: u64 = 0
@@ -665,7 +665,7 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         most = std.f64.max(most, gap)
         height = std.f64.max(height, a.bottom - a.top)
     }
-    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && wide * 3 >= begins && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
+    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (wide * 3 >= begins || begins >= 12) && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
 }
 
 priv fn atoms_inside(ink: Ink, box: Box4, taken: Vec<bool>) -> Vec<Atom> {
@@ -2085,6 +2085,9 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         let loose = open || holds_rows(area, band_lines(area, blocks, spots, r), spots) || fills_columns(ink, area, blocks, spots, r, columns)
         let start = row_cuts.len()
         band_rows(ink, area, horizontal, blocks, spots, widest, rights, r, ys[r + 1], loose, skip, mut row_cuts)
+        if open && skip == 0 && bands > 1 && row_cuts.len() > start && is_one_row(area, blocks, spots, r) {
+            row_cuts.truncate(start)
+        }
         if !open && skip == 0 {
             // labels set apart may show more rows, by a quarter, than breaks in several columns at once
             let at = labelled_rows(ink, area, band_lines(area, blocks, spots, r), spots)
@@ -2343,6 +2346,48 @@ priv fn has_centred_label(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r:
         }
     }
     std.f64.abs(label.x0 + label.x1 - texts.x0 - texts.x1) * 0.5 < 0.35 * height
+}
+
+/// Whether what lies between two rules is one row with cells of several lines: one label, which begins on its first line or stands at
+/// the middle of its height, and texts beside it. Two lines of figures in one column are two rows.
+priv fn is_one_row(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64) -> bool {
+    let label = Strip { x0: FAR, x1: -FAR }
+    let texts = Strip { x0: FAR, x1: -FAR }
+    let height: f64 = 0.0
+    let lines: u64 = 0
+    // the columns with a figure
+    let figures: Vec<u64> = []
+    for p in spots {
+        if blocks[p.block].r0 != r {
+            continue
+        }
+        let s = area.segs[p.seg]
+        if p.from == 0 {
+            // a second label begins after some space, or is no line of the first
+            if p.to != 0 || s.value || lines > 0 && s.top - label.x1 > 0.6 * (s.bottom - s.top) {
+                return false
+            }
+            label = Strip { x0: std.f64.min(label.x0, s.top), x1: std.f64.max(label.x1, s.bottom) }
+            height = s.bottom - s.top
+            lines += 1
+            continue
+        }
+        if s.value {
+            if figures.contains(p.from) {
+                return false
+            }
+            figures.push(p.from)
+        }
+        texts = Strip { x0: std.f64.min(texts.x0, s.top), x1: std.f64.max(texts.x1, s.bottom) }
+    }
+    if lines == 0 || texts.x1 < texts.x0 {
+        return false
+    }
+    // lines of labels as close as those of one label may be labels of several rows
+    let tall = texts.x1 - texts.x0
+    let first = std.f64.abs(label.x0 - texts.x0) < 0.4 * height
+    let centred = std.f64.abs(label.x0 + label.x1 - texts.x0 - texts.x1) * 0.5 < 0.35 * height
+    lines == 1 && (first || centred) || lines > 1 && centred && !first && tall > label.x1 - label.x0
 }
 
 /// The longest text that names a column: a heading of three or four lines in a narrow one.
