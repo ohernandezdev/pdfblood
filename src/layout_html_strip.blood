@@ -276,7 +276,7 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     }
     let st = s.list[box.style.to_u64()]
     let avoids = st.break_inside == .Avoid
-    let solid = box.kind == .Picture
+    let solid = box.kind == .Picture || box.flags & LAY_TURNED != 0
     if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid || box.flags & LAY_COLUMNS != 0) {
         let f = l.lay(s, b, whole)
         if ask.y + l.high(f) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
@@ -318,9 +318,28 @@ pub fn Layout.lay_fresh(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             if box.flags & LAY_COLUMNS != 0 {
                 return l.set_columns(s, b, ask)
             }
+            if box.flags & LAY_TURNED != 0 {
+                return l.lay_turned(s, b, ask)
+            }
             l.lay_flow(s, b, ask)
         }
     }
+}
+
+/// Vertical text. Its lines are as long as the box around is high, if that is known. The content keeps its place around the middle of
+/// the box, about which it is turned when it is painted.
+pub fn Layout.lay_turned(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let need = if l.boxes[b.to_u64()].para != 0 { l.paragraph_widths(s, l.boxes[b.to_u64()].para) } else { l.block_widths(s, b) }
+    let long = snap_up(if is_set(ask.tall) { std.f64.max(std.f64.min(need.most, ask.tall), need.least) } else { need.most })
+    let inner = l.lay_flow(s, b, Ask { room: long, w: long })
+    let f = l.frags[inner.to_u64()]
+    let mark = l.stack.len()
+    let x = (f.h - long) / 2.0
+    for k in f.first.to_u64()..(f.first + f.count).to_u64() {
+        let kid = l.kids[k]
+        l.put(kid.frag, kid.x.to_f64() + x, kid.y - x)
+    }
+    l.close(mark, Frag { kind: .Box, of: b, w: f.h.to_f32(), h: long })
 }
 
 /// A block with a flow of its own.
