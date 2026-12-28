@@ -566,7 +566,7 @@ Installed fonts are those of all users and those that you installed for yourself
 supported: WebP, AVIF, and in SVG filters and `<use>` of another file.
 
 **For screen readers.** `--tagged` writes the structure of the page into the PDF: headings, paragraphs, lists, tables with their head cells, links, quotations,
-code, pictures with their `alt`, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
+code, pictures with their `alt`, fields of forms with their names, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
 borders, heads of tables that come again and pictures with an empty `alt` are marked as decoration. A table that only places things side by side is read cell by
 cell and not told as a table, by the rules that browsers use; `role=presentation` says so for sure.
 

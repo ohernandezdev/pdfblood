@@ -51,6 +51,8 @@ pub struct TagMaker {
     /// Elements by their `id`, once some element is named by others.
     ids: Map<Vec<u8>, u32> = Map.new()
     ids_ready: bool = false
+    /// The `<label>` for the element with this `id`.
+    labels: Map<Vec<u8>, u32> = Map.new()
 }
 
 /// Tables larger than this in cells are taken as they are.
@@ -253,19 +255,78 @@ priv fn neat(text: [u8]) -> str {
     std.text.from_utf8_lossy(out).trim()
 }
 
-/// The words of the elements whose `id` stand in the list `ids`, as `aria-labelledby` names them.
-priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
-    if !m.ids_ready {
-        m.ids_ready = true
-        for i in 1..doc.nodes.len() {
-            if doc.nodes[i].kind == .Element && doc.nodes[i].b > 0 && doc.has_attr(i.to_u32(), ATTR_ID) {
-                let id: Vec<u8> = doc.attr(i.to_u32(), ATTR_ID).to_vec()
-                if !m.ids.contains(id) {
-                    m.ids.insert(id, i.to_u32())
-                }
+/// Finds elements by their `id`, and labels by the fields they are for; once, and only for pages that ask.
+priv fn TagMaker.find_names(mut m: TagMaker, doc: Doc) {
+    if m.ids_ready {
+        return
+    }
+    m.ids_ready = true
+    let label_for = doc.atoms.find("for")
+    for i in 1..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if node.kind != .Element || node.b == 0 {
+            continue
+        }
+        if doc.has_attr(i.to_u32(), ATTR_ID) {
+            let id: Vec<u8> = doc.attr(i.to_u32(), ATTR_ID).to_vec()
+            if !m.ids.contains(id) {
+                m.ids.insert(id, i.to_u32())
+            }
+        }
+        if node.tag == TAG_LABEL && label_for != 0 && doc.has_attr(i.to_u32(), label_for) {
+            let id: Vec<u8> = doc.attr(i.to_u32(), label_for).to_vec()
+            if !m.labels.contains(id) {
+                m.labels.insert(id, i.to_u32())
             }
         }
     }
+}
+
+/// What a field is called: by its own words, by a label that is for it or stands around it, or by its title.
+priv fn TagMaker.field_name(mut m: TagMaker, doc: Doc, n: u32, label: str, title: str) -> str {
+    if label.len() > 0 {
+        return label.clone()
+    }
+    let named: u32 = 0
+    if doc.has_attr(n, ATTR_ID) {
+        m.find_names(doc)
+        let id: Vec<u8> = doc.attr(n, ATTR_ID).to_vec()
+        named = m.labels.get(id) ?? 0
+    }
+    // no label is further away than a few elements
+    let up = doc.node(n).parent
+    for _ in 0..8 {
+        if named != 0 || up == 0 {
+            break
+        }
+        if doc.node(up).tag == TAG_LABEL {
+            named = up
+        }
+        up = doc.node(up).parent
+    }
+    if named == 0 {
+        return title.clone()
+    }
+    words_in(doc, named)
+}
+
+/// The words of an element, but not those in fields.
+priv fn words_in(doc: Doc, n: u32) -> str {
+    let words: Vec<u8> = []
+    let at = doc.node(n).first
+    let steps: u64 = 0
+    while at != 0 && words.len() < LONGEST_ALT && steps < LONGEST_ALT {
+        steps += 1
+        let field = doc.node(at).kind == .Element && field_of(doc, at) != .None
+        words.push_bytes(doc.text_of(at))
+        at = if doc.node(at).first != 0 && !field { doc.node(at).first } else { doc.after(at, n) }
+    }
+    neat(words)
+}
+
+/// The words of the elements whose `id` stand in the list `ids`, as `aria-labelledby` names them.
+priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
+    m.find_names(doc)
     let out: str = ""
     let from: u64 = 0
     // a page could name long lists again and again
@@ -279,16 +340,8 @@ priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
             count += 1
             let id: Vec<u8> = ids[from..to].to_vec()
             if m.ids.lookup(id) is .Some(n) {
-                let words: Vec<u8> = []
-                let at = doc.node(n).first
-                let steps: u64 = 0
-                while at != 0 && words.len() < LONGEST_ALT && steps < LONGEST_ALT {
-                    steps += 1
-                    words.push_bytes(doc.text_of(at))
-                    at = if doc.node(at).first != 0 { doc.node(at).first } else { doc.after(at, n) }
-                }
                 out.push(if out.len() > 0 { " " } else { "" })
-                out.push(neat(words))
+                out.push(words_in(doc, n))
             }
         }
         from = to + 1
@@ -560,6 +613,22 @@ priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaN
             }
         }
         return TagFrame { at, ..none }
+    }
+    let field = if node.space == .Html { field_of(doc, n) } else { Field.None }
+    if field != .None {
+        let title = if names.title != 0 { neat(doc.attr(n, names.title)) } else { "" }
+        let name = m.field_name(doc, n, label, title)
+        let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+        let alt = m.word(name)
+        let f = m.add(to, TagNode { role: .Field, parent: 0, node: n, alt, field, on: doc.has_attr(n, ATTR_CHECKED) })
+        if lang != m.states[to.to_u64()].lang {
+            m.tags.list[f.to_u64()].lang = m.language(doc, lang)
+            m.states[f.to_u64()].lang = lang
+        }
+        if field is .Check | .Radio | .Range | .Color {
+            m.content[n.to_u64()] = m.add(f, TagNode { role: .Content, parent: 0, node: n })
+        }
+        return TagFrame { at: f, ..none }
     }
     let own: u32 = 0
     let kind = m.role(at)

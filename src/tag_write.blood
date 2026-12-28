@@ -36,6 +36,7 @@ priv fn role_name(t: TagNode) -> str {
         .Link => "Link"
         .Figure => "Figure"
         .Formula => "Formula"
+        .Field => "Form"
     }
 }
 
@@ -66,7 +67,7 @@ pub fn used_tags(tags: Tags, pieces: Vec<TagPiece>) -> Vec<bool> {
 }
 
 /// Attributes of an element, those that say more than their default.
-priv fn put_attributes(mut out: Vec<u8>, t: TagNode) {
+priv fn put_attributes(mut out: Vec<u8>, t: TagNode, words: Vec<str>) {
     match t.role {
         .HeadCell | .Cell => {
             if t.scope == .None && t.columns <= 1 && t.rows <= 1 {
@@ -101,6 +102,23 @@ priv fn put_attributes(mut out: Vec<u8>, t: TagNode) {
             if name.len() > 0 {
                 pdfblood.put(mut out, "/A<</O/List/ListNumbering/$name>>")
             }
+        }
+        .Field => {
+            let kind: str = match t.field {
+                .Check => "cb"
+                .Radio => "rb"
+                .Push | .File => "pb"
+                _ => "tv"
+            }
+            pdfblood.put(mut out, "/A<</O/PrintField/Role/$kind")
+            if t.field is .Check | .Radio {
+                pdfblood.put(mut out, if t.on { "/checked/on" } else { "/checked/off" })
+            }
+            if t.alt != 0 {
+                pdfblood.put(mut out, "/Desc")
+                pdfblood.put_text(mut out, words[(t.alt - 1).to_u64()])
+            }
+            pdfblood.put(mut out, ">>")
         }
         _ => {}
     }
@@ -198,7 +216,8 @@ pub fn write_tags(mut w: pdfblood.PdfWriter, tags: Tags, numbers: Vec<u32>, piec
             pdfblood.put(mut body, "/ID")
             put_note_name(mut body, i)
         }
-        if t.alt != 0 {
+        // the name of a field stands beside what is in it, and not in its place
+        if t.alt != 0 && t.role != .Field {
             pdfblood.put(mut body, "/Alt")
             pdfblood.put_text(mut body, tags.words[(t.alt - 1).to_u64()])
         }
@@ -206,7 +225,7 @@ pub fn write_tags(mut w: pdfblood.PdfWriter, tags: Tags, numbers: Vec<u32>, piec
             pdfblood.put(mut body, "/Lang")
             pdfblood.put_text(mut body, tags.words[(t.lang - 1).to_u64()])
         }
-        put_attributes(mut body, t)
+        put_attributes(mut body, t, tags.words)
         if count > 0 {
             pdfblood.put(mut body, if count > 1 { "/K[" } else if kids[0] is ' ' | '<' { "/K" } else { "/K " })
             body.push_bytes(kids.view_of())
