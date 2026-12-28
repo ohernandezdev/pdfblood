@@ -8,12 +8,13 @@ DUMP is the program of `blood build pdfblood.htmlstyle.main`, CHROMIUM a headles
 import argparse
 import collections
 import json
-import os
 import pathlib
 import re
-import select
 import subprocess
-import tempfile
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from chromium import Browser
 
 WORDS = {"FlowRoot": "flow-root", "RowGroup": "table-row-group", "HeaderGroup": "table-header-group", "FooterGroup": "table-footer-group",
          "Row": "table-row", "Cell": "table-cell", "Column": "table-column", "ColumnGroup": "table-column-group", "Caption": "table-caption",
@@ -23,64 +24,6 @@ WORDS = {"FlowRoot": "flow-root", "RowGroup": "table-row-group", "HeaderGroup": 
 
 COLLECT = """(P=>{const o=[];for(const e of document.querySelectorAll('*')){const s=getComputedStyle(e),r={tag:e.localName};
 for(const p of P)r[p]=s.getPropertyValue(p);o.push(r)}return JSON.stringify(o)})(%s)"""
-
-
-class Browser:
-    """Headless Chromium over its debugging pipe."""
-
-    def __init__(self, program):
-        to_read, self.out = os.pipe()
-        self.into, to_write = os.pipe()
-        self.folder = tempfile.TemporaryDirectory()
-        # the browser reads from descriptor 3 and writes to 4
-        script = f"exec {program} --headless --no-sandbox --disable-gpu --remote-debugging-pipe --allow-file-access-from-files --user-data-dir={self.folder.name} " \
-                 f"'--host-resolver-rules=MAP * ~NOTFOUND' 3<&{to_read} 4>&{to_write}"
-        self.process = subprocess.Popen(["bash", "-c", script], pass_fds=(to_read, to_write), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.close(to_read)
-        os.close(to_write)
-        self.rest, self.number, self.events = b"", 0, []
-        target = self.call("Target.createTarget", url="about:blank")["targetId"]
-        self.session = None
-        self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-        self.call("Page.enable")
-        self.call("Emulation.setEmulatedMedia", media="print")
-        self.call("Emulation.setScriptExecutionDisabled", value=True)
-
-    def message(self):
-        while b"\0" not in self.rest:
-            if not select.select([self.into], [], [], 30)[0]:
-                raise TimeoutError("the browser does not answer")
-            data = os.read(self.into, 1 << 20)
-            if not data:
-                raise EOFError("the browser ended")
-            self.rest += data
-        one, self.rest = self.rest.split(b"\0", 1)
-        return json.loads(one)
-
-    def call(self, method, **params):
-        self.number += 1
-        request = {"id": self.number, "method": method, "params": params}
-        if getattr(self, "session", None):
-            request["sessionId"] = self.session
-        os.write(self.out, json.dumps(request).encode() + b"\0")
-        while True:
-            answer = self.message()
-            if answer.get("id") == self.number:
-                if "error" in answer:
-                    raise RuntimeError(f"{method}: {answer['error']}")
-                return answer["result"]
-            self.events.append(answer.get("method"))
-
-    def open(self, address):
-        self.events.clear()
-        self.call("Page.navigate", url=address)
-        while "Page.loadEventFired" not in self.events:
-            self.events.append(self.message().get("method"))
-
-    def close(self):
-        self.process.kill()
-        self.process.wait()
-        self.folder.cleanup()
 
 
 def word(value):
@@ -130,8 +73,8 @@ def one(dump, browser, path):
         return path, None, done.stderr.decode(errors="replace")
     ours = [json.loads(line) for line in done.stdout.decode("utf-8", "replace").splitlines()]
     properties = [k for k in ours[0] if k not in ("tag", "line")]
-    # the room on A4 with the usual margins
-    browser.call("Emulation.setDeviceMetricsOverride", width=720, height=1049, deviceScaleFactor=3.125, mobile=False)
+    # a sheet of A4
+    browser.call("Emulation.setDeviceMetricsOverride", width=794, height=1123, deviceScaleFactor=3.125, mobile=False)
     browser.open(f"file://{path}")
     answer = browser.call("Runtime.evaluate", expression=COLLECT % json.dumps(properties), returnByValue=True)
     return path, compare(ours, json.loads(answer["result"]["value"])), ""
@@ -159,6 +102,15 @@ def compare(ours, theirs):
             if not same(name, o[name], value, o):
                 differences.append((name, o["tag"], o["line"], word(o[name]), value))
     return counted, differences
+
+
+def ask(chromium, expression):
+    """What a browser says to a line of script, for looking things up."""
+    browser = Browser(chromium)
+    try:
+        return browser.call("Runtime.evaluate", expression=expression, returnByValue=True)["result"].get("value")
+    finally:
+        browser.close()
 
 
 def main():
