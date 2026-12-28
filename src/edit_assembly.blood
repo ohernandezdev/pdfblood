@@ -109,7 +109,9 @@ priv fn Assembly.drain(mut a: Assembly, mut s: Source, mut file: OutputFile) nee
 /// Puts pages of `s` into the file, in the places given. No page may come twice; for that, `s` is added again.
 pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Vec<u64>, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } {
     let whole = picks.len() == s.tree.pages.len()
-    let alone = whole && a.parts == 1 && in_order(picks)
+    let catalog = s.doc.catalog_number()
+    // in a damaged file a page can stand where the catalog should be
+    let alone = whole && a.parts == 1 && catalog != 0 && !s.is_tree[catalog.to_u64()] && in_order(picks)
     if !whole {
         s.part()
     }
@@ -119,7 +121,6 @@ pub fn Assembly.add(mut a: Assembly, mut s: Source, picks: Vec<Pick>, places: Ve
     s.c.tags = if alone { TAGS_KEPT } else if whole && s.tagged { TAGS_SHIFTED } else { TAGS_DROPPED }
     s.c.lost_links = 0
     // something may name the catalog, such as a signature; the old one is not to come with it
-    let catalog = s.doc.catalog_number()
     if catalog != 0 {
         if alone {
             a.root = a.w.reserve()
@@ -193,25 +194,34 @@ priv fn Assembly.add_page(mut a: Assembly, mut s: Source, pick: Pick, place: u64
     put_ref(mut body, a.nodes[place / PAGES_PER_NODE])
     let own = s.doc.objs.lookup(page.dict, "Resources")
     if own == 0 && page.resources != 0 && whole {
+        let start = body.len()
         put(mut body, "/Resources")
+        let after = body.len()
         s.c.value(mut a.w, mut s.doc, page.resources, mut body)
+        if ends_in_null(body.view_of()[after..]) {
+            body.truncate(start)
+        }
     }
-    if s.doc.objs.lookup(page.dict, "MediaBox") == 0 {
+    let leave: str = "Type Parent Annots Rotate"
+    if s.doc.rectangle(s.doc.objs.lookup(page.dict, "MediaBox")) is .None {
         put_box(mut body, "MediaBox", page.media)
+        leave.push(" MediaBox")
     }
-    if s.doc.objs.lookup(page.dict, "CropBox") == 0 && page.has_crop {
-        put_box(mut body, "CropBox", page.crop)
+    if s.doc.rectangle(s.doc.objs.lookup(page.dict, "CropBox")) is .None {
+        if page.has_crop {
+            put_box(mut body, "CropBox", page.crop)
+        }
+        leave.push(" CropBox")
     }
     // a turn that is no right angle counts for nothing, and so do viewers take it
     let turn = ((if page.rotate % 90 == 0 { page.rotate } else { 0 }) + pick.turn) % 360
-    let leave: str = "Type Parent Annots Rotate"
     if turn != 0 {
         put(mut body, "/Rotate ")
         put_int(mut body, turn)
     }
     if !whole {
         // threads of articles and parts of a document lead to other pages
-        leave = "Type Parent Annots Rotate Resources B DPart"
+        leave.push(" Resources B DPart")
         put(mut body, "/Resources")
         a.put_resources(mut s, page, mut body)
     }

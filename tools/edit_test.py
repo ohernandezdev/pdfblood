@@ -442,6 +442,10 @@ def main():
             import traceback
             failures.append(t.__name__)
             print(f"FAIL {t.__name__}: {type(e).__name__}: {e}\n{''.join(traceback.format_tb(e.__traceback__)[-2:])}")
+    # the compiler refuses a directory that holds links
+    for f in WORK.iterdir():
+        if f.is_symlink():
+            f.unlink()
     print(f"edit: {len(failures)} failures in {len(tests)} groups")
     sys.exit(1 if failures else 0)
 
