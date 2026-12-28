@@ -147,7 +147,7 @@ flex flex-grow flex-shrink flex-basis flex-direction flex-wrap flex-flow order j
 align-items align-self place-content place-items place-self gap row-gap column-gap grid-gap grid-row-gap grid-column-gap
 grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-auto-columns grid-auto-rows grid-auto-flow grid-area
 grid-column grid-row grid-column-start grid-column-end grid-row-start grid-row-end
-counter-reset counter-increment counter-set all columns column-count column-width column-rule column-fill column-span filter
+counter-reset counter-increment counter-set all columns column-count column-width column-rule column-rule-width column-rule-style column-rule-color column-fill column-span filter
 backdrop-filter clip-path mask mix-blend-mode isolation clip
 fill-opacity fill-rule stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset
 clip-rule text-anchor dominant-baseline stop-color stop-opacity marker-start marker-mid marker-end paint-order
