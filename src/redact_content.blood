@@ -86,7 +86,7 @@ pub fn Scene.index(mut s: Scene) {
     }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct TextStyle {
     /// Place in the list of fonts, from 1; 0 for none.
     font: u32
@@ -124,6 +124,8 @@ priv struct PenLevel {
     leading: f64 = 0.0
     /// Fills with a drawing that repeats.
     pattern_drawn: bool = false
+    /// What was set last, by operator: setting it once more says nothing.
+    set: Vec<(u64, Vec<u8>)> = []
 }
 
 /// Marked content that is open.
@@ -238,12 +240,20 @@ pub struct Scribe {
     flows: bool = false
     /// Text is placed by itself: characters of the stream change, or a text object had to be parted.
     placed: bool
-    /// Operators that move the line and are not written.
+    /// Operators that move the line and are not written; `exact` when they are one matrix and nothing else.
     steps: Vec<u8> = []
+    exact: bool = false
     /// Inside marked content whose own text has to go: how many marks were open when it began, from 1.
     swallowed: u64 = 0
     /// Something was drawn.
     drew: bool = false
+    /// Letters of a line set anew that wait for those behind them: how they look, where they begin and where the next one
+    /// would. The source can break them at any place, and where it does may tell of what is gone.
+    held: Vec<u8> = []
+    held_style: TextStyle
+    held_line: Matrix
+    held_from: Point
+    held_to: Point
 }
 
 priv fn Scribe.top(p: Scribe) -> u64 {
@@ -276,6 +286,9 @@ pub fn Matrix.inverse(m: Matrix) -> Option<Matrix> {
 /// Writes the matrices that wait, into what waits for something to be drawn.
 priv fn Scribe.settle(mut p: Scribe) {
     let t = p.top()
+    if p.levels[t].moves.len() > 0 {
+        p.release()
+    }
     let moves = std.mem.take(mut p.levels[t].moves)
     if moves.len() == 0 {
         return
@@ -291,6 +304,7 @@ priv fn Scribe.settle(mut p: Scribe) {
 /// Writes all that waited.
 priv fn Scribe.flush(mut p: Scribe) {
     p.drew = true
+    p.release()
     if p.texting {
         let heavy = for l in p.levels {
             if !l.open || l.heavy {
@@ -326,6 +340,7 @@ priv fn Scribe.flush(mut p: Scribe) {
 }
 
 priv fn Scribe.end_text(mut p: Scribe) {
+    p.release()
     if p.texting {
         put(mut p.out, "ET\n")
         p.texting = false
@@ -344,6 +359,28 @@ priv fn Scribe.begin_text(mut p: Scribe) {
 /// An operator that changes how the next things are drawn.
 priv fn Scribe.state(mut p: Scribe, bytes: [u8], name: str) {
     let t = p.top()
+    // a colour counts until another is set, in whatever space; the others by themselves
+    let first = name.byte(0)
+    let kind: u64 = if is_listed(std.bytes.of_str(name).view_of(), "g rg k cs scn") { 1 } else if is_listed(std.bytes.of_str(name).view_of(), "G RG K CS SCN") { 2 } else if name.len() > 1 { 3 } else { first.to_u64() }
+    let said = bytes.to_vec()
+    put(mut said, " ")
+    put(mut said, name)
+    // a space sets a colour of its own, and a graphics state can set anything
+    let counts = name != "cs" && name != "CS" && name != "scn" && name != "SCN" && kind != 3
+    for i in 0..p.levels[t].set.len() {
+        if p.levels[t].set[i].0 == kind {
+            if counts && p.levels[t].set[i].1 == said {
+                return
+            }
+            p.levels[t].set[i].1 = []
+        }
+    }
+    if kind == 3 {
+        p.levels[t].set.clear()
+    } else if counts {
+        p.levels[t].set.retain { one => one.0 != kind }
+        p.levels[t].set.push((kind, said))
+    }
     p.levels[t].bytes.push_bytes(bytes)
     put_gap(mut p.levels[t].bytes)
     put(mut p.levels[t].bytes, name)
@@ -441,12 +478,12 @@ priv fn path_deed(plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64
         }
     }
     for b in plan.bands {
-        if s.box.y1 < b.old.y0 || s.box.y0 > b.old.y1 {
+        let size = b.old.y1 - b.old.y0
+        if s.box.y1 < b.old.y0 - 0.3 * size || s.box.y0 > b.old.y1 + 0.3 * size {
             continue
         }
-        let size = b.old.y1 - b.old.y0
         for gone in b.gone {
-            if box_holds(grown_box(gone, 0.2 * size), s.box) {
+            if box_holds(grown_box(gone, 0.3 * size), s.box) {
                 return .Goes
             }
         }
@@ -670,6 +707,7 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
         style.word_spacing = 0.0
     }
     if !changed {
+        p.release()
         p.settle()
         p.flush()
         p.begin_text()
@@ -704,10 +742,12 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
             while to < end && s.plan.deeds[to] == DEED_KEEP {
                 to += 1
             }
+            p.release()
             p.settle()
             p.flush()
             p.begin_text()
             p.sync(mut r, style)
+            p.exact = p.exact && i == first
             p.place_line(s.trace[i].lx, s.trace[i].ly)
             p.put_strings(mut r, s, t, operand, shifts, i, to, false, false, blank)
         } else {
@@ -719,16 +759,79 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
                 to += 1
             }
             // the matrices that wait lead to where the text was: they are not written
-            p.flush()
-            p.begin_text()
-            p.sync(mut r, plain)
-            p.place_at(s.plan.places[i])
-            p.put_strings(mut r, s, t, operand, [], i, to, false, false, 0.0)
+            let m = p.line.then(p.levels[p.top()].want)
+            p.hold(mut r, s, t, operand, i, to, plain, m)
         }
         i = to
     }
     p.flows = false
     p.steps.clear()
+}
+
+/// Holds letters that follow each other, or adds them to those that are held.
+priv fn Scribe.hold(mut p: Scribe, mut r: Redactor, s: Scene, t: Interpreter, operand: Operand, first: u64, end: u64, style: TextStyle, m: Matrix) {
+    let from = s.plan.places[first]
+    let last = s.trace[end - 1]
+    let at = s.plan.places[end - 1]
+    let step = last.width * last.size
+    let vertical = s.page.chars[first].direction == 5
+    let to = Point { x: at.x + step * (if vertical { m.c } else { m.a }), y: at.y + step * (if vertical { m.d } else { m.b }) }
+    let h = p.held_line
+    let waits = for l in p.levels {
+        if !l.open || l.bytes.len() > 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    let goes_on = p.held.len() > 0 && !waits && style == p.held_style && std.f64.abs(from.x - p.held_to.x) < 0.0005 && std.f64.abs(from.y - p.held_to.y) < 0.0005 && std.f64.abs(h.a - m.a) + std.f64.abs(h.b - m.b) + std.f64.abs(h.c - m.c) + std.f64.abs(h.d - m.d) < 0.00001 * (std.f64.abs(h.a) + std.f64.abs(h.b))
+    if !goes_on {
+        p.flush()
+        p.begin_text()
+        p.sync(mut r, style)
+        p.held_style = style
+        p.held_line = m
+        p.held_from = from
+    }
+    p.held_to = to
+    let font = s.page.chars[first].font.to_u64()
+    for i in first..end {
+        let c = s.trace[i]
+        let bytes = string_of(t, operand, c.item.to_u64())
+        r.put_code(font, c.cid, bytes[c.from.to_u64()..c.to.to_u64()], mut p.held)
+    }
+}
+
+/// Writes the letters that are held.
+priv fn Scribe.release(mut p: Scribe) {
+    if p.held.len() == 0 {
+        return
+    }
+    let codes = std.mem.take(mut p.held)
+    let back = p.levels[p.top()].done.inverse() ?? Matrix.identity()
+    let m = p.held_line.then(back)
+    let q = at_matrix(back, p.held_from.x, p.held_from.y)
+    for v in [m.a, m.b, m.c, m.d] {
+        put_number(mut p.out, fine(v))
+    }
+    let grid = p.grid()
+    put_number(mut p.out, on_grid(q.x, grid))
+    put_number(mut p.out, on_grid(q.y, grid))
+    put(mut p.out, " Tm\n")
+    put_codes(mut p.out, codes.view_of())
+    put(mut p.out, "Tj\n")
+}
+
+/// A hundredth of a point in the space that text is placed in. Programs that move from string to string round each step, so
+/// that all places behind a text carry a thousandth or two of how wide it was.
+priv fn Scribe.grid(p: Scribe) -> f64 {
+    let m = p.levels[p.top()].done
+    let scale = std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))
+    if scale > 1e-9 { 0.01 / scale } else { 0.01 }
+}
+
+priv fn on_grid(v: f64, grid: f64) -> f64 {
+    fine(std.f64.round(v / grid) * grid)
 }
 
 /// Whether the new place of character `b` is where the reader stands after `a`.
@@ -746,23 +849,13 @@ priv fn follows(s: Scene, a: u64, b: u64, m: Matrix) -> bool {
 /// Moves to a place on the line of the source.
 priv fn Scribe.place_line(mut p: Scribe, lx: f64, ly: f64) {
     let m = p.line
-    for v in [m.a, m.b, m.c, m.d, fine(lx * m.a + ly * m.c + m.e), fine(lx * m.b + ly * m.d + m.f)] {
-        put_number(mut p.out, v)
+    if p.exact && lx == 0.0 && ly == 0.0 {
+        // the source says it as it is
+        p.out.push_bytes(p.steps.view_of())
+        return
     }
-    put(mut p.out, " Tm\n")
-}
-
-/// Moves to a place in device space, for text that looks as it did.
-priv fn Scribe.place_at(mut p: Scribe, at: Point) {
-    let level = p.top()
-    let m = p.line
-    let back = p.levels[level].done.inverse() ?? Matrix.identity()
-    if p.levels[level].moves.len() > 0 {
-        m = m.then(p.levels[level].want).then(back)
-        m = Matrix { a: fine(m.a), b: fine(m.b), c: fine(m.c), d: fine(m.d), e: 0.0, f: 0.0 }
-    }
-    let q = at_matrix(back, at.x, at.y)
-    for v in [m.a, m.b, m.c, m.d, fine(q.x), fine(q.y)] {
+    let grid = p.grid()
+    for v in [m.a, m.b, m.c, m.d, on_grid(lx * m.a + ly * m.c + m.e, grid), on_grid(lx * m.b + ly * m.d + m.f, grid)] {
         put_number(mut p.out, v)
     }
     put(mut p.out, " Tm\n")
@@ -881,7 +974,8 @@ priv fn top_number(t: Interpreter, back: u64) -> f64 {
 /// Writes the stream of one visit; `data` is its content. What it uses is in `names` afterwards.
 pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, data: [u8], ctm: Matrix, alone: bool, move names: NewNames) -> Scribe {
     let info = s.visits[visit.to_u64()]
-    let p = Scribe { names: move names, visit, resources: info.resources, line: Matrix.identity(), placed: s.touched[visit.to_u64()] }
+    let nowhere = Point { x: 0.0, y: 0.0 }
+    let p = Scribe { names: move names, visit, resources: info.resources, line: Matrix.identity(), placed: s.touched[visit.to_u64()], held_style: first_style(), held_line: Matrix.identity(), held_from: nowhere, held_to: nowhere }
     p.levels.push(PenLevel { open: true, want: ctm, done: ctm, style: first_style(), sent: if alone { first_style() } else { unknown_style() } })
     let t = new_interpreter(ctm, doc.limits)
     let rules = doc.rules
@@ -987,6 +1081,7 @@ priv fn Scribe.next_line(mut p: Scribe, tx: f64, ty: f64, written: Vec<u8>) {
     p.line.e = tx * line.a + ty * line.c + line.e
     p.line.f = tx * line.b + ty * line.d + line.f
     p.flows = false
+    p.exact = false
     if written.len() > 0 {
         put_gap(mut p.steps)
         p.steps.push_bytes(written.view_of())
@@ -1065,7 +1160,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // q
         0x71 => if p.levels.len() < MAX_SAVED_STATES {
             let l = p.levels[top]
-            let next = PenLevel { open: false, moves: l.moves.clone(), want: l.want, done: l.done, style: l.style, sent: l.sent, leading: l.leading, pattern_drawn: l.pattern_drawn }
+            let next = PenLevel { open: false, moves: l.moves.clone(), want: l.want, done: l.done, style: l.style, sent: l.sent, leading: l.leading, pattern_drawn: l.pattern_drawn, set: l.set.clone() }
             p.levels.push(next)
         }
         0x51 => if p.levels.len() > 1 {
@@ -1202,15 +1297,21 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         // BT ET
         0x4254 => {
-            p.end_text()
+            // where each text is placed by itself, one text object goes on with the next
+            if !p.joins(s) {
+                p.end_text()
+            }
             p.in_text = true
             p.line = Matrix.identity()
             p.steps.clear()
+            p.exact = false
             p.flows = false
             p.placed = s.touched[p.visit.to_u64()]
         }
         0x4554 => {
-            p.end_text()
+            if !p.joins(s) {
+                p.end_text()
+            }
             p.in_text = false
             p.steps.clear()
         }
@@ -1256,6 +1357,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 p.steps.clear()
                 let _ = put_top(t, data, 6, mut p.steps)
                 put(mut p.steps, " Tm\n")
+                p.exact = true
             }
             if have < 6 { t.clear_stack(0) } else { t.drop_operands(6, 0) }
         }
@@ -1310,6 +1412,11 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         _ => ()
     }
+}
+
+/// Whether text objects are written as one: only where nothing in them counts from their beginning, or clips at their end.
+priv fn Scribe.joins(p: Scribe, s: Scene) -> bool {
+    s.touched[p.visit.to_u64()] && p.levels[p.top()].style.render < 4 && p.levels[p.top()].sent.render < 4
 }
 
 /// The name on top of the stack; empty when there is something else.
@@ -1381,6 +1488,7 @@ priv fn Scribe.close_mark(mut p: Scribe, k: u64) {
         p.levels[level].bytes.push_bytes(tail.view_of())
         return
     }
+    p.release()
     if m.says && m.spoiled {
         p.cuts.push((m.at, m.len))
         return

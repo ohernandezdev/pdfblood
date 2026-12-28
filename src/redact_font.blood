@@ -35,8 +35,12 @@ pub struct FontUse {
     locked: u64 = 0
     /// Names for the codes, in the order of `used`; empty where there are none.
     names: Vec<Vec<u8>> = []
+    /// What they read, in the same order; empty for those that nobody can name.
+    texts: Vec<Vec<u8>> = []
     /// The box around the letters that stay, where their outlines are known.
     box: Option<Box4> = Option.None
+    /// How far the face reaches over and under the line, by its program.
+    high: Option<(f64, f64)> = Option.None
     /// Its outlines were cut to the letters in use; or they could not be and are left out.
     cut: bool = false
     bare: bool = false
@@ -131,8 +135,19 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
     }
     // by what the letters are, and never by when they were first used
     let texts: Vec<Vec<u8>> = []
+    // Where a font has a map of its codes and nothing else to say what they are, one that is missing there has no name. The
+    // reader takes it for the letter with that code.
+    let map = UnicodeMap.new()
+    let stream = doc.get(f.dict, "ToUnicode")
+    let only_map = !f.composite && !f.drawn && doc.objs.kind(stream) == .Stream && doc.objs.lookup(f.dict, "Encoding") == 0
+    if only_map {
+        map.room = 1_000_000
+        map.one_byte = true
+        map.parse(doc.decode_stream(stream, doc.limits.stream).data.view_of())
+        map.finish()
+    }
     for g in u.used {
-        texts.push(glyph_words(f, g.cid))
+        texts.push(if only_map && map.find(g.cid) is .None { [] } else { glyph_words(f, g.cid) })
     }
     let order = sorted_order(u.used.len()) { a, b =>
         match std.bytes.cmp(texts[a].view_of(), texts[b].view_of()) {
@@ -150,6 +165,7 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
         sorted.push(texts[i].clone())
     }
     u.used = used
+    u.texts = sorted.clone()
     let (_, descriptor) = font_parts(mut doc, f.dict)
     let data: Vec<u8> = []
     for key in ["FontFile2", "FontFile3", "FontFile"] {
@@ -173,6 +189,12 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
     u.cut = u.program.len() > 0
     if u.cut && u.lost {
         u.box = drawn_box(u.program.view_of(), u.kind)
+        if u.kind == PROGRAM_TRUETYPE && pdfblood.fonts.Face.read_tables(u.program.view_of(), 0) is .Some(face) && face.ascent > 0 {
+            let scale = 1000.0 / face.units.to_f64()
+            u.high = .Some((std.f64.round(face.ascent.to_f64() * scale), std.f64.round(face.descent.to_f64() * scale)))
+        } else if u.box is .Some(b) {
+            u.high = .Some((b.y1, std.f64.min(b.y0, 0.0)))
+        }
     }
     if data.len() > 0 && !u.cut {
         u.keep_or_drop(mut doc, descriptor, data)
@@ -287,13 +309,21 @@ priv fn FontUse.recode(mut u: FontUse, texts: Vec<Vec<u8>>, f: Font) {
     let odd = false
     for i in 0..u.used.len() {
         let t = texts[i]
-        if t.len() == 1 && t[0] > 32 && t[0] < 127 && t[0].to_u32() != u.used[i].cid {
-            odd = true
+        let code = u.used[i].cid.to_u64() & 255
+        let usual = false
+        let known = false
+        for table in 0u64..3 {
+            let c = base_code_point(table, code)
+            let one: Vec<u8> = []
+            if c != 0 {
+                known = true
+                push_utf8(mut one, c)
+            }
+            usual = usual || c != 0 && one == t
         }
-        // a letter nobody can name must not stand where another one is expected
-        if t.len() == 0 && base_code_point(0, u.used[i].cid.to_u64() & 255) != 0 {
-            odd = true
-        }
+        // a letter nobody can name must not stand where another one is expected; what else has a code that no encoding gives
+        // it got that by when it was first used
+        odd = odd || (if t.len() == 0 { known } else { !usual && t.len() > 0 && t[0] != 32 })
     }
     if !odd {
         return
@@ -649,17 +679,33 @@ priv fn put_font_name(mut doc: Document, holder: u32, cut: bool, count: u64, mut
 
 /// What the descriptor of a font may say: how the whole face looks.
 const DESCRIPTOR_KEYS: str = "Flags ItalicAngle Ascent Descent Leading CapHeight XHeight StemV StemH FontWeight"
+/// Of these some programs measure the letters in the file instead, so they do not stay when one of them went.
+const MEASURED_KEYS: str = "Ascent Descent CapHeight XHeight StemV StemH"
 
 priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32, holder: u32, font: u64, count: u64, composite: bool, mut out: Vec<u8>) {
     let cut = r.fonts[font].program.len() > 0
     let body: Vec<u8> = []
     put(mut body, "<</Type/FontDescriptor/FontName")
     put_font_name(mut doc, holder, cut, count, mut body)
+    let measured = r.fonts[font].lost && cut
     for key in DESCRIPTOR_KEYS.split(" ") {
+        if measured && is_listed(std.bytes.of_str(key).view_of(), MEASURED_KEYS) {
+            continue
+        }
         if doc.get_number(descriptor, key) is .Some(v) {
             put_key(mut body, key)
             put_number(mut body, v)
         }
+    }
+    if measured {
+        let high = r.fonts[font].high ?? (800.0, -200.0)
+        put(mut body, "/Ascent")
+        put_number(mut body, high.0)
+        put(mut body, "/Descent")
+        put_number(mut body, high.1)
+        put(mut body, "/CapHeight")
+        put_number(mut body, high.0)
+        put(mut body, "/StemV 80")
     }
     // the box can be that of the letters in the file, and then of one that went
     if r.fonts[font].lost && r.fonts[font].box is .Some(b) {
@@ -712,7 +758,7 @@ priv fn Redactor.character_map(mut r: Redactor, f: Font, font: u64, mut out: Vec
     let order = sorted_order(r.fonts[font].used.len()) { a, b => r.fonts[font].used[a].new > r.fonts[font].used[b].new }
     for i in order {
         let g = r.fonts[font].used[i]
-        let text = glyph_words(f, g.cid)
+        let text = r.fonts[font].texts[i].clone()
         if text.len() == 0 {
             continue
         }

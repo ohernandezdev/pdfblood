@@ -16,6 +16,11 @@ const LETTER_GAP: f64 = 0.15
 const LETTER_GAP_WITH_BLANKS: f64 = 0.4
 /// The blank of nearly every font is about this wide.
 const USUAL_BLANK: f64 = 0.25
+/// Lines that are set anew begin at multiples of this, in points.
+const LINE_GRID: f64 = 0.25
+/// Lines that begin where no other does, and whose place nothing explains, begin at multiples of a quarter of an inch: what
+/// is left to learn from that is whether a text was one inch wide or two.
+const LONE_GRID: f64 = 18.0
 /// Lines that begin, end or are centred at places this close, in points, do so at the same place.
 const SAME_EDGE: f64 = 0.6
 
@@ -69,18 +74,23 @@ priv fn is_covered(page: PageContent, i: u64) -> bool {
     false
 }
 
-/// A box with the given range along the line of `c` and the height of `c` across it.
+/// A box with the given range along the line of `c`, as high as its size. It is measured from the line the letters stand on:
+/// what a font says of its height can be that of the letters in the file.
 priv fn box_along(g: PageGeometry, c: Char, from: f64, to: f64) -> Box4 {
     // `from` and `to` are in device space along the line
     let up = g.height + g.y_shift
+    let high = 0.8 * em_of(c)
+    let low = 0.2 * em_of(c)
     if c.direction == 1 {
-        Box4 { x0: c.x0, y0: up - to, x1: c.x1, y1: up - from }
+        Box4 { x0: c.base - high, y0: up - to, x1: c.base + low, y1: up - from }
     } else if c.direction == 2 {
-        Box4 { x0: g.x_shift - to, y0: c.top, x1: g.x_shift - from, y1: c.bottom }
-    } else if c.direction == 3 || c.direction == 5 {
+        Box4 { x0: g.x_shift - to, y0: c.base - low, x1: g.x_shift - from, y1: c.base + high }
+    } else if c.direction == 3 {
+        Box4 { x0: c.base - low, y0: up + from, x1: c.base + high, y1: up + to }
+    } else if c.direction == 5 {
         Box4 { x0: c.x0, y0: up + from, x1: c.x1, y1: up + to }
     } else {
-        Box4 { x0: from + g.x_shift, y0: c.top, x1: to + g.x_shift, y1: c.bottom }
+        Box4 { x0: from + g.x_shift, y0: c.base - high, x1: to + g.x_shift, y1: c.base + low }
     }
 }
 
@@ -138,6 +148,36 @@ priv fn edge_at(list: Vec<(f64, f64, u32, u8)>, at: f64, r: LineRun) -> Option<f
         if e.3 == r.direction && e.2 != r.line && std.f64.abs(e.0 - at) < SAME_EDGE && std.f64.abs(e.1 - r.base) < nearest {
             nearest = std.f64.abs(e.1 - r.base)
             best = .Some(e.0)
+        }
+    }
+    best
+}
+
+/// The middle between the edge at which most lines begin and one at which some line ends, when that is where `middle` is:
+/// a heading over a column.
+priv fn between_edges(e: LineEdges, middle: f64, r: LineRun) -> Option<f64> {
+    let most: u64 = 0
+    let margin = 0.0
+    for i in 0..std.num.min(e.starts.len(), 400) {
+        if e.starts[i].3 != r.direction || e.starts[i].2 == r.line {
+            continue
+        }
+        let n: u64 = 0
+        for s in e.starts {
+            n += if s.3 == r.direction && std.f64.abs(s.0 - e.starts[i].0) < SAME_EDGE { 1 } else { 0 }
+        }
+        if n > most {
+            most = n
+            margin = e.starts[i].0
+        }
+    }
+    let best: Option<f64> = .None
+    let nearest = SAME_EDGE
+    for one in e.ends {
+        let m = (margin + one.0) * 0.5
+        if most > 0 && one.3 == r.direction && one.2 != r.line && std.f64.abs(m - middle) < nearest {
+            nearest = std.f64.abs(m - middle)
+            best = .Some(m)
         }
     }
     best
@@ -259,6 +299,14 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
         if !hit {
             continue
         }
+        // what has something before it in its line begins at a stop, and stays there
+        let leads = for q in lines.runs {
+            if q.line == r.line && q.direction == r.direction && q.start < r.start {
+                break false
+            }
+        } else {
+            true
+        }
         // columns that stand close to each other are set by themselves
         let start = from
         let end = 0.0
@@ -267,7 +315,7 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
             let c = page.chars[i]
             let at = origin_of(c, trace[i])
             if k > from && at - end > WIDE_GAP * em_of(c) && !is_blank(char_text(page, i)) && is_column(edges, at, r) {
-                plan.set_anew(page, trace, lines.members.view_of()[start..k], gone, labels, edges, r, start == from, at, look)
+                plan.set_anew(page, trace, lines.members.view_of()[start..k], gone, labels, edges, r, leads && start == from, at, look)
                 start = k
             }
             if !is_blank(char_text(page, i)) {
@@ -284,7 +332,7 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
         if r.direction == 0 {
             limit = std.f64.min(limit, page.geometry.width - 9.0)
         }
-        plan.set_anew(page, trace, lines.members.view_of()[start..to], gone, labels, edges, r, start == from, limit, look)
+        plan.set_anew(page, trace, lines.members.view_of()[start..to], gone, labels, edges, r, leads && start == from, limit, look)
     }
 }
 
@@ -390,8 +438,16 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
             start = page_middle - length * 0.5
         } else if edge_at(edges.ends, old_end, r) is .Some(e) {
             start = e - length
+        } else if between_edges(edges, middle, r) is .Some(m) {
+            start = m - length * 0.5
+        } else {
+            // it can be centred on something that is not seen here, so it is moved to one of a few places
+            start = std.f64.round(old_start / LONE_GRID) * LONE_GRID
         }
     }
+    // The places that a line is measured from carry small errors that depend on what stood before them. It moves by less
+    // than anyone sees, and they are gone.
+    start = std.f64.round(start / LINE_GRID) * LINE_GRID
     let band = LineBand { old: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
     let open = false
     let gone_from = 0.0
