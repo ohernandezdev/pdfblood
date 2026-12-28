@@ -104,12 +104,10 @@ def edit() -> str:
 
 
 def pictures() -> str:
-    group = rows("pictures")
-    whole = [r for r in group if not r["failed"]]
-    lines = [f"| | All pictures of {SPEED['files']} files | Peak memory |", "|---|---|---|"]
-    for r in group:
-        time = bold(short(r["seconds"]), r is whole[0]) if not r["failed"] else f"failed on {len(r['failed'])} files"
-        lines.append(f"| {r['engine']} | {time} | {bold(number(r['peak_mb']) + ' MB', r['peak_mb'] == min(x['peak_mb'] for x in whole))} |")
+    """The times alone; docs/benchmark.md has the memory too."""
+    lines = [f"| | All pictures of {SPEED['files']} files |", "|---|---|"]
+    for i, r in enumerate(rows("pictures")):
+        lines.append(f"| {r['engine']} | {bold(short(r['seconds']), i == 0) if not r['failed'] else 'failed on ' + str(len(r['failed'])) + ' files'} |")
     return "\n".join(lines)
 
 

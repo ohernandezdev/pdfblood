@@ -216,11 +216,11 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 **Pictures** of the same files:
 
 <!-- numbers: pictures -->
-| | All pictures of 17 files | Peak memory |
-|---|---|---|
-| pdfblood | **541 ms** | 56 MB |
-| PyMuPDF | 1.11 s | 114 MB |
-| pdfimages | 3.3 s | **21 MB** |
+| | All pictures of 17 files |
+|---|---|
+| pdfblood | **541 ms** |
+| PyMuPDF | 1.11 s |
+| pdfimages | 3.3 s |
 <!-- end -->
 
 <!-- numbers: conditions -->
