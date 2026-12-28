@@ -10,6 +10,10 @@
 // A file name is put in a command only if `note_text` leaves it as it is, and then in single quotes, inside which sh, dash,
 // bash and zsh take every byte for itself. No other quoting is used: `$'..'`, for one, is not known to dash. For a name that
 // cannot be written so, no command is given, and that is said.
+//
+// On Windows the command has to do in cmd, PowerShell and the bash of Git, and only double quotes are quotes to all three.
+// Inside them each takes some signs for its own, so a name with one of those gets no command. The parts of a path are
+// written with `/`, which every program there understands, because bash drops a backslash.
 namespace pdfblood
 
 /// Something to do after an error.
@@ -218,6 +222,9 @@ pub fn shell_word(raw: [u8]) -> Option<str> {
     if raw.len() == 0 || !same(std.bytes.of_str(note_text(shown)).view_of(), raw) || shown.contains("\\") {
         return .None
     }
+    if std.os.target() is .Windows {
+        return windows_word(raw, shown)
+    }
     let plain = true
     for b in raw {
         let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b)
@@ -232,13 +239,37 @@ pub fn shell_word(raw: [u8]) -> Option<str> {
     .Some("'$inside'")
 }
 
+/// `raw` as a word for cmd, PowerShell and bash alike.
+priv fn windows_word(raw: [u8], shown: str) -> Option<str> {
+    let plain = true
+    for b in raw {
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit(b)
+        // `%` names a variable in cmd, `$` in the others, and `!` in some settings; PowerShell escapes with a backtick
+        if b == '"' || b == '%' || b == '$' || b == '!' || b == '`' {
+            return .None
+        }
+        if !letter && b != '_' && b != '.' && b != '/' && b != '-' && b != '+' && b != ':' {
+            plain = false
+        }
+    }
+    // PowerShell takes typographic double quotes for plain ones
+    if shown.contains("\u{201c}") || shown.contains("\u{201d}") || shown.contains("\u{201e}") {
+        return .None
+    }
+    .Some(if plain { shown.clone() } else { "\"$shown\"" })
+}
+
 /// A file name as one word of a command; one that starts with a dash would be taken for an option.
 pub fn file_word(raw: [u8]) -> Option<str> {
-    if raw.len() == 0 || raw[0] != '-' {
-        return shell_word(raw)
-    }
-    let whole: Vec<u8> = ['.', '/']
+    let whole: Vec<u8> = if raw.len() > 0 && raw[0] == '-' { ['.', '/'] } else { [] }
     push_all(mut whole, raw)
+    if std.os.target() is .Windows {
+        for i in 0..whole.len() {
+            if whole[i] == '\\' {
+                whole[i] = '/'
+            }
+        }
+    }
     shell_word(whole.view_of())
 }
 
@@ -267,7 +298,7 @@ pub fn short_name(path: str) -> str {
     let from: u64 = 0
     let blank = false
     for i in 0..raw.len() {
-        if raw[i] == '/' && i + 1 < raw.len() {
+        if parts_path(raw[i]) && i + 1 < raw.len() {
             from = i + 1
             blank = false
         } else if raw[i] == ' ' {

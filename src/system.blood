@@ -309,6 +309,46 @@ pub fn limit_addresses(room: u64) needs { Processes } {
     }
 }
 
+// ---- Names of files ----
+
+/// Whether `b` stands between the parts of a path. Windows takes both signs, and allows neither in a name.
+pub fn parts_path(b: u8) -> bool {
+    b == '/' || (b == '\\' && std.os.target() is .Windows)
+}
+
+/// Whether a path begins with `\\?\` or `\\.\`, which on Windows says that what follows is to be taken as it is.
+priv fn is_verbatim(raw: [u8]) -> bool {
+    std.os.target() is .Windows && raw.len() >= 4 && parts_path(raw[0]) && parts_path(raw[1]) && (raw[2] == '?' || raw[2] == '.') && parts_path(raw[3])
+}
+
+/// Windows takes at most 260 characters unless a path starts at the root of its disk and
+/// has no `..`; `std` marks such a path as long from 248 on, which this is a little below.
+const LONG_PATH: u64 = 240
+
+/// `path` as the system can find it, however long it is.
+pub fn reachable(path: std.path.OsPath) -> std.path.OsPath needs { std.sys.Fs } {
+    let raw: [u8] = std.path.OsPath.view_of(path)
+    if !(std.os.target() is .Windows) || raw.len() == 0 || is_verbatim(raw) {
+        return path.clone()
+    }
+    if !std.path.OsPath.is_absolute_in(path, .Windows) {
+        // `C:x` and `\\x` begin somewhere else
+        if parts_path(raw[0]) || (raw.len() > 1 && raw[1] == ':') {
+            return path.clone()
+        }
+        let here = try std.sys.Fs.resolve(".")
+        let .Ok(folder) = here else { return path.clone() }
+        if folder.len() + raw.len() < LONG_PATH {
+            return path.clone()
+        }
+        let whole = std.bytes.Bytes.from_vec(std.bytes.of_str(folder))
+        whole.push_byte('\\')
+        whole.push_bytes(raw)
+        return std.path.OsPath.normalize_in(std.path.OsPath.from_owned_bytes(move whole), .Windows)
+    }
+    if raw.len() < LONG_PATH { path.clone() } else { std.path.OsPath.normalize_in(path, .Windows) }
+}
+
 // ---- Windows ----
 
 /// The first word of the command line of a reading process. No file has this name there, and no command of ours.

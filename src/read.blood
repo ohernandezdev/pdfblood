@@ -926,6 +926,15 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
         return if e.code == .BadPageRange { Step.Next { args: "read - --pages 1-$count" } } else { Step.Next { args: "--help" } }
     }
     let .Some(file) = file_word(raw) else { return Step.Unsafe }
+    if std.os.target() is .Windows {
+        // what cmd, PowerShell and the bash of Git all have
+        match e.code {
+            .IoError => return Step.Try { command: "dir ${folder_of(raw) ?? "."}" }
+            .Encrypted => return Step.Try { command: "$program read $file, with the password in the environment variable PDFBLOOD_PASSWORD" }
+            .BadPageRange | .LimitExceeded => ()
+            _ => return Step.Try { command: "dir $file" }
+        }
+    }
     match e.code {
         .IoError => Step.Try { command: "ls -la ${folder_of(raw) ?? "."}" }
         .Encrypted => Step.Try { command: "PDFBLOOD_PASSWORD='the password' $program read $file" }
@@ -938,7 +947,7 @@ priv fn step_after(e: PdfError, input: Input, program: str, count: u64) -> Step 
 priv fn folder_of(raw: [u8]) -> Option<str> {
     let slash: Option<u64> = .None
     for i in 0..raw.len() {
-        if raw[i] == '/' {
+        if parts_path(raw[i]) {
             slash = .Some(i)
         }
     }
