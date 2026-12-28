@@ -666,6 +666,13 @@ pub fn Document.encoded_stream(mut doc: Document, h: u32, mut held: Vec<u8>) -> 
     let .Some(info) = doc.objs.stream_data(h) else { return .None }
     let from = std.num.min(info.start, doc.data.len())
     let len = std.num.min(info.len, doc.data.len() - from)
+    // where the end was found by its keyword, a last byte that looks like the end of a line may belong to the data
+    if doc.scanned && doc.get_int(h, "Length") is .Some(said) {
+        let more = said.to_u64()
+        if said > 0 && more > len && more <= len + 2 && leads_to(doc.data.view_of(), from + more, "endstream") {
+            len = more
+        }
+    }
     if doc.security is .None || doc.leaves_plain(h) {
         return .Some((from, len))
     }
@@ -1522,10 +1529,27 @@ pub fn Document.information(mut doc: Document) -> u32 {
     doc.resolve(doc.info)
 }
 
-/// Reads an open document anew by scanning it, whatever its cross-reference data says.
+/// Looks again for the objects of an open document. Where the cross-reference data leads to an object of the right number
+/// it is believed; everything else is found by scanning.
 pub fn Document.read_by_scanning(mut doc: Document) {
     doc.warn_scanned()
-    doc.scan(false)
+    for num in 0..doc.xref.len() {
+        if doc.xref[num].kind == ENTRY_AT {
+            let header = object_header(doc.data.view_of(), std.num.min(doc.xref[num].offset, doc.data.len()))
+            if !(header is .Some(h) && h.0 == num) {
+                doc.xref[num].kind = ENTRY_UNSET
+            }
+        }
+    }
+    for num in 0..doc.xref.len() {
+        if doc.xref[num].kind == ENTRY_PACKED {
+            let container = doc.xref[num].offset
+            if container >= doc.xref.len() || doc.xref[container].kind != ENTRY_AT {
+                doc.xref[num].kind = ENTRY_UNSET
+            }
+        }
+    }
+    doc.scan(true)
     doc.forget_loaded()
 }
 
