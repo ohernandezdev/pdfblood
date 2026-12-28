@@ -1200,7 +1200,7 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
 /// The margin that an element has above and below when no style says otherwise, in parts of its font size; 0 for none.
 priv fn default_margin(tag: u32) -> f32 {
     match tag {
-        TAG_P | TAG_UL | TAG_OL | TAG_DL | TAG_MENU | TAG_BLOCKQUOTE | TAG_PRE | TAG_FIGURE | TAG_H3 => 1.0
+        TAG_P | TAG_UL | TAG_OL | TAG_DL | TAG_MENU | TAG_DIR | TAG_BLOCKQUOTE | TAG_PRE | TAG_LISTING | TAG_PLAINTEXT | TAG_XMP | TAG_H3 => 1.0
         TAG_H1 => 0.67
         TAG_H2 => 0.83
         TAG_H4 => 1.33
@@ -1218,43 +1218,93 @@ pub fn Layout.drop_margins(mut l: Layout, doc: Doc, styles: Styles) {
         if l.boxes[b].kind != .Cell && (node == 0 || doc.nodes[node.to_u64()].tag != TAG_BODY) {
             continue
         }
-        for pass in 0..2 {
-            if pass == 1 && l.boxes[b].kind != .Cell {
-                break
-            }
-            let at = b.to_u32()
-            loop {
-                // the first or last box in the flow, and what is first or last in that
-                let next: u32 = 0
-                let c = l.boxes[at.to_u64()].first
-                while c != 0 {
-                    if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
-                        next = c
-                        if pass == 0 {
-                            break
-                        }
-                    }
-                    c = l.boxes[c.to_u64()].next
-                }
-                if next == 0 || l.boxes[next.to_u64()].kind != .Block || l.boxes[next.to_u64()].node == 0 {
-                    break
-                }
-                let box = l.boxes[next.to_u64()]
-                let st = styles.list[box.style.to_u64()]
-                let own = styles.box(st).margin[if pass == 0 { TOP } else { BOTTOM }]
-                let usual = default_margin(doc.nodes[box.node.to_u64()].tag) * styles.text(st).size
-                if usual > 0.0 && own.kind == .Fixed && own.part == 0.0 && std.f32.abs(own.px - usual) < 0.02 {
-                    l.boxes[next.to_u64()].flags = box.flags | if pass == 0 { LAY_NO_TOP } else { LAY_NO_BOTTOM }
-                } else if own != ZERO {
-                    break
-                }
-                if box.flags & LAY_ROOT != 0 {
-                    break
-                }
-                at = next
-            }
+        l.drop_at_edge(doc, styles, b.to_u32(), true)
+        if l.boxes[b].kind == .Cell {
+            l.drop_at_edge(doc, styles, b.to_u32(), false)
         }
     }
+}
+
+/// Drops the default margins that meet at the top edge of `b`, or at its lower one: of the first box in it, of what is first in that,
+/// and past boxes that margins go through.
+priv fn Layout.drop_at_edge(mut l: Layout, doc: Doc, styles: Styles, b: u32, top: bool) {
+    let at = b
+    loop {
+        let kids: Vec<u32> = []
+        let c = l.boxes[at.to_u64()].first
+        while c != 0 {
+            if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+                kids.push(c)
+            }
+            c = l.boxes[c.to_u64()].next
+        }
+        let into: u32 = 0
+        for i in 0..kids.len() {
+            let k = kids[if top { i } else { kids.len() - 1 - i }]
+            let box = l.boxes[k.to_u64()]
+            if box.kind != .Block || box.node == 0 {
+                break
+            }
+            let through = l.is_hollow(styles, k, 0)
+            let stays = l.drop_default(doc, styles, k, top)
+            if through {
+                let _ = l.drop_default(doc, styles, k, !top)
+                continue
+            }
+            // a margin that stays covers those inside it
+            if !stays && box.flags & LAY_ROOT == 0 {
+                into = k
+            }
+            break
+        }
+        if into == 0 {
+            return
+        }
+        at = into
+    }
+}
+
+/// Drops one margin of a box if it is the default one; true for another one that stays.
+priv fn Layout.drop_default(mut l: Layout, doc: Doc, styles: Styles, b: u32, top: bool) -> bool {
+    let box = l.boxes[b.to_u64()]
+    let st = styles.list[box.style.to_u64()]
+    let own = styles.box(st).margin[if top { TOP } else { BOTTOM }]
+    let tag = doc.nodes[box.node.to_u64()].tag
+    // measured in Chromium: at the lower edge only paragraphs and text kept as it is lose theirs, not lists and headings
+    let usual = if top || tag is TAG_P | TAG_PRE | TAG_LISTING | TAG_PLAINTEXT | TAG_XMP { default_margin(tag) * styles.text(st).size } else { 0.0 }
+    if usual > 0.0 && own.kind == .Fixed && own.part == 0.0 && std.f32.abs(own.px - usual) < 0.02 {
+        l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | if top { LAY_NO_TOP } else { LAY_NO_BOTTOM }
+        return false
+    }
+    own != ZERO
+}
+
+/// Nothing in a box keeps its upper margin from its lower one.
+priv fn Layout.is_hollow(l: Layout, styles: Styles, b: u32, depth: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.kind != .Block || box.para != 0 || box.flags & LAY_ROOT != 0 || depth > 20 {
+        return false
+    }
+    if box.style != 0 {
+        let st = styles.list[box.style.to_u64()]
+        let size = styles.box(st)
+        let e = borders_of(styles, st)
+        let p = paddings_of(styles, st, 0.0)
+        if e.top + e.bottom + p.top + p.bottom > 0.0 || size.padding[TOP].has_part() || size.padding[BOTTOM].has_part() {
+            return false
+        }
+        if !(size.height.kind == .Auto || size.height.kind == .Fixed && size.height.px == 0.0) || !(size.min_height.kind == .Auto || size.min_height == ZERO) {
+            return false
+        }
+    }
+    let c = box.first
+    while c != 0 {
+        if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 && !l.is_hollow(styles, c, depth + 1) {
+            return false
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    true
 }
 
 /// The boxes of the whole document, or of the element `part` alone. Returns the box of the root element, 0 for an empty document.
