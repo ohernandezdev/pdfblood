@@ -48,6 +48,11 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/whole/edge-low-line": "letters higher than their line: the browser shows their upper rim at the foot of the page before as well",
+    "paged/whole/gap-10-180-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
+    "paged/whole/gap-10-190-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
+    "paged/whole/gap-10-198-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
+    "paged/whole/gap-10-200-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
     "paged/edges/beside-grid-empty-80": "an empty item in the middle of a high grid row: the browser moves the row to the next page for it",
     "paged/edges/beside-grid-empty-100": "an empty item in the middle of a high grid row: the browser moves the row to the next page for it",
     "paged/beside/text-hidden": "text beside a float on the first page: the browser cuts off the last word of each line on the second",

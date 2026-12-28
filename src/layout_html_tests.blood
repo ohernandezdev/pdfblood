@@ -276,3 +276,37 @@ test "text that would be seen in the margins of a page is told, hidden text is n
         assert notes_of("<p style='width:480px'>x</p><div style='bottom:-90px'>foot</div>")? == ""
     }
 }
+
+test "a line on the edge of a page is on both pages when the box around cannot be broken" {
+    provide { std.sys.Host } {
+        for style in ["display:inline-block", "display:inline-flex", "display:inline-table", "position:absolute;height:50px", "display:flex;height:50px", "height:50px", "display:inline-block;line-height:12px"] {
+            // the page ends at every place of a line
+            for down in 0..24 {
+                let body = "<div style='position:static;$style'><div style='position:static;padding-top:${down}px'>"
+                for i in 0..30 {
+                    body.push("<p style='margin:3px 0'>${i + 100}</p>")
+                }
+                body.push("</div></div>")
+                let notes = Notes {}
+                let page = prepare("<!DOCTYPE html><style>@page{size:400px 300px;margin:40px}body{margin:0;font:20px/20px Ahem}</style>$body", PageOptions {}, mut notes)
+                let l = lay_out_with(page.doc, page.styles, page.images, mut page.fonts, mut notes, LayoutOptions { square: true })
+                assert notes.list.len() == 0
+                let text = texts_of(l.out)
+                for i in 0..30 {
+                    assert text.contains("${i + 100}")
+                }
+                // all of each line shows: 20 of its height, on one page or on two together
+                let shown: f32 = 0.0
+                for p in l.out.pages {
+                    for k in p.from..p.to {
+                        match l.out.items[k.to_u64()] {
+                            .Text { y, .. } => shown += std.f32.max(std.f32.min(y + 4.0, 260.0) - std.f32.max(y - 16.0, 40.0), 0.0)
+                            _ => {}
+                        }
+                    }
+                }
+                assert shown > 30.0 * 20.0 - 6.0 * l.out.pages.len().to_f32()
+            }
+        }
+    }
+}
