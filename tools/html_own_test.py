@@ -10,10 +10,13 @@ import pathlib
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT, WINDOWS, interrupt, may_link  # noqa: E402
+
 # the texts that must be there, in this order
 WANT = {
     "quote-grid": ["North&Field", "Oak shelving", "13,201.59", "Forty per cent"],
@@ -54,7 +57,7 @@ def run(binary, *args, data=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "pdfblood"))
+    parser.add_argument("--binary", default=BIN)
     args = parser.parse_args()
     failures = []
 
@@ -97,9 +100,12 @@ def main():
         inside = folder / "site"
         inside.mkdir()
         (folder / "secret.css").write_text("p{color:red}")
-        (inside / "link.css").symlink_to(folder / "secret.css")
-        for address, words in (("../secret.css", "outside the folder"), ("link.css", "outside the folder"), ("https://example.org/a.css", "no access to the network"),
-                               ("//example.org/a.css", "no access to the network"), ("none.css", "no such file"), (f"file://{folder}/secret.css", "outside the folder")):
+        links = may_link(inside)
+        if links:
+            (inside / "link.css").symlink_to(folder / "secret.css")
+        for address, words in (("../secret.css", "outside the folder"), ("link.css", "outside the folder" if links else "no such file"), ("https://example.org/a.css", "no access to the network"),
+                               ("//example.org/a.css", "no access to the network"), ("none.css", "no such file"), ("..\\secret.css", "outside the folder"), ("\\\\localhost\\share\\a.css", "no access to the network"),
+                               ("file://server/share/a.css", "no access to the network"), ((folder / "secret.css").as_uri(), "outside the folder")):
             (inside / "index.html").write_text(f'<link rel="stylesheet" href="{address}"><p>x')
             done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
             check(address, done.returncode == 6 and words in done.stderr.decode(), f"exit {done.returncode}: {done.stderr.decode()}")
@@ -135,7 +141,8 @@ def main():
             check(sheet, done.returncode == 0 and text == shown, (text, done.stderr.decode()))
         # the output never takes the place of what the page uses, by whatever name
         shutil.copy(ROOT / "tests" / "paint" / "tile.png", inside / "z.png")
-        (inside / "other.png").symlink_to("z.png")
+        # another name for the same file
+        (inside / "other.png").symlink_to("z.png") if links else (inside / "other.png").hardlink_to(inside / "z.png")
         for use in ("<img src=z.png>", "<style>p{background:url(z.png)}</style><p>x", "<style>@font-face{font-family:f;src:url(z.png)}p{font-family:f}</style><p>x"):
             (inside / "index.html").write_text(use)
             before = (inside / "z.png").read_bytes()
@@ -207,21 +214,21 @@ def main():
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
                 check(f"background at {place}", done.returncode == 0, done.stderr.decode()[-300:])
         # a program that is stopped leaves nothing behind, and neither process goes on
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
+        for name, stop in (("SIGTERM", subprocess.Popen.terminate), ("SIGINT", interrupt), ("SIGKILL", subprocess.Popen.kill)):
             stopped = folder / "stopped"
             stopped.mkdir()
             begun = subprocess.Popen([args.binary, "from-html", "-", "-o", stopped / "o.pdf"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     # a job in the background of a shell is born deaf to it
-                                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                                     # a job in the background of a shell is born deaf to it; on Windows it can be sent to a group only
+                                     **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)}))
             begun.stdin.write(b"<style>@page{size:60px 60px;margin:0}</style>" + b"<div style='position:absolute;height:3e6px;border:1px solid'>a</div>" * 60)
             begun.stdin.close()
             time.sleep(0.4)
             running = begun.poll() is None
-            begun.send_signal(number)
+            stop(begun)
             # its output ends when the second process is gone as well
             begun.stdout.read()
             begun.wait(timeout=20)
-            check(f"stopped by {number.name}", running and not list(stopped.iterdir()), (running, begun.returncode, list(stopped.iterdir())))
+            check(f"stopped by {name}", running and not list(stopped.iterdir()), (running, begun.returncode, list(stopped.iterdir())))
             shutil.rmtree(stopped)
         # paper
         for extra, size in (([], "595"), (["--paper", "letter"], "612"), (["--paper", "100mmx50mm"], "283"), (["--landscape"], "841")):

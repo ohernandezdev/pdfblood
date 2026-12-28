@@ -12,9 +12,9 @@ import collections
 import concurrent.futures
 import pathlib
 import random
-import resource
 import struct
 import subprocess
+import sys
 import time
 import zlib
 
@@ -174,7 +174,10 @@ def page(number):
 
 
 def limits():
-    resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30))
+    import resource
+    most = resource.getrlimit(resource.RLIMIT_AS)[1]
+    most = 8 << 30 if most == resource.RLIM_INFINITY else min(most, 8 << 30)
+    resource.setrlimit(resource.RLIMIT_AS, (most, most))
 
 
 def one(args, number):
@@ -183,7 +186,8 @@ def one(args, number):
     data = page(number)
     start = time.monotonic()
     try:
-        done = subprocess.run([args.binary, "from-html", "-", "-o", out, "--force", "--max-memory", "1G"], input=data, capture_output=True, timeout=args.seconds, preexec_fn=limits)
+        done = subprocess.run([args.binary, "from-html", "-", "-o", out, "--force", "--max-memory", "1G"], input=data, capture_output=True, timeout=args.seconds,
+                              preexec_fn=None if sys.platform == "win32" else limits)
     except subprocess.TimeoutExpired:
         (folder / f"{number}.html").write_bytes(data)
         return number, "hang", ""

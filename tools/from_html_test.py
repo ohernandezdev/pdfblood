@@ -54,7 +54,7 @@ class Page:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default="./pdfblood")
+    parser.add_argument("--binary", default="./pdfblood.exe" if sys.platform == "win32" else "./pdfblood")
     binary = str(pathlib.Path(parser.parse_args().binary).resolve())
     with tempfile.TemporaryDirectory() as name:
         folder = pathlib.Path(name)

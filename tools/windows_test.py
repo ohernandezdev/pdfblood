@@ -437,9 +437,82 @@ def values(home: pathlib.Path) -> None:
         check(f"values written with {name}", got == said, (code, err, got))
 
 
+def pages(home: pathlib.Path) -> None:
+    """from-html: where the files of a page are, what it may not read, and whether anybody outside is asked."""
+    site, other = home / "site" / "sub dir", home / "other"
+    site.mkdir(parents=True)
+    other.mkdir()
+    for folder in (site, other):
+        (folder / "in.css").write_text("p::before{content:'styled '}")
+    (site / "deep").mkdir()
+    (site / "deep" / "in.css").write_text("p::before{content:'deep '}")
+    made = home / "page.pdf"
+
+    def shown(address: str, *more: str, folder: pathlib.Path = site, page: str = "") -> tuple[str, str]:
+        (folder / "page.html").write_text(f"<!doctype html><link rel=stylesheet href='{address}'><p>x", encoding="utf-8")
+        code, _, err = call(["from-html", page or str(folder / "page.html"), "-o", str(made), "--force", *more], folder)
+        words = call(["text", str(made)], folder)[1].strip() if code in (0, 6) else ""
+        return words, err
+
+    drive, rest = str(site)[:2], str(site)[2:]
+    for address in ("in.css", ".\\in.css", "deep\\..\\in.css", "IN.CSS", str(site / "in.css"), str(site / "in.css").replace("\\", "/"), (site / "in.css").as_uri(), f"file:\\\\\\{site}\\in.css", f"{rest}\\in.css",
+                    f"{drive.lower()}{rest}\\in.css", "deep%5C..%5Cin.css", "in.css?v=1#x", f"file://localhost/{site.as_posix()}/in.css".replace(" ", "%20")):
+        check(f"the page finds {address!r}", shown(address) == ("styled x", ""), shown(address))
+    check("in a folder below", shown("deep\\in.css") == ("deep x", ""))
+    for page in ("page.html", ".\\page.html", f"{drive}page.html", str(site / "page.html").upper()):
+        check(f"the page named {page!r}", shown("in.css", page=page) == ("styled x", ""), shown("in.css", page=page))
+    for address in ("..\\..\\other\\in.css", "../../other/in.css", str(other / "in.css"), (other / "in.css").as_uri(), "..%5C..%5Cother%5Cin.css", f"{str(other)[2:]}\\in.css", "C:\\Windows\\win.ini", f"{drive}..\\..\\other\\in.css"):
+        words, err = shown(address)
+        check(f"outside: {address!r}", words == "x" and "was not loaded: it is outside the folder" in err, (words, err))
+        check(f"let in: {address!r}", "Windows" in address or shown(address, "--allow", str(other)) == ("styled x", ""), shown(address, "--allow", str(other)))
+    # another computer would be asked with the name and a proof of the password of the user, and a pipe or a device can hold us up
+    for address in ("\\\\localhost\\share\\in.css", "//localhost/share/in.css", "/\\localhost\\share\\in.css", "%5C%5Clocalhost%5Cshare%5Cin.css", "%2F%2Flocalhost%2Fshare%2Fin.css", "%2F%5Clocalhost/share/in.css", "file:////localhost/share/in.css",
+                    "file://localhost//localhost/share/in.css", "file:\\\\localhost.\\share\\in.css", "file:%5C%5Clocalhost%5Cshare%5Cin.css", "\\\\.\\pipe\\x", "%5C%5C.%5Cpipe%5Cx", "%5C%5C?%5CUNC%5Clocalhost%5Cshare%5Cin.css", "\\\\?\\" + str(site / "in.css")):
+        words, err = shown(address)
+        check(f"not asked: {address!r}", words == "x" and "there is no access to the network" in err, (words, err))
+    for base in ("\\\\localhost\\share\\", "file:////localhost/share/", "%5C%5Clocalhost%5Cshare/"):
+        (site / "page.html").write_text(f"<base href='{base}'><link rel=stylesheet href=in.css><p>x")
+        _, _, err = call(["from-html", "page.html", "-o", str(made), "--force"], site)
+        check(f"a base on another computer: {base!r}", "there is no access to the network" in err, err)
+    (site / "page.html").write_text(f"<base href='{(site / 'deep').as_uri()}/'><link rel=stylesheet href=in.css><p>x")
+    check("a base in a folder", call(["from-html", "page.html", "-o", str(made), "--force"], site)[::2] == (0, ""))
+    for address in ("con", "nul", "aux.css", "COM1", "deep", "in.css.", "in.css:other"):
+        words, err = shown(address)
+        check(f"no file: {address!r}", words in ("x", "styled x") and ("was not loaded" in err or words == "styled x"), (words, err))
+    # a junction that leads out of the folder
+    if subprocess.run(["cmd", "/c", "mklink", "/J", str(site / "way"), str(other)], capture_output=True).returncode == 0:
+        words, err = shown("way\\in.css")
+        check("a junction out of the folder", words == "x" and "was not loaded" in err, (words, err))
+        (site / "way").rmdir()
+    # letters that no code page has, and a path that is too long for old programs
+    for name in ("Zoë 日本", "x" * 90 + "\\" + "y" * 90 + "\\" + "z" * 90):
+        folder = site / name
+        os.makedirs(long(folder))
+        far = pathlib.Path(long(folder))
+        (far / "in.css").write_text("p::before{content:'styled '}")
+        (far / "page.html").write_text("<link rel=stylesheet href=in.css><p>x")
+        code, _, err = call(["from-html", str(folder / "page.html"), "-o", str(folder / "page.pdf")], home)
+        check(f"a page in {name[:9]!r}, {len(str(folder))} letters", (code, err) == (0, "") and call(["text", str(folder / "page.pdf")], home)[1].strip() == "styled x", (code, err))
+    # the output is not a file of the page, whatever it is called
+    for name in ("in.css", "IN.CSS", ".\\deep\\..\\in.css"):
+        shown("in.css")
+        code, _, err = call(["from-html", "page.html", "-o", name, "--force"], site)
+        check(f"onto a style sheet as {name!r}", code == 2 and "that the page uses" in err and (site / "in.css").read_text().startswith("p::before"), (code, err))
+    # from both shells, with letters beyond ASCII, a pipe and quotes
+    (site / "Zoë.html").write_text("<meta charset=utf-8><p>Zoë €", encoding="utf-8")
+    environment = CLEAN | {"PATH": f"{pathlib.Path(BIN).parent};{os.environ['PATH']}"}
+    shell = lambda line: ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.b64encode(line.encode("utf-16-le")).decode()]  # noqa: E731
+    for name, command in (("cmd", 'cmd.exe /d /s /c "pdfblood from-html Zoë.html -o "from cmd.pdf" --margin "20mm 15mm""'), ("a pipe of cmd", 'cmd.exe /d /s /c "type Zoë.html | pdfblood from-html - -o "from cmd.pdf" --force"'),
+                          ("PowerShell", shell("pdfblood from-html .\\Zoë.html -o 'from cmd.pdf' --force --margin '20mm 15mm'"))):
+        p = subprocess.run(command, cwd=site, env=environment, capture_output=True, timeout=60)
+        check(f"from {name}", p.returncode == 0 and call(["text", "from cmd.pdf"], site)[1].strip() == "Zoë €", p)
+    code, out, err = call(["from-html", "Zoë.html", "-o", "-"], site)
+    check("to standard output", code == 0 and out.startswith("%PDF-") and err == "", (code, err))
+
+
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "pages": pages, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()
