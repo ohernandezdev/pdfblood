@@ -183,8 +183,9 @@ def memory(home: pathlib.Path) -> None:
         with (home / "err").open("wb") as err:
             code, _, _, peak = measured([BIN, "text", "--max-memory", f"{most}M", str(file)], 60, subprocess.DEVNULL, err, CLEAN)
         said = (home / "err").read_text()
-        print(f"--max-memory {most}M: {peak // 1024} MB asked for at most")
-        check(f"ceiling of {most} MB", code == 6 and f"more than {most} MB" in said and peak < (2 * most + 256 + 32) * 1024, (code, peak, said))
+        print(f"--max-memory {most}M: {peak // 1024} MB at most")
+        # the watch looks once in a tick of the system's clock, 16 ms; what is written in that time comes on top
+        check(f"ceiling of {most} MB", code == 6 and f"more than {most} MB" in said and peak < (most + 64) * 1024, (code, peak, said))
 
 
 NAMES = ["plain.pdf", "two words.pdf", "it's.pdf", "''.pdf", "'; mkdir PWNED; '.pdf", "$(mkdir PWNED).pdf", "`whoami`.pdf", "$HOME.pdf", "$env!USERNAME.pdf", "%USERNAME%.pdf", "%.pdf", "a;whoami;.pdf", "a&whoami&.pdf",

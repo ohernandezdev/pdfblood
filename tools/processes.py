@@ -17,10 +17,10 @@ if WINDOWS:
 
     kernel32, ntdll = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
     kernel32.OpenProcess.restype = kernel32.CreateToolhelp32Snapshot.restype = kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    for name in ("CloseHandle", "TerminateProcess", "GetProcessTimes", "Process32FirstW", "Process32NextW", "AssignProcessToJobObject", "TerminateJobObject", "QueryInformationJobObject"):
+    for name in ("CloseHandle", "TerminateProcess", "GetProcessTimes", "Process32FirstW", "Process32NextW", "AssignProcessToJobObject", "TerminateJobObject", "QueryInformationJobObject", "K32GetProcessMemoryInfo"):
         getattr(kernel32, name).argtypes = [wintypes.HANDLE, *{
             "TerminateProcess": [wintypes.UINT], "GetProcessTimes": [ctypes.c_void_p] * 4, "Process32FirstW": [ctypes.c_void_p], "Process32NextW": [ctypes.c_void_p],
-            "AssignProcessToJobObject": [wintypes.HANDLE], "TerminateJobObject": [wintypes.UINT], "QueryInformationJobObject": [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]}.get(name, [])]
+            "AssignProcessToJobObject": [wintypes.HANDLE], "TerminateJobObject": [wintypes.UINT], "QueryInformationJobObject": [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p], "K32GetProcessMemoryInfo": [ctypes.c_void_p, wintypes.DWORD]}.get(name, [])]
     for name in ("NtSuspendProcess", "NtResumeProcess"):
         getattr(ntdll, name).argtypes = [wintypes.HANDLE]
     ALL_ACCESS, CREATE_SUSPENDED = 0x1FFFFF, 4
@@ -101,18 +101,28 @@ def end(pid: int, by_fault: bool = False) -> None:
 
 
 def measured(command: list[str], seconds: float, stdout, stderr, env: dict[str, str] | None = None) -> tuple[int, float, float, int]:
-    """Windows only: exit status, seconds, seconds of work and the most memory in KiB that a program and those it started had
-    asked for at a time, which is somewhat more than they used. -1 when it had to be ended, -2 when it left a process behind."""
+    """Windows only: exit status, seconds, seconds of work, and the most memory in KiB of any process of the program. -1 when it had
+    to be ended, -2 when it left a process behind. A run too short to be looked at counts what it asked for, used or not."""
     job, began = kernel32.CreateJobObjectW(None, None), time.monotonic()
     p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env, creationflags=CREATE_SUSPENDED)
     kernel32.AssignProcessToJobObject(job, int(p._handle))
     ntdll.NtResumeProcess(int(p._handle))
-    try:
-        code = p.wait(seconds)
-    except subprocess.TimeoutExpired:
-        kernel32.TerminateJobObject(job, 1)
-        p.wait()
-        code = -1
+    # the peak of a process can be asked for as long as somebody has a handle on it, also after its end
+    known, listed = {}, (ctypes.c_uint64 * 64)()
+    while True:
+        kernel32.QueryInformationJobObject(job, 3, listed, 512, None)
+        for pid in listed[1 : 1 + (listed[0] >> 32)]:
+            if pid not in known:
+                known[pid] = kernel32.OpenProcess(ALL_ACCESS, False, pid)
+        try:
+            code = p.wait(0.002)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() - began > seconds:
+                kernel32.TerminateJobObject(job, 1)
+                p.wait()
+                code = -1
+                break
     took = time.monotonic() - began
     account, limits = (ctypes.c_uint64 * 6)(), (ctypes.c_uint64 * 18)()
     for _ in range(100):
@@ -126,4 +136,12 @@ def measured(command: list[str], seconds: float, stdout, stderr, env: dict[str, 
         kernel32.TerminateJobObject(job, 1)
         code = -2
     kernel32.CloseHandle(job)
-    return code, took, (account[0] + account[1]) / 1e7, limits[17] // 1024
+    peaks = []
+    for process in filter(None, known.values()):
+        counters = (ctypes.c_uint64 * 9)(72)
+        if kernel32.K32GetProcessMemoryInfo(process, counters, 72):
+            peaks.append(counters[1])
+        kernel32.CloseHandle(process)
+    # the program and the process that reads for it
+    most = max(peaks) if len(peaks) > 1 else limits[17]
+    return code, took, (account[0] + account[1]) / 1e7, most // 1024
