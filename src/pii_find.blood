@@ -162,7 +162,7 @@ priv fn PiiSheet.after(s: PiiSheet, to: u64) -> Option<AfterLabel> {
 }
 
 /// The nearest run under a part of a line, at most `reach` lower, that lies between two sides; and where in it the words
-/// between them begin: the start of the run, and that of its first word that reaches under the label.
+/// between them begin: the start of the cell, and that of its first word that reaches under the label.
 priv fn PiiSheet.under(mut s: PiiSheet, run: PiiRun, u0: f32, u1: f32, reach: f32) -> Option<(u64, u64)> {
     let height = std.f32.max(run.v1 - run.v0, 1.0)
     let from = run.v0 + 0.6 * height
@@ -190,15 +190,17 @@ priv fn PiiSheet.under(mut s: PiiSheet, run: PiiRun, u0: f32, u1: f32, reach: f3
         if r.u0 >= u0 - height {
             return .Some((r.from.to_u64(), r.from.to_u64()))
         }
-        // a wider run: the first word of it that reaches under the label
+        // a wider run: the first word of it that reaches under the label, and the cell that the word is in
         let i = r.from.to_u64()
         let end = r.to.to_u64()
         let begin = i
+        let cell = i
         while i < end {
             if s.t.norm[i] == ' ' {
                 begin = i + 1
+                cell = if s.t.is_wide(i) { i + 1 } else { cell }
             } else if s.t.along(i, r.way).1 > u0 + 0.2 * height {
-                return .Some((r.from.to_u64(), begin))
+                return .Some((cell, begin))
             }
             i += 1
         }
@@ -482,7 +484,7 @@ priv fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, 
     }
     if kind == PII_PLATE {
         let end = t.plate(at)
-        return if end > 0 && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
+        return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
     }
     if kind == PII_IBAN {
         let end = t.id_end(at, IdForm { least: 15, most: 34, digits: 8 })
@@ -540,7 +542,7 @@ priv fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, 
         return .None
     }
     // a year, a sum of money or a date is none
-    let dashed = kind == PII_MRN && clear && end == at + 8 && t.norm[at + 2] == '-'
+    let dashed = kind == PII_MRN && clear && t.norm[at + 2] == '-' && t.figures(at, end).len() == 6
     if !dashed && x.date(t, at, false) is .Some(d) && d.to >= end || t.byte_at(end) == ',' && is_digit(t.byte_at(end + 1)) || t.byte_at(end) == '.' && is_digit(t.byte_at(end + 1)) {
         return .None
     }
@@ -625,8 +627,8 @@ priv fn PiiSheet.is_one_row(s: PiiSheet, k: u64, g: Digits, n: u64) -> bool {
             return false
         }
     }
-    let before = k > 0 && s.tokens[k - 1].form & TOKEN_LETTERS == 0 && s.tokens[k].from - s.tokens[k - 1].to <= 2
-    let after = g.n > n && g.sep[n] != SEP_NONE
+    let before = k > 0 && s.tokens[k - 1].form & TOKEN_LETTERS == 0 && s.tokens[k].from - s.tokens[k - 1].to <= 2 && s.t.norm[s.tokens[k].from.to_u64() - 1] == ' '
+    let after = g.n > n && g.sep[n] != SEP_NONE && g.sep[n] < SEP_TAB
     lines <= 1 && sign >= SEP_BLANK && sign <= SEP_DOT && !before && !after
 }
 
@@ -672,6 +674,7 @@ priv fn PiiSheet.follow_labels(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<Pii
         let u0 = if l.from < run.from { run.u0 } else { s.t.along(l.from.to_u64(), run.way).0 }
         let height = std.f32.max(run.v1 - run.v0, 1.0)
         let found = false
+        let beside = false
         if s.after(l.to.to_u64()) is .Some(way) {
             // the last head of a row of heads is followed by the first cell of the next row, which is not its own
             let own = !way.line || s.rows.len() == 0 || s.t.along(way.at, run.way).1 > u0 - height && s.t.along(way.at, run.way).0 < run.u1 + height || !s.is_head(i)
@@ -679,13 +682,14 @@ priv fn PiiSheet.follow_labels(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<Pii
                 // on the same line, or somewhere under it
                 hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | (if way.line && s.rows.len() > 0 { HOW_UNDER } else { HOW_AFTER }), phrase: l.phrase })
                 found = true
+                beside = !way.line
             }
         }
         if s.rows.len() > 0 && i + 1 == s.labels.len() && s.says_nothing(l.to.to_u64()) {
             columns.push(OpenColumn { label: l, u0, u1: u0, height, cut: true })
         }
         // under it: only a label that is all of its cell, or nearly, and has no value beside it that a colon announces
-        if s.rows.len() == 0 || run.to - run.from > l.to - l.from + 60 || found && s.t.byte_at(l.to.to_u64()) == ':' {
+        if s.rows.len() == 0 || run.to - run.from > l.to - l.from + 60 || beside || found && s.t.byte_at(l.to.to_u64()) == ':' {
             continue
         }
         let u1 = std.f32.max(s.t.along(l.to.to_u64() - 1, run.way).1, u0 + height)
@@ -1199,6 +1203,10 @@ priv fn PiiText.address_end(t: PiiText, at: u64) -> u64 {
     to
 }
 
+priv fn machine_hit(found: (u64, u64, u8)) -> PiiHit {
+    PiiHit { from: found.0.to_u32(), to: found.1.to_u32(), kind: PII_MRZ, sure: if found.2 == MRZ_CHECKED { SURE_HIGH } else { SURE_MEDIUM }, how: if found.2 == MRZ_CHECKED { HOW_CHECK } else if found.2 == MRZ_WRONG { HOW_WRONG } else { HOW_FORM }, phrase: NO_PHRASE }
+}
+
 /// The lines at the foot of passports, visas and identity cards. Lines that follow one another are one find.
 priv fn PiiSheet.find_machine_lines(s: PiiSheet, mut hits: Vec<PiiHit>) {
     let t: PiiText = s.t
@@ -1226,11 +1234,16 @@ priv fn PiiSheet.find_machine_lines(s: PiiSheet, mut hits: Vec<PiiHit>) {
             kind = mrz_line(line.view_of())
             to = if kind == MRZ_NONE { to } else { end }
         }
+        if kind == MRZ_NAMES && last is .Some(found) && found.2 != MRZ_NAMES {
+            // the line with the names begins the next one
+            hits.push(machine_hit(found))
+            last = .None
+        }
         if kind != MRZ_NONE {
             last = if last is .Some(before) { .Some((before.0, to, if before.2 == MRZ_CHECKED || kind == MRZ_CHECKED { MRZ_CHECKED } else { std.num.max(before.2, kind) })) } else { .Some((i, to, kind)) }
         }
         if (kind == MRZ_NONE && (to > i || t.byte_at(i) > ' ') || to >= n) && last is .Some(found) {
-            hits.push(PiiHit { from: found.0.to_u32(), to: found.1.to_u32(), kind: PII_MRZ, sure: if found.2 == MRZ_CHECKED { SURE_HIGH } else { SURE_MEDIUM }, how: if found.2 == MRZ_CHECKED { HOW_CHECK } else if found.2 == MRZ_WRONG { HOW_WRONG } else { HOW_FORM }, phrase: NO_PHRASE })
+            hits.push(machine_hit(found))
             last = .None
         }
         i = to + 1
