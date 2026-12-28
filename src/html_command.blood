@@ -312,6 +312,15 @@ priv fn Guard.spare_inputs(g: Guard, files: Vec<std.sys.Stat>, o: HtmlOptions) n
     }
 }
 
+/// Says what a page lacks for `--pdf-ua`, and that nothing is written.
+priv fn refuse_page(lacks: html.Notes) -> PdfError needs { std.sys.Stdio } {
+    let err = std.bytes.Bytes.new()
+    let said: Vec<str> = []
+    let _ = note_lines(lacks, mut err, mut said)
+    write_errors(err.view_of())
+    PdfError.new(.UnsupportedFeature, "this page cannot be a PDF/UA file as it is; nothing was written. '--tagged' writes it with its structure all the same")
+}
+
 priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
     let input = o.input()
     let data = std.bytes.Bytes.new()
@@ -330,10 +339,34 @@ priv fn make_html(o: HtmlOptions, g: Guard) -> u8 needs { std.sys.Fs, std.sys.St
         fail PdfError.new(.LimitExceeded, "this page would make more than 100000 pages of paper; nothing was written")
     }
     let count = pages.pages.len()
-    pages.tags.accessible = o.accessible
+    if o.page.tags {
+        html.settle_language(ready.doc, mut ready.info)
+    }
+    if o.accessible {
+        pages.tags.accessible = true
+        if html.close_headings(mut pages.tags) {
+            notes.add(.Unsupported, "headings are numbered by their depth, as PDF/UA has no gaps between levels", "", 0)
+        }
+        let lacks = html.Notes {}
+        if !html.check_tags(ready.doc, pages, ready.info, mut lacks) {
+            fail refuse_page(lacks)
+        }
+    }
     let file = g.begin_file()?
     let painted = html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
     let (w, root, info) = painted
+    if o.accessible {
+        let lacks = html.Notes {}
+        for n in notes.list {
+            if n.text.starts_with("no font has") {
+                lacks.add(.Lost, n.text, "", 0)
+            }
+        }
+        if lacks.list.len() > 0 {
+            file.abandon()
+            fail refuse_page(lacks)
+        }
+    }
     w.finish(root, info, [])
     let bytes = file.commit(mut w, [])?
     let err = std.bytes.Bytes.new()
