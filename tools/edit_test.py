@@ -689,6 +689,16 @@ def test_lost_list():
     check("a lost list of resources", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
 
 
+def test_lost_layers():
+    """Lists of layers in a file whose layers are lost leave nothing behind."""
+    m = two_pages("", "/OCProperties<</OCGs[{gone}]/D<</Order[{l}]/AS[{u}]>>>>", {"gone": "null", "l": "<</Type/OCG/Name(x)>>", "u": "<</Event/Print/OCGs[{l}]>>"})
+    m.bodies["root"] = (m.bodies["root"][0].replace("{gone}", "7"), None)
+    m.write("lost-layers.pdf")
+    good("lost layers", run("merge", "lost-layers.pdf", "a.pdf", "-o", "lost-layers1.pdf"))
+    d = out("lost-layers1.pdf")
+    check("lost layers", len(d.reachable()) == sum(1 for n in d.where if not (isinstance(d[Ref(n)], dict) and d[Ref(n)].get("Type") in ("ObjStm", "XRef"))))
+
+
 def growing_files():
     """Small files whose parts multiply when one thing is written out for each that names it."""
     n = 2000
