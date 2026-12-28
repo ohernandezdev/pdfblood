@@ -109,7 +109,8 @@ viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry fx fy fr points tran
 offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
 checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
-rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link bordercolor data poster style"""
+rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link bordercolor data poster style
+systemLanguage requiredExtensions"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.

@@ -7,6 +7,9 @@ namespace pdfblood.html
 /// Elements that one SVG may paint. `<use>` in `<use>` can ask for billions with a few lines.
 priv const MOST_SVG: u64 = 200_000
 priv const DEEPEST_SVG: u32 = 64
+priv const DEEPEST_PART: u32 = 8
+/// Wider or higher than any drawing is.
+priv const MOST_PART: f32 = 1e6
 
 /// What an element takes from around it.
 @derive(Copy)
@@ -459,8 +462,40 @@ pub fn read_path(d: [u8]) -> SvgPath {
     s
 }
 
+/// `en` of ` en-GB`.
+priv fn main_language(tag: str) -> str {
+    let t = std.text.lower(tag.trim())
+    t[0..std.bytes.find_byte(std.bytes.of_str(t), 0, t.len(), '-')].clone()
+}
+
+/// Whether an element is for this reader: it asks for no extension and for no other language than that of the text around it, or
+/// English where that has none.
+priv fn is_wanted(doc: Doc, n: u32) -> bool {
+    if doc.has_attr(n, ATTR_REQUIREDEXTENSIONS) {
+        return false
+    }
+    if !doc.has_attr(n, ATTR_SYSTEMLANGUAGE) {
+        return true
+    }
+    let own = language_of(doc, n)
+    let mine: str = if own.len() > 0 { std.text.from_utf8_lossy(own) } else { "en" }
+    for part in std.text.from_utf8_lossy(doc.attr(n, ATTR_SYSTEMLANGUAGE)).split(",") {
+        if main_language(part) == main_language(mine) {
+            return true
+        }
+    }
+    false
+}
+
+/// A length of an element that style sheets may give too: `x`, `rx`, `width` and the like.
+priv fn geometry(doc: Doc, styles: Styles, n: u32, name: u32, whole: f32, usual: f32) -> f32 {
+    let st = styles.of(n)
+    let size = if name == ATTR_WIDTH { styles.box(st).width } else if name == ATTR_HEIGHT { styles.box(st).height } else { styles.svgs[st.svg.to_u64()].place[place_of_property(name)] }
+    if size.kind is .Fixed | .Math { styles.resolve(size, whole) ?? usual } else { svg_attr(doc, n, name, whole, usual) }
+}
+
 /// The outline of a shape; none for an element that is no shape or draws nothing.
-priv fn shape_path(doc: Doc, n: u32, z: SvgSpace) -> Option<SvgPath> {
+priv fn shape_path(doc: Doc, styles: Styles, n: u32, z: SvgSpace) -> Option<SvgPath> {
     let tag = doc.node(n).tag
     let s = SvgPath {}
     // the measure of percentages that belong to neither side
@@ -468,15 +503,15 @@ priv fn shape_path(doc: Doc, n: u32, z: SvgSpace) -> Option<SvgPath> {
     if tag == TAG_PATH {
         s = read_path(doc.attr(n, ATTR_D))
     } else if tag == TAG_RECT {
-        let w = svg_attr(doc, n, ATTR_WIDTH, z.w, 0.0)
-        let h = svg_attr(doc, n, ATTR_HEIGHT, z.h, 0.0)
+        let w = geometry(doc, styles, n, ATTR_WIDTH, z.w, 0.0)
+        let h = geometry(doc, styles, n, ATTR_HEIGHT, z.h, 0.0)
         if w <= 0.0 || h <= 0.0 {
             return .None
         }
-        let x = svg_attr(doc, n, ATTR_X, z.w, 0.0)
-        let y = svg_attr(doc, n, ATTR_Y, z.h, 0.0)
-        let rx = svg_attr(doc, n, ATTR_RX, z.w, -1.0)
-        let ry = svg_attr(doc, n, ATTR_RY, z.h, -1.0)
+        let x = geometry(doc, styles, n, ATTR_X, z.w, 0.0)
+        let y = geometry(doc, styles, n, ATTR_Y, z.h, 0.0)
+        let rx = geometry(doc, styles, n, ATTR_RX, z.w, -1.0)
+        let ry = geometry(doc, styles, n, ATTR_RY, z.h, -1.0)
         if rx < 0.0 {
             rx = ry
         }
@@ -505,14 +540,14 @@ priv fn shape_path(doc: Doc, n: u32, z: SvgSpace) -> Option<SvgPath> {
         }
         s.close()
     } else if tag == TAG_CIRCLE {
-        let r = svg_attr(doc, n, ATTR_R, diagonal, 0.0)
+        let r = geometry(doc, styles, n, ATTR_R, diagonal, 0.0)
         if r <= 0.0 {
             return .None
         }
-        s.ellipse(svg_attr(doc, n, ATTR_CX, z.w, 0.0), svg_attr(doc, n, ATTR_CY, z.h, 0.0), r, r)
+        s.ellipse(geometry(doc, styles, n, ATTR_CX, z.w, 0.0), geometry(doc, styles, n, ATTR_CY, z.h, 0.0), r, r)
     } else if tag == TAG_ELLIPSE {
-        let rx = svg_attr(doc, n, ATTR_RX, z.w, -1.0)
-        let ry = svg_attr(doc, n, ATTR_RY, z.h, -1.0)
+        let rx = geometry(doc, styles, n, ATTR_RX, z.w, -1.0)
+        let ry = geometry(doc, styles, n, ATTR_RY, z.h, -1.0)
         if rx < 0.0 {
             rx = ry
         }
@@ -522,7 +557,7 @@ priv fn shape_path(doc: Doc, n: u32, z: SvgSpace) -> Option<SvgPath> {
         if rx <= 0.0 || ry <= 0.0 {
             return .None
         }
-        s.ellipse(svg_attr(doc, n, ATTR_CX, z.w, 0.0), svg_attr(doc, n, ATTR_CY, z.h, 0.0), rx, ry)
+        s.ellipse(geometry(doc, styles, n, ATTR_CX, z.w, 0.0), geometry(doc, styles, n, ATTR_CY, z.h, 0.0), rx, ry)
     } else if tag == TAG_LINE {
         s.move_to(svg_attr(doc, n, ATTR_X1, z.w, 0.0), svg_attr(doc, n, ATTR_Y1, z.h, 0.0))
         s.line_to(svg_attr(doc, n, ATTR_X2, z.w, 0.0), svg_attr(doc, n, ATTR_Y2, z.h, 0.0))
@@ -629,9 +664,12 @@ pub fn Painter.svg_element(mut p: Painter, doc: Doc, styles: Styles, images: Ima
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return
     }
-    p.svg_left = MOST_SVG
+    // a drawing inside HTML inside a drawing takes from what that one has left
+    if p.parts == 0 {
+        p.svg_left = MOST_SVG
+    }
     p.svg_view(doc, styles, images, loader, mut fonts, rect, node, SvgSpace { w: rect.w, h: rect.h }, true, mut notes)
-    if p.svg_left == 0 {
+    if p.svg_left == 0 && p.parts == 0 {
         notes.add(.Lost, "an SVG with more than $MOST_SVG elements is not whole", "", doc.node(node).line)
     }
 }
@@ -760,6 +798,9 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         return
     }
     p.svg_left -= 1
+    if !is_wanted(doc, n) {
+        return
+    }
     let paint = paint_of(styles, n, z)
     let ground = styles.ground(style)
     let m = svg_transform(doc.attr(n, ATTR_TRANSFORM))
@@ -769,7 +810,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     let plain = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0 && m.e == 0.0 && m.f == 0.0
     let grouped = ground.opacity < 1.0
     let outside = p.page_matrix
-    let shape = shape_path(doc, n, z)
+    let shape = shape_path(doc, styles, n, z)
     let kept = !plain || grouped || paint.clip_path != 0 || paint.mask != 0
     if kept {
         p.end_text()
@@ -798,12 +839,21 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         if !styles.text(style).hidden {
             p.svg_shape(doc, styles, images, loader, mut fonts, s, paint, inner, tag, mut notes)
         }
-    } else if tag == TAG_G || tag == TAG_A || tag == TAG_SWITCH {
+    } else if tag == TAG_G || tag == TAG_A {
         p.svg_children(doc, styles, images, loader, mut fonts, n, inner, mut notes)
     } else if tag == TAG_SVG {
-        let rect = Rect { x: svg_attr(doc, n, ATTR_X, z.w, 0.0), y: svg_attr(doc, n, ATTR_Y, z.h, 0.0), w: svg_attr(doc, n, ATTR_WIDTH, z.w, z.w), h: svg_attr(doc, n, ATTR_HEIGHT, z.h, z.h) }
+        let rect = Rect { x: geometry(doc, styles, n, ATTR_X, z.w, 0.0), y: geometry(doc, styles, n, ATTR_Y, z.h, 0.0), w: geometry(doc, styles, n, ATTR_WIDTH, z.w, z.w), h: geometry(doc, styles, n, ATTR_HEIGHT, z.h, z.h) }
         if rect.w > 0.0 && rect.h > 0.0 {
             p.svg_view(doc, styles, images, loader, mut fonts, rect, n, inner, true, mut notes)
+        }
+    } else if tag == TAG_SWITCH {
+        // the first one that is wanted, and only that
+        let c = doc.node(n).first
+        while c != 0 && !(doc.node(c).kind == .Element && is_wanted(doc, c)) {
+            c = doc.node(c).next
+        }
+        if c != 0 && z.depth < DEEPEST_SVG {
+            p.svg_node(doc, styles, images, loader, mut fonts, c, SvgSpace { depth: z.depth + 1, ..inner }, mut notes)
         }
     } else if tag == TAG_USE {
         p.svg_use(doc, styles, images, loader, mut fonts, n, inner, mut notes)
@@ -812,7 +862,7 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     } else if tag == TAG_IMAGE {
         p.svg_image(doc, styles, images, loader, mut fonts, n, z, mut notes)
     } else if tag == TAG_FOREIGNOBJECT {
-        p.say(mut notes, "HTML inside an SVG (foreignObject) is not painted")
+        p.svg_html(doc, styles, images, loader, mut fonts, n, z, mut notes)
     }
     if kept {
         p.end_text()
@@ -826,6 +876,61 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.ink.restore()
     }
     p.page_matrix = outside
+}
+
+/// HTML inside a drawing (`<foreignObject>`), in a box of its own.
+priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
+    let w = geometry(doc, styles, n, ATTR_WIDTH, z.w, 0.0)
+    let h = geometry(doc, styles, n, ATTR_HEIGHT, z.h, 0.0)
+    let style = styles.of(n)
+    let cut = !(style.overflow_x is .Visible && style.overflow_y is .Visible)
+    if w < 0.0 || h < 0.0 || cut && (w == 0.0 || h == 0.0) || w > MOST_PART || h > MOST_PART {
+        return
+    }
+    if p.parts >= DEEPEST_PART {
+        notes.add(.Lost, "drawings and HTML stand in one another more than $DEEPEST_PART deep; what is further in is left out", "", doc.node(n).line)
+        return
+    }
+    let (pages, count) = lay_out_part(doc, styles, images, mut fonts, mut notes, n, w, h)
+    p.svg_left -= std.num.min(count, p.svg_left)
+    p.end_text()
+    p.ink.save()
+    let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: geometry(doc, styles, n, ATTR_X, z.w, 0.0).to_f64(), f: geometry(doc, styles, n, ATTR_Y, z.h, 0.0).to_f64() }
+    let outside = p.page_matrix
+    let area = p.area
+    let area_matrix = p.area_matrix
+    p.ink.transform(m)
+    p.page_matrix = m.then(p.page_matrix)
+    if cut {
+        p.ink.rectangle(Rect { x: 0.0, y: 0.0, w, h })
+        p.ink.clip(false)
+    }
+    p.area = Rect { x: 0.0, y: 0.0, w, h }
+    p.area_matrix = p.page_matrix
+    p.parts += 1
+    let links: Vec<u8> = []
+    let layers: Vec<LayerKept> = []
+    for page in pages.pages {
+        for k in page.from.to_u64()..page.to.to_u64() {
+            if pages.items[k] is .Layer { style: whose, .. } && whose == styles.of_node[n.to_u64()] {
+                // its opacity and its transforms are those of the element, which are there already
+                p.end_text()
+                p.ink.save()
+                layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
+            } else if !(pages.items[k] is .Link { .. }) {
+                p.item(doc, styles, images, loader, mut fonts, pages, k, [], mut links, mut layers, mut notes)
+            }
+        }
+    }
+    while layers.len() > 0 {
+        p.end_layer(mut layers)
+    }
+    p.end_text()
+    p.parts -= 1
+    p.area = area
+    p.area_matrix = area_matrix
+    p.page_matrix = outside
+    p.ink.restore()
 }
 
 /// `transform` from a style sheet: its lengths are already pixels, and its origin is the origin of the SVG.
@@ -887,14 +992,22 @@ priv fn Painter.svg_use(mut p: Painter, doc: Doc, styles: Styles, images: Images
     if target == 0 || z.depth >= DEEPEST_SVG {
         return
     }
-    let x = svg_attr(doc, n, ATTR_X, z.w, 0.0)
-    let y = svg_attr(doc, n, ATTR_Y, z.h, 0.0)
+    // an element cannot hold itself
+    let up = n
+    while up != 0 {
+        if up == target {
+            return
+        }
+        up = doc.node(up).parent
+    }
+    let x = geometry(doc, styles, n, ATTR_X, z.w, 0.0)
+    let y = geometry(doc, styles, n, ATTR_Y, z.h, 0.0)
     let above = doc.node(target).parent
     let parent = if above != 0 && styles.of_node[above.to_u64()] != 0 { styles.svgs[styles.of(above).svg.to_u64()] } else { SvgStyle {} }
     let inner = SvgSpace { used: true, paint: z.paint, parent, depth: z.depth + 1, ..z }
     let tag = doc.node(target).tag
     if tag == TAG_SYMBOL || tag == TAG_SVG {
-        let rect = Rect { x, y, w: svg_attr(doc, n, ATTR_WIDTH, z.w, svg_attr(doc, target, ATTR_WIDTH, z.w, z.w)), h: svg_attr(doc, n, ATTR_HEIGHT, z.h, svg_attr(doc, target, ATTR_HEIGHT, z.h, z.h)) }
+        let rect = Rect { x, y, w: geometry(doc, styles, n, ATTR_WIDTH, z.w, geometry(doc, styles, target, ATTR_WIDTH, z.w, z.w)), h: geometry(doc, styles, n, ATTR_HEIGHT, z.h, geometry(doc, styles, target, ATTR_HEIGHT, z.h, z.h)) }
         if styles.of_node[target.to_u64()] != 0 {
             inner.paint = paint_of(styles, target, inner)
             inner.parent = styles.svgs[styles.of(target).svg.to_u64()]
@@ -920,7 +1033,7 @@ priv fn Painter.svg_image(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         return
     }
     let own = images.size(image)
-    let rect = Rect { x: svg_attr(doc, n, ATTR_X, z.w, 0.0), y: svg_attr(doc, n, ATTR_Y, z.h, 0.0), w: svg_attr(doc, n, ATTR_WIDTH, z.w, own.width), h: svg_attr(doc, n, ATTR_HEIGHT, z.h, own.height) }
+    let rect = Rect { x: geometry(doc, styles, n, ATTR_X, z.w, 0.0), y: geometry(doc, styles, n, ATTR_Y, z.h, 0.0), w: geometry(doc, styles, n, ATTR_WIDTH, z.w, own.width), h: geometry(doc, styles, n, ATTR_HEIGHT, z.h, own.height) }
     // one side alone is enough, by the shape of the picture
     let ratio = if own.ratio > 0.0 { own.ratio } else { 1.0 }
     if !doc.has_attr(n, ATTR_WIDTH) && doc.has_attr(n, ATTR_HEIGHT) {
@@ -1301,10 +1414,10 @@ priv fn Painter.svg_clip(mut p: Painter, doc: Doc, styles: Styles, node: u32, bo
             let own = svg_transform(doc.attr(n, ATTR_TRANSFORM))
             if doc.node(n).tag == TAG_USE {
                 shape = p.named(doc, n)
-                own = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: svg_attr(doc, n, ATTR_X, z.w, 0.0).to_f64(), f: svg_attr(doc, n, ATTR_Y, z.h, 0.0).to_f64() }.then(own)
+                own = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: geometry(doc, styles, n, ATTR_X, z.w, 0.0).to_f64(), f: geometry(doc, styles, n, ATTR_Y, z.h, 0.0).to_f64() }.then(own)
                 own = svg_transform(doc.attr(shape, ATTR_TRANSFORM)).then(own)
             }
-            if shape != 0 && shape_path(doc, shape, z) is .Some(s) {
+            if shape != 0 && shape_path(doc, styles, shape, z) is .Some(s) {
                 p.ink.path(s.turned(own.then(m)))
                 some = true
                 odd = odd || styles.svgs[styles.of(n).svg.to_u64()].clip_evenodd
