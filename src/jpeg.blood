@@ -2,7 +2,7 @@
 //
 // Made for looking at a page, not for showing it: only the component that carries the brightness is
 // rebuilt, and of a progressive file only the first pass over each coefficient, which leaves out
-// their last bit or two.
+// their last bit or two. With `full` all components are, to the last bit (`images_jpeg.blood`).
 namespace pdfblood
 
 /// A grey picture: 0 is black, 255 white.
@@ -39,12 +39,12 @@ const LEADS_ON: u16 = 0x8000
 
 /// A Huffman table (T.81 annex C), read a byte at a time: the first 256 entries are for the next byte of the data, and
 /// where that is only the beginning of a code, the entry says which of the tables after it has the rest.
-priv struct Codes {
+pub struct Codes {
     /// `length << 8 | symbol`, or `LEADS_ON | table`; 0 where no code begins so.
     steps: Vec<u16>
 }
 
-priv struct Component {
+pub struct Component {
     id: u8
     h: u64
     v: u64
@@ -60,16 +60,18 @@ priv struct Component {
 }
 
 @derive(Copy)
-priv struct BitReader {
+pub struct BitReader {
     at: u64
     bits: u64
     count: u32
     /// A marker, or the end, was reached: zeros follow.
     ended: bool
+    /// How many of those zeros were taken in.
+    padding: u32 = 0
 }
 
 @inline
-priv fn BitReader.fill(mut r: BitReader, d: [u8]) {
+pub fn BitReader.fill(mut r: BitReader, d: [u8]) {
     while r.count <= 48 {
         let b: u64 = 0
         if !r.ended {
@@ -89,20 +91,27 @@ priv fn BitReader.fill(mut r: BitReader, d: [u8]) {
                 }
             }
         }
+        r.padding += if r.ended { 8 } else { 0 }
         r.bits = (r.bits << 8) | b
         r.count += 8
     }
 }
 
+/// Whether more was read than there is: beyond the few bits that some writers leave off.
+@inline
+pub fn BitReader.ran_out(r: BitReader) -> bool {
+    r.padding > r.count + 16
+}
+
 /// The next `n` bits, 16 at most, without taking them.
 @inline
-priv fn BitReader.peek(r: BitReader, n: u32) -> u64 {
+pub fn BitReader.peek(r: BitReader, n: u32) -> u64 {
     (r.bits >> (r.count - n)) & ((1u64 << n) - 1)
 }
 
 /// A value of `n` bits as T.81 stores it: small numbers stand for negative ones.
 @inline
-priv fn BitReader.value(mut r: BitReader, d: [u8], n: u32) -> i32 {
+pub fn BitReader.value(mut r: BitReader, d: [u8], n: u32) -> i32 {
     if n == 0 {
         return 0
     }
@@ -115,7 +124,7 @@ priv fn BitReader.value(mut r: BitReader, d: [u8], n: u32) -> i32 {
 }
 
 @inline
-priv fn BitReader.symbol(mut r: BitReader, d: [u8], codes: Codes) -> u8 {
+pub fn BitReader.symbol(mut r: BitReader, d: [u8], codes: Codes) -> u8 {
     if r.count < 16 {
         r.fill(d)
     }
@@ -244,7 +253,7 @@ priv fn clamp_coefficient(v: i32) -> i32 {
     if v > 16383 { 16383 } else if v < -16383 { -16383 } else { v }
 }
 
-priv struct Jpeg {
+pub struct Jpeg {
     width: u64 = 0
     height: u64 = 0
     progressive: bool = false
@@ -258,10 +267,17 @@ priv struct Jpeg {
     /// Adobe's colour transform: 0 none, 1 YCbCr, 2 YCCK, 255 not said.
     transform: u8 = 255
     adobe: bool = false
+    /// All components are rebuilt, at full size and with every pass of a progressive file.
+    full: bool = false
+    /// The data of a scan ended before its last block.
+    cut: bool = false
 }
 
 /// The planes to rebuild: the component with the brightness, and the black of a CMYK picture.
 priv fn Jpeg.wanted(j: Jpeg, k: u64) -> bool {
+    if j.full {
+        return true
+    }
     let n = j.parts.len()
     if n == 3 {
         let plain = j.transform == 0 || (j.transform == 255 && j.parts[0].id == 'R' && j.parts[1].id == 'G')
@@ -280,6 +296,14 @@ priv fn Jpeg.wanted(j: Jpeg, k: u64) -> bool {
 /// `left` the work.
 priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, mut left: u64) -> Option<Grey> {
     let j = Jpeg {}
+    let planes: Vec<Vec<u8>> = []
+    let size = j.read_file(d, least, most, mut cramped, mut left, mut planes)
+    if size == 0 { .None } else { .Some(j.picture(size, planes, ink)) }
+}
+
+/// Decodes the wanted components of a file into `planes`. Returns how many samples a side of a block has in them, 0 when
+/// there is nothing to see.
+pub fn Jpeg.read_file(mut j: Jpeg, d: [u8], least: u64, most: u64, mut cramped: bool, mut left: u64, mut planes: Vec<Vec<u8>>) -> u64 {
     for _ in 0u64..4 {
         j.tables.push([1i32; 64])
         j.dc.push(no_codes())
@@ -287,7 +311,6 @@ priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, 
     }
     let size: u64 = 8
     let t = waves(8)
-    let planes: Vec<Vec<u8>> = []
     // of a progressive file, all coefficients of the wanted components
     let stores: Vec<Vec<i16>> = []
     let at: u64 = 0
@@ -322,15 +345,15 @@ priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, 
             j.transform = body[11]
         } else if marker == 0xc0 || marker == 0xc1 || marker == 0xc2 {
             if j.parts.len() > 0 || !j.read_frame(body) {
-                return .None
+                return 0
             }
             j.progressive = marker == 0xc2
             // the first passes over all coefficients are kept until the end, in two bytes each
             if j.width * j.height > (if j.progressive { most / 3 } else { most }) {
                 cramped = true
-                return .None
+                return 0
             }
-            while size > 1 && (j.width * (size / 2) >= least * 8 || j.width * size * j.height * size > MAX_GREY_SAMPLES * 64) {
+            while !j.full && size > 1 && (j.width * (size / 2) >= least * 8 || j.width * size * j.height * size > MAX_GREY_SAMPLES * 64) {
                 size /= 2
             }
             t = waves(size)
@@ -341,7 +364,7 @@ priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, 
             }
         } else if marker > 0xc2 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
             // lossless, hierarchical or arithmetic coding
-            return .None
+            return 0
         } else if marker == 0xda {
             scans += 1
             // every scan can pass over the whole picture, and files that need many do not exist
@@ -352,12 +375,12 @@ priv fn jpeg_grey(d: [u8], least: u64, ink: bool, most: u64, mut cramped: bool, 
         }
     }
     if j.parts.len() == 0 || scans == 0 {
-        return .None
+        return 0
     }
     if j.progressive {
         j.finish(size, t, mut planes, stores)
     }
-    .Some(j.picture(size, planes, ink))
+    size
 }
 
 priv fn Jpeg.read_tables(mut j: Jpeg, body: [u8]) {
@@ -458,7 +481,7 @@ priv fn Jpeg.scan(mut j: Jpeg, d: [u8], from: u64, head: [u8], size: u64, t: [i3
     let high = head[3 + 2 * n] >> 4
     let low = (head[3 + 2 * n] & 15).to_u32()
     // a later pass over the same coefficients only makes them finer
-    if used.len() != n || !useful || first > 63 || end > 63 || low > 13 || (j.progressive && high != 0) {
+    if used.len() != n || !useful || first > 63 || end > 63 || low > 13 || (j.progressive && high != 0 && !j.full) {
         return from
     }
     let r = BitReader { at: from, bits: 0, count: 0, ended: false }
@@ -479,12 +502,15 @@ priv fn Jpeg.scan(mut j: Jpeg, d: [u8], from: u64, head: [u8], size: u64, t: [i3
         for ux in 0..across {
             if j.interval > 0 {
                 if left == 0 {
+                    j.cut = j.cut || r.ran_out()
                     if !next_interval(mut r, d) {
+                        j.cut = true
                         return r.at
                     }
                     for k in used {
                         j.parts[k].last = 0
                     }
+                    r.padding = 0
                     skip = 0
                     left = j.interval
                 }
@@ -504,11 +530,17 @@ priv fn Jpeg.scan(mut j: Jpeg, d: [u8], from: u64, head: [u8], size: u64, t: [i3
                         if !j.progressive {
                             let last = j.read_block(mut r, d, k, wanted, mut block)
                             if wanted {
-                                write_block(block, last, size, t, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                                if j.full {
+                                    whole_block(block, last, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                                } else {
+                                    write_block(block, last, size, t, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                                }
                                 for i in 0..last + 1 {
                                     block[ZIGZAG[i].to_u64()] = 0
                                 }
                             }
+                        } else if high != 0 {
+                            refine_pass(mut r, d, j.ac[c.ac], first, end, low, mut skip, mut stores[k], (row * c.stored_across + column) * 64)
                         } else {
                             j.read_pass(mut r, d, k, first, end, low, mut skip, wanted, mut stores[k], (row * c.stored_across + column) * 64)
                         }
@@ -518,9 +550,11 @@ priv fn Jpeg.scan(mut j: Jpeg, d: [u8], from: u64, head: [u8], size: u64, t: [i3
         }
         // nothing but zeros is left
         if r.ended && j.interval == 0 && r.at >= d.len() {
+            j.cut = j.cut || (uy + 1 < down && r.ran_out())
             break
         }
     }
+    j.cut = j.cut || r.ran_out()
     r.at
 }
 
@@ -641,7 +675,11 @@ priv fn Jpeg.finish(j: Jpeg, size: u64, t: [i32; 64], mut planes: Vec<Vec<u8>>, 
                     }
                     block[ZIGZAG[i].to_u64()] = clamp_coefficient(v * j.tables[c.table][i])
                 }
-                write_block(block, last, size, t, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                if j.full {
+                    whole_block(block, last, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                } else {
+                    write_block(block, last, size, t, mut planes[k], (row * size * c.stored_across + column) * size, c.stored_across * size)
+                }
             }
         }
     }

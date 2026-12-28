@@ -277,12 +277,14 @@ def test_odd_places():
 def test_resources():
     m = Maker()
     m.add("root", "<</Type/Catalog/Pages{tree}>>").add("tree", "<</Type/Pages/Count 2/Kids[{p1}{p2}]/MediaBox[0 0 99 99]/Resources{all}>>")
-    m.add("all", "<</ProcSet[/PDF]/XObject<</Outer{outer}/Used{used}/Un#75sed{unused}>>/Font<</F{font}/G{other}>>/ColorSpace<</DefaultRGB{space}/Cs{cs}>>/ExtGState<</Odd#20name{gs}>>>>")
+    m.add("all", "<</ProcSet[/PDF]/XObject<</Outer{outer}/Used{used}/Un#75sed{unused}/Two{two}>>/Font<</F{font}/G{other}>>/ColorSpace<</DefaultRGB{space}/Cs{cs}>>/ExtGState<</Odd#20name{gs}>>>>")
     m.add("p1", "<</Type/Page/Parent{tree}/Contents[{c1}{c1b}]>>").add("p2", "<</Type/Page/Parent{tree}>>")
     # a name cut in two streams is two names; the escaped one is the same as the plain one
     m.add("c1", "<<>>", b"/Outer Do /Odd#20name gs").add("c1b", "<<>>", b"0 g")
     # the form has no resources of its own for /Used, and that one none for /F
-    m.add("outer", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<<>>>>", b"/Used Do")
+    m.add("outer", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</ExtGState<</Two{gs}>>/XObject<</Two{two}>>>>>>", b"/Two gs /Two Do")
+    # its name is that of two things, and what it uses itself is only in the page
+    m.add("two", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"/Used Do")
     m.add("used", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"BT /F 1 Tf (x) Tj ET /Outer Do")
     m.add("unused", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]>>", b"% unused form")
     m.add("font", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>").add("other", "<</Type/Font/Subtype/Type1/BaseFont/Unused-Font>>")
@@ -383,6 +385,26 @@ def test_damage():
     check("odd values", len(d[d.pages[0]]["Annots"]) == 2 and a["Twice"] == 2 and "Nothing" not in a and a["Real"] == 0.00000012 and a["Text"] == b"a)\n\\\nb" and a["Name"] == "A #b", a)
 
 
+def test_time():
+    """What costs a little for each object must not be done again for each part."""
+    m = book(300)
+    m.add("root", "<</Type/Catalog/Pagez{tree}>>")
+    m.write("lost-root.pdf")
+    data = (WORK / "lost-root.pdf").read_bytes()
+    (WORK / "lost-root.pdf").write_bytes(data[:data.rindex(b"xref\n0")] + b"1999999 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n")
+    names = "".join(f"(n{i:05}.{k})[{{p{i}}}/Fit]" for i in range(1, 1501) for k in range(5))
+    big = book(1500, "/Names<</Dests{names}>>/Outlines{marks}")
+    big.add("names", f"<</Names[{names}]>>").add("marks", "<</First{m1}/Last{m1500}>>")
+    for i in range(1, 1501):
+        big.add(f"m{i}", f"<</Title({i})/Parent{{marks}}/Dest(n{i:05}.0)" + (f"/Next{{m{i + 1}}}" if i < 1500 else "") + ">>")
+    big.write("names.pdf")
+    for name, pages in (("lost-root.pdf", 300), ("names.pdf", 1500)):
+        begun = time.monotonic()
+        r = run("split", name, "-o", f"time-{name}")
+        took = time.monotonic() - begun
+        check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3, (r.returncode, took, r.stderr[-300:]))
+
+
 def test_streams():
     import base64
     import zlib
@@ -408,6 +430,31 @@ def test_streams():
     check("stream short", got["short"].raw == b"0 g" and "Filter" not in got["short"])
     check("stream picture", got["picture"].raw == b"\xff\xd8jpeg" and got["picture"]["Filter"] == ["DCTDecode"], dict(got["picture"]))
     check("streams that are left alone", all(got[k].raw == kinds[k][1] for k in ("broken", "own", "outside")))
+
+
+def test_large():
+    """The data of large images goes from file to file; what needs all of the file has it read whole."""
+    picture = lambda i: hashlib.shake_128(b"%d" % i).digest(1_500_000)
+    m = book(4)
+    for i in range(1, 5):
+        m.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1000/Height 500/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode>>", picture(i))
+    m.write("photos.pdf")
+    data = (WORK / "photos.pdf").read_bytes()
+    row = data.index(b" 00000 n", data.rindex(b"xref\n0"))
+    (WORK / "photos-bad.pdf").write_bytes(data[:row - 10] + b"0000000001" + data[row:])
+    for name in ("photos.pdf", "photos-bad.pdf"):
+        good(name, run("pages", name, "--keep", "4,2,2", "-o", "photos1.pdf", "--force"))
+        d = out("photos1.pdf")
+        got = [d[d.get(p, "Resources", "XObject", f"Im{i}") and d[d[p]["Resources"]]["XObject"][f"Im{i}"]].raw == picture(i) for p, i in zip(d.pages, (4, 2, 2))]
+        check(f"{name}: pictures", got == [True] * 3, got)
+    # such a file attached to another without compression: it is compressed now, and nothing of it may be missing
+    m = book(1, "/Names<</EmbeddedFiles<</Names[(a){file}]>>>>")
+    m.add("file", "<</Type/Filespec/F(a)/EF<</F{data}>>>>").add("data", "<<>>", data)
+    m.write("carrier.pdf")
+    good("an attached file", run("rotate", "carrier.pdf", "--by", "90", "-o", "carrier1.pdf"))
+    d = out("carrier1.pdf")
+    file = d[d.tree(d.root["Names"]["EmbeddedFiles"])[b"a"]]
+    check("an attached file is whole", d[file["EF"]["F"]].data() == data)
 
 
 def test_killed():

@@ -20,8 +20,8 @@ pub struct NamedPlace {
     /// Its name, a name or a string of the document, and where it leads.
     name: u32
     place: u32
-    /// It leads to a page that is not copied.
-    lost: bool = false
+    /// It leads to a page that is not copied. So it is until the page is asked for.
+    lost: bool = true
     /// Its name in the new file.
     renamed: Option<Vec<u8>> = Option.None
 }
@@ -48,6 +48,9 @@ pub struct Copier {
     doubtful: u64 = 0
     /// Streams that the file ends in.
     cut: u64 = 0
+    /// Streams whose length was written wrong, and content that breaks off or does not match its checksum.
+    mended: u64 = 0
+    broken: u64 = 0
     root: u32 = 0
     info: u32 = 0
     body: Vec<u8> = []
@@ -56,9 +59,10 @@ pub struct Copier {
     checks_links: bool = false
     /// The objects of the pages in their order, for destinations that count pages.
     pages: Vec<u32> = []
-    /// The named destinations, in the order of their names: those of the name tree and those of the older dictionary.
+    /// The named destinations, in the order of their names: those of the name tree and then, from `old_places` on, those of
+    /// the older dictionary.
     places: Vec<NamedPlace> = []
-    old_places: Vec<NamedPlace> = []
+    old_places: u64 = 0
     /// Links whose page is not copied.
     lost_links: u64 = 0
     tags: u8 = 0
@@ -403,14 +407,14 @@ priv fn rename_fonts(style: [u8], names: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
 }
 
 /// The named destination `h`, a name or a string, among those of the document.
-priv fn Copier.named(c: Copier, doc: Document, h: u32) -> Option<u64> {
+pub fn Copier.named(c: Copier, doc: Document, h: u32) -> Option<u64> {
     let old = doc.objs.kind(h) == .Name
     let wanted = doc.objs.bytes(h)
-    let low: u64 = 0
-    let high = if old { c.old_places.len() } else { c.places.len() }
+    let low = if old { c.old_places } else { 0 }
+    let high = if old { c.places.len() } else { c.old_places }
     while low < high {
         let mid = (low + high) / 2
-        let name = doc.objs.bytes(if old { c.old_places[mid].name } else { c.places[mid].name })
+        let name = doc.objs.bytes(c.places[mid].name)
         match std.bytes.cmp(name, wanted) {
             .Less => low = mid + 1
             .Equal => return .Some(mid)
@@ -431,7 +435,7 @@ pub fn Copier.is_lost(mut c: Copier, mut doc: Document, value: u32) -> bool {
         return c.page_of_place(doc, place) == NOT_COPIED
     }
     if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
-        return if kind == .Name { c.old_places[i].lost } else { c.places[i].lost }
+        return c.places[i].lost
     }
     false
 }
@@ -448,7 +452,7 @@ pub fn Copier.leads(mut c: Copier, mut doc: Document, value: u32) -> bool {
         return page != 0 && page != NOT_COPIED
     }
     if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
-        return if kind == .Name { !c.old_places[i].lost } else { !c.places[i].lost }
+        return !c.places[i].lost
     }
     false
 }
@@ -489,8 +493,7 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
     }
     if kind == .Name || kind == .Text {
         if c.named(doc, place) is .Some(i) {
-            let renamed = if kind == .Name { c.old_places[i].renamed.clone() } else { c.places[i].renamed.clone() }
-            if renamed is .Some(name) {
+            if c.places[i].renamed is .Some(name) {
                 put_string(mut out, name.view_of())
                 return
             }
@@ -558,6 +561,12 @@ priv fn Copier.stream(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
             c.entries(mut w, mut doc, h, num, "Filter DecodeParms DP", mut body)
             w.add_stream(new, body.view_of(), there.data.view_of())
             return
+        }
+    }
+    if doc.objs.stream_data(h) is .Some(info) && !info.cut && doc.get_int(h, "Length") is .Some(said) {
+        // two bytes more or less are the end of a line, which some programs count
+        if said < 0 || said.to_u64() > info.len + 2 || said.to_u64() + 2 < info.len {
+            c.mended += 1
         }
     }
     let open = w.options.level == 0 || (c.archival && doc.objs.is_name(doc.get(h, "Type"), "Metadata"))

@@ -24,9 +24,12 @@ $CAP blood build pdfblood.htmltree.main -o build/html_dump
 $CAP python3 -I tools/html_tree_test.py build/html_dump build/html-tree --show 3
 $CAP python3 -I tools/html_fuzz.py --cases 1500
 $CAP python3 -I tools/edit_test.py
+$CAP python3 -I tools/images_test.py
+$CAP python3 -I tools/forms_test.py
 $CAP python3 -I tools/readme_test.py
 $CAP python3 -I tools/hostile.py --mutants 2
 $CAP python3 -I tools/fuzz.py --cases 8000
+$CAP python3 -I tools/images_forms_fuzz.py --cases 2000
 $CAP .venv/bin/python -I tools/oracle.py --jobs 4 | { grep -v ' ok$' || true; }
 $CAP .venv/bin/python -I tools/parity.py --expect tools/expected.json > build/parity.log
 sed -n '3,12p' build/parity.log

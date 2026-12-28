@@ -679,32 +679,22 @@ priv fn PdfWriter.add_places(mut w: PdfWriter, num: u32, trailer: Vec<u8>) {
     w.close_stream()
 }
 
-/// Takes out what is written, for whoever puts it into the file. `source` holds the pieces.
-pub fn PdfWriter.hand_on(mut w: PdfWriter, source: [u8], put_out: ([u8]) -> bool) -> bool {
+/// Takes out what is written, for whoever puts it into the file. `put_out` gets either bytes, or none and the start and length
+/// of a part of the source document, whose bytes it has to add to the digest.
+pub fn PdfWriter.hand_on(mut w: PdfWriter, put_out: ([u8], u64, u64, mut std.hash.Xxh64) -> bool) -> bool {
     let from: u64 = 0
     let good = true
     let out: [u8] = w.out.view_of()
     for p in w.pieces {
         w.digest.update(out[from..p.before])
-        w.digest.update(source[p.start..p.start + p.len])
-        good = good && put_out(out[from..p.before]) && put_out(source[p.start..p.start + p.len])
+        good = good && put_out(out[from..p.before], 0, 0, mut w.digest) && put_out(b"", p.start, p.len, mut w.digest)
         from = p.before
     }
     w.digest.update(out[from..])
-    good = good && put_out(out[from..])
+    good = good && put_out(out[from..], 0, 0, mut w.digest)
     w.passed += w.out.len() + w.pieces_len
     w.pieces_len = 0
     w.pieces.clear()
     w.out.clear()
     good
-}
-
-/// The whole file in memory, for a writer nobody took anything from.
-pub fn PdfWriter.into_bytes(mut w: PdfWriter, source: [u8]) -> Vec<u8> {
-    let all: Vec<u8> = Vec.with_capacity(w.out.len() + w.pieces_len)
-    let _ = w.hand_on(source) { part =>
-        all.push_bytes(part)
-        true
-    }
-    all
 }

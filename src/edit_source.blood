@@ -13,6 +13,8 @@ pub struct Source {
     tree: PageTree
     c: Copier
     name: str
+    /// The file, when not all of it was read.
+    far: Option<FarFile>
     /// What `Copier.numbers` holds before anything of a new file is copied.
     base: Vec<u32> = []
     /// The pages and what stands between them and the catalog.
@@ -26,6 +28,15 @@ pub struct Source {
     parted: bool = false
     /// The named destinations have been read.
     knows_places: bool = false
+    /// Which of them lead to each page, and which of them are in the file being made.
+    places_of: PageList = PageList {}
+    settled: Vec<u32> = []
+    /// The bookmarks, once they have been read, and which of them lead to each page.
+    knows_marks: bool = false
+    marks: Vec<FoundMark> = []
+    marks_of: PageList = PageList {}
+    /// By object: the page it is, from 1.
+    page_of: Vec<u32> = []
     /// The form fields and tags of the document, and whether it had been scanned when it was opened.
     tagged: bool = false
     /// The part of PDF/A that the document says it follows; 0 for none.
@@ -35,13 +46,18 @@ pub struct Source {
     /// How often it has been put into the new file already.
     times: u64 = 0
     /// What content streams name, by object: known once each has been read.
-    named_in: Map<u32, Vec<Vec<u8>>> = []
+    named_in: Map<u32, Vec<u64>> = []
     work: u64 = 0
+    /// How much more content may be searched for names, in all files that are made. Pages can share one large stream, and
+    /// every part of a split searches it again; once this is used up, pages keep all that they list.
+    search_left: u64 = 0
 }
 
 /// Opens a document to take pages from it. `anew` reads it by scanning, whatever its cross-reference data says.
-pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, anew: bool) -> Source fails { PdfError } {
+pub fn open_source(move bytes: SparseBytes, password: Option<Vec<u8>>, name: str, anew: bool) -> Source fails { PdfError } {
     let doc = Document.empty()
+    let SparseBytes { data, gaps, far } = move bytes
+    doc.gaps = gaps
     open_document(move data, password, Rules.better(), mut doc)?
     if anew && !doc.scanned {
         doc.read_by_scanning()
@@ -51,9 +67,10 @@ pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, ane
         fail PdfError.new(.InvalidPdf, "no readable pages")
     }
     let c = Copier.new(doc)
-    let s = Source { doc, tree, c, name: name.clone() }
+    let s = Source { doc, tree, c, name: name.clone(), far }
     s.scanned = s.doc.scanned
     s.work = s.doc.work_left
+    s.search_left = 4 * s.doc.work_left
     let catalog = s.doc.catalog()
     s.tagged = s.doc.objs.dict_of(s.doc.get(catalog, "StructTreeRoot")) != 0
     s.archive_part = s.doc.archive_part()
@@ -63,8 +80,13 @@ pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, ane
         s.base[num.to_u64()] = NOT_COPIED
         s.is_tree[num.to_u64()] = true
     }
-    for page in s.tree.pages {
+    s.page_of = Vec.filled(s.base.len(), 0u32)
+    for i in 0..s.tree.pages.len() {
+        let page = s.tree.pages[i]
         s.c.pages.push(page.num)
+        if page.num != 0 && s.page_of[page.num.to_u64()] == 0 {
+            s.page_of[page.num.to_u64()] = i.to_u32() + 1
+        }
         if page.num != 0 {
             s.base[page.num.to_u64()] = NOT_COPIED
             s.is_tree[page.num.to_u64()] = true
@@ -194,6 +216,40 @@ priv fn Source.find_fields(mut s: Source) {
     }
 }
 
+/// Finds form fields in a document that has no form: some programs lose it and keep the fields on the pages. Beside
+/// documents that have one they belong into it.
+pub fn Source.find_strays(mut s: Source) {
+    if s.is_field.len() > 0 {
+        return
+    }
+    s.is_field = Vec.filled(s.base.len(), false)
+    for i in 0..s.tree.pages.len() {
+        let info = s.tree.pages[i]
+        for note in s.annotations(info) {
+            let scanned = s.doc.scanned
+            let mark = s.doc.pass_by()
+            let current = s.doc.resolve(note.0)
+            let num = note.1.to_u64()
+            if num != 0 && num < s.is_field.len() && s.doc.objs.is_name(s.doc.get(current, "Subtype"), "Widget") {
+                for _ in 0..MOST_TREE_DEPTH {
+                    if s.is_field[num] || s.is_tree[num] {
+                        break
+                    }
+                    s.is_field[num] = true
+                    let parent = s.doc.objs.node(s.doc.objs.lookup(current, "Parent"))
+                    if parent.kind != .Ref || parent.a.to_u64() >= s.is_field.len() {
+                        s.roots.push(num.to_u32())
+                        break
+                    }
+                    num = parent.a.to_u64()
+                    current = s.doc.load(num)
+                }
+            }
+            s.doc.let_go(mark, scanned)
+        }
+    }
+}
+
 /// Makes ready for a new file, or for the same document once more in the same file: then its streams are there already and
 /// everything else is copied again.
 pub fn Source.begin(mut s: Source, again: bool) {
@@ -243,19 +299,46 @@ pub fn Source.admit(mut s: Source, index: u64) {
     }
 }
 
+/// The first place at which the page `index` stands: a file can list one twice.
+pub fn Source.first_place(s: Source, index: u64) -> u64 {
+    let num = s.tree.pages[index].num.to_u64()
+    if num != 0 { s.page_of[num].to_u64() - 1 } else { index }
+}
+
+/// The page, from 1, that a destination of the document leads to; 0 when it leads to none.
+pub fn Source.page_at(mut s: Source, value: u32) -> u32 {
+    let place = s.doc.resolve(value)
+    if s.doc.objs.kind(place) == .Name || s.doc.objs.kind(place) == .Text {
+        s.read_places()
+        let .Some(i) = s.c.named(s.doc, place) else { return 0 }
+        place = s.doc.resolve(s.c.places[i].place)
+    }
+    if s.doc.objs.kind(place) == .Dict {
+        place = s.doc.get(place, "D")
+    }
+    let node = s.doc.objs.node(s.doc.objs.item(place, 0))
+    if node.kind == .Int && node.v < s.tree.pages.len() {
+        return node.v.to_u32() + 1
+    }
+    if node.kind == .Ref && node.a.to_u64() < s.page_of.len() { s.page_of[node.a.to_u64()] } else { 0 }
+}
+
 /// The pairs of a name tree or a number tree (`kind` is `Names` or `Nums`), as handles, unresolved values second.
 pub fn Document.tree_pairs(mut doc: Document, root: u32, kind: str) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
-    let seen: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    if root == 0 {
+        return out
+    }
+    let seen: Map<u32, bool> = []
     let stack: Vec<(u32, u64)> = [(root, 0)]
     let nodes: u64 = 0
     while (try stack.pop()).ok() is .Some(top) {
         let node = doc.objs.node(top.0)
         if node.kind == .Ref {
-            if node.a.to_u64() >= seen.len() || seen[node.a.to_u64()] {
+            if seen.contains(node.a) {
                 continue
             }
-            seen[node.a.to_u64()] = true
+            seen.insert(node.a, true)
         }
         nodes += 1
         if nodes > MOST_TREE_NODES || out.len() > MOST_TREE_NODES || top.1 > MOST_TREE_DEPTH {
