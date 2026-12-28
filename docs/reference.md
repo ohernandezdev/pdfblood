@@ -517,7 +517,8 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
 works everywhere. `--allow DIR` lets in one
 more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
-refused and named: other folders, links that lead out of the folder, and the network, which is never used. The output never takes the
+refused and named: other folders, links that lead out of the folder, and the network, which is never used. So are all files
+of a page in a folder whose name is not UTF-8. The output never takes the
 place of a file that the page uses, not even with `--force`.
 
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,

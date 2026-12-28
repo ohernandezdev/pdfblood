@@ -6,6 +6,7 @@ expected pages and texts, and that broken arguments and refused files are told.
 """
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import signal
@@ -215,6 +216,28 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().strip()
         check("quotes", done.returncode == 0 and not done.stderr and text == "A „b ‚c‘“ «d» “e”", (done.returncode, text, done.stderr.decode()))
+        # a folder whose name is no UTF-8, where the system lets one be: its files are not looked for where the program runs
+        odd = folder / os.fsdecode(b"f\xffx")
+        try:
+            odd.mkdir()
+        except OSError:
+            odd = None
+        if odd:
+            for place in (odd, folder / "here"):
+                place.mkdir(exist_ok=True)
+                (place / "p.css").write_text("p::after{content:'%s'}" % ("own" if place == odd else "foreign"))
+                (place / "p.html").write_text("<link rel=stylesheet href=p.css><p>x")
+            shutil.copy(folder / "here" / "p.html", folder / "here" / os.fsdecode(b"n\xff.html"))
+            for page, more, shown in ((odd / "p.html", [], "x"), (odd / "p.html", ["--base", "."], "xforeign"), (os.fsdecode(b"n\xff.html"), [], "xforeign")):
+                done = subprocess.run([str(pathlib.Path(args.binary).resolve()), "from-html", str(page), "-o", str(folder / "o.pdf"), "--force", *more], capture_output=True, cwd=folder / "here", timeout=60)
+                text = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+                check(f"folder without a name {more}", text == shown and done.returncode == (6 if shown == "x" else 0) and (shown != "x" or "not UTF-8" in done.stderr.decode()), (done.returncode, text, done.stderr.decode()))
+            check("--base without a name", run(args.binary, "from-html", folder / "here" / "p.html", "--base", odd, "-o", folder / "o.pdf", "--force").returncode == 2, "exit status")
+        # text in drawings that runs to the left stays inside, and a raised word along a path is there
+        page = "<meta charset=utf-8><svg width=300 height=90><text x=290 y=20 direction=rtl>\u05e9\u05dc\u05d5\u05dd</text><path id=p d='M9 80H290'/><text><textPath href=#p>On <tspan dy=-9>raised</tspan> <tspan dy=9>back</tspan></textPath></text></svg>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        flat = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+        check("directions in drawings", done.returncode == 0 and not done.stderr and "\u05dc" in flat and sorted("Onraisedback") == sorted(c for c in flat if c < "\x80"), (flat, done.stderr.decode()))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)

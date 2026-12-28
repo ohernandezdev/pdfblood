@@ -166,6 +166,8 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
             let .Some(margin) = paper_margins(text) else { fail html_error("--margin takes one to four lengths, such as 20mm or '20mm 15mm'") }
             o.page.margin = margin
             o.page.fixed_margin = true
+        } else if (k == 4 || k == 5) && !value.view_of().is_valid_utf8() {
+            fail html_error("$arg takes a folder whose name is UTF-8")
         } else if k == 4 {
             base = text
         } else if k == 5 {
@@ -193,7 +195,22 @@ pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { Pdf
     if o.page.margin[0] + o.page.margin[2] >= o.page.height || o.page.margin[1] + o.page.margin[3] >= o.page.width {
         fail html_error("the margins leave no room on the paper")
     }
-    o.page.folder = if base.len() > 0 { base } else if o.file.is_dash() { "" } else { std.path.parent_in(std.path.host_flavor(), o.file.to_str() ?? "") ?? "" }
+    if base.len() > 0 {
+        o.page.folder = base
+    } else if !o.file.is_dash() {
+        // the name of the page itself does not matter
+        let raw = o.file.view_of()
+        let from = raw.len()
+        while from > 0 && !std.path.is_sep_in(std.path.host_flavor(), raw[from - 1]) {
+            from -= 1
+        }
+        if raw[0..from].is_valid_utf8() {
+            let any = std.text.from_utf8_lossy(if raw.is_valid_utf8() { raw } else { raw[0..from] })
+            o.page.folder = std.path.parent_in(std.path.host_flavor(), if raw.is_valid_utf8() { any } else { "${any}x" }) ?? ""
+        } else {
+            o.page.nameless = true
+        }
+    }
     o
 }
 

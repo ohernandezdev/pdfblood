@@ -1640,18 +1640,35 @@ priv fn unit(x: f32, y: f32) -> (f32, f32) {
 
 // ---------------------------------------------------------------- text
 
+/// A run that waits for the width of all that are anchored with it. `x` and `y` count from their start.
+@derive(Copy)
+priv struct SvgRun {
+    run: u32
+    x: f32
+    y: f32
+    color: u32
+    /// Its place in `SvgPen.rich` plus one, 0 for a single colour.
+    rich: u32
+    /// Its letters and gaps are made this much wider (`lengthAdjust`).
+    stretch: f32 = 1.0
+}
+
 /// Where the pen of an SVG text is, and the piece of it that is anchored together.
 priv struct SvgPen {
     x: f32 = 0.0
     y: f32 = 0.0
-    /// Runs since the last given place: run, place relative to the start, colour, and its place in `rich` plus one.
-    runs: Vec<(u32, f32, f32, u32, u32)> = []
+    /// Runs since the last given place, which are anchored together.
+    runs: Vec<SvgRun> = []
     /// Paint that more than one colour is needed for: lines, gradients and patterns.
     rich: Vec<SvgStyle> = []
     /// How often the runs were painted.
     flushed: u32 = 0
-    /// Letters and gaps are made this much wider (`lengthAdjust`).
-    stretch: f32 = 1.0
+    /// How far `dy` has moved the letters since the start of the runs. Like `dx`, it does not begin a new piece to be anchored.
+    lift: f32 = 0.0
+    /// The text runs to the left from where it begins.
+    rtl: bool = false
+    /// The runs go along a path, where no other places count.
+    along: bool = false
     /// Degrees by which the runs are turned round where they begin (`rotate`).
     turn: f32 = 0.0
     width: f32 = 0.0
@@ -1667,21 +1684,17 @@ priv fn Painter.svg_text(mut p: Painter, doc: Doc, styles: Styles, images: Image
     p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
 }
 
+/// How much of the waiting runs stands before the place that anchors them.
+priv fn SvgPen.before(pen: SvgPen) -> f32 {
+    if pen.anchor == 1 { pen.width / 2.0 } else if (pen.anchor == 2) != pen.rtl { pen.width } else { 0.0 }
+}
+
 /// Paints the runs that wait for their common width.
 priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, mut pen: SvgPen, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
-    let width = pen.width * pen.stretch
-    let shift = if pen.anchor == 1 { width / 2.0 } else if pen.anchor == 2 { width } else { 0.0 }
     let outside = p.page_matrix
-    let x0 = pen.x - shift
-    if pen.stretch != 1.0 {
-        p.end_text()
-        p.ink.save()
-        let m = pdfblood.Matrix { a: pen.stretch.to_f64(), b: 0.0, c: 0.0, d: 1.0, e: x0.to_f64(), f: 0.0 }
-        p.ink.transform(m)
-        p.page_matrix = m.then(p.page_matrix)
-        x0 = 0.0
-    }
+    let x0 = pen.x - pen.before()
     let y0 = pen.y
+    let left = x0
     if pen.turn != 0.0 {
         p.end_text()
         p.ink.save()
@@ -1693,25 +1706,37 @@ priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Ima
         y0 = 0.0
     }
     for k in 0..pen.runs.len() {
-        let (run, x, y, color, rich) = pen.runs[k]
-        let r = pages.runs[run.to_u64()]
-        if rich == 0 {
-            p.glyphs(mut fonts, pages, x0 + x, y0 + y, r, r.first, r.last, color)
+        let one = pen.runs[k]
+        let r = pages.runs[one.run.to_u64()]
+        let x = x0 + one.x
+        let around = p.page_matrix
+        if one.stretch != 1.0 {
+            p.end_text()
+            p.ink.save()
+            let m = pdfblood.Matrix { a: one.stretch.to_f64(), b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: 0.0 }
+            p.ink.transform(m)
+            p.page_matrix = m.then(p.page_matrix)
+            x = 0.0
+        }
+        if one.rich == 0 {
+            p.glyphs(mut fonts, pages, x, y0 + one.y, r, r.first, r.last, one.color)
         } else {
-            p.rich_glyphs(doc, styles, images, loader, mut fonts, pages, x0 + x, y0 + y, r, r.first, r.last, pen.rich[(rich - 1).to_u64()], z, mut notes)
+            p.rich_glyphs(doc, styles, images, loader, mut fonts, pages, x, y0 + one.y, r, r.first, r.last, pen.rich[(one.rich - 1).to_u64()], z, mut notes)
+        }
+        if one.stretch != 1.0 {
+            p.end_text()
+            p.ink.restore()
+            p.page_matrix = around
         }
     }
     if pen.turn != 0.0 {
         p.end_text()
         p.ink.restore()
     }
-    if pen.stretch != 1.0 {
-        p.end_text()
-        p.ink.restore()
-    }
     p.page_matrix = outside
-    pen.stretch = 1.0
-    pen.x += width - shift
+    pen.x = if pen.rtl { left } else { left + pen.width }
+    pen.y += pen.lift
+    pen.lift = 0.0
     pen.width = 0.0
     pen.runs.clear()
     pen.flushed += 1
@@ -1773,15 +1798,26 @@ priv fn SvgPen.fit(mut pen: SvgPen, mut pages: Pages, first: u64, before: f32, w
     if !(own > 0.0) || !(want > 0.0) {
         return
     }
+    // where the piece begins, and in a text to the left what is on its right moves along
+    let base = if pen.rtl { 0.0 } else { before }
+    let grown = want - own
     if stretches {
-        if first == 0 {
-            pen.stretch = want / own
+        let by = want / own
+        if pen.rtl {
+            for k in 0..first {
+                pen.runs[k].x += grown
+            }
         }
+        for k in first..pen.runs.len() {
+            pen.runs[k].x = base + (pen.runs[k].x - base) * by
+            pen.runs[k].stretch *= by
+        }
+        pen.width = before + want
         return
     }
     let gaps: u64 = 0
     for k in first..pen.runs.len() {
-        let r = pages.runs[pen.runs[k].0.to_u64()]
+        let r = pages.runs[pen.runs[k].run.to_u64()]
         for g in r.first.to_u64()..r.last.to_u64() {
             gaps += if pages.glyphs[g].advance != 0.0 { 1 } else { 0 }
         }
@@ -1789,12 +1825,23 @@ priv fn SvgPen.fit(mut pen: SvgPen, mut pages: Pages, first: u64, before: f32, w
     if gaps < 2 {
         return
     }
+    if pen.rtl {
+        for k in 0..first {
+            pen.runs[k].x += grown
+        }
+    }
     // not behind the last one
-    let more = (want - own) / (gaps - 1).to_f32()
+    let more = grown / (gaps - 1).to_f32()
     let moved: f32 = 0.0
+    // from left to right, which is not the order they came in when the text runs to the left
+    let order: Vec<u64> = []
     for k in first..pen.runs.len() {
-        pen.runs[k].1 += moved
-        let r = pages.runs[pen.runs[k].0.to_u64()]
+        order.push(k)
+    }
+    order.sort_by { a, b => pdfblood.order_of_values(pen.runs[a].x.to_f64(), pen.runs[b].x.to_f64()) }
+    for k in order {
+        pen.runs[k].x += moved
+        let r = pages.runs[pen.runs[k].run.to_u64()]
         for g in r.first.to_u64()..r.last.to_u64() {
             if pages.glyphs[g].advance != 0.0 {
                 pages.glyphs[g].advance += more
@@ -1810,12 +1857,12 @@ priv fn Painter.flush_along(mut p: Painter, doc: Doc, styles: Styles, images: Im
     p.svg_left -= std.num.min(p.svg_left, along.ops.len())
     let line = Flat.of(along)
     let total = line.total()
-    let from = start - if pen.anchor == 1 { pen.width / 2.0 } else if pen.anchor == 2 { pen.width } else { 0.0 }
+    let from = start - pen.before()
     let off = false
     for k in 0..pen.runs.len() {
-        let (run, x, y, color, rich) = pen.runs[k]
-        let r = pages.runs[run.to_u64()]
-        let at = from + x
+        let one = pen.runs[k]
+        let r = pages.runs[one.run.to_u64()]
+        let at = from + one.x
         let i: u32 = 0
         while i < r.last - r.first {
             // a letter with its marks
@@ -1832,24 +1879,26 @@ priv fn Painter.flush_along(mut p: Painter, doc: Doc, styles: Styles, images: Im
                 j += 1
             }
             let (a, b) = if rtl { (r.last - j, r.last - i) } else { (r.first + i, r.first + j) }
-            let mid = at + w / 2.0
-            at += w
+            let wide = w * one.stretch
+            let mid = at + wide / 2.0
+            at += wide
             i = j
             if mid < 0.0 || mid > total {
                 off = off || pages.glyphs[place.to_u64()].flags & (GLYPH_BLANK | GLYPH_SPACE) == 0
                 continue
             }
             let (px, py, ux, uy) = line.point(mid)
-            let m = pdfblood.Matrix { a: ux.to_f64(), b: uy.to_f64(), c: 0.0 - uy.to_f64(), d: ux.to_f64(), e: px.to_f64(), f: py.to_f64() }
+            let by = one.stretch.to_f64()
+            let m = pdfblood.Matrix { a: ux.to_f64() * by, b: uy.to_f64() * by, c: 0.0 - uy.to_f64(), d: ux.to_f64(), e: px.to_f64(), f: py.to_f64() }
             let outside = p.page_matrix
             p.end_text()
             p.ink.save()
             p.ink.transform(m)
             p.page_matrix = m.then(p.page_matrix)
-            if rich == 0 {
-                p.glyphs(mut fonts, pages, 0.0 - w / 2.0, y, r, a, b, color)
+            if one.rich == 0 {
+                p.glyphs(mut fonts, pages, 0.0 - w / 2.0, one.y, r, a, b, one.color)
             } else {
-                p.rich_glyphs(doc, styles, images, loader, mut fonts, pages, 0.0 - w / 2.0, y, r, a, b, pen.rich[(rich - 1).to_u64()], SvgSpace { out: m.then(z.out), ..z }, mut notes)
+                p.rich_glyphs(doc, styles, images, loader, mut fonts, pages, 0.0 - w / 2.0, one.y, r, a, b, pen.rich[(one.rich - 1).to_u64()], SvgSpace { out: m.then(z.out), ..z }, mut notes)
             }
             p.end_text()
             p.ink.restore()
@@ -1862,6 +1911,7 @@ priv fn Painter.flush_along(mut p: Painter, doc: Doc, styles: Styles, images: Im
     let (px, py, _, _) = line.point(total)
     pen.x = px
     pen.y = py
+    pen.lift = 0.0
     pen.width = 0.0
     pen.runs.clear()
     pen.flushed += 1
@@ -1970,25 +2020,42 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     // so does a list of angles, of which the last goes on; an anchor needs the width of all first
     let angles = SvgReader { d: doc.attr(n, ATTR_ROTATE), at: 0 }
     let turned = doc.has_attr(n, ATTR_ROTATE) && doc.node(n).tag != TAG_TEXTPATH
+    if pen.along {
+        many = false
+        if turned || doc.has_attr(n, ATTR_X) {
+            turned = false
+            p.say(mut notes, "letters of a text along a path that have a place or a turn of their own stand where the others end")
+        }
+    }
     if turned && paint.anchor != 0 {
         turned = false
         p.say(mut notes, "letters in an SVG that are turned one by one stand upright where the text is not anchored at its start")
     }
-    if doc.has_attr(n, ATTR_X) || doc.has_attr(n, ATTR_Y) {
+    if !pen.along && (doc.has_attr(n, ATTR_X) || doc.has_attr(n, ATTR_Y)) {
         p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
         if !many {
             pen.x = svg_length(doc.attr(n, ATTR_X), z.w, size) ?? pen.x
             pen.y = svg_length(doc.attr(n, ATTR_Y), z.h, size) ?? pen.y
         }
     }
-    let dx = svg_length(doc.attr(n, ATTR_DX), z.w, size) ?? 0.0
-    let dy = svg_length(doc.attr(n, ATTR_DY), z.h, size) ?? 0.0
-    if dx != 0.0 || dy != 0.0 {
-        p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
-        pen.x += dx
-        pen.y += dy
-    }
+    // lists of steps, one before each character
+    let dxs = SvgReader { d: doc.attr(n, ATTR_DX), at: 0 }
+    let dys = SvgReader { d: doc.attr(n, ATTR_DY), at: 0 }
+    let steps = list_length(doc.attr(n, ATTR_DX)) > 1 || list_length(doc.attr(n, ATTR_DY)) > 1
+    let dx = if steps { 0.0 } else { svg_length(doc.attr(n, ATTR_DX), z.w, size) ?? 0.0 }
+    let dy = if steps { 0.0 } else { svg_length(doc.attr(n, ATTR_DY), z.h, size) ?? 0.0 }
     pen.anchor = paint.anchor
+    pen.rtl = styles.text(style).rtl
+    if dx != 0.0 {
+        if pen.runs.len() == 0 && !pen.along {
+            // before the first letter it moves the anchor itself
+            pen.x += dx
+        } else {
+            // to the right, whichever way the text runs
+            let _ = pen.push_on(if pen.rtl { 0.0 - dx } else { dx })
+        }
+    }
+    pen.lift += dy
     let color: u32 = match paint.fill {
         .None => 0
         .Color { color } => with_opacity(color, paint.fill_opacity)
@@ -2027,7 +2094,7 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
             if node.next == 0 && doc.node(n).tag == TAG_TEXT && text.len() > 0 && text[text.len() - 1] == ' ' {
                 text.truncate(text.len() - 1)
             }
-            if many || turned {
+            if many || turned || steps {
                 // each character at its own place, while there are places
                 let i: u64 = 0
                 while i < text.len() {
@@ -2035,12 +2102,19 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
                     while j < text.len() && text[j] & 0xc0 == 0x80 {
                         j += 1
                     }
-                    let x = xs.number()
-                    let y = ys.number()
+                    let x = if many { xs.number() } else { Option<f32>.None }
+                    let y = if many { ys.number() } else { Option<f32>.None }
                     if x is .Some(_) || y is .Some(_) {
                         p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
                         pen.x = x ?? pen.x
                         pen.y = y ?? pen.y
+                    }
+                    if steps {
+                        pen.lift += dys.number() ?? 0.0
+                        let by = dxs.number() ?? 0.0
+                        if by != 0.0 {
+                            let _ = pen.push_on(if pen.rtl { 0.0 - by } else { by })
+                        }
                     }
                     if turned {
                         p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
@@ -2063,7 +2137,9 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
                 continue
             }
             p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
+            pen.along = true
             p.text_node(doc, styles, images, loader, mut fonts, c, inner, mut pages, mut pen, mut notes)
+            pen.along = false
             if along is .Some(s) {
                 let whole = s.turned(svg_transform(doc.attr(target, ATTR_TRANSFORM)))
                 let start = svg_length(doc.attr(c, ATTR_STARTOFFSET), Flat.of(whole).total(), size) ?? 0.0
@@ -2131,11 +2207,32 @@ priv fn Painter.add_text(mut p: Painter, styles: Styles, mut fonts: Fonts, text:
     }
     let order: Vec<u32> = []
     visual_order(levels, mut order)
-    for o in order {
-        let r = first + o.to_u64()
-        pen.runs.push((r.to_u32(), pen.width, rise, color, rich))
+    // a text to the left puts each piece before the ones that are there
+    let own: f32 = 0.0
+    for r in first..pages.runs.len() {
         for g in pages.runs[r].first.to_u64()..pages.runs[r].last.to_u64() {
-            pen.width += pages.glyphs[g].advance
+            own += pages.glyphs[g].advance
         }
     }
+    let x = pen.push_on(own)
+    for o in order {
+        let r = first + o.to_u64()
+        pen.runs.push(SvgRun { run: r.to_u32(), x, y: rise + pen.lift, color, rich })
+        for g in pages.runs[r].first.to_u64()..pages.runs[r].last.to_u64() {
+            x += pages.glyphs[g].advance
+        }
+    }
+}
+
+/// Makes room for something `w` wide after what waits, which in a text to the left is on its left. Returns where the room begins.
+priv fn SvgPen.push_on(mut pen: SvgPen, w: f32) -> f32 {
+    let at = pen.width
+    if pen.rtl {
+        for k in 0..pen.runs.len() {
+            pen.runs[k].x += w
+        }
+        at = 0.0
+    }
+    pen.width += w
+    at
 }
