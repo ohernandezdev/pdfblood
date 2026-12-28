@@ -243,6 +243,27 @@ def writing(home: pathlib.Path) -> None:
     code, _, err = call(["split", "o?.pdf", "-o", "x"], folder)
     check("split takes no pattern for several", code == 2 and "several have a name like this" in err, (code, err))
 
+    # a junction is a link to a folder that anybody may make
+    (folder / "other").mkdir()
+    (folder / "other" / "mine.txt").write_text("mine")
+    grey = cli_test.stream(bytes(range(64)), b"/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray ")
+    (folder / "picture.pdf").write_bytes(cli_test.pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", cli_test.stream(b"9 0 0 9 0 0 cm /I Do"), grey]))
+    (folder / "pictures").mkdir()
+    for name in ("pictures\\p001-01.png", "to-other", "out-link.pdf"):
+        subprocess.run(["cmd", "/c", "mklink", "/J", name, "other"], cwd=folder, check=True, capture_output=True)
+    for more in ([], ["--force"]):
+        code, _, err = call(["images", "picture.pdf", "-o", "pictures", *more], folder)
+        check(f"a junction with the name of a picture {more}", code in (0, 1) and (code == 1 or more == ["--force"]) and os.listdir(folder / "other") == ["mine.txt"] and not left(folder / "pictures"), (code, err, os.listdir(folder / "other")))
+        print(f"junction in the place of a picture {more}: status {code}, {err.strip()[:100]}")
+        code, _, err = call([*turn, "out-link.pdf", *more], folder)
+        check(f"a junction with the name of the output {more}", code == 2 and "is a directory" in err and os.listdir(folder / "other") == ["mine.txt"], (code, err))
+    code, _, err = call(["images", "picture.pdf", "-o", "to-other"], folder)
+    check("pictures into a folder through a junction", code == 0 and sorted(os.listdir(folder / "other")) == ["mine.txt", "p001-01.png"], (code, err))
+    for name in ("to-other", "out-link.pdf"):
+        os.rmdir(folder / name)
+    if os.path.isjunction(folder / "pictures" / "p001-01.png"):
+        os.rmdir(folder / "pictures" / "p001-01.png")
+
     # a file that another program has open
     kernel32.CreateFileW.restype = ctypes.c_void_p
     for share, may in ((0, False), (1, False), (3, False), (7, True)):

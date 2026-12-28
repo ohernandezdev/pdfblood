@@ -168,7 +168,10 @@ class _FieldPlace(TypedDict):
 
 
 class FieldPlace(_FieldPlace, total=False):
+    """Of a radio button: the value that it stands for, and what the page says beside it."""
+
     value: str
+    words: str
 
 
 class _Field(TypedDict):
@@ -190,6 +193,7 @@ class Field(_Field, total=False):
     default: str
     hidden: bool
     scripts: bool
+    label_guessed: bool
 
 
 class Form(TypedDict):

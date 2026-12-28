@@ -12,6 +12,8 @@ pub const SPACE_TABLE: u8 = 4
 pub const SPACE_INKS: u8 = 5
 /// The amount of one ink that is black, or stands for all of them.
 pub const SPACE_BLACK: u8 = 6
+/// Grey or RGB told by exponents and a matrix (`CalGray`, `CalRGB`), where that is not about what sRGB is.
+pub const SPACE_TUNED: u8 = 7
 
 /// Spaces may be told in terms of others: an ink of an ink of a table does not exist.
 const MAX_SPACE_DEPTH: u64 = 4
@@ -27,6 +29,8 @@ pub struct Space {
     ranges: Vec<f64> = []
     /// Of a table: three bytes for each colour.
     table: Vec<u8> = []
+    /// Of a tuned space: the exponent of each part, and what a full part gives of red, green and blue light.
+    tune: Vec<f64> = []
     /// Of inks: the function, and the space of what it gives.
     ink: Vec<Function> = []
     other: Vec<Space> = []
@@ -49,10 +53,10 @@ pub fn read_space(mut doc: Document, h: u32, resources: u32, depth: u64) -> Opti
     let family = if doc.objs.kind(given) == .Array { doc.item(given, 0) } else { given }
     let name = doc.objs.bytes(family).to_vec()
     let n: [u8] = name.view_of()
-    if same_bytes(n, "DeviceGray") || same_bytes(n, "G") || same_bytes(n, "CalGray") {
+    if same_bytes(n, "DeviceGray") || same_bytes(n, "G") {
         return .Some(Space.plain(SPACE_GREY))
     }
-    if same_bytes(n, "DeviceRGB") || same_bytes(n, "RGB") || same_bytes(n, "CalRGB") {
+    if same_bytes(n, "DeviceRGB") || same_bytes(n, "RGB") {
         return .Some(Space.plain(SPACE_RGB))
     }
     if same_bytes(n, "DeviceCMYK") || same_bytes(n, "CMYK") || same_bytes(n, "CalCMYK") {
@@ -61,6 +65,9 @@ pub fn read_space(mut doc: Document, h: u32, resources: u32, depth: u64) -> Opti
     if doc.objs.kind(given) == .Name {
         let entry = resource(mut doc, resources, "ColorSpace", n)
         return if entry == 0 { .None } else { read_space(mut doc, entry, 0, depth + 1) }
+    }
+    if same_bytes(n, "CalGray") || same_bytes(n, "CalRGB") {
+        return .Some(tuned_space(mut doc, doc.item(given, 1), n.len() == 6))
     }
     if same_bytes(n, "Lab") {
         let s = Space.plain(SPACE_LAB)
@@ -115,6 +122,46 @@ priv fn numbers_of(mut doc: Document, h: u32, count: u64) -> Vec<f64> {
         out.push(v)
     }
     out
+}
+
+/// The white of screens, and how much red, green and blue light of sRGB is in X, Y and Z.
+const SCREEN_WHITE: [f64; 3] = [0.9505f64, 1.0, 1.089]
+const LIGHTS: [f64; 9] = [3.2404542f64, -1.5371385, -0.4985314, -0.969266, 1.8760108, 0.041556, 0.0556434, -0.2040259, 1.0572252]
+
+/// `CalGray` or `CalRGB` (ISO 32000 §8.6.5.2 and §8.6.5.3); a plain space when it says about the same as sRGB.
+priv fn tuned_space(mut doc: Document, dict: u32, colours: bool) -> Space {
+    let plain = Space.plain(if colours { SPACE_RGB } else { SPACE_GREY })
+    let parts = plain.parts
+    let s = Space { family: SPACE_TUNED, parts }
+    let powers = doc.get(dict, "Gamma")
+    let each = numbers_of(mut doc, powers, 3)
+    // half of full is 0.214 in sRGB
+    let usual = true
+    for k in 0..parts {
+        let power = std.f64.clamp(if !colours { doc.objs.number(powers) ?? 1.0 } else if each.len() == 3 { each[k] } else { 1.0 }, 0.01, 100.0)
+        usual = usual && power > 2.12 && power < 2.29
+        s.tune.push(power)
+    }
+    if colours {
+        let white = numbers_of(mut doc, doc.get(dict, "WhitePoint"), 3)
+        let matrix = numbers_of(mut doc, doc.get(dict, "Matrix"), 9)
+        if matrix.len() == 0 {
+            matrix = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        }
+        for part in 0u64..3 {
+            for light in 0u64..3 {
+                let v = 0.0
+                for k in 0u64..3 {
+                    // the white of the file is to be that of the screen
+                    let fit = if white.len() == 3 && white[k] > 0.01 { SCREEN_WHITE[k] / white[k] } else { 1.0 }
+                    v += LIGHTS[3 * light + k] * fit * matrix[3 * part + k]
+                }
+                usual = usual && std.f64.abs(v - (if part == light { 1.0 } else { 0.0 })) < 0.03
+                s.tune.push(v)
+            }
+        }
+    }
+    if usual { plain } else { s }
 }
 
 priv fn icc_space(mut doc: Document, stream: u32, resources: u32, depth: u64) -> Option<Space> {
@@ -262,6 +309,16 @@ pub fn Space.rgb(s: Space, v: [f64]) -> [u8; 3] {
     }
     if s.family == SPACE_CMYK {
         return inks_to_rgb(to_byte(v[0]), to_byte(v[1]), to_byte(v[2]), to_byte(v[3]))
+    }
+    if s.family == SPACE_TUNED {
+        let light: [f64; 3] = [0.0f64; 3]
+        for k in 0..s.parts {
+            let own = std.f64.pow(std.f64.clamp(v[k], 0.0, 1.0), s.tune[k])
+            for i in 0u64..3 {
+                light[i] += if s.parts == 1 { own } else { own * s.tune[3 + 3 * k + i] }
+            }
+        }
+        return [to_byte(shown_light(light[0])), to_byte(shown_light(light[1])), to_byte(shown_light(light[2]))]
     }
     if s.family == SPACE_LAB {
         return lab_to_rgb(v[0], v[1], v[2])

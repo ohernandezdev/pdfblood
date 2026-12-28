@@ -395,9 +395,14 @@ pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option
     }
     let said = Said {}
     let g = Gallery {}
+    let hidden: u64 = 0
     if selected is .Ok(pages) {
         for index in pages {
             g.page(mut doc, tree.pages[index], index)
+            if g.hidden > hidden {
+                said.add(index + 1, PageNote.new(g.hidden - hidden, "1 picture is on a layer that is switched off and was left out", "# pictures are on layers that are switched off and were left out"))
+                hidden = g.hidden
+            }
             if g.damaged {
                 status = 6
                 said.add(index + 1, PageNote.error(PdfError.new(.DamagedStream, "part of the page could not be read; pictures may be missing")))
@@ -407,9 +412,6 @@ pub fn run_images(move data: Vec<u8>, input: Input, o: Options, password: Option
                 said.add(index + 1, PageNote.error(PdfError.new(.LimitExceeded, "a limit was reached; pictures may be missing")))
             }
         }
-    }
-    if g.hidden > 0 {
-        said.add(1, PageNote.new(g.hidden, "1 picture is on a layer that is switched off and was left out", "# pictures are on layers that are switched off and were left out"))
     }
     let list = list_pictures(g, stem, count)
     fold_same(mut doc, g, mut list)
@@ -524,13 +526,23 @@ priv fn make_folder(folder: std.path.OsPath) -> Option<PdfError> needs { std.sys
     }
 }
 
+/// Writes a picture under its name in the directory. What has that name already is never written through: a link is replaced
+/// itself, whatever it leads to, and what is no file stays.
 priv fn save_picture(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>, temporary: std.path.OsPath, bytes: [u8]) needs { std.sys.Fs } fails { PdfError } {
-    let place = find_destination(path, replace, inputs)?
-    // where a link leads out of the directory, the file has to be made beside its end
-    if !place.direct && temporary.len() > 0 && std.path.OsPath.eq_bytes(place.target, path.view_of()) {
-        place.temporary = temporary.clone()
+    let shown = shown_path(path)
+    if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(found) {
+        if !(found.kind is .File) && !(found.kind is .Symlink) {
+            fail write_error("cannot write $shown: something that is no file has that name")
+        }
+        let own = inputs.any { i => i.inode == found.inode && i.dev == found.dev && i.inode_hi == found.inode_hi }
+        if own {
+            fail PdfError.new(.Usage, "$shown is also an input; pdfblood never changes a file it reads: give another directory")
+        }
+        if !replace {
+            fail PdfError.new(.OutputExists, "$shown exists; --force replaces it")
+        }
     }
-    save_bytes(place, bytes)?
+    save_bytes(Destination { target: path.clone(), temporary: temporary.clone(), replace, mode: 0o666 }, bytes)?
 }
 
 test "names of files are safe on every system" {
