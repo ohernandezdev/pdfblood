@@ -174,16 +174,19 @@ pub linear struct OutputFile {
     /// The first thing that went wrong; nothing is written after it.
     problem: Option<PdfError>
     written: u64
+    /// What is meant for standard output or a pipe, until the file is complete: nothing can be taken back from there, and a
+    /// file that turns out to be damaged is begun again.
+    held: Vec<u8>
 }
 
 pub fn OutputFile.create(place: Destination) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
     let copy = Destination { target: place.target.clone(), temporary: place.temporary.clone(), replace: place.replace, mode: place.mode, direct: place.direct, stdout: place.stdout }
     if place.stdout {
-        return OutputFile { fd: .None, place: copy, problem: .None, written: 0 }
+        return OutputFile { fd: .None, place: copy, problem: .None, written: 0, held: [] }
     }
     let opened = try std.sys.Fs.open_mode_os(reachable(if place.direct { place.target } else { place.temporary }), if place.direct { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew }, place.mode)
     match move opened {
-        .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0 }
+        .Ok(fd) => OutputFile { fd: .Some(move fd), place: copy, problem: .None, written: 0, held: [] }
         .Err(e) => fail write_problem(shown_path(place.target), e.kind)
     }
 }
@@ -206,8 +209,16 @@ pub fn OutputFile.take_from(mut file: OutputFile, mut w: PdfWriter, source: [u8]
     }
 }
 
-/// Puts bytes out; why it could not, if so.
-priv fn OutputFile.put_bytes(file: OutputFile, part: [u8]) -> Option<std.sys.IoKind> needs { std.sys.Fs, std.sys.Stdio } {
+/// Puts bytes out, or behind those that are held; why it could not, if so.
+priv fn OutputFile.put_bytes(file: OutputFile, mut held: Vec<u8>, part: [u8]) -> Option<std.sys.IoKind> needs { std.sys.Fs, std.sys.Stdio } {
+    if file.place.direct {
+        held.push_bytes(part)
+        return .None
+    }
+    file.put_out(part)
+}
+
+priv fn OutputFile.put_out(file: OutputFile, part: [u8]) -> Option<std.sys.IoKind> needs { std.sys.Fs, std.sys.Stdio } {
     if part.len() == 0 {
         return .None
     }
@@ -225,21 +236,23 @@ priv fn OutputFile.write(mut file: OutputFile, mut w: PdfWriter, source: [u8], g
     let failed: Option<std.sys.IoKind> = .None
     let changed = false
     let start = w.passed
+    let held = std.mem.take(mut file.held)
     let _ = w.hand_on() { bytes, from, len, digest =>
         if len == 0 {
-            failed = file.put_bytes(bytes)
+            failed = file.put_bytes(mut held, bytes)
         } else if is_missing(gaps, from, len) {
             changed = !(far is .Some(f) && f.pass_on(from, len) { part =>
                 digest.update(part)
-                failed = file.put_bytes(part)
+                failed = file.put_bytes(mut held, part)
                 failed is .None
             })
         } else {
             digest.update(source[from..from + len])
-            failed = file.put_bytes(source[from..from + len])
+            failed = file.put_bytes(mut held, source[from..from + len])
         }
         failed is .None && !changed
     }
+    file.held = held
     file.written += w.passed - start
     if failed is .Some(kind) {
         file.problem = .Some(write_problem(if file.place.stdout { "the output" } else { shown_path(file.place.target) }, kind))
@@ -280,7 +293,10 @@ priv fn FarFile.pass_on(f: FarFile, start: u64, len: u64, put_out: ([u8]) -> boo
 pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let none: Vec<(u64, u64)> = []
     file.write(mut w, source, none, .None)
-    let OutputFile { fd, place, problem, written } = move file
+    if file.problem is .None && file.put_out(file.held.view_of()) is .Some(kind) {
+        file.problem = .Some(write_problem(if file.place.stdout { "the output" } else { shown_path(file.place.target) }, kind))
+    }
+    let OutputFile { fd, place, problem, written, held: _ } = move file
     let trouble = move problem
     let shown = shown_path(place.target)
     match move fd {
@@ -330,7 +346,7 @@ priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> need
 
 /// Gives up: nothing is left of the file, and what stood in its place stays.
 pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
-    let OutputFile { fd, place, problem: _, written: _ } = move file
+    let OutputFile { fd, place, problem: _, written: _, held: _ } = move file
     match move fd {
         .Some(open) => {
             let closed = try std.sys.Fs.close(move open)
