@@ -811,15 +811,15 @@ pub fn Layout.paint_row_edges(mut l: Layout, mut p: PagePainter, s: Styles, plan
             }
             while c < columns {
                 let n = l.lines_across[base + if rtl { columns - 1 - c } else { c }]
-                if n.width != e.width || n.style != e.style || n.color != e.color {
+                if n.width != e.width || n.style != e.style || n.color != e.color || l.corner(plan, columns, r, c, rtl, pass == 1, e.width.to_f64()) < 0.0 {
                     break
                 }
                 c += 1
             }
             let line = if pass == 0 { y } else { y + h }
-            // over the corners, so that lines meet
-            let x0 = xs[from] - l.corner(plan, columns, r, from, rtl)
-            let x1 = xs[c] + l.corner(plan, columns, r, c, rtl)
+            // over the corners, so that lines meet; but one that comes down past it and is wider lies on top
+            let x0 = xs[from] - l.corner(plan, columns, r, from, rtl, pass == 1, e.width.to_f64())
+            let x1 = xs[c] + l.corner(plan, columns, r, c, rtl, pass == 1, e.width.to_f64())
             let page = l.page_of(mut p, s, at, line - if pass == 1 { CLOSE * 4.0 } else { 0.0 })
             let o = l.origin(mut p, s, page)
             let ly = line - (if p.page >= 0 { 0.0 } else { o.top }) + o.y
@@ -828,10 +828,16 @@ pub fn Layout.paint_row_edges(mut l: Layout, mut p: PagePainter, s: Styles, plan
     }
 }
 
-/// Half the width of the line that comes down on the corner before column `c`.
-pub fn Layout.corner(l: Layout, plan: TablePlan, columns: u64, r: u64, c: u64, rtl: bool) -> f64 {
+/// How far a line of the width `width` above row `r`, or `under` it, goes over the corner before column `c`: half the width of the line
+/// that comes down there, or as much less when that one goes on and is wider.
+pub fn Layout.corner(l: Layout, plan: TablePlan, columns: u64, r: u64, c: u64, rtl: bool, under: bool, width: f64) -> f64 {
     let at = plan.down.to_u64() + r * (columns + 1) + if rtl { columns - c } else { c }
     let here = l.half_down(at)
+    let beyond = if under { if r + 1 < (plan.row_to - plan.row_from).to_u64() { l.half_down(at + columns + 1) } else { 0.0 } } else if r > 0 { l.half_down(at - columns - 1) } else { 0.0 }
+    let through = std.f64.min(here, beyond)
+    if through * 2.0 > width + CLOSE {
+        return 0.0 - through
+    }
     if r > 0 { std.f64.max(here, l.half_down(at - columns - 1)) } else { here }
 }
 
