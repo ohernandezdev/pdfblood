@@ -392,7 +392,7 @@ A character belongs to a link when its middle lies in the area. Of letters and f
 areas cut letters off; the number of a note beside a word is told from it.
 
 Compared with pikepdf on 152,000 links of 2,552 public files, the kinds, targets and pages are the same but where pdfblood gives more (what buttons do when they are pressed) or reads
-an address by the rules (a base address, old letters). The text under 21,000 links is that of MuPDF in 98.7 %, not counting blanks, dots and up to six letters of a word that the area cuts.
+an address by the rules (a base address, old letters). The text under 21,000 links is that of MuPDF in 98.8 %, not counting blanks, dots and up to six letters of a word that the area cuts.
 
 ## images
 
