@@ -67,7 +67,7 @@ def one(job):
             if qpdf:
                 q = subprocess.run([qpdf, "--check", out], capture_output=True, timeout=LIMIT)
                 # a form whose fields lead to each other or to something else does so in the new file too
-                own = [w for w in q.stderr.splitlines() if b"WARNING" in w and b"while traversing /AcroForm" not in w]
+                own = [w for w in q.stderr.splitlines() if b"WARNING" in w and b"while traversing /AcroForm" not in w and b"not reachable from /AcroForm" not in w]
                 if q.returncode not in (0, 3) or own:
                     trouble = f"qpdf: {q.stderr[-200:]}"
     except subprocess.TimeoutExpired:

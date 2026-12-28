@@ -63,6 +63,13 @@ python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much 
 python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
 ```
 
+`src/redact.blood` does the same for `redact`. Whatever it writes anew it writes key by key: what is not known does not come along.
+
+```sh
+python3 tools/redact_test.py                         # a name in every place that is known, and twins: another name has to give the same bytes
+python3 tools/redact_fuzz.py --cases 1500            # damaged files; --qpdf PATH checks the results with qpdf too
+```
+
 ## HTML and CSS
 
 ```sh

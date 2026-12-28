@@ -35,6 +35,12 @@ The picture decoders are tested sample by sample: `tests/pictures` holds small p
 they must give, which are the picture that went in or what libjpeg-turbo and OpenJPEG make of the file.
 `tools/gen_decoder_cases.py` writes them, and with `--check` compares them with pdfium.
 
+## Redaction
+
+`redact` writes only after it has read its own output again and found nothing of what was removed: in the text of the pages, in every string and name, and in the bytes of every stream and of the file, also backwards, as hexadecimal
+figures and in UTF-16. Else it ends with status 4 and leaves no file. Content that cannot be read is left out, not copied, and status 6 says so. `tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
+file that is not whole, when the name is still in it, and when a message says it.
+
 ## Pages of HTML
 
 `from-html` treats a page, its style sheets, fonts and pictures as hostile too. No script runs and the network is never used. Files

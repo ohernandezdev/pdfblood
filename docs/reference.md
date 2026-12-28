@@ -14,6 +14,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [images](#images)
 - [form](#form)
 - [pii](#pii)
+- [redact](#redact)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 - [from-html](#from-html)
 
@@ -66,6 +67,7 @@ pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--
 pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -499,6 +501,75 @@ and `unread` in `result`, and one with `"page": null` for the rest of the file. 
 **How well it works.** On 200 made documents with 8,760 invented values in tables, forms, sentences and boxes, whose random part was not looked at before, 99.3 % were found under their type: those with a check digit
 at 98.6 % or more, names after a label at 95.3 %, the others at 97 % or more. The labels and layouts were made by the author of the rules, so other documents will do worse. In 4,756 pages of public documents one number with a check digit was
 false, and about one name in 80 pages (counted by eye). `tools/pii_make.py` makes such documents and counts.
+
+## redact
+
+```sh
+pdfblood redact chart.pdf --text-file names.txt -o clean.pdf           # one name or other text on each line; - is standard input
+pdfblood redact filing.pdf --profile court -o clean.pdf                # what pdfblood pii finds, as far as Rule 5.2 wants it gone
+pdfblood redact chart.pdf --types ssn,phone --mark label -o clean.pdf  # marks read [SSN] and [PHONE]
+pdfblood redact scan.pdf --area 1:72,90,300,110 -o clean.pdf           # all in a box, pixels of pictures too
+pdfblood redact chart.pdf --profile hipaa --dry-run                    # how many marks, on which pages; nothing is written
+```
+
+Writes a new file without what is named. The text itself goes, not only its look: the letters leave the content of the page, and the same text goes from everywhere else in
+the file. The new file is then read again and searched. If anything of what was to go is still there, nothing is written and the status is 4. The original is
+never changed. Everything happens on this computer: no network, no log, and no temporary file but the finished output on its way to its name.
+
+**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures.
+
+To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
+
+```sh
+pdfblood pii chart.pdf --profile hipaa --json > finds.json
+pdfblood redact chart.pdf --from finds.json -o clean.pdf
+```
+
+**Options**
+
+| | |
+|---|---|
+| `--text-file FILE` | texts to remove, one on each line |
+| `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
+| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
+| `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
+| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
+| `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
+| `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
+| `--keep-places` | nothing else on the page moves; see below |
+| `--dry-run` | says what would go, and writes nothing |
+
+**What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
+a page, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
+whole: `Roe` does not touch `Monroe`. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
+`Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
+
+**What goes besides**
+
+- *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text;
+  `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture, its mask and thumbnail; the others stay as they were, in a JPEG too.
+- *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box over a field takes its value, and one over a tick the tick.
+- *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, links to other files, older versions of the file, and objects that nothing
+  uses. All that was there is named on standard error. Encryption goes as well.
+- *In bookmarks, page labels and names of layers*: only the text; the rest of them stays.
+
+**What the rest could tell.** The place of the next word says how wide a removed name was, often enough to pick it out of a list ([Bland, Iyer and Levchenko, 2022](https://arxiv.org/abs/2206.02285)). So a line where something goes is set anew: marks have one of two widths that do
+not follow the text, or that of their label, and what follows moves up to them. Fonts keep only the letters that are still in use, under new numbers and without their old names, and what a font says of the
+height of its letters is that of the whole font. Two files that differ only in the name that was removed give the same bytes, in our tests with files made for it and in 15 of 18 pairs from common programs; in the others the order of drawing commands or a hundredth of a point differs.
+Three things still tell something, and pdfblood says so when they occur: with `--keep-places`, on scans and in slanted text the marks are as wide as the text was. How many marks there are and what the sentences around them say, nobody can hide.
+
+**What it cannot do**
+
+- Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
+- Text drawn as shapes, without letters, is not known as text. `--area` removes it.
+- Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6.
+- A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
+- The new file has no tags, so screen readers have less to go by.
+
+**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. Standard error and `notes` in `--json` say why. `--json` gives
+`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind) and `notes`. Neither has a value in it.
+
+**How it was tested.** @@TESTED@@
 
 ## merge, split, rotate, pages
 

@@ -515,6 +515,15 @@ def test_page_end():
     check("page end: twins", made[0] == made[1])
 
 
+def test_names():
+    """A name in the other order goes too, and counts as found; of a surname alone the user is told."""
+    page_doc("BT /H 12 Tf 72 700 Td (Roe, Jane) Tj 0 -40 Td (Mr. Roe and Janes Roe) Tj ET").write("names.pdf")
+    r = redact("names", "names.pdf", "names.out.pdf", "--text", A[0])
+    text = run("text", "names.out.pdf").stdout.decode()
+    check("names", "Jane\n" not in text and "Roe," not in text and "Mr. Roe and Janes Roe" in text, text)
+    check("names: what is said", b"nowhere" not in r.stderr and b"2 single words" in r.stderr, r.stderr)
+
+
 def test_area_fields():
     """A box over fields, notes and ticks takes what they hold, drawn or not."""
     m = page_doc("BT /H 12 Tf 72 745 Td (A form) Tj ET", more="/Annots[{a}{b}{c}{d}{e}]", catalog="/AcroForm<</Fields[{a}{b}{c}{e}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")

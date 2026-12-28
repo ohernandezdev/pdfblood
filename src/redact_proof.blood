@@ -251,6 +251,11 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
     p
 }
 
+@inline(never)
+priv fn not_searched() -> PdfError {
+    PdfError.new(.LimitExceeded, "nothing was written: the new file is more than is read, so nobody can say that the texts are gone from all of it")
+}
+
 /// Searches a finished file; its bytes come back in `data`. `own` are the streams that hold only words of ours, `content`
 /// those with drawings, `bare` boxes in which nothing may stand.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, content: Vec<u32>, bare: Vec<PageArea>, marked: Vec<PageArea>) -> ProofResult fails { PdfError } {
@@ -274,6 +279,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, co
         let page = read_page(mut doc, mut store, tree.pages[i])
         if page.failed is .Some(e) {
             fail e.clone()
+        }
+        if page.limit || doc.work_left == 0 {
+            fail not_searched()
         }
         let lines = line_runs(page.chars.view_of())
         let orders = page_orders(page.chars.view_of(), lines)
@@ -334,6 +342,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, co
         if doc.objs.kind(h) == .Stream && !own.contains(num.to_u32()) && !doc.objs.is_name(doc.get(h, "Type"), "XRef") && !doc.objs.is_name(doc.get(h, "Type"), "ObjStm") {
             let kind = doc.get(h, "Subtype")
             let read = doc.decode_stream(h, doc.limits.stream)
+            if read.status & DECODE_LIMIT != 0 {
+                fail not_searched()
+            }
             if texts.bytes.finds(read.data.view_of(), true, content.contains(num.to_u32())) {
                 out.found.push(if doc.objs.is_name(kind, "Image") { "a picture" } else { "a stream of the file" })
             }

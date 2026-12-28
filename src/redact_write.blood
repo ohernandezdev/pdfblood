@@ -37,6 +37,9 @@ pub struct Redactor {
     patterns: Map<u32, u32> = []
     states: Map<u32, StateUse> = []
     layers: Vec<(u32, u32)> = []
+    layer_at: Map<u32, u32> = []
+    /// Resources that were looked for, by dictionary, category and name.
+    found: Map<u64, u32> = []
     layer_sets: Map<u32, u32> = []
     /// By what is in a stream: two that are the same become one.
     same: Map<u64, u32> = []
@@ -139,6 +142,7 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.patterns.clear()
     r.states.clear()
     r.layers.clear()
+    r.layer_at.clear()
     r.layer_sets.clear()
     r.same.clear()
     r.font_queue.clear()
@@ -352,7 +356,7 @@ priv fn Redactor.copy_entries(mut r: Redactor, mut doc: Document, h: u32, named:
 
 /// A value of the resources by its name, copied and named anew. Where one resource is an object its number tells it apart.
 priv fn Redactor.plain_name(mut r: Redactor, mut doc: Document, resources: u32, kind: u64, name: [u8], mut names: NewNames, mut line: Vec<u8>) -> bool {
-    let entry = resource(mut doc, resources, NAME_KINDS[kind], name)
+    let entry = r.resource_of(mut doc, resources, NAME_KINDS[kind], name)
     if entry == 0 {
         return false
     }
@@ -395,7 +399,7 @@ pub fn Redactor.shading_name(mut r: Redactor, mut doc: Document, resources: u32,
 
 /// A pattern: a shading, or a drawing that repeats. `drawn` tells that it is the latter.
 pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>, mut drawn: bool) -> bool {
-    let entry = resource(mut doc, resources, "Pattern", name.view_of())
+    let entry = r.resource_of(mut doc, resources, "Pattern", name.view_of())
     let object = doc.resolve(entry)
     if doc.objs.dict_of(object) == 0 {
         return false
@@ -495,7 +499,7 @@ pub fn Redactor.group_entry(mut r: Redactor, mut doc: Document, dict: u32, mut o
 const STATE_KEYS: str = "LW LC LJ ML D RI OP op OPM BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM CA ca AIS TK UseBlackPtComp"
 
 pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>, mut size: Option<f64>, mut masks: bool) -> bool {
-    let entry = resource(mut doc, resources, "ExtGState", name.view_of())
+    let entry = r.resource_of(mut doc, resources, "ExtGState", name.view_of())
     let dict = doc.resolve(entry)
     if doc.objs.kind(dict) != .Dict {
         return false
@@ -580,16 +584,15 @@ pub fn Redactor.layer(mut r: Redactor, mut doc: Document, h: u32) -> u32 {
         return 0
     }
     if !doc.objs.is_name(doc.get(group, "Type"), "OCMD") {
-        for l in r.layers {
-            if l.0 == group {
-                return l.1
-            }
+        if r.layer_at.lookup(group) is .Some(known) {
+            return known
         }
         if r.layers.len() >= MAX_LAYERS {
             return 0
         }
         let number = r.w.reserve()
         r.layers.push((group, number))
+        r.layer_at.insert(group, number)
         let body: Vec<u8> = []
         put(mut body, "<</Type/OCG/Name")
         let name = text_string(doc.objs.bytes(doc.get(group, "Name")))
@@ -607,9 +610,13 @@ pub fn Redactor.layer(mut r: Redactor, mut doc: Document, h: u32) -> u32 {
     put(mut body, "<</Type/OCMD/OCGs[")
     let groups = doc.get(group, "OCGs")
     if doc.objs.kind(groups) == .Array {
-        for i in 0..std.num.min(doc.objs.array_len(groups), 10_000) {
+        // many sets can share one long list, and a list can say the same layer again and again
+        let count = std.num.min(doc.objs.array_len(groups), 10_000)
+        let said: Map<u32, bool> = []
+        for i in 0..(if doc.spend(count) { count } else { 0 }) {
             let one = r.layer(mut doc, doc.objs.item(groups, i))
-            if one != 0 {
+            if one != 0 && !said.contains(one) {
+                said.insert(one, true)
                 put_ref(mut body, one)
             }
         }
@@ -657,16 +664,22 @@ priv fn Redactor.layer_rule(mut r: Redactor, mut doc: Document, h: u32, depth: u
     out.push(']')
 }
 
-pub fn Redactor.layer_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
-    let entry = resource(mut doc, resources, "Properties", name.view_of())
-    let number = r.layer(mut doc, entry)
-    if number == 0 {
-        return false
+/// A resource by its name, looked for once: a stream can name the same one a million times, among as many others.
+@inline(never)
+pub fn Redactor.resource_of(mut r: Redactor, mut doc: Document, resources: u32, category: str, name: [u8]) -> u32 {
+    let key = std.hash.xxh64(name, resources.to_u64() << 8 | category.byte(0).to_u64() ^ category.len() << 4)
+    if r.found.lookup(key) is .Some(known) {
+        return known
     }
-    let value: Vec<u8> = []
-    put_ref(mut value, number)
-    names.put(NAME_LAYER, number.to_u64(), value.view_of(), mut line)
-    true
+    let h = resource(mut doc, resources, category, name)
+    r.found.insert(key, h)
+    h
+}
+
+/// The number of the layer that a stream names; 0 for anything else.
+pub fn Redactor.layer_named(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>) -> u32 {
+    let entry = r.resource_of(mut doc, resources, "Properties", name.view_of())
+    r.layer(mut doc, entry)
 }
 
 /// `/OC` of a form, picture or annotation.
@@ -748,7 +761,7 @@ pub fn Redactor.without_pieces(mut r: Redactor, text: str, pieces: Vec<TextPiece
 pub fn Redactor.actual_text(mut r: Redactor, mut doc: Document, resources: u32, t: Interpreter, value: Operand, data: [u8]) -> Option<str> {
     let dict: u32 = 0
     if value.kind == OPERAND_NAME {
-        let entry = resource(mut doc, resources, "Properties", t.name_at(value))
+        let entry = r.resource_of(mut doc, resources, "Properties", t.name_at(value))
         dict = doc.resolve(entry)
     } else if value.kind == OPERAND_OTHER && value.len > 0 {
         let parser = Parser.new(value.at.to_u64())

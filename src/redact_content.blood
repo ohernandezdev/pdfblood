@@ -161,6 +161,8 @@ priv struct SubPath {
 pub struct NewNames {
     /// By kind: the names in use, `F1`, with their values.
     lists: Vec<Vec<(u64, Vec<u8>)>> = []
+    /// By key and kind: the place in its list.
+    known: Map<u64, u64> = []
     /// Entries of the colour spaces that have names of the standard.
     spaces: Vec<u8> = []
 }
@@ -182,16 +184,11 @@ pub fn NewNames.put(mut n: NewNames, kind: u64, key: u64, value: [u8], mut out: 
     while n.lists.len() < 7 {
         n.lists.push([])
     }
-    let list = n.lists[kind]
-    let k = for i in 0..list.len() {
-        if list[i].0 == key {
-            break i
-        }
-    } else {
-        list.len()
-    }
-    if k == list.len() {
+    let both = key << 3 | kind
+    let k = n.known.lookup(both) ?? n.lists[kind].len()
+    if k == n.lists[kind].len() {
         n.lists[kind].push((key, value.to_vec()))
+        n.known.insert(both, k)
     }
     out.push('/')
     out.push(NAME_LETTERS.byte(kind))
@@ -231,6 +228,8 @@ pub struct Scribe {
     resources: u32
     levels: Vec<PenLevel> = []
     names: NewNames = NewNames {}
+    /// The layers by the names that the stream has for them: their numbers in the new file.
+    layers: Map<u64, u32> = []
     marks: Vec<OpenMark> = []
     /// Parts of `out` that are taken out at the end.
     cuts: Vec<(u64, u64)> = []
@@ -1469,10 +1468,18 @@ priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, t: I
         let value = t.operands[n - 1]
         let line: Vec<u8> = []
         if same_bytes(tag.view_of(), "OC") {
-            if value.kind == OPERAND_NAME && r.layer_name(mut doc, p.resources, t.name_at(value).to_vec(), mut p.names, mut line) {
-                mark.kept = true
-                line = (b"/OC").to_vec()
-                let _ = r.layer_name(mut doc, p.resources, t.name_at(value).to_vec(), mut p.names, mut line)
+            if value.kind == OPERAND_NAME {
+                // a stream can open the same layers thousands of times
+                let key = std.hash.xxh64(t.name_at(value), 7)
+                let number = p.layers.lookup(key) ?? r.layer_named(mut doc, p.resources, t.name_at(value).to_vec())
+                p.layers.insert(key, number)
+                if number != 0 {
+                    mark.kept = true
+                    put(mut line, "/OC")
+                    let ref: Vec<u8> = []
+                    put_ref(mut ref, number)
+                    p.names.put(NAME_LAYER, number.to_u64(), ref.view_of(), mut line)
+                }
             }
         } else if r.actual_text(mut doc, p.resources, t, value, data) is .Some(said) {
             if r.is_told(said) {
@@ -1525,7 +1532,7 @@ priv fn Scribe.close_mark(mut p: Scribe, k: u64) {
 
 /// `Do`: a picture, or a form, which is written with what this drawing of it changes.
 priv fn Scribe.draw(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, name: Vec<u8>, op: u32) {
-    let entry = resource(mut doc, p.resources, "XObject", name.view_of())
+    let entry = r.resource_of(mut doc, p.resources, "XObject", name.view_of())
     let object = doc.resolve(entry)
     if doc.objs.kind(object) != .Stream {
         return

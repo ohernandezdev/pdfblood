@@ -35,6 +35,13 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
 }
 
 @inline(never)
+/// When the work that a file may take is used up, lookups give up in many places, and nobody can say what is missing.
+priv fn Redactor.check_work(mut r: Redactor, doc: Document) {
+    if r.problem is .None && doc.work_left == 0 {
+        r.problem = .Some(PdfError.new(.LimitExceeded, "this file takes more work than is spent on it, so nobody can say what is in the rest"))
+    }
+}
+
 priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let data = std.bytes.Bytes.new()
     let input = Input { path: path.clone(), stdin: path.is_dash(), name: shown_path(path) }
@@ -98,6 +105,21 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             numbers.push(k)
         }
     }
+    // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
+    let turned: Vec<u64> = []
+    let given_texts = wanted.texts.len()
+    for k in 0..given_texts {
+        if last_first(query.texts[numbers[k]]) is .Some(other) {
+            let before = wanted.texts.len()
+            let bytes = std.bytes.of_str(other)
+            let _ = wanted.add(bytes.view_of(), word, query.keep_last ?? 0)
+            let _ = same.add(bytes.view_of(), word, 0)
+            if wanted.texts.len() > before {
+                turned.push(k)
+                removed.push(other)
+            }
+        }
+    }
     // texts are looked for by the search for personal data as well, which reads the pages in ways of its own
     let search = query.clone()
     if !what.personal {
@@ -120,6 +142,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         let found = find_personal(mut doc, tree, every, search)
         unsure = found.unsure
         for f in found.list {
+            if f.kind == PII_TEXT && f.sure < SURE_HIGH && !what.personal {
+                // a surname alone, which can be that of others: the user is told that it stands there
+                continue
+            }
             // a text can be spread over several fields, each of which is written by itself
             if f.kind == PII_TEXT {
                 let l = Letters {}
@@ -164,6 +190,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         outcomes.clear()
         maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
     }
+    maker.check_work(doc)
     if maker.problem is .Some(e) {
         fail e.clone()
     }
@@ -174,6 +201,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         maker.settle_fonts(mut doc, store)
         maker.begin_writing()
         maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
+        maker.check_work(doc)
         if maker.problem is .Some(e) {
             fail e.clone()
         }
@@ -194,6 +222,12 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if unsure > 0 && what.personal {
         r.tell_count("note", "", unsure, "less sure find was", "less sure finds were", " left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
     }
+    for k in 0..turned.len() {
+        spread[turned[k]] = spread[turned[k]] || spread[given_texts + k] || given_texts + k < maker.hits.len() && maker.hits[given_texts + k] > 0
+    }
+    if doc.is_encrypted() {
+        r.tell("note", "", "the file is encrypted; the output is not")
+    }
     r.tell_redaction(maker, proof, numbers, spread, marks, what)
     if what.dry_run {
         r.redaction(o, count, marks, 0, outcomes, kinds)
@@ -212,6 +246,30 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
         .Err(e) => fail e
     }
+}
+
+/// `Jane Roe` as `Roe Jane`, `Ana de la Cruz` as `Cruz Ana de la`; none for one word, for more than four, and for what has figures.
+priv fn last_first(text: str) -> Option<str> {
+    let words: Vec<str> = []
+    for part in text.split(" ") {
+        if part.len() > 0 {
+            words.push(part.clone())
+        }
+    }
+    if words.len() < 2 || words.len() > 4 {
+        return .None
+    }
+    for b in std.bytes.of_str(text) {
+        if is_digit(b) || b == ',' {
+            return .None
+        }
+    }
+    let out = words[words.len() - 1].clone()
+    for k in 0..words.len() - 1 {
+        out.push(" ")
+        out.push(words[k])
+    }
+    .Some(out)
 }
 
 @inline(never)
