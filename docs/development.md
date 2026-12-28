@@ -33,3 +33,20 @@ python3 tools/readme_test.py     # runs every example of the README and compares
 
 The examples of the README are run by `tools/readme_test.py`, which `scripts/check.sh` calls: if the output changes, the
 check fails until the README says what the program prints.
+
+## Layout of HTML
+
+The start of `src/layout_html.blood` names the files of the layout engine and what each does. Two suites check it, both without
+a browser and without fonts, as they set text in squares:
+
+```sh
+blood build pdfblood.layoutdump.main -o build/layout_dump
+python3 tools/html_layout.py               # every box and word of the cases in tests/html_layout, as Chromium places them
+python3 tools/html_wpt.py WPT              # reference tests of a checkout of the web-platform tests; needs numpy and Pillow
+blood build pdfblood.layoutprobe.main -o build/layout_probe
+build/layout_probe table 50000             # time and memory of documents made on the spot
+```
+
+A new case goes into one of the files of `tests/html_layout`; `tools/html_layout.py --record` asks Chromium for its places. Where
+we differ on purpose the reason stands in `KNOWN` in that tool. `tests/html_layout/wpt.txt` lists the web-platform tests, chosen by the
+rules in `tools/html_wpt.py --choose`.

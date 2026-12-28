@@ -440,6 +440,7 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
             draw_box(c, i)
         elif k == "text":
             x, base, size = i["x"], i["y"], i["size"]
+            wide = size if i["ahem"] else size / 2
             for g, adv in zip(i["glyphs"], i["advances"]):
                 if g not in (32, 160) and size > 0:
                     # a square of the font size; a letter that Ahem draws otherwise is drawn otherwise here too
@@ -453,9 +454,9 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
                             c.fill(x, top, x + size, low, i["color"])
                         else:
                             # other fonts: the letter matters, so each leaves a gap of its own
-                            a, z = x + size * (g % 7 + 1) / 9, x + size * (g % 7 + 2) / 9
+                            a, z = x + wide * (g % 7 + 1) / 9, x + wide * (g % 7 + 2) / 9
                             c.fill(x, top, a, low, i["color"])
-                            c.fill(z, top, x + size, low, i["color"])
+                            c.fill(z, top, x + wide, low, i["color"])
                             c.fill(a, top, z, base - size * (g % 5) / 8, i["color"])
                 x += adv
         elif k == "image":

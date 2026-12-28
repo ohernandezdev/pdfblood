@@ -165,6 +165,9 @@ pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
+    if !is_set(asked) && s.box(st).ratio > 0.0 {
+        asked = l.down_ratio(s, st, w, frame)
+    }
     let definite = is_set(asked) && (ask.firm || !is_set(ask.h))
     let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
     let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
@@ -400,7 +403,8 @@ pub fn Layout.item_ask(mut l: Layout, s: Styles, x: FlexItem, column: bool, room
     if x.cross <= 0.0 {
         w = l.column_item_width(s, x, room, false)
     }
-    Ask { room, tall, w, h: x.main }
+    // its height is firm only when that of the container is
+    Ask { room, tall, w, h: x.main, firm: is_set(tall) }
 }
 
 /// The width of an item of a column.
@@ -475,7 +479,15 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
             } else {
                 let least = l.content_widths(s, c).least
                 if kind == .Picture {
-                    least = l.picture_size(s, c, Ask { room, tall }, frame).w
+                    // the width that its shape gives to its height, else its own
+                    let h = l.asked_height(s, c, box.height, tall, frame)
+                    let ratio = l.ratio_of(s, c)
+                    if is_set(h) && ratio > 0.0 {
+                        least = std.f64.max(l.clamp_height(s, c, h, tall, frame) - frame.down(), 0.0) * ratio + frame.across()
+                    } else {
+                        let own = l.pictures[l.boxes[c.to_u64()].extra.to_u64()].width
+                        least = if own > 0.0 { own + frame.across() } else { l.picture_size(s, c, Ask { room, tall }, frame).w }
+                    }
                 }
                 let width = l.asked_width(s, c, box.width, room, frame)
                 if is_set(width) && kind != .Table {
