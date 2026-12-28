@@ -72,6 +72,8 @@ pub struct FormField {
     nodes: Vec<(u32, u32)>
     widgets: Vec<Widget> = []
     values: Vec<str> = []
+    /// Of a combo box or list: which options these are.
+    picked: Vec<u64> = []
     standard: str = ""
     longest: Option<u64> = Option.None
     /// What a choice stores, and what it shows for it.
@@ -364,10 +366,39 @@ priv fn Form.take(mut form: Form, mut doc: Document, name: str, dict: u32, num: 
             f.options.push((text.clone(), text))
         }
     }
+    if f.options.len() > 0 {
+        f.pick(mut doc, dict)
+    }
     let index = form.fields.len()
     form.by_name.insert(name.clone(), index)
     form.fields.push(move f)
     index
+}
+
+/// Finds the options that are chosen. Several can stand for the same value; then `/I` tells which it is.
+priv fn FormField.pick(mut f: FormField, mut doc: Document, dict: u32) {
+    let told = doc.get(dict, "I")
+    let good = f.values.len() > 0 && doc.objs.array_len(told) == f.values.len()
+    for i in 0..std.num.min(doc.objs.array_len(told), f.values.len()) {
+        let at = doc.objs.int(doc.item(told, i)) ?? -1
+        if at < 0 || at.to_u64() >= f.options.len() || !f.values.contains(f.options[at.to_u64()].0) {
+            good = false
+            break
+        }
+        f.picked.push(at.to_u64())
+    }
+    if good {
+        return
+    }
+    f.picked = []
+    for v in f.values {
+        for i in 0..f.options.len() {
+            if f.options[i].0 == v {
+                f.picked.push(i)
+                break
+            }
+        }
+    }
 }
 
 /// White space of any kind as one blank.
@@ -423,7 +454,8 @@ priv fn Form.show(mut form: Form, mut doc: Document, index: u64, h: u32, page_of
             if !same_bytes(state, "Off") {
                 w.states.push(state.to_vec())
                 let shown = doc.resolve(doc.objs.dict_value(normal, i))
-                w.undrawn = w.undrawn || doc.objs.kind(shown) != .Stream
+                // a drawing that does not say how large it is shows nowhere
+                w.undrawn = w.undrawn || doc.objs.kind(shown) != .Stream || doc.objs.lookup(shown, "BBox") == 0
             }
         }
     }

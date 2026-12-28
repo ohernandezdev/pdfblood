@@ -144,6 +144,26 @@ def main() -> int:
     lines = call(str(evil)).stdout.splitlines()
     check("a line break in a name", (len(lines), any(line.startswith("next:") for line in lines)), (11, False))
 
+    # viewers are asked to draw all fields, and the box that is on has an old drawing: they show the sign 8, not that
+    stale = WORK / "stale.pdf"
+    stale.write_bytes(make(acro="/NeedAppearances true").replace(b"/T (agree) /AS /Off", b"/T (agree) /V /On /MK << /CA (8) >> /AS /On"))
+    call(str(stale), "--set", "name=Ada", "-o", str(WORK / "stale-filled.pdf"))
+    drawn = content_of(WORK / "stale-filled.pdf")
+    check("a field that was not named keeps its look", ("/NeedAppearances true" in drawn, "0 0 10 10 re f" in drawn, "(8) Tj" in drawn), (True, True, False))
+    call(str(stale), "--set", "name=Ada", "--flatten", "-o", str(WORK / "stale-flat.pdf"))
+    drawn = content_of(WORK / "stale-flat.pdf")
+    check("and on the page it has the sign that viewers show", ("0 0 10 10 re f" in drawn, "(8) Tj" in drawn), (False, True))
+    call(str(stale), "--set", "agree=Off", "--flatten", "-o", str(WORK / "stale-off.pdf"))
+    drawn = content_of(WORK / "stale-off.pdf")
+    check("one that was switched off shows nothing", (len(re.findall(r"/PbF\d+ Do", drawn)) > 5, drawn.count("0 0 10 10 re f")), (True, 0))
+
+    # two options stand for one value, and /I says which is meant
+    twice = WORK / "twice.pdf"
+    twice.write_bytes(make().replace(b"/T (country) /Opt [[(es) (Spain)] [(no) (Norway)]]", b"/T (country) /V (no) /I [2] /Opt [[(es) (Spain)] [(no) (Norway)] [(no) (Svalbard)]]"))
+    call(str(twice), "--flatten", "-o", str(WORK / "twice-flat.pdf"))
+    drawn = content_of(WORK / "twice-flat.pdf")
+    check("the option that is meant", ("Svalbard" in drawn, "Norway" in drawn), (True, False))
+
     xfa = WORK / "xfa.pdf"
     xfa.write_bytes(make(acro="/XFA [(template) 4 0 R] /NeedAppearances true"))
     r = call(str(xfa), "--set", "name=Ada", "-o", str(WORK / "no-xfa.pdf"))

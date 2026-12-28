@@ -31,7 +31,8 @@ pub struct Filler {
     clipped: Vec<str> = []
     scripted: Vec<str> = []
     touched: Vec<str> = []
-    kept_anew: bool = false
+    /// Values that no font at hand can draw were left as the file shows them.
+    kept_old: bool = false
     not_flat: u64 = 0
 }
 
@@ -641,39 +642,40 @@ priv fn Filler.given_one(mut l: Filler, text: str) -> u64 {
 /// over what the fields show.
 pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree) {
     let left = false
-    if form.anew || l.flatten {
-        // viewers would draw these themselves, each in its own way
+    if l.flatten {
+        // what the file has drawn for its fields becomes part of the page. Where it has nothing, or asks viewers to draw all
+        // fields from their values because its own drawings are old, that is done here
         for f in form.fields {
-            if f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_OTHER || l.touched.contains(f.name) {
+            if f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_OTHER {
                 continue
             }
             if f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO {
-                l.draw_missing_switches(mut doc, f)
+                l.draw_switches(mut doc, f, form.anew)
+                continue
+            }
+            if l.touched.contains(f.name) {
                 continue
             }
             let blank = f.values.len() == 0 || f.values[0].len() == 0
             let bare = f.widgets.all { w => doc.objs.dict_len(doc.objs.lookup(w.dict, "MK")) == 0 && doc.objs.node(doc.objs.lookup(w.dict, "MK")).kind != .Ref }
-            if blank && bare {
+            if blank && bare && !form.anew {
                 // there is nothing to see of it
                 continue
             }
             if f.kind == FIELD_LIST {
-                left = l.draw_missing_list(mut doc, form, f) || left
+                left = l.draw_missing_list(mut doc, form, f, !form.anew) || left
                 continue
             }
             let text = if blank { "" } else { f.values[0].clone() }
-            for o in f.options {
-                if f.kind == FIELD_COMBO && !blank && o.0 == f.values[0] {
-                    text = o.1.clone()
-                    break
-                }
+            if f.kind == FIELD_COMBO && !blank && f.picked.len() > 0 {
+                text = f.options[f.picked[0]].1.clone()
             }
-            if l.show_text(mut doc, form, f, text, true) is .Some(_) {
+            if l.show_text(mut doc, form, f, text, !form.anew) is .Some(_) {
                 left = true
             }
         }
     }
-    l.kept_anew = left
+    l.kept_old = left
     if l.given is .Some(g) && l.kept_font(FONT_GIVEN) is .Some(k) {
         if l.fonts[k].1 is .Some(f) {
             g.write(mut l.w, f)
@@ -682,7 +684,7 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
     if l.flatten {
         l.flatten_pages(mut doc, form, tree)
     } else if l.changed > 0 && !l.updates {
-        l.settle_form(mut doc, form, left)
+        l.settle_form(mut doc, form)
     }
     let catalog = doc.catalog()
     if !l.updates && (l.changed > 0 || l.flatten) && doc.objs.lookup(catalog, "Perms") != 0 {
@@ -691,42 +693,51 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
     }
 }
 
-/// Draws the places of a field that is on or off and shows neither.
-priv fn Filler.draw_missing_switches(mut l: Filler, mut doc: Document, f: FormField) {
+/// Draws the places of a field that is on or off and shows neither; with `anew` also those that name the sign they show.
+priv fn Filler.draw_switches(mut l: Filler, mut doc: Document, f: FormField, anew: bool) {
     let value = if f.values.len() > 0 { f.values[0].clone() } else { "Off" }
     for i in 0..f.widgets.len() {
         let own = f.widgets[i]
-        if !own.undrawn || own.num == 0 {
+        if own.num == 0 {
             continue
         }
         let name = state_name(f, i)
+        if !own.undrawn {
+            if anew && read_dress(mut doc, own, f.look).sign != 0 {
+                l.draw_switch(mut doc, f, own, name)
+                if !l.states.contains(own.num) {
+                    let now = doc.objs.bytes(doc.get(own.dict, "AS")).to_vec()
+                    let known = own.states.any { s => same_bytes(s.view_of(), std.text.from_utf8_lossy(now.view_of())) }
+                    l.states.insert(own.num, if known { now } else { b"Off" })
+                }
+            }
+            continue
+        }
+        if l.states.contains(own.num) {
+            // it was given a value, and drawn then
+            continue
+        }
         l.draw_switch(mut doc, f, own, name)
-        let state: Vec<u8> = []
-        put_name(mut state, std.bytes.of_str(if name == value { name } else { "Off" }).view_of())
-        l.c.set(own.num, "AS", state.view_of())
-        l.states.insert(own.num, std.bytes.of_str(if name == value { name } else { "Off" }))
+        let on = if own.states.len() > 0 { doc.objs.is_name(doc.get(own.dict, "AS"), name) } else { name == value }
+        l.states.insert(own.num, std.bytes.of_str(if on { name } else { "Off" }))
     }
 }
 
 /// Draws the places of a list that show nothing. True when no font has all of its options.
-priv fn Filler.draw_missing_list(mut l: Filler, mut doc: Document, form: Form, f: FormField) -> bool {
+priv fn Filler.draw_missing_list(mut l: Filler, mut doc: Document, form: Form, f: FormField, missing: bool) -> bool {
     let every: str = ""
-    let places: Vec<u64> = []
-    for i in 0..f.options.len() {
-        every.push(f.options[i].1)
-        if f.values.contains(f.options[i].0) {
-            places.push(i)
-        }
+    for o in f.options {
+        every.push(o.1)
     }
     for own in f.widgets {
-        if own.num == 0 || appearance_of(mut doc, own.dict) != 0 || own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
+        if own.num == 0 || missing && appearance_of(mut doc, own.dict) != 0 || own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
             continue
         }
         let d = read_dress(mut doc, own, f.look)
         match l.font_for(mut doc, form, own, d, every) {
             .Err(_) => return true
             .Ok(k) => if l.fonts[k].1 is .Some(font) {
-                let made = draw_list(d, font, f.options, places, f.side)
+                let made = draw_list(d, font, f.options, f.picked, f.side)
                 let num = font.num
                 l.add_drawing(own, d, num, made.0)
             }
@@ -735,25 +746,21 @@ priv fn Filler.draw_missing_list(mut l: Filler, mut doc: Document, form: Form, f
     false
 }
 
-/// The dictionary of the form without what no longer holds: the same values in XML, and the wish that viewers draw them.
-priv fn Filler.settle_form(mut l: Filler, mut doc: Document, form: Form, left: bool) {
-    if form.dict == 0 || !form.xfa && (!form.anew || left) {
+/// The dictionary of the form without the same values in XML, which no longer hold. A wish that viewers draw all fields
+/// stays: without it they would show old drawings for the fields that nobody touched.
+priv fn Filler.settle_form(mut l: Filler, mut doc: Document, form: Form) {
+    if form.dict == 0 || !form.xfa {
         return
     }
     if form.num != 0 {
-        if form.xfa {
-            l.c.set(form.num, "XFA", [])
-        }
-        if form.anew && !left {
-            l.c.set(form.num, "NeedAppearances", [])
-        }
+        l.c.set(form.num, "XFA", [])
         return
     }
     let body: Vec<u8> = []
     put(mut body, "<<")
     for i in 0..doc.objs.dict_len(form.dict) {
         let key = doc.objs.dict_key(form.dict, i).to_vec()
-        if same_bytes(key.view_of(), "XFA") || same_bytes(key.view_of(), "NeedAppearances") && !left {
+        if same_bytes(key.view_of(), "XFA") {
             continue
         }
         put_name(mut body, key.view_of())
@@ -922,7 +929,15 @@ priv fn Filler.shown_now(mut l: Filler, mut doc: Document, note: u32, num: u32, 
     }
     let .Some(info) = doc.objs.stream_data(form) else { return .None }
     let sides = doc.get(form, "BBox")
-    let box = rectangle(mut doc, sides) ?? Box4 { x0: 0.0, y0: 0.0, x1: rect.x1 - rect.x0, y1: rect.y1 - rect.y0 }
+    let told = rectangle(mut doc, sides)
+    let box = told ?? Box4 { x0: 0.0, y0: 0.0, x1: rect.x1 - rect.x0, y1: rect.y1 - rect.y0 }
+    if told is .None {
+        let body: Vec<u8> = b"[0 0"
+        put_length(mut body, box.x1)
+        put_length(mut body, box.y1)
+        body.push(']')
+        l.c.set(info.num, "BBox", body.view_of())
+    }
     let own = doc.get(form, "Matrix")
     let .Some(place) = fitted(box, doc.matrix(own) ?? Matrix.identity(), rect) else { return .None }
     // an appearance need not say that it is a form, what a page names has to
@@ -951,8 +966,8 @@ pub fn Filler.notes(l: Filler, mut doc: Document, form: Form) -> Vec<str> {
             out.push(if n == 1 { "1 field is calculated by a script, which was not run: check its value" } else { "$n fields are calculated by scripts, which were not run: check their values" })
         }
     }
-    if l.kept_anew {
-        out.push("some values could not be drawn with the fonts at hand; viewers are asked to draw them")
+    if l.kept_old {
+        out.push("some values could not be drawn with the fonts at hand; the pages show what the file had drawn for them")
     }
     if l.not_flat > 0 {
         out.push("the fields of ${l.not_flat} pages could not be drawn on the page")
