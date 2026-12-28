@@ -592,7 +592,9 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
         let run = s.t.runs[s.t.run_at(from)]
         let rest = if last + 1 < s.tokens.len() { s.tokens[last + 1].from } else { std.u32.MAX }
         let after = s.t.byte_at(if s.t.byte_at(to) == '.' && s.t.byte_at(to + 1) == ',' { to + 1 } else { to })
-        if rest < run.to && after != ',' && after != '(' && after != ';' && !s.begins_label(last + 1) {
+        // the next column of a table can begin right after it, with a date or a number
+        let column = rest < run.to && (s.tokens[last + 1].form & TOKEN_DIGITS != 0 || x.months.contains(s.tokens[last + 1].hash)) && way.cell
+        if rest < run.to && !column && after != ',' && after != '(' && after != ';' && !s.begins_label(last + 1) {
             return .None
         }
     }
@@ -884,7 +886,7 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
         }
         if is_digit(first) && (long == 11 || long == 4) {
             if t.beneficiary(from) is .Some(end) {
-                s.shape(mut hits, from, end, PII_MEDICARE, SURE_MEDIUM, HOW_FORM)
+                s.shape(mut hits, from, end, PII_MEDICARE, if subjects.1 { SURE_HIGH } else { SURE_MEDIUM }, HOW_FORM)
             }
         }
         if long == 9 && t.clear_after(to) && has_dea_form(t.norm.view_of()[from..to]) && is_dea(t.norm.view_of()[from..to]) {
@@ -1126,7 +1128,7 @@ priv fn PiiSheet.find_machine_lines(s: PiiSheet, mut hits: Vec<PiiHit>) {
 priv fn weight(h: PiiHit) -> u64 {
     // a check digit beats a label, a label on the same line one above, and any label a form; "account" is said of many numbers
     let labelled: u64 = if h.how & HOW_AFTER != 0 { 5 } else if h.how & HOW_UNDER != 0 { 3 } else { 1 }
-    let rank: u64 = if h.how & HOW_GIVEN != 0 { 9 } else if h.kind == PII_MRZ || h.kind == PII_IBAN { 8 } else if h.how & HOW_CHECK != 0 && (h.kind != PII_ROUTING && h.kind != PII_NPI || h.how & HOW_COLUMN != 0) { 7 } else if labelled > 1 && (h.kind == PII_ACCOUNT || h.kind == PII_NAME) { labelled - 1 } else { labelled }
+    let rank: u64 = if h.how & HOW_GIVEN != 0 { 9 } else if h.kind == PII_MRZ || h.kind == PII_IBAN { 8 } else if h.how & HOW_CHECK != 0 && (h.kind != PII_ROUTING && h.kind != PII_NPI || h.how & HOW_COLUMN != 0) || h.kind == PII_MEDICARE && h.how & HOW_FORM != 0 { 7 } else if labelled > 1 && (h.kind == PII_ACCOUNT || h.kind == PII_NAME) { labelled - 1 } else { labelled }
     (h.sure.to_u64() << 40) | (rank << 32) | (h.to - h.from).to_u64()
 }
 
