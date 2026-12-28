@@ -60,7 +60,9 @@ FLAG_PICTOGRAPHIC = 2
 FLAG_IGNORABLE = 4
 FLAG_EMOJI = 8
 SIZE = 0x110000
-BLOCK = 64
+# Characters in a block, and blocks in a group; with these the table is smallest.
+BLOCK = 8
+GROUP = 32
 
 
 def fetch(cache: pathlib.Path, name: str) -> str:
@@ -171,7 +173,7 @@ def main() -> None:
             joining[int(parts[0], 16)] = JOINING.index(parts[2])
             groups[int(parts[0], 16)] = parts[3]
 
-    # One record per distinct combination; a two-step table finds the record of a character.
+    # One record per distinct combination; a three-step table finds the record of a character.
     records: dict[tuple, int] = {}
     cells = []
     for k in range(SIZE):
@@ -182,11 +184,13 @@ def main() -> None:
     for at in range(0, SIZE, BLOCK):
         block = tuple(cells[at : at + BLOCK])
         index.append(blocks.setdefault(block, len(blocks)))
+    groups_of_blocks: dict[tuple, int] = {}
+    top = bytes(groups_of_blocks.setdefault(tuple(index[at : at + GROUP]), len(groups_of_blocks)) for at in range(0, len(index), GROUP))
     out = bytearray()
-    index_bytes = b"".join(struct.pack(">H", i) for i in index)
+    index_bytes = b"".join(struct.pack(">H", b) for group in groups_of_blocks for b in group)
     block_bytes = b"".join(struct.pack(">H", c) for block in blocks for c in block)
     record_bytes = b"".join(bytes(r) + b"\0" for r in records)
-    out += index_bytes + block_bytes + record_bytes
+    out += top + index_bytes + block_bytes + record_bytes
 
     pairs = {}
     for c, parts in canonical.items():
@@ -201,9 +205,10 @@ def main() -> None:
         brackets += a.to_bytes(3, "big") + int(other, 16).to_bytes(3, "big") + (b"\1" if kind == "o" else b"\2")
 
     source = HEADER + f"// Unicode {VERSION}.\nnamespace pdfblood\n\n"
-    source += f"/// Characters per block of the two-step table.\npub const TYPE_BLOCK: u64 = {BLOCK}\n"
-    source += f"pub const TYPE_BLOCKS_AT: u64 = {len(index_bytes)}\n"
-    source += f"pub const TYPE_RECORDS_AT: u64 = {len(index_bytes) + len(block_bytes)}\n\n"
+    source += f"/// Characters per block of the three-step table, and blocks per group.\npub const TYPE_BLOCK: u64 = {BLOCK}\npub const TYPE_GROUP: u64 = {GROUP}\n"
+    source += f"pub const TYPE_GROUPS_AT: u64 = {len(top)}\n"
+    source += f"pub const TYPE_BLOCKS_AT: u64 = {len(top) + len(index_bytes)}\n"
+    source += f"pub const TYPE_RECORDS_AT: u64 = {len(top) + len(index_bytes) + len(block_bytes)}\n\n"
     source += byte_const("TYPE_PROPERTIES", bytes(out)).replace("const ", "pub const ", 1) + "\n"
     source += "/// Canonical decompositions: character, first part, second part or 0; three bytes each, sorted.\n"
     source += byte_const("TYPE_DECOMPOSITIONS", decompositions).replace("const ", "pub const ", 1) + "\n"
