@@ -15,7 +15,7 @@ class Browser:
         self.into, to_write = os.pipe()
         self.folder = tempfile.TemporaryDirectory()
         # the browser reads from descriptor 3 and writes to 4
-        script = f"exec {program} --headless --no-sandbox --disable-gpu --remote-debugging-pipe --allow-file-access-from-files --user-data-dir={self.folder.name} " \
+        script = f"exec {program} --headless --no-sandbox --disable-gpu --font-render-hinting=none --remote-debugging-pipe --allow-file-access-from-files --user-data-dir={self.folder.name} " \
                  f"'--host-resolver-rules=MAP * ~NOTFOUND' 3<&{to_read} 4>&{to_write}"
         self.process = subprocess.Popen(["bash", "-c", script], pass_fds=(to_read, to_write), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(to_read)
