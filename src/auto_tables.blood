@@ -539,8 +539,46 @@ priv fn part_at_columns(ink: Ink, mut area: Region) {
             any = true
         }
     }
+    for k in 1..gaps.len() {
+        keep_best_gap(area, gaps[k - 1], gaps[k], mut parts)
+    }
     if any {
         part_segs(mut area, parts)
+    }
+}
+
+/// Two neighbouring gaps of a line that the other lines have only one gap for: the names of columns are set as justified text
+/// (`Number  of  Average  number`). The one stays whose next word begins, or whose last ends, where most of the texts below do.
+priv fn keep_best_gap(area: Region, g: u64, h: u64, mut parts: Vec<bool>) {
+    if h != g + 1 || !parts[g] || !parts[h] {
+        return
+    }
+    let word = area.atoms[g]
+    let same: u64 = 0
+    let apart_at: u64 = 0
+    let fits: (u64, u64) = (0, 0)
+    for l in area.lines {
+        for k in l.0 + 1..l.1 {
+            let (a, b) = (area.segs[k - 1], area.segs[k])
+            if g > a.from && g < b.to || b.x0 < word.x0 && k + 1 < l.1 || a.x1 > word.x1 {
+                continue
+            }
+            // something stands under the word itself, or not
+            if a.x1 <= word.x0 + 0.5 && b.x0 >= word.x1 - 0.5 {
+                same += 1
+            } else {
+                apart_at += 1
+            }
+            if std.f64.abs(b.x0 - word.x0) < 1.5 || std.f64.abs(a.x1 - area.atoms[g - 1].x1) < 1.5 {
+                fits.0 += 1
+            }
+            if std.f64.abs(b.x0 - area.atoms[h].x0) < 1.5 || std.f64.abs(a.x1 - word.x1) < 1.5 {
+                fits.1 += 1
+            }
+        }
+    }
+    if same > 2 * apart_at && fits.0 != fits.1 {
+        parts[if fits.0 < fits.1 { g } else { h }] = false
     }
 }
 
@@ -1078,6 +1116,10 @@ priv fn line_break(ink: Ink, area: Region, a: Seg, b: Seg, width: f64, right: f6
         // `2018-` over `19` is one year
         let open = last.len > 1 && ink.text[last.at + last.len - 1] == '-' && is_digit(ink.text[last.at + last.len - 2]) && is_digit(ink.text[first.at])
         return if open { LINE_GOES_ON } else { LINE_NEW }
+    }
+    // `3 months` over `6 months`
+    if a.to - a.from > 1 && b.to - b.from > 1 && area.atoms[a.from].value && first.value && !left_open(ink, last) {
+        return LINE_NEW
     }
     // `(a)` starts an item
     if b.to - b.from > 1 && is_enumerator(ink.text.view_of()[first.at..first.at + first.len]) && (ink.text[first.at] == '(' || !left_open(ink, last)) {
@@ -2488,6 +2530,12 @@ priv fn is_one_row(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64) -
     let lines: u64 = 0
     // the columns with a figure
     let figures: Vec<u64> = []
+    // the figures of each line that has some, and whether one stands under another
+    let counts: Vec<(u64, u64, bool)> = []
+    // names over groups of columns, how many texts of one column each line has, and the last column
+    let spans = false
+    let singles: Vec<(u64, u64)> = []
+    let columns: u64 = 0
     for p in spots {
         if blocks[p.block].r0 != r {
             continue
@@ -2503,16 +2551,48 @@ priv fn is_one_row(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64) -
             lines += 1
             continue
         }
-        if s.value {
-            if figures.contains(p.from) {
-                return false
+        spans = spans || p.from > 0 && p.to > p.from
+        if p.from == p.to {
+            if singles.len() > 0 && singles[singles.len() - 1].0 == s.line {
+                singles[singles.len() - 1].1 += 1
+            } else {
+                singles.push((s.line, 1))
             }
-            figures.push(p.from)
+            columns = std.num.max(columns, p.from)
+        }
+        if s.value {
+            if counts.len() == 0 || counts[counts.len() - 1].0 != s.line {
+                counts.push((s.line, 0, false))
+            }
+            counts[counts.len() - 1].1 += 1
+            if figures.contains(p.from) {
+                counts[counts.len() - 1].2 = true
+            } else {
+                figures.push(p.from)
+            }
         }
         texts = Strip { x0: std.f64.min(texts.x0, s.top), x1: std.f64.max(texts.x1, s.bottom) }
     }
     if lines == 0 || texts.x1 < texts.x0 {
         return false
+    }
+    // a second line of figures is a row, but one with less than half of those of the fullest ends cells of several lines (`95-100)`)
+    let most: u64 = 0
+    for n in counts {
+        most = std.num.max(most, n.1)
+    }
+    for n in counts {
+        if n.2 && (n.1 * 2 >= most || lines == 1 && n.1 == most) {
+            return false
+        }
+    }
+    // years under names of groups are a row of their own
+    if spans {
+        for n in singles {
+            if n.1 >= 3 && n.1 * 2 > columns {
+                return false
+            }
+        }
     }
     // lines of labels as close as those of one label may be labels of several rows
     let tall = texts.x1 - texts.x0
@@ -6453,7 +6533,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         if looks.bands < 2 && box.y0 <= page.geometry.box.y0 + 1.0 && box.y1 >= page.geometry.box.y1 - 1.0 {
             continue
         }
-        if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells || looks.lumps > 0 && looks.filled < 12 || looks.filled * 10 < looks.cells * 7 && looks.values * 4 >= looks.filled * 3) && plotted(page, box) {
+        if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells || looks.lumps > 0 && looks.filled < 12 || looks.filled * 10 < looks.cells * 9 && looks.values * 4 >= looks.filled * 3) && plotted(page, box) {
             for m in trimmed {
                 frames.push(m)
             }
@@ -6780,8 +6860,19 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
         }
         // rows that begin in the midst of another grid are its own
         for o in others {
-            if o.x0 < box.x1 && o.x1 > box.x0 && (up && o.y1 <= edge + 1.0 && reach > o.y0 + 3.0 && reach < o.y1 - 3.0 || !up && o.y0 >= edge - 1.0 && reach > o.y0 + 3.0 && reach < o.y1 - 3.0) {
-                reach = edge
+            if o.x0 < box.x1 && o.x1 > box.x0 && (up && o.y1 <= edge + 1.0 && reach < o.y1 - 3.0 || !up && o.y0 >= edge - 1.0 && reach > o.y0 + 3.0) {
+                let left_out = for s in area.segs {
+                    let y = (s.top + s.bottom) * 0.5
+                    let beyond = if up { y > o.y0 && y < reach } else { y < o.y1 && y > reach }
+                    if beyond && s.x1 > o.x0 && s.x0 < o.x1 {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if left_out {
+                    reach = edge
+                }
             }
         }
         if reach != edge {
@@ -7159,6 +7250,32 @@ priv fn cut_captions(ink: Ink, area: Region, left: f64, right: f64, mut members:
     }
 }
 
+/// Whether the cells that reach from side to side above and below a grid hold passages, with more lines in all than the grid: a page
+/// set in a frame, with a table among its texts.
+priv fn frames_passages(area: Region, members: Vec<Member>, top: f64, bottom: f64, left: f64, right: f64) -> bool {
+    let grid: u64 = 0
+    for l in area.lines {
+        let y = (area.segs[l.0].top + area.segs[l.0].bottom) * 0.5
+        if y > top && y < bottom && area.segs[l.0].x0 < right && area.segs[l.1 - 1].x1 > left {
+            grid += 1
+        }
+    }
+    let above: u64 = 0
+    let below: u64 = 0
+    for m in members {
+        if m.x1 - m.x0 < 0.95 * (right - left) || m.top >= top - 1.0 && m.bottom <= bottom + 1.0 || !holds_passage(area, m) {
+            continue
+        }
+        let n = cell_lines(area, m).len()
+        if m.bottom <= top + 1.0 {
+            above += n
+        } else {
+            below += n
+        }
+    }
+    above >= 3 && below >= 3 && above + below > grid
+}
+
 /// Drops the bands from side to side above (or below) a drawn grid, from the one that holds four
 /// lines or more and that nothing drawn closes: the address and the terms over the items of an
 /// invoice.
@@ -7176,6 +7293,15 @@ priv fn drop_beside_grid(area: Region, vertical: Vec<Edge>, members: Vec<Member>
     // two rows of two columns are the least that is a grid
     if drawn < 4 {
         return members.clone()
+    }
+    if frames_passages(area, members, top, bottom, left, right) {
+        let inner: Vec<Member> = []
+        for m in members {
+            if m.top >= top - 1.0 && m.bottom <= bottom + 1.0 {
+                inner.push(m)
+            }
+        }
+        return inner
     }
     let cut = if at_end { 1000000000.0 } else { -1000000000.0 }
     for m in members {
