@@ -48,7 +48,7 @@ ends with status 4. So does one that takes more than ten minutes, the last resor
 
 `tools/html_fuzz.py` makes pages of random elements, rules and values, some of them thousands deep, breaks bytes in them, and breaks the fonts and
 pictures that they use. It fails on a crash, on more than 1 GB, and on what takes more than 20 seconds. `tools/html_short.py` runs very short pages,
-about 3,000 a second, where the text ends in the middle of things.
+about 3,000 a second, where the text ends in the middle of things, and `tools/html_made.py` random selectors on pages with markers, `::before` and first letters.
 
 Not implemented: rendering, OCR, the structure tree, certificate encryption.
 

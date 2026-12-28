@@ -605,10 +605,47 @@ pub fn Cascade.make_picture(mut c: Cascade, mut doc: Doc, parent: u32, image: u3
     doc.nodes[n.to_u64()].image = image
 }
 
-/// The quotation marks at a depth: those of the style, or curly ones.
-priv fn push_quote(css: Css, quotes: Span, depth: u64, close: bool, mut out: Vec<u8>) {
+/// The quotation marks of languages, as browsers have them: tags, then the outer pair and the inner one. A tag with a country stands before
+/// the one without. Other languages have the English ones.
+const QUOTES: [(str, [str; 4]); 15] = [
+    ("fr-CA", ["\u{ab}", "\u{bb}", "\u{201d}", "\u{201c}"]),
+    ("am fa fr-CH", ["\u{ab}", "\u{bb}", "\u{2039}", "\u{203a}"]),
+    ("fr", ["\u{ab}", "\u{bb}", "\u{ab}", "\u{bb}"]),
+    ("ca el it pt-PT", ["\u{ab}", "\u{bb}", "\u{201c}", "\u{201d}"]),
+    ("nb nn no", ["\u{ab}", "\u{bb}", "\u{2018}", "\u{2019}"]),
+    ("ru uk", ["\u{ab}", "\u{bb}", "\u{201e}", "\u{201c}"]),
+    ("cs de et hr sk sl", ["\u{201e}", "\u{201c}", "\u{201a}", "\u{2018}"]),
+    ("bg lt", ["\u{201e}", "\u{201c}", "\u{201e}", "\u{201c}"]),
+    ("pl ro", ["\u{201e}", "\u{201d}", "\u{ab}", "\u{bb}"]),
+    ("hu", ["\u{201e}", "\u{201d}", "\u{bb}", "\u{ab}"]),
+    ("fi he sv", ["\u{201d}", "\u{201d}", "\u{2019}", "\u{2019}"]),
+    ("ja zh-Hant", ["\u{300c}", "\u{300d}", "\u{300e}", "\u{300f}"]),
+    ("nl", ["\u{2018}", "\u{2019}", "\u{2018}", "\u{2019}"]),
+    ("ar ur", ["\u{201d}", "\u{201c}", "\u{2019}", "\u{2018}"]),
+    ("sr", ["\u{201e}", "\u{201d}", "\u{2019}", "\u{2019}"]),
+]
+
+/// Whether a language is one of `tags`, itself or with something more behind it.
+priv fn is_language(lang: [u8], tags: str) -> bool {
+    for tag in tags.split(" ") {
+        if starts_with_letters(lang, std.bytes.of_str(tag)) && (lang.len() == tag.len() || lang[tag.len()] == '-') {
+            return true
+        }
+    }
+    false
+}
+
+/// The quotation marks at a depth: those of the style, or else of the language.
+priv fn push_quote(css: Css, quotes: Span, lang: [u8], depth: u64, close: bool, mut out: Vec<u8>) {
     if quotes.len() == 0 {
-        out.push_str(if depth % 2 == 0 { if close { "\u{201d}" } else { "\u{201c}" } } else if close { "\u{2019}" } else { "\u{2018}" })
+        let q: [str; 4] = ["\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}"]
+        for x in QUOTES {
+            if is_language(lang, x.0) {
+                q = x.1.clone()
+                break
+            }
+        }
+        out.push_str(q[2 * (depth % 2) + if close { 1 } else { 0 }])
         return
     }
     let strings: Vec<Token> = []
@@ -628,6 +665,8 @@ priv fn push_quote(css: Css, quotes: Span, depth: u64, close: bool, mut out: Vec
 pub fn Cascade.fill_content(mut c: Cascade, mut doc: Doc, made: u32, n: u32, style: u32, content: Span, css: Css, mut loader: Loader, mut images: Images, mut notes: Notes) needs { std.sys.Fs } {
     let text: Vec<u8> = []
     let quotes = c.styles.text(c.styles.list[style.to_u64()]).quotes
+    // the marks are those of the language around the words that are quoted
+    let lang: Vec<u8> = doc.atoms.name(c.styles.text(c.styles.of(doc.nodes[n.to_u64()].parent)).lang).to_vec()
     let i = content.from
     while i < content.to {
         let t = css.token(i)
@@ -636,13 +675,13 @@ pub fn Cascade.fill_content(mut c: Cascade, mut doc: Doc, made: u32, n: u32, sty
             .String => text.push_bytes(css.name(t))
             .Ident => match t.word {
                 W_OPEN_QUOTE => {
-                    push_quote(css, quotes, c.quotes, false, mut text)
+                    push_quote(css, quotes, lang, c.quotes, false, mut text)
                     c.quotes += 1
                 }
                 W_CLOSE_QUOTE => {
                     if c.quotes > 0 {
                         c.quotes -= 1
-                        push_quote(css, quotes, c.quotes, true, mut text)
+                        push_quote(css, quotes, lang, c.quotes, true, mut text)
                     }
                 }
                 W_NO_OPEN_QUOTE => c.quotes += 1

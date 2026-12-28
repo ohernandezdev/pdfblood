@@ -34,6 +34,8 @@ pub struct Draft {
     names: [u32; 7] = [0u32, 0, 0, 0, 0, 0, 0]
     /// Tokens of `content` and the counters; empty for the initial value.
     content: Span = Span {}
+    /// `clip` leaves nothing of it.
+    clipped: bool = false
     counter_reset: Span = Span {}
     counter_increment: Span = Span {}
     counter_set: Span = Span {}
@@ -117,7 +119,7 @@ pub fn is_inherited(prop: u32) -> bool {
         W_COLOR | W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_FONT_VARIANT_CAPS | W_FONT_VARIANT_NUMERIC | W_FONT_VARIANT_LIGATURES | W_FONT_FEATURE_SETTINGS | W_FONT_KERNING | W_LINE_HEIGHT => true
         W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_ACCENT_COLOR | W_TAB_SIZE | W_WRITING_MODE => true
         W_DIRECTION | W_VISIBILITY | W_WIDOWS | W_ORPHANS | W_BORDER_COLLAPSE | W_BORDER_SPACING | W_CAPTION_SIDE | W_EMPTY_CELLS | W_LIST_STYLE_TYPE | W_LIST_STYLE_POSITION | W_LIST_STYLE_IMAGE | W_QUOTES | W_TEXT_SHADOW | W_TEXT_UNDERLINE_OFFSET => true
-        W_FILL | W_STROKE | W_FILL_OPACITY | W_STROKE_OPACITY | W_FILL_RULE | W_CLIP_RULE | W_STROKE_WIDTH | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT | W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_TEXT_ANCHOR | W_MARKER_START | W_MARKER_MID | W_MARKER_END => true
+        W_FILL | W_STROKE | W_FILL_OPACITY | W_STROKE_OPACITY | W_FILL_RULE | W_CLIP_RULE | W_STROKE_WIDTH | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT | W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_TEXT_ANCHOR | W_MARKER_START | W_MARKER_MID | W_MARKER_END | W_PAINT_ORDER => true
         _ => false
     }
 }
@@ -679,6 +681,32 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
     match prop {
         // ------------------------------------------------ the box
         W_DISPLAY => d.style.display = read_display(css, mut r)?
+        W_CLIP => {
+            // the usual way to hide words from all but screen readers; a clip that leaves something is not supported
+            if word == W_AUTO {
+                r.from = next
+                d.clipped = false
+            } else if first.kind == .Function && first.word == TAG_RECT {
+                let inside = css.trimmed(css.inside(r.from, r.to))
+                let sides: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+                for k in 0u64..4 {
+                    if css.token(inside.from).kind == .Comma {
+                        inside.from = css.solid(inside.from + 1, inside.to)
+                    }
+                    if read_word_if(css, mut inside, W_AUTO) {
+                        return .Some(.Unsupported)
+                    }
+                    sides[k] = read_length(css, mut inside, z, z.quirks)?
+                }
+                if sides[1] > sides[3] && sides[2] > sides[0] {
+                    return .Some(.Unsupported)
+                }
+                d.clipped = true
+                r.from = r.to
+            } else {
+                return .None
+            }
+        }
         W_POSITION => {
             r.from = next
             d.style.position = match word {
@@ -1548,7 +1576,40 @@ priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing,
             }
             d.ground.origin_x = p.0
             d.ground.origin_y = p.1
+            d.ground.origin_given = true
             d.touched |= TOUCHED_GROUND
+        }
+        W_TRANSFORM_BOX => {
+            r.from = next
+            d.ground.own_box = match word {
+                W_FILL_BOX | W_STROKE_BOX | W_CONTENT_BOX | W_BORDER_BOX => true
+                W_VIEW_BOX => false
+                _ => return .None
+            }
+            d.touched |= TOUCHED_GROUND
+        }
+        W_VECTOR_EFFECT => {
+            r.from = next
+            d.svg.fixed_stroke = match word {
+                W_NONE => false
+                W_NON_SCALING_STROKE => true
+                _ => return .Some(.Unsupported)
+            }
+            d.touched |= TOUCHED_SVG
+        }
+        W_PAINT_ORDER => {
+            // the first word that is missing comes in the usual order; markers always lie on top here
+            r.from = next
+            d.svg.stroke_first = match word {
+                W_NORMAL | W_FILL => false
+                W_STROKE => true
+                W_MARKERS => r.from < r.to && css.token(r.from).word == W_STROKE
+                _ => return .None
+            }
+            while r.from < r.to && css.token(r.from).word is W_FILL | W_STROKE | W_MARKERS {
+                r.from = css.solid(r.from + 1, r.to)
+            }
+            d.touched |= TOUCHED_SVG
         }
         W_OBJECT_FIT => {
             r.from = next

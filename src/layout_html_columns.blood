@@ -10,6 +10,10 @@ priv struct ColumnShape {
     gap: f64
 }
 
+/// Columns inside others are balanced while the height of those around is looked for, but only so many levels deep: each one
+/// takes ten times as long as the one around it.
+priv const MOST_TRIALS: u8 = 2
+
 /// More columns than this in a row show nothing.
 priv const MOST_IN_ROW: f64 = 1000.0
 
@@ -105,9 +109,9 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
     }
     let trial = l.trial
-    let balances = !trial && own.column_balance
-    // columns inside are balanced only once this one has its height: else each level would ask the next one a dozen times
-    l.trial = trial || balances
+    let balances = trial < MOST_TRIALS && own.column_balance
+    // see `MOST_TRIALS` for columns inside
+    l.trial = if balances { trial + 1 } else { trial }
     if most < FARTHEST && most <= rest + CLOSE {
         // the height of the box ends the columns, not the page: more of them stand beside, as far as it takes
         heights = [first]
@@ -144,15 +148,18 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
         try_heights.push(high)
         let last_good = high
+        let near = low + l.faces[l.boxes[b.to_u64()].text.to_u64()].line * 1.2
         // half a pixel is less than any line; twelve halvings are enough for the longest page
         for _ in 0..24 {
             if high - low < 0.5 {
                 break
             }
-            let mid = (low + high) / 2.0
+            // the best height is mostly a line or so above the least one
+            let mid = if near < high { near } else { (low + high) / 2.0 }
+            near = high
             try_heights[before] = mid
             let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
-            if !std.mem.replace(mut l.push, false) && count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g) == 0 {
+            if !std.mem.replace(mut l.push, false) && count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g, 0.0, done) == 0 {
                 high = mid
                 last_good = mid
             } else {
@@ -160,7 +167,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             }
         }
         try_heights[before] = last_good
-        l.trial = false
+        l.trial = trial
         let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
         f = g
         used = count
@@ -290,15 +297,16 @@ priv fn overflows(l: Layout, f: u32, count: u64) -> bool {
     false
 }
 
-/// How many boxes that are to stay whole were cut, as nothing better was possible.
-pub fn Layout.cut_solids(l: Layout, s: Styles, f: u32) -> u64 {
+/// How many boxes that are to stay whole and begin at `from` or below were cut, as nothing better was possible. `f` lies at `y`.
+pub fn Layout.cut_solids(l: Layout, s: Styles, f: u32, y: f64, from: f64) -> u64 {
     let frag = l.frags[f.to_u64()]
     if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
         return 0
     }
-    let out: u64 = if l.style(s, frag.of).break_inside == .Avoid { 1 } else { 0 }
+    let out: u64 = if y >= from - CLOSE && l.style(s, frag.of).break_inside == .Avoid { 1 } else { 0 }
     for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
-        out += l.cut_solids(s, l.kids[i].frag)
+        let k = l.kids[i]
+        out += l.cut_solids(s, k.frag, y + k.y, from)
     }
     out
 }
@@ -307,13 +315,13 @@ pub const NO_PIECE: u32 = 0xffff_ffff
 
 /// A piece of a fragment in one column, at its place on the strip.
 @derive(Copy)
-priv struct Piece {
+pub struct Piece {
     column: u64
     kid: Kid
 }
 
 /// How far down a fragment reaches with what sticks out of it.
-priv fn Layout.extent(l: Layout, f: u32) -> f64 {
+pub fn Layout.extent(l: Layout, f: u32) -> f64 {
     let frag = l.frags[f.to_u64()]
     std.f64.max(frag.h, frag.reach)
 }
@@ -358,7 +366,7 @@ priv fn Layout.content_ends(l: Layout, f: u32, y: f64, near: u64, mut ends: Vec<
 
 /// Cuts the fragment `f` that lies at (x, y) into its pieces in the first `count` columns. What has no break inside is not cut: it
 /// belongs to where it begins. In one walk: a walk for each column takes too long on a long strip.
-priv fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u64, mut out: Vec<Piece>) {
+pub fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u64, mut out: Vec<Piece>) {
     let frag = l.frags[f.to_u64()]
     let first = l.column_at(y + CLOSE, near, count)
     if frag.kind != .Box || frag.flags & FRAG_BROKEN == 0 {
@@ -405,7 +413,15 @@ priv fn Layout.split(mut l: Layout, f: u32, x: f64, y: f64, count: u64, near: u6
             l.put(k.frag, k.x.to_f64(), k.y - top)
         }
         let flags = frag.flags & ~FRAG_BROKEN | (if top > y + CLOSE { FRAG_OPEN_TOP } else { 0 }) | if end < y + frag.h - CLOSE { FRAG_OPEN_BOTTOM } else { 0 }
-        let g = l.close(old, Frag { flags, h: std.f64.max(end - top, 0.0), ..frag })
+        let part = Frag { flags, h: std.f64.max(end - top, 0.0), ..frag }
+        if l.boxes[frag.of.to_u64()].kind == .Table {
+            // where the grid begins, below a caption, and how high it is
+            let from = y + frag.more.to_f64()
+            let to = std.f64.min(from + std.f32.from_bits(frag.a).to_f64(), end)
+            let begins = std.f64.max(from, top)
+            part = Frag { more: std.f64.min(begins - top, part.h).to_f32(), a: std.f64.max(to - begins, 0.0).to_f32().to_bits(), ..part }
+        }
+        let g = l.close(old, part)
         out.push(Piece { column: c, kid: Kid { frag: g, x: x.to_f32(), y: top } })
     }
 }
