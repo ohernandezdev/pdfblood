@@ -139,14 +139,8 @@ export interface Problem {
   message: string
 }
 
-/** A page of which nothing could be read. */
-export interface LostPage {
-  page: number
-  error: Problem
-  width?: undefined
-  height?: undefined
-  hasText?: undefined
-}
+/** A page of which nothing could be read, in place of a `T`. */
+export type LostPage<T> = { page: number, error: Problem } & { [K in Exclude<keyof T, 'page' | 'error'>]?: undefined }
 
 export interface PageInfo extends PageSize {
   page: number
@@ -157,7 +151,7 @@ export interface PageInfo extends PageSize {
 export interface Info {
   encrypted: boolean
   pageCount: number
-  pages: (PageInfo | LostPage)[]
+  pages: (PageInfo | LostPage<PageInfo>)[]
   error?: Problem
 }
 
@@ -200,7 +194,7 @@ export interface Inspection {
   fileSize: number
   /** The program that made the file; empty when it does not say. */
   producer: string
-  pages: (PageInspection | LostPage)[]
+  pages: (PageInspection | LostPage<PageInspection>)[]
   error?: Problem
 }
 

@@ -2,6 +2,10 @@
 // Each function is one run of the program. A source is never changed.
 'use strict'
 const { UsageError, fromJson } = require('./messages.js')
+const { waitsForScripts } = require('./scripts.js')
+
+const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
+  'as in https://github.com/ohernandezdev/pdfblood/blob/main/docs/node.md#pages-that-need-javascript'
 
 /** @typedef {import('./index').Source} Source */
 /** @typedef {import('./index').RunOptions} RunOptions */
@@ -94,14 +98,15 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   }
 
   /** A command that makes one PDF: as bytes, or as a file whose path comes back.
-   * @param {RunOptions & Output} options @param {(call: Call) => Promise<string[]>} args @param {string} [lost] @returns {Promise<any>} */
-  async function write (options, args, lost) {
+   * @param {RunOptions & Output} options @param {(call: Call) => Promise<string[]>} args @param {string} [lost]
+   * @param {import('./index').Message[]} [more] what this library has to say itself @returns {Promise<any>} */
+  async function write (options, args, lost, more = []) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const to = file === null ? ['-o', '-'] : ['-o', path.resolve(file), '--json', ...(overwrite ? ['--force'] : [])]
     return await calling(options, async (call) => {
       const { out, messages } = await call.run([...await args(call), ...to], lost)
-      return { value: file ?? out, messages }
+      return { value: file ?? out, messages: [...more, ...messages] }
     })
   }
 
@@ -223,11 +228,16 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     if (base !== undefined) args.push('--base', path.resolve(pathOf(base, 'base')))
     else if (nowhere) args.push('--base', path.join(process.execPath, 'none'))
     for (const folder of allow === undefined ? [] : typeof allow === 'string' || allow instanceof URL ? [allow] : allow) args.push('--allow', path.resolve(pathOf(folder, 'allow')))
+    /** @type {import('./index').Message[]} */
+    const more = []
     return await write(options, async (call) => {
       const file = await call.source(source)
+      // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
+      const text = call.input ?? await fs.promises.readFile(file)
+      if (waitsForScripts(Buffer.from(text.buffer, text.byteOffset, text.byteLength).toString('utf8'))) more.push({ partial: true, code: null, text: FINISH_FIRST })
       if (nowhere) call.explain = (text) => text.replace(/ was not loaded: no such file/, '$&: the page has no folder; `base` names one')
       return ['from-html', file, ...args]
-    }, 'warning')
+    }, 'warning', more)
   }
 
   /** @param {Source} source @param {RunOptions & { pages?: PageSpec, find?: string, maxBytes?: number }} [options] */

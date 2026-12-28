@@ -649,6 +649,33 @@ test('from HTML', async () => {
   await assert.rejects(pdfblood.fromHtml(linked, { strict: true }), PartialError)
 })
 
+function scriptsOf () {
+  const require = createRequire(import.meta.url)
+  return require(path.join(path.dirname(MODULE.startsWith('file:') ? fileURLToPath(MODULE) : require.resolve(MODULE)), 'scripts.js'))
+}
+
+test('a page that waits for its scripts', async () => {
+  const blank = '<!doctype html><title>A shop with a rather long name, and more</title><script type=module src=/app.js></script><body><div id=root></div><noscript>You need to enable JavaScript to run this app.</noscript>'
+  const file = path.join(folder, 'app.html')
+  fs.writeFileSync(file, blank)
+  const waits = async (page) => {
+    const told = []
+    await pdfblood.fromHtml(page, { onWarning: (m) => told.push(m) })
+    return told.some((m) => m.partial && m.text.includes('scripts are not run') && m.text.includes('docs/node.md#'))
+  }
+  for (const page of [blank, { file }, Buffer.from(blank), '<SCRIPT>draw()</SCRIPT><p>Loading&nbsp;...', '<canvas id=c></canvas><script>new Chart()', '<body><!-- <p>the whole invoice, with all that is on it, in words --><script src=a.js></script>']) assert.equal(await waits(page), true, String(page))
+  for (const page of [
+    '<h1>Invoice 17</h1><p>Two shelves of oak, to be paid in thirty days<script>track()</script>', '<p>short', '<script>1</script><img src=data:,>', '<script>1</script><svg></svg>',
+    '<script type="application/ld+json">{"name":"x"}</script><p>short', `<script>1</script>${'<p>'.repeat(50000)}The page of an invoice that is long enough to be one`
+  ]) assert.equal(await waits(page), false, page.slice(0, 80))
+  await assert.rejects(pdfblood.fromHtml(blank, { strict: true }), PartialError)
+  // made to be slow
+  const start = performance.now()
+  const { waitsForScripts } = scriptsOf()
+  for (const part of ['<script', '<script>', '<!--', '<', '<a', '</script', '<p>', '&nbsp;', ' ', '<script type=', '<template></template>']) waitsForScripts(part.repeat(2e6 / part.length))
+  assert(performance.now() - start < 4000, `${performance.now() - start} ms`)
+})
+
 test('what is encrypted or damaged', async () => {
   const name = one('D7-password-latin1.pdf')
   await assert.rejects(pdfblood.merge([name, manyPages(1)]), PasswordError)

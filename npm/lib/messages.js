@@ -82,17 +82,9 @@ function errorOfAll (said, status, signal) {
 /** `has_text` is `hasText` here. All keys come from the program, none from a file.
  * @param {string} text */
 function fromJson (text) {
-  return JSON.parse(text, function (key, value) {
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      for (const name of Object.keys(value)) {
-        if (name.includes('_')) {
-          value[camel(name)] = value[name]
-          delete value[name]
-        }
-      }
-    }
-    return value
-  })
+  return JSON.parse(text, (_, value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), one]))
+    : value)
 }
 
 module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, fromJson }
