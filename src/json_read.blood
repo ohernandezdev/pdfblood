@@ -15,6 +15,39 @@ pub enum Json {
 /// Lists and objects inside one another.
 const JSON_DEPTH: u64 = 100
 
+/// Whether a text begins with the mark of UTF-16: what `>` writes in Windows PowerShell 5.1.
+pub fn is_utf16(text: [u8]) -> bool {
+    text.starts_with(b"\xff\xfe") || text.starts_with(b"\xfe\xff")
+}
+
+/// The text after the mark of UTF-16 as UTF-8; `None` when half of a character is missing.
+pub fn from_utf16(text: [u8]) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return .None
+    }
+    let low: u64 = if text[0] == 0xff { 0 } else { 1 }
+    let out: Vec<u8> = []
+    let first: u32 = 0
+    let at: u64 = 2
+    while at < text.len() {
+        let unit = (text[at + 1 - low].to_u32() << 8) | text[at + low].to_u32()
+        at += 2
+        let second = unit >= 0xdc00 && unit < 0xe000
+        if second != (first != 0) {
+            return .None
+        }
+        if second {
+            push_utf8(mut out, 0x10000 + ((first - 0xd800) << 10) + (unit - 0xdc00))
+            first = 0
+        } else if unit >= 0xd800 && unit < 0xdc00 {
+            first = unit
+        } else {
+            push_utf8(mut out, unit)
+        }
+    }
+    if first == 0 { .Some(out) } else { .None }
+}
+
 /// The whole text as one value; `None` when it is not JSON.
 pub fn read_json(text: [u8]) -> Option<Json> {
     let at: u64 = if text.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
@@ -216,4 +249,16 @@ test "JSON is read strictly" {
     }
     let said: str = if read_json(b"\"a\\u00e9\\ud83d\\ude00\\n\"") is .Some(.Text(t)) { t } else { "" }
     assert said == "aé😀\n"
+}
+
+test "UTF-16 with its mark is read in both orders of bytes" {
+    let little = from_utf16(b"\xff\xfe\"\x00\xe9\x00\x3d\xd8\x00\xde\"\x00\r\x00\n\x00") ?? []
+    let big = from_utf16(b"\xfe\xff\x00\"\x00\xe9\xd8\x3d\xde\x00\x00\"\x00\r\x00\n") ?? []
+    assert std.text.from_utf8_lossy(little.view_of()) == "\"é😀\"\r\n"
+    assert std.bytes.eq(little.view_of(), big.view_of())
+    assert from_utf16(b"\xff\xfe") is .Some(_)
+    // half a unit, and halves of characters alone
+    for bad in [b"\xff\xfe\"".to_vec(), b"\xff\xfe\x3d\xd8".to_vec(), b"\xff\xfe\x00\xde".to_vec(), b"\xff\xfe\x3d\xd8\"\x00".to_vec(), b"\xff\xfe\x3d\xd8\x3d\xd8\x00\xde".to_vec()] {
+        assert from_utf16(bad.view_of()) is .None
+    }
 }
