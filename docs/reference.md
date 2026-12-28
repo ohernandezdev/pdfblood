@@ -10,6 +10,8 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+- [images](#images)
+- [form](#form)
 - [merge, split, rotate, pages](#merge-split-rotate-pages)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
@@ -35,6 +37,9 @@ pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
+pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
+pdfblood form     FILE [--json]
+pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -279,6 +284,80 @@ reports from chosen publishers score 0.88 (F1), and those of pages drawn at rand
 advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI against the image of the page, 22 were right, 30 had a fault such as a
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
+
+## images
+
+```sh
+pdfblood images report.pdf -o pictures               # pictures/p001-01.jpg, pictures/p003-01.png, ...
+pdfblood images report.pdf -o pictures --pages 2-5 --min-size 100 --json
+pdfblood images a.pdf b.pdf -o pictures              # pictures/a-p001-01.jpg, pictures/b-p001-01.png, ...
+```
+
+Writes every picture that the pages draw: also those inside the content of a page, in forms, patterns, soft masks and the
+appearances of annotations. A picture in a layer that is switched off is left out. One that is drawn many times is written once.
+
+**Names.** `p003-02` is the second picture of page 3, where it is drawn first. The number does not depend on `--pages`,
+and with `--min-size` the others keep their names. Nothing in the file has a say in the names, and nothing is written outside the directory: a
+link in it that has the name of a picture is not followed. Files that are there already are replaced only with `--force`.
+
+**Format.** A JPEG or JPEG 2000 picture is written as it is in the file, byte for byte, when any program shows it right
+that way (`"original": true`). Everything else becomes PNG without loss, with the number of bits it has: pictures of 1 to
+16 bits, fax, JBIG2, palettes, and also JPEG with a mask, turned values, or inks. Masks become the transparency of the picture;
+a stencil is written in the colour that it is painted with. RGB profiles stay in the PNG.
+
+Colours for printing (CMYK, spot colours) are brought to RGB by formula, without the profile of the press. They can differ from
+what a viewer shows, and `"approximate": true` says so.
+
+**`--json`** gives one object with `images`; with several files one for each, with `file`:
+
+| Field | |
+|---|---|
+| `path`, `format`, `bytes` | the file written; `format` is `png`, `jpeg` or `jpeg2000` |
+| `width`, `height`, `color` | in pixels, and the kind of colour |
+| `original` | the bytes are those in the PDF |
+| `approximate` | colours for printing were brought to RGB by formula |
+| `drawn` | how many times the pages that were read draw it |
+| `places` | the page, `box` (`x0, top, x1, bottom`) and `dpi` across and down of each, at most 1,000 |
+| `error` | why it was not written, or what is damaged in it |
+
+A picture that cannot be read is listed with its error, and the status is 6. Brotli data is not read.
+
+## form
+
+```sh
+pdfblood form form.pdf                               # the fields as a table, tabs between columns
+pdfblood form form.pdf --json > data.json            # the same with boxes; "value" can be changed and given back
+pdfblood form form.pdf --fill data.json -o out.pdf
+pdfblood form form.pdf --set 'name=Ada Lovelace' --set agree=On -o out.pdf
+pdfblood form form.pdf --set name=Ada --flatten -o out.pdf
+```
+
+**Listing** gives for each field its full name, `type` (`text`, `checkbox`, `radio`, `combo`, `list`, `button`, `signature`),
+`value`, the values that it takes (`allowed`, and `shown_as` where the reader sees other words), `max_length`, `required`,
+`read_only`, a `label` and its `places`: page and box. The label is the one the file gives, or else words found beside
+the field, which is a guess.
+
+**Filling** takes `--set 'NAME=VALUE'`, any number of times, and `--fill` with a JSON file or `-`: `{"name": "value"}`, or what
+`--json` printed. A list that takes several values is given an array. Either all values are accepted or nothing is written. A
+field that is not there, is read-only, takes other values or fewer letters is named, with what it does take or the names that come close.
+
+pdfblood draws the fields itself, with the font, size, colour and alignment that the form asks for. Letters which that font does not have
+are drawn with a font of the form that has them. Otherwise the value is refused; `--font FILE.ttf` gives a font for them, and the
+letters used are put into the output. Writing systems that need shaping, such as Arabic and Indic ones, are not drawn.
+
+`--flatten` makes the fields part of the page. Other annotations stay.
+
+**What is not done**, and is said when the file has it:
+
+- scripts are not run: not those that calculate a field, nor those that check or format a value;
+- XFA, a second description of a form, is not read or written. It is left out of the output, which would show old values
+  otherwise. A form that is XFA alone is refused;
+- the output of an encrypted file is not encrypted.
+
+**Signed files.** The new values are appended and the bytes that were signed stay as they are, so the signature can still be
+checked; a note says whether its rules allow the change. `--flatten` rewrites the file, and its signatures are gone.
+
+A file whose list of pages is damaged is listed but not filled; `pdfblood pages FILE --keep 1-z -o copy.pdf` makes a sound copy first.
 
 ## merge, split, rotate, pages
 
