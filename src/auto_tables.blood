@@ -587,6 +587,18 @@ priv fn part_at_edges(ink: Ink, mut area: Region) {
     part_segs(mut area, parts)
 }
 
+priv fn is_same_word(ink: Ink, a: Atom, b: Atom) -> bool {
+    if a.len != b.len {
+        return false
+    }
+    for i in 0..a.len {
+        if ink.text[a.at + i] != ink.text[b.at + i] {
+            return false
+        }
+    }
+    true
+}
+
 /// Whether a region is one long table: twelve lines or more, three in four of them with four texts or more.
 priv fn is_register(area: Region) -> bool {
     let many: u64 = 0
@@ -599,7 +611,8 @@ priv fn is_register(area: Region) -> bool {
 }
 
 /// Whether words begin at `x0..x1` on three lines and on two in three of those that have text at both sides, hardly a word crosses
-/// that place, and the gaps before them differ by more than a letter or are all wider than a space.
+/// that place, and one gap in three at
+/// least is wider than a space, and the lines do not all say the same.
 priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let begins: u64 = 0
     let others: u64 = 0
@@ -607,6 +620,10 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let least = FAR
     let most: f64 = 0.0
     let height: f64 = 0.0
+    // gaps wider than a space, and lines that say the same as the first at both sides
+    let wide: u64 = 0
+    let alike: u64 = 0
+    let pair: Option<(Atom, Atom)> = .None
     for l in area.lines {
         let from = area.segs[l.0].from
         let to = area.segs[l.1 - 1].to
@@ -634,11 +651,21 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
             return false
         }
         begins += 1
+        if gap > 0.5 * (a.bottom - a.top) {
+            wide += 1
+        }
+        if pair is .Some(p) {
+            if is_same_word(ink, p.0, a) && is_same_word(ink, p.1, area.atoms[i]) {
+                alike += 1
+            }
+        } else {
+            pair = .Some((a, area.atoms[i]))
+        }
         least = std.f64.min(least, gap)
         most = std.f64.max(most, gap)
         height = std.f64.max(height, a.bottom - a.top)
     }
-    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
+    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && wide * 3 >= begins && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
 }
 
 priv fn atoms_inside(ink: Ink, box: Box4, taken: Vec<bool>) -> Vec<Atom> {
@@ -971,15 +998,16 @@ priv fn left_open(ink: Ink, a: Atom) -> bool {
     if (c == '-' || c == ',' || c == '&' || c == '/') && a.len > 1 {
         return true
     }
-    if a.len > 3 {
+    if a.len > 4 {
         return false
     }
-    for i in a.at..a.at + a.len {
-        if ink.text[i] < 'a' || ink.text[i] > 'z' {
-            return false
+    let t: str = try { std.text.from_utf8_slice(ink.text.view_of()[a.at..a.at + a.len])? } catch { std.Malformed { .. } => "" }
+    for word in ["of", "and", "the", "to", "in", "on", "at", "by", "for", "or", "a", "an", "as", "is", "with", "from", "de", "la", "el", "y", "e", "o", "en", "del", "los", "las", "por", "con", "para", "un", "una", "und", "der", "die", "das", "von", "zu", "im", "mit", "et", "du", "des", "le", "les", "au", "aux", "ou", "di", "da", "il", "do", "em", "dos", "per"] {
+        if t == word {
+            return true
         }
     }
-    true
+    false
 }
 
 const LINE_GOES_ON: u8 = 1
@@ -3116,18 +3144,21 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
         if columns.contains(0) {
             named += 1
         }
-        // two rows of figures under one label, which only the first has
-        if pieces == 2 && lines.len() == 2 && lines[0].to - lines[0].from >= 4 {
-            let same = lines[1].to - lines[1].from + 1 >= lines[0].to - lines[0].from
+        // rows of figures under one label, which only the first has
+        if pieces >= 2 && pieces == lines.len() && lines[0].to - lines[0].from >= 3 {
+            let alike = true
             let above: u64 = 0
-            let below: u64 = 0
-            for p in lines[0].from..lines[0].to {
-                above += if area.segs[spots[p].seg].value { 1u64 } else { 0u64 }
+            for i in 0..lines.len() {
+                let figures: u64 = 0
+                for p in lines[i].from..lines[i].to {
+                    figures += if area.segs[spots[p].seg].value { 1u64 } else { 0u64 }
+                }
+                if i == 0 {
+                    above = figures
+                }
+                alike = alike && figures >= 2 && figures == above && lines[i].to - lines[i].from + 1 >= lines[0].to - lines[0].from
             }
-            for p in lines[1].from..lines[1].to {
-                below += if area.segs[spots[p].seg].value { 1u64 } else { 0u64 }
-            }
-            if same && above >= 2 && above == below {
+            if alike {
                 named = pieces
             }
         }
@@ -3691,7 +3722,7 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     }
     if open {
         // the numbers of rows are a column where the rows are drawn or the columns have names
-        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && l.cols >= 3 && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
             return false
         }
         // a frame around several things, to be looked at one by one
@@ -3796,7 +3827,7 @@ priv fn figure_marks(page: PageContent, box: Box4) -> u64 {
 /// Whether a region found is part of a figure: three such marks where there are few filled cells.
 priv fn in_figure(page: PageContent, box: Box4, l: Looks) -> bool {
     // names over the columns and hardly an empty cell: the curves are the corners of its frame
-    if l.headed && l.filled >= 12 && l.filled * 10 >= l.cells * 9 {
+    if (l.headed && l.filled >= 12 || l.bands >= 4 && l.bands >= l.rows && l.filled >= 8) && l.filled * 10 >= l.cells * 9 {
         return false
     }
     (l.filled < 24 || l.filled * 10 < l.cells * 6) && figure_marks(page, box) >= 3
@@ -5931,6 +5962,8 @@ priv struct Candidate {
     cols: u64
     /// Nine cells in ten have text, and none lies over another.
     full: bool
+    /// Cells with text.
+    filled: u64
     /// Its columns have names in a drawn row, or all of its rows and columns are drawn.
     sure: bool
 }
@@ -5983,7 +6016,7 @@ priv fn accept(page: PageContent, leaders: Vec<bool>, mut centres: Centres, from
             let b = box_of(c.cells.view_of())
             heading = heading || c.rows * 3 <= w.rows && w.drawn && covers(o, b) && o.y1 - o.y0 > 1.5 * (b.y1 - b.y0)
             // or whose rules are only some of the sides that a full shaded grid shows
-            heading = heading || w.full && w.drawn && w.cols > c.cols && w.rows * 10 >= c.rows * 8 && covers(o, b) && covers(b, o)
+            heading = heading || w.full && w.drawn && w.cols > c.cols && w.filled > c.filled && w.rows * 10 >= c.rows * 8 && covers(o, b) && covers(b, o)
             heading = heading || w.full && w.drawn && (w.rows * 10 >= c.rows * 12 || c.open && w.rows > c.rows) && w.cols >= c.cols && covers(o, b) && o.y1 - o.y0 > 1.05 * (b.y1 - b.y0)
         }
         // or that joins two shaded ones, whole, through what stands between them
@@ -6164,14 +6197,14 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         if trimmed.len() >= 2 * looks.cells && looks.filled * 10 < looks.cells * 4 {
             continue
         }
-        if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 && (open || !looks.headed) {
+        if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 && (open || !looks.headed && !(looks.cols >= 2 && looks.bands >= 3 && looks.bands >= looks.rows)) {
             continue
         }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(ink, whole, prose, box) {
             continue
         }
         let drawn = !open && trimmed.len() * 10 >= looks.cells * 8
-        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn, open, rows: looks.rows, cols: looks.cols, full: looks.filled * 10 >= looks.cells * 9 && looks.covered < 1.05 && looks.cols >= 3 && looks.rows >= 3, sure: (looks.headed || !open && looks.cols >= 2 && looks.bands >= looks.rows) && !(open && looks.prose * 2 > looks.segs) })
+        out.push(Candidate { cells: move made, chars_of: move chars_of, drawn, open, rows: looks.rows, cols: looks.cols, full: looks.filled * 10 >= looks.cells * 9 && looks.covered < 1.05 && looks.cols >= 3 && looks.rows >= 3, filled: looks.filled, sure: (looks.headed || !open && looks.cols >= 2 && looks.bands >= looks.rows) && !(open && looks.prose * 2 > looks.segs) })
     }
     // what is found inside a drawn grid is part of it
     let whole_ones: Vec<Candidate> = []
