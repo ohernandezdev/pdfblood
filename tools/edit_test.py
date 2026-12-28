@@ -781,6 +781,14 @@ def test_lost_list():
     check("a lost list of resources", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
 
 
+def test_wrong_list():
+    """The same when the list of resources is another thing, such as the catalog."""
+    two_pages("/Resources{root}", more={"c1": ("<</Filter/FlateDecode>>", b"no such data")}).write("wrong-list.pdf")
+    run("pages", "wrong-list.pdf", "--keep", "1", "-o", "wrong-list1.pdf")
+    d = out("wrong-list1.pdf")
+    check("a list of resources that is none", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
+
+
 def test_lost_layers():
     """Lists of layers in a file whose layers are lost leave nothing behind."""
     m = two_pages("", "/OCProperties<</OCGs[{gone}]/D<</Order[{l}]/AS[{u}]>>>>", {"gone": "null", "l": "<</Type/OCG/Name(x)>>", "u": "<</Event/Print/OCGs[{l}]>>"})
