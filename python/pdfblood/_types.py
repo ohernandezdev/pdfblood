@@ -56,6 +56,46 @@ class Info(_Info, total=False):
     error: Problem
 
 
+_Link = TypedDict("_Link", {"from": str, "kind": str, "target": Optional[str], "text": str})
+
+
+class Link(_Link, total=False):
+    """Where a link leads. `from` is `link`, `button`, `note` or `bookmark`, and `kind` is `web`, `mail`, `phone`, `page`, `file`,
+    `program`, `script`, `data`, `action` or `other`. The target comes from the file: look at it before you open it."""
+
+    box: Optional[List[float]]
+    areas: List[List[float]]
+    over: str
+    to_page: Optional[int]
+    to_x: float
+    to_top: float
+    name: str
+    level: int
+    hidden: bool
+    target_cut: bool
+    text_cut: bool
+
+
+class _PageLinks(TypedDict):
+    page: int
+    links: List[Link]
+
+
+class PageLinks(_PageLinks, total=False):
+    error: Problem
+
+
+class _Links(TypedDict):
+    pages: List[PageLinks]
+
+
+class Links(_Links, total=False):
+    """`bookmarks` is there when all pages of the file were asked for."""
+
+    bookmarks: List[Link]
+    error: Problem
+
+
 class OcrArea(TypedDict):
     reason: str
     box: List[float]

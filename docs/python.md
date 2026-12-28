@@ -22,6 +22,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [Text, words and characters](#text-words-and-characters)
 - [Tables](#tables)
 - [Markdown](#markdown)
+- [Links](#links)
 - [What needs OCR](#what-needs-ocr)
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Images](#images)
@@ -187,6 +188,29 @@ with pdfblood.open("server-energy.pdf") as pdf:
 | Volume servers in: | 2007 | 2008 | 2009 | 2010 | 2011 |
 | Server closets | 1,505 | 1,580 | 1,643 | 1,673 | 1,689 |
 ```
+
+Links to the web, mail addresses and telephones are in it; `links="all"` adds those to pages of the file, `links="none"` leaves all out.
+
+## Links
+
+`page.links` lists where the links and buttons of a page lead, with the text under them and their boxes; `pdf.links()` has all
+pages and the bookmarks. Nothing is opened, and a target is what somebody wrote into the file: look at it before you use it.
+
+```python
+import pdfblood
+
+with pdfblood.open("bert-paper.pdf") as pdf:
+    for link in pdf.pages[4].links + pdf.pages[5].links:
+        if link["kind"] == "web":
+            print(link["text"], "->", link["target"])
+```
+
+```text
+https://gluebenchmark.com/faq -> https://gluebenchmark.com/faq
+https://gluebenchmark.com/leaderboard -> https://gluebenchmark.com/leaderboard
+```
+
+The fields and kinds are in the [reference](reference.md#links).
 
 ## What needs OCR
 

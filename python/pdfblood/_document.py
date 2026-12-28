@@ -15,7 +15,7 @@ from typing import IO, Any, Deque, Dict, Iterable, Iterator, List, Mapping, Opti
 
 from ._messages import Message, PasswordError, PdfbloodError, UsageError, error_of, is_about_pages, parse, warn
 from ._program import Running
-from ._types import Char, Info, Inspection, PageInspection, Table, TableSettings, Word
+from ._types import Char, Info, Inspection, Link, Links, PageInspection, Table, TableSettings, Word
 
 Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
 """A path, the bytes of a file, or a file object opened in binary mode."""
@@ -267,6 +267,10 @@ def _settings(settings: Mapping[str, object]) -> Key:
     return tuple(out)
 
 
+def _links(which: str) -> Key:
+    return () if which == "web" else ("--links", which)
+
+
 class Page:
     """One page. It holds no content: each call reads what it gives, and the last result of each kind is kept."""
 
@@ -383,9 +387,15 @@ class Page:
         """The number of the page before, when the first table of this one goes on from its last."""
         return cast(Optional[int], self._file.page(("tables",), self.page_number, after_previous=True).value().get("continues_page"))
 
-    def extract_markdown(self, table_settings: Optional[TableSettings] = None) -> str:
-        """Headings, paragraphs, lists and tables as Markdown."""
-        return cast(str, self._get("markdown", *_settings(table_settings or {})))
+    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
+        """Headings, paragraphs, lists and tables as Markdown. `links` is `"web"` (with mail and telephones), `"all"` for those to
+        pages of the file too, or `"none"`."""
+        return cast(str, self._get("markdown", *_links(links), *_settings(table_settings or {})))
+
+    @property
+    def links(self) -> List[Link]:
+        """Where the links and buttons of the page lead, and the text under them. Nothing is opened."""
+        return cast(List[Link], self._get("links"))
 
     @property
     def chars(self) -> List[Char]:
@@ -476,9 +486,13 @@ class PDF:
         """What every page holds, and which need OCR. `look` looks into the pictures too, which is slower."""
         return cast(Inspection, json.loads(self._command("inspect", "--json", *(["--look"] if look else []))))
 
-    def extract_markdown(self, table_settings: Optional[TableSettings] = None) -> str:
-        """All pages as one Markdown text, with a `<!-- page 2 -->` before each page after the first."""
-        return self._command("markdown", *_settings(table_settings or {})).decode("utf-8")
+    def links(self) -> Links:
+        """The links of every page, and the bookmarks."""
+        return cast(Links, json.loads(self._command("links", "--json")))
+
+    def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
+        """All pages as one Markdown text, with a `<!-- page 2 -->` before each page after the first. `links` as for a page."""
+        return self._command("markdown", *_links(links), *_settings(table_settings or {})).decode("utf-8")
 
 
 def read_source(source: Source) -> Tuple[Optional[str], Optional[bytes]]:

@@ -47,6 +47,8 @@ priv struct PageBlock {
 priv struct ReadPage {
     /// Markdown, safe to print.
     text: Vec<u8> = []
+    /// The same without links, when it has any: words are looked for in it, and the outline is made of it.
+    plain: Vec<u8> = []
     needs_ocr: bool = false
     /// It has pictures and no text, and nobody has looked into them.
     pictures: bool = false
@@ -145,9 +147,27 @@ priv fn verb(pages: [u64], one: str, many: str) -> str {
     if pages.len() == 1 { one.clone() } else { many.clone() }
 }
 
+priv fn without_line_ends(bytes: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let end = bytes.len()
+    while from < end && bytes[from] == '\n' {
+        from += 1
+    }
+    while end > from && bytes[end - 1] == '\n' {
+        end -= 1
+    }
+    bytes[from..end].to_vec()
+}
+
+/// The text of the page as its reader sees it, without the targets of links.
+priv fn ReadPage.words(p: ReadPage) -> [u8] from { p } {
+    if p.plain.len() > 0 { p.plain.view_of() } else { p.text.view_of() }
+}
+
 /// Reads one page: its Markdown, whether it needs OCR and what went wrong.
-priv fn read_one(mut doc: Document, mut store: FontStore, info: PageRef, index: u64, profile: Profile, o: Options, look: bool) -> ReadPage {
+priv fn read_one(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, index: u64, profile: Profile, o: Options, look: bool) -> ReadPage {
     doc.looking = look
+    let info = tree.pages[index]
     let page = read_page(mut doc, mut store, info)
     weigh_page(mut doc, mut page)
     let out = ReadPage {}
@@ -155,22 +175,18 @@ priv fn read_one(mut doc: Document, mut store: FontStore, info: PageRef, index: 
         let found = inspect_page(mut doc, page, info.dict, look)
         out.needs_ocr = found.areas.len() > 0
         out.pictures = !look && !out.needs_ocr && found.kind == "scan"
+        doc.mark_links(mut places, tree, index, o.links, mut page)
         take_unseen(mut page)
         let content = std.bytes.Bytes.new()
+        let plain = std.bytes.Bytes.new()
         let box = page.geometry.box
-        let outcome = try markdown_value(mut page, store, o, box, profile, index, FORMAT_PLAIN, mut content)
+        let outcome = try markdown_both(mut page, store, o, box, profile, index, FORMAT_PLAIN, true, mut content, mut plain)
         match outcome {
-            .Ok(_) => {
-                let bytes = content.view_of()
-                let from: u64 = 0
-                let end = bytes.len()
-                while from < end && bytes[from] == '\n' {
-                    from += 1
+            .Ok(two) => {
+                out.text = without_line_ends(content.view_of())
+                if two {
+                    out.plain = without_line_ends(plain.view_of())
                 }
-                while end > from && bytes[end - 1] == '\n' {
-                    end -= 1
-                }
-                out.text = bytes[from..end].to_vec()
                 out.changes = page.changes
                 std.mem.swap(mut out.left_out, mut page.left_out)
             }
@@ -747,7 +763,7 @@ priv fn Search.left_out(mut s: Search, page: ReadPage, number: u64) {
 /// Looks for the matches in one page.
 priv fn Search.page(mut s: Search, page: ReadPage, number: u64) {
     s.left_out(page, number)
-    let text: [u8] = page.text.view_of()
+    let text: [u8] = page.words()
     let exact = PageMatches { page: number, count: 0, lines: [] }
     let loose = PageMatches { page: number, count: 0, lines: [] }
     let here: Vec<bool> = Vec.filled(s.phrases.len(), false)
@@ -1009,7 +1025,8 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
     }
     let status: u8 = 0
     let store = FontStore.new()
-    let profile = survey_document(mut doc, mut store, tree.pages, o)
+    let places = Places {}
+    let profile = survey_document(mut doc, mut store, tree, mut places, o)
     // pages are read again here, for more than their Markdown
     profile.drafts = []
     let searching = o.find.len() > 0
@@ -1026,7 +1043,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
         let number = selected[k] + 1
         // the pictures of a page that is printed are looked into; for the rest of a long file, and for a search,
         // their size and place have to do
-        let page = read_one(mut doc, mut store, tree.pages[selected[k]], selected[k], profile, o, complete && !searching)
+        let page = read_one(mut doc, mut store, tree, mut places, selected[k], profile, o, complete && !searching)
         doc_warnings(mut doc, job, mut chunk.err)
         for note in page.notes {
             said.add(number, note)
@@ -1050,7 +1067,7 @@ pub fn run_read(input: Input, o: Options, password: Option<Vec<u8>>, program: st
             continue
         }
         if whole_file && entries.len() < MAX_OUTLINE_ENTRIES {
-            outline_page(page.text.view_of(), number, mut entries, mut running)
+            outline_page(page.words(), number, mut entries, mut running)
         }
         if !complete {
             continue

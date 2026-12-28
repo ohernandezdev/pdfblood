@@ -35,7 +35,7 @@ def get(call):
 
 
 def differences(path: pathlib.Path) -> "tuple[int, list[str]]":
-    want = {what: command(what, path) for what in ("text", "words", "tables")}
+    want = {what: command(what, path) for what in ("text", "words", "tables", "links")}
     try:
         pdf = pdfblood.open(path)
     except pdfblood.PdfbloodError as error:
@@ -47,7 +47,7 @@ def differences(path: pathlib.Path) -> "tuple[int, list[str]]":
         if any(len(p) != len(pdf.pages) for p in pages.values()):
             return 0, ["the number of pages differs"]
         for n, page in enumerate(pdf.pages):
-            for what, call in (("text", page.extract_text), ("words", page.extract_words), ("tables", page.extract_tables)):
+            for what, call in (("text", page.extract_text), ("words", page.extract_words), ("tables", page.extract_tables), ("links", lambda: page.links)):
                 one = pages[what][n]
                 expected = one[what] if what in one else f"error {one['error']['code']}"
                 if get(call) != expected:

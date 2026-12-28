@@ -60,10 +60,11 @@ To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.
 | `pdfblood` ... | What it gives |
 |---|---|
 | `read` | Markdown within a size limit, for agents: start here. `--find WORDS` searches |
-| `markdown` | headings, paragraphs, lists and tables, in reading order |
+| `markdown` | headings, paragraphs, lists, tables and links to the web, in reading order |
 | `tables` | tables, with lines or without; `--csv`, `--json` |
 | `text` | text, page by page; `--layout` keeps the places |
 | `words`, `chars` | words or characters with their boxes |
+| `links` | where every link, button and bookmark leads, with the text it stands on; nothing is opened |
 | `inspect` | which pages are text, a scan or empty, and what needs OCR |
 | `info` | encryption, page count and sizes |
 
@@ -92,6 +93,14 @@ $ pdfblood read warn-report.pdf --find 'Motorola|NetApp'
 | 03/01/2016 | 04/30/2016 | 03/03/2016 | NetApp, Inc. | Sunnyvale | 376 | Layoff Permanent |
 
 <!-- next: pdfblood read warn-report.pdf --pages 3,14 -->
+```
+
+**Where the links behind the words lead**
+
+```console
+$ pdfblood links attention-paper.pdf --pages 10 | grep arXiv
+10	link	web	http://arxiv.org/abs/1607.06450	arXiv:1607.06450
+10	link	web	http://arxiv.org/abs/1601.06733	arXiv:1601.06733
 ```
 
 ## Edit

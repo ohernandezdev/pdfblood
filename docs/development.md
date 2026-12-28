@@ -39,7 +39,7 @@ The tests run on Windows with Python 3.12 or later, from a copy of the repositor
 
 ```powershell
 python -X utf8 tools\windows_test.py    # paths, patterns, devices, held files, shells, memory
-python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, hostile.py and fuzz.py
+python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, links_test.py, hostile.py and fuzz.py
 ```
 
 The unit tests, the parity with pdfplumber and the examples of the README run on Linux and macOS only.
