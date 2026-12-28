@@ -184,7 +184,7 @@ def conditions() -> str:
     m = SPEED["machine"]
     runs = {r["runs"] for r in SPEED["results"]}
     many = f"medians of {runs.pop()} runs" if len(runs) == 1 else f"medians of {min(runs)} to {max(runs)} runs"
-    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {max(r['date'] for r in SPEED['results'])}, pdfblood at `{SPEED['commit']}`."
+    return f"{SPEED['files']} public PDFs, {SPEED['pages']} pages, one process per file, {many}, {m['cpu']}, {' and '.join(sorted({r['date'] for r in SPEED['results']}))}, pdfblood at `{SPEED['commit']}`."
 
 
 def quality_source() -> str:
@@ -245,9 +245,16 @@ BLOCKS = {
 
 
 def load() -> str:
-    """How busy the computer was before each measurement, for those that note it."""
-    seen = [r["load_before"] for r in SPEED["results"] if "load_before" in r]
-    return f"The load when each measurement began was {min(seen)} to {max(seen)}, on {SPEED['machine']['threads']} threads." if seen else ""
+    """How busy other programs kept the computer meanwhile, for those that note it."""
+    seen = [r for r in SPEED["results"] if "others" in r]
+    if not seen:
+        return ""
+    threads = sorted(x for r in seen for x in r["others"])
+    averages = [x for r in seen for x in r["load"]]
+    older = sorted({f"{r['engine']} ({r['task']})" for r in SPEED["results"] if "others" not in r})
+    rest = f" Those of {', '.join(older)} are from {min(r['date'] for r in SPEED['results'])}, from the same computer when it was idle." if older else ""
+    return (f"In the rounds of {max(r['date'] for r in seen)} other programs kept {number(threads[len(threads) // 2])} of the {SPEED['machine']['threads']} threads busy in the median and {number(threads[-1])} at most; "
+            f"the load of the system was {min(averages)} to {max(averages)}. {sum(r['repeated'] for r in seen)} rounds with more were repeated.{rest}")
 
 
 def animation() -> str:

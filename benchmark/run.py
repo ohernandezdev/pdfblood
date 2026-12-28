@@ -4,7 +4,9 @@
   python3 benchmark/run.py --tasks edit           only editing; also: read, pictures, or one task such as merge
   python3 benchmark/run.py --engines pdfblood     only these engines; the results of the others stay
 
-Every file is read by a process of its own, and the numbers are medians of --runs runs. `merge` is one process that
+Every file is read by a process of its own, one process at a time. The tools take turns: in each of --runs rounds each goes
+over all files once, the native ones twice, and the numbers are medians. How busy other programs kept the computer meanwhile
+is noted beside each round, and one with more than --quiet threads is repeated. `merge` is one process that
 makes one file of all of them. `split` writes a file for each page, `rotate` turns all pages by 90 degrees, `pictures` writes
 the pictures of the pages. What is written is looked at after each measurement: too few pages count as a failure.
 Time: for the native programs (pdfblood, pdftotext, qpdf, pdfimages) the whole process, start included. For the tools in Python
@@ -23,6 +25,7 @@ import os
 import pathlib
 import platform
 import re
+import resource
 import shutil
 import statistics
 import subprocess
@@ -175,65 +178,130 @@ def complete(task: str, binary: pathlib.Path, out: pathlib.Path, pages: int) -> 
     return bool(info.stdout) and json.loads(info.stdout)["page_count"] == pages
 
 
-def load() -> float:
-    return round(os.getloadavg()[0], 1)
+def busy() -> float:
+    """Processor seconds that the whole computer has used so far."""
+    ticks = [int(x) for x in pathlib.Path("/proc/stat").read_text().split("\n")[0].split()[1:9]]
+    return (sum(ticks) - ticks[3] - ticks[4]) / os.sysconf("SC_CLK_TCK")
 
 
-def measure(engine: str, task: str, binary: pathlib.Path, pages: dict[str, int], args: argparse.Namespace) -> dict:
-    native, before = engine in NATIVE, load()
-    per_file, peak, failed, written, made = {}, 0, [], 0, 0
-    listed = files.listed("speed")
-    out = files.CACHE / "out"
+def ours() -> float:
+    """Those that this program and the tools it started have used."""
+    return sum(sum(resource.getrusage(who)[:2]) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
 
-    def once(argv: list[str], pause: float | None) -> tuple[float, int, bytes, int]:
+
+class Others:
+    """How many threads the other programs of the computer keep busy, from here to `threads()`."""
+
+    def __init__(self) -> None:
+        self.start, self.busy, self.ours = time.perf_counter(), busy(), ours()
+
+    def threads(self) -> float:
+        while time.perf_counter() - self.start < 0.5:  # the counters are coarse
+            time.sleep(0.05)
+        return max(0.0, (busy() - self.busy - ours() + self.ours) / (time.perf_counter() - self.start))
+
+
+class Job:
+    """One tool and one task, measured a round at a time."""
+
+    def __init__(self, engine: str, task: str, binary: pathlib.Path, pages: dict[str, int], args: argparse.Namespace) -> None:
+        self.engine, self.task, self.binary, self.pages, self.args = engine, task, binary, pages, args
+        self.native = engine in NATIVE
+        listed = files.listed("speed")
+        self.inputs = {"all files": listed} if task == "merge" else {p.name: [p] for p in listed}
+        self.times: dict[str, list[float]] = {name: [] for name in self.inputs}
+        self.failed: list[str] = []
+        self.peak = self.written = self.made = 0
+        self.loads: list[float] = []
+        self.others: list[float] = []
+        self.repeated = 0
+
+    def once(self, name: str, pause: float | None) -> tuple[float, int]:
+        """Seconds and peak memory of one run; the seconds are negative when it failed."""
+        out = files.CACHE / "out"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
-        return run(argv, args.timeout, pause)
+        paths = self.inputs[name]
+        seconds, status, output, memory = run(command(self.engine, self.task, self.binary, paths, out), self.args.timeout, pause)
+        if not self.native and status == 0:
+            seconds = json.loads(output.decode().strip().splitlines()[-1])["seconds"]
+        # pdfblood (6) and qpdf (3) say so when something in the file is damaged, and do their work
+        good = status == 0 or (self.engine, status) in (("pdfblood", 6), ("qpdf", 3))
+        if not good or not complete(self.task, self.binary, out, sum(self.pages[p.name] for p in paths)):
+            return -1.0, memory
+        return seconds, memory
 
-    for name, paths in [("all files", listed)] if task == "merge" else [(p.name, [p]) for p in listed]:
-        argv = command(engine, task, binary, paths, out)
-        count = sum(pages[p.name] for p in paths)
-        times = []
-        for _ in range(args.runs):
-            seconds, status, output, memory = once(argv, None if native else 0.02)
-            if not native and status == 0:
-                seconds = json.loads(output.decode().strip().splitlines()[-1])["seconds"]
-            # pdfblood (6) and qpdf (3) say so when something in the file is damaged, and do their work
-            if (status != 0 and (engine, status) not in (("pdfblood", 6), ("qpdf", 3))) or not complete(task, binary, out, count):
-                failed.append(name)
+    def warm_up(self) -> None:
+        """Once over all files without the clock: they are read from the disk, and what is written is counted. The native tools
+        are over in milliseconds, so their memory is watched here, more closely than would be fair while they are timed."""
+        for name in self.inputs:
+            for _ in range(3 if self.native else 1):
+                seconds, memory = self.once(name, 0.0005 if self.native else 0.02)
+                self.peak = max(self.peak, memory)
+            if seconds < 0:
+                self.failed.append(name)
+            results = [p.stat().st_size for p in (files.CACHE / "out").rglob("*") if p.is_file()]
+            self.written, self.made = self.written + sum(results), self.made + len(results)
+
+    def round(self) -> None:
+        """All files once; again when other programs were too busy meanwhile."""
+        for attempt in range(20):
+            load, others, seconds = round(os.getloadavg()[0], 1), Others(), {}
+            for name in self.inputs:
+                if name not in self.failed:
+                    seconds[name], memory = self.once(name, None if self.native else 0.02)
+                    self.peak = max(self.peak, memory)
+            threads = others.threads()
+            print(f"{self.engine:15}{self.task:10}{sum(seconds.values()):8.3f} s   load {load:5.1f}   others keep {threads:4.1f} threads busy{'' if threads <= self.args.quiet else ': again'}", flush=True)
+            if threads <= self.args.quiet:
                 break
-            times.append(seconds)
-            peak = max(peak, memory)
-        results = [p.stat().st_size for p in out.rglob("*") if p.is_file()]
-        written, made = written + sum(results), made + len(results)
-        if native:  # these are over in milliseconds: watched in a run that is not timed
-            peak = max(peak, max(once(argv, 0.0005)[3] for _ in range(3)))
-        if len(times) == args.runs:
-            per_file[name] = round(statistics.median(times), 4)
-        print(f"{engine} {task} {name}: {per_file.get(name, 'failed')}", flush=True)
-    shutil.rmtree(out, ignore_errors=True)
-    return {
-        "engine": engine,
-        "version": version(engine, binary),
-        "task": task,
-        "seconds": round(sum(per_file.values()), 3),
-        "pages": sum(pages[name] for name in per_file if name in pages) or sum(pages.values()),
-        **({"files_written": made, "written_mb": round(written / 1e6, 1)} if task in (*EDIT, "pictures") else {}),
-        "peak_mb": round(peak * 1024 / 1e6, 1),
-        "installed_mb": None if (size := installed_size(engine, binary)) is None else round(size, 1),
-        "failed": failed,
-        "runs": args.runs,
-        "date": datetime.date.today().isoformat(),
-        "load_before": before,
-        "load": load(),
-        "per_file": per_file,
-    }
+            self.repeated += 1
+            time.sleep(min(30, 2 * attempt + 1))
+        else:
+            sys.exit(f"other programs keep more than {self.args.quiet} threads busy; nothing was written")
+        self.loads.append(load)
+        self.others.append(round(threads, 1))
+        for name, value in seconds.items():
+            if value < 0:
+                self.failed.append(name)
+            self.times[name].append(value)
+
+    def result(self) -> dict:
+        per_file = {name: round(statistics.median(v), 4) for name, v in self.times.items() if name not in self.failed}
+        edits = {"files_written": self.made, "written_mb": round(self.written / 1e6, 1)} if self.task in (*EDIT, "pictures") else {}
+        return {
+            "engine": self.engine,
+            "version": version(self.engine, self.binary),
+            "task": self.task,
+            "seconds": round(sum(per_file.values()), 3),
+            "pages": sum(self.pages.get(name, 0) for name in per_file) or sum(self.pages.values()),
+            **edits,
+            "peak_mb": round(self.peak * 1024 / 1e6, 1),
+            "installed_mb": None if (size := installed_size(self.engine, self.binary)) is None else round(size, 1),
+            "failed": self.failed,
+            "runs": len(self.loads),
+            "date": datetime.date.today().isoformat(),
+            "load": self.loads,
+            "others": self.others,
+            "repeated": self.repeated,
+            "per_file": per_file,
+        }
 
 
 def machine() -> dict:
     cpu = next((line.split(":", 1)[1].strip() for line in pathlib.Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), platform.machine())
     memory = int(pathlib.Path("/proc/meminfo").read_text().split()[1]) / 1024**2
     return {"cpu": cpu, "threads": os.cpu_count(), "memory_gb": round(memory), "system": f"Linux {platform.machine()}"}
+
+
+def build(binary: pathlib.Path, packed: pathlib.Path) -> tuple[str, str]:
+    """The commit that the program was built from, with + when its sources have changed since, and where it comes from."""
+    git = lambda *words: subprocess.run(["git", *words], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    noted = ROOT / "build" / "release" / "commit"
+    if binary == packed.resolve() and noted.is_file():
+        commit = noted.read_text().strip()
+        return commit[:7] + ("+" if git("diff", "--name-only", commit, "--", "src") else ""), "npm package"
+    return git("log", "-1", "--format=%h", "--", "src") + ("+" if git("status", "--porcelain", "--", "src") else ""), "local build"
 
 
 def main() -> None:
@@ -244,6 +312,7 @@ def main() -> None:
     parser.add_argument("--engines", nargs="+", choices=names, default=names)
     parser.add_argument("--tasks", nargs="+", choices=[*dict.fromkeys([*TASKS, *(t for group in TASKS.values() for t in group)])], default=[*TASKS])
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--quiet", type=float, default=2, help="a round is repeated when other programs keep more threads busy than this")
     parser.add_argument("--timeout", type=float, default=600, help="seconds for one file")
     parser.add_argument("--binary", type=pathlib.Path, default=packed if packed.is_file() else ROOT / "pdfblood",
                         help="default: the one of the npm package if scripts/package.sh has built it, else ./pdfblood")
@@ -258,24 +327,31 @@ def main() -> None:
         info = subprocess.run([binary, "info", path], capture_output=True, check=True)
         pages[path.name] = json.loads(info.stdout)["page_count"]
 
-    print(f"load of the computer: {load()} on {os.cpu_count()} threads; it should be idle", flush=True)
     old = json.loads(RESULTS.read_text()) if RESULTS.is_file() else {"results": []}
+    jobs = []
     for engine in args.engines:
         needs = {"pdfblood": None, "opendataloader": "java", "pdf-lib": "npm"}.get(engine, "uv" if engine in PYTHON else engine)
         if needs and not shutil.which(needs):
             print(f"{engine} is left out: there is no `{needs}`", file=sys.stderr)
             continue
-        for task in NATIVE.get(engine) or (PYTHON | JAVASCRIPT)[engine][0]:
-            if task not in wanted:
-                continue
-            row = measure(engine, task, binary, pages, args)
-            old["results"] = [r for r in old["results"] if (r["engine"], r["task"]) != (engine, task)] + [row]
-            if engine == "pdfblood":
-                changed = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=ROOT, capture_output=True, text=True).stdout
-                old["commit"] = subprocess.run(["git", "log", "-1", "--format=%h", "--", "src"], cwd=ROOT, capture_output=True, text=True).stdout.strip() + ("+" if changed else "")
-                old["binary"] = "npm package" if binary == packed.resolve() else "local build"
-            old |= {"machine": machine(), "files": len(pages), "pages": sum(pages.values())}
-            RESULTS.write_text(json.dumps(old, indent=1) + "\n")
+        jobs += [Job(engine, task, binary, pages, args) for task in NATIVE.get(engine) or (PYTHON | JAVASCRIPT)[engine][0] if task in wanted]
+    print("first over all files without the clock", flush=True)
+    for job in jobs:
+        job.warm_up()
+    # the tools take turns, each round beginning with another one; the quick ones are measured twice as often
+    for number in range(args.runs):
+        turn = jobs[number % len(jobs):] + jobs[:number % len(jobs)] if jobs else []
+        for job in [*turn, *(j for j in reversed(turn) if j.native)]:
+            job.round()
+    shutil.rmtree(files.CACHE / "out", ignore_errors=True)
+
+    rows = [job.result() for job in jobs]
+    new = {(r["engine"], r["task"]) for r in rows}
+    old["results"] = [r for r in old["results"] if (r["engine"], r["task"]) not in new] + rows
+    if any(job.engine == "pdfblood" for job in jobs):
+        old["commit"], old["binary"] = build(binary, packed)
+    old |= {"machine": machine(), "files": len(pages), "pages": sum(pages.values())}
+    RESULTS.write_text(json.dumps(old, indent=1) + "\n")
 
 
 if __name__ == "__main__":
