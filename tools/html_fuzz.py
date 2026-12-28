@@ -32,7 +32,7 @@ flex flex-direction flex-wrap flex-basis flex-grow flex-shrink justify-content a
 grid-template grid-template-columns grid-template-rows grid-template-areas grid-column grid-row grid-auto-flow grid-auto-rows content
 counter-reset counter-increment counter-set quotes list-style list-style-type break-before break-after break-inside page widows orphans
 box-sizing object-fit aspect-ratio direction unicode-bidi writing-mode table-layout caption-side empty-cells tab-size word-break
-overflow-wrap hyphens visibility columns all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate""".split()
+overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate""".split()
 VALUES = """0 1 -1 auto none normal inherit initial unset revert 1px -5px 1e9px 1e38px -1e38px 0.001px 100% -50% 1000% 1e9% 2em 1e6em 50vw 3ch 1fr
 0fr 1e9fr block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-row-group table-caption
 table-column list-item contents flow-root absolute relative fixed sticky left right both center justify hidden scroll page avoid always
@@ -43,7 +43,8 @@ min(1px,50%) clamp(1px,50%,3px) max(1e30px,1%) repeat(9999,1px) repeat(auto-fill
 minmax(100px,auto) span_9999 1/-1 -9999 9999999 "a_b"_"c_a" "a_a"_"b_c" counter(c) counters(c,".") open-quote close-quote attr(class) "x"
 c_1 c_99999999999 rotate(1rad) scale(0) scale(1e20) matrix(0,0,0,0,0,0) translate(1e30px,1e30%) solid dashed double 1px_solid 5px_double_red
 serif monospace "No_Such_Font",serif bold 1 999 1000 decimal lower-roman upper-alpha hebrew all_small-caps 0_0_1e9px_red ltr rtl
-isolate-override plaintext stretch space-between baseline dense column subgrid cover contain fill 1/0 16/9""".split()
+isolate-override plaintext stretch space-between baseline dense column subgrid vertical-rl sideways-lr disclosure-open all windowtext .5 .01 100vh 297mm min-content max-content
+fit-content balance 2 super sub ellipsis collapse separate decimal-leading-zero subgrid cover contain fill 1/0 16/9""".split()
 SELECTORS = """* div p .a .b #a td tr:nth-child(2n+1) :not(p) :is(a,b,.a) p>span p~p p+p div_div_div ::before ::after ::marker li::marker
 :has(p) :root [class] [class~=a] :first-child :last-child :empty :nth-last-of-type(3n-1) :nth-child(-n+3_of_.a) a:hover .a::first-line &""".split()
 WORDS = ["text ", "a", "\u05d0\u05d1 ", "\u0645\u0631 ", "\u4e2d\u6587", "\U0001f600", "e\u0301", "\u00ad", "\u200b", "\u202e", " ", "\n", "&amp;", "&#0;",
@@ -151,7 +152,7 @@ def page(number):
     r = random.Random(number)
     css = "\n".join(rule(r) for _ in range(r.randrange(12)))
     body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r), lambda: resources(r)])() for _ in range(r.randrange(1, 5)))
-    text = f"{r.choice(['<!doctype html>', ''])}<style>{css}</style>{body}"
+    text = f"{r.choice(['<!doctype html>', '', '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">'])}<style>{css}</style>{body}"
     data = bytearray(text.encode("utf-8", "surrogatepass"))
     if r.random() < .4:
         for _ in range(r.randrange(1, 30)):
