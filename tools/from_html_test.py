@@ -114,6 +114,16 @@ def main() -> None:
         p.check("every letter and mark is there", all(w in p.text for w in ("Ẹ̀tọ́ ọmọ", "ที่นี่", "فريقًا", "نفّذت")))
         p.check("a glyph without text is marked so", not empty or bool(shown))
 
+        shadows = "<p style='text-shadow:1px 1px 0 red'>plain</p><p style='text-shadow:0 0 3px #000'>blurred <b>bold</b></p><p style='text-shadow:20px 30px 2px #888'>far away</p>"
+        p = Page(binary, folder, shadows, "shadows of text")
+        readers = {"pdfblood": [binary, "text", "page.pdf"], "pdftotext": ["pdftotext", "-raw", "page.pdf", "-"], "ghostscript": ["gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=txtwrite", "-o", "-", "page.pdf"],
+                   "mutool": ["mutool", "draw", "-q", "-F", "text", "page.pdf"]}
+        for name, command in readers.items():
+            if shutil.which(command[0]):
+                read = subprocess.run(command, capture_output=True, timeout=30, cwd=folder).stdout.decode().split()
+                p.check(f"every word is there once for {name}: {read[:12]}", read == ["plain", "blurred", "bold", "far", "away"])
+        p.check("they are painted all the same", p.content.count(b" Do") >= 75)
+
         p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
         p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
 

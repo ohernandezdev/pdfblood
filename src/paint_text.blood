@@ -132,11 +132,57 @@ pub fn Painter.text(mut p: Painter, styles: Styles, mut fonts: Fonts, pages: Pag
     p.glyphs(mut fonts, pages, x, y, run, from, to, style.color)
 }
 
-/// A shadow of text. A blurred one is drawn as many faint copies, near ones stronger than far ones, which together fade out like a
-/// blur does.
+/// Paints glyphs as a shadow: as shapes and not as text, for no reader shall find the words a second time. A blurred one is made of
+/// copies around the place, each nearly clear.
 pub fn Painter.shadowed_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, s: Shadow) needs { std.sys.Fs } {
+    if s.color & 255 == 0 {
+        return
+    }
+    p.end_text()
+    // the glyphs in units of the font, one beside the other
+    let em = fonts.set.open[run.font.to_u64()].layout.face.units.to_f64()
+    let scale = run.size.to_f64() / em
+    let outer = std.mem.replace(mut p.ink, Ink {})
+    p.ink.transform(pdfblood.Matrix { a: scale, b: 0.0, c: if run.slant { scale * 0.25 } else { 0.0 }, d: 0.0 - scale, e: 0.0, f: 0.0 })
+    let pen: f64 = 0.0
+    let shown_x: f64 = 0.0
+    let shown_y: f64 = 0.0
+    let some = false
+    for i in 0..to - from {
+        let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - i } else { from + i }).to_u64()]
+        let at_x = std.f64.round((pen + g.dx.to_f64()) / scale)
+        let at_y = std.f64.round((0.0 - g.dy.to_f64()) / scale)
+        pen += g.advance.to_f64()
+        if g.flags & GLYPH_BLANK != 0 {
+            continue
+        }
+        let form = p.drawn_glyph(mut fonts, run, g.id.to_u32())
+        if form == 0 {
+            continue
+        }
+        if at_x != shown_x || at_y != shown_y {
+            pdfblood.put(mut p.ink.out, "1 0 0 1")
+            put_short(mut p.ink.out, at_x - shown_x, 0)
+            put_short(mut p.ink.out, at_y - shown_y, 0)
+            p.ink.word("cm")
+            shown_x = at_x
+            shown_y = at_y
+        }
+        p.ink.name(.Object, form)
+        p.ink.word("Do")
+        some = true
+    }
+    let made = std.mem.replace(mut p.ink, outer)
+    if !some {
+        return
+    }
+    let form = p.w.reserve()
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Resources")
+    made.resources(mut entries)
+    p.w.add_stream(form, entries, made.out.view_of())
     if s.blur < 0.5 {
-        p.glyphs(mut fonts, pages, x, y, run, from, to, s.color)
+        p.shape_at(form, x, y, run, s.color)
         return
     }
     let sigma = s.blur / 2.0
@@ -150,9 +196,77 @@ pub fn Painter.shadowed_glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x
         let color = (s.color & 0xffffff00) | std.num.min((each + 0.5).to_u32(), 255)
         for i in 0..copies[k] {
             let turn = (i.to_f32() + 0.5 * (k % 2).to_f32()) / copies[k].to_f32() * 6.2831853
-            p.glyphs(mut fonts, pages, x + rings[k] * sigma * std.f32.cos(turn), y + rings[k] * sigma * std.f32.sin(turn), run, from, to, color)
+            p.shape_at(form, x + rings[k] * sigma * std.f32.cos(turn), y + rings[k] * sigma * std.f32.sin(turn), run, color)
         }
     }
+}
+
+priv fn Painter.shape_at(mut p: Painter, form: u32, x: f32, y: f32, run: Run, color: u32) {
+    p.ink.save()
+    if run.embolden {
+        p.stroke_color(color)
+    }
+    p.fill_color(color)
+    p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() })
+    p.ink.name(.Object, form)
+    p.ink.word("Do")
+    p.ink.restore()
+}
+
+/// A form that fills the outline of a glyph, in units of the font. 0 for a glyph without one, such as a picture.
+priv fn Painter.drawn_glyph(mut p: Painter, mut fonts: Fonts, run: Run, glyph: u32) -> u32 needs { std.sys.Fs } {
+    let key = (run.font.to_u64() << 20) | glyph.to_u64()
+    if run.embolden {
+        // how bold it is made depends on the size
+        key = std.hash.mix64(key ^ (run.size.to_bits().to_u64() << 32)) | (1u64 << 63)
+    }
+    // every font has fewer objects than this
+    let known = p.drawn.get(key) ?? 0xffffffff
+    if known != 0xffffffff {
+        return known
+    }
+    let steps = fonts.set.open[run.font.to_u64()].drawn(glyph)
+    let form: u32 = 0
+    if steps.len() > 0 {
+        let out: Vec<u8> = []
+        let low_x: f64 = 0.0
+        let low_y: f64 = 0.0
+        let high_x: f64 = 0.0
+        let high_y: f64 = 0.0
+        if run.embolden {
+            put_short(mut out, (extra_weight(run.size) / run.size).to_f64() * fonts.set.open[run.font.to_u64()].layout.face.units.to_f64(), 0)
+            pdfblood.put(mut out, " w\n")
+        }
+        let i: u64 = 0
+        while i < steps.len() {
+            let kind = steps[i].to_u64()
+            let n: u64 = if kind == 2 { 3 } else if kind == 3 { 0 } else { 1 }
+            for k in 0..n {
+                let x = steps[i + 1 + 2 * k]
+                let y = steps[i + 2 + 2 * k]
+                put_short(mut out, x, 0)
+                put_short(mut out, y, 0)
+                low_x = std.f64.min(low_x, x)
+                low_y = std.f64.min(low_y, y)
+                high_x = std.f64.max(high_x, x)
+                high_y = std.f64.max(high_y, y)
+            }
+            pdfblood.put(mut out, if kind == 0 { " m\n" } else if kind == 1 { " l\n" } else if kind == 2 { " c\n" } else { "h\n" })
+            i += 1 + 2 * n
+        }
+        pdfblood.put(mut out, if run.embolden { "b" } else { "f" })
+        form = p.w.reserve()
+        let entries: Vec<u8> = []
+        pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[")
+        // room for the line around a bold one
+        for v in [low_x - 200.0, low_y - 200.0, high_x + 200.0, high_y + 200.0] {
+            put_short(mut entries, v, 0)
+        }
+        pdfblood.put(mut entries, "]")
+        p.w.add_stream(form, entries, out.view_of())
+    }
+    p.drawn.insert(key, form)
+    form
 }
 
 pub fn Painter.glyphs(mut p: Painter, mut fonts: Fonts, pages: Pages, x: f32, y: f32, run: Run, from: u32, to: u32, color: u32) needs { std.sys.Fs } {

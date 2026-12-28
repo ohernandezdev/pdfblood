@@ -326,16 +326,31 @@ pub fn OpenFont.crossing(mut f: OpenFont, glyph: u32, low: f64, high: f64) -> Op
     if !f.layout.face.has_outlines() || glyph >= f.layout.face.glyphs {
         return .None
     }
-    f.fetch([glyph])
     let e = Extent { banded: true, band_low: low, band_high: high }
-    if f.layout.face.cff.len > 0 {
-        let .Some(c) = Cff.read(f.data, f.layout.face.cff) else { return .None }
-        c.walk(f.data, glyph, mut e)
-    } else {
-        let parts: u64 = 0
-        f.layout.cross_shape(f.data, glyph, 0.0, 0.0, 1.0, 1.0, 0, mut parts, mut e)
-    }
+    f.go_along(glyph, mut e)
     if e.high_x < e.low_x { .None } else { .Some((e.low_x, e.high_x)) }
+}
+
+/// The outline of a glyph in units of the font, as `Extent.steps` has it.
+pub fn OpenFont.drawn(mut f: OpenFont, glyph: u32) -> Vec<f64> needs { std.sys.Fs } {
+    let e = Extent { kept: true }
+    if f.layout.face.has_outlines() && glyph < f.layout.face.glyphs {
+        f.go_along(glyph, mut e)
+    }
+    let Extent { steps, .. } = e
+    steps
+}
+
+priv fn OpenFont.go_along(mut f: OpenFont, glyph: u32, mut e: Extent) needs { std.sys.Fs } {
+    f.fetch([glyph])
+    if f.layout.face.cff.len > 0 {
+        if Cff.read(f.data, f.layout.face.cff) is .Some(c) {
+            c.walk(f.data, glyph, mut e)
+        }
+        return
+    }
+    let parts: u64 = 0
+    f.layout.cross_shape(f.data, glyph, 0.0, 0.0, 1.0, 1.0, 0, mut parts, mut e)
 }
 
 /// Goes along the contours of a glyph, or of those it is made of, moved and scaled.
@@ -387,14 +402,17 @@ priv fn Layout.cross_shape(y: Layout, d: [u8], glyph: u32, dx: f64, dy: f64, sx:
         let v = if start.on { start.y.to_f64() } else if last.on { last.y.to_f64() } else { (start.y + last.y).to_f64() / 2.0 }
         let x0 = x
         let v0 = v
+        if e.kept {
+            e.begin(x * sx + dx, v * sy + dy)
+        }
         for k in (if start.on { 1u64 } else { 0 })..n + 1 {
             let q = s.points[from + k % n]
             if k == n {
-                e.cross(x * sx + dx, v * sy + dy, x0 * sx + dx, v0 * sy + dy)
+                e.piece(x * sx + dx, v * sy + dy, x0 * sx + dx, v0 * sy + dy)
                 break
             }
             if q.on {
-                e.cross(x * sx + dx, v * sy + dy, q.x.to_f64() * sx + dx, q.y.to_f64() * sy + dy)
+                e.piece(x * sx + dx, v * sy + dy, q.x.to_f64() * sx + dx, q.y.to_f64() * sy + dy)
                 x = q.x.to_f64()
                 v = q.y.to_f64()
                 continue
@@ -405,6 +423,19 @@ priv fn Layout.cross_shape(y: Layout, d: [u8], glyph: u32, dx: f64, dy: f64, sx:
             let tv = if k + 1 == n { v0 } else if r.on { r.y.to_f64() } else { (q.y + r.y).to_f64() / 2.0 }
             let ax = x
             let av = v
+            if e.kept {
+                // the same curve with two points off it
+                let mx = q.x.to_f64()
+                let mv = q.y.to_f64()
+                e.steps.push(2.0)
+                for (px, pv) in [((ax + 2.0 * mx) / 3.0, (av + 2.0 * mv) / 3.0), ((tx + 2.0 * mx) / 3.0, (tv + 2.0 * mv) / 3.0), (tx, tv)] {
+                    e.steps.push(px * sx + dx)
+                    e.steps.push(pv * sy + dy)
+                }
+                x = tx
+                v = tv
+                continue
+            }
             for step in 1..7 {
                 let t = step.to_f64() / 6.0
                 let u = 1.0 - t
