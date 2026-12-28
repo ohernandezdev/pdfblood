@@ -1,0 +1,134 @@
+// What layout asks of text. For now every character is half as wide as the font is high, so that layout can start.
+namespace pdfblood.html
+
+pub struct Fonts {
+    /// Until real fonts are there.
+    fixed: bool = true
+}
+
+/// Finds out where fonts are; opens none.
+pub fn Fonts.new() -> Fonts needs { std.sys.Fs, std.sys.Env } {
+    Fonts {}
+}
+
+/// Measures of the first font of a style that exists, in pixels at its size. All are positive but for `line_gap`, which can be 0.
+@derive(Copy)
+pub struct FontMetrics {
+    ascent: f32
+    descent: f32
+    line_gap: f32
+    x_height: f32
+    cap_height: f32
+    /// The width of `0`, for `ch`.
+    zero: f32
+    /// Tops of the lines below the baseline (underline), and above it (line-through), and their thickness.
+    underline: f32
+    underline_thickness: f32
+    strike: f32
+    strike_thickness: f32
+}
+
+pub fn Fonts.metrics(mut f: Fonts, styles: Styles, text: u32) -> FontMetrics needs { std.sys.Fs } {
+    let size = styles.texts[text.to_u64()].size
+    FontMetrics {
+        ascent: 0.8 * size,
+        descent: 0.2 * size,
+        line_gap: 0.0,
+        x_height: 0.5 * size,
+        cap_height: 0.7 * size,
+        zero: 0.5 * size,
+        underline: 0.1 * size,
+        underline_thickness: 0.05 * size,
+        strike: 0.3 * size,
+        strike_thickness: 0.05 * size,
+    }
+}
+
+/// A piece of the text of a paragraph with one style. The pieces follow each other without a gap.
+@derive(Copy)
+pub struct TextSpan {
+    from: u32
+    to: u32
+    /// An index in `Styles.texts`.
+    text: u32
+}
+
+/// The base direction of a paragraph; `Auto` takes that of its first strong character (`unicode-bidi: plaintext`).
+@derive(Copy, Eq)
+pub enum BaseDirection { LeftToRight, RightToLeft, Auto }
+
+/// Bits of a place in the text, that is, before a byte.
+pub const BREAK_MAY: u8 = 1
+/// After a line feed or another forced break.
+pub const BREAK_MUST: u8 = 2
+/// After a soft hyphen: when the line ends here, a hyphen shows.
+pub const BREAK_HYPHEN: u8 = 4
+/// The start of a character as a reader sees it: `overflow-wrap` may cut here when nothing else helps.
+pub const BREAK_CHARACTER: u8 = 8
+
+/// Shapes the paragraph `pages.text[from..to]`: appends runs in logical order and their glyphs to `pages`, and writes to `breaks`
+/// a byte of BREAK_ bits for each place from `from` to `to`, both included. The first run is the count of runs before the call.
+/// Returns whether the paragraph runs from right to left.
+///
+/// The caller has collapsed white space, applied `transform_text`, put U+FFFC in the place of every inline box that is not
+/// text, and the control characters of `unicode-bidi` where they are needed. Breaks follow `white-space`, `word-break` and
+/// `line-break` of the styles; `nowrap` pieces have none inside. Control characters get glyphs with no width.
+pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], base: BaseDirection, mut breaks: Vec<u8>, mut notes: Notes) -> bool needs { std.sys.Fs } {
+    breaks.clear()
+    let i = from.to_u64()
+    for s in spans {
+        let style = styles.texts[s.text.to_u64()]
+        let first = pages.glyphs.len().to_u32()
+        while i < s.to.to_u64() {
+            let c = pages.text[i]
+            let start = c < 0x80 || c >= 0xc0
+            let blank = c == ' '
+            let after = i > from.to_u64() && pages.text[i - 1] == ' '
+            let forced = i > from.to_u64() && pages.text[i - 1] == '\n'
+            breaks.push(if forced { BREAK_MUST | BREAK_CHARACTER } else if after && !blank { BREAK_MAY | BREAK_CHARACTER } else if start { BREAK_CHARACTER } else { 0 })
+            if start {
+                let advance = if c == '\n' { 0.0 } else { 0.5 * style.size + style.letter_spacing + if blank { style.word_spacing } else { 0.0 } }
+                pages.glyphs.push(Glyph { id: c.to_u16(), flags: if blank { GLYPH_SPACE } else { 0 }, at: i.to_u32(), advance })
+            }
+            i += 1
+        }
+        pages.runs.push(Run { font: 0, size: style.size, text: s.text, level: 0, from: s.from, to: s.to, first, last: pages.glyphs.len().to_u32() })
+    }
+    breaks.push(BREAK_CHARACTER | if to > from && pages.text[to.to_u64() - 1] == '\n' { BREAK_MUST } else { 0 })
+    false
+}
+
+/// Shapes `from..to` of a run by itself, where a line ends inside a ligature or a joined word, and appends it as a new run.
+/// Returns the index of that run. With `hyphen`, a hyphen follows.
+pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32, from: u32, to: u32, hyphen: bool) -> u32 needs { std.sys.Fs } {
+    let r = pages.runs[run.to_u64()]
+    let first = pages.glyphs.len().to_u32()
+    for i in r.first.to_u64()..r.last.to_u64() {
+        let g = pages.glyphs[i]
+        if g.at >= from && g.at < to {
+            pages.glyphs.push(g)
+        }
+    }
+    if hyphen {
+        pages.glyphs.push(Glyph { id: '-', at: to, advance: 0.5 * r.size })
+    }
+    pages.runs.push(Run { from, to, first, last: pages.glyphs.len().to_u32(), ..r })
+    (pages.runs.len() - 1).to_u32()
+}
+
+/// Appends `text` as `text-transform` wants it. `start` says whether a word begins with it, and is left saying the same of what follows.
+pub fn transform_text(text: [u8], how: TextTransform, mut start: bool, mut out: Vec<u8>) {
+    for c in text {
+        let letter = c >= 'a' && c <= 'z'
+        out.push(if letter && (how == .Uppercase || how == .Capitalize && start) { c - 32 } else if how == .Lowercase && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        start = c == ' '
+    }
+}
+
+/// The order in which the pieces of a line are painted from left to right, by their levels (rule L2 of the bidirectional algorithm).
+pub fn visual_order(levels: [u8], mut order: Vec<u32>) {
+    order.clear()
+    for i in 0..levels.len() {
+        order.push(i.to_u32())
+    }
+}
