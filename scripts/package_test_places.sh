@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Tries the npm packages that scripts/package.sh made in the places that docs/node.md names, each as it says there. Linux on x86-64.
 #
-#   scripts/package_test_places.sh [bundles|next|deno|electron|alpine|lambda]...       all of them without a name, side by side
+#   scripts/package_test_places.sh [bundles|next|workers|browser|deno|electron|alpine|lambda]...       all of them without a name, side by side
 #
-# Needs Docker for the last two, and for Lambda on arm64 its emulation (qemu). Packages and images come from the network. The images
+# CHROMIUM names a headless Chromium: without it, what was bundled for browsers is only built. # Needs Docker for the last two, and for Lambda on arm64 its emulation (qemu). Packages and images come from the network. The images
 # stay; the containers and the folder it works in are removed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-[ $# -gt 0 ] || set -- bundles next deno electron alpine lambda
+[ $# -gt 0 ] || set -- bundles next workers browser deno electron alpine lambda
 version=$(python3 -I scripts/package_files.py versions)
 # the packages are tested with their own program
 unset PDFBLOOD_BINARY
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-places.XXXXXX")
-# free ports: for the registry, two of Next.js and two of Lambda
-read -r port next1 next2 lambda1 lambda2 < <(python3 -c '
+# free ports: for the registry, two of Next.js, one of Workers, one for browsers and two of Lambda
+read -r port next1 next2 workers browser lambda1 lambda2 < <(python3 -c '
 import socket
-held = [socket.create_server(("127.0.0.1", 0)) for _ in range(5)]
+held = [socket.create_server(("127.0.0.1", 0)) for _ in range(7)]
 print(*(s.getsockname()[1] for s in held))')
 python3 -I scripts/package_server.py build/release "$port" > /dev/null 2>&1 &
 server=$!
@@ -74,7 +74,7 @@ EOF
   cat > app/edge/route.ts << 'EOF'
 import { fromHtml } from 'pdfblood'
 export const runtime = 'edge'
-export async function GET() { return new Response(await fromHtml('<p>x').then(() => 'made', String)) }
+export async function GET() { return new Response(await fromHtml('<h1>Invoice 17</h1>').catch(String)) }
 EOF
   cp -r "$work/next" "$work/next-webpack"
   # as the docs have it, but with the output that is packed
@@ -91,10 +91,59 @@ asks() { # WHAT PORT FOLDER COMMAND...
   local process=$!
   curl --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "$at/edge"
   got=$(curl --silent "$at/pdf" | tr -d '\0' | head -c 5)
-  edge=$(curl --silent "$at/edge")
+  edge=$(curl --silent "$at/edge" | tr -d '\0' | head -c 200)
   kill $process
   is "$what" "%PDF-" "$got$(grep Error: "$work/log-$2" || true)"
-  is "$what, an edge route says why not" "cannot start one" "$edge"
+  is "$what, an edge route" "%PDF-" "$edge"
+}
+
+# starts something with all that it starts, and ends all of it; the page that it serves
+serve() { # PORT COMMAND...
+  local at=http://127.0.0.1:$1
+  setsid "${@:2}" > "$work/log-$1" 2>&1 &
+  local group=$!
+  curl --silent --max-time 60 --retry 30 --retry-connrefused --retry-delay 1 "$at/" | tr -d '\0' | head -c 300
+  kill -- "-$group" 2> /dev/null || true
+}
+
+try_workers() {
+  project "$work/workers" wrangler@4.177.0
+  node node_modules/workerd/install.js > /dev/null
+  export WRANGLER_SEND_METRICS=false
+  echo "import { fromHtml, open } from 'pdfblood'
+    export default { async fetch() { const pdf = await open(await fromHtml('<h1>Invoice 17</h1>')); return new Response(await pdf.page(1).extractText()) } }" > worker.mjs
+  echo '{ "name": "x", "main": "worker.mjs", "compatibility_date": "2026-11-01" }' > wrangler.json
+  is "Cloudflare Workers, wrangler dev" "Invoice 17" "$(serve "$workers" npx wrangler dev --ip 127.0.0.1 --port "$workers")"
+  is "Cloudflare Workers, wrangler deploy --dry-run" "Total Upload" "$(npx wrangler deploy --dry-run --outdir out 2>&1)"
+}
+
+try_browser() {
+  project "$work/browser" vite@8.4.6 webpack@5.114.4 webpack-cli@8.0.0 esbuild@0.28.2
+  echo "import { fromHtml, open } from 'pdfblood'
+    ;(async () => { const pdf = await open(await fromHtml('<h1>Invoice 17</h1>')); return await pdf.page(1).extractText() })().catch(String).then((text) => { document.body.textContent = text })" > main.js
+  echo '<!doctype html><body><script type="module" src="/main.js"></script>' > index.html
+  # as the docs have it
+  sed -n '/^import { defineConfig } from .vite.$/,/^```$/{/^```$/!p}' "$root/docs/node.md" > vite.config.mjs
+  grep -q optimizeDeps vite.config.mjs
+  npx vite build --outDir vite > build.log 2>&1 || { cat build.log; return 1; }
+  npx webpack --mode production --entry ./main.js --output-path "$PWD/webpack" > build.log 2>&1 || { cat build.log; return 1; }
+  npx esbuild main.js --bundle --format=esm --log-level=error --outfile=esbuild/main.js
+  cp node_modules/pdfblood/wasm/pdfblood.wasm esbuild/
+  cp index.html esbuild/
+  echo '<!doctype html><body><script src="/main.js"></script>' > webpack/index.html
+  [ -n "${CHROMIUM:-}" ] || { echo "--    browsers: Vite, webpack and esbuild pack it; without CHROMIUM it is not run"; return; }
+  local one
+  for one in vite webpack esbuild; do looks "$one" python3 -I -m http.server --bind 127.0.0.1 --directory "$one" "$browser"; done
+  looks "Vite while developing" npx vite --host 127.0.0.1 --port "$browser" --strictPort
+}
+looks() { # WHAT COMMAND...
+  setsid "${@:2}" > "$work/log-$browser" 2>&1 &
+  local group=$! got
+  curl --silent --output /dev/null --retry 30 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$browser/"
+  got=$(timeout 60 "$CHROMIUM" --headless --no-sandbox --disable-gpu --user-data-dir="$work/profile-$RANDOM" --virtual-time-budget=20000 --dump-dom "http://127.0.0.1:$browser/" 2> /dev/null || true)
+  kill -- "-$group"
+  wait "$group" 2> /dev/null || true
+  is "a browser, $1" "Invoice 17" "$got"
 }
 
 try_deno() {

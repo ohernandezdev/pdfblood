@@ -3,6 +3,7 @@
 //   python3 benchmark/files.py
 //   mkdir ../rivals && cd ../rivals && npm install --ignore-scripts unpdf@3.1.0 pdf-parse@2.4.5 pdf-lib@1.17.1 pdfsheaf@0.1.1 \
 //     @pdfs/blood-pdf@0.2.13 puppeteer-core@26.3.0
+//   scripts/wasm.sh
 //   PDFBLOOD_BINARY=... CHROMIUM=/path/to/chrome node npm/tests/rivals.mjs ../rivals [TASK]
 //
 // text    the text of every page of the "speed" files of benchmark/files.txt, one file after another
@@ -29,6 +30,7 @@ const load = (name) => {
   return import(pathToFileURL(path.resolve(modules, 'node_modules', name, about.exports ? pick(about.exports['.'] ?? about.exports) : about.main)).href)
 }
 const ours = () => import('../lib/index.mjs')
+const wasm = () => import('../wasm/node.mjs')
 const bytes = (file) => new Uint8Array(fs.readFileSync(file))
 
 const small = path.join(root, 'tests', 'cases', 'A3-invoice.pdf')
@@ -65,6 +67,18 @@ const TOOLS = {
         return lengths.reduce((a, b) => a + b)
       }
     },
+    async 'pdfblood/wasm' () {
+      const { open } = await wasm()
+      return async (list) => {
+        let length = 0
+        for (const file of list) {
+          const pdf = await open(bytes(file))
+          for await (const page of pdf) length += (await page.extractText()).length
+          await pdf.close()
+        }
+        return length
+      }
+    },
     async unpdf () {
       const { extractText, getDocumentProxy } = await load('unpdf')
       return async (list) => {
@@ -99,6 +113,10 @@ const TOOLS = {
       const { merge } = await ours()
       return async (list) => (await merge(list, { onWarning () {} })).length
     },
+    async 'pdfblood/wasm' () {
+      const { merge } = await wasm()
+      return async (list) => (await merge(list.map(bytes), { onWarning () {} })).length
+    },
     async 'pdf-lib' () {
       const { PDFDocument } = await load('pdf-lib')
       return async (list) => {
@@ -124,6 +142,10 @@ const TOOLS = {
       const { fillForm } = await ours()
       return async () => (await fillForm(form, values, { onWarning () {} })).length
     },
+    async 'pdfblood/wasm' () {
+      const { fillForm } = await wasm()
+      return async () => (await fillForm(bytes(form), values, { onWarning () {} })).length
+    },
     async 'pdf-lib' () {
       const { PDFDocument } = await load('pdf-lib')
       return async () => {
@@ -144,6 +166,14 @@ const TOOLS = {
   html: {
     async pdfblood () {
       const { fromHtml } = await ours()
+      return async (list) => {
+        let length = 0
+        for (const html of list) length += (await fromHtml(html, { onWarning () {} })).length
+        return length
+      }
+    },
+    async 'pdfblood/wasm' () {
+      const { fromHtml } = await wasm()
       return async (list) => {
         let length = 0
         for (const html of list) length += (await fromHtml(html, { onWarning () {} })).length

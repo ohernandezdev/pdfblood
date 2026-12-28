@@ -1,7 +1,8 @@
 # Node.js, TypeScript and JavaScript
 
 `npm install pdfblood` gives the command `pdfblood` and a library with types, for Node.js 18 or later, Bun and Deno. It works with `import` and
-`require`, and has no dependencies.
+`require`, and has no dependencies. In browsers, Cloudflare Workers and other edge runtimes the same import gives the same functions
+[as WebAssembly](#in-browsers-and-on-the-edge).
 
 ```ts
 import { open } from 'pdfblood'
@@ -37,7 +38,8 @@ console.log(JSON.stringify(items.slice(0, 2), null, 1))
 - [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
 - [Errors and warnings](#errors-and-warnings)
 - [On a server](#on-a-server): routes, many files at once
-- [Where it runs](#where-it-runs): Next.js, AWS Lambda, Docker, bundles, Electron, Deno; and where it does not
+- [Where it runs](#where-it-runs): Next.js, AWS Lambda, Docker, bundles, Electron, Deno
+- [In browsers and on the edge](#in-browsers-and-on-the-edge): Cloudflare Workers, Vite, webpack
 - [Speed](#speed), beside other packages
 - [How it works](#how-it-works)
 
@@ -251,7 +253,7 @@ UsageError: there is no field "City"; did you mean "City 1" or "City 2" or "City
 
 A checkbox takes `true` and `false` too, a list of several values an array. What `readForm` gave, with other values in it, is taken as well.
 All values are accepted, or nothing is written and the error names each that was not. `flatten: true` makes the fields part of the page, and
-`font: 'font.ttf'` helps where the fonts of the form do not have a letter. Values never stand among the arguments of a process.
+`font: 'font.ttf'`, or its bytes, helps where the fonts of the form do not have a letter. Values never stand among the arguments of a process.
 
 ## HTML to PDF
 
@@ -284,8 +286,11 @@ await pdf.close()
 - `paper: 'letter'`, `landscape: true` and `margin: '20mm'` win over the `@page` rules of the page.
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
   `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
-- Nothing comes from the network. Fetch what the page needs first, and put it into `base` or into `data:` addresses.
-- The fonts installed on the computer decide how a page without `@font-face` looks. Servers have few: ship yours beside the page.
+- What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
+  that the page uses.
+- Nothing comes from the network. Fetch what the page needs first, and give it as `files`.
+- The fonts installed on the computer decide how a page without `@font-face` looks. Servers have few: `fonts: [bytes]` takes the place of those of
+  the computer, so that a page looks the same everywhere. The page names them by their families; `fonts: []` leaves the one that is built in.
 
 What CSS is supported is in the [reference](reference.md#from-html).
 
@@ -573,7 +578,7 @@ export default {
 ```
 
 With pnpm also `pnpm add --save-optional pdfblood-linux-x64`, so that the program stands there. Call pdfblood in route handlers, server actions and
-server components. A route with `runtime = 'edge'` cannot start programs, and pdfblood says so.
+server components. A route with `runtime = 'edge'` gets [WebAssembly](#in-browsers-and-on-the-edge) by itself.
 
 **AWS Lambda.** Works on both processors and with the read-only disk. Install for the processor of the function, whatever computer you are on:
 
@@ -600,13 +605,57 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 **Bun** works as Node.js does. **Deno** too, with `import { open } from 'npm:pdfblood'` and the permissions
 `--allow-run --allow-read --allow-env`, and `--allow-write` where a [temporary folder](#how-it-works) is needed.
 
-**Not in browsers, Cloudflare Workers and other edge runtimes**: they cannot start programs. The import works there, and every call is rejected with the code
-`cannot_start`.
+**Where no program can be started** there is [WebAssembly](#in-browsers-and-on-the-edge).
 
 | `error.code` | |
 |---|---|
 | `missing_program` | the package with the program was not installed or not taken along; the message says what to do |
-| `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission |
+| `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission. `pdfblood/wasm` needs none |
+
+## In browsers and on the edge
+
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 5.8 MB, 2.6 MB with gzip. Bundlers choose it by the
+conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno.
+
+**Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
+
+<!-- see: scripts/package_test_places.sh -->
+```ts
+import { fromHtml, open } from 'pdfblood'
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    if (request.method === 'GET') return new Response(await fromHtml('<h1>Invoice 17</h1>'), { headers: { 'Content-Type': 'application/pdf' } })
+    const pdf = await open(await request.arrayBuffer())
+    return Response.json(await pdf.page(1).extractTables())
+  }
+}
+```
+
+**Next.js** needs nothing either, in a route with `runtime = 'edge'`. **webpack** neither. **Vite** builds without a setting; its server for developing
+must leave the package as it is:
+
+<!-- see: scripts/package_test_places.sh -->
+```js
+import { defineConfig } from 'vite'
+
+export default defineConfig({ optimizeDeps: { exclude: ['pdfblood'] } })
+```
+
+**esbuild** for browsers does not take the module along: copy `node_modules/pdfblood/wasm/pdfblood.wasm` beside the bundle.
+
+What is different there:
+
+- **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
+  `split` and `extractImages` give the `data` of each part.
+- **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
+  `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
+- **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 16 pages of `for await`, others get their turn; only there does a
+  `signal` stop it. In a browser, put large files into a Web Worker, which you can also end.
+- **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
+  A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
+  instance is thrown away, and a new one takes a millisecond or two.
+- **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
 
 ## Speed
 

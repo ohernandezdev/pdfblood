@@ -60,7 +60,7 @@ export async function run (lib, packed) {
 }
 `
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-wasm-'))
-fs.cpSync(wasm, path.join(work, 'pdfblood'), { recursive: true })
+fs.cpSync(wasm, path.join(work, 'wasm'), { recursive: true })
 fs.cpSync(path.join(here, 'wasm-calls.mjs'), path.join(work, 'wasm-calls.mjs'))
 fs.writeFileSync(path.join(work, 'run.mjs'), RUN)
 fs.writeFileSync(path.join(work, 'files.json'), packed)
@@ -77,21 +77,21 @@ const output = (program, args, options = {}) => new Promise((resolve, reject) =>
 fs.writeFileSync(path.join(work, 'file.mjs'), `
 import { readFileSync } from 'node:fs'
 import { run } from './run.mjs'
-import * as lib from './pdfblood/node.mjs'
+import * as lib from './wasm/node.mjs'
 console.log(JSON.stringify(await run(lib, JSON.parse(readFileSync(new URL('files.json', import.meta.url), 'utf8')))))
 `)
 
 async function workerd (program) {
   fs.writeFileSync(path.join(work, 'worker.mjs'), `
 import { run } from './run.mjs'
-import * as lib from './pdfblood/workerd.mjs'
+import * as lib from './wasm/workerd.mjs'
 export default { async fetch (request) { return Response.json(await run(lib, await request.json())) } }
 `)
-  const modules = ['worker.mjs', 'run.mjs', 'wasm-calls.mjs', 'pdfblood/workerd.mjs', 'pdfblood/core.mjs'].map((name) => `(name = "${name}", esModule = embed "${name}")`)
+  const modules = ['worker.mjs', 'run.mjs', 'wasm-calls.mjs', 'wasm/workerd.mjs', 'wasm/core.mjs'].map((name) => `(name = "${name}", esModule = embed "${name}")`)
   const port = await free()
   // as it is without any flag of compatibility with Node.js
   fs.writeFileSync(path.join(work, 'config.capnp'), `using Workerd = import "/workerd/workerd.capnp";
-const config :Workerd.Config = (services = [(name = "main", worker = (modules = [${modules.join(', ')}, (name = "pdfblood/pdfblood.wasm", wasm = embed "pdfblood/pdfblood.wasm")], compatibilityDate = "2026-11-01"))],
+const config :Workerd.Config = (services = [(name = "main", worker = (modules = [${modules.join(', ')}, (name = "wasm/pdfblood.wasm", wasm = embed "wasm/pdfblood.wasm")], compatibilityDate = "2026-11-01"))],
   sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")]);`)
   const child = spawn(program, ['serve', 'config.capnp'], { cwd: work, stdio: 'inherit' })
   try {
@@ -120,7 +120,7 @@ async function browser (program, argsFor) {
   const types = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' }
   fs.writeFileSync(path.join(work, 'index.html'), `<!doctype html><script type="module">
 import { run } from './run.mjs'
-import * as lib from './pdfblood/browser.mjs'
+import * as lib from './wasm/browser.mjs'
 let got
 try { got = await run(lib, await (await fetch('files.json')).json()) } catch (error) { got = { problems: [String(error?.stack ?? error)], got: {} } }
 await fetch('/done', { method: 'POST', body: JSON.stringify(got) })
