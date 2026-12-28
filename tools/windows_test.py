@@ -89,7 +89,7 @@ def depths(home: pathlib.Path) -> None:
 def patterns(home: pathlib.Path) -> None:
     """`cmd` and PowerShell leave patterns to the program."""
     folder = home / "patterns"
-    for name in ("b.pdf", "A.PDF", "\u00c9t\u00e9.pdf", "c.pdfx", "notes.txt", "sub1/x.pdf", "sub2/x.pdf", "sub2/y.pdf", "[1].pdf"):
+    for name in ("b.pdf", "A.PDF", "\u00c9t\u00e9.pdf", "c.pdfx", "notes.txt", "sub1/x.pdf", "sub2/x.pdf", "sub2/y.pdf", "[1].pdf", "in/ab1.pdf", "in/s/-", "in/s/x.pdf"):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(ONE)
 
@@ -97,9 +97,13 @@ def patterns(home: pathlib.Path) -> None:
         return [json.loads(line)["file"] for line in call(["text", "--jsonl", *args], folder)[1].splitlines()]
 
     for args, wanted in ((["*.pdf"], ["A.PDF", "[1].pdf", "b.pdf", "\u00c9t\u00e9.pdf"]), (["?.pdf"], ["A.PDF", "b.pdf"]), (["\u00e9*"], ["\u00c9t\u00e9.pdf"]), ([".\\*.pdfx"], [".\\c.pdfx"]), (["sub*\\x.pdf"], ["sub1\\x.pdf", "sub2\\x.pdf"]),
-                         (["*/*.pdf"], ["sub1/x.pdf", "sub2/x.pdf", "sub2/y.pdf"]), (["sub2\\*", "b.pdf"], ["sub2\\x.pdf", "sub2\\y.pdf", "b.pdf"]), (["sub?"], ["sub1\\x.pdf", "sub2\\x.pdf", "sub2\\y.pdf"]), (["[1].pdf"], ["[1].pdf"]),
-                         ([long(folder) + "\\b*"], [long(folder) + "\\b.pdf"])):
+                         (["*/*.pdf"], ["in/ab1.pdf", "sub1/x.pdf", "sub2/x.pdf", "sub2/y.pdf"]), (["sub2\\*", "b.pdf"], ["sub2\\x.pdf", "sub2\\y.pdf", "b.pdf"]), (["sub?"], ["sub1\\x.pdf", "sub2\\x.pdf", "sub2\\y.pdf"]), (["[1].pdf"], ["[1].pdf"]),
+                         ([long(folder) + "\\b*"], [long(folder) + "\\b.pdf"]), (["in\\ab?.pdf"], ["in\\ab1.pdf"]), (["in\\?\\x.pdf"], ["in\\s\\x.pdf"]), (["su?2\\x.pdf"], ["sub2\\x.pdf"])):
         check(f"pattern {args}", names(*args) == wanted, names(*args))
+    # `?` as the third character, and a file whose name would mean standard input
+    check("third character", call(["text", "ab?.pdf"], folder / "in")[:2] == (0, "the text of one page\n"), call(["text", "ab?.pdf"], folder / "in"))
+    code, out, _ = call(["text", "--jsonl", "*"], folder / "in" / "s", 10)
+    check("a file named -", code == 0 and [json.loads(line)["file"] for line in out.splitlines()] == [".\\-", "x.pdf"], (code, out))
     # one name is as good as that name itself: nothing says which file it is
     check("one name", call(["text", "b*"], folder) == (0, "the text of one page\n", ""), call(["text", "b*"], folder))
     check("no name", call(["text", "z*.pdf"], folder) == (3, "", 'pdfblood: error[io_error]: no file has a name like "z*.pdf"\n'), call(["text", "z*.pdf"], folder))
@@ -173,6 +177,30 @@ def streams(home: pathlib.Path) -> None:
         check("and nothing is left", second not in processes(), second)
 
 
+def apart(home: pathlib.Path) -> None:
+    """Started by a program that has no console, as services and editors do: what goes in and out is still theirs."""
+    file = home / "apart.pdf"
+    file.write_bytes(ONE)
+    for flags in (0x8, subprocess.CREATE_NO_WINDOW):
+        for args, given in ((["text", "-"], ONE), (["text", str(file)], b""), (["read", str(file)], b""), (["read", "-"], ONE)):
+            p = subprocess.run([BIN, *args], input=given, capture_output=True, env=CLEAN, timeout=20, creationflags=flags)
+            check(f"without a console {flags} {args[0]} {args[1][-1]}", p.returncode == 0 and b"the text of one page" in p.stdout, p)
+
+
+def many(home: pathlib.Path) -> None:
+    """The list of the files goes from one process to the other whole, also when it is longer than 16 MB."""
+    folder = home / "many"
+    while len(str(folder)) < 1000:
+        folder = folder / ("m" * 200)
+    os.makedirs(long(folder))
+    count = 9000
+    for i in range(count):
+        pathlib.Path(long(folder / f"{i:05d}.pdf")).touch()
+    code, out, err = call(["info", "--jsonl", "--recursive", str(home / "many")], home, 120)
+    lines = out.splitlines()
+    check("a long list", code == 4 and len(lines) == count and json.loads(lines[-1])["file"].endswith(f"{count - 1:05d}.pdf") and "internal_error" not in out + err, (code, len(lines), err[:300]))
+
+
 def memory(home: pathlib.Path) -> None:
     """The ceiling holds, counted by the system and with all that belongs to the program."""
     import zlib
@@ -232,12 +260,29 @@ def shells(home: pathlib.Path) -> None:
                 check(f"{shell} runs {command!r}", p.returncode == 0 and (b"<!-- page " in p.stdout if command.startswith("pdfblood") else len(p.stdout) > 5), p)
                 check(f"{shell} does nothing else with {command!r}", os.listdir(work) == [name], os.listdir(work))
         shutil.rmtree(work)
+    # the folder of a file at the root of a disk is that root
+    _, _, err = call(["read", f"{str(home)[:2]}\\nowhere.pdf"], home)
+    command = re.findall("^try: (dir .*)$", err, re.M)[0]
+    for shell, line in ways.items():
+        p = subprocess.run(line(command), cwd=home, env=environment, capture_output=True, timeout=60)
+        check(f"{shell} shows the root of the disk", p.returncode == 0 and b"Windows" in p.stdout, (command, p))
+    # bash takes a word that starts with a slash for a path of its own
+    (home / "find.pdf").write_bytes(document([text_page(b"a /slash and value here" + b" filler" * 40) for _ in range(60)]))
+    for words, given in (("/slash", 0), ("value here", 1)):
+        out = call(["read", "find.pdf", f"--find={words}", "--max-bytes", "2000"], home)[1]
+        offered = [c for c in re.findall("^<!-- next: (.*) -->$", out, re.M) if "--find" in c]
+        check(f"command to go on with {words!r}", len(offered) == given, (offered, out[-400:]))
+        for command in offered:
+            for shell, line in ways.items():
+                p = subprocess.run(line(command), cwd=home, env=environment, capture_output=True, timeout=60)
+                check(f"{shell} goes on with {words!r}", p.returncode == 0 and b"lines with matches" in p.stdout, p)
+    check("no single quotes", "'" not in call(["read", "find.pdf"], home)[1] + call(["read"], home)[2], call(["read", "find.pdf"], home)[1][-500:])
     print(f"{ran} commands run in {', '.join(ways)}; no command for {len(none)} of {len(NAMES)} names")
 
 
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "memory": memory, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "memory": memory, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()

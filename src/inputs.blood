@@ -183,13 +183,17 @@ pub fn is_pattern(raw: [u8]) -> bool {
     if !(std.os.target() is .Windows) {
         return false
     }
-    // `\\?\` at the start is no pattern
-    for i in 0..raw.len() {
-        if raw[i] == '*' || (raw[i] == '?' && i != 2) {
+    for i in pattern_from(raw)..raw.len() {
+        if raw[i] == '*' || raw[i] == '?' {
             return true
         }
     }
     false
+}
+
+/// Where patterns can begin: the sign in `\\?\` is none.
+priv fn pattern_from(raw: [u8]) -> u64 {
+    if is_verbatim(raw) { 4 } else { 0 }
 }
 
 /// Whether `pattern` stands for `name`: `*` for any characters, `?` for one, and large letters for small ones.
@@ -238,15 +242,15 @@ priv fn find_paths(pattern: [u8], mut out: Vec<std.path.OsPath>) needs { std.sys
         return
     }
     // the first part that is a pattern, from `begin` to `end`
-    let begin: u64 = 0
+    let begin = pattern_from(pattern)
     let found = false
-    let end = for i in 0..pattern.len() {
+    let end = for i in begin..pattern.len() {
         if parts_path(pattern[i]) {
             if found {
                 break i
             }
             begin = i + 1
-        } else if pattern[i] == '*' || (pattern[i] == '?' && i != 2) {
+        } else if pattern[i] == '*' || pattern[i] == '?' {
             found = true
         }
     } else {
@@ -301,7 +305,12 @@ pub fn gather_inputs(files: Vec<std.path.OsPath>, recursive: bool) -> Inputs nee
                 out.list.push(input_of(f.clone(), false, if out.named { "no file has a name like this" } else { "no file has a name like \"$what\"" }))
             }
             for path in paths {
-                gather(path, recursive, mut out)
+                // a file may have the name that means standard input
+                if std.path.OsPath.is_dash(path) {
+                    gather(joined(['.'], ['-']), recursive, mut out)
+                } else {
+                    gather(path, recursive, mut out)
+                }
             }
         } else {
             gather(f, recursive, mut out)

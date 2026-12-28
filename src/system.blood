@@ -48,7 +48,6 @@ shareable extern service Processes {
     @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
 
     // Windows; where a u64 stands for a pointer it is always 0
-    @target(os: "windows") fn exit_process(status: u32) = "ExitProcess"
     @target(os: "windows") fn create_pipe(mut read: u64, mut write: u64, security: u64, size: u32) -> i32 = "CreatePipe"
     @target(os: "windows") fn close_handle(handle: u64) -> i32 = "CloseHandle"
     @target(os: "windows") fn set_handle(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
@@ -173,10 +172,11 @@ pub fn wait_for(second: Second, orderly: bool) -> Ending needs { Processes } {
     }
 }
 
-/// Ends this process at once.
+/// Ends this process at once, whatever its other threads are doing: the usual way out of Windows waits for locks that one of
+/// them may hold.
 pub fn leave(status: i32) needs { Processes } {
     if std.os.target() is .Windows {
-        Processes.exit_process(status.to_u32())
+        let _ = Processes.terminate(.Some(Handle { raw: THIS_PROCESS }), status.to_u32())
     } else {
         Processes.leave(status)
     }
@@ -317,7 +317,7 @@ pub fn parts_path(b: u8) -> bool {
 }
 
 /// Whether a path begins with `\\?\` or `\\.\`, which on Windows says that what follows is to be taken as it is.
-priv fn is_verbatim(raw: [u8]) -> bool {
+pub fn is_verbatim(raw: [u8]) -> bool {
     std.os.target() is .Windows && raw.len() >= 4 && parts_path(raw[0]) && parts_path(raw[1]) && (raw[2] == '?' || raw[2] == '.') && parts_path(raw[3])
 }
 
@@ -354,15 +354,17 @@ pub fn reachable(path: std.path.OsPath) -> std.path.OsPath needs { std.sys.Fs } 
 /// The first word of the command line of a reading process. No file has this name there, and no command of ours.
 const READER_WORD: str = ":reader"
 
+const THIS_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 const INHERIT: u32 = 1
 const PIPE_TYPE: u32 = 3
 const CREATE_SUSPENDED: u32 = 4
 const CREATE_NO_WINDOW: u32 = 0x0800_0000
+/// STARTF_USESTDHANDLES, in the upper half of its word.
+const USE_HANDLES: u64 = 0x100_0000_0000
 const FOREVER: u32 = 0xffff_ffff
 
 /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION in words of eight bytes, and the places of what is set in it.
 const JOB_LIMITS: u32 = 9
-const JOB_WORDS: u64 = 18
 const JOB_FLAGS: u64 = 2
 const JOB_PROCESSES: u64 = 5
 const JOB_MEMORY: u64 = 14
@@ -410,14 +412,16 @@ priv fn start_again(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
     // its ends of the pipes, and the standard handles, as a copy would have them
     let _ = Processes.set_handle(output.1, INHERIT, INHERIT)
     let _ = Processes.set_handle(orders.0, INHERIT, INHERIT)
-    for which in 10..13 {
-        if Processes.standard_handle(-(which.to_i32())) is .Some(h) {
+    // STARTUPINFOW: its size, the flag that says that it has the standard handles, and those. They have to be named: a process
+    // that gets a console of its own would get the handles of that
+    let startup: [u64; 13] = [104, 0, 0, 0, 0, 0, 0, USE_HANDLES, 0, 0, 0, 0, 0]
+    for i in 0..3 {
+        if Processes.standard_handle(-10 - i.to_i32()) is .Some(h) {
             let _ = Processes.set_handle(h.raw, INHERIT, INHERIT)
+            startup[10 + i] = h.raw
         }
     }
     let line = std.sys.utf8_to_utf16_nul("pdfblood $READER_WORD ${orders.0} ${output.1}")
-    // STARTUPINFOW: its size, and nothing asked for
-    let startup: [u64; 13] = [104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let made: [u64; 3] = [0, 0, 0]
     // without a console of our own, a new process would open one
     let flags = CREATE_SUSPENDED | if Processes.console_code_page() == 0 { CREATE_NO_WINDOW } else { 0 }
@@ -430,24 +434,40 @@ priv fn start_again(handed: Vec<u8>, room: u64) -> Split needs { Processes } {
         return .Alone
     }
     let second = Second { pipe: output.0.to_i32(), process: made[0] }
-    second.job = Processes.create_job(0, 0)
-    if second.job != 0 {
-        let limits: [u64; 18] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        limits[JOB_FLAGS] = if room > 0 { JOB_WANTED } else { JOB_WANTED - 0x100 }
-        limits[JOB_PROCESSES] = 1
-        limits[JOB_MEMORY] = 2 * room + JOB_SPARE
-        let _ = Processes.set_job(second.job, JOB_LIMITS, limits, 144)
-        second.events = Processes.create_port(0xffff_ffff_ffff_ffff, 0, 0, 1)
-        let port: [u64; 2] = [1, second.events]
-        let _ = Processes.set_job(second.job, JOB_EVENTS, port, 16)
-        let _ = Processes.assign_job(second.job, second.process)
+    if !hold(mut second, room) || Processes.resume(made[1]) == FOREVER {
+        // without a job nothing would hold its memory, or end it with this one
+        let _ = Processes.terminate(.Some(Handle { raw: second.process }), 1)
+        let _ = Processes.close_handle(made[1])
+        let _ = Processes.close_handle(orders.1)
+        close_pipe(second.pipe)
+        let _ = end_of(second, false)
+        return .Alone
     }
-    let _ = Processes.resume(made[1])
     let _ = Processes.close_handle(made[1])
     // if it ends before it has all of it, the pipe for its output says so
     let _ = push_through(orders.1.to_i32(), handed.view_of())
     let _ = Processes.close_handle(orders.1)
     .First { second }
+}
+
+/// Puts a process that does not run yet in a job of its own.
+priv fn hold(mut second: Second, room: u64) -> bool needs { Processes } {
+    if !(std.os.target() is .Windows) {
+        return false
+    }
+    second.job = Processes.create_job(0, 0)
+    second.events = Processes.create_port(0xffff_ffff_ffff_ffff, 0, 0, 1)
+    if second.job == 0 || second.events == 0 {
+        return false
+    }
+    let limits: [u64; 18] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    limits[JOB_FLAGS] = if room > 0 { JOB_WANTED } else { JOB_WANTED - 0x100 }
+    limits[JOB_PROCESSES] = 1
+    limits[JOB_MEMORY] = 2 * room + JOB_SPARE
+    let port: [u64; 2] = [1, second.events]
+    Processes.set_job(second.job, JOB_LIMITS, limits, 144) != 0
+        && Processes.set_job(second.job, JOB_EVENTS, port, 16) != 0
+        && Processes.assign_job(second.job, second.process) != 0
 }
 
 priv fn end_of(second: Second, orderly: bool) -> Ending needs { Processes } {
