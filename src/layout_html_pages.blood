@@ -430,7 +430,40 @@ pub fn Layout.paint_own(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag
         l.put_box(mut p, s, at, area, box.style, box.node, SIDE_TOP | SIDE_RIGHT | SIDE_BOTTOM | SIDE_LEFT)
         return
     }
+    if box.flags & LAY_FIELDSET != 0 && l.put_fieldset(mut p, s, frag, at, area, open) {
+        return
+    }
     l.put_box(mut p, s, at, area, box.style, box.node, open)
+}
+
+/// The box of a fieldset, whose upper border is open behind the legend. False when it has none.
+pub fn Layout.put_fieldset(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, area: Area, open: u8) -> bool {
+    let box = l.boxes[frag.of.to_u64()]
+    let from = if frag.kind == .Again { l.frags[frag.a.to_u64()] } else { frag }
+    if from.count == 0 {
+        return false
+    }
+    // it was put first
+    let kid = l.kids[from.first.to_u64()]
+    let legend = l.frags[kid.frag.to_u64()]
+    if legend.kind != .Box || l.boxes[legend.of.to_u64()].flags & LAY_LEGEND == 0 {
+        return false
+    }
+    let line = l.frame(s, frag.of, UNSET).border.top
+    let down = std.f64.max((legend.h - line) / 2.0, 0.0)
+    let box_area = Area { y: area.y + down, h: std.f64.max(area.h - down, 0.0), ..area }
+    let x0 = area.x + kid.x.to_f64()
+    let x1 = x0 + legend.w.to_f64()
+    // what an outline or a shadow may need around the box
+    let around = 100.0
+    let end = box_area.y + box_area.h + around
+    let top = box_area.y - around
+    let under = std.f64.round(box_area.y + line)
+    for piece in [Area { x: area.x - around, y: top, w: x0 - area.x + around, h: end - top }, Area { x: x0, y: under, w: x1 - x0, h: end - under }, Area { x: x1, y: top, w: std.f64.max(area.x + area.w + around - x1, 0.0), h: end - top }] {
+        let wrap = p.wrap(at.wrap, false, piece, 0)
+        l.put_box(mut p, s, Where { wrap, ..at }, box_area, box.style, box.node, open)
+    }
+    true
 }
 
 pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where, phase: Phase) {

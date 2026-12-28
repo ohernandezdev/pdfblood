@@ -447,6 +447,38 @@ pub fn Layout.break_between(l: Layout, s: Styles, a: u32, b: u32) -> Break {
 
 // ---------------------------------------------------------------- blocks
 
+/// The legend of a fieldset: where it stands in the box of the fieldset, across from the inner edge.
+@derive(Copy)
+pub struct Legend {
+    frag: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+/// Lays out the legend, which has its middle on the upper border; the content of the fieldset begins below both.
+pub fn Layout.lay_legend(mut l: Layout, s: Styles, b: u32, room: f64, mut frame: Frame) -> Legend {
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 && l.boxes[c.to_u64()].flags & LAY_LEGEND == 0 {
+        c = l.boxes[c.to_u64()].next
+    }
+    if c == 0 {
+        return Legend {}
+    }
+    let m = margins_of(s, l.style(s, c), room)
+    let f = l.lay(s, c, Ask { room: std.f64.max(room - or_zero(m.left) - or_zero(m.right), 0.0), shrink: true })
+    let free = room - l.wide(f) - or_zero(m.left) - or_zero(m.right)
+    let x = or_zero(m.left)
+    if !is_set(m.left) && free > 0.0 {
+        x += if is_set(m.right) { free } else { snap(free / 2.0) }
+    } else if is_set(m.left) && is_set(m.right) && s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl {
+        x += free
+    }
+    let line = frame.border.top
+    let high = l.high(f)
+    frame.border.top = std.f64.max(line, high + or_zero(m.bottom))
+    Legend { frag: f, x, y: std.f64.max(snap((line - high) / 2.0), 0.0) }
+}
+
 /// A block container with its lines or its children.
 pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) -> BlockOut {
     if !ask.paged {
@@ -478,6 +510,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
+    let legend = if box.flags & LAY_FIELDSET != 0 { l.lay_legend(s, b, room, mut frame) } else { Legend {} }
     let by_ratio = false
     if !is_set(asked) && st.box != 0 && s.box(st).ratio > 0.0 {
         asked = l.down_ratio(s, st, w, frame)
@@ -504,6 +537,9 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         return BlockOut {}
     }
     let mark = l.stack.len()
+    if legend.frag != 0 {
+        l.put(legend.frag, frame.left() + legend.x, legend.y)
+    }
     let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
     let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
     let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
@@ -609,6 +645,11 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     while c != 0 {
         let box = l.boxes[c.to_u64()]
         let st = s.list[box.style.to_u64()]
+        if box.flags & LAY_LEGEND != 0 && l.boxes[b.to_u64()].flags & LAY_FIELDSET != 0 {
+            // it has its place on the border
+            c = box.next
+            continue
+        }
         if box.flags & LAY_OUT != 0 {
             let y = if state.top { 0.0 } else { state.y + state.margin.sum() }
             let f = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
