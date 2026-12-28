@@ -79,7 +79,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             removal.areas.push(PageArea { page, box: a.1 })
         }
     }
-    let word: str = if what.word.len() > 0 { what.word.clone() } else { "REDACTED" }
+    let word: str = if what.word.len() > 0 { "[${what.word}]" } else { "[REDACTED]" }
     let wanted = Wanted {}
     let same = Wanted {}
     let removed: Vec<str> = []
@@ -97,8 +97,43 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             numbers.push(k)
         }
     }
+    // texts are looked for by the search for personal data as well, which reads the pages in ways of its own
+    let search = query.clone()
+    if !what.personal {
+        search.types = Vec.filled(PII_KINDS, false)
+    }
+    let finds: Vec<Finding> = []
+    let kinds: Vec<u64> = Vec.filled(PII_KINDS, 0u64)
+    let unsure: u64 = 0
+    if given is .Some(g) {
+        for f in g.list {
+            finds.push(f.clone())
+        }
+    }
+    if what.personal || query.texts.len() > 0 {
+        let every: Vec<u64> = []
+        for i in 0..count {
+            every.push(i)
+        }
+        let found = find_personal(mut doc, tree, every, search)
+        unsure = found.unsure
+        for f in found.list {
+            // of texts the end can stay, which the other search sees to
+            if f.kind != PII_TEXT || query.keep_last is .None {
+                finds.push(f.clone())
+            }
+        }
+    }
+    for f in finds {
+        kinds[f.kind.to_u64()] += 1
+    }
+    take_finds(mut doc, tree, finds, what.word, mut wanted, mut removed, mut removal)?
+    for k in same.texts.len()..removed.len() {
+        let _ = same.add(std.bytes.of_str(removed[k]).view_of(), "", 0)
+    }
+    doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
-    let maker = Redactor.new(move wanted, look)
+    let maker = Redactor.new(move wanted, look, removal.strings)
     let store = FontStore.new()
     let outcomes: Vec<PageOutcome> = []
     maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
@@ -129,9 +164,12 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for one in outcomes {
         marks += one.marks
     }
+    if unsure > 0 && what.personal {
+        r.tell("note", "", "${counted(unsure, "less sure find was", "less sure finds were")} left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
+    }
     r.tell_redaction(maker, proof, numbers, marks, what)
     if what.dry_run {
-        r.redaction(o, count, marks, 0, outcomes)
+        r.redaction(o, count, marks, 0, outcomes, kinds)
         return
     }
     let opened = try p.begin_file(p.place)
@@ -142,7 +180,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             w.out = move bytes
             let written = file.commit(mut w, [])?
             if !p.place.stdout {
-                r.redaction(o, count, marks, written, outcomes)
+                r.redaction(o, count, marks, written, outcomes, kinds)
             }
         }
         .Err(e) => fail e
@@ -254,7 +292,7 @@ priv fn numbers_text(list: Vec<u64>) -> str {
 }
 
 /// What was written, or would be.
-priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>) {
+priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>, kinds: Vec<u64>) {
     let dry = o.redact.dry_run
     if o.json {
         r.out.push_str("{")
@@ -266,7 +304,15 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
         for i in 0..outcomes.len() {
             r.out.push_str("${if i > 0 { "," } else { "" }}{\"page\":${outcomes[i].page + 1},\"marks\":${outcomes[i].marks}}")
         }
-        r.out.push_str("],\"notes\":")
+        r.out.push_str("],\"types\":{")
+        let first = true
+        for k in 0..PII_KINDS {
+            if kinds[k] > 0 {
+                r.out.push_str("${if first { "" } else { "," }}\"${kind_name(k.to_u8())}\":${kinds[k]}")
+                first = false
+            }
+        }
+        r.out.push_str("},\"notes\":")
         push_texts(mut r.out, r.notes)
         r.out.push_str("}\n")
         return

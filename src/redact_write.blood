@@ -69,6 +69,8 @@ pub struct Redactor {
     /// Named destinations: the digest of a name and what it stands for.
     places: Map<u64, u32> = []
     left: RedactLeft = RedactLeft {}
+    /// Strings of the file of which parts have to go, by a digest of the whole.
+    strings: Map<u64, Vec<StringSpot>> = []
     /// Streams of the new file that hold nothing but words of ours and numbers: maps of characters and cut fonts.
     own: Vec<u32> = []
     /// Streams with content.
@@ -92,8 +94,20 @@ priv struct StateUse {
 /// Drawings inside drawings; more are left out.
 const MOST_NESTED: u64 = 12
 
-pub fn Redactor.new(move wanted: Wanted, look: MarkStyle) -> Redactor {
-    Redactor { w: PdfWriter.new(PdfWriterOptions {}), wanted: move wanted, look: MarkStyle { labels: look.labels, fixed: look.fixed } }
+pub fn Redactor.new(move wanted: Wanted, look: MarkStyle, strings: Vec<StringSpot>) -> Redactor {
+    let r = Redactor { w: PdfWriter.new(PdfWriterOptions {}), wanted: move wanted, look: MarkStyle { labels: look.labels, fixed: look.fixed } }
+    for s in strings {
+        let key = std.hash.xxh64(std.bytes.of_str(s.text).view_of(), 6)
+        let list = r.strings.remove(key) ?? []
+        list.push(s.clone())
+        r.strings.insert(key, list)
+    }
+    r
+}
+
+/// Whether a text says something that has to go.
+pub fn Redactor.is_told(r: Redactor, text: str) -> bool {
+    r.strings.contains(std.hash.xxh64(std.bytes.of_str(text).view_of(), 6)) || r.wanted.is_in(std.bytes.of_str(text).view_of())
 }
 
 /// Makes ready for the pass that writes, with what the first one found out about the fonts.
@@ -640,7 +654,22 @@ pub fn Redactor.layer_entry(mut r: Redactor, mut doc: Document, dict: u32, mut o
 // ---- Texts ----
 
 /// A text for a person with marks for what has to go.
-pub fn Redactor.clean_text(mut r: Redactor, text: str) -> str {
+pub fn Redactor.clean_text(mut r: Redactor, given: str) -> str {
+    let text = given.clone()
+    if r.strings.get_view(std.hash.xxh64(std.bytes.of_str(given).view_of(), 6)) is .Some(list) {
+        let spans: Vec<(u64, u64)> = []
+        let label: str = ""
+        for s in list {
+            if s.text == given {
+                for one in s.spans {
+                    spans.push(one)
+                }
+                label = s.label.clone()
+            }
+        }
+        text = without_spans(given, spans, label)
+        r.left.texts += 1
+    }
     if r.wanted.cleaned(text) is .Some(new) {
         r.left.texts += 1
         let found: Vec<u64> = []
@@ -774,7 +803,7 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
 pub fn Redactor.words_for_marks(r: Redactor) -> Vec<str> {
     let out: Vec<str> = []
     for t in r.wanted.texts {
-        out.push(t.label.clone())
+        out.push(if r.look.labels { t.label.clone() } else { "" })
     }
     out
 }
