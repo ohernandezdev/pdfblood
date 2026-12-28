@@ -249,6 +249,39 @@ pub struct Segment {
     y: f64
 }
 
+/// Where a character of the page stands in the content, for whoever writes that anew. There is one for each `Char`.
+@derive(Copy)
+pub struct Trace {
+    /// Which of `Interpreter.visits`, where its operator ends in that stream, and which item of the array of `TJ` holds it.
+    visit: u32
+    op: u32
+    item: u32
+    /// The bytes of its code in the string.
+    from: u32
+    to: u32
+    cid: u32
+    /// Where it begins in text space, from the start of the line.
+    lx: f64
+    ly: f64
+    /// The width in its font, before the size.
+    width: f64
+    /// Where that is on the page, in device space, and what the size is there along the line.
+    x: f64
+    y: f64
+    size: f64
+}
+
+/// One reading of a stream: the page's, or a form's each time it is drawn.
+@derive(Copy)
+pub struct Visit {
+    /// Which visit drew it, and where the operator that did so ends.
+    parent: u32
+    op: u32
+    /// The stream, 0 for the content of a page, and the resources it is read with.
+    form: u32
+    resources: u32
+}
+
 /// A content stream being read: the page's, or a form's.
 pub struct Frame {
     data: u64
@@ -262,6 +295,7 @@ pub struct Frame {
     marks: u64
     off_marks: u64
     off_forms: u64
+    visit: u32 = 0
 }
 
 pub struct Interpreter {
@@ -315,6 +349,14 @@ pub struct Interpreter {
     fonts_loaded: u64 = 0
     name: Vec<u8> = []
     stop: bool = false
+    /// Notes where the characters stand: `trace` has one entry for each of the page's.
+    traces: bool = false
+    trace: Vec<Trace> = []
+    visits: Vec<Visit> = []
+    visit: u32 = 0
+    /// Where the operator in hand ends, and the item of its array.
+    op: u32 = 0
+    op_item: u32 = 0
 }
 
 priv fn new_interpreter(ctm: Matrix, limits: Limits) -> Interpreter {
@@ -384,6 +426,7 @@ priv fn Interpreter.take_font(mut it: Interpreter, mut doc: Document, mut store:
         let before = doc.broken_hits
         let font = load_font(mut doc, dict)
         font.damaged = doc.broken_hits != before
+        font.dict = dict
         doc.font_bytes += font.size()
         let _ = doc.room()
         index = store.fonts.len()
@@ -509,6 +552,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 direction: if font.vertical { 5 } else { direction },
                 font: s.font,
             })
+            if it.traces {
+                it.trace.push(Trace { visit: it.visit, op: it.op, item: it.op_item, from: at.to_u32(), to: end.to_u32(), cid: glyph.cid, lx, ly, width: glyph.width, x: e, y: f, size: s.size * th })
+            }
         }
         if font.vertical {
             it.state.ly += adv
@@ -624,6 +670,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
     let m = it.state.line.then(it.state.ctm)
     let vertical = store.fonts[index].vertical
     let need_spacing = false
+    it.op_item = 0
     if operand.kind == OPERAND_STRING {
         let from = operand.at.to_u64()
         let bytes: [u8] = it.bytes.view_of()[from..from + operand.len.to_u64()]
@@ -635,6 +682,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
     let from = operand.at.to_u64()
     for i in from..from + operand.len.to_u64() {
         let item = it.items[i]
+        it.op_item = (i - from).to_u32()
         if item.kind == OPERAND_NUMBER {
             let th = it.state.scale * 0.01
             let shift = item.value * (0.001 * it.state.size * th)
@@ -1059,7 +1107,7 @@ priv fn Interpreter.white(it: Interpreter, kind: u8) -> bool {
 
 // ---- Operands ----
 
-priv fn Interpreter.push(mut it: Interpreter, operand: Operand) {
+pub fn Interpreter.push(mut it: Interpreter, operand: Operand) {
     if it.operands.len() >= it.limits.segments {
         it.crowded = true
         return
@@ -1076,7 +1124,7 @@ priv fn Interpreter.release(mut it: Interpreter) {
     }
 }
 
-priv fn Interpreter.drop_operands(mut it: Interpreter, n: u64, floor: u64) {
+pub fn Interpreter.drop_operands(mut it: Interpreter, n: u64, floor: u64) {
     let keep = if it.operands.len() > n + floor { it.operands.len() - n } else { floor }
     it.operands.truncate(keep)
     it.release()
@@ -1088,7 +1136,7 @@ pub fn Interpreter.clear_stack(mut it: Interpreter, floor: u64) {
 }
 
 /// Reads the top `n` operands as numbers into `out`; false if one is not a number.
-priv fn Interpreter.numbers(mut it: Interpreter, n: u64, mut out: [f64; 6]) -> bool {
+pub fn Interpreter.numbers(mut it: Interpreter, n: u64, mut out: [f64; 6]) -> bool {
     let base = it.operands.len() - n
     for k in 0..n {
         let v = it.operands[base + k]
@@ -1213,7 +1261,7 @@ priv fn Interpreter.inline_is_ascii85(it: Interpreter, from: u64) -> bool {
 }
 
 /// One operand at `pos`, if what is there is one: `(operand, end)`.
-priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules) -> (Option<Operand>, u64) {
+pub fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules) -> (Option<Operand>, u64) {
     let c = d[pos]
     if is_digit(c) || c == '+' || c == '-' || c == '.' {
         let n = read_number(d, pos)
@@ -1263,7 +1311,7 @@ pub fn Number.value_of(n: Number) -> f64 {
 }
 
 /// The items of an array after its `[`. Nested arrays are kept as opaque operands.
-priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules) -> (Operand, u64) {
+pub fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules) -> (Operand, u64) {
     let first = it.items.len()
     let pos = from
     let depth: u64 = 0
@@ -1331,7 +1379,7 @@ priv fn Interpreter.array(mut it: Interpreter, d: [u8], from: u64, rules: Rules)
 // ---- Running ----
 
 /// Decodes a content stream into the interpreter's stream list.
-priv fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut into: Vec<u8>, mut page: PageContent) -> bool {
+pub fn Interpreter.decode(mut it: Interpreter, mut doc: Document, h: u32, mut into: Vec<u8>, mut page: PageContent) -> bool {
     let key = h.to_u64()
     if doc.kept.get_view(key) is .Some(data) {
         it.decoded += data.len()
@@ -1383,7 +1431,7 @@ priv fn out_of_work() -> PdfError {
 }
 
 /// The page's content streams, joined with a new line.
-priv fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dict: u32, mut active: Vec<u32>, mut page: PageContent) -> Vec<u8> {
+pub fn Interpreter.page_stream(mut it: Interpreter, mut doc: Document, page_dict: u32, mut active: Vec<u32>, mut page: PageContent) -> Vec<u8> {
     let out: Vec<u8> = []
     let raw = doc.objs.lookup(page_dict, "Contents")
     if raw == 0 {
@@ -1548,7 +1596,11 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         it.state = initial_state(saved.ctm)
     }
     it.state.ctm = matrix.then(saved.ctm)
-    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms })
+    let visit = it.visits.len().to_u32()
+    if it.traces {
+        it.visits.push(Visit { parent: it.visit, op: it.op, form: object, resources: inner })
+    }
+    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit })
     let layer = doc.objs.lookup(object, "OC")
     if layer != 0 && !doc.shows(layer) {
         it.off_forms += 1
@@ -1574,12 +1626,24 @@ pub fn weigh_page(mut doc: Document, mut page: PageContent) {
 }
 
 pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> PageContent {
+    let nothing: Vec<Trace> = []
+    let nowhere: Vec<Visit> = []
+    read_page_with(mut doc, mut store, info, false, mut nothing, mut nowhere)
+}
+
+/// The same; with `traces` also where each character stands in the content. Then annotations are left out: they are read
+/// one by one, as what belongs to a page and what belongs to an annotation is written in different places.
+pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, traces: bool, mut trace: Vec<Trace>, mut visits: Vec<Visit>) -> PageContent {
     let rules = doc.rules
     let geometry = page_geometry(info.media, info.rotate, rules)
     let page = PageContent.empty(geometry)
     let broken = doc.broken_hits
     let limited = doc.limit_hits
     let it = new_interpreter(geometry.matrix, doc.limits)
+    it.traces = traces
+    if traces {
+        it.visits.push(Visit { parent: 0, op: 0, form: 0, resources: info.resources })
+    }
     let active: Vec<u32> = []
     let main: Vec<u8> = []
     if doc.work_left == 0 {
@@ -1600,7 +1664,7 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
         if it.garbled || (it.in_text && !it.stop) {
             page.damaged = true
         }
-        if rules.has(RULE_ANNOTATIONS) && page.failed is .None && !it.stop {
+        if rules.has(RULE_ANNOTATIONS) && !traces && page.failed is .None && !it.stop {
             it.annotations(mut doc, mut store, info, mut active, mut page)
         }
         if it.crowded {
@@ -1618,6 +1682,10 @@ pub fn read_page(mut doc: Document, mut store: FontStore, info: PageRef) -> Page
     }
     if info.has_crop && rules.has(RULE_CROP_BOX) {
         count_outside_crop(mut page, info)
+    }
+    if traces {
+        trace = std.mem.take(mut it.trace)
+        visits = std.mem.take(mut it.visits)
     }
     page
 }
@@ -1679,6 +1747,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         // The stream is moved out while it runs, so the interpreter stays free to change.
         let data = std.mem.replace(mut it.streams[index], [])
         it.as_written = it.checked[index]
+        it.visit = frames[top].visit
         let pos = it.execute(data.view_of(), frames[top].pos, frames[top].operands, frames[top].states, mut doc, mut store, frames[top].resources, mut page)
         let finished = pos.1 || pos.0 >= data.len()
         std.mem.replace(mut it.streams[index], move data)
@@ -1861,6 +1930,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
         let have = it.operands.len() - floor
         let v: [f64; 6] = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0]
         pos = end
+        it.op = end.to_u32()
         if n == 1 {
             if c == 'm' || c == 'l' {
                 if have < 2 {

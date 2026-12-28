@@ -1,0 +1,190 @@
+// The command `redact`: writes a PDF anew without the texts, areas and personal data that it is told to remove.
+//
+//   redact.blood          what the command line says
+//   redact_run.blood      a run: read, find, write, prove, and only then put the file in its place
+//   redact_find.blood     finds the texts, however they are written
+//   redact_lines.blood    what becomes of a line where something goes
+//   redact_content.blood  writes the content of pages, forms, patterns and appearances
+//   redact_write.blood    what that content uses
+//   redact_font.blood     fonts with only the letters that stay in use
+//   redact_picture.blood  pictures without pixels where something has to go
+//   redact_file.blood     the pages and what else of the document comes along
+//   redact_proof.blood    reads the new file and looks for all that was removed
+//
+// No value that is looked for ever gets into a message.
+namespace pdfblood
+
+pub struct RedactOptions {
+    query: PiiQuery = PiiQuery {}
+    /// `--profile` or `--types` was given: personal data is looked for, besides texts.
+    personal: bool = false
+    areas: Vec<(PageItem, Box4)> = []
+    /// A list of finds that `pii --json` made, or `-`.
+    from: std.path.OsPath = std.path.OsPath.new()
+    /// The word in each mark; the kind of what was there with `labels`; else marks are black.
+    word: str = ""
+    labels: bool = false
+    /// Nothing else on the page moves.
+    fixed: bool = false
+    dry_run: bool = false
+}
+
+priv fn redact_error(message: str) -> PdfError {
+    edit_error(message, EDIT_REDACT)
+}
+
+/// `3:72,90,300,110` or `2-5:0,0,612,60`: pages, and a box in the coordinates of `words`.
+priv fn parse_area(text: str) -> Vec<(PageItem, Box4)> fails { PdfError } {
+    let wrong = redact_error("--area takes PAGE:X0,TOP,X1,BOTTOM in points from the upper left corner, such as 1:72,90,300,110")
+    let at = std.text.find(text, ":") ?? 0
+    if at == 0 {
+        fail wrong
+    }
+    let sides: Vec<f64> = []
+    let numbers = text[at + 1..].clone()
+    for part in numbers.split(",") {
+        let n = try std.num.parse_f64(part.trim())
+        if n is .Ok(v) && std.f64.is_finite(v) && std.f64.abs(v) < 1e6 {
+            sides.push(v)
+        } else {
+            fail wrong
+        }
+    }
+    if sides.len() != 4 || sides[2] <= sides[0] || sides[3] <= sides[1] {
+        fail wrong
+    }
+    let out: Vec<(PageItem, Box4)> = []
+    for item in parse_pages(text[..at])? {
+        out.push((item, Box4 { x0: sides[0], y0: sides[1], x1: sides[2], y1: sides[3] }))
+    }
+    out
+}
+
+/// Parses what follows `redact`.
+pub fn parse_redact(args: Vec<std.bytes.Bytes>) -> EditOptions fails { PdfError } {
+    let o = EditOptions { command: EDIT_REDACT, output: std.path.OsPath.new() }
+    let only_files = false
+    let i: u64 = 1
+    while i < args.len() {
+        let raw: [u8] = args[i].view_of()
+        i += 1
+        if only_files || raw.len() < 2 || raw[0] != '-' {
+            o.files.push(std.path.OsPath.from_bytes(raw))
+            o.pages.push([])
+            continue
+        }
+        if same_bytes(raw, "--") {
+            only_files = true
+            continue
+        }
+        if same_bytes(raw, "--json") {
+            o.json = true
+            continue
+        }
+        if same_bytes(raw, "--force") {
+            o.replace = true
+            continue
+        }
+        if same_bytes(raw, "--dry-run") {
+            o.redact.dry_run = true
+            continue
+        }
+        if same_bytes(raw, "--keep-places") {
+            o.redact.fixed = true
+            continue
+        }
+        let names: [str; 12] = ["-o", "--output", "--area", "--from", "--mark", "--keep-last", "--max-memory", "--profile", "--types", "--sure", "--text", "--text-file"]
+        let which: u64 = 12
+        let value: Vec<u8> = []
+        for k in 0u64..12 {
+            let n = names[k].len()
+            if same_bytes(raw, names[k]) {
+                if i >= args.len() {
+                    fail redact_error("${names[k]} needs a value")
+                }
+                value = args[i].view_of().to_vec()
+                i += 1
+                which = k
+                break
+            }
+            if k > 0 && raw.len() > n && raw[n] == '=' && same_bytes(raw[0..n], names[k]) {
+                value = raw[n + 1..].to_vec()
+                which = k
+                break
+            }
+        }
+        if which == 12 {
+            // it may hold a value: only what stands before `=` is an option
+            let end = std.bytes.find_byte(raw, 0, raw.len(), '=')
+            fail redact_error("unknown option ${std.text.from_utf8_lossy(raw[..std.num.min(end, 40)])}")
+        }
+        if value.len() == 0 {
+            fail redact_error("${names[which]} needs a value")
+        }
+        let text = std.text.from_utf8_lossy(value.view_of())
+        if which < 2 {
+            if o.output.len() > 0 {
+                fail redact_error("-o is given twice")
+            }
+            o.output = std.path.OsPath.from_bytes(value.view_of())
+        } else if which == 2 {
+            for a in parse_area(text)? {
+                o.redact.areas.push(a)
+            }
+        } else if which == 3 {
+            o.redact.from = std.path.OsPath.from_bytes(value.view_of())
+        } else if which == 4 {
+            if text == "label" {
+                o.redact.labels = true
+            } else if text != "black" {
+                for b in value {
+                    if b < 32 || b >= 127 || b == '[' || b == ']' {
+                        fail redact_error("--mark takes black, label, or a word of plain letters, such as REDACTED")
+                    }
+                }
+                if value.len() > 24 {
+                    fail redact_error("the word of --mark has at most 24 letters")
+                }
+                o.redact.word = text
+            }
+        } else if which == 5 {
+            let n = parse_count(text) ?? 0
+            if n < 1 || n > 4 {
+                fail redact_error("--keep-last takes 1 to 4: more would tell too much")
+            }
+            o.redact.query.keep_last = .Some(n)
+        } else if which == 6 {
+            let n = parse_size(text) ?? 1
+            if n != 0 && n < LEAST_CEILING {
+                fail redact_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit")
+            }
+            o.max_memory = .Some(n)
+        } else {
+            if which < 9 {
+                o.redact.personal = true
+            }
+            o.redact.query.take(names[which], value.view_of())?
+        }
+    }
+    if o.files.len() != 1 {
+        fail redact_error(if o.files.len() == 0 { "no file given" } else { "redact takes one file at a time" })
+    }
+    let r = o.redact
+    if !r.personal && r.query.texts.len() == 0 && r.query.text_file.len() == 0 && r.areas.len() == 0 && r.from.len() == 0 {
+        fail redact_error("nothing to remove: name it with --text, --text-file, --area, --profile, --types or --from")
+    }
+    if o.output.len() == 0 && !r.dry_run {
+        fail redact_error("-o FILE says where the output goes; --dry-run shows what would go")
+    }
+    if o.output.len() > 0 && r.dry_run {
+        fail redact_error("--dry-run writes nothing: leave out -o")
+    }
+    let dashes: u64 = 0
+    for f in [o.files[0].clone(), r.query.text_file.clone(), r.from.clone()] {
+        dashes += if f.is_dash() { 1 } else { 0 }
+    }
+    if dashes > 1 {
+        fail redact_error("standard input (-) can be named only once")
+    }
+    o
+}

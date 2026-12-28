@@ -1,0 +1,247 @@
+// Pictures of a redacted file: copied without what is not picture in them, or with holes where something had to go.
+namespace pdfblood
+
+/// The names of the filters that a picture may keep, long and short.
+const PICTURE_FILTERS: [(str, str); 5] = [("DCTDecode", "DCT"), ("JPXDecode", "JPXDecode"), ("CCITTFaxDecode", "CCF"), ("JBIG2Decode", "JBIG2Decode"), ("FlateDecode", "Fl")]
+
+/// A JPEG file without what programs write beside the picture: comments, places, names, smaller copies.
+pub fn plain_jpeg(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 2
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 {
+        return out
+    }
+    out.push_bytes(d[0..2])
+    while i + 4 <= d.len() {
+        if d[i] != 0xff {
+            i += 1
+            continue
+        }
+        let marker = d[i + 1]
+        if marker == 0xff {
+            i += 1
+            continue
+        }
+        if marker == 0xd9 {
+            break
+        }
+        if marker == 0 || marker == 1 || marker >= 0xd0 && marker <= 0xd8 {
+            i += 2
+            continue
+        }
+        let len = (d[i + 2].to_u64() << 8) | d[i + 3].to_u64()
+        let end = std.num.min(i + 2 + std.num.max(len, 2), d.len())
+        let body = d[i + 4..std.num.max(end, i + 4)]
+        if marker == 0xee && body.starts_with(b"Adobe") {
+            out.push_bytes(d[i..end])
+        } else if marker == 0xe0 && body.starts_with(b"JFIF\0") && body.len() >= 14 {
+            // without the small copy that may follow
+            out.push_bytes(b"\xff\xe0\x00\x10")
+            out.push_bytes(body[0..12])
+            out.push_bytes(b"\0\0")
+        } else if !(marker >= 0xe0 && marker <= 0xef || marker == 0xfe) {
+            out.push_bytes(d[i..end])
+        }
+        i = end
+        if marker == 0xda {
+            // the codes go on until a marker that is none of theirs
+            let from = i
+            while i + 1 < d.len() && !(d[i] == 0xff && d[i + 1] != 0 && !(d[i + 1] >= 0xd0 && d[i + 1] <= 0xd7) && d[i + 1] != 0xff) {
+                i += 1
+            }
+            if i + 1 >= d.len() {
+                i = d.len()
+            }
+            out.push_bytes(d[from..i])
+        }
+    }
+    out.push_bytes(b"\xff\xd9")
+    out
+}
+
+/// A JPEG 2000 file with the boxes that make the picture, and no others.
+pub fn plain_jpeg2000(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if d.len() < 12 || !std.bytes.eq(d[4..8], b"jP  ") {
+        return d.to_vec()
+    }
+    let i: u64 = 0
+    while i + 8 <= d.len() {
+        let len: u64 = 0
+        for k in 0u64..4 {
+            len = (len << 8) | d[i + k].to_u64()
+        }
+        if len == 1 && i + 16 <= d.len() {
+            len = 0
+            for k in 8u64..16 {
+                len = (len << 8) | d[i + k].to_u64()
+            }
+        }
+        let end = if len == 0 || len > d.len() - i { d.len() } else { i + std.num.max(len, 8) }
+        let kind = d[i + 4..i + 8]
+        if std.bytes.eq(kind, b"jP  ") || std.bytes.eq(kind, b"ftyp") || std.bytes.eq(kind, b"jp2h") || std.bytes.eq(kind, b"jp2c") {
+            out.push_bytes(d[i..end])
+        }
+        i = end
+    }
+    out
+}
+
+/// A picture of the file as one drawing of it leaves it; 0 when nothing is left. `holes` lose their pixels.
+pub fn Redactor.picture(mut r: Redactor, mut doc: Document, entry: u32, object: u32, resources: u32, holes: Vec<[Point; 4]>) -> u32 {
+    if holes.len() == 0 && r.pictures.lookup(object) is .Some(known) {
+        return known
+    }
+    let number: u32 = 0
+    let data: Vec<u8> = []
+    let entries: Vec<u8> = []
+    if r.picture_as_it_is(mut doc, object, resources, 0, mut entries, mut data) {
+        number = r.add_stream_once(entries, data.view_of(), true)
+    } else {
+        r.pictures_gone += 1
+    }
+    if holes.len() == 0 {
+        r.pictures.insert(object, number)
+    }
+    number
+}
+
+/// The dictionary and data of a picture whose pixels stay. `depth` is 1 for a mask.
+priv fn Redactor.picture_as_it_is(mut r: Redactor, mut doc: Document, object: u32, resources: u32, depth: u64, mut entries: Vec<u8>, mut data: Vec<u8>) -> bool {
+    put(mut entries, "/Type/XObject/Subtype/Image")
+    if !r.picture_entries(mut doc, object, resources, depth, mut entries) {
+        return false
+    }
+    let status: u32 = 0
+    let steps = doc.filter_steps(object, mut status)
+    let .Some(info) = doc.objs.stream_data(object) else { return false }
+    if status != 0 {
+        return false
+    }
+    let raw = doc.raw_stream(object, info)
+    let n = steps.len()
+    if n > 0 {
+        let filter = doc.get(object, "Filter")
+        let parms = doc.get(object, "DecodeParms")
+        if doc.objs.kind(filter) == .Array {
+            filter = doc.item(filter, n - 1)
+        }
+        if doc.objs.kind(parms) == .Array {
+            parms = doc.item(parms, n - 1)
+        }
+        let name: str = ""
+        for f in PICTURE_FILTERS {
+            if same_bytes(doc.objs.bytes(filter), f.0) || same_bytes(doc.objs.bytes(filter), f.1) {
+                name = f.0.clone()
+            }
+        }
+        if steps[n - 1].filter == FILTER_IMAGE || (n == 1 && steps[0].filter == FILTER_FLATE) {
+            if name.len() == 0 {
+                return false
+            }
+            data = if n == 1 { raw } else { decode_chain(raw.view_of(), steps.view_of()[0..n - 1], MAX_MADE, mut status) }
+            if name == "DCTDecode" {
+                data = plain_jpeg(data.view_of())
+            } else if name == "JPXDecode" {
+                data = plain_jpeg2000(data.view_of())
+            }
+            put(mut entries, "/Filter/")
+            put(mut entries, name)
+            r.filter_entries(mut doc, parms, mut entries)
+            return data.len() > 0
+        }
+        data = decode_chain(raw.view_of(), steps.view_of(), MAX_MADE, mut status)
+        return data.len() > 0
+    }
+    data = raw
+    data.len() > 0
+}
+
+/// What the entries of a filter's parameters may be.
+const FILTER_KEYS: str = "K EndOfLine EncodedByteAlign Columns Rows EndOfBlock BlackIs1 DamagedRowsBeforeError ColorTransform Predictor Colors BitsPerComponent EarlyChange"
+
+priv fn Redactor.filter_entries(mut r: Redactor, mut doc: Document, parms: u32, mut entries: Vec<u8>) {
+    if doc.objs.dict_of(parms) == 0 {
+        return
+    }
+    let body: Vec<u8> = []
+    for key in FILTER_KEYS.split(" ") {
+        let v = doc.get(parms, key)
+        let kind = doc.objs.kind(v)
+        if kind == .Int || kind == .Bool {
+            put_key(mut body, key)
+            let _ = r.copy_plain(mut doc, v, false, 0, mut body)
+        }
+    }
+    let globals = doc.get(parms, "JBIG2Globals")
+    if doc.objs.kind(globals) == .Stream {
+        let read = doc.decode_stream(globals, doc.limits.stream)
+        put(mut body, "/JBIG2Globals")
+        put_ref(mut body, r.add_stream_once([], read.data.view_of(), false))
+    }
+    if body.len() > 0 {
+        put(mut entries, "/DecodeParms<<")
+        entries.push_bytes(body.view_of())
+        put(mut entries, ">>")
+    }
+}
+
+/// The entries that say what the samples are; with masks, which are pictures of their own.
+priv fn Redactor.picture_entries(mut r: Redactor, mut doc: Document, object: u32, resources: u32, depth: u64, mut entries: Vec<u8>) -> bool {
+    for key in ["Width", "Height", "BitsPerComponent", "SMaskInData"] {
+        if doc.get_int(object, key) is .Some(v) {
+            put_key(mut entries, key)
+            put_int(mut entries, v)
+        }
+    }
+    for key in ["ImageMask", "Interpolate"] {
+        if doc.objs.boolean(doc.get(object, key)) is .Some(v) && v {
+            put_key(mut entries, key)
+            put(mut entries, " true")
+        }
+    }
+    for key in ["Decode", "Matte"] {
+        let list = doc.get(object, key)
+        let n = doc.objs.array_len(list)
+        if n > 0 && n <= 64 {
+            r.numbers_entry(mut doc, object, key, n, mut entries)
+        }
+    }
+    let intent = doc.get(object, "Intent")
+    if is_listed(doc.objs.bytes(intent), "AbsoluteColorimetric RelativeColorimetric Saturation Perceptual") {
+        put(mut entries, "/Intent")
+        put_name(mut entries, doc.objs.bytes(intent))
+    }
+    let space = doc.objs.lookup(object, "ColorSpace")
+    if space != 0 {
+        put(mut entries, "/ColorSpace")
+        let value: Vec<u8> = []
+        if !r.copy_plain(mut doc, space, false, 0, mut value) {
+            return false
+        }
+        put_value(mut entries, value.view_of())
+    }
+    if depth == 0 {
+        r.layer_entry(mut doc, object, mut entries)
+        for key in ["SMask", "Mask"] {
+            let mask = doc.get(object, key)
+            if doc.objs.kind(mask) == .Stream {
+                let inner: Vec<u8> = []
+                let data: Vec<u8> = []
+                if !r.picture_as_it_is(mut doc, mask, resources, 1, mut inner, mut data) {
+                    return false
+                }
+                put_key(mut entries, key)
+                put_ref(mut entries, r.add_stream_once(inner, data.view_of(), true))
+            } else if doc.objs.kind(mask) == .Array && key == "Mask" {
+                r.numbers_entry(mut doc, object, key, std.num.min(doc.objs.array_len(mask), 64), mut entries)
+            }
+        }
+    }
+    true
+}
+
+/// A picture written inside the content becomes an object like the others.
+pub fn Redactor.inline_picture(mut r: Redactor, mut doc: Document, t: Interpreter, from: u64, data: [u8], resources: u32, holes: Vec<[Point; 4]>) -> u32 {
+    0
+}

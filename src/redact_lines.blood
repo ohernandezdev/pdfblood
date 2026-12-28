@@ -1,0 +1,494 @@
+// What becomes of the characters of a page when some of them go.
+//
+// The place of every letter behind a removed text says how wide that was, to a thousandth of a letter, and often that is
+// enough to tell which name of a list it was; some programs even spread rounding errors of the text before over the
+// letters behind it (Bland, Iyer, Levchenko: "Story Beyond the Eye", 2022). So the line is set anew, as if the mark had
+// been written in the place of the text: the mark has a width that does not follow the text, words keep the natural widths
+// of their letters, and blanks are those of the font. Whether the line begins at the margin, ends there or stands in the
+// middle is told by the other lines of the page. Everything outside that line stays where it was.
+namespace pdfblood
+
+/// How wide a mark is, in sizes of its line: the second where the first would run into what follows.
+const MARK_WIDTHS: [f64; 2] = [3.0, 1.5]
+/// Letters are pushed apart by less than this part of the size when they belong to one word.
+const LETTER_GAP: f64 = 0.15
+/// The blank of nearly every font is about this wide.
+const USUAL_BLANK: f64 = 0.25
+/// Lines that begin, end or are centred at places this close, in points, do so at the same place.
+const SAME_EDGE: f64 = 0.6
+
+/// How marks look and whether lines are set anew.
+pub struct MarkStyle {
+    /// A word for every mark, or the kind of what was there; else marks are black.
+    labels: bool = false
+    /// Everything stays where it was, and the gap says how wide the text was.
+    fixed: bool = false
+}
+
+/// The origin of a character along its line.
+@inline
+priv fn origin_of(c: Char, t: Trace) -> f64 {
+    if c.direction == 1 { t.y } else if c.direction == 2 { 0.0 - t.x } else if c.direction == 3 || c.direction == 5 { 0.0 - t.y } else { t.x }
+}
+
+/// The same character with its origin moved to `along`.
+priv fn moved_origin(c: Char, t: Trace, along: f64) -> Point {
+    if c.direction == 1 {
+        Point { x: t.x, y: along }
+    } else if c.direction == 2 {
+        Point { x: 0.0 - along, y: t.y }
+    } else if c.direction == 3 || c.direction == 5 {
+        Point { x: t.x, y: 0.0 - along }
+    } else {
+        Point { x: along, y: t.y }
+    }
+}
+
+/// How far a character moves what follows it, by its own width.
+@inline
+priv fn advance_of(c: Char) -> f64 {
+    let (a, b, _) = line_place(c)
+    b - a
+}
+
+/// Whether nobody sees a character: it is drawn without paint, or under a picture.
+priv fn is_covered(page: PageContent, i: u64) -> bool {
+    let c = page.chars[i]
+    if c.shade & CHAR_UNSEEN != 0 {
+        return true
+    }
+    let x = (c.x0 + c.x1) * 0.5
+    let y = (c.top + c.bottom) * 0.5
+    for im in page.images {
+        if im.after.to_u64() > i && !im.sheer && im.seen.x0 <= x && im.seen.x1 >= x && im.seen.y0 <= y && im.seen.y1 >= y {
+            return true
+        }
+    }
+    false
+}
+
+/// A box with the given range along the line of `c` and the height of `c` across it.
+priv fn box_along(g: PageGeometry, c: Char, from: f64, to: f64) -> Box4 {
+    // `from` and `to` are in device space along the line
+    let up = g.height + g.y_shift
+    if c.direction == 1 {
+        Box4 { x0: c.x0, y0: up - to, x1: c.x1, y1: up - from }
+    } else if c.direction == 2 {
+        Box4 { x0: g.x_shift - to, y0: c.top, x1: g.x_shift - from, y1: c.bottom }
+    } else if c.direction == 3 || c.direction == 5 {
+        Box4 { x0: c.x0, y0: up + from, x1: c.x1, y1: up + to }
+    } else {
+        Box4 { x0: from + g.x_shift, y0: c.top, x1: to + g.x_shift, y1: c.bottom }
+    }
+}
+
+/// Lines as they are set, for telling margins and columns.
+priv struct LineEdges {
+    /// Where runs begin and end, in device space along their direction, with their line and base.
+    starts: Vec<(f64, f64, u32, u8)> = []
+    ends: Vec<(f64, f64, u32, u8)> = []
+    middles: Vec<(f64, f64, u32, u8)> = []
+    /// Where words begin behind a gap that is wider than a blank.
+    stops: Vec<(f64, f64, u32, u8)> = []
+}
+
+/// A gap from here on may be one between columns.
+const WIDE_GAP: f64 = 0.6
+
+priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>) -> LineEdges {
+    let e = LineEdges {}
+    for r in lines.runs {
+        let first = true
+        let whole = true
+        let start = 0.0
+        let end = 0.0
+        for k in r.from.to_u64()..r.to.to_u64() {
+            let i = lines.members[k].to_u64()
+            let c = page.chars[i]
+            if is_blank(char_text(page, i)) {
+                continue
+            }
+            whole = whole && gone[i] == 0
+            let at = origin_of(c, trace[i])
+            if first {
+                start = at
+            } else if at - end > WIDE_GAP * c.size {
+                e.stops.push((at, r.base, r.line, r.direction))
+            }
+            first = false
+            end = at + advance_of(c)
+        }
+        // a line that changes says nothing about where the others stand
+        if !first && whole {
+            e.starts.push((start, r.base, r.line, r.direction))
+            e.ends.push((end, r.base, r.line, r.direction))
+            e.middles.push(((start + end) * 0.5, r.base, r.line, r.direction))
+        }
+    }
+    e
+}
+
+/// The nearest line that has an edge at this place, if any does.
+priv fn edge_at(list: Vec<(f64, f64, u32, u8)>, at: f64, r: LineRun) -> Option<f64> {
+    let best: Option<f64> = .None
+    let nearest = 1000000000.0f64
+    for e in list {
+        if e.3 == r.direction && e.2 != r.line && std.f64.abs(e.0 - at) < SAME_EDGE && std.f64.abs(e.1 - r.base) < nearest {
+            nearest = std.f64.abs(e.1 - r.base)
+            best = .Some(e.0)
+        }
+    }
+    best
+}
+
+/// Whether the word that begins at `at` behind a wide gap stands in a column: two other lines near it have words that do.
+priv fn is_column(e: LineEdges, at: f64, r: LineRun) -> bool {
+    let n: u64 = 0
+    for which in 0u64..2 {
+        for s in (if which == 0 { e.stops } else { e.starts }) {
+            if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.0 - at) < SAME_EDGE && std.f64.abs(s.1 - r.base) < 12.0 * r.size {
+                n += 1
+            }
+        }
+    }
+    n >= 2
+}
+
+/// The width of a word in Helvetica at size 1.
+pub fn label_width(label: str) -> f64 {
+    let m = metrics(0)
+    let w = 0.0
+    for i in 0..label.len() {
+        let c = label.byte(i).to_i64()
+        for g in m.glyphs {
+            if g.code.to_i64() == c {
+                w += g.width.to_f64() * 0.001
+            }
+        }
+    }
+    w
+}
+
+/// The size of the word in a mark, as a part of the size of the line.
+pub const LABEL_SIZE: f64 = 0.75
+
+/// What to do with a scene, from what goes: `gone` has for each character the text it belongs to, from 1, or 0; `labels`
+/// their words for a mark.
+pub fn make_plan(page: PageContent, trace: Vec<Trace>, gone: Vec<u32>, labels: Vec<str>, areas: Vec<Box4>, look: MarkStyle) -> ScenePlan {
+    let plan = ScenePlan { areas: areas.clone() }
+    let n = page.chars.len()
+    let any = false
+    for g in gone {
+        any = any || g != 0
+    }
+    if !any && areas.len() == 0 {
+        return plan
+    }
+    plan.deeds = Vec.filled(n, DEED_KEEP)
+    plan.places = Vec.filled(n, Point { x: 0.0, y: 0.0 })
+    for a in areas {
+        plan.marks.push(HideMark { box: a, label: "" })
+        plan.blanks.push(a)
+        for i in 0..n {
+            let c = page.chars[i]
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.top + c.bottom) * 0.5
+            let w = std.f64.min(c.x1, a.x1) - std.f64.max(c.x0, a.x0)
+            let h = std.f64.min(c.bottom, a.y1) - std.f64.max(c.top, a.y0)
+            // a tenth of a letter is enough to be known by
+            if x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1 || w > 0.0 && h > 0.0 && w * h > 0.1 * (c.x1 - c.x0) * (c.bottom - c.top) {
+                plan.deeds[i] = DEED_DROP
+            }
+        }
+    }
+    if !any {
+        return plan
+    }
+    // what is seen and what is not are lines of their own: the letters of a scan lie under its picture
+    let covered: Vec<bool> = []
+    for i in 0..n {
+        covered.push(is_covered(page, i))
+    }
+    let seen: Vec<u32> = []
+    let unseen: Vec<u32> = []
+    for i in 0..n {
+        if gone[i] != 0 {
+            plan.deeds[i] = DEED_DROP
+        }
+        if covered[i] || page.chars[i].direction == 4 || look.fixed {
+            unseen.push(i.to_u32())
+        } else {
+            seen.push(i.to_u32())
+        }
+    }
+    plan.stay(page, unseen, gone, labels, look)
+    let lines = line_runs_of(page.chars.view_of(), seen)
+    let edges = edges_of(page, trace, lines, gone)
+    for r in lines.runs {
+        let from = r.from.to_u64()
+        let to = r.to.to_u64()
+        let hit = for k in from..to {
+            if gone[lines.members[k].to_u64()] != 0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !hit {
+            continue
+        }
+        // columns that stand close to each other are set by themselves
+        let start = from
+        let end = 0.0
+        for k in from..to {
+            let i = lines.members[k].to_u64()
+            let c = page.chars[i]
+            let at = origin_of(c, trace[i])
+            if k > from && at - end > WIDE_GAP * c.size && !is_blank(char_text(page, i)) && is_column(edges, at, r) {
+                plan.set_anew(page, trace, lines.members.view_of()[start..k], gone, labels, edges, r, start == from, at, look)
+                start = k
+            }
+            if !is_blank(char_text(page, i)) {
+                end = at + advance_of(c)
+            }
+        }
+        // the next run of the line, or the edge of the page
+        let limit = 1000000000.0f64
+        for q in lines.runs {
+            if q.line == r.line && q.start > r.start {
+                limit = std.f64.min(limit, origin_of(page.chars[lines.members[q.from.to_u64()].to_u64()], trace[lines.members[q.from.to_u64()].to_u64()]))
+            }
+        }
+        if r.direction == 0 {
+            limit = std.f64.min(limit, page.geometry.width - 9.0)
+        }
+        plan.set_anew(page, trace, lines.members.view_of()[start..to], gone, labels, edges, r, start == from, limit, look)
+    }
+    plan
+}
+
+/// Removes characters whose neighbours stay where they are, with marks over their places.
+priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
+    let lines = line_runs_of(page.chars.view_of(), list)
+    for r in lines.runs {
+        let open: Option<Box4> = .None
+        let which: u32 = 0
+        let size = 0.0
+        // blanks since the last letter that goes: they go too when another follows
+        let blanks: Vec<u64> = []
+        for k in r.from.to_u64()..r.to.to_u64() + 1 {
+            let i = if k < r.to.to_u64() { lines.members[k].to_u64() } else { page.chars.len() }
+            if i < page.chars.len() && gone[i] != 0 {
+                let c = page.chars[i]
+                let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+                open = .Some(if open is .Some(b) { union_of(b, box) } else { box })
+                which = gone[i]
+                size = std.f64.max(size, c.size)
+                for j in blanks {
+                    plan.deeds[j] = DEED_DROP
+                }
+                blanks.clear()
+                continue
+            }
+            if i < page.chars.len() && is_blank(char_text(page, i)) && open is .Some(_) {
+                blanks.push(i)
+                continue
+            }
+            blanks.clear()
+            if open is .Some(b) {
+                let box = grown_box(b, 0.08 * size)
+                plan.marks.push(HideMark { box, label: if look.labels { labels[which.to_u64() - 1].clone() } else { "" } })
+                plan.blanks.push(box)
+                open = .None
+            }
+        }
+    }
+    // slanted text has no lines: each letter by itself
+    for i in list {
+        let c = page.chars[i.to_u64()]
+        if c.direction == 4 && gone[i.to_u64()] != 0 {
+            let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+            plan.marks.push(HideMark { box, label: "" })
+            plan.blanks.push(box)
+        }
+    }
+}
+
+/// Sets a part of a line anew. `limit` is where the next thing in the line begins.
+priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, labels: Vec<str>, edges: LineEdges, r: LineRun, opens: bool, limit: f64, look: MarkStyle) {
+    let a: u64 = 0
+    let b = list.len()
+    // blanks at the ends have no part in it
+    while a < b && gone[list[a].to_u64()] == 0 && is_blank(char_text(page, list[a].to_u64())) {
+        a += 1
+    }
+    while b > a && gone[list[b - 1].to_u64()] == 0 && is_blank(char_text(page, list[b - 1].to_u64())) {
+        b -= 1
+    }
+    let hit = for k in a..b {
+        if gone[list[k].to_u64()] != 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !hit {
+        return
+    }
+    let g = page.geometry
+    let first = list[a].to_u64()
+    let old_start = origin_of(page.chars[first], trace[first])
+    let old_end = old_start
+    for k in a..b {
+        let i = list[k].to_u64()
+        old_end = std.f64.max(old_end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+    }
+    let size = 0.0
+    for k in a..b {
+        size = std.f64.max(size, page.chars[list[k].to_u64()].size)
+    }
+    let places: Vec<f64> = Vec.filled(b, 0.0f64)
+    // marks, as ranges, with the character they begin at and their word
+    let marks: Vec<(f64, f64, u64)> = []
+    let length = 0.0
+    for wide in MARK_WIDTHS {
+        marks.clear()
+        length = lay_line(page, trace, list, a, b, gone, labels, look, wide, mut places, mut marks)
+        if old_start + length <= limit {
+            break
+        }
+    }
+    // where the line stands among the others
+    let start = old_start
+    if opens && edge_at(edges.starts, old_start, r) is .None {
+        let middle = (old_start + old_end) * 0.5
+        let page_middle = if r.direction == 0 { (g.box.x0 + g.box.x1) * 0.5 - g.x_shift } else { -1000000000.0 }
+        if edge_at(edges.middles, middle, r) is .Some(m) {
+            start = m - length * 0.5
+        } else if std.f64.abs(middle - page_middle) < 1.0 {
+            start = page_middle - length * 0.5
+        } else if edge_at(edges.ends, old_end, r) is .Some(e) {
+            start = e - length
+        }
+    }
+    let band = LineBand { old: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+    let open = false
+    let gone_from = 0.0
+    for k in a..b {
+        let i = list[k].to_u64()
+        let c = page.chars[i]
+        let at = origin_of(c, trace[i])
+        let box = Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom }
+        band.old = if k == a { box } else { union_of(band.old, box) }
+        if gone[i] != 0 {
+            plan.deeds[i] = DEED_DROP
+            if !open {
+                gone_from = at
+            }
+            open = true
+            if band.gone.len() > 0 && k > a && gone[list[k - 1].to_u64()] != 0 {
+                band.gone[band.gone.len() - 1] = union_of(band.gone[band.gone.len() - 1], box)
+            } else {
+                band.gone.push(box)
+            }
+            continue
+        }
+        open = false
+        if places[k] < -900000.0 {
+            // a blank between two texts that go
+            plan.deeds[i] = DEED_DROP
+            continue
+        }
+        plan.deeds[i] = DEED_PLACE
+        plan.places[i] = moved_origin(c, trace[i], start + places[k])
+        if r.direction == 0 {
+            band.from.push(at + g.x_shift)
+            band.to.push(start + places[k] + g.x_shift)
+            band.from.push(at + advance_of(c) + g.x_shift)
+            band.to.push(start + places[k] + advance_of(c) + g.x_shift)
+        }
+    }
+    for m in marks {
+        let c = page.chars[list[m.2].to_u64()]
+        let box = box_along(g, c, start + m.0, start + m.1)
+        plan.marks.push(HideMark { box, label: if look.labels { labels[gone[list[m.2].to_u64()].to_u64() - 1].clone() } else { "" } })
+    }
+    if r.direction == 0 {
+        // the edges of what is gone lead to those of its mark
+        for k in 0..std.num.min(band.gone.len(), marks.len()) {
+            band.from.push(band.gone[k].x0)
+            band.to.push(start + marks[k].0 + g.x_shift)
+            band.from.push(band.gone[k].x1)
+            band.to.push(start + marks[k].1 + g.x_shift)
+        }
+    }
+    plan.bands.push(band)
+}
+
+/// Lays out the characters `a..b` of `list` from 0 on: where each begins, and the marks. How long it gets.
+priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u64, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle, wide: f64, mut places: Vec<f64>, mut marks: Vec<(f64, f64, u64)>) -> f64 {
+    let pen = 0.0
+    // the last character that was not skipped, where the text before ends, and whether it was a blank
+    let before = b
+    let end = 0.0
+    let blank = true
+    for k in a..b {
+        let i = list[k].to_u64()
+        let c = page.chars[i]
+        let at = origin_of(c, trace[i])
+        let is_gap = is_blank(char_text(page, i))
+        if gone[i] != 0 {
+            if before < b && gone[list[before].to_u64()] != 0 {
+                end = std.f64.max(end, at + advance_of(c))
+                before = k
+                continue
+            }
+            // only a blank between it and one that goes too: one mark for both
+            let joined = false
+            if marks.len() > 0 {
+                let j = k
+                while j > a && gone[list[j - 1].to_u64()] == 0 && is_blank(char_text(page, list[j - 1].to_u64())) {
+                    j -= 1
+                }
+                if j > a && gone[list[j - 1].to_u64()] != 0 {
+                    for x in j..k {
+                        places[x] = -1000000.0
+                    }
+                    pen = marks[marks.len() - 1].1
+                    joined = true
+                }
+            }
+            if !joined {
+                if before < b && !blank && at - end > LETTER_GAP * c.size {
+                    pen += USUAL_BLANK * c.size
+                }
+                let width = if look.labels { (label_width("[${labels[gone[i].to_u64() - 1]}]") + 0.3) * LABEL_SIZE * c.size } else { wide * c.size }
+                marks.push((pen, pen + width, k))
+                pen += width
+            }
+            end = at + advance_of(c)
+            before = k
+            blank = false
+            continue
+        }
+        if before < b && gone[list[before].to_u64()] == 0 {
+            let p = list[before].to_u64()
+            let back = at - origin_of(page.chars[p], trace[p])
+            // an accent over the letter before, or the letter drawn once more
+            if !is_gap && (advance_of(c) < 0.01 * c.size || is_drawn_again(page, p, i)) {
+                places[k] = places[before] + back
+                pen = std.f64.max(pen, places[k] + advance_of(c))
+                continue
+            }
+        }
+        if before < b && !blank && !is_gap && at - end > LETTER_GAP * c.size {
+            pen += USUAL_BLANK * c.size
+        }
+        places[k] = pen
+        pen += advance_of(c)
+        end = at + advance_of(c)
+        before = k
+        blank = is_gap
+    }
+    pen
+}

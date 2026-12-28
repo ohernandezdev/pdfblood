@@ -1,0 +1,1412 @@
+// Writing the content of a page, a form, a pattern or an appearance anew, without what has to go.
+//
+// Nothing is passed on because it was there. Each operator is read, its operands are checked, and it is written again;
+// comments, unknown words and names of the file's own do not come along. What only prepares something waits until that is
+// drawn, so that a text that is gone leaves no trace of its place: neither the matrix that moved to it nor its spacing.
+// Where characters go, all text of the stream is placed by itself, since the place of each was told from the one before.
+namespace pdfblood
+
+/// What happens to a character.
+pub const DEED_KEEP: u8 = 0
+pub const DEED_DROP: u8 = 1
+/// It moves to `Plan.places`, with the natural width of its letters and nothing between them.
+pub const DEED_PLACE: u8 = 2
+
+/// A mark in the place of something: a box in output coordinates and the word in it, if any.
+pub struct HideMark {
+    box: Box4
+    label: str
+}
+
+/// A part of a line that is set anew: where its rules and shades move along with the letters.
+pub struct LineBand {
+    /// The part that changes, before and after.
+    old: Box4
+    /// LineEdges of the letters before and where they are now, in their order.
+    from: Vec<f64> = []
+    to: Vec<f64> = []
+    /// What is gone, before.
+    gone: Vec<Box4> = []
+}
+
+/// What is to be done with one scene: the content of a page, or another stream by itself.
+pub struct ScenePlan {
+    /// By character; empty when all stay.
+    deeds: Vec<u8> = []
+    places: Vec<Point> = []
+    marks: Vec<HideMark> = []
+    bands: Vec<LineBand> = []
+    /// Boxes that the user drew: all in them goes.
+    areas: Vec<Box4> = []
+    /// Where pictures lose their pixels.
+    blanks: Vec<Box4> = []
+}
+
+pub fn ScenePlan.is_empty(p: ScenePlan) -> bool {
+    p.deeds.len() == 0 && p.bands.len() == 0 && p.areas.len() == 0 && p.blanks.len() == 0
+}
+
+/// A scene as it was read.
+pub struct Scene {
+    page: PageContent
+    trace: Vec<Trace> = []
+    visits: Vec<Visit> = []
+    plan: ScenePlan = ScenePlan {}
+    /// By visit: its operators that show text, each with its first entry in `trace`, and how far they have been written.
+    shows: Vec<Vec<(u32, u32)>> = []
+    cursors: Vec<u64> = []
+    /// By visit: characters of it change.
+    touched: Vec<bool> = []
+    /// Visits by the one that drew them and its operator.
+    drawn: Map<u64, u32> = []
+    /// Marks over what a text beside the letters gave away.
+    found: Vec<HideMark> = []
+}
+
+/// Prepares what the writing looks up.
+pub fn Scene.index(mut s: Scene) {
+    for v in 0..s.visits.len() {
+        s.shows.push([])
+        s.cursors.push(0)
+        s.touched.push(false)
+        if v > 0 {
+            s.drawn.insert(s.visits[v].parent.to_u64() << 32 | s.visits[v].op.to_u64(), v.to_u32())
+        }
+    }
+    let last: (u32, u32) = (0xffffffff, 0)
+    for i in 0..s.trace.len() {
+        let t = s.trace[i]
+        if (t.visit, t.op) != last {
+            last = (t.visit, t.op)
+            s.shows[t.visit.to_u64()].push((t.op, i.to_u32()))
+        }
+        if s.plan.deeds.len() > 0 && s.plan.deeds[i] != DEED_KEEP {
+            s.touched[t.visit.to_u64()] = true
+        }
+    }
+}
+
+@derive(Copy)
+priv struct TextStyle {
+    /// Place in the list of fonts, from 1; 0 for none.
+    font: u32
+    size: f64
+    spacing: f64
+    word_spacing: f64
+    scale: f64
+    rise: f64
+    render: u8
+}
+
+priv fn first_style() -> TextStyle {
+    TextStyle { font: 0, size: 0.0, spacing: 0.0, word_spacing: 0.0, scale: 100.0, rise: 0.0, render: 0 }
+}
+
+/// A style that no text has: what is around a form may have set anything.
+priv fn unknown_style() -> TextStyle {
+    TextStyle { font: 0, size: 0.0, spacing: 1e30, word_spacing: 1e30, scale: 1e30, rise: 1e30, render: 255 }
+}
+
+/// What lies between a `q` and its `Q`.
+priv struct PenLevel {
+    /// The `q` is written.
+    open: bool
+    /// Operators that wait until something is drawn; `heavy` when some of them may not stand between `BT` and `ET`.
+    bytes: Vec<u8> = []
+    heavy: bool = false
+    /// Matrices that are not written, with those of the levels around it.
+    moves: Vec<Matrix> = []
+    /// The matrix in force, and the one that is written.
+    want: Matrix
+    done: Matrix
+    style: TextStyle
+    sent: TextStyle
+    leading: f64 = 0.0
+    /// Fills with a drawing that repeats.
+    pattern_drawn: bool = false
+}
+
+/// Marked content that is open.
+priv struct OpenMark {
+    /// It is written, or waits in a level.
+    kept: bool
+    level: u64 = 0
+    waits: bool = false
+    /// Where in the level, or in the output, and how long it is.
+    at: u64 = 0
+    len: u64 = 0
+    /// It says what its letters read, and some of them are gone.
+    says: bool = false
+    spoiled: bool = false
+}
+
+/// A subpath: its operators, and what it covers in output coordinates.
+priv struct SubPath {
+    from: u64
+    to: u64
+    box: Box4
+    /// A rectangle or a line that runs along the page.
+    simple: bool
+    points: u64
+    last: Point
+}
+
+/// The names of one stream, by kind of resource.
+pub struct NewNames {
+    /// By kind: the names in use, `F1`, with their values.
+    lists: Vec<Vec<(u64, Vec<u8>)>> = []
+    /// Entries of the colour spaces that have names of the standard.
+    spaces: Vec<u8> = []
+}
+
+pub const NAME_FONT: u64 = 0
+pub const NAME_DRAWING: u64 = 1
+pub const NAME_STATE: u64 = 2
+pub const NAME_SPACE: u64 = 3
+pub const NAME_PATTERN: u64 = 4
+pub const NAME_SHADING: u64 = 5
+pub const NAME_LAYER: u64 = 6
+
+const NAME_KINDS: [str; 7] = ["Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties"]
+const NAME_LETTERS: str = "FXGCPSL"
+
+/// Puts the name for a value; `key` tells values apart.
+pub fn NewNames.put(mut n: NewNames, kind: u64, key: u64, value: [u8], mut out: Vec<u8>) {
+    while n.lists.len() < 7 {
+        n.lists.push([])
+    }
+    let list = n.lists[kind]
+    let k = for i in 0..list.len() {
+        if list[i].0 == key {
+            break i
+        }
+    } else {
+        list.len()
+    }
+    if k == list.len() {
+        n.lists[kind].push((key, value.to_vec()))
+    }
+    out.push('/')
+    out.push(NAME_LETTERS.byte(kind))
+    put_digits(mut out, k + 1)
+}
+
+/// `<</Font<</F1 5 0 R>>...>>`
+pub fn NewNames.write(n: NewNames, mut out: Vec<u8>) {
+    put(mut out, "<<")
+    for kind in 0u64..7 {
+        let count = if kind < n.lists.len() { n.lists[kind].len() } else { 0 }
+        let more = kind == NAME_SPACE && n.spaces.len() > 0
+        if count == 0 && !more {
+            continue
+        }
+        put_key(mut out, NAME_KINDS[kind])
+        put(mut out, "<<")
+        if more {
+            out.push_bytes(n.spaces.view_of())
+        }
+        for i in 0..count {
+            out.push('/')
+            out.push(NAME_LETTERS.byte(kind))
+            put_digits(mut out, i + 1)
+            put_value(mut out, n.lists[kind][i].1.view_of())
+        }
+        put(mut out, ">>")
+    }
+    put(mut out, ">>")
+}
+
+/// Writes one stream of a scene.
+pub struct Scribe {
+    out: Vec<u8> = []
+    visit: u32
+    resources: u32
+    levels: Vec<PenLevel> = []
+    names: NewNames = NewNames {}
+    marks: Vec<OpenMark> = []
+    /// Parts of `out` that are taken out at the end.
+    cuts: Vec<(u64, u64)> = []
+    /// The path in hand.
+    path: Vec<u8> = []
+    subs: Vec<SubPath> = []
+    clip: u8 = 0
+    /// `BT` is written; between `BT` and `ET` of the source.
+    texting: bool = false
+    in_text: bool = false
+    line: Matrix
+    /// The reader of what is written stands where the reader of the source does.
+    flows: bool = false
+    /// Text is placed by itself: characters of the stream change, or a text object had to be parted.
+    placed: bool
+    /// Operators that move the line and are not written.
+    steps: Vec<u8> = []
+    /// Inside marked content whose own text has to go: how many marks were open when it began, from 1.
+    swallowed: u64 = 0
+    /// Something was drawn.
+    drew: bool = false
+}
+
+priv fn Scribe.top(p: Scribe) -> u64 {
+    p.levels.len() - 1
+}
+
+priv fn put_matrix(mut out: Vec<u8>, m: Matrix) {
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        put_number(mut out, v)
+    }
+}
+
+/// To a hundred-thousandth of a point: far below what any printer shows, and too coarse to carry anything over.
+@inline
+pub fn fine(v: f64) -> f64 {
+    let r = std.f64.round(v * 100000.0) / 100000.0
+    // no minus before a zero
+    if r == 0.0 { 0.0 } else { r }
+}
+
+pub fn Matrix.inverse(m: Matrix) -> Option<Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if !std.f64.is_finite(det) || std.f64.abs(det) < 1e-30 {
+        return .None
+    }
+    .Some(Matrix {
+        a: m.d / det,
+        b: 0.0 - m.b / det,
+        c: 0.0 - m.c / det,
+        d: m.a / det,
+        e: (m.c * m.f - m.d * m.e) / det,
+        f: (m.b * m.e - m.a * m.f) / det,
+    })
+}
+
+/// Writes the matrices that wait, into what waits for something to be drawn.
+priv fn Scribe.settle(mut p: Scribe) {
+    let t = p.top()
+    let moves = std.mem.take(mut p.levels[t].moves)
+    if moves.len() == 0 {
+        return
+    }
+    for m in moves {
+        put_matrix(mut p.levels[t].bytes, m)
+        put(mut p.levels[t].bytes, " cm\n")
+    }
+    p.levels[t].heavy = true
+    p.levels[t].done = p.levels[t].want
+}
+
+/// Writes all that waited.
+priv fn Scribe.flush(mut p: Scribe) {
+    p.drew = true
+    if p.texting {
+        let heavy = for l in p.levels {
+            if !l.open || l.heavy {
+                break true
+            }
+        } else {
+            false
+        }
+        if heavy {
+            p.end_text()
+            p.placed = true
+        }
+    }
+    for i in 0..p.levels.len() {
+        if !p.levels[i].open {
+            put(mut p.out, "q\n")
+            p.levels[i].open = true
+        }
+        if p.levels[i].bytes.len() == 0 {
+            continue
+        }
+        let base = p.out.len()
+        p.out.push_bytes(p.levels[i].bytes.view_of())
+        p.levels[i].bytes.clear()
+        p.levels[i].heavy = false
+        for k in 0..p.marks.len() {
+            if p.marks[k].kept && p.marks[k].waits && p.marks[k].level == i {
+                p.marks[k].waits = false
+                p.marks[k].at += base
+            }
+        }
+    }
+}
+
+priv fn Scribe.end_text(mut p: Scribe) {
+    if p.texting {
+        put(mut p.out, "ET\n")
+        p.texting = false
+    }
+    p.flows = false
+}
+
+priv fn Scribe.begin_text(mut p: Scribe) {
+    if !p.texting {
+        put(mut p.out, "BT\n")
+        p.texting = true
+        p.flows = false
+    }
+}
+
+/// An operator that changes how the next things are drawn.
+priv fn Scribe.state(mut p: Scribe, bytes: [u8], name: str) {
+    let t = p.top()
+    p.levels[t].bytes.push_bytes(bytes)
+    put_gap(mut p.levels[t].bytes)
+    put(mut p.levels[t].bytes, name)
+    p.levels[t].bytes.push('\n')
+}
+
+priv fn Scribe.restore(mut p: Scribe) {
+    let t = p.top()
+    if p.levels[t].open {
+        p.end_text()
+        put(mut p.out, "Q\n")
+    }
+    for k in 0..p.marks.len() {
+        if p.marks[k].waits && p.marks[k].level == t {
+            // it opened in a level where nothing was drawn
+            p.marks[k].kept = false
+            p.marks[k].waits = false
+        }
+    }
+    p.levels.truncate(t)
+}
+
+// ---- Paths ----
+
+priv fn at_matrix(m: Matrix, x: f64, y: f64) -> Point {
+    Point { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f }
+}
+
+priv fn Scribe.point(mut p: Scribe, g: PageGeometry, x: f64, y: f64, bends: bool) {
+    let n = p.subs.len()
+    if n == 0 {
+        return
+    }
+    let m = p.levels[p.top()].want
+    let d = at_matrix(m, x, y)
+    let o = Point { x: d.x + g.x_shift, y: g.height - d.y + g.y_shift }
+    let s = p.subs[n - 1]
+    let b = s.box
+    let slack: f64 = 0.02
+    if bends || (s.points > 0 && std.f64.abs(o.x - s.last.x) > slack && std.f64.abs(o.y - s.last.y) > slack) {
+        s.simple = false
+    }
+    s.box = if s.points == 0 { Box4 { x0: o.x, y0: o.y, x1: o.x, y1: o.y } } else { Box4 { x0: std.f64.min(b.x0, o.x), y0: std.f64.min(b.y0, o.y), x1: std.f64.max(b.x1, o.x), y1: std.f64.max(b.y1, o.y) } }
+    s.points += 1
+    if s.points > 5 {
+        s.simple = false
+    }
+    s.last = o
+    p.subs[n - 1] = s
+}
+
+priv fn overlaps(a: Box4, b: Box4) -> bool {
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+}
+
+priv fn box_holds(a: Box4, b: Box4) -> bool {
+    b.x0 >= a.x0 && b.x1 <= a.x1 && b.y0 >= a.y0 && b.y1 <= a.y1
+}
+
+priv fn grown_box(b: Box4, by: f64) -> Box4 {
+    Box4 { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by }
+}
+
+/// Where an edge of a rule or shade goes that ends with a letter of a line set anew.
+pub fn LineBand.moved(b: LineBand, x: f64) -> f64 {
+    let best = x
+    let nearest = 1000000000.0f64
+    for i in 0..b.from.len() {
+        let d = std.f64.abs(b.from[i] - x)
+        if d < nearest {
+            nearest = d
+            best = b.to[i] + (x - b.from[i])
+        }
+    }
+    best
+}
+
+/// What becomes of a subpath: none when it goes, else its new box when it moves.
+priv enum PathDeed {
+    Stays,
+    Goes,
+    Moves(Box4),
+}
+
+priv fn path_deed(plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64) -> PathDeed {
+    for a in plan.areas {
+        // a thin rule at the edge of the area is outside
+        let box = s.box
+        if box_holds(a, box) {
+            return .Goes
+        }
+        if (!s.simple || patterned) && overlaps(grown_box(box, 0.01), a) {
+            reached += 1
+            return .Goes
+        }
+    }
+    for b in plan.bands {
+        if s.box.y1 < b.old.y0 || s.box.y0 > b.old.y1 {
+            continue
+        }
+        let size = b.old.y1 - b.old.y0
+        for gone in b.gone {
+            if box_holds(grown_box(gone, 0.2 * size), s.box) {
+                return .Goes
+            }
+        }
+        // an underline or a shade that ends within the line; the rules of a table reach past it
+        if s.simple && s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size {
+            let x0 = b.moved(s.box.x0)
+            let x1 = b.moved(s.box.x1)
+            if x1 - x0 < 0.01 && s.box.x1 - s.box.x0 > 0.01 {
+                return .Goes
+            }
+            return .Moves(Box4 { x0, y0: s.box.y0, x1, y1: s.box.y1 })
+        }
+    }
+    .Stays
+}
+
+/// Ends the path in hand with a painting operator, or `n`.
+priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
+    let t = p.top()
+    let path = std.mem.take(mut p.path)
+    let subs = std.mem.take(mut p.subs)
+    let clip = std.mem.replace(mut p.clip, 0)
+    let paints = name != "n" && p.swallowed == 0
+    if path.len() == 0 || (!paints && clip == 0) {
+        return
+    }
+    let g = s.page.geometry
+    if clip != 0 {
+        // the outline of what is clipped may stay: it is not seen, but it could be the outline of what is gone
+        let spoiled = for sub in subs {
+            if !sub.simple && !(path_deed(s.plan, sub, false, mut r.reached) is .Stays) {
+                break true
+            }
+        } else {
+            false
+        }
+        p.settle()
+        if spoiled {
+            // all is clipped away inside it, then
+            put(mut p.levels[t].bytes, "0 0 0 0 re W n\n")
+        } else {
+            p.levels[t].bytes.push_bytes(path.view_of())
+            put(mut p.levels[t].bytes, if clip == 1 { "W n\n" } else { "W* n\n" })
+        }
+        p.levels[t].heavy = true
+        if !paints {
+            return
+        }
+    }
+    let kept: Vec<u8> = []
+    if s.plan.areas.len() == 0 && s.plan.bands.len() == 0 {
+        kept = path
+    } else {
+        let fills = name != "S" && name != "s"
+        for sub in subs {
+            match path_deed(s.plan, sub, fills && p.levels[t].pattern_drawn, mut r.reached) {
+                .Stays => kept.push_bytes(path.view_of()[sub.from..sub.to])
+                .Goes => r.shapes_gone += 1
+                .Moves(box) => {
+                    let moved = p.box_path(g, box, sub.box, sub.points)
+                    kept.push_bytes(moved.view_of())
+                }
+            }
+        }
+    }
+    if kept.len() == 0 {
+        return
+    }
+    p.settle()
+    p.flush()
+    p.end_text()
+    p.out.push_bytes(kept.view_of())
+    put(mut p.out, name)
+    p.out.push('\n')
+}
+
+/// A rectangle or line in output coordinates as a path of this stream.
+priv fn Scribe.box_path(p: Scribe, g: PageGeometry, box: Box4, old: Box4, points: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let .Some(back) = p.levels[p.top()].want.inverse() else { return out }
+    let up = g.height + g.y_shift
+    let corners: Vec<Point> = if points < 4 {
+        [Point { x: box.x0, y: box.y0 }, Point { x: box.x1, y: box.y1 }]
+    } else {
+        [Point { x: box.x0, y: box.y0 }, Point { x: box.x1, y: box.y0 }, Point { x: box.x1, y: box.y1 }, Point { x: box.x0, y: box.y1 }]
+    }
+    for i in 0..corners.len() {
+        let q = at_matrix(back, corners[i].x - g.x_shift, up - corners[i].y)
+        put_number(mut out, fine(q.x))
+        put_number(mut out, fine(q.y))
+        put(mut out, if i == 0 { " m\n" } else { " l\n" })
+    }
+    if points >= 4 {
+        put(mut out, "h\n")
+    }
+    out
+}
+
+// ---- Text ----
+
+priv fn put_setting(mut out: Vec<u8>, v: f64, name: str) {
+    put_number(mut out, v)
+    put(mut out, name)
+}
+
+/// Writes how the next text looks, as far as that is not in force.
+priv fn Scribe.sync(mut p: Scribe, mut r: Redactor, wanted: TextStyle) {
+    let t = p.top()
+    let sent = p.levels[t].sent
+    if wanted.font != sent.font || wanted.size != sent.size {
+        let value: Vec<u8> = []
+        put_ref(mut value, r.font_number(wanted.font.to_u64() - 1))
+        p.names.put(NAME_FONT, wanted.font.to_u64(), value.view_of(), mut p.out)
+        put_setting(mut p.out, wanted.size, " Tf\n")
+    }
+    if wanted.spacing != sent.spacing {
+        put_setting(mut p.out, wanted.spacing, " Tc\n")
+    }
+    if wanted.word_spacing != sent.word_spacing {
+        put_setting(mut p.out, wanted.word_spacing, " Tw\n")
+    }
+    if wanted.scale != sent.scale {
+        put_setting(mut p.out, wanted.scale, " Tz\n")
+    }
+    if wanted.rise != sent.rise {
+        put_setting(mut p.out, wanted.rise, " Ts\n")
+    }
+    if wanted.render != sent.render {
+        put_setting(mut p.out, wanted.render.to_f64(), " Tr\n")
+    }
+    p.levels[t].sent = wanted
+}
+
+/// The numbers between the strings of an array, by item: 0 for a string.
+priv fn shifts_of(t: Interpreter, operand: Operand) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if operand.kind != OPERAND_ARRAY {
+        return [0.0]
+    }
+    for i in operand.at.to_u64()..operand.at.to_u64() + operand.len.to_u64() {
+        out.push(if t.items[i].kind == OPERAND_NUMBER { t.items[i].value } else { 0.0 })
+    }
+    out
+}
+
+priv fn string_of(t: Interpreter, operand: Operand, item: u64) -> [u8] from { t } {
+    let o = if operand.kind == OPERAND_ARRAY { t.items[operand.at.to_u64() + item] } else { operand }
+    t.bytes.view_of()[o.at.to_u64()..o.at.to_u64() + o.len.to_u64()]
+}
+
+/// Shows the operand of `Tj` or `TJ`, whose operator ends at `op`.
+priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter, operand: Operand, op: u32) {
+    let v = p.visit.to_u64()
+    // its characters, if any were read
+    let c = s.cursors[v]
+    while c < s.shows[v].len() && s.shows[v][c].0 < op {
+        c += 1
+    }
+    s.cursors[v] = c
+    if c >= s.shows[v].len() || s.shows[v][c].0 != op {
+        // numbers alone move what follows
+        p.flows = false
+        p.placed = true
+        return
+    }
+    let first = s.shows[v][c].1.to_u64()
+    let end = first
+    while end < s.trace.len() && s.trace[end].visit == p.visit && s.trace[end].op == op {
+        end += 1
+    }
+    if p.swallowed > 0 {
+        for i in first..end {
+            let ch = s.page.chars[i]
+            r.lose_code(ch.font.to_u64())
+            r.swallow(mut s.found, Box4 { x0: ch.x0, y0: ch.top, x1: ch.x1, y1: ch.bottom })
+        }
+        p.flows = false
+        return
+    }
+    let changed = s.plan.deeds.len() > 0 && (for i in first..end {
+        if s.plan.deeds[i] != DEED_KEEP {
+            break true
+        }
+    } else {
+        false
+    })
+    let font = s.page.chars[first].font
+    let style = p.levels[p.top()].style
+    style.font = font + 1
+    let shifts = shifts_of(t, operand)
+    if !changed {
+        p.settle()
+        p.flush()
+        p.begin_text()
+        p.sync(mut r, style)
+        if !p.flows {
+            if p.placed {
+                p.place_line(s.trace[first].lx, s.trace[first].ly)
+            } else {
+                p.out.push_bytes(p.steps.view_of())
+            }
+        }
+        p.steps.clear()
+        // where text is placed by itself the numbers before the first letter are in its place already
+        let whole = !s.touched[v]
+        p.put_strings(mut r, s, t, operand, shifts, first, end, p.flows || !p.placed, whole)
+        p.flows = whole
+        return
+    }
+    for k in 0..p.marks.len() {
+        p.marks[k].spoiled = true
+    }
+    let i = first
+    while i < end {
+        let deed = s.plan.deeds[i]
+        if deed == DEED_DROP {
+            r.lose_code(font.to_u64())
+            i += 1
+            continue
+        }
+        let to = i + 1
+        if deed == DEED_KEEP {
+            while to < end && s.plan.deeds[to] == DEED_KEEP {
+                to += 1
+            }
+            p.settle()
+            p.flush()
+            p.begin_text()
+            p.sync(mut r, style)
+            p.place_line(s.trace[i].lx, s.trace[i].ly)
+            p.put_strings(mut r, s, t, operand, shifts, i, to, false, false)
+        } else {
+            let plain = style
+            plain.spacing = 0.0
+            plain.word_spacing = 0.0
+            // letters that stand one behind the other by their own widths
+            while to < end && s.plan.deeds[to] == DEED_PLACE && follows(s, to - 1, to, p.line.then(p.levels[p.top()].want)) {
+                to += 1
+            }
+            // the matrices that wait lead to where the text was: they are not written
+            p.flush()
+            p.begin_text()
+            p.sync(mut r, plain)
+            p.place_at(s.plan.places[i])
+            p.put_strings(mut r, s, t, operand, [], i, to, false, false)
+        }
+        i = to
+    }
+    p.flows = false
+    p.steps.clear()
+}
+
+/// Whether the new place of character `b` is where the reader stands after `a`.
+priv fn follows(s: Scene, a: u64, b: u64, m: Matrix) -> bool {
+    let t = s.trace[a]
+    let step = t.width * t.size
+    let from = s.plan.places[a]
+    let to = s.plan.places[b]
+    let vertical = s.page.chars[a].direction == 5
+    let x = from.x + step * (if vertical { m.c } else { m.a })
+    let y = from.y + step * (if vertical { m.d } else { m.b })
+    std.f64.abs(x - to.x) < 0.0005 && std.f64.abs(y - to.y) < 0.0005
+}
+
+/// Moves to a place on the line of the source.
+priv fn Scribe.place_line(mut p: Scribe, lx: f64, ly: f64) {
+    let m = p.line
+    for v in [m.a, m.b, m.c, m.d, fine(lx * m.a + ly * m.c + m.e), fine(lx * m.b + ly * m.d + m.f)] {
+        put_number(mut p.out, v)
+    }
+    put(mut p.out, " Tm\n")
+}
+
+/// Moves to a place in device space, for text that looks as it did.
+priv fn Scribe.place_at(mut p: Scribe, at: Point) {
+    let level = p.top()
+    let m = p.line
+    let back = p.levels[level].done.inverse() ?? Matrix.identity()
+    if p.levels[level].moves.len() > 0 {
+        m = m.then(p.levels[level].want).then(back)
+        m = Matrix { a: fine(m.a), b: fine(m.b), c: fine(m.c), d: fine(m.d), e: 0.0, f: 0.0 }
+    }
+    let q = at_matrix(back, at.x, at.y)
+    for v in [m.a, m.b, m.c, m.d, fine(q.x), fine(q.y)] {
+        put_number(mut p.out, v)
+    }
+    put(mut p.out, " Tm\n")
+}
+
+/// Writes the characters `first..end` of one operand. `shifts` are the numbers between its strings; without them the
+/// characters follow each other. `lead` and `tail` say whether the numbers before and behind them count.
+priv fn Scribe.put_strings(mut p: Scribe, mut r: Redactor, s: Scene, t: Interpreter, operand: Operand, shifts: Vec<f64>, first: u64, end: u64, lead: bool, tail: bool) {
+    let whole: Vec<u8> = []
+    let part: Vec<u8> = []
+    let numbers = false
+    // the item from which numbers are still to be written
+    let from = if lead { 0 } else { s.trace[first].item.to_u64() }
+    let font = s.page.chars[first].font.to_u64()
+    for i in first..end + 1 {
+        let to = if i < end { s.trace[i].item.to_u64() } else if tail { shifts.len() } else { from }
+        if to > from {
+            let shift = 0.0
+            for k in from..std.num.min(to, shifts.len()) {
+                shift += shifts[k]
+            }
+            from = to
+            if shift != 0.0 {
+                put_codes(mut whole, part.view_of())
+                part.clear()
+                put_number(mut whole, shift)
+                numbers = true
+            }
+        }
+        if i < end {
+            let c = s.trace[i]
+            let bytes = string_of(t, operand, c.item.to_u64())
+            r.put_code(font, c.cid, bytes[c.from.to_u64()..c.to.to_u64()], mut part)
+        }
+    }
+    put_codes(mut whole, part.view_of())
+    if numbers {
+        p.out.push('[')
+        p.out.push_bytes(whole.view_of())
+        put(mut p.out, "]TJ\n")
+    } else {
+        p.out.push_bytes(whole.view_of())
+        put(mut p.out, "Tj\n")
+    }
+}
+
+/// A string of codes, in the shorter of the two ways to write it.
+priv fn put_codes(mut out: Vec<u8>, bytes: [u8]) {
+    if bytes.len() == 0 {
+        return
+    }
+    let odd: u64 = 0
+    for b in bytes {
+        odd += if b < 32 || b >= 127 || b == '(' || b == ')' || b == '\\' { 1 } else { 0 }
+    }
+    if odd > 0 {
+        put_hex(mut out, bytes)
+    } else {
+        put_string(mut out, bytes)
+    }
+}
+
+// ---- Running ----
+
+priv fn key_of(word: [u8]) -> u64 {
+    let key: u64 = 0
+    for c in word {
+        key = (key << 8) | c.to_u64()
+    }
+    key
+}
+
+/// Writes the numbers on top of the stack; false when there are not as many or some are none.
+priv fn put_top(t: Interpreter, floor: u64, n: u64, mut out: Vec<u8>) -> bool {
+    if t.operands.len() < floor + n {
+        return false
+    }
+    for i in t.operands.len() - n..t.operands.len() {
+        if t.operands[i].kind != OPERAND_NUMBER {
+            return false
+        }
+        put_number(mut out, t.operands[i].value)
+    }
+    true
+}
+
+priv fn top_number(t: Interpreter, back: u64) -> f64 {
+    t.operands[t.operands.len() - back].value
+}
+
+/// Writes the stream of one visit; `data` is its content. What it uses is in `names` afterwards.
+pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, data: [u8], ctm: Matrix, alone: bool, move names: NewNames) -> Scribe {
+    let info = s.visits[visit.to_u64()]
+    let p = Scribe { names: move names, visit, resources: info.resources, line: Matrix.identity(), placed: s.touched[visit.to_u64()] }
+    p.levels.push(PenLevel { open: true, want: ctm, done: ctm, style: first_style(), sent: if alone { first_style() } else { unknown_style() } })
+    let t = new_interpreter(ctm, doc.limits)
+    let rules = doc.rules
+    let pos: u64 = 0
+    let floor: u64 = 0
+    let image_from: u64 = 0
+    while pos < data.len() {
+        let c = data[pos]
+        if is_content_space(c) {
+            pos += 1
+            continue
+        }
+        if c == '%' {
+            pos = line_end(data, pos)
+            continue
+        }
+        if t.bytes.len() > t.limits.content {
+            break
+        }
+        if c == '[' {
+            let found = t.array(data, pos + 1, rules)
+            t.push(found.0)
+            pos = found.1
+            continue
+        }
+        if c == '<' && at(data, pos + 1) == '<' {
+            // the list of properties of marked content: what it says is read, nothing of it is copied
+            let end = skip_balanced(data, pos + 2, true, mut t.garbled)
+            t.push(Operand { kind: OPERAND_OTHER, at: pos.to_u32(), len: (std.num.min(end, data.len()) - pos).to_u32(), value: 0.0 })
+            pos = end
+            continue
+        }
+        if !is_letter(c) {
+            let found = t.operand(data, pos, rules)
+            if found.0 is .Some(operand) {
+                t.push(operand)
+                pos = found.1
+                continue
+            }
+            if found.1 != pos {
+                pos = found.1
+                continue
+            }
+            if c != '\'' && c != '"' {
+                pos += 1
+                continue
+            }
+        }
+        let end = if c == '\'' || c == '"' { pos + 1 } else { keyword_end(data, pos) }
+        let word: [u8] = data[pos..end]
+        pos = end
+        if same_bytes(word, "BI") {
+            image_from = t.operands.len()
+            continue
+        }
+        if same_bytes(word, "ID") {
+            let from = std.num.min(image_from, t.operands.len())
+            let image = t.inline_entries(from, mut doc, info.resources)
+            let stop = inline_end(mut doc, data, end, image)
+            p.inline_image(mut r, mut doc, s, t, from, data[end..std.num.max(end, stop.0)], stop.1)
+            t.clear_stack(from)
+            image_from = 0
+            pos = stop.0
+            continue
+        }
+        if same_bytes(word, "true") || same_bytes(word, "false") {
+            t.push(Operand { kind: OPERAND_NUMBER, at: 0, len: 0, value: if c == 't' { 1.0 } else { 0.0 } })
+            continue
+        }
+        p.operator(mut r, mut doc, mut store, mut s, mut t, data, word, end.to_u32())
+    }
+    p.end_text()
+    while p.levels.len() > 1 {
+        p.restore()
+    }
+    let k = p.marks.len()
+    while k > 0 {
+        k -= 1
+        p.close_mark(k)
+    }
+    p.end_text()
+    p.take_cuts()
+    if p.drew {
+        if p.names.spaces.len() == 0 {
+            r.default_spaces(mut doc, p.resources, mut p.names.spaces)
+        }
+    }
+    p
+}
+
+priv fn Scribe.take_cuts(mut p: Scribe) {
+    if p.cuts.len() == 0 {
+        return
+    }
+    let order = sorted_order(p.cuts.len()) { a, b => p.cuts[a].0 > p.cuts[b].0 }
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    for i in order {
+        let cut = p.cuts[i]
+        if cut.0 >= from {
+            out.push_bytes(p.out.view_of()[from..cut.0])
+            from = cut.0 + cut.1
+        }
+    }
+    out.push_bytes(p.out.view_of()[from..])
+    p.out = out
+}
+
+priv fn Scribe.next_line(mut p: Scribe, tx: f64, ty: f64) {
+    let line = p.line
+    p.line.e = tx * line.a + ty * line.c + line.e
+    p.line.f = tx * line.b + ty * line.d + line.f
+    p.flows = false
+    put_number(mut p.steps, tx)
+    put_number(mut p.steps, ty)
+    put(mut p.steps, " Td\n")
+}
+
+priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, mut t: Interpreter, data: [u8], word: [u8], op: u32) {
+    let have = t.operands.len()
+    let top = p.top()
+    let key = key_of(if word.len() > 5 { word[0..0] } else { word })
+    let line: Vec<u8> = []
+    let g = s.page.geometry
+    match key {
+        // m l
+        0x6d | 0x6c => {
+            if put_top(t, 0, 2, mut line) {
+                if key == 0x6d || p.subs.len() == 0 {
+                    p.subs.push(SubPath { from: p.path.len(), to: 0, box: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, simple: true, points: 0, last: Point { x: 0.0, y: 0.0 } })
+                }
+                p.point(g, top_number(t, 2), top_number(t, 1), false)
+                put(mut line, if key == 0x6d { " m\n" } else { " l\n" })
+                p.add_path(line)
+            }
+            if have < 2 { t.clear_stack(0) } else { t.drop_operands(2, 0) }
+        }
+        // c v y
+        0x63 | 0x76 | 0x79 => {
+            let n: u64 = if key == 0x63 { 6 } else { 4 }
+            if put_top(t, 0, n, mut line) {
+                let k = n
+                while k > 0 {
+                    p.point(g, top_number(t, k), top_number(t, k - 1), true)
+                    k -= 2
+                }
+                put(mut line, if key == 0x63 { " c\n" } else if key == 0x76 { " v\n" } else { " y\n" })
+                p.add_path(line)
+            }
+            if have < n { t.clear_stack(0) } else { t.drop_operands(n, 0) }
+        }
+        0x68 => if p.path.len() > 0 {
+            put(mut line, "h\n")
+            p.add_path(line)
+        }
+        // re
+        0x7265 => {
+            if put_top(t, 0, 4, mut line) {
+                let x = top_number(t, 4)
+                let y = top_number(t, 3)
+                let w = top_number(t, 2)
+                let h = top_number(t, 1)
+                p.subs.push(SubPath { from: p.path.len(), to: 0, box: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, simple: true, points: 0, last: Point { x: 0.0, y: 0.0 } })
+                p.point(g, x, y, false)
+                p.point(g, x + w, y, false)
+                p.point(g, x + w, y + h, false)
+                p.point(g, x, y + h, false)
+                put(mut line, " re\n")
+                p.add_path(line)
+            }
+            if have < 4 { t.clear_stack(0) } else { t.drop_operands(4, 0) }
+        }
+        0x53 => p.paint(mut r, s, "S")
+        0x73 => p.paint(mut r, s, "s")
+        0x66 | 0x46 => p.paint(mut r, s, "f")
+        0x662a => p.paint(mut r, s, "f*")
+        0x42 => p.paint(mut r, s, "B")
+        0x422a => p.paint(mut r, s, "B*")
+        0x62 => p.paint(mut r, s, "b")
+        0x622a => p.paint(mut r, s, "b*")
+        0x6e => p.paint(mut r, s, "n")
+        0x57 => p.clip = 1
+        0x572a => p.clip = 2
+        // q
+        0x71 => if p.levels.len() < MAX_SAVED_STATES {
+            let l = p.levels[top]
+            let next = PenLevel { open: false, moves: l.moves.clone(), want: l.want, done: l.done, style: l.style, sent: l.sent, leading: l.leading, pattern_drawn: l.pattern_drawn }
+            p.levels.push(next)
+        }
+        0x51 => if p.levels.len() > 1 {
+            p.restore()
+        }
+        // cm
+        0x636d => {
+            if have >= 6 {
+                let v: [f64; 6] = [0.0f64; 6]
+                if t.numbers(6, mut v) {
+                    let m = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+                    p.levels[top].want = m.then(p.levels[top].want)
+                    p.levels[top].moves.push(m)
+                    p.flows = false
+                }
+                t.drop_operands(6, 0)
+            } else {
+                t.clear_stack(0)
+            }
+        }
+        // w J j M i
+        0x77 | 0x4a | 0x6a | 0x4d | 0x69 => {
+            if put_top(t, 0, 1, mut line) {
+                p.state(line.view_of(), if key == 0x77 { "w" } else if key == 0x4a { "J" } else if key == 0x6a { "j" } else if key == 0x4d { "M" } else { "i" })
+            }
+            t.drop_operands(1, 0)
+        }
+        // d
+        0x64 => {
+            if have >= 2 && t.operands[have - 2].kind == OPERAND_ARRAY && t.operands[have - 1].kind == OPERAND_NUMBER {
+                line.push('[')
+                let list = t.operands[have - 2]
+                for i in list.at.to_u64()..list.at.to_u64() + list.len.to_u64() {
+                    if t.items[i].kind == OPERAND_NUMBER {
+                        put_number(mut line, t.items[i].value)
+                    }
+                }
+                line.push(']')
+                put_number(mut line, top_number(t, 1))
+                p.state(line.view_of(), "d")
+            }
+            t.clear_stack(0)
+        }
+        // ri: the four intents of the standard
+        0x7269 => {
+            if have >= 1 && is_listed(t.name_at_top(), "AbsoluteColorimetric RelativeColorimetric Saturation Perceptual") {
+                put_name(mut line, t.name_at_top())
+                p.state(line.view_of(), "ri")
+            }
+            t.drop_operands(1, 0)
+        }
+        // g G rg RG k K
+        0x67 | 0x47 | 0x7267 | 0x5247 | 0x6b | 0x4b => {
+            let n: u64 = if word.len() == 2 { 3 } else if word[0] == 'k' || word[0] == 'K' { 4 } else { 1 }
+            if put_top(t, 0, n, mut line) {
+                p.state(line.view_of(), if key == 0x67 { "g" } else if key == 0x47 { "G" } else if key == 0x7267 { "rg" } else if key == 0x5247 { "RG" } else if key == 0x6b { "k" } else { "K" })
+                if word[0] >= 'a' {
+                    p.levels[top].pattern_drawn = false
+                }
+            }
+            if have >= n {
+                t.drop_operands(n, 0)
+            }
+        }
+        // cs CS
+        0x6373 | 0x4353 => {
+            if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME {
+                if r.space_name(mut doc, p.resources, t.name_at_top().to_vec(), mut p.names, mut line) {
+                    p.state(line.view_of(), if key == 0x6373 { "cs" } else { "CS" })
+                }
+            }
+            t.drop_operands(1, 0)
+        }
+        // sc SC scn SCN
+        0x7363 | 0x5343 | 0x73636e | 0x53434e => {
+            let good = have > 0
+            let drawn = false
+            for i in 0..have {
+                let o = t.operands[i]
+                if o.kind == OPERAND_NUMBER {
+                    put_number(mut line, o.value)
+                } else if o.kind == OPERAND_NAME && i + 1 == have {
+                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), mut p.names, mut line, mut drawn)
+                } else {
+                    good = false
+                }
+            }
+            if good {
+                p.state(line.view_of(), if word[0] == 's' { "scn" } else { "SCN" })
+                if word[0] == 's' {
+                    p.levels[top].pattern_drawn = drawn
+                }
+            }
+            t.clear_stack(0)
+        }
+        // sh
+        0x7368 => {
+            if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME && p.swallowed == 0 {
+                if r.shading_name(mut doc, p.resources, t.name_at_top().to_vec(), mut p.names, mut line) {
+                    p.settle()
+                    p.flush()
+                    p.end_text()
+                    p.out.push_bytes(line.view_of())
+                    put(mut p.out, " sh\n")
+                }
+            }
+            t.drop_operands(1, 0)
+        }
+        // gs
+        0x6773 => {
+            if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME {
+                let size: Option<f64> = .None
+                let masks = false
+                if r.state_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), mut p.names, mut line, mut size, mut masks) {
+                    if masks {
+                        p.settle()
+                        p.levels[top].heavy = true
+                    }
+                    p.state(line.view_of(), "gs")
+                }
+                if size is .Some(v) {
+                    p.levels[top].style.size = v
+                }
+            }
+            t.drop_operands(1, 0)
+        }
+        // Do
+        0x446f => {
+            if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME && p.swallowed == 0 {
+                p.draw(mut r, mut doc, mut store, mut s, t.name_at_top().to_vec(), op)
+            }
+            t.drop_operands(1, 0)
+        }
+        // BT ET
+        0x4254 => {
+            p.end_text()
+            p.in_text = true
+            p.line = Matrix.identity()
+            p.steps.clear()
+            p.flows = false
+            p.placed = s.touched[p.visit.to_u64()]
+        }
+        0x4554 => {
+            p.end_text()
+            p.in_text = false
+            p.steps.clear()
+        }
+        // Tc Tw Tz TL Ts Tr
+        0x5463 | 0x5477 | 0x547a | 0x544c | 0x5473 | 0x5472 => {
+            if have >= 1 && t.operands[have - 1].kind == OPERAND_NUMBER {
+                let v = top_number(t, 1)
+                match word[1] {
+                    'c' => p.levels[top].style.spacing = v
+                    'w' => p.levels[top].style.word_spacing = v
+                    'z' => p.levels[top].style.scale = v
+                    'L' => p.levels[top].leading = v
+                    's' => p.levels[top].style.rise = v
+                    _ => p.levels[top].style.render = if v >= 0.0 && v < 8.0 { v.to_u64().to_u8() } else { 0 }
+                }
+            }
+            if have < 1 { t.clear_stack(0) } else { t.drop_operands(1, 0) }
+        }
+        // Tf: which font it is, the characters say
+        0x5466 => {
+            if have >= 2 && t.operands[have - 2].kind == OPERAND_NAME && t.operands[have - 1].kind == OPERAND_NUMBER {
+                p.levels[top].style.size = top_number(t, 1)
+            }
+            if have < 2 { t.clear_stack(0) } else { t.drop_operands(2, 0) }
+        }
+        // Td TD
+        0x5464 | 0x5444 => {
+            let v: [f64; 6] = [0.0f64; 6]
+            if have >= 2 && t.numbers(2, mut v) {
+                if key == 0x5444 {
+                    p.levels[top].leading = 0.0 - v[1]
+                }
+                p.next_line(v[0], v[1])
+            }
+            if have < 2 { t.clear_stack(0) } else { t.drop_operands(2, 0) }
+        }
+        0x546d => {
+            let v: [f64; 6] = [0.0f64; 6]
+            if have >= 6 && t.numbers(6, mut v) {
+                p.line = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+                p.flows = false
+                p.steps.clear()
+                put_matrix(mut p.steps, p.line)
+                put(mut p.steps, " Tm\n")
+            }
+            if have < 6 { t.clear_stack(0) } else { t.drop_operands(6, 0) }
+        }
+        0x542a => p.next_line(0.0, 0.0 - p.levels[top].leading)
+        // Tj TJ ' "
+        0x546a | 0x544a | 0x27 | 0x22 => {
+            let need: u64 = if key == 0x22 { 3 } else { 1 }
+            if have < need {
+                return
+            }
+            let text = t.operands[have - 1]
+            let good = text.kind == (if key == 0x544a { OPERAND_ARRAY } else { OPERAND_STRING })
+            if key == 0x22 {
+                if t.operands[have - 3].kind != OPERAND_NUMBER || t.operands[have - 2].kind != OPERAND_NUMBER {
+                    good = false
+                } else if good {
+                    p.levels[top].style.word_spacing = top_number(t, 3)
+                    p.levels[top].style.spacing = top_number(t, 2)
+                }
+            }
+            if good {
+                if word.len() == 1 {
+                    p.next_line(0.0, 0.0 - p.levels[top].leading)
+                }
+                p.show(mut r, mut s, t, text, op)
+            }
+            t.drop_operands(need, 0)
+        }
+        // BMC BDC EMC
+        0x424d43 | 0x424443 => {
+            p.open_mark(mut r, mut doc, t, data, key == 0x424443)
+            t.clear_stack(0)
+        }
+        0x454d43 => if p.marks.len() > 0 {
+            p.close_mark(p.marks.len() - 1)
+            p.marks.truncate(p.marks.len() - 1)
+            if p.swallowed > p.marks.len() {
+                p.swallowed = 0
+            }
+        }
+        // MP DP: points of the tags
+        0x4d50 => t.drop_operands(1, 0)
+        0x4450 => t.drop_operands(2, 0)
+        // d0 d1: the width of a glyph, which comes first
+        0x6430 | 0x6431 => {
+            let n: u64 = if key == 0x6430 { 2 } else { 6 }
+            if put_top(t, 0, n, mut line) {
+                p.out.push_bytes(line.view_of())
+                put(mut p.out, if n == 2 { " d0\n" } else { " d1\n" })
+            }
+            t.drop_operands(n, 0)
+        }
+        _ => ()
+    }
+}
+
+/// The name on top of the stack; empty when there is something else.
+priv fn Interpreter.name_at_top(t: Interpreter) -> [u8] from { t } {
+    let n = t.operands.len()
+    if n > 0 && t.operands[n - 1].kind == OPERAND_NAME { t.name_at(t.operands[n - 1]) } else { t.bytes.view_of()[0..0] }
+}
+
+priv fn Scribe.add_path(mut p: Scribe, line: Vec<u8>) {
+    p.path.push_bytes(line.view_of())
+    let n = p.subs.len()
+    if n > 0 {
+        p.subs[n - 1].to = p.path.len()
+    }
+}
+
+/// Marked content: kept where it is on a layer, or where it says what its letters read. Tags do not come along.
+priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, t: Interpreter, data: [u8], listed: bool) {
+    let n = t.operands.len()
+    let mark = OpenMark { kept: false }
+    if listed && n >= 2 && t.operands[n - 2].kind == OPERAND_NAME {
+        let tag = t.name_at(t.operands[n - 2]).to_vec()
+        let value = t.operands[n - 1]
+        let line: Vec<u8> = []
+        if same_bytes(tag.view_of(), "OC") {
+            if value.kind == OPERAND_NAME && r.layer_name(mut doc, p.resources, t.name_at(value).to_vec(), mut p.names, mut line) {
+                mark.kept = true
+                line = (b"/OC").to_vec()
+                let _ = r.layer_name(mut doc, p.resources, t.name_at(value).to_vec(), mut p.names, mut line)
+            }
+        } else if r.actual_text(mut doc, p.resources, t, value, data) is .Some(said) {
+            if r.wanted.is_in(std.bytes.of_str(said).view_of()) {
+                if p.swallowed == 0 {
+                    p.swallowed = p.marks.len() + 1
+                    r.said_gone += 1
+                }
+            } else {
+                mark.kept = true
+                mark.says = true
+                put(mut line, "/Span<</ActualText")
+                put_text(mut line, said)
+                put(mut line, ">>")
+            }
+        }
+        if mark.kept {
+            put(mut line, "BDC\n")
+            let top = p.top()
+            mark.level = top
+            mark.waits = true
+            mark.at = p.levels[top].bytes.len()
+            mark.len = line.len()
+            p.levels[top].bytes.push_bytes(line.view_of())
+        }
+    }
+    p.marks.push(mark)
+}
+
+priv fn Scribe.close_mark(mut p: Scribe, k: u64) {
+    let m = p.marks[k]
+    if !m.kept {
+        return
+    }
+    if m.waits {
+        // nothing was drawn in it
+        let level = m.level
+        let tail = p.levels[level].bytes.view_of()[m.at + m.len..].to_vec()
+        p.levels[level].bytes.truncate(m.at)
+        p.levels[level].bytes.push_bytes(tail.view_of())
+        return
+    }
+    if m.says && m.spoiled {
+        p.cuts.push((m.at, m.len))
+        return
+    }
+    put(mut p.out, "EMC\n")
+}
+
+/// `Do`: a picture, or a form, which is written with what this drawing of it changes.
+priv fn Scribe.draw(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, name: Vec<u8>, op: u32) {
+    let entry = resource(mut doc, p.resources, "XObject", name.view_of())
+    let object = doc.resolve(entry)
+    if doc.objs.kind(object) != .Stream {
+        return
+    }
+    let level = p.top()
+    let number: u32 = 0
+    let kind = doc.get(object, "Subtype")
+    if doc.objs.is_name(kind, "Image") {
+        let holes = holes_in(s, p.levels[level].want)
+        number = r.picture(mut doc, entry, object, p.resources, holes)
+    } else if s.drawn.lookup(p.visit.to_u64() << 32 | op.to_u64()) is .Some(inner) {
+        number = r.form(mut doc, mut store, mut s, inner, entry, object, p.levels[level].want)
+    }
+    if number == 0 {
+        return
+    }
+    p.settle()
+    p.flush()
+    p.end_text()
+    let value: Vec<u8> = []
+    put_ref(mut value, number)
+    p.names.put(NAME_DRAWING, number.to_u64(), value.view_of(), mut p.out)
+    put(mut p.out, " Do\n")
+}
+
+/// The parts of a picture that lose their pixels: four corners each, in the unit square of the picture.
+pub fn holes_in(s: Scene, m: Matrix) -> Vec<[Point; 4]> {
+    let out: Vec<[Point; 4]> = []
+    if s.plan.blanks.len() == 0 {
+        return out
+    }
+    let g = s.page.geometry
+    let box = g.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d))
+    let .Some(back) = m.inverse() else { return out }
+    let up = g.height + g.y_shift
+    for b in s.plan.blanks {
+        if overlaps(b, box) {
+            out.push([
+                at_matrix(back, b.x0 - g.x_shift, up - b.y0),
+                at_matrix(back, b.x1 - g.x_shift, up - b.y0),
+                at_matrix(back, b.x1 - g.x_shift, up - b.y1),
+                at_matrix(back, b.x0 - g.x_shift, up - b.y1),
+            ])
+        }
+    }
+    out
+}
+
+/// The keys of a picture inside the content, short and long.
+const INLINE_KEYS: [(str, str); 9] = [("W", "Width"), ("H", "Height"), ("BPC", "BitsPerComponent"), ("CS", "ColorSpace"), ("F", "Filter"), ("DP", "DecodeParms"), ("D", "Decode"), ("IM", "ImageMask"), ("I", "Interpolate")]
+
+/// A picture written inside the content, with `data` from behind `ID` to behind `EI`.
+priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, t: Interpreter, from: u64, data: [u8], ends: bool) {
+    if p.swallowed > 0 {
+        return
+    }
+    let level = p.top()
+    let holes = holes_in(s, p.levels[level].want)
+    let number = r.inline_picture(mut doc, t, from, data, p.resources, holes)
+    if number == 0 {
+        return
+    }
+    p.settle()
+    p.flush()
+    p.end_text()
+    let value: Vec<u8> = []
+    put_ref(mut value, number)
+    p.names.put(NAME_DRAWING, number.to_u64(), value.view_of(), mut p.out)
+    put(mut p.out, " Do\n")
+}

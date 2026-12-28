@@ -1,0 +1,851 @@
+// Annotations and form fields of a redacted file. Each is written with the entries that are known, its texts cleaned and its
+// drawing written like a page.
+namespace pdfblood
+
+/// The fields of the form, by their object in the document.
+pub struct FormUse {
+    numbers: Map<u32, u32> = []
+    /// Fields that a page shows; the others are written with the form.
+    shown: Map<u32, bool> = []
+    roots: Vec<u32> = []
+    /// Names of the fonts that styles use.
+    fonts: Vec<Vec<u8>> = []
+    /// Objects of fields with a value that changed.
+    changed: Map<u32, bool> = []
+    written: Map<u32, bool> = []
+}
+
+/// The kinds of annotation that are kept, besides links and fields.
+const KEPT_NOTES: str = "Text FreeText Line Square Circle Polygon PolyLine Highlight Underline Squiggly StrikeOut Stamp Caret Ink Watermark"
+/// Those that hold a file, a sound or a film.
+const MEDIA_NOTES: str = "FileAttachment Sound Movie Screen 3D RichMedia Projection"
+const MOST_NOTES: u64 = 100_000
+
+/// The annotations of a page, as references for its list. `count` grows by the marks in them.
+pub fn Redactor.notes(mut r: Redactor, mut doc: Document, mut store: FontStore, info: PageRef, index: u64, what: Removal, s: Scene, page: u32, mut form: FormUse, mut count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let list = doc.get(info.dict, "Annots")
+    for i in 0..std.num.min(doc.objs.array_len(list), MOST_NOTES) {
+        let h = doc.objs.item(list, i)
+        if doc.leads_nowhere(h) || !doc.spend(200) {
+            continue
+        }
+        let note = doc.resolve(h)
+        if doc.objs.dict_of(note) == 0 {
+            continue
+        }
+        let kind = doc.get(note, "Subtype")
+        if doc.objs.lookup(note, "AF") != 0 {
+            r.left.attachments += 1
+        }
+        if doc.objs.lookup(note, "AA") != 0 {
+            r.left.scripts = true
+        }
+        let sides = doc.get(note, "Rect")
+        let rect = rectangle(mut doc, sides) ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        let number: u32 = 0
+        if doc.objs.is_name(kind, "Widget") {
+            number = r.field(mut doc, mut store, h, note, rect, info, index, what, s, page, mut form, mut count)
+        } else if doc.objs.is_name(kind, "Link") {
+            number = r.link(mut doc, note, rect, s)
+        } else if is_listed(doc.objs.bytes(kind), KEPT_NOTES) {
+            number = r.remark(mut doc, mut store, note, rect, info, index, what, s, mut count)
+        } else if is_listed(doc.objs.bytes(kind), MEDIA_NOTES) {
+            r.left.media += 1
+        } else if !doc.objs.is_name(kind, "Popup") {
+            r.left.notes += 1
+        }
+        if number != 0 {
+            put_ref(mut out, number)
+        }
+    }
+    out
+}
+
+/// A rectangle of the page's own space in output coordinates.
+priv fn shown_box(g: PageGeometry, b: Box4) -> Box4 {
+    let p = at_matrix(g.matrix, b.x0, b.y0)
+    let q = at_matrix(g.matrix, b.x1, b.y1)
+    g.output(std.f64.min(p.x, q.x), std.f64.min(p.y, q.y), std.f64.max(p.x, q.x), std.f64.max(p.y, q.y))
+}
+
+/// Whether an annotation lies over something that went: a mark, or the place where a text was.
+priv fn lies_on_gap(s: Scene, box: Box4) -> bool {
+    for m in s.plan.marks {
+        if overlaps(m.box, box) {
+            return true
+        }
+    }
+    for b in s.plan.bands {
+        for g in b.gone {
+            if overlaps(g, box) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether it lies on a line that was set anew.
+priv fn band_under(s: Scene, box: Box4) -> Option<u64> {
+    let y = (box.y0 + box.y1) * 0.5
+    for i in 0..s.plan.bands.len() {
+        let b = s.plan.bands[i]
+        if y > b.old.y0 && y < b.old.y1 && box.x0 < b.old.x1 && box.x1 > b.old.x0 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Entries that say how an annotation looks.
+priv fn Redactor.look_entries(mut r: Redactor, mut doc: Document, note: u32, mut out: Vec<u8>) {
+    if doc.get_int(note, "F") is .Some(flags) {
+        put(mut out, "/F")
+        put_int(mut out, flags & 1023)
+    }
+    for key in ["C", "IC"] {
+        let n = doc.objs.array_len(doc.get(note, key))
+        if n > 0 && n <= 4 {
+            r.numbers_entry(mut doc, note, key, n, mut out)
+        }
+    }
+    for key in ["CA", "ca", "Q"] {
+        if doc.get_number(note, key) is .Some(v) {
+            put_key(mut out, key)
+            put_number(mut out, v)
+        }
+    }
+    let border = doc.get(note, "Border")
+    if doc.objs.array_len(border) >= 3 {
+        put(mut out, "/Border[")
+        for i in 0u64..3 {
+            put_number(mut out, doc.objs.number(doc.item(border, i)) ?? 0.0)
+        }
+        put(mut out, "]")
+    }
+    let style = doc.get(note, "BS")
+    if doc.objs.dict_of(style) != 0 {
+        put(mut out, "/BS<<")
+        if doc.get_number(style, "W") is .Some(v) {
+            put(mut out, "/W")
+            put_number(mut out, v)
+        }
+        let s = doc.get(style, "S")
+        if is_listed(doc.objs.bytes(s), "S D B I U") {
+            put(mut out, "/S")
+            put_name(mut out, doc.objs.bytes(s))
+        }
+        let n = doc.objs.array_len(doc.get(style, "D"))
+        if n > 0 && n < 16 {
+            r.numbers_entry(mut doc, style, "D", n, mut out)
+        }
+        put(mut out, ">>")
+    }
+    r.layer_entry(mut doc, note, mut out)
+}
+
+/// A text of an annotation or field.
+pub fn Redactor.text_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, mut out: Vec<u8>) {
+    let h = doc.get(dict, key)
+    let text: str = if doc.objs.kind(h) == .Text { text_string(doc.objs.bytes(h)) } else if doc.objs.kind(h) == .Stream { written_value(mut doc, h) } else { "" }
+    if text.len() > 0 {
+        put_key(mut out, key)
+        put_text(mut out, r.clean_text(text))
+    }
+}
+
+// ---- Links ----
+
+priv fn Redactor.link(mut r: Redactor, mut doc: Document, note: u32, rect: Box4, s: Scene) -> u32 {
+    let g = s.page.geometry
+    let box = shown_box(g, rect)
+    if lies_on_gap(s, box) {
+        r.left.links += 1
+        return 0
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Annot/Subtype/Link")
+    let moved = rect
+    if band_under(s, box) is .Some(i) {
+        // it goes along with its words
+        let b = s.plan.bands[i]
+        let new = Box4 { x0: b.moved(box.x0), y0: box.y0, x1: b.moved(box.x1), y1: box.y1 }
+        let back = g.matrix.inverse() ?? Matrix.identity()
+        let up = g.height + g.y_shift
+        let p = at_matrix(back, new.x0 - g.x_shift, up - new.y0)
+        let q = at_matrix(back, new.x1 - g.x_shift, up - new.y1)
+        moved = Box4 { x0: fine(std.f64.min(p.x, q.x)), y0: fine(std.f64.min(p.y, q.y)), x1: fine(std.f64.max(p.x, q.x)), y1: fine(std.f64.max(p.y, q.y)) }
+    }
+    put_sides(mut body, "Rect", moved)
+    r.look_entries(mut doc, note, mut body)
+    let mode = doc.get(note, "H")
+    if is_listed(doc.objs.bytes(mode), "N I O P") {
+        put(mut body, "/H")
+        put_name(mut body, doc.objs.bytes(mode))
+    }
+    if !r.target(mut doc, note, mut body) {
+        return 0
+    }
+    put(mut body, ">>")
+    let number = r.w.reserve()
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+    number
+}
+
+/// Where a link or bookmark leads: a place in the file or an address. False when that does not come along.
+pub fn Redactor.target(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) -> bool {
+    let place = doc.objs.lookup(dict, "Dest")
+    let action = doc.get(dict, "A")
+    if doc.objs.dict_of(action) != 0 {
+        let kind = doc.get(action, "S")
+        if doc.objs.is_name(kind, "GoTo") {
+            place = doc.objs.lookup(action, "D")
+        } else if doc.objs.is_name(kind, "URI") {
+            let address = doc.objs.bytes(doc.get(action, "URI")).to_vec()
+            if address.len() == 0 || r.names_wanted(address.view_of()) {
+                r.left.links += 1
+                return false
+            }
+            put(mut out, "/A<</S/URI/URI")
+            put_string(mut out, address.view_of())
+            put(mut out, ">>")
+            return true
+        } else if doc.objs.is_name(kind, "JavaScript") {
+            r.left.scripts = true
+            return false
+        } else {
+            r.left.outside += 1
+            return false
+        }
+    }
+    let value: Vec<u8> = []
+    if place == 0 || !r.place(mut doc, place, mut value) {
+        return false
+    }
+    put(mut out, "/Dest")
+    out.push_bytes(value.view_of())
+    true
+}
+
+/// Whether an address says a text that has to go, also with `%20` and its like.
+pub fn Redactor.names_wanted(r: Redactor, address: [u8]) -> bool {
+    let plain: Vec<u8> = []
+    let i: u64 = 0
+    while i < address.len() {
+        if address[i] == '%' && i + 2 < address.len() && hex_number(address[i + 1..i + 3]) is .Some(v) {
+            plain.push(v.to_u8())
+            i += 3
+        } else {
+            plain.push(if address[i] == '+' { 32 } else { address[i] })
+            i += 1
+        }
+    }
+    r.wanted.is_in(address) || r.wanted.is_in(plain.view_of())
+}
+
+/// An explicit destination: the page and what is shown of it.
+pub fn Redactor.place(mut r: Redactor, mut doc: Document, value: u32, mut out: Vec<u8>) -> bool {
+    let h = doc.resolve(value)
+    if doc.objs.kind(h) == .Name || doc.objs.kind(h) == .Text {
+        let .Some(known) = r.places.lookup(std.hash.xxh64(doc.objs.bytes(h), 5)) else { return false }
+        h = doc.resolve(known)
+    }
+    if doc.objs.kind(h) == .Dict {
+        h = doc.get(h, "D")
+    }
+    let first = doc.objs.node(doc.objs.item(h, 0))
+    let page: Option<u32> = if first.kind == .Ref { r.page_at.lookup(first.a) } else if first.kind == .Int && first.v < r.page_numbers.len() { .Some(first.v.to_u32()) } else { .None }
+    let .Some(i) = page else { return false }
+    out.push('[')
+    put_ref(mut out, r.page_numbers[i.to_u64()])
+    let kind = doc.item(h, 1)
+    if is_listed(doc.objs.bytes(kind), "XYZ Fit FitH FitV FitR FitB FitBH FitBV") {
+        put_name(mut out, doc.objs.bytes(kind))
+        for k in 2..std.num.min(doc.objs.array_len(h), 6) {
+            let n = doc.item(h, k)
+            if doc.objs.number(n) is .Some(v) {
+                put_number(mut out, v)
+            } else {
+                put_null(mut out)
+            }
+        }
+    } else {
+        put(mut out, "/Fit")
+    }
+    out.push(']')
+    true
+}
+
+/// Reads the named destinations, which links and bookmarks give as names: in the new file they lead there themselves.
+pub fn Redactor.find_places(mut r: Redactor, mut doc: Document) {
+    let catalog = doc.catalog()
+    let old = doc.get(catalog, "Dests")
+    for i in 0..doc.objs.dict_len(old) {
+        r.places.insert(std.hash.xxh64(doc.objs.dict_key(old, i), 5), doc.objs.dict_value(old, i))
+    }
+    let names = doc.get(catalog, "Names")
+    let root = doc.objs.lookup(names, "Dests")
+    for pair in doc.tree_pairs(root, "Names") {
+        r.places.insert(std.hash.xxh64(doc.objs.bytes(pair.0), 5), pair.1)
+    }
+}
+
+// ---- Remarks ----
+
+priv fn Redactor.remark(mut r: Redactor, mut doc: Document, mut store: FontStore, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, s: Scene, mut count: u64) -> u32 {
+    let box = shown_box(s.page.geometry, rect)
+    let covered = for a in s.plan.areas {
+        if overlaps(a, box) {
+            break true
+        }
+    } else {
+        false
+    }
+    // a highlight or a line around words says how wide they were
+    if covered || lies_on_gap(s, box) || band_under(s, box) is .Some(_) {
+        r.left.notes += 1
+        return 0
+    }
+    let kind = doc.objs.bytes(doc.get(note, "Subtype")).to_vec()
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Annot/Subtype")
+    put_name(mut body, kind.view_of())
+    put_sides(mut body, "Rect", rect)
+    r.look_entries(mut doc, note, mut body)
+    for key in ["Contents", "T", "Subj"] {
+        r.text_entry(mut doc, note, key, mut body)
+    }
+    let icon = doc.get(note, "Name")
+    if is_listed(doc.objs.bytes(icon), "Comment Key Note Help NewParagraph Paragraph Insert Approved Experimental NotApproved AsIs Expired NotForPublicRelease Confidential Final Sold Departmental ForComment TopSecret Draft ForPublicRelease") {
+        put(mut body, "/Name")
+        put_name(mut body, doc.objs.bytes(icon))
+    }
+    for key in ["QuadPoints", "Vertices", "L", "CL", "RD"] {
+        let n = doc.objs.array_len(doc.get(note, key))
+        if n > 0 && n <= 100_000 {
+            r.numbers_entry(mut doc, note, key, n, mut body)
+        }
+    }
+    let ends = doc.get(note, "LE")
+    if doc.objs.array_len(ends) == 2 {
+        put(mut body, "/LE[")
+        for i in 0u64..2 {
+            let one = doc.item(ends, i)
+            put_name(mut body, if is_listed(doc.objs.bytes(one), "Square Circle Diamond OpenArrow ClosedArrow Butt ROpenArrow RClosedArrow Slash") { doc.objs.bytes(one) } else { std.bytes.of_str("None").view_of() })
+        }
+        put(mut body, "]")
+    }
+    let ink = doc.get(note, "InkList")
+    if doc.objs.array_len(ink) > 0 {
+        put(mut body, "/InkList[")
+        for i in 0..doc.objs.array_len(ink) {
+            let line = doc.item(ink, i)
+            put(mut body, "[")
+            for k in 0..doc.objs.array_len(line) {
+                put_number(mut body, doc.objs.number(doc.item(line, k)) ?? 0.0)
+            }
+            put(mut body, "]")
+        }
+        put(mut body, "]")
+    }
+    if same_bytes(kind.view_of(), "FreeText") {
+        let style = doc.objs.bytes(doc.get(note, "DA")).to_vec()
+        put(mut body, "/DA")
+        put_string(mut body, clean_style(style.view_of()).view_of())
+    }
+    let hits: u64 = 0
+    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
+    count += hits
+    body.push_bytes(looks.view_of())
+    put(mut body, ">>")
+    let number = r.w.reserve()
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+    number
+}
+
+/// `/Helv 12 Tf 0 g` with nothing but fonts, sizes and colours in it.
+priv fn clean_style(style: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let part: Vec<u8> = []
+    let i: u64 = 0
+    while i < style.len() {
+        let c = style[i]
+        if is_space(c) {
+            i += 1
+        } else if c == '/' {
+            let name: Vec<u8> = []
+            i = read_name(style, i + 1, mut name)
+            put_name(mut part, name.view_of())
+        } else if is_digit(c) || c == '-' || c == '.' || c == '+' {
+            let n = read_number(style, i)
+            put_number(mut part, n.value_of())
+            i = std.num.max(n.end, i + 1)
+        } else {
+            let end = std.num.max(keyword_end(style, i), i + 1)
+            if is_listed(style[i..end], "Tf g rg k Tc Tw Tz TL Ts Tr") {
+                if out.len() > 0 {
+                    out.push(' ')
+                }
+                out.push_bytes(part.view_of())
+                out.push(' ')
+                out.push_bytes(style[i..end])
+            }
+            part.clear()
+            i = end
+        }
+    }
+    out
+}
+
+// ---- Drawings ----
+
+/// `/AP` and `/AS`: the drawings of an annotation, each written like a page. `hits` counts the marks in them.
+priv fn Redactor.looks(mut r: Redactor, mut doc: Document, mut store: FontStore, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, mut hits: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let normal = doc.get(doc.get(note, "AP"), "N")
+    if doc.objs.kind(normal) == .Stream {
+        let number = r.look(mut doc, mut store, normal, rect, info, index, what, mut hits)
+        if number != 0 {
+            put(mut out, "/AP<</N")
+            put_ref(mut out, number)
+            put(mut out, ">>")
+        }
+        return out
+    }
+    if doc.objs.kind(normal) != .Dict {
+        return out
+    }
+    put(mut out, "/AP<</N<<")
+    for i in 0..std.num.min(doc.objs.dict_len(normal), 1000) {
+        let state = doc.objs.dict_key(normal, i).to_vec()
+        let one = doc.resolve(doc.objs.dict_value(normal, i))
+        if doc.objs.kind(one) != .Stream {
+            continue
+        }
+        let number = r.look(mut doc, mut store, one, rect, info, index, what, mut hits)
+        if number != 0 {
+            put_name(mut out, r.state_word(state).view_of())
+            put_ref(mut out, number)
+        }
+    }
+    put(mut out, ">>>>")
+    let state = doc.get(note, "AS")
+    if doc.objs.kind(state) == .Name {
+        put(mut out, "/AS")
+        put_name(mut out, r.state_word(doc.objs.bytes(state).to_vec()).view_of())
+    }
+    out
+}
+
+/// The name of a state of a button: one that says a text that has to go gets another.
+priv fn Redactor.state_word(r: Redactor, name: Vec<u8>) -> Vec<u8> {
+    if r.wanted.is_in(name.view_of()) || r.wanted.is_in(std.bytes.of_str(text_string(name.view_of())).view_of()) { (b"On").to_vec() } else { name.clone() }
+}
+
+/// One drawing of an annotation; 0 when it shows nothing.
+priv fn Redactor.look(mut r: Redactor, mut doc: Document, mut store: FontStore, object: u32, rect: Box4, info: PageRef, index: u64, what: Removal, mut hits: u64) -> u32 {
+    let own = doc.get(object, "Matrix")
+    let matrix = doc.matrix(own) ?? Matrix.identity()
+    let sides = doc.get(object, "BBox")
+    let box = rectangle(mut doc, sides) ?? Box4 { x0: 0.0, y0: 0.0, x1: rect.x1 - rect.x0, y1: rect.y1 - rect.y0 }
+    let g = page_geometry(info.media, info.rotate, doc.rules)
+    // a box without area shows nothing, but what is in it is looked at all the same
+    let place = fitted(box, matrix, rect) ?? Matrix.identity()
+    let ctm = place.then(g.matrix)
+    let shared = doc.get(doc.get(doc.catalog(), "AcroForm"), "DR")
+    let resources = if doc.objs.dict_len(shared) > 0 { shared } else { info.resources }
+    let s = read_scene(mut doc, mut store, object, resources, ctm, g)
+    if s.visits.len() == 0 {
+        r.unread += 1
+        return 0
+    }
+    r.plan_scene(mut s, index, what)
+    let data = content_of(mut doc, object, mut s.page)
+    let inner = matrix.then(ctm)
+    let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), inner, false, NewNames {})
+    let content: Vec<u8> = []
+    // marks of an area stand on the page already
+    let marks: Vec<HideMark> = []
+    for m in s.all_marks() {
+        let is_area = for a in s.plan.areas {
+            if a.x0 == m.box.x0 && a.y0 == m.box.y0 && a.x1 == m.box.x1 && a.y1 == m.box.y1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !is_area {
+            marks.push(HideMark { box: m.box, label: m.label.clone() })
+        }
+    }
+    if marks.len() > 0 {
+        put(mut content, "q\n")
+        content.push_bytes(pen.out.view_of())
+        put(mut content, "Q\n")
+        r.put_marks(marks, g, inner, mut pen.names, mut content)
+        hits += marks.len()
+    } else {
+        content = std.mem.take(mut pen.out)
+    }
+    let body: Vec<u8> = []
+    put(mut body, "/Type/XObject/Subtype/Form")
+    put_sides(mut body, "BBox", box)
+    r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+    r.group_entry(mut doc, object, mut body)
+    put(mut body, "/Resources")
+    pen.names.write(mut body)
+    r.add_stream_once(body, content.view_of(), false)
+}
+
+/// A drawing with nothing but a mark, for a field whose own drawing does not show where its value stood.
+priv fn Redactor.mark_look(mut r: Redactor, rect: Box4) -> u32 {
+    let w = std.f64.abs(rect.x1 - rect.x0)
+    let h = std.f64.abs(rect.y1 - rect.y0)
+    let size = std.f64.max(std.f64.min(h - 2.0, 12.0), 1.0)
+    let body: Vec<u8> = []
+    put(mut body, "/Type/XObject/Subtype/Form")
+    put_sides(mut body, "BBox", Box4 { x0: 0.0, y0: 0.0, x1: w, y1: h })
+    let content: Vec<u8> = []
+    put(mut content, "0 g")
+    for v in [2.0f64, (h - size) * 0.5, std.f64.min(MARK_WIDTHS[0] * size, w - 4.0), size] {
+        put_number(mut content, fine(v))
+    }
+    put(mut content, " re f\n")
+    r.add_stream_once(body, content.view_of(), false)
+}
+
+// ---- Fields ----
+
+/// The value a field has by itself or from those above it.
+priv fn field_value(mut doc: Document, field: u32) -> str {
+    let h = inherited_entry(mut doc, field, "V")
+    if doc.objs.kind(h) == .Text {
+        return text_string(doc.objs.bytes(h))
+    }
+    if doc.objs.kind(h) == .Stream { written_value(mut doc, h) } else { "" }
+}
+
+/// A field that a page shows, with what stands above it.
+priv fn Redactor.field(mut r: Redactor, mut doc: Document, mut store: FontStore, h: u32, note: u32, rect: Box4, info: PageRef, index: u64, what: Removal, s: Scene, page: u32, mut form: FormUse, mut count: u64) -> u32 {
+    let num = doc.objs.node(h).a
+    if doc.objs.node(h).kind != .Ref {
+        num = 0
+    }
+    let number = if num != 0 { r.field_number(num, mut form) } else { r.w.reserve() }
+    if num != 0 && form.written.contains(num) {
+        return number
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/Annot/Subtype/Widget/P")
+    put_ref(mut body, page)
+    put_sides(mut body, "Rect", rect)
+    r.look_entries(mut doc, note, mut body)
+    let mode = doc.get(note, "H")
+    if is_listed(doc.objs.bytes(mode), "N I O P T") {
+        put(mut body, "/H")
+        put_name(mut body, doc.objs.bytes(mode))
+    }
+    let how = doc.get(note, "MK")
+    if doc.objs.dict_of(how) != 0 {
+        put(mut body, "/MK<<")
+        if doc.get_int(how, "R") is .Some(v) {
+            put(mut body, "/R")
+            put_int(mut body, v)
+        }
+        for key in ["BC", "BG"] {
+            let n = doc.objs.array_len(doc.get(how, key))
+            if n > 0 && n <= 4 {
+                r.numbers_entry(mut doc, how, key, n, mut body)
+            }
+        }
+        for key in ["CA", "RC", "AC"] {
+            r.text_entry(mut doc, how, key, mut body)
+        }
+        put(mut body, ">>")
+    }
+    let hits: u64 = 0
+    let looks = r.looks(mut doc, mut store, note, rect, info, index, what, mut hits)
+    // a value that has to go, and a drawing that shows it in a way that is not read
+    let signed = doc.objs.is_name(inherited_entry(mut doc, note, "FT"), "Sig")
+    let told = !signed && r.wanted.is_in(std.bytes.of_str(field_value(mut doc, note)).view_of())
+    if told && hits == 0 && looks.len() > 0 {
+        looks.clear()
+        put(mut looks, "/AP<</N")
+        put_ref(mut looks, r.mark_look(rect))
+        put(mut looks, ">>")
+        hits = 1
+    }
+    count += hits
+    body.push_bytes(looks.view_of())
+    r.field_entries(mut doc, note, mut form, mut body)
+    put(mut body, ">>")
+    if num != 0 {
+        form.written.insert(num, true)
+    }
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+    r.fields_above(mut doc, h, mut form)
+    number
+}
+
+/// The number of a field in the new file.
+priv fn Redactor.field_number(mut r: Redactor, num: u32, mut form: FormUse) -> u32 {
+    if form.numbers.lookup(num) is .Some(known) {
+        return known
+    }
+    let number = r.w.reserve()
+    form.numbers.insert(num, number)
+    number
+}
+
+/// Writes the fields above one, up to the root.
+priv fn Redactor.fields_above(mut r: Redactor, mut doc: Document, h: u32, mut form: FormUse) {
+    let at = h
+    for _ in 0..MAX_FIELD_DEPTH {
+        let node = doc.objs.node(at)
+        let dict = doc.resolve(at)
+        let up = doc.objs.lookup(dict, "Parent")
+        let above = doc.objs.node(up)
+        if above.kind != .Ref || doc.leads_nowhere(up) || doc.objs.dict_of(doc.resolve(up)) == 0 {
+            if node.kind == .Ref && !form.roots.contains(node.a) {
+                form.roots.push(node.a)
+            }
+            return
+        }
+        if form.written.contains(above.a) {
+            return
+        }
+        form.written.insert(above.a, true)
+        let number = r.field_number(above.a, mut form)
+        let body: Vec<u8> = []
+        put(mut body, "<<")
+        let upper = doc.resolve(up)
+        r.field_entries(mut doc, upper, mut form, mut body)
+        put(mut body, ">>")
+        if !r.dry {
+            r.w.add(number, body.view_of())
+        }
+        at = up
+    }
+}
+
+const FIELD_KINDS: str = "Tx Btn Ch Sig"
+
+/// What a field says of itself: name, value, choices.
+priv fn Redactor.field_entries(mut r: Redactor, mut doc: Document, field: u32, mut form: FormUse, mut out: Vec<u8>) {
+    let up = doc.objs.node(doc.objs.lookup(field, "Parent"))
+    if up.kind == .Ref && doc.objs.dict_of(doc.resolve(doc.objs.lookup(field, "Parent"))) != 0 {
+        put(mut out, "/Parent")
+        put_ref(mut out, r.field_number(up.a, mut form))
+    }
+    let kids = doc.get(field, "Kids")
+    if doc.objs.array_len(kids) > 0 {
+        put(mut out, "/Kids[")
+        for i in 0..std.num.min(doc.objs.array_len(kids), MOST_NOTES) {
+            let kid = doc.objs.item(kids, i)
+            if doc.objs.node(kid).kind == .Ref && !doc.leads_nowhere(kid) {
+                put_ref(mut out, r.field_number(doc.objs.node(kid).a, mut form))
+            }
+        }
+        put(mut out, "]")
+    }
+    let kind = doc.get(field, "FT")
+    if is_listed(doc.objs.bytes(kind), FIELD_KINDS) {
+        put(mut out, "/FT")
+        put_name(mut out, doc.objs.bytes(kind))
+    }
+    if doc.objs.lookup(field, "AA") != 0 {
+        r.left.scripts = true
+    }
+    let before = r.left.texts
+    for key in ["T", "TU"] {
+        r.text_entry(mut doc, field, key, mut out)
+    }
+    let named = r.left.texts
+    if doc.objs.is_name(inherited_entry(mut doc, field, "FT"), "Sig") {
+        if doc.objs.lookup(field, "V") != 0 {
+            r.left.signatures += 1
+        }
+    } else {
+        for key in ["V", "DV"] {
+            r.value_entry(mut doc, field, key, mut out)
+        }
+        let list = doc.get(field, "Opt")
+        if doc.objs.array_len(list) > 0 {
+            put(mut out, "/Opt[")
+            for i in 0..std.num.min(doc.objs.array_len(list), MOST_OPTIONS) {
+                let one = doc.item(list, i)
+                if doc.objs.array_len(one) == 2 {
+                    put(mut out, "[")
+                    for k in 0u64..2 {
+                        put_text(mut out, r.clean_text(text_string(doc.objs.bytes(doc.item(one, k)))))
+                    }
+                    put(mut out, "]")
+                } else {
+                    put_text(mut out, r.clean_text(text_string(doc.objs.bytes(one))))
+                }
+            }
+            put(mut out, "]")
+        }
+    }
+    for key in ["Ff", "TI"] {
+        if doc.get_int(field, key) is .Some(v) {
+            put_key(mut out, key)
+            put_int(mut out, v)
+        }
+    }
+    // what stands in the place of a value may be longer
+    if doc.get_int(field, "MaxLen") is .Some(v) && r.left.texts == named {
+        put(mut out, "/MaxLen")
+        put_int(mut out, v)
+    }
+    if doc.get_int(field, "Q") is .Some(v) && doc.objs.lookup(field, "Subtype") == 0 {
+        put(mut out, "/Q")
+        put_int(mut out, v)
+    }
+    let style = doc.get(field, "DA")
+    if doc.objs.kind(style) == .Text {
+        let plain = clean_style(doc.objs.bytes(style))
+        put(mut out, "/DA")
+        put_string(mut out, plain.view_of())
+        form.note_fonts(plain.view_of())
+    }
+    let _ = before
+}
+
+priv fn FormUse.note_fonts(mut form: FormUse, style: [u8]) {
+    let i: u64 = 0
+    while i < style.len() {
+        if style[i] == '/' {
+            let name: Vec<u8> = []
+            i = read_name(style, i + 1, mut name)
+            if !form.fonts.contains(name) {
+                form.fonts.push(name)
+            }
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn Redactor.value_entry(mut r: Redactor, mut doc: Document, field: u32, key: str, mut out: Vec<u8>) {
+    let v = doc.get(field, key)
+    let kind = doc.objs.kind(v)
+    if kind == .Name {
+        put_key(mut out, key)
+        put_name(mut out, r.state_word(doc.objs.bytes(v).to_vec()).view_of())
+    } else if kind == .Array {
+        put_key(mut out, key)
+        put(mut out, "[")
+        for i in 0..std.num.min(doc.objs.array_len(v), 10_000) {
+            put_text(mut out, r.clean_text(text_string(doc.objs.bytes(doc.item(v, i)))))
+        }
+        put(mut out, "]")
+    } else {
+        r.text_entry(mut doc, field, key, mut out)
+    }
+}
+
+/// `/AcroForm`: the fields that no page shows are written here.
+pub fn Redactor.form_entry(mut r: Redactor, mut doc: Document, mut form: FormUse, mut out: Vec<u8>) {
+    let dict = doc.get(doc.catalog(), "AcroForm")
+    if doc.objs.lookup(dict, "XFA") != 0 {
+        r.left.xfa = true
+    }
+    if doc.objs.lookup(dict, "CO") != 0 {
+        r.left.scripts = true
+    }
+    let fields = doc.get(dict, "Fields")
+    let stack: Vec<u32> = []
+    let k = doc.objs.array_len(fields)
+    while k > 0 {
+        k -= 1
+        stack.push(doc.objs.item(fields, k))
+    }
+    let steps: u64 = 0
+    let seen: Map<u32, bool> = []
+    while (try stack.pop()).ok() is .Some(h) {
+        steps += 1
+        let node = doc.objs.node(h)
+        if node.kind != .Ref || doc.leads_nowhere(h) || seen.contains(node.a) || steps > MOST_FIELD_NODES {
+            continue
+        }
+        seen.insert(node.a, true)
+        let field = doc.resolve(h)
+        if doc.objs.dict_of(field) == 0 {
+            continue
+        }
+        if doc.objs.lookup(field, "Parent") == 0 && !form.roots.contains(node.a) {
+            form.roots.push(node.a)
+        }
+        if !form.written.contains(node.a) {
+            form.written.insert(node.a, true)
+            let number = r.field_number(node.a, mut form)
+            let body: Vec<u8> = []
+            put(mut body, "<<")
+            r.field_entries(mut doc, field, mut form, mut body)
+            put(mut body, ">>")
+            if !r.dry {
+                r.w.add(number, body.view_of())
+            }
+        }
+        let kids = doc.get(field, "Kids")
+        let n = doc.objs.array_len(kids)
+        while n > 0 {
+            n -= 1
+            stack.push(doc.objs.item(kids, n))
+        }
+    }
+    if form.roots.len() == 0 {
+        return
+    }
+    put(mut out, "/AcroForm<</Fields[")
+    for num in form.roots {
+        put_ref(mut out, r.field_number(num, mut form))
+    }
+    put(mut out, "]")
+    if doc.objs.boolean(doc.get(dict, "NeedAppearances")) ?? false {
+        put(mut out, "/NeedAppearances true")
+    }
+    let style = doc.get(dict, "DA")
+    if doc.objs.kind(style) == .Text {
+        let plain = clean_style(doc.objs.bytes(style))
+        put(mut out, "/DA")
+        put_string(mut out, plain.view_of())
+        form.note_fonts(plain.view_of())
+    }
+    if doc.get_int(dict, "Q") is .Some(v) {
+        put(mut out, "/Q")
+        put_int(mut out, v)
+    }
+    // the fonts that values are written in, without their outlines
+    let shared = doc.get(doc.get(dict, "DR"), "Font")
+    put(mut out, "/DR<</Font<<")
+    for name in form.fonts {
+        let font: u32 = 0
+        for i in 0..doc.objs.dict_len(shared) {
+            if std.bytes.eq(doc.objs.dict_key(shared, i), name.view_of()) {
+                font = doc.resolve(doc.objs.dict_value(shared, i))
+            }
+        }
+        let base = plain_font_name(doc.objs.bytes(doc.get(font, "BaseFont"))).to_vec()
+        put_name(mut out, name.view_of())
+        put(mut out, "<</Type/Font/Subtype/Type1/BaseFont")
+        if standard_font(base.view_of()) is .Some(_) {
+            put_name(mut out, base.view_of())
+        } else {
+            put(mut out, "/Helvetica")
+        }
+        if !same_bytes(base.view_of(), "ZapfDingbats") && !same_bytes(base.view_of(), "Symbol") {
+            put(mut out, "/Encoding/WinAnsiEncoding")
+        }
+        put(mut out, ">>")
+    }
+    put(mut out, ">>>>>>")
+}

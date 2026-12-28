@@ -1,0 +1,722 @@
+// The new file that `redact` makes: what its streams use, and how that is written. Only what is known is written, key by
+// key; what is not known stays behind.
+namespace pdfblood
+
+/// What does not come along, to be told.
+@derive(Copy)
+pub struct RedactLeft {
+    metadata: bool = false
+    tags: bool = false
+    attachments: u64 = 0
+    scripts: bool = false
+    xfa: bool = false
+    signatures: u64 = 0
+    threads: bool = false
+    media: u64 = 0
+    /// Annotations and links that lay over something that went, or named it.
+    notes: u64 = 0
+    links: u64 = 0
+    /// Links that lead to other files or start programs.
+    outside: u64 = 0
+    /// Texts changed in fields, notes, bookmarks and other places beside the pages.
+    texts: u64 = 0
+}
+
+pub struct Redactor {
+    w: PdfWriter
+    wanted: Wanted
+    /// The first pass writes nothing: it finds out what is there and which letters of each font stay in use.
+    dry: bool = true
+    look: MarkStyle = MarkStyle {}
+    fonts: Vec<FontUse> = []
+    font_queue: Vec<u64> = []
+    /// Objects that are copied as they are, forms that nothing changes, and pictures: by object, the number in the new file.
+    plain: Map<u32, u32> = []
+    forms: Map<u32, u32> = []
+    pictures: Map<u32, u32> = []
+    patterns: Map<u32, u32> = []
+    states: Map<u32, StateUse> = []
+    layers: Vec<(u32, u32)> = []
+    layer_sets: Map<u32, u32> = []
+    /// By what is in a stream: two that are the same become one.
+    same: Map<u64, u32> = []
+    shapes_gone: u64 = 0
+    said_gone: u64 = 0
+    /// Drawings that reached out of an area and went whole.
+    reached: u64 = 0
+    /// Pictures that lost pixels, that could not be read and went whole, and that were left as they are.
+    pictures_changed: u64 = 0
+    pictures_gone: u64 = 0
+    pictures_kept: u64 = 0
+    /// Texts found in drawings that repeat, in glyphs and masks.
+    asides_gone: u64 = 0
+    /// Something of the file could not be read, so it is not in the new one either.
+    unread: u64 = 0
+    /// Characters whose font does not say what they are.
+    nameless: u64 = 0
+    /// How deep patterns, masks and glyphs are nested.
+    depth: u64 = 0
+    problem: Option<PdfError> = Option.None
+    /// The pages in the new file, and by object which page it is.
+    page_numbers: Vec<u32> = []
+    page_at: Map<u32, u32> = []
+    /// Named destinations: the digest of a name and what it stands for.
+    places: Map<u64, u32> = []
+    left: RedactLeft = RedactLeft {}
+}
+
+/// A graphics state: what stays of its dictionary, the font size it sets, and whether it has a mask.
+priv struct StateUse {
+    value: Vec<u8>
+    size: Option<f64>
+    masks: bool
+}
+
+/// Drawings inside drawings; more are left out.
+const MOST_NESTED: u64 = 12
+
+pub fn Redactor.new(move wanted: Wanted, look: MarkStyle) -> Redactor {
+    Redactor { w: PdfWriter.new(PdfWriterOptions {}), wanted: move wanted, look: MarkStyle { labels: look.labels, fixed: look.fixed } }
+}
+
+/// Makes ready for the pass that writes, with what the first one found out about the fonts.
+pub fn Redactor.begin_writing(mut r: Redactor) {
+    r.dry = false
+    r.w = PdfWriter.new(PdfWriterOptions {})
+    r.plain.clear()
+    r.forms.clear()
+    r.pictures.clear()
+    r.patterns.clear()
+    r.states.clear()
+    r.layers.clear()
+    r.layer_sets.clear()
+    r.same.clear()
+    r.font_queue.clear()
+    r.places.clear()
+    r.left = RedactLeft {}
+    r.shapes_gone = 0
+    r.said_gone = 0
+    r.reached = 0
+    r.pictures_changed = 0
+    r.pictures_gone = 0
+    r.asides_gone = 0
+    r.unread = 0
+    r.nameless = 0
+    for i in 0..r.fonts.len() {
+        r.fonts[i].number = 0
+    }
+}
+
+/// Writes an object once: another with the same content gets its number.
+pub fn Redactor.add_once(mut r: Redactor, body: Vec<u8>) -> u32 {
+    let key = std.hash.xxh64(body.view_of(), 1) ^ body.len()
+    if r.same.lookup(key) is .Some(known) {
+        return known
+    }
+    let number = r.w.reserve()
+    r.same.insert(key, number)
+    if !r.dry {
+        r.w.add(number, body.view_of())
+    }
+    number
+}
+
+pub fn Redactor.add_stream_once(mut r: Redactor, entries: Vec<u8>, data: [u8], encoded: bool) -> u32 {
+    let key = std.hash.xxh64(data, std.hash.xxh64(entries.view_of(), 2)) ^ data.len()
+    if r.same.lookup(key) is .Some(known) {
+        return known
+    }
+    let number = r.w.reserve()
+    r.same.insert(key, number)
+    if !r.dry {
+        if encoded {
+            r.w.add_encoded(number, entries.view_of(), data)
+        } else {
+            r.w.add_stream(number, entries.view_of(), data)
+        }
+    }
+    number
+}
+
+// ---- Values that are copied ----
+
+/// The keys of colour spaces, shadings, functions, halftones and transfer functions (ISO 32000-2, §7.10, §8.6, §8.7, §10).
+const PLAIN_KEYS: str = "FunctionType Domain Range Size BitsPerSample Order Encode Decode C0 C1 N Functions Bounds ShadingType ColorSpace Background BBox AntiAlias Coords Extend Function Matrix BitsPerCoordinate BitsPerComponent BitsPerFlag VerticesPerRow WhitePoint BlackPoint Gamma Alternate Colorants Process Components MixingHints Solidities DotGain PrintingOrder Subtype HalftoneType Frequency Angle SpotFunction AccurateScreens TransferFunction Width Height Width2 Height2 Xsquare Ysquare Default Cyan Magenta Yellow Black Gray Red Green Blue"
+
+const MOST_PLAIN: u64 = 40
+
+/// Copies a value of which only known keys are kept; the names of inks are keys of the file's own. False when something of it
+/// cannot be copied.
+pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bool, depth: u64, mut out: Vec<u8>) -> bool {
+    if depth > MOST_PLAIN {
+        return false
+    }
+    let node = doc.objs.node(h)
+    match node.kind {
+        .Null => put_null(mut out)
+        .Bool => put_bool(mut out, node.v != 0)
+        .Int => put_int(mut out, node.v.to_i64())
+        .Real => put_number(mut out, std.f64.from_bits(node.v))
+        .Name => put_name(mut out, doc.objs.bytes(h))
+        // the colours of a table
+        .Text => put_hex(mut out, doc.objs.bytes(h))
+        .Array => {
+            out.push('[')
+            for i in 0..doc.objs.array_len(h) {
+                let item = doc.objs.item(h, i)
+                if !r.copy_plain(mut doc, item, false, depth + 1, mut out) {
+                    return false
+                }
+            }
+            out.push(']')
+        }
+        .Dict => {
+            put(mut out, "<<")
+            if !r.copy_entries(mut doc, h, named, depth, mut out) {
+                return false
+            }
+            put(mut out, ">>")
+        }
+        .Stream => return false
+        .Ref => {
+            if r.plain.lookup(node.a) is .Some(known) {
+                if known == 0 {
+                    return false
+                }
+                put_ref(mut out, known)
+                return true
+            }
+            let target = doc.resolve(h)
+            let kind = doc.objs.kind(target)
+            if kind != .Stream && kind != .Dict && kind != .Array {
+                return r.copy_plain(mut doc, target, named, depth + 1, mut out)
+            }
+            // a value that leads to itself is none
+            r.plain.insert(node.a, 0)
+            let body: Vec<u8> = []
+            let number: u32 = 0
+            if kind == .Stream {
+                if !r.copy_entries(mut doc, target, false, depth, mut body) {
+                    return false
+                }
+                let read = doc.decode_stream(target, doc.limits.stream)
+                if read.status != 0 {
+                    return false
+                }
+                number = r.add_stream_once(body, read.data.view_of(), false)
+            } else {
+                if !r.copy_plain(mut doc, target, named, depth + 1, mut body) {
+                    return false
+                }
+                number = r.add_once(body)
+            }
+            r.plain.insert(node.a, number)
+            put_ref(mut out, number)
+        }
+    }
+    true
+}
+
+priv fn Redactor.copy_entries(mut r: Redactor, mut doc: Document, h: u32, named: bool, depth: u64, mut out: Vec<u8>) -> bool {
+    let counts = last_ones(doc.objs, h)
+    for i in 0..counts.len() {
+        let key = doc.objs.dict_key(h, i)
+        if !counts[i] || !(named || is_listed(key, PLAIN_KEYS)) {
+            continue
+        }
+        let inks = !named && (same_bytes(key, "Colorants") || same_bytes(key, "Solidities") || same_bytes(key, "DotGain"))
+        put_name(mut out, key)
+        let value = doc.objs.dict_value(h, i)
+        if !r.copy_plain(mut doc, value, inks, depth + 1, mut out) {
+            return false
+        }
+    }
+    true
+}
+
+/// A value of the resources by its name, copied and named anew. Where one resource is an object its number tells it apart.
+priv fn Redactor.plain_name(mut r: Redactor, mut doc: Document, resources: u32, kind: u64, name: [u8], mut names: NewNames, mut line: Vec<u8>) -> bool {
+    let entry = resource(mut doc, resources, NAME_KINDS[kind], name)
+    if entry == 0 {
+        return false
+    }
+    let value: Vec<u8> = []
+    if !r.copy_plain(mut doc, entry, false, 0, mut value) {
+        r.unread += 1
+        return false
+    }
+    names.put(kind, std.hash.xxh64(value.view_of(), 3), value.view_of(), mut line)
+    true
+}
+
+/// Names of colour spaces that are no resources.
+const OWN_SPACES: str = "DeviceGray DeviceRGB DeviceCMYK Pattern"
+
+pub fn Redactor.space_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
+    if is_listed(name.view_of(), OWN_SPACES) {
+        put_name(mut line, name.view_of())
+        return true
+    }
+    r.plain_name(mut doc, resources, NAME_SPACE, name.view_of(), mut names, mut line)
+}
+
+/// What the colours of the device are on this page, when its resources say so.
+pub fn Redactor.default_spaces(mut r: Redactor, mut doc: Document, resources: u32, mut out: Vec<u8>) {
+    let spaces = doc.get(doc.resolve(resources), "ColorSpace")
+    for key in ["DefaultGray", "DefaultRGB", "DefaultCMYK"] {
+        let h = doc.objs.lookup(spaces, key)
+        let value: Vec<u8> = []
+        if h != 0 && r.copy_plain(mut doc, h, false, 0, mut value) {
+            put_key(mut out, key)
+            put_value(mut out, value.view_of())
+        }
+    }
+}
+
+pub fn Redactor.shading_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
+    r.plain_name(mut doc, resources, NAME_SHADING, name.view_of(), mut names, mut line)
+}
+
+/// A pattern: a shading, or a drawing that repeats. `drawn` tells that it is the latter.
+pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>, mut drawn: bool) -> bool {
+    let entry = resource(mut doc, resources, "Pattern", name.view_of())
+    let object = doc.resolve(entry)
+    if doc.objs.dict_of(object) == 0 {
+        return false
+    }
+    let number: u32 = 0
+    if r.patterns.lookup(object) is .Some(known) {
+        number = known
+        drawn = doc.objs.kind(object) == .Stream
+    } else {
+        r.patterns.insert(object, 0)
+        let body: Vec<u8> = []
+        if doc.objs.kind(object) == .Stream {
+            drawn = true
+            put(mut body, "/Type/Pattern/PatternType 1")
+            for key in ["PaintType", "TilingType"] {
+                put_key(mut body, key)
+                put_int(mut body, std.num.clamp(doc.get_int(object, key) ?? 1, 1, 3))
+            }
+            r.box_entry(mut doc, object, "BBox", mut body)
+            r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+            for key in ["XStep", "YStep"] {
+                if doc.get_number(object, key) is .Some(v) {
+                    put_key(mut body, key)
+                    put_number(mut body, v)
+                }
+            }
+            number = r.aside(mut doc, mut store, object, resources, mut body)
+        } else {
+            put(mut body, "<</Type/Pattern/PatternType 2/Shading")
+            let shading = doc.objs.lookup(object, "Shading")
+            if r.copy_plain(mut doc, shading, false, 0, mut body) {
+                r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+                put(mut body, ">>")
+                number = r.add_once(body)
+            } else {
+                r.unread += 1
+            }
+        }
+        r.patterns.insert(object, number)
+    }
+    if number == 0 {
+        return false
+    }
+    let value: Vec<u8> = []
+    put_ref(mut value, number)
+    names.put(NAME_PATTERN, number.to_u64(), value.view_of(), mut line)
+    true
+}
+
+/// `key` with as many numbers as it has to have, when it does.
+pub fn Redactor.numbers_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, count: u64, mut out: Vec<u8>) {
+    let list = doc.get(dict, key)
+    if doc.objs.array_len(list) != count {
+        return
+    }
+    let body: Vec<u8> = []
+    for i in 0..count {
+        let .Some(v) = doc.objs.number(doc.item(list, i)) else { return }
+        put_number(mut body, v)
+    }
+    put_key(mut out, key)
+    out.push('[')
+    out.push_bytes(body.view_of())
+    out.push(']')
+}
+
+pub fn Redactor.box_entry(mut r: Redactor, mut doc: Document, dict: u32, key: str, mut out: Vec<u8>) {
+    r.numbers_entry(mut doc, dict, key, 4, mut out)
+}
+
+/// The group of a page or form: how it is mixed with what lies under it.
+pub fn Redactor.group_entry(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) {
+    let group = doc.get(dict, "Group")
+    if !doc.objs.is_name(doc.get(group, "S"), "Transparency") {
+        return
+    }
+    put(mut out, "/Group<</S/Transparency")
+    for key in ["I", "K"] {
+        if doc.objs.boolean(doc.get(group, key)) ?? false {
+            put_key(mut out, key)
+            put(mut out, " true")
+        }
+    }
+    let space = doc.objs.lookup(group, "CS")
+    let value: Vec<u8> = []
+    if space != 0 && r.copy_plain(mut doc, space, false, 0, mut value) {
+        put(mut out, "/CS")
+        put_value(mut out, value.view_of())
+    }
+    put(mut out, ">>")
+}
+
+/// The entries of a graphics state that say how to draw, but for its font and mask.
+const STATE_KEYS: str = "LW LC LJ ML D RI OP op OPM BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM CA ca AIS TK UseBlackPtComp"
+
+pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>, mut size: Option<f64>, mut masks: bool) -> bool {
+    let entry = resource(mut doc, resources, "ExtGState", name.view_of())
+    let dict = doc.resolve(entry)
+    if doc.objs.kind(dict) != .Dict {
+        return false
+    }
+    if !r.states.contains(dict) {
+        let value: Vec<u8> = []
+        let s = StateUse { value: [], size: .None, masks: false }
+        put(mut value, "<<")
+        for key in STATE_KEYS.split(" ") {
+            let h = doc.objs.lookup(dict, key)
+            let one: Vec<u8> = []
+            if h != 0 && !doc.objs.is_null(doc.resolve(h)) && r.copy_plain(mut doc, h, false, 0, mut one) {
+                put_key(mut value, key)
+                put_value(mut value, one.view_of())
+            }
+        }
+        let pair = doc.get(dict, "Font")
+        if doc.objs.array_len(pair) == 2 {
+            s.size = doc.objs.number(doc.item(pair, 1))
+        }
+        let mask = doc.get(dict, "SMask")
+        if doc.objs.kind(mask) == .Name {
+            put(mut value, "/SMask/None")
+        } else if doc.objs.kind(mask) == .Dict {
+            let group = doc.get(mask, "G")
+            let number = if doc.objs.kind(group) == .Stream { r.mask_group(mut doc, mut store, group, resources) } else { 0 }
+            if number != 0 {
+                s.masks = true
+                put(mut value, "/SMask<</S")
+                put(mut value, if doc.objs.is_name(doc.get(mask, "S"), "Luminosity") { "/Luminosity/G" } else { "/Alpha/G" })
+                put_ref(mut value, number)
+                for key in ["BC", "TR"] {
+                    let h = doc.objs.lookup(mask, key)
+                    let one: Vec<u8> = []
+                    if h != 0 && r.copy_plain(mut doc, h, false, 0, mut one) {
+                        put_key(mut value, key)
+                        put_value(mut value, one.view_of())
+                    }
+                }
+                put(mut value, ">>")
+            }
+        }
+        put(mut value, ">>")
+        s.value = value
+        r.states.insert(dict, s)
+    }
+    if r.states.get_view(dict) is .Some(s) {
+        size = s.size
+        masks = s.masks
+        // one that says nothing any more
+        if s.value.len() <= 4 {
+            return false
+        }
+        names.put(NAME_STATE, std.hash.xxh64(s.value.view_of(), 4), s.value.view_of(), mut line)
+        return true
+    }
+    false
+}
+
+priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontStore, group: u32, resources: u32) -> u32 {
+    if r.forms.lookup(group) is .Some(known) {
+        return known
+    }
+    r.forms.insert(group, 0)
+    let body: Vec<u8> = []
+    put(mut body, "/Type/XObject/Subtype/Form")
+    r.box_entry(mut doc, group, "BBox", mut body)
+    r.numbers_entry(mut doc, group, "Matrix", 6, mut body)
+    r.group_entry(mut doc, group, mut body)
+    let number = r.aside(mut doc, mut store, group, resources, mut body)
+    r.forms.insert(group, number)
+    number
+}
+
+// ---- Layers ----
+
+/// The number of a layer or of a set of layers in the new file; 0 for anything else.
+pub fn Redactor.layer(mut r: Redactor, mut doc: Document, h: u32) -> u32 {
+    let group = doc.resolve(h)
+    if doc.objs.kind(group) != .Dict {
+        return 0
+    }
+    if !doc.objs.is_name(doc.get(group, "Type"), "OCMD") {
+        for l in r.layers {
+            if l.0 == group {
+                return l.1
+            }
+        }
+        if r.layers.len() >= MAX_LAYERS {
+            return 0
+        }
+        let number = r.w.reserve()
+        r.layers.push((group, number))
+        let body: Vec<u8> = []
+        put(mut body, "<</Type/OCG/Name")
+        let name = text_string(doc.objs.bytes(doc.get(group, "Name")))
+        put_text(mut body, r.clean_text(name))
+        put(mut body, ">>")
+        if !r.dry {
+            r.w.add(number, body.view_of())
+        }
+        return number
+    }
+    if r.layer_sets.lookup(group) is .Some(known) {
+        return known
+    }
+    let body: Vec<u8> = []
+    put(mut body, "<</Type/OCMD/OCGs[")
+    let groups = doc.get(group, "OCGs")
+    if doc.objs.kind(groups) == .Array {
+        for i in 0..std.num.min(doc.objs.array_len(groups), 10_000) {
+            let one = r.layer(mut doc, doc.objs.item(groups, i))
+            if one != 0 {
+                put_ref(mut body, one)
+            }
+        }
+    } else {
+        let one = r.layer(mut doc, groups)
+        if one != 0 {
+            put_ref(mut body, one)
+        }
+    }
+    put(mut body, "]")
+    let policy = doc.get(group, "P")
+    if is_listed(doc.objs.bytes(policy), "AllOn AnyOn AnyOff AllOff") {
+        put(mut body, "/P")
+        put_name(mut body, doc.objs.bytes(policy))
+    }
+    let expression = doc.get(group, "VE")
+    if doc.objs.array_len(expression) > 0 {
+        put(mut body, "/VE")
+        r.layer_rule(mut doc, expression, 0, mut body)
+    }
+    put(mut body, ">>")
+    let number = r.add_once(body)
+    r.layer_sets.insert(group, number)
+    number
+}
+
+priv fn Redactor.layer_rule(mut r: Redactor, mut doc: Document, h: u32, depth: u64, mut out: Vec<u8>) {
+    out.push('[')
+    let word = doc.item(h, 0)
+    put(mut out, if doc.objs.is_name(word, "Not") { "/Not" } else if doc.objs.is_name(word, "Or") { "/Or" } else { "/And" })
+    for i in 1..std.num.min(doc.objs.array_len(h), 1000) {
+        let item = doc.objs.item(h, i)
+        let one = doc.resolve(item)
+        if doc.objs.kind(one) == .Array {
+            if depth < MAX_LAYER_DEPTH {
+                r.layer_rule(mut doc, one, depth + 1, mut out)
+            }
+        } else {
+            let number = r.layer(mut doc, item)
+            if number != 0 {
+                put_ref(mut out, number)
+            }
+        }
+    }
+    out.push(']')
+}
+
+pub fn Redactor.layer_name(mut r: Redactor, mut doc: Document, resources: u32, name: Vec<u8>, mut names: NewNames, mut line: Vec<u8>) -> bool {
+    let entry = resource(mut doc, resources, "Properties", name.view_of())
+    let number = r.layer(mut doc, entry)
+    if number == 0 {
+        return false
+    }
+    let value: Vec<u8> = []
+    put_ref(mut value, number)
+    names.put(NAME_LAYER, number.to_u64(), value.view_of(), mut line)
+    true
+}
+
+/// `/OC` of a form, picture or annotation.
+pub fn Redactor.layer_entry(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) {
+    let h = doc.objs.lookup(dict, "OC")
+    let number = if h != 0 { r.layer(mut doc, h) } else { 0 }
+    if number != 0 {
+        put(mut out, "/OC")
+        put_ref(mut out, number)
+    }
+}
+
+// ---- Texts ----
+
+/// A text for a person with marks for what has to go.
+pub fn Redactor.clean_text(mut r: Redactor, text: str) -> str {
+    if r.wanted.cleaned(text) is .Some(new) {
+        r.left.texts += 1
+        return new
+    }
+    text.clone()
+}
+
+/// `/ActualText` in the properties of marked content, in place or by name.
+pub fn Redactor.actual_text(mut r: Redactor, mut doc: Document, resources: u32, t: Interpreter, value: Operand, data: [u8]) -> Option<str> {
+    let dict: u32 = 0
+    if value.kind == OPERAND_NAME {
+        let entry = resource(mut doc, resources, "Properties", t.name_at(value))
+        dict = doc.resolve(entry)
+    } else if value.kind == OPERAND_OTHER && value.len > 0 {
+        let parser = Parser.new(value.at.to_u64())
+        dict = parser.value(data, mut doc.objs)
+    }
+    let said = doc.get(dict, "ActualText")
+    if doc.objs.kind(said) == .Text { .Some(text_string(doc.objs.bytes(said))) } else { .None }
+}
+
+/// Notes the place of a character whose tag said a text that goes.
+pub fn Redactor.swallow(mut r: Redactor, mut found: Vec<HideMark>, box: Box4) {
+    let n = found.len()
+    if n > 0 {
+        let b = found[n - 1].box
+        // letters of one line become one mark
+        if std.f64.abs(b.y1 - box.y1) < 0.5 * (box.y1 - box.y0) && box.x0 - b.x1 < box.y1 - box.y0 {
+            found[n - 1].box = union_of(b, box)
+            return
+        }
+    }
+    found.push(HideMark { box, label: "" })
+}
+
+// ---- Forms and other streams ----
+
+/// The decoded content of a stream, as the interpreter reads it.
+priv fn content_of(mut doc: Document, h: u32, mut page: PageContent) -> Vec<u8> {
+    let it = new_interpreter(Matrix.identity(), doc.limits)
+    let out: Vec<u8> = []
+    let _ = it.decode(mut doc, h, mut out, mut page)
+    out
+}
+
+/// A form as one drawing of it leaves it. 0 when nothing of it is left.
+pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, entry: u32, object: u32, ctm: Matrix) -> u32 {
+    let clean = s.plan.is_empty()
+    if clean && r.forms.lookup(object) is .Some(known) {
+        return known
+    }
+    let data = content_of(mut doc, object, mut s.page)
+    let own = doc.get(object, "Matrix")
+    let inner = (doc.matrix(own) ?? Matrix.identity()).then(ctm)
+    let pen = write_visit(mut r, mut doc, mut store, mut s, visit, data.view_of(), inner, false, NewNames {})
+    let number: u32 = 0
+    if pen.drew {
+        let body: Vec<u8> = []
+        put(mut body, "/Type/XObject/Subtype/Form")
+        r.box_entry(mut doc, object, "BBox", mut body)
+        r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
+        r.group_entry(mut doc, object, mut body)
+        r.layer_entry(mut doc, object, mut body)
+        put(mut body, "/Resources")
+        pen.names.write(mut body)
+        number = r.add_stream_once(body, pen.out.view_of(), false)
+    }
+    if clean {
+        r.forms.insert(object, number)
+    }
+    number
+}
+
+/// Reads a stream by itself: a pattern, a mask, a glyph or an appearance.
+pub fn read_scene(mut doc: Document, mut store: FontStore, object: u32, resources: u32, ctm: Matrix, geometry: PageGeometry) -> Scene {
+    let page = PageContent.empty(geometry)
+    let it = new_interpreter(ctm, doc.limits)
+    it.traces = true
+    let frames: Vec<Frame> = []
+    let active: Vec<u32> = []
+    it.enter(mut doc, object, resources, mut frames, mut active, mut page)
+    it.run(mut doc, mut store, mut frames, mut active, mut page)
+    Scene { page, trace: std.mem.take(mut it.trace), visits: std.mem.take(mut it.visits) }
+}
+
+/// Writes a stream that is drawn as a part of something else, without the texts that have to go. `body` has the entries of
+/// its dictionary, and gets its resources.
+priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore, object: u32, resources: u32, mut body: Vec<u8>) -> u32 {
+    if r.depth >= MOST_NESTED {
+        r.unread += 1
+        return 0
+    }
+    r.depth += 1
+    let box = Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }
+    let s = read_scene(mut doc, mut store, object, resources, Matrix.identity(), page_geometry(box, 0, doc.rules))
+    let number: u32 = 0
+    if s.visits.len() > 0 {
+        r.check_scene(s)
+        let gone = r.search(s.page)
+        for g in gone {
+            if g != 0 {
+                r.asides_gone += 1
+                break
+            }
+        }
+        let none: Vec<Box4> = []
+        s.plan = make_plan(s.page, s.trace, gone, r.words_for_marks(), none, MarkStyle { fixed: true })
+        s.index()
+        let data = content_of(mut doc, object, mut s.page)
+        let own = doc.get(object, "Matrix")
+        let matrix = doc.matrix(own) ?? Matrix.identity()
+        let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), matrix, false, NewNames {})
+        put(mut body, "/Resources")
+        pen.names.write(mut body)
+        number = r.add_stream_once(body, pen.out.view_of(), false)
+    } else {
+        r.unread += 1
+    }
+    r.depth -= 1
+    number
+}
+
+/// The words for marks, by the texts that are looked for.
+pub fn Redactor.words_for_marks(r: Redactor) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in r.wanted.texts {
+        out.push(t.label.clone())
+    }
+    out
+}
+
+/// For each character of a scene the text it belongs to, from 1, or 0.
+pub fn Redactor.search(r: Redactor, page: PageContent) -> Vec<u32> {
+    let lines = line_runs(page.chars.view_of())
+    let orders = page_orders(page.chars.view_of(), lines)
+    r.wanted.on_page(page, orders)
+}
+
+/// Notes what could not be read of a scene: nobody can say whether it is clean.
+pub fn Redactor.check_scene(mut r: Redactor, s: Scene) {
+    if r.problem is .None {
+        if s.page.failed is .Some(e) {
+            r.problem = .Some(e.clone())
+        } else if s.page.limit {
+            r.problem = .Some(PdfError.new(.LimitExceeded, "the content of this file is more than is read, so nobody can say what is in the rest"))
+        }
+    }
+    if s.page.damaged || s.page.unknown_cmap {
+        r.unread += 1
+    }
+    for c in s.page.chars {
+        // `(cid:12)` is what a character is called that its font does not name
+        if c.len > 6 && s.page.text[c.at.to_u64()] == '(' {
+            r.nameless += 1
+        }
+    }
+}

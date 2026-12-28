@@ -1,0 +1,117 @@
+// A run of `redact`. The new file is made in memory, read again and searched for all that was removed; only a file in which
+// nothing was found is written, so that there is never one on the disk that still says it.
+namespace pdfblood
+
+/// How often the work that reading a file may take is granted to `redact`, which goes through it twice and reads parts of
+/// it by themselves.
+const REDACT_WORK: u64 = 6
+
+pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let r = FormOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    let done = try p.redact_file(o, password, mut r)
+    match done {
+        .Ok(_) => {
+            write_errors(r.err.view_of())
+            if write_bytes(r.out.view_of()) == WRITE_FAILED {
+                std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
+                return 1
+            }
+            r.status
+        }
+        .Err(e) => {
+            write_errors(r.err.view_of())
+            stop(e, "", p.program)
+            exit_status(e.code)
+        }
+    }
+}
+
+priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let data = std.bytes.Bytes.new()
+    let input = Input { path: path.clone(), stdin: path.is_dash(), name: shown_path(path) }
+    if read_input(input, true, mut data) is .Some(e) {
+        fail PdfError.new(e.code, "${input.name}: ${e.message}")
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: FormOutcome) needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let what = o.redact
+    let query = what.query.clone()
+    if query.text_file.len() > 0 {
+        query.add_lines(read_whole(query.text_file)?.view_of())?
+    }
+    let given: Option<GivenFindings> = .None
+    if what.from.len() > 0 {
+        given = .Some(read_findings(read_whole(what.from)?.view_of())?)
+    }
+    let kept: Option<Vec<u8>> = .None
+    let data = read_once(mut kept, p.inputs[0])?
+    if given is .Some(g) && g.digest.len() > 0 && g.digest != hex_text(std.crypto.sha256(data.view_of())) {
+        fail PdfError.new(.Usage, "the list of finds is of another file; make it anew with pii --json")
+    }
+    let doc = Document.empty()
+    open_document(move data, password, pii_rules(Rules.better()), mut doc)?
+    doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
+    let tree = doc.page_tree()
+    let count = tree.pages.len()
+    if count == 0 {
+        fail PdfError.new(.InvalidPdf, "no readable pages")
+    }
+    for w in doc.warnings {
+        message_line(mut r.err, nobody(), "warning", "", w)
+    }
+    for e in file_problems(doc, tree) {
+        r.status = 6
+        message_line(mut r.err, nobody(), "error", code_name(e.code), e.message)
+    }
+    let removal = Removal {}
+    for a in what.areas {
+        for page in ordered_pages([a.0], count)? {
+            removal.areas.push(PageArea { page, box: a.1 })
+        }
+    }
+    let word: str = if what.word.len() > 0 { what.word.clone() } else { "REDACTED" }
+    let wanted = Wanted {}
+    for text in query.texts {
+        if !wanted.add(std.bytes.of_str(text).view_of(), word, query.keep_last ?? 0) {
+            fail PdfError.new(.Usage, "a text to remove has no letters or figures")
+        }
+    }
+    let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
+    let maker = Redactor.new(move wanted, look)
+    let store = FontStore.new()
+    let outcomes: Vec<PageOutcome> = []
+    maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
+    if maker.problem is .Some(e) {
+        fail e.clone()
+    }
+    if !what.dry_run {
+        outcomes.clear()
+        maker.settle_fonts(mut doc, store)
+        maker.begin_writing()
+        maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
+        if maker.problem is .Some(e) {
+            fail e.clone()
+        }
+    }
+    let marks: u64 = 0
+    for one in outcomes {
+        marks += one.marks
+    }
+    if what.dry_run {
+        r.out.push_str("$marks ${if marks == 1 { "mark" } else { "marks" }} on ${outcomes.len()} ${if outcomes.len() == 1 { "page" } else { "pages" }}\n")
+        return
+    }
+    let opened = try p.begin_file(p.place)
+    match move opened {
+        .Ok(made) => {
+            let file = made
+            let bytes = file.commit(mut maker.w, [])?
+            if !p.place.stdout {
+                r.out.push_str("${shown_path(o.output)}: $count ${if count == 1 { "page" } else { "pages" }}, $marks ${if marks == 1 { "mark" } else { "marks" }}, $bytes bytes\n")
+            }
+        }
+        .Err(e) => fail e
+    }
+}
