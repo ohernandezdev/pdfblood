@@ -148,6 +148,7 @@ pub struct LookupTable {
     extension: u32
     lookups: Vec<Lookup>
     parts: Vec<u32>
+    place: Vec<f32> = []
 }
 
 priv fn LookupTable.new(d: [u8], table: Table, extension: u32) -> LookupTable {
@@ -176,6 +177,31 @@ pub struct Layout {
     attach: u64
     mark_sets: u64
     plans: Vec<Plan>
+    /// Of a variable font: the place on each axis, empty for the default; and the changes of positions and of widths there.
+    place: Vec<f32> = []
+    changes: Changes = Changes {}
+    widths: Changes = Changes {}
+}
+
+/// Goes to a place in the space of a variable font.
+pub fn Layout.go_to(mut y: Layout, d: [u8], move place: Vec<f32>) {
+    let at = y.face.gdef.at
+    if y.face.gdef.len >= 18 && u16_at(d, at + 2) >= 3 {
+        let store = u32_at(d, at + 14).to_u64()
+        if store != 0 {
+            y.changes = Changes.read(d, at + store, place)
+        }
+    }
+    if y.face.hvar.len >= 20 {
+        let store = u32_at(d, y.face.hvar.at + 4).to_u64()
+        if store != 0 {
+            y.widths = Changes.read(d, y.face.hvar.at + store, place)
+        }
+    }
+    y.sub.place = place.clone()
+    y.pos.place = place.clone()
+    y.place = place
+    y.plans.clear()
 }
 
 pub fn Layout.new(d: [u8], face: Face) -> Layout {
@@ -358,7 +384,7 @@ pub fn LookupTable.feature(t: LookupTable, d: [u8], language: u64, tag: u32) -> 
     for i in 0..u16_at(d, language + 4).to_u64() {
         let k = u16_at(d, language + 6 + 2 * i)
         if k < u16_at(d, list) && u32_at(d, list + 2 + 6 * k.to_u64()) == tag {
-            return list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64()
+            return varied_feature(d, t.table, t.place, k, list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64())
         }
     }
     0
@@ -371,7 +397,7 @@ pub fn LookupTable.required(t: LookupTable, d: [u8], language: u64) -> (u32, u64
     if k == 0xffff || k >= u16_at(d, list) {
         return (0, 0)
     }
-    (u32_at(d, list + 2 + 6 * k.to_u64()), list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64())
+    (u32_at(d, list + 2 + 6 * k.to_u64()), varied_feature(d, t.table, t.place, k, list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64()))
 }
 
 // ---------------------------------------------------------------- plans

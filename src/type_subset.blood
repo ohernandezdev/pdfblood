@@ -58,7 +58,7 @@ priv const PART_PROGRAM: u32 = 0x100
 
 /// The length of the record of one part.
 @inline
-priv fn part_size(flags: u32) -> u64 {
+pub fn part_size(flags: u32) -> u64 {
     let n: u64 = if flags & PART_WORDS != 0 { 8 } else { 6 }
     if flags & PART_SCALE != 0 {
         n += 2
@@ -117,8 +117,8 @@ priv fn simple_length(d: [u8], o: Table) -> u64 {
     if i + bytes > end { 0 } else { i + bytes - o.at }
 }
 
-/// Appends a glyph without its instructions, with the numbers of its parts changed.
-priv fn put_glyph(mut out: Vec<u8>, d: [u8], o: Table, numbers: Map<u32, u32>) {
+/// Appends a glyph without its instructions, with the numbers of its parts changed, and their places when `moved` has them.
+priv fn put_glyph(mut out: Vec<u8>, d: [u8], o: Table, numbers: Map<u32, u32>, moved: VariedShape) {
     if o.len < 10 {
         return
     }
@@ -137,6 +137,7 @@ priv fn put_glyph(mut out: Vec<u8>, d: [u8], o: Table, numbers: Map<u32, u32>) {
     }
     out.push_bytes(d[o.at..o.at + 10])
     let i = o.at + 10
+    let part: u64 = 0
     while i + 4 <= o.at + o.len {
         let flags = u16_at(d, i)
         let size = part_size(flags)
@@ -144,9 +145,21 @@ priv fn put_glyph(mut out: Vec<u8>, d: [u8], o: Table, numbers: Map<u32, u32>) {
             break
         }
         let more = flags & PART_MORE != 0 && i + size + 4 <= o.at + o.len
-        out.push_u16_be(((flags & ~(PART_PROGRAM | PART_MORE)) | if more { PART_MORE } else { 0 }).to_u16())
-        out.push_u16_be((numbers.lookup(u16_at(d, i + 2)) ?? 0).to_u16())
-        out.push_bytes(d[i + 4..i + size])
+        let kept = (flags & ~(PART_PROGRAM | PART_MORE)) | if more { PART_MORE } else { 0 }
+        let number = (numbers.lookup(u16_at(d, i + 2)) ?? 0).to_u16()
+        if part + 4 < moved.points.len() && flags & 2 != 0 {
+            // places in two bytes each, for they may have grown
+            out.push_u16_be((kept | PART_WORDS).to_u16())
+            out.push_u16_be(number)
+            out.push_u16_be(moved.points[part].x.to_u16())
+            out.push_u16_be(moved.points[part].y.to_u16())
+            out.push_bytes(d[i + if flags & PART_WORDS != 0 { 8u64 } else { 6 }..i + size])
+        } else {
+            out.push_u16_be(kept.to_u16())
+            out.push_u16_be(number)
+            out.push_bytes(d[i + 4..i + size])
+        }
+        part += 1
         i += size
         if !more {
             break
@@ -198,14 +211,28 @@ pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
     let places: Vec<u32> = [0]
     let metrics: Vec<u8> = []
     for g in list {
-        put_glyph(mut glyf, d, face.outline(d, g), numbers)
+        let o = face.outline(d, g)
+        // a bearing that differs from the outline moves the glyph, so it is that of the font
+        let bearing = face.bearing(d, g)
+        if f.layout.place.len() > 0 {
+            let shape = f.layout.varied_shape(d, g)
+            let from = glyf.len()
+            if shape.composite {
+                put_glyph(mut glyf, d, o, numbers, shape)
+            } else {
+                put_shape(mut glyf, shape)
+            }
+            // the bearing is that of the new outline from the new place of the pen
+            bearing = if glyf.len() > from { i16_at(glyf, from + 2) - shape.points[shape.points.len() - 4].x } else { 0 }
+        } else {
+            put_glyph(mut glyf, d, o, numbers, VariedShape {})
+        }
         while glyf.len() % 4 != 0 {
             glyf.push(0)
         }
         places.push(glyf.len().to_u32())
         metrics.push_u16_be(f.layout.advance(d, g).to_u16())
-        // a bearing that differs from the outline moves the glyph, so it is that of the font
-        metrics.push_u16_be(face.bearing(d, g).to_u16())
+        metrics.push_u16_be(bearing.to_u16())
     }
     let long = glyf.len() > 131_070
     let loca: Vec<u8> = []

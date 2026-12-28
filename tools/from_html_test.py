@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Fonts, text and pictures in what `pdfblood from-html` writes: small pages made here, and what must be in the PDF.
+
+  python3 -I tools/from_html_test.py [--binary ./pdfblood]
+"""
+
+import argparse
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FAILED = []
+
+
+def plain(pdf: bytes) -> list[bytes]:
+    """The streams of a PDF, unpacked."""
+    out = []
+    for m in re.finditer(rb"stream\r?\n", pdf):
+        end = pdf.find(b"endstream", m.end())
+        data = pdf[m.end() : end]
+        try:
+            out.append(zlib.decompressobj().decompress(data))
+        except zlib.error:
+            out.append(data)
+    return out
+
+
+class Page:
+    def __init__(self, binary: str, folder: pathlib.Path, html: str, name: str):
+        self.name = name
+        source, target = folder / "page.html", folder / "page.pdf"
+        source.write_text("<!doctype html><meta charset=utf-8><title>t</title>" + html, encoding="utf-8")
+        run = subprocess.run([binary, "from-html", source, "-o", target, "--force"], capture_output=True, timeout=30)
+        self.status, self.said = run.returncode, run.stderr.decode()
+        self.streams = plain(target.read_bytes()) if target.exists() else []
+        read = subprocess.run([binary, "text", target], capture_output=True, timeout=30)
+        self.text = " ".join(read.stdout.decode().split())
+        joined = b"\n".join(self.streams)
+        self.fonts = sorted({f.decode() for f in re.findall(rb"/Type/Font/Subtype/Type0/BaseFont/[A-Z]{6}\+([^/]+)", joined)})
+        self.font_files = [s for s in self.streams if s[:4] in (b"\0\1\0\0", b"\1\0\4\4")]
+        self.content = joined
+
+    def check(self, what: str, good: bool) -> None:
+        if not good:
+            FAILED.append(self.name)
+            print(f"FAIL {self.name}: {what}\n     text {self.text[:120]!r} fonts {self.fonts} said {self.said[-200:]!r}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", default="./pdfblood")
+    binary = str(pathlib.Path(parser.parse_args().binary).resolve())
+    with tempfile.TemporaryDirectory() as name:
+        folder = pathlib.Path(name)
+        shutil.copy(ROOT / "tests/fonts/axis.ttf", folder)
+        shutil.copy(ROOT / "tests/paint/tile.png", folder)
+        face = "@font-face{font-family:'Page Font';src:url(axis.ttf);font-weight:400 700}"
+
+        words = "Μια πρόταση που γεμίζει αρκετές γραμμές ώστε να στοιχιστεί και στις δύο πλευρές, " * 6
+        p = Page(binary, folder, f"<style>p{{text-align:justify;width:320px}}</style><p>{words}</p>", "justified text")
+        p.check("the text is that of the page", p.text == words.strip())
+        rows = re.findall(rb"^<[0-9A-F]{4}><([0-9A-F]*)>$", p.content, re.M)
+        p.check("a glyph stands for its own characters only", bool(rows) and max(map(len, rows)) <= 12)
+
+        p = Page(binary, folder, f"<style>{face}body{{font-family:'Page Font'}}</style><p>Weight <b>Weight</b></p>", "axis of weight")
+        p.check("regular and bold are two fonts", len(p.font_files) == 2 and p.font_files[0] != p.font_files[1])
+        p.check("both from the font of the page", p.fonts == ["PdfbloodTest"])
+        p.check("nothing is made bold by a line around it", b"2 Tr" not in p.content)
+
+        p = Page(binary, folder, f"<style>{face}:root{{--f:-apple-system,BlinkMacSystemFont,'Page Font',sans-serif}}body{{font-family:var(--f)}}</style><p>Weight", "family through a variable")
+        p.check("names without a font are passed over", p.fonts == ["PdfbloodTest"])
+
+        p = Page(binary, folder, f"<style>{face}body{{font:14px 'Page Font'}}p{{font-size:15px;width:20ch}}h1{{font-size:2ex}}</style><p>Weight</p><h1>Weight</h1>", "lengths that ask for the font")
+        p.check("styles that the cascade tried out leave no trace", p.fonts == ["PdfbloodTest"])
+
+        (folder / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="40" height="40"><rect width="10" height="10" fill="#123456"/></svg>')
+        p = Page(binary, folder, "<img src=a.svg><img src=a.svg><p>after</p>", "picture in SVG")
+        p.check("it is painted, and written once", len(re.findall(rb"\.071 \.204 \.337 rg", p.content)) == 1 and p.status == 0)
+        p = Page(binary, folder, "<div style='height:200px;background:url(a.svg)'></div>", "background in SVG")
+        p.check("it is painted", b".071 .204 .337 rg" in p.content and b"/PatternType 1" in p.content)
+
+        p = Page(binary, folder, "<svg width=90 height=40><defs><clipPath id=c><circle r=9 cx=9 cy=9 /></clipPath><linearGradient id=g><stop stop-color=#123 /></linearGradient></defs><rect width=20 height=20 fill=url(#g) /><rect width=20 height=20 clip-path=url(#c) /></svg>", "names in an SVG")
+        p.check("the second name is found as well as the first", b"W n" in p.content and p.content.count(b" c\n") >= 4)
+
+        p = Page(binary, folder, "<p dir=rtl>שָׁלוֹם 12</p><p>é ế x̂ ﬁ</p>", "marks and ligatures")
+        p.check("marks stay with their letters", "x̂" in p.text and "ế" in p.text)
+
+        p = Page(binary, folder, "<p style='font-family:\"No Such Font\"'>a &#x10F123;</p>", "a character no font has")
+        p.check("it is said", "U+10F123" in p.said and p.status == 6)
+    print("from-html: all good" if not FAILED else f"{len(FAILED)} failed")
+    sys.exit(1 if FAILED else 0)
+
+
+if __name__ == "__main__":
+    main()
