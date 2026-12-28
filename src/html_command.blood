@@ -1,0 +1,298 @@
+// The command `from-html`: a PDF from a page of HTML and CSS.
+namespace pdfblood
+
+const HTML_FORM: str = "pdfblood from-html FILE.html -o out.pdf"
+
+pub struct HtmlOptions {
+    file: std.path.OsPath
+    output: std.path.OsPath
+    replace: bool = false
+    json: bool = false
+    page: html.PageOptions = html.PageOptions {}
+    max_memory: Option<u64> = Option.None
+}
+
+pub fn is_html_command(name: str) -> bool {
+    name == "from-html"
+}
+
+priv fn html_error(message: str) -> PdfError {
+    usage_hint(message, Step.Try { command: HTML_FORM })
+}
+
+/// A length such as `20mm`, `1in`, `2.5cm`, `36pt` or `48px`, in pixels.
+priv fn paper_length(text: str) -> Option<f32> {
+    let units: [(str, f64); 5] = [("mm", 96.0 / 25.4), ("cm", 96.0 / 2.54), ("in", 96.0), ("pt", 96.0 / 72.0), ("px", 1.0)]
+    for u in units {
+        if text.ends_with(u.0) {
+            let v = std.num.parse_f64(text[0..text.len() - 2]) ?? -1.0
+            // no paper is longer than ten metres
+            return if v >= 0.0 && v * u.1 <= 37795.0 { .Some((v * u.1).to_f32()) } else { .None }
+        }
+    }
+    if text == "0" { .Some(0.0) } else { .None }
+}
+
+/// `A4`, `letter`, `210mmx297mm`.
+priv fn paper_size(text: str) -> Option<(f32, f32)> {
+    let small = std.text.ascii_lower_str(text)
+    let named: [(str, f32, f32); 6] = [("a3", 1122.5197, 1587.4016), ("a4", 793.7008, 1122.5197), ("a5", 559.3701, 793.7008), ("a6", 396.8504, 559.3701), ("letter", 816.0, 1056.0), ("legal", 816.0, 1344.0)]
+    for n in named {
+        if small == n.0 {
+            return .Some((n.1, n.2))
+        }
+    }
+    // the last x stands between the two: the unit px has one, too
+    for i in 1..small.len() {
+        if small.byte(i) == 'x' {
+            let w = paper_length(small[0..i])
+            let h = paper_length(small[i + 1..])
+            if w is .Some(a) && h is .Some(b) && a > 0.0 && b > 0.0 {
+                return .Some((a, b))
+            }
+        }
+    }
+    .None
+}
+
+/// One to four lengths, as for `margin` in CSS.
+priv fn paper_margins(text: str) -> Option<[f32; 4]> {
+    let list: Vec<f32> = []
+    for word in text.replace(",", " ").split(" ") {
+        if word.len() > 0 {
+            list.push(paper_length(word)?)
+        }
+    }
+    let n = list.len()
+    if n == 0 || n > 4 {
+        return .None
+    }
+    let right = if n > 1 { list[1] } else { list[0] }
+    .Some([list[0], right, if n > 2 { list[2] } else { list[0] }, if n > 3 { list[3] } else { right }])
+}
+
+/// Parses what follows `from-html`.
+pub fn parse_html_options(args: Vec<std.bytes.Bytes>) -> HtmlOptions fails { PdfError } {
+    let o = HtmlOptions { file: std.path.OsPath.new(), output: std.path.OsPath.new() }
+    let has_file = false
+    let has_output = false
+    let only_files = false
+    let turned = false
+    let base: str = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let raw: [u8] = args[i].view_of()
+        i += 1
+        if only_files || raw.len() < 2 || raw[0] != '-' {
+            if has_file {
+                fail html_error("from-html takes one file")
+            }
+            has_file = true
+            o.file = std.path.OsPath.from_bytes(raw)
+            continue
+        }
+        let arg = std.text.from_utf8_lossy(raw)
+        if arg == "--" {
+            only_files = true
+            continue
+        }
+        if arg == "--force" {
+            o.replace = true
+            continue
+        }
+        if arg == "--json" {
+            o.json = true
+            continue
+        }
+        if arg == "--landscape" {
+            turned = true
+            continue
+        }
+        let valued: [str; 7] = ["-o", "--output", "--paper", "--margin", "--base", "--allow", "--max-memory"]
+        let which: Option<u64> = .None
+        let value: Vec<u8> = []
+        for k in 0u64..7 {
+            if arg == valued[k] {
+                if i >= args.len() {
+                    fail html_error("$arg needs a value")
+                }
+                value = args[i].view_of().to_vec()
+                i += 1
+                which = .Some(k)
+                break
+            }
+            if option_value(arg, valued[k]) is .Some(_) {
+                value = raw[valued[k].len() + 1..].to_vec()
+                which = .Some(k)
+                break
+            }
+        }
+        let .Some(k) = which else { fail html_error("unknown option $arg") }
+        let text = std.text.from_utf8_lossy(value.view_of())
+        if k < 2 {
+            if has_output {
+                fail html_error("-o is given twice")
+            }
+            has_output = true
+            o.output = std.path.OsPath.from_bytes(value.view_of())
+        } else if k == 2 {
+            let .Some(size) = paper_size(text) else { fail html_error("--paper takes A3, A4, A5, A6, letter, legal, or a size such as 210mmx297mm") }
+            o.page.width = size.0
+            o.page.height = size.1
+            o.page.fixed_paper = true
+        } else if k == 3 {
+            let .Some(margin) = paper_margins(text) else { fail html_error("--margin takes one to four lengths, such as 20mm or '20mm 15mm'") }
+            o.page.margin = margin
+            o.page.fixed_margin = true
+        } else if k == 4 {
+            base = text
+        } else if k == 5 {
+            o.page.allowed.push(text)
+        } else {
+            let n = parse_size(text) ?? 1
+            if n != 0 && n < LEAST_CEILING {
+                fail html_error("--max-memory takes a size from 64M, such as 512M or 4G, or 0 for no limit")
+            }
+            o.max_memory = .Some(n)
+        }
+    }
+    if !has_file {
+        fail html_error("no file given")
+    }
+    if !has_output {
+        fail html_error("-o FILE says where the output goes")
+    }
+    if turned && o.page.width < o.page.height {
+        let w = o.page.width
+        o.page.width = o.page.height
+        o.page.height = w
+        o.page.fixed_paper = true
+    }
+    if o.page.margin[0] + o.page.margin[2] >= o.page.height || o.page.margin[1] + o.page.margin[3] >= o.page.width {
+        fail html_error("the margins leave no room on the paper")
+    }
+    o.page.folder = if base.len() > 0 { base } else if o.file.is_dash() { "" } else { std.path.parent_in(std.path.host_flavor(), o.file.to_str() ?? "") ?? "" }
+    o
+}
+
+/// Settles the output before anything is read; none, with the exit status in `status`, when it cannot be done.
+pub fn plan_html(o: HtmlOptions, program: str, machine: u64, mut status: u8) -> Option<Guard> needs { std.sys.Fs, std.sys.Stdio } {
+    let stats: Vec<std.sys.Stat> = []
+    let size: u64 = 0
+    if !o.file.is_dash() {
+        if (try std.sys.Fs.stat_follow_os(o.file)) is .Ok(s) {
+            size = s.len
+            stats.push(s)
+        }
+    }
+    let found = try find_destination(o.output, o.replace, stats)
+    match found {
+        // the tree and the styles of a page take more room than its text
+        .Ok(place) => .Some(Guard { place: place.clone(), program: program.clone(), room: ceiling(o.max_memory, machine, 10 * size) })
+        .Err(e) => {
+            say_failure(e, program)
+            status = exit_status(e.code)
+            .None
+        }
+    }
+}
+
+/// Makes the PDF, beside a watch on the memory; the exit status.
+pub fn Guard.run_html(g: Guard, o: HtmlOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, Processes, Darwin, AddressSpace } {
+    limit_addresses(g.room)
+    let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
+    let status: u8 = 0
+    scope {
+        let watch = fork { g.watch(done) }
+        let made = try make_html(o, g.place)
+        match made {
+            .Ok(s) => status = s
+            .Err(e) => {
+                say_failure(e, g.program)
+                status = exit_status(e.code)
+            }
+        }
+        done.close()
+        std.tasks.Task.join_ok(move watch)
+    }
+    done.close_drain { move _n => () }
+    status
+}
+
+/// Lines for what the page asks for and does not get.
+priv fn note_lines(notes: html.Notes, mut err: std.bytes.Bytes, mut list: Vec<str>) -> u8 {
+    let status: u8 = 0
+    let job = Job { name: "", named: false, first: true }
+    for n in notes.list {
+        let place: str = if n.file.len() > 0 && n.line > 0 { " (${quoted(n.file)}, line ${n.line})" } else if n.file.len() > 0 { " (${quoted(n.file)})" } else if n.line > 0 { " (line ${n.line})" } else { "" }
+        let more: str = if n.count > 1 { ", ${n.count} times" } else { "" }
+        let text = "${n.text}$place$more"
+        let lost = n.kind == .Lost
+        if lost {
+            status = 6
+        }
+        message_line(mut err, job, if lost { "warning" } else { "note" }, "", text)
+        list.push(text)
+    }
+    status
+}
+
+priv fn make_html(o: HtmlOptions, place: Destination) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { PdfError } {
+    let input = Input { path: o.file.clone(), stdin: o.file.is_dash(), name: shown_path(o.file) }
+    let data = std.bytes.Bytes.new()
+    if read_input(input, false, mut data) is .Some(e) {
+        fail e.clone()
+    }
+    if data.len() >= 5 && data.view_of()[0..5].eq("%PDF-") {
+        fail html_error("this is a PDF already; from-html takes a page of HTML")
+    }
+    let notes = html.Notes {}
+    let ready = html.prepare(data.view_of(), o.page, mut notes)
+    ready.fonts.prepare(ready.doc, ready.styles)
+    let pages = html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
+    let count = pages.pages.len()
+    let file = OutputFile.create(place)?
+    let painted = html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, PdfWriter.new(PdfWriterOptions {}), mut notes) { mut w => let _ = file.take(mut w, []) }
+    let (w, root, info) = painted
+    w.finish(root, info, [])
+    let bytes = file.commit(mut w, [])?
+    let err = std.bytes.Bytes.new()
+    let said: Vec<str> = []
+    let status = note_lines(notes, mut err, mut said)
+    write_errors(err.view_of())
+    if !place.stdout {
+        let out = std.bytes.Bytes.new()
+        let name = shown_path(o.output)
+        if o.json {
+            out.push_str("{\"output\":")
+            json_text(mut out, name)
+            out.push_str(",\"pages\":")
+            out.push_u64(count)
+            out.push_str(",\"bytes\":")
+            out.push_u64(bytes)
+            out.push_str(",\"notes\":[")
+            for i in 0..said.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                json_text(mut out, said[i])
+            }
+            out.push_str("]}\n")
+        } else {
+            out.push_str("$name: $count ${if count == 1 { "page" } else { "pages" }}, $bytes bytes\n")
+        }
+        if write_bytes(out.view_of()) == WRITE_FAILED {
+            fail write_error("cannot write the output")
+        }
+    }
+    status
+}
+
+test "sizes of paper on the command line" {
+    assert paper_length("20mm") is .Some(v) && std.f32.abs(v - 75.59055) < 0.001
+    assert paper_length("20") is .None
+    assert paper_size("A4") is .Some(s) && s.0 == 793.7008
+    assert paper_size("100pxx200px") is .Some(s) && s.0 == 100.0 && s.1 == 200.0
+    assert paper_size("huge") is .None
+    assert paper_margins("1in 2in") is .Some(m) && m[0] == 96.0 && m[3] == 192.0
+}

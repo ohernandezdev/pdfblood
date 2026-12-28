@@ -1,0 +1,78 @@
+// Work that makes one file, done by a second process: when that dies of a fault or of too much memory, the first removes the
+// unfinished file and says so.
+namespace pdfblood
+
+pub struct Guard {
+    /// The file being made.
+    place: Destination
+    program: str
+    /// The most memory that may be in use; 0 for no limit.
+    room: u64
+    /// The number of the first process, in the second.
+    first: Option<i32> = Option.None
+}
+
+/// Says on standard error why nothing was made, and what to do.
+pub fn say_failure(e: PdfError, program: str) needs { std.sys.Stdio } {
+    let err = std.bytes.Bytes.new()
+    message_line(mut err, Job { name: "", named: false, first: true }, "error", code_name(e.code), e.message)
+    if e.step is .Some(step) {
+        err.push_str(step_line(step, program))
+    }
+    write_errors(err.view_of())
+}
+
+/// Has a second process do the work: the exit status when it is done. None in the second one, which has the work before it. To
+/// be called before there are threads.
+pub fn Guard.hand_over(mut g: Guard) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } {
+    let _ = Processes.signal(if std.os.linux() { 17 } else { 20 }, 0)
+    let _ = Processes.signal(13, 1)
+    let first = Processes.own_number()
+    let child = try Processes.split()
+    match child {
+        .Ok(0) => {
+            // hang-up, interrupt and termination end the first process at once; this one notices that and clears up
+            for number in [1i32, 2, 15] {
+                let _ = Processes.signal(number, 1)
+            }
+            g.first = .Some(first)
+            .None
+        }
+        .Ok(pid) => {
+            let status = wait_for(pid) ?? 1
+            let signal = status & 127
+            let code = status >> 8 & 255
+            if signal == 0 && code != FAULT && code != AT_CEILING {
+                return .Some(code.to_u8())
+            }
+            g.place.sweep()
+            let e = if signal == 0 && code == AT_CEILING {
+                PdfError.new(.LimitExceeded, "this takes more than ${size_text(g.room)} of memory; nothing was written (--max-memory allows more)")
+            } else {
+                PdfError.new(.Internal, "pdfblood itself failed on this; nothing was written. Please report it")
+            }
+            say_failure(e, g.program)
+            .Some(exit_status(e.code))
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Watches the memory and the first process until `done` is closed.
+pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, Processes, Darwin } {
+    loop (i: u64 = 0) {
+        let got = done.recv_timeout(5_000_000)
+        if !(got is .Err(e) && e is .Timeout) {
+            break
+        }
+        if g.first is .Some(number) && Processes.parent() != number {
+            g.place.sweep()
+            Processes.leave(1)
+        }
+        if g.room > 0 && (memory_used() ?? 0) > g.room {
+            g.place.sweep()
+            Processes.leave(AT_CEILING)
+        }
+        continue(i + 1)
+    }
+}
