@@ -124,6 +124,26 @@ def main() -> None:
                 p.check(f"every word is there once for {name}: {read[:12]}", read == ["plain", "blurred", "bold", "far", "away"])
         p.check("they are painted all the same", p.content.count(b" Do") >= 75)
 
+        many = "".join(f"<div style='width:{200 - k}px;height:9px'></div>" for k in range(150))
+        p = Page(binary, folder, f"<style>div{{background:conic-gradient(red,blue);border:2px groove}}</style>{many}", "gradients round a point in many boxes")
+        p.check(f"their colours are written once: {len(p.raw)} bytes", len(p.raw) < 40_000 and p.status == 0)
+        same = "<div style='width:90px;height:30px;box-shadow:0 2px 9px #888;border-radius:6px'></div>" * 20
+        p = Page(binary, folder, same, "shadows of boxes that are alike")
+        p.check("one picture serves for all", p.raw.count(b"/SMask") <= 1 and p.content.count(b" Do") == 20)
+
+        box = "width:12px;height:12px;background:linear-gradient(45deg,transparent 45%,#000 45%,#000 55%,transparent 55%)"
+        for border in ("1px solid #000", "1px dashed #000", "0"):
+            p = Page(binary, folder, f"<style>@page{{margin:0}}body{{margin:0}}</style><div style='{box};border:{border}'></div>", f"a stroke in a small box, border {border}")
+            p.check("it is no pattern", b"/PatternType 1" not in p.content + p.raw)
+            if shutil.which("pdftoppm"):
+                for dots in (36, 72, 150):
+                    shot = subprocess.run(["pdftoppm", "-r", str(dots), "-gray", "-W", "60", "-H", "60", "page.pdf"], capture_output=True, timeout=30, cwd=folder).stdout
+                    dots_seen = shot[-3600:]
+                    # from 4 to 10 pixels of the page: inside the box, away from its border
+                    first, last = round(4 * dots / 96), round(10 * dots / 96)
+                    dark = min(dots_seen[y * 60 + x] for y in range(first, last) for x in range(first, last))
+                    p.check(f"it is drawn at {dots} dots to the inch, not {dark}", dark < 190)
+
         p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
         p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
 

@@ -144,7 +144,9 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
             origin.y -= before
             origin.h += whole - rect.h
         }
-        p.ground_layer(styles, images, loader, mut fonts, layer, clip, origin, mut notes)
+        // what lies under a border that hides it does not count as seen
+        let seen = if hides(edge, widths) { outer.inside(widths).rect } else { outer.rect }
+        p.ground_layer(styles, images, loader, mut fonts, layer, clip, origin, seen, mut notes)
     }
     k = ground.shadow_count.to_u64()
     while k > 0 {
@@ -657,7 +659,37 @@ pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, ho
     let r = Rect { x: shape.rect.x - reach, y: shape.rect.y - reach, w: shape.rect.w + 2.0 * reach, h: shape.rect.h + 2.0 * reach }
     let nx = std.f32.clamp(std.f32.ceil(r.w / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
     let ny = std.f32.clamp(std.f32.ceil(r.h / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
+    let key = std.hash.mix64((color >> 8).to_u64() | (if hollow { 1u64 << 32 } else { 1u64 << 33 }))
+    for v in [shape.rect.w, shape.rect.h, blur, shape.rx[0], shape.rx[1], shape.rx[2], shape.rx[3], shape.ry[0], shape.ry[1], shape.ry[2], shape.ry[3]] {
+        key = std.hash.mix64(key ^ v.to_bits().to_u64())
+    }
+    let picture = p.shared.get(key) ?? 0
+    if picture == 0 {
+        let samples = blurred_samples(shape, r, sigma, nx, ny, hollow)
+        let mask = p.w.reserve()
+        p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width $nx/Height $ny/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true").view_of(), samples.view_of())
+        picture = p.w.reserve()
+        // one pixel of the colour; all the shape is in the mask
+        p.w.add_stream(picture, std.bytes.of_str("/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask $mask 0 R").view_of(), [(color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8()])
+        p.shared.insert(key, picture)
+    }
+    p.ink.save()
+    p.alpha((color & 255).to_f32() / 255.0, 1.0)
+    p.ink.transform(pdfblood.Matrix { a: r.w.to_f64(), b: 0.0, c: 0.0, d: 0.0 - r.h.to_f64(), e: r.x.to_f64(), f: (r.y + r.h).to_f64() })
+    p.ink.name(.Object, picture)
+    p.ink.word("Do")
+    p.ink.restore()
+}
+
+/// The opacity of a blurred shape in `nx` by `ny` samples over `r`.
+priv fn blurred_samples(shape: Rounded, r: Rect, sigma: f32, nx: u64, ny: u64, hollow: bool) -> Vec<u8> {
     let samples: Vec<u8> = Vec.with_capacity(nx * ny)
+    // a row between straight sides, which most are
+    let straight: Vec<f32> = Vec.with_capacity(nx)
+    for i in 0..nx {
+        let x = r.x + (i.to_f32() + 0.5) * r.w / nx.to_f32()
+        straight.push(bell_sum(shape.rect.x + shape.rect.w - x, sigma) - bell_sum(shape.rect.x - x, sigma))
+    }
     // Across, the blur of a row is known exactly; down, rows are added up with the weight of the bell curve.
     let slices: u64 = 24
     let lefts: [f32; 24] = [0.0f32; 24]
@@ -666,6 +698,7 @@ pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, ho
     for j in 0..ny {
         let y = r.y + (j.to_f32() + 0.5) * r.h / ny.to_f32()
         let used: u64 = 0
+        let plain: f32 = 0.0
         for k in 0..slices {
             // slices of three sigma up and down, each with its part of the curve
             let a = y - 3.0 * sigma + 6.0 * sigma * k.to_f32() / slices.to_f32()
@@ -676,32 +709,31 @@ pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, ho
                 continue
             }
             let middle = (low + high) / 2.0
-            lefts[used] = shape.rect.x + corner_at(shape, middle, true)
-            rights[used] = shape.rect.x + shape.rect.w - corner_at(shape, middle, false)
-            weights[used] = bell_sum(high - y, sigma) - bell_sum(low - y, sigma)
+            let left = corner_at(shape, middle, true)
+            let right = corner_at(shape, middle, false)
+            let weight = bell_sum(high - y, sigma) - bell_sum(low - y, sigma)
+            if left == 0.0 && right == 0.0 {
+                plain += weight
+                continue
+            }
+            lefts[used] = shape.rect.x + left
+            rights[used] = shape.rect.x + shape.rect.w - right
+            weights[used] = weight
             used += 1
         }
         for i in 0..nx {
-            let x = r.x + (i.to_f32() + 0.5) * r.w / nx.to_f32()
-            let sum: f32 = 0.0
-            for k in 0..used {
-                sum += weights[k] * (bell_sum(rights[k] - x, sigma) - bell_sum(lefts[k] - x, sigma))
+            let sum = plain * straight[i]
+            if used > 0 {
+                let x = r.x + (i.to_f32() + 0.5) * r.w / nx.to_f32()
+                for k in 0..used {
+                    sum += weights[k] * (bell_sum(rights[k] - x, sigma) - bell_sum(lefts[k] - x, sigma))
+                }
             }
             let v = std.f32.clamp(sum, 0.0, 1.0)
             samples.push(((if hollow { 1.0 - v } else { v }) * 255.0 + 0.5).to_u8())
         }
     }
-    let mask = p.w.reserve()
-    p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width $nx/Height $ny/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true").view_of(), samples.view_of())
-    let picture = p.w.reserve()
-    // one pixel of the colour; all the shape is in the mask
-    p.w.add_stream(picture, std.bytes.of_str("/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask $mask 0 R").view_of(), [(color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8()])
-    p.ink.save()
-    p.alpha((color & 255).to_f32() / 255.0, 1.0)
-    p.ink.transform(pdfblood.Matrix { a: r.w.to_f64(), b: 0.0, c: 0.0, d: 0.0 - r.h.to_f64(), e: r.x.to_f64(), f: (r.y + r.h).to_f64() })
-    p.ink.name(.Object, picture)
-    p.ink.word("Do")
-    p.ink.restore()
+    samples
 }
 
 /// How far a rounded corner takes the side in at height `y`.
@@ -951,9 +983,142 @@ pub fn ready_gradient(shape: GradientShape, given: Vec<ColorStop>, repeat: u8, r
     .Some(ReadyGradient { shape: place, stops, clear })
 }
 
+/// How far a band without an end is painted, in pixels: more than any page is wide.
+priv const FAR_AWAY: f64 = 20000.0
+
+/// Fills the current clip with a gradient that only jumps from colour to colour, such as stripes, a grid of dots or the stroke of a
+/// ticked box, as plain shapes. Their edges are sharp, and readers that look at few places of a small gradient miss none of
+/// them. False when some colours change slowly, or when the circles of a gradient do not have the same centre.
+priv fn Painter.bands(mut p: Painter, g: ReadyGradient, m: pdfblood.Matrix, opacity: f32) -> bool {
+    // from where to where each colour goes
+    let bands: Vec<ColorStop> = []
+    let last = g.stops.len() - 1
+    for i in 0..last {
+        if g.stops[i + 1].at - g.stops[i].at < 0.00002 {
+            continue
+        }
+        let color = g.stops[i].color
+        let next = g.stops[i + 1].color
+        if color != next && (color | next) & 255 != 0 {
+            return false
+        }
+        if bands.len() == 0 || bands[bands.len() - 1].color != color {
+            bands.push(ColorStop { at: g.stops[i].at, color })
+        }
+    }
+    let n = bands.len()
+    if n == 0 {
+        return false
+    }
+    let scale = std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))
+    if !(scale > 0.0) {
+        return false
+    }
+    let far = FAR_AWAY / scale
+    match g.shape {
+        .Linear { x0, y0, x1, y1 } => {
+            let dx = (x1 - x0).to_f64()
+            let dy = (y1 - y0).to_f64()
+            let length = std.f64.sqrt(dx * dx + dy * dy)
+            if !(length > 0.0) {
+                return false
+            }
+            p.ink.save()
+            for i in 0..n {
+                // an opaque one goes on under an opaque next one, so that nothing shows between them
+                let to = if i + 2 < n && bands[i].color & bands[i + 1].color & 255 == 255 { i + 2 } else { i + 1 }
+                let a = if i == 0 { 0.0 - far / length } else { bands[i].at.to_f64() }
+                let b = if to >= n { far / length } else { bands[to].at.to_f64() }
+                if !p.band_color(bands[i].color, opacity) {
+                    continue
+                }
+                let first = true
+                for (t, side) in [(a, -1.0f64), (b, -1.0), (b, 1.0), (a, 1.0)] {
+                    let x = x0.to_f64() + dx * t - dy / length * far * side
+                    let y = y0.to_f64() + dy * t + dx / length * far * side
+                    let q = through(m, x.to_f32(), y.to_f32())
+                    if first {
+                        p.ink.move_to(q.0, q.1)
+                    } else {
+                        p.ink.line_to(q.0, q.1)
+                    }
+                    first = false
+                }
+                p.ink.word("f")
+            }
+            p.ink.restore()
+        }
+        .Radial { fx, fy, fr, cx, cy, r } => {
+            if fx != cx || fy != cy {
+                return false
+            }
+            p.ink.save()
+            let i = n
+            while i > 0 {
+                i -= 1
+                if !p.band_color(bands[i].color, opacity) {
+                    continue
+                }
+                if i + 1 == n {
+                    let first = true
+                    for (x, y) in [(0.0 - far, 0.0 - far), (far, 0.0 - far), (far, far), (0.0 - far, far)] {
+                        let q = through(m, cx + x.to_f32(), cy + y.to_f32())
+                        if first {
+                            p.ink.move_to(q.0, q.1)
+                        } else {
+                            p.ink.line_to(q.0, q.1)
+                        }
+                        first = false
+                    }
+                    p.ink.word("h")
+                } else {
+                    p.band_circle(m, cx, cy, fr + (r - fr) * bands[i + 1].at)
+                }
+                // the next one further in covers its middle when both are opaque
+                if i > 0 && bands[i].color & bands[i - 1].color & 255 != 255 {
+                    p.band_circle(m, cx, cy, fr + (r - fr) * bands[i].at)
+                }
+                p.ink.word("f*")
+            }
+            p.ink.restore()
+        }
+    }
+    true
+}
+
+/// Sets the colour of a band; false when nothing would be seen of it.
+priv fn Painter.band_color(mut p: Painter, color: u32, opacity: f32) -> bool {
+    let seen = std.num.min(((color & 255).to_f32() * std.f32.clamp(opacity, 0.0, 1.0) + 0.5).to_u32(), 255)
+    if seen == 0 {
+        return false
+    }
+    p.fill_color((color & 0xffffff00) | seen)
+    true
+}
+
+priv fn Painter.band_circle(mut p: Painter, m: pdfblood.Matrix, cx: f32, cy: f32, r: f32) {
+    let c = QUARTER
+    let at: [f32; 26] = [1.0f32, 0.0, 1.0, c, c, 1.0, 0.0, 1.0, 0.0 - c, 1.0, -1.0, c, -1.0, 0.0, -1.0, 0.0 - c, 0.0 - c, -1.0, 0.0, -1.0, c, -1.0, 1.0, 0.0 - c, 1.0, 0.0]
+    let q: [f32; 26] = [0.0f32; 26]
+    for k in 0u64..13 {
+        let v = through(m, cx + at[2 * k] * r, cy + at[2 * k + 1] * r)
+        q[2 * k] = v.0
+        q[2 * k + 1] = v.1
+    }
+    p.ink.move_to(q[0], q[1])
+    for k in 0u64..4 {
+        let j = 2 + 6 * k
+        p.ink.curve_to(q[j], q[j + 1], q[j + 2], q[j + 3], q[j + 4], q[j + 5])
+    }
+    p.ink.word("h")
+}
+
 /// Fills the current clip with a gradient; `matrix` turns the space of `shape` into that of the page.
 pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorStop>, matrix: pdfblood.Matrix, repeat: u8, reach: (f32, f32), opacity: f32) {
     let .Some(g) = ready_gradient(shape, given, repeat, reach) else { return }
+    if p.bands(g, matrix, opacity) {
+        return
+    }
     p.ink.save()
     if g.clear {
         // the opacity is a gradient of its own, painted as a mask
@@ -1050,8 +1215,22 @@ pub fn Painter.shading(mut p: Painter, shape: GradientShape, stops: Vec<ColorSto
     num
 }
 
-/// One layer of a background inside `clip`, placed by `origin`.
-pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, layer: GroundLayer, clip: Rounded, origin: Rect, mut notes: Notes) needs { std.sys.Fs } {
+/// Whether nothing shows through the borders of a box.
+priv fn hides(edge: EdgeStyle, widths: [f32; 4]) -> bool {
+    for i in 0u64..4 {
+        let whole = match edge.style[i] {
+            .Solid | .Inset | .Outset | .Groove | .Ridge => true
+            _ => false
+        }
+        if widths[i] > 0.0 && !(whole && edge.color[i] & 255 == 255) {
+            return false
+        }
+    }
+    true
+}
+
+/// One layer of a background inside `clip`, placed by `origin`. Of the clip, only the part inside `seen` is not covered.
+pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, layer: GroundLayer, clip: Rounded, origin: Rect, seen: Rect, mut notes: Notes) needs { std.sys.Fs } {
     if clip.rect.w <= 0.0 || clip.rect.h <= 0.0 || origin.w <= 0.0 || origin.h <= 0.0 {
         return
     }
@@ -1085,6 +1264,22 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
             y = origin.y
         }
     }
+    let gradient = layer.kind != .Image
+    if gradient && layer.repeat_x != .NoRepeat && layer.repeat_y != .NoRepeat && gap_x == 0.0 && gap_y == 0.0 {
+        let left = std.f32.max(seen.x, clip.rect.x)
+        let top = std.f32.max(seen.y, clip.rect.y)
+        let a = tiles(left, std.f32.min(seen.x + seen.w, clip.rect.x + clip.rect.w) - left, x, w, layer.repeat_x)
+        let b = tiles(top, std.f32.min(seen.y + seen.h, clip.rect.y + clip.rect.h) - top, y, h, layer.repeat_y)
+        if a.0 == a.1 && b.0 == b.1 {
+            // one tile is all that shows: it goes on under the border, where nobody sees that it does not begin again
+            p.ink.save()
+            p.ink.rounded(clip)
+            p.ink.clip(false)
+            p.tile(styles, images, loader, mut fonts, layer, Rect { x: x + a.0 * w, y: y + b.0 * h, w, h }, false, mut notes)
+            p.ink.restore()
+            return
+        }
+    }
     // which tiles touch the clip
     let (x_from, x_to) = tiles(clip.rect.x, clip.rect.w, x, w + gap_x, layer.repeat_x)
     let (y_from, y_to) = tiles(clip.rect.y, clip.rect.h, y, h + gap_y, layer.repeat_y)
@@ -1096,12 +1291,38 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
         p.ink.restore()
         return
     }
-    if count <= 4.0 {
+    if gradient && count > 1.0 && count <= 9.0 {
+        // Few tiles are placed one by one, for some readers leave out a pattern with a gradient in it when it is small.
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.tile(styles, images, loader, mut fonts, layer, Rect { x: 0.0, y: 0.0, w, h }, true, mut notes)
+        let entries: Vec<u8> = []
+        pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[0 0")
+        put_short(mut entries, w.to_f64(), 3)
+        put_short(mut entries, h.to_f64(), 3)
+        pdfblood.put(mut entries, "]/Resources")
+        p.ink.resources(mut entries)
+        let form = p.w.reserve()
+        p.w.add_stream(form, entries, p.ink.out.view_of())
+        p.ink = outer
         let j = y_from
         while j <= y_to {
             let i = x_from
             while i <= x_to {
-                p.tile(styles, images, loader, mut fonts, layer, Rect { x: x + i * (w + gap_x), y: y + j * (h + gap_y), w, h }, count > 1.0, mut notes)
+                p.ink.save()
+                p.ink.transform(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: (x + i * (w + gap_x)).to_f64(), f: (y + j * (h + gap_y)).to_f64() })
+                p.ink.name(.Object, form)
+                p.ink.word("Do")
+                p.ink.restore()
+                i += 1.0
+            }
+            j += 1.0
+        }
+    } else if count <= 4.0 {
+        let j = y_from
+        while j <= y_to {
+            let i = x_from
+            while i <= x_to {
+                p.tile(styles, images, loader, mut fonts, layer, Rect { x: x + i * (w + gap_x), y: y + j * (h + gap_y), w, h }, true, mut notes)
                 i += 1.0
             }
             j += 1.0
@@ -1109,7 +1330,7 @@ pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, load
     } else {
         // one tile as a pattern, however often it is seen
         let outer = std.mem.replace(mut p.ink, Ink {})
-        p.tile(styles, images, loader, mut fonts, layer, Rect { x: 0.0, y: 0.0, w, h }, false, mut notes)
+        p.tile(styles, images, loader, mut fonts, layer, Rect { x: 0.0, y: 0.0, w, h }, true, mut notes)
         let entries: Vec<u8> = []
         pdfblood.put(mut entries, "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0")
         put_short(mut entries, w.to_f64(), 3)
@@ -1194,13 +1415,16 @@ priv fn tile_size(styles: Styles, layer: GroundLayer, own: ImageSize, origin: Re
     (origin.w, origin.h)
 }
 
+/// One tile of a background; `cut` keeps a gradient inside it.
 pub fn Painter.tile(mut p: Painter, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, layer: GroundLayer, r: Rect, cut: bool, mut notes: Notes) needs { std.sys.Fs } {
     match layer.kind {
         .Image => p.picture(images, loader, mut fonts, layer.image, r, mut notes)
         .Linear | .Radial | .Conic => {
             p.ink.save()
-            p.ink.rectangle(r)
-            p.ink.clip(false)
+            if cut {
+                p.ink.rectangle(r)
+                p.ink.clip(false)
+            }
             if layer.kind == .Linear {
                 p.linear(styles, layer, r)
             } else if layer.kind == .Radial {
@@ -1282,6 +1506,7 @@ pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rec
 }
 
 /// A gradient around a point, which PDF does not have: narrow wedges, each of one colour, which no eye tells from a smooth change.
+/// They look the same in every box but for the place and size, so they are written once.
 pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
     let cx = r.x + (styles.resolve(layer.center_x, r.w) ?? r.w / 2.0)
     let cy = r.y + (styles.resolve(layer.center_y, r.h) ?? r.h / 2.0)
@@ -1290,29 +1515,55 @@ pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect
         return
     }
     let far = r.w + r.h + std.f32.abs(cx - r.x) + std.f32.abs(cy - r.y)
+    let key = std.hash.mix64(layer.angle.to_bits().to_u64() | (if layer.repeating { 1u64 << 32 } else { 1u64 << 33 }))
+    for s in stops {
+        key = std.hash.mix64(key ^ (s.at.to_bits().to_u64() << 32 | s.color.to_u64()))
+    }
+    let form = p.shared.get(key) ?? 0
+    if form == 0 {
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.wedges(stops, layer.angle, layer.repeating)
+        let entries: Vec<u8> = []
+        pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-1000 -1000 1000 1000]/Resources")
+        p.ink.resources(mut entries)
+        form = p.w.reserve()
+        p.w.add_stream(form, entries, p.ink.out.view_of())
+        p.ink = outer
+        p.shared.insert(key, form)
+    }
+    p.ink.save()
+    let scale = (far / 600.0).to_f64()
+    p.ink.transform(pdfblood.Matrix { a: scale, b: 0.0, c: 0.0, d: scale, e: cx.to_f64(), f: cy.to_f64() })
+    p.ink.name(.Object, form)
+    p.ink.word("Do")
+    p.ink.restore()
+}
+
+/// The wedges of a gradient around the origin, a thousand long.
+priv fn Painter.wedges(mut p: Painter, stops: Vec<ColorStop>, angle: f32, repeating: bool) {
     let low = stops[0].at
     let span = stops[stops.len() - 1].at - low
     let steps: u64 = 360
     let i: u64 = 0
     while i < steps {
-        let color = conic_color(stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating)
+        let color = conic_color(stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, repeating)
         let j = i + 1
         // wedges of the same colour are one
-        while j < steps && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating) == color {
+        while j < steps && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, repeating) == color {
             j += 1
         }
         if color & 255 != 0 {
-            let a = (layer.angle + i.to_f32()) * 3.1415927 / 180.0
+            let a = (angle + i.to_f32()) * 3.1415927 / 180.0
             // a little over the next one, so that no line shows between them
-            let b = (layer.angle + j.to_f32() + if j < steps && color & 255 == 255 { 1.5 } else { 0.0 }) * 3.1415927 / 180.0
+            let b = (angle + j.to_f32() + if j < steps && color & 255 == 255 { 1.5 } else { 0.0 }) * 3.1415927 / 180.0
             p.fill_color(color)
-            p.ink.move_to(cx, cy)
-            p.ink.line_to(cx + far * 1.5 * std.f32.sin(a), cy - far * 1.5 * std.f32.cos(a))
+            p.ink.move_to(0.0, 0.0)
+            p.ink.line_to(1000.0 * std.f32.sin(a), 0.0 - 1000.0 * std.f32.cos(a))
             // corners an eighth of a turn apart at most, so that the box lies inside them
             let corners = std.f32.floor((b - a) / 0.7853982) + 1.0
             for k in 1u64..corners.to_u64() + 1 {
                 let t = a + (b - a) * k.to_f32() / corners
-                p.ink.line_to(cx + far * 1.5 * std.f32.sin(t), cy - far * 1.5 * std.f32.cos(t))
+                p.ink.line_to(1000.0 * std.f32.sin(t), 0.0 - 1000.0 * std.f32.cos(t))
             }
             p.ink.word("f")
         }
