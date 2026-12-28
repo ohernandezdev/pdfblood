@@ -300,8 +300,7 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
         return true
     }
     // what stands in brackets after a figure belongs to it: `76 (48.5)`, `[1.28, 3.15]`
-    let first = ink.text[b.at]
-    if a.value && b.value && (first == '(' || first == '[' || ink.text[a.at + a.len - 1] == ',') {
+    if follows_figure(ink, a, b) {
         return false
     }
     if a.value && b.value && a.len > 1 && b.len > 1 && gap > 0.75 * step {
@@ -309,6 +308,12 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
         return !grouped
     }
     false
+}
+
+/// Whether a figure in brackets, or the second one inside them, follows a figure.
+priv fn follows_figure(ink: Ink, a: Atom, b: Atom) -> bool {
+    let first = ink.text[b.at]
+    a.value && b.value && (first == '(' || first == '[' || ink.text[a.at + a.len - 1] == ',')
 }
 
 priv fn is_currency(t: [u8]) -> bool {
@@ -632,6 +637,8 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let least = FAR
     let most: f64 = 0.0
     let height: f64 = 0.0
+    // in a typewriter face every space is as wide as a letter
+    let letter: f64 = 0.0
     // gaps wider than a space, and lines that say the same as the first at both sides
     let wide: u64 = 0
     let alike: u64 = 0
@@ -659,7 +666,7 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         // the numbers of items begin no column
         let a = area.atoms[i - 1]
         let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
-        if is_enumerator(t) || is_bullet(t) {
+        if is_enumerator(t) || is_bullet(t) || follows_figure(ink, a, area.atoms[i]) {
             return false
         }
         begins += 1
@@ -676,8 +683,9 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         least = std.f64.min(least, gap)
         most = std.f64.max(most, gap)
         height = std.f64.max(height, a.bottom - a.top)
+        letter = std.f64.max(letter, a.advance)
     }
-    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (wide * 3 >= begins || begins >= 12) && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > 0.5 * height)
+    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (wide * 3 >= begins || begins >= 12) && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > std.f64.max(0.5 * height, 1.05 * letter))
 }
 
 priv fn atoms_inside(ink: Ink, box: Box4, taken: Vec<bool>) -> Vec<Atom> {
@@ -6629,7 +6637,7 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
         return
     }
     let sides_of_columns = middles_between(columns)
-    // the lines of the table with those that were added
+    // the lines of the table with those met on the way
     let rows = inside.clone()
     for up in [true, false] {
         let edge = if up { box.y0 } else { box.y1 }
@@ -6713,9 +6721,6 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
             if parts.len() >= 2 && sum && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_caption(ink, area.atoms[parts[0].from]) && !numbers_title(ink, area, parts) && !opens_note(ink, area.atoms[parts[0].from]) {
                 reach = if up { top - 0.5 } else { bottom + 0.5 }
                 waiting = 0
-                for s in parts {
-                    rows.push(s)
-                }
             } else {
                 waiting += 1
                 if waiting > 2 {
@@ -6723,6 +6728,9 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
                 }
             }
             near = if up { top } else { bottom }
+            for s in parts {
+                rows.push(s)
+            }
         }
         // rows that begin in the midst of another grid are its own
         for o in others {
