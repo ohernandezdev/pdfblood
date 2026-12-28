@@ -1,0 +1,232 @@
+// The strip of pages, and the making of fragments.
+namespace pdfblood.html
+
+/// Lengths closer than this are the same: less than half of the 64th of a pixel that everything is counted in.
+pub const CLOSE: f64 = 0.005
+
+/// Content areas lower than this would make pages without end; browsers too give up on such margins.
+priv const LEAST_AREA: f64 = 16.0
+
+/// The page a sheet of the strip is made of.
+priv fn new_sheet(s: Styles, top: f64, name: u32, number: u64, blank: bool) -> Sheet {
+    let page = s.page_style(name, number, blank)
+    let frame = Frame { border: borders_of(s, page.style), padding: paddings_of(s, page.style, page.width.to_f64()) }
+    let width = page.width.to_f64() - page.margin[LEFT].to_f64() - page.margin[RIGHT].to_f64() - frame.across()
+    let height = page.height.to_f64() - page.margin[TOP].to_f64() - page.margin[BOTTOM].to_f64() - frame.down()
+    Sheet { top, width: std.f64.max(bounded(width), LEAST_AREA), height: std.f64.max(bounded(height), LEAST_AREA), name, blank }
+}
+
+pub fn Layout.first_sheet(mut l: Layout, s: Styles, name: u32) {
+    l.sheets.push(new_sheet(s, 0.0, name, 1, false))
+}
+
+/// The sheet on which `y` lies; one is added when the strip is not that long yet. A place on the edge belongs to the later one.
+pub fn Layout.sheet_at(mut l: Layout, s: Styles, y: f64) -> u64 {
+    let at = std.num.min(l.sheet, l.sheets.len() - 1)
+    if l.sheets[at].top > y + CLOSE {
+        // back: rare, so any search will do
+        let low: u64 = 0
+        let high = at
+        while low + 1 < high {
+            let mid = (low + high) / 2
+            if l.sheets[mid].top > y + CLOSE {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+        at = low
+    }
+    while y + CLOSE >= l.sheets[at].top + l.sheets[at].height {
+        if at + 1 == l.sheets.len() {
+            let last = l.sheets[at]
+            l.sheets.push(new_sheet(s, last.top + last.height, last.name, at + 2, false))
+        }
+        at += 1
+    }
+    l.sheet = at
+    at
+}
+
+/// Where content must end on the page of `y`.
+pub fn Layout.page_end(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
+    let sheet = l.sheets[l.sheet_at(s, y)]
+    let end = sheet.top + sheet.height
+    let i = inset
+    while i != 0 {
+        end -= l.insets[i.to_u64()].bottom
+        i = l.insets[i.to_u64()].outer
+    }
+    end
+}
+
+/// Where content begins on the sheet `at`.
+pub fn Layout.sheet_start(l: Layout, at: u64, inset: u32) -> f64 {
+    let top = l.sheets[at].top
+    let start = top
+    let i = inset
+    while i != 0 {
+        let x = l.insets[i.to_u64()]
+        if x.from < top - CLOSE {
+            start += x.top
+        }
+        i = x.outer
+    }
+    start
+}
+
+pub fn Layout.page_start(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
+    let at = l.sheet_at(s, y)
+    l.sheet_start(at, inset)
+}
+
+/// Where content begins on the page after the one of `y`.
+pub fn Layout.next_start(mut l: Layout, s: Styles, y: f64, inset: u32) -> f64 {
+    let at = l.sheet_at(s, y)
+    let sheet = l.sheets[at]
+    let _ = l.sheet_at(s, sheet.top + sheet.height)
+    l.sheet_start(at + 1, inset)
+}
+
+/// Nothing of its page lies before `y`.
+pub fn Layout.starts_page(mut l: Layout, s: Styles, y: f64, inset: u32) -> bool {
+    y <= l.page_start(s, y, inset) + CLOSE
+}
+
+/// Starts a page for a forced break: after the page of `y`, or on it when `fresh` says that nothing of the content before the
+/// break is on it. Returns where content begins.
+pub fn Layout.force_page(mut l: Layout, s: Styles, y: f64, fresh: bool, kind: Break, name: u32, inset: u32) -> f64 {
+    let at = l.sheet_at(s, y)
+    let new = if fresh { at } else { at + 1 }
+    let blank = new
+    // the page after a blank one has the side that was asked for
+    if kind == .Left && new % 2 == 0 || kind == .Right && new % 2 == 1 {
+        new += 1
+    }
+    for i in blank..new + 1 {
+        let is_blank = i < new
+        if i < l.sheets.len() && l.sheets[i].name == name && l.sheets[i].blank == is_blank {
+            continue
+        }
+        let top = if i == 0 { 0.0 } else { l.sheets[i - 1].top + l.sheets[i - 1].height }
+        l.sheets.truncate(i)
+        l.sheets.push(new_sheet(s, top, name, i + 1, is_blank))
+    }
+    l.sheet = new
+    l.sheet_start(new, inset)
+}
+
+// ---------------------------------------------------------------- fragments
+
+/// A fragment whose children are what was put on the stack since `mark`.
+pub fn Layout.close(mut l: Layout, mark: u64, frag: Frag) -> u32 {
+    let first = l.kids.len().to_u32()
+    let count = (l.stack.len() - mark).to_u32()
+    for i in mark..l.stack.len() {
+        l.kids.push(l.stack[i])
+    }
+    l.stack.truncate(mark)
+    l.frags.push(Frag { first, count, ..frag })
+    (l.frags.len() - 1).to_u32()
+}
+
+pub fn Layout.put(mut l: Layout, frag: u32, x: f64, y: f64) {
+    l.stack.push(Kid { frag, x: x.to_f32(), y })
+}
+
+@inline
+pub fn Layout.high(l: Layout, frag: u32) -> f64 {
+    l.frags[frag.to_u64()].h
+}
+
+@inline
+pub fn Layout.wide(l: Layout, frag: u32) -> f64 {
+    l.frags[frag.to_u64()].w.to_f64()
+}
+
+/// Whether some child on the stack since `mark` is broken over pages.
+pub fn Layout.any_broken(l: Layout, mark: u64) -> bool {
+    for i in mark..l.stack.len() {
+        if l.frags[l.stack[i].frag.to_u64()].flags & FRAG_BROKEN != 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// How far `position: relative` moves a box; `room` and `tall` are of its containing block.
+pub fn relative_shift(s: Styles, st: Style, room: f64, tall: f64, rtl: bool) -> Extent {
+    if st.position != .Relative || st.box == 0 {
+        return Extent { w: 0.0, h: 0.0 }
+    }
+    let b = s.box(st)
+    let left = pixels(s, b.inset[LEFT], room)
+    let right = pixels(s, b.inset[RIGHT], room)
+    let top = pixels(s, b.inset[TOP], tall)
+    let bottom = pixels(s, b.inset[BOTTOM], tall)
+    let x = if is_set(left) && !(rtl && is_set(right)) { left } else if is_set(right) { 0.0 - right } else { 0.0 }
+    let y = if is_set(top) { top } else if is_set(bottom) { 0.0 - bottom } else { 0.0 }
+    Extent { w: x, h: y }
+}
+
+/// Lays out a box by itself: a float, an item, a cell, a table, a picture. An answer that was given before is given again.
+///
+/// With `ask.paged` the box may come back broken over pages; or `l.push` is set and nothing comes back, when it wants to
+/// begin on the next page. A box that already begins a page never wants that.
+pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let box = l.boxes[b.to_u64()]
+    let whole = Ask { paged: false, y: 0.0, inset: 0, follows: false, ..ask }
+    if !ask.paged {
+        let k = l.kept_first[b.to_u64()]
+        while k != 0 {
+            let e = l.kept[(k - 1).to_u64()]
+            if e.room == ask.room && e.tall == ask.tall && e.w == ask.w && e.h == ask.h && e.firm == ask.firm && e.shrink == ask.shrink {
+                return e.frag
+            }
+            k = e.next
+        }
+        let f = l.lay_fresh(s, b, whole)
+        l.kept.push(Kept { next: l.kept_first[b.to_u64()], frag: f, room: ask.room, tall: ask.tall, w: ask.w, h: ask.h, firm: ask.firm, shrink: ask.shrink })
+        l.kept_first[b.to_u64()] = l.kept.len().to_u32()
+        return f
+    }
+    let st = s.list[box.style.to_u64()]
+    let avoids = st.break_inside == .Avoid
+    let solid = box.kind == .Picture
+    if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid) {
+        let f = l.lay(s, b, whole)
+        if ask.y + l.high(f) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+            return f
+        }
+        if (avoids || solid) && !l.starts_page(s, ask.y, ask.inset) {
+            l.push = true
+            return 0
+        }
+        if solid {
+            return f
+        }
+    }
+    l.lay_fresh(s, b, ask)
+}
+
+pub fn Layout.lay_fresh(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    match l.boxes[b.to_u64()].kind {
+        .Picture => {
+            let frame = l.frame(s, b, ask.room)
+            let size = l.picture_size(s, b, ask, frame)
+            let mark = l.stack.len()
+            l.close(mark, Frag { kind: .Box, of: b, w: size.w.to_f32(), h: size.h })
+        }
+        .Flex => l.flex(s, b, ask)
+        .Grid => l.grid(s, b, ask)
+        .Table => l.table(s, b, ask)
+        _ => {
+            // a flow of its own
+            let flow = l.flows.len()
+            l.flows.push(Flow {})
+            let out = l.block(s, b, ask, Within { flow, x: 0.0, y: 0.0, joined: false })
+            l.flows.truncate(flow)
+            out.frag
+        }
+    }
+}

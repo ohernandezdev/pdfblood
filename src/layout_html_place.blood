@@ -1,0 +1,169 @@
+// Boxes out of the flow: `position: absolute` and `fixed` (CSS 2.2 chapters 10.3.7 and 10.6.4). They are laid out when all the rest
+// has its place, as nothing depends on them.
+namespace pdfblood.html
+
+/// Walks over a fragment at its place on the strip and notes the boxes that others are placed against, and the ones that wait.
+pub fn Layout.survey(mut l: Layout, s: Styles, f: u32, x: f64, y: f64) {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind == .Out {
+        l.waiting.push(Waiting { box: frag.of, x, y })
+        return
+    }
+    if frag.kind == .Text || frag.kind == .Again {
+        return
+    }
+    if frag.kind == .Inline {
+        let i = l.inlines[frag.of.to_u64()]
+        if s.list[i.style.to_u64()].position != .Static {
+            l.hold(i.node | HOLDER_INLINE, Area { x, y, w: frag.w.to_f64(), h: frag.h })
+        }
+        return
+    }
+    if frag.kind == .Box {
+        let box = l.boxes[frag.of.to_u64()]
+        if box.flags & LAY_HOLDS != 0 {
+            let top = 0.0
+            let h = frag.h
+            if box.kind == .Table {
+                top = frag.more.to_f64()
+                h = std.f32.from_bits(frag.a).to_f64()
+            }
+            l.holders.push((frag.of, Area { x, y: y + top, w: frag.w.to_f64(), h }))
+        }
+        if box.flags & LAY_LAYERS == 0 {
+            return
+        }
+    }
+    for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let kid = l.kids[k]
+        l.survey(s, kid.frag, x + kid.x.to_f64(), y + kid.y)
+    }
+}
+
+/// An inline element can lie on several lines: its area begins at its first piece and ends at its last one.
+pub fn Layout.hold(mut l: Layout, node: u32, area: Area) {
+    let n = l.holders.len()
+    if n > 0 && l.holders[n - 1].0 == node {
+        let a = l.holders[n - 1].1
+        let x0 = std.f64.min(a.x, area.x)
+        let y0 = std.f64.min(a.y, area.y)
+        l.holders[n - 1].1 = Area { x: x0, y: y0, w: std.f64.max(a.x + a.w, area.x + area.w) - x0, h: std.f64.max(a.y + a.h, area.y + area.h) - y0 }
+        return
+    }
+    l.holders.push((node, area))
+}
+
+/// Places everything that waits, and what waits inside of that.
+pub fn Layout.place_out(mut l: Layout, s: Styles) {
+    let at: u64 = 0
+    while at < l.waiting.len() {
+        let w = l.waiting[at]
+        at += 1
+        l.place_one(s, w)
+    }
+}
+
+/// The padding box that `box` is placed against.
+pub fn Layout.held_by(l: Layout, s: Styles, box: LayBox, b: u32) -> Area {
+    let page = l.sheets[0]
+    if box.holder != 0 {
+        // ancestors come late in the list
+        let i = l.holders.len()
+        while i > 0 {
+            i -= 1
+            if l.holders[i].0 == box.holder {
+                let a = l.holders[i].1
+                for g in l.grid_areas {
+                    if g.box == b {
+                        return Area { x: a.x + g.x, y: a.y + g.y, w: g.w, h: g.h }
+                    }
+                }
+                let e = if box.holder & HOLDER_INLINE != 0 { borders_of(s, s.of(box.holder & 0x7fff_ffff)) } else { l.frame(s, box.holder, UNSET).border }
+                return Area { x: a.x + e.left, y: a.y + e.top, w: std.f64.max(a.w - e.across(), 0.0), h: std.f64.max(a.h - e.down(), 0.0) }
+            }
+        }
+    }
+    Area { x: 0.0, y: 0.0, w: page.width, h: page.height }
+}
+
+pub fn Layout.place_one(mut l: Layout, s: Styles, w: Waiting) {
+    let b = w.box
+    let box = l.boxes[b.to_u64()]
+    let st = s.list[box.style.to_u64()]
+    let fixed = box.flags & LAY_FIXED != 0
+    let area = l.held_by(s, box, b)
+    let own = s.box(st)
+    let rtl = s.texts[l.boxes[if box.parent != 0 { box.parent } else { b }.to_u64()].text.to_u64()].rtl
+    let frame = l.frame(s, b, area.w)
+    let m = margins_of(s, st, area.w)
+    let left = pixels(s, own.inset[LEFT], area.w)
+    let right = pixels(s, own.inset[RIGHT], area.w)
+    let top = pixels(s, own.inset[TOP], area.h)
+    let bottom = pixels(s, own.inset[BOTTOM], area.h)
+    // where it would stand in the flow
+    let flow_x = w.x - area.x
+    let flow_y = w.y - area.y
+    let solid = box.kind == .Picture
+    let ask = Ask { room: area.w, tall: area.h, shrink: true }
+    // a ratio finds the width from a height that is known
+    let asked_h = l.asked_height(s, b, own.height, area.h, frame)
+    let stretch_h = !is_set(asked_h) && is_set(top) && is_set(bottom) && !solid && box.kind != .Table && own.height.kind == .Auto && own.ratio == 0.0
+    let auto_w = !solid && own.width.kind == .Auto && !(own.ratio > 0.0 && (is_set(asked_h) || is_set(top) && is_set(bottom)))
+    if auto_w {
+        let sides = or_zero(m.left) + or_zero(m.right)
+        if is_set(left) && is_set(right) && box.kind != .Table {
+            ask.w = l.clamp_width(s, b, area.w - left - right - sides, area.w, frame)
+        } else {
+            let c = l.content_widths(s, b)
+            let room = area.w - sides - if is_set(left) { left } else if is_set(right) { right } else if rtl { area.w - flow_x } else { flow_x }
+            ask.w = l.clamp_width(s, b, std.f64.max(c.least, std.f64.min(c.most, room)), area.w, frame)
+        }
+    }
+    if stretch_h {
+        ask.h = l.clamp_height(s, b, area.h - top - bottom - or_zero(m.top) - or_zero(m.bottom), area.h, frame)
+    }
+    let f = l.lay(s, b, ask)
+    let wide = l.wide(f)
+    let high = l.high(f)
+    let x = place_along(left, right, m.left, m.right, wide, area.w, if rtl { flow_x - wide - or_zero(m.right) } else { flow_x + or_zero(m.left) }, rtl)
+    let y = place_along(top, bottom, m.top, m.bottom, high, area.h, flow_y + or_zero(m.top), false)
+    let strip = area.y + y
+    if !l.endless && !fixed && strip >= 0.0 && strip + high > l.page_end(s, strip, 0) + CLOSE {
+        let g = l.lay(s, b, Ask { paged: true, y: strip, ..ask })
+        if l.push {
+            l.push = false
+            strip = l.next_start(s, strip, 0)
+            g = l.lay(s, b, Ask { paged: true, y: strip, ..ask })
+            l.push = false
+        }
+        f = g
+    }
+    while l.placed_of.len() <= b.to_u64() {
+        l.placed_of.push(0)
+    }
+    l.placed.push(Placed { box: b, frag: f, x: area.x + x, y: strip, fixed })
+    l.placed_of[b.to_u64()] = l.placed.len().to_u32()
+    l.survey(s, f, area.x + x, strip)
+}
+
+/// The start of a border box of size `size` between `a` and `z` in `room`; `flow` is where it would stand by itself.
+priv fn place_along(a: f64, z: f64, ma: f64, mz: f64, size: f64, room: f64, flow: f64, from_end: bool) -> f64 {
+    if is_set(a) && is_set(z) {
+        let free = room - a - z - size - or_zero(ma) - or_zero(mz)
+        if !is_set(ma) && !is_set(mz) {
+            a + if free >= 0.0 { snap(free / 2.0) } else if from_end { free } else { 0.0 }
+        } else if !is_set(ma) {
+            a + free
+        } else if from_end && is_set(mz) {
+            room - z - mz - size
+        } else {
+            a + ma
+        }
+    } else if is_set(a) {
+        a + or_zero(ma)
+    } else if is_set(z) {
+        room - z - or_zero(mz) - size
+    } else {
+        flow
+    }
+}

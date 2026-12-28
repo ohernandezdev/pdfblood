@@ -1,0 +1,620 @@
+// What layout keeps for itself: boxes made from the styled tree, paragraphs, and the fragments that boxes become.
+//
+// Layout works on one long strip. A page is a slice of it, so a box that runs over pages stays one fragment, and content
+// that has to move to the next page leaves a gap behind. Fragments are laid out once, never changed, and know their children
+// with places relative to themselves: what was measured can be used again wherever it fits.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum LayKind {
+    /// Block children, or a paragraph when `para` is not 0.
+    Block,
+    Flex,
+    Grid,
+    Table,
+    /// A row group, a head or a foot.
+    Group,
+    Row,
+    Cell,
+    Caption,
+    Column,
+    ColumnGroup,
+    /// A picture or an `<svg>`: `extra` is an index in `Layout.pictures`.
+    Picture,
+}
+
+/// It lays out its content by itself: floats and margins stay inside.
+pub const LAY_ROOT: u32 = 1
+pub const LAY_FLOAT: u32 = 2
+/// Absolutely placed or fixed: out of the flow.
+pub const LAY_OUT: u32 = 4
+pub const LAY_FIXED: u32 = 8
+/// A break is forced somewhere inside.
+pub const LAY_FORCED: u32 = 16
+/// Boxes out of the flow are placed against it.
+pub const LAY_HOLDS: u32 = 32
+/// `position: relative` or `sticky`.
+pub const LAY_RELATIVE: u32 = 64
+/// The marker of a list item, outside of it.
+pub const LAY_MARKER: u32 = 128
+/// A head or foot of a table.
+pub const LAY_HEAD: u32 = 256
+pub const LAY_FOOT: u32 = 512
+/// Stands in a line: an inline-block and the like.
+pub const LAY_INLINE: u32 = 1024
+/// It has a child out of the flow, a float, or one with a stacking context somewhere inside: painting goes the long way.
+pub const LAY_LAYERS: u32 = 2048
+/// A `clear` somewhere inside in the same flow.
+pub const LAY_CLEARS: u32 = 4096
+/// Its height is part of the height of its container, or something inside has such a height.
+pub const LAY_TALL_PART: u32 = 8192
+/// It was an inline element before it was taken out of the flow.
+pub const LAY_WAS_INLINE: u32 = 16384
+
+@derive(Copy)
+pub struct LayBox {
+    kind: LayKind
+    flags: u32 = 0
+    /// The element; 0 for a box that no element makes.
+    node: u32 = 0
+    /// In `Styles.list`; 0, all initial, for a box that no element makes.
+    style: u32 = 0
+    /// In `Styles.texts`.
+    text: u32 = 0
+    parent: u32 = 0
+    first: u32 = 0
+    last: u32 = 0
+    next: u32 = 0
+    para: u32 = 0
+    /// Picture: its index. Cell: columns and rows spanned, 16 bits each. Column and ColumnGroup: columns spanned. List item: the
+    /// box of its marker when that stands outside.
+    extra: u32 = 0
+    /// Of a box out of the flow, the box it is placed against; 0 for the page. With HOLDER_INLINE it is the node of an inline
+    /// element instead.
+    holder: u32 = 0
+    /// In a table with collapsed borders: the borders it has there, in `Layout.edges`; else 0.
+    edges: u32 = 0
+}
+
+/// A picture as a box: its own size, 0 where it has none.
+@derive(Copy)
+pub struct LayPicture {
+    image: u32
+    svg: bool
+    width: f64
+    height: f64
+    /// Width by height, 0 for none.
+    ratio: f64
+}
+
+@derive(Copy, Eq)
+pub enum InlineKind {
+    Text,
+    /// The start and end of an inline element.
+    Open,
+    Close,
+    /// A box that stands in the line like a character.
+    Atom,
+    Float,
+    Out,
+    /// `<br>`: its line feed stands at `at`.
+    Break,
+}
+
+/// A thing in a paragraph, in the order of the text. `at` is the byte of `Pages.text` where it stands.
+@derive(Copy)
+pub struct Inline {
+    kind: InlineKind
+    /// Open and Close: the element was cut by a block inside it, and this end of it has no border.
+    cut: bool = false
+    at: u32
+    /// Text: its end.
+    to: u32 = 0
+    node: u32 = 0
+    style: u32 = 0
+    text: u32 = 0
+    /// Atom, Float, Out: the box.
+    box: u32 = 0
+}
+
+pub const HOLDER_INLINE: u32 = 0x8000_0000
+
+@derive(Copy)
+pub struct Paragraph {
+    /// In `Pages.text`, `Pages.runs`, `Layout.inlines` and `Layout.breaks`.
+    from: u32
+    to: u32
+    first_run: u32
+    last_run: u32
+    first_inline: u32
+    last_inline: u32
+    breaks: u32
+    /// The style of the block that holds it.
+    text: u32
+    rtl: bool = false
+    /// Some run is not at the level of the paragraph, so pieces of a line change places.
+    mixed: bool = false
+    tabs: bool = false
+    floats: bool = false
+    /// It has line boxes: something that shows.
+    shows: bool = false
+}
+
+/// The font of a text style as lines need it, in whole pixels as browsers have it.
+@derive(Copy)
+pub struct Face {
+    known: bool = false
+    ascent: f64 = 0.0
+    descent: f64 = 0.0
+    /// The height of a line, and how much of it lies above the baseline.
+    line: f64 = 0.0
+    above: f64 = 0.0
+    x_height: f64 = 0.0
+    /// The advance of a blank, for tab stops, and of a hyphen.
+    blank: f64 = 0.0
+    hyphen: f64 = 0.0
+    underline: f64 = 0.0
+    underline_thickness: f64 = 0.0
+    strike: f64 = 0.0
+    strike_thickness: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum FragKind {
+    /// A box of `Layout.boxes`.
+    Box,
+    /// A line of a paragraph; `of` is the paragraph.
+    Line,
+    /// The part of an inline element on a line; `of` is its Open in `Layout.inlines`.
+    Inline,
+    /// Glyphs `a..b` of the run `run`; `of` is the Text in `Layout.inlines`.
+    Text,
+    /// Where a box out of the flow would stand; `of` is the box.
+    Out,
+    /// The head or foot of a table once more on another page: its children are those of the fragment `a`.
+    Again,
+}
+
+@derive(Copy)
+pub struct Frag {
+    kind: FragKind
+    /// FRAG_... bits.
+    flags: u8 = 0
+    of: u32
+    w: f32
+    h: f64
+    /// Children in `Layout.kids`.
+    first: u32 = 0
+    count: u32 = 0
+    /// First and last baseline from its top; UNSET for none.
+    base: f32 = -1.0e30
+    base_last: f32 = -1.0e30
+    a: u32 = 0
+    b: u32 = 0
+    run: u32 = 0
+    /// Text: what justification adds to each blank. Inline: the parts of its border it has, SIDE_ bits, in `b`.
+    more: f32 = 0.0
+}
+
+/// A break is inside, or it was laid out against the end of a page: good only where it was made.
+pub const FRAG_BROKEN: u8 = 1
+/// A hyphen shows at its end.
+pub const FRAG_HYPHEN: u8 = 2
+/// Text that begins or ends inside a ligature or a joined pair: shaped again when it is painted.
+pub const FRAG_CUT: u8 = 4
+
+@derive(Copy)
+pub struct Kid {
+    frag: u32
+    x: f32
+    y: f64
+}
+
+/// A length that is not known, `auto` or a percentage of nothing.
+pub const UNSET: f64 = -1.0e30
+
+@inline
+pub fn is_set(v: f64) -> bool {
+    v > -1.0e29
+}
+
+/// Lengths of a style are kept within what browsers keep, so that sums of them stay finite.
+pub const FARTHEST: f64 = 33_554_430.0
+
+@inline
+pub fn bounded(v: f64) -> f64 {
+    // also turns what is not a number into 0
+    if v >= 0.0 {
+        std.f64.min(v, FARTHEST)
+    } else if v < 0.0 {
+        std.f64.max(v, 0.0 - FARTHEST)
+    } else {
+        0.0
+    }
+}
+
+/// Browsers count in 64ths of a pixel; doing the same makes sums exact and lines end where theirs do.
+@inline
+pub fn snap(v: f64) -> f64 {
+    std.f64.floor(v * 64.0) / 64.0
+}
+
+@inline
+pub fn snap_up(v: f64) -> f64 {
+    std.f64.ceil(v * 64.0) / 64.0
+}
+
+/// What is asked of a box: the room it has and what is already decided. Sizes are of the border box.
+@derive(Copy)
+pub struct Ask {
+    /// Width and height of the containing block; a height that is not known is UNSET.
+    room: f64
+    tall: f64 = -1.0e30
+    /// Decided by the parent, UNSET where it is not.
+    w: f64 = -1.0e30
+    h: f64 = -1.0e30
+    /// Percentages inside may count on `h`.
+    firm: bool = true
+    /// `auto` is as wide as the content, not as the room.
+    shrink: bool = false
+    /// Laid out over pages, with its top at `y` of the strip. Else it is in one piece.
+    paged: bool = false
+    y: f64 = 0.0
+    /// Heads and feet of the tables around it, an index in `Layout.insets`.
+    inset: u32 = 0
+    /// Its room is that of the page, less what lies around it: on a page of another width it gets wider.
+    follows: bool = false
+}
+
+/// Margins that meet: the largest positive one and the smallest negative one.
+@derive(Copy)
+pub struct Margin {
+    up: f64 = 0.0
+    down: f64 = 0.0
+}
+
+@inline
+pub fn Margin.with(m: Margin, v: f64) -> Margin {
+    if v >= 0.0 { Margin { up: std.f64.max(m.up, v), down: m.down } } else { Margin { up: m.up, down: std.f64.min(m.down, v) } }
+}
+
+@inline
+pub fn Margin.and(m: Margin, n: Margin) -> Margin {
+    Margin { up: std.f64.max(m.up, n.up), down: std.f64.min(m.down, n.down) }
+}
+
+@inline
+pub fn Margin.sum(m: Margin) -> f64 {
+    m.up + m.down
+}
+
+/// Four sides in pixels.
+@derive(Copy)
+pub struct Sides {
+    top: f64 = 0.0
+    right: f64 = 0.0
+    bottom: f64 = 0.0
+    left: f64 = 0.0
+}
+
+@inline
+pub fn Sides.across(s: Sides) -> f64 {
+    s.left + s.right
+}
+
+@inline
+pub fn Sides.down(s: Sides) -> f64 {
+    s.top + s.bottom
+}
+
+/// An answer kept for a box laid out by itself.
+@derive(Copy)
+pub struct Kept {
+    next: u32
+    frag: u32
+    room: f64
+    tall: f64
+    w: f64
+    h: f64
+    firm: bool
+    shrink: bool
+}
+
+/// The room that the repeated head and foot of a table take: the foot on every page, the head on the pages after the one
+/// where the table begins at `from`. `outer` is the inset of the table around it, 0 for none.
+@derive(Copy)
+pub struct Inset {
+    outer: u32
+    top: f64
+    bottom: f64
+    from: f64
+}
+
+/// A page on the strip.
+@derive(Copy)
+pub struct Sheet {
+    top: f64
+    /// Of the area for content.
+    height: f64
+    width: f64
+    name: u32
+    blank: bool
+}
+
+@derive(Copy)
+pub struct FloatPlace {
+    left: bool
+    /// The margin box, against the root of the flow.
+    x0: f64
+    x1: f64
+    y0: f64
+    y1: f64
+}
+
+/// The floats of one flow.
+pub struct Flow {
+    list: Vec<FloatPlace> = []
+    /// No float may begin above this.
+    ceiling: f64 = 0.0
+    /// All floats before this one end above anything that is still to come.
+    done: u64 = 0
+    /// How far down floats reach.
+    deepest_left: f64 = -1.0e30
+    deepest_right: f64 = -1.0e30
+}
+
+pub struct Layout {
+    boxes: Vec<LayBox> = [LayBox { kind: .Block }]
+    paras: Vec<Paragraph> = []
+    inlines: Vec<Inline> = []
+    /// BREAK_ bits for each byte of each paragraph, and one more at its end.
+    breaks: Vec<u8> = []
+    pictures: Vec<LayPicture> = []
+    edges: Vec<Sides> = [Sides {}]
+    /// By index of the text style.
+    faces: Vec<Face> = []
+    /// Text and glyphs of the paragraphs are here, and here the pages come in the end.
+    out: Pages
+    frags: Vec<Frag> = []
+    kids: Vec<Kid> = []
+    /// Children of the fragments that are being made.
+    stack: Vec<Kid> = []
+    /// By box: first of its answers in `kept`; smallest and largest width of its content, UNSET when not asked yet.
+    kept_first: Vec<u32> = []
+    kept: Vec<Kept> = []
+    least: Vec<f64> = []
+    most: Vec<f64> = []
+    /// By box: the margins that meet at its top, with the room they were worked out for.
+    tops: Vec<TopMargin> = []
+    flows: Vec<Flow> = []
+    insets: Vec<Inset> = [Inset { outer: 0, top: 0.0, bottom: 0.0, from: 0.0 }]
+    sheets: Vec<Sheet> = []
+    /// The sheet that was asked for last.
+    sheet: u64 = 0
+    /// Some page has a name.
+    names: bool = false
+    /// Every inline element gets a fragment, also when nothing of it is painted: for tests.
+    all: bool = false
+    /// Boxes out of the flow that wait for their place, then what became of them, by box as an index from 1 in `placed`.
+    waiting: Vec<Waiting> = []
+    placed: Vec<Placed> = []
+    placed_of: Vec<u32> = []
+    /// Border boxes, on the strip, of boxes that others are placed against, by box; and of inline elements, by node.
+    holders: Vec<(u32, Area)> = []
+    /// For each table that repeats its head or foot: the room they take, by an index in `Frag.b`.
+    repeats: Vec<Inset> = [Inset { outer: 0, top: 0.0, bottom: 0.0, from: 0.0 }]
+    /// Of the table whose rows were placed last.
+    repeated: u32 = 0
+    /// Boxes out of the flow that are placed in an area of a grid, and that area against the border box of the grid.
+    grid_areas: Vec<GridSpot> = []
+    tables: Vec<TablePlan> = [TablePlan {}]
+    rows: Vec<RowPlan> = []
+    cells: Vec<CellPlan> = []
+    columns: Vec<ColumnPlan> = []
+    /// Collapsed borders of tables.
+    lines_down: Vec<EdgeWin> = []
+    lines_across: Vec<EdgeWin> = []
+    /// The `<body>` element, and the box whose background covers the pages.
+    body: u32 = 0
+    canvas: u32 = 0
+    page_count: u64 = 0
+    /// The fragment of the whole document.
+    root: u32 = 0
+    /// Page, place, target and element of each link.
+    link_items: Vec<(u32, Rect, u32, u32)> = []
+    reshape: Vec<Reshape> = []
+    /// The top of the line that was looked for last, in the content box of its block.
+    line_top: f64 = 0.0
+    /// Elements that a link or a bookmark leads to, or that are links: a bit for each node.
+    marked: Vec<bool> = []
+    segs: Vec<Seg> = []
+    levels: Vec<Level> = []
+    /// Set when the content that was asked for does not begin on this page: it wants the next one.
+    push: bool = false
+    /// Continuous, as on a screen: no pages.
+    endless: bool = false
+    quirks: bool = false
+    /// How deep the call is, and how much work was done: see `MOST_DEPTH` and `Layout.spend`.
+    depth: u32 = 0
+    work: u64 = 0
+    tired: bool = false
+}
+
+/// A rectangle on the strip.
+@derive(Copy)
+pub struct Area {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+/// A piece of a run that ends or begins inside joined glyphs, or gets a hyphen: it is shaped again at the end, when fonts are at
+/// hand. Until then the `run` of its Text is its index in `Layout.reshape` with RESHAPE.
+@derive(Copy)
+pub struct Reshape {
+    run: u32
+    from: u32
+    to: u32
+    hyphen: bool
+    /// What justification adds to each blank.
+    more: f32
+}
+
+pub const RESHAPE: u32 = 0x8000_0000
+
+@derive(Copy)
+pub struct Waiting {
+    box: u32
+    x: f64
+    y: f64
+}
+
+/// A box out of the flow, at its place on the strip. A fixed one is placed against the page and shows on every page.
+@derive(Copy)
+pub struct Placed {
+    box: u32
+    frag: u32
+    x: f64
+    y: f64
+    fixed: bool
+}
+
+@derive(Copy)
+pub struct GridSpot {
+    box: u32
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+/// The rows, cells and columns of a table; they do not depend on any width. Ranges are in the lists of `Layout`.
+@derive(Copy)
+pub struct TablePlan {
+    row_from: u32 = 0
+    row_to: u32 = 0
+    column_from: u32 = 0
+    column_to: u32 = 0
+    /// Rows of the head and foot that can be repeated, counted from the start and from the end.
+    head_rows: u32 = 0
+    foot_rows: u32 = 0
+    head: u32 = 0
+    foot: u32 = 0
+    collapsed: bool = false
+    gap_x: f64 = 0.0
+    gap_y: f64 = 0.0
+    /// Collapsed borders: `rows * (columns + 1)` in `lines_down` and `(rows + 1) * columns` in `lines_across`.
+    down: u32 = 0
+    across: u32 = 0
+    /// Smallest and largest width of the columns with the gaps, and of the captions; worked out once.
+    known: bool = false
+    least: f64 = 0.0
+    most: f64 = 0.0
+    captions: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct RowPlan {
+    box: u32
+    group: u32
+    cell_from: u32
+    cell_to: u32
+}
+
+@derive(Copy)
+pub struct CellPlan {
+    box: u32
+    row: u32
+    column: u32
+    columns: u32
+    rows: u32
+}
+
+@derive(Copy)
+pub struct ColumnPlan {
+    /// The `<col>`, 0 for none, and its group.
+    box: u32 = 0
+    group: u32 = 0
+    least: f64 = 0.0
+    most: f64 = 0.0
+    /// 1 is all of the table; UNSET for none.
+    part: f64 = -1.0e30
+    /// It has a width in pixels.
+    firm: bool = false
+    /// The width that `table-layout: fixed` finds; UNSET for none.
+    fixed: f64 = -1.0e30
+}
+
+/// The border that wins on one edge of the grid of a table.
+@derive(Copy)
+pub struct EdgeWin {
+    width: f32 = 0.0
+    style: LineStyle = LineStyle.None
+    color: u32 = 0
+    /// Of the element it comes from: cells win over rows, rows over groups, columns, and the table.
+    rank: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub enum SegKind { Text, Atom, Open, Close, Out }
+
+/// A piece of a line while it is being put together.
+@derive(Copy)
+pub struct Seg {
+    kind: SegKind
+    /// The element it is in, an index in `Layout.levels`; of an Atom its own.
+    level: u32
+    /// In `Layout.inlines`.
+    of: u32
+    x: f64 = 0.0
+    w: f64 = 0.0
+    run: u32 = 0
+    a: u32 = 0
+    b: u32 = 0
+    blanks: u32 = 0
+    /// Of the bidirectional algorithm.
+    order: u8 = 0
+    cut: bool = false
+    frag: u32 = 0
+}
+
+/// An inline element, or a box, on the line that is being put together. Heights are against its own baseline.
+@derive(Copy)
+pub struct Level {
+    /// Its Open in `Layout.inlines`; meaningless for the line itself.
+    open: u32
+    parent: u32
+    text: u32
+    align: Align
+    raise: f64
+    up: f64
+    down: f64
+    /// How far its baseline lies below that of its parent, then below the top of the line.
+    shift: f64 = 0.0
+    x0: f64 = 1.0e30
+    x1: f64 = -1.0e30
+    starts: bool = false
+    ends: bool = false
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    shown: bool = false
+}
+
+@derive(Copy)
+pub struct TopMargin {
+    margin: Margin
+    /// Top and bottom meet: nothing is in between.
+    through: bool
+    room: f64
+}
+
+/// Boxes nested deeper than this are laid out as if the ones between were not there. Browsers stop at 512 elements; a box of
+/// a flex container in a table can take several calls.
+pub const MOST_DEPTH: u32 = 400
+
+/// The element is a link or something leads to it.
+@inline
+pub fn Layout.wanted(l: Layout, node: u32) -> bool {
+    node.to_u64() < l.marked.len() && l.marked[node.to_u64()]
+}

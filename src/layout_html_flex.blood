@@ -1,0 +1,744 @@
+// Flexible boxes (CSS Flexible Box Layout 1), with their lines and items over pages.
+namespace pdfblood.html
+
+/// An item while its container is laid out. Main and cross sizes are of the border box; margins that are `auto` are 0 here and
+/// counted in `autos_main` and the two flags.
+@derive(Copy)
+priv struct FlexItem {
+    box: u32
+    base: f64 = 0.0
+    least: f64 = 0.0
+    most: f64 = 0.0
+    main: f64 = 0.0
+    cross: f64 = 0.0
+    /// Margins along the main axis, first the one at the start of the axis; then across.
+    m0: f64 = 0.0
+    m1: f64 = 0.0
+    c0: f64 = 0.0
+    c1: f64 = 0.0
+    auto_m0: bool = false
+    auto_m1: bool = false
+    auto_c0: bool = false
+    auto_c1: bool = false
+    frame_main: f64 = 0.0
+    grow: f64 = 0.0
+    shrink: f64 = 0.0
+    frozen: bool = false
+    place: Place = Place.Stretch
+    /// Its size across the lines is `auto`, so it may be stretched.
+    free_cross: bool = false
+    frag: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    base_line: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct FlexLine {
+    from: u64
+    to: u64
+    cross: f64 = 0.0
+    at: f64 = 0.0
+    /// Distance from its top to the baseline that its items share; UNSET for none.
+    base: f64 = -1.0e30
+}
+
+/// The children that take part, in the order of `order`.
+pub fn Layout.ordered_items(l: Layout, s: Styles, b: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let sorted = true
+    let last: i32 = std.i32.MIN
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.flags & LAY_OUT == 0 {
+            let order = s.item(s.list[box.style.to_u64()]).order
+            sorted = sorted && order >= last
+            last = order
+            out.push(c)
+        }
+        c = box.next
+    }
+    if !sorted {
+        let keys: Vec<(i32, u32)> = []
+        for i in out {
+            keys.push((s.item(l.style(s, i)).order, i))
+        }
+        keys.sort_by { a, z => a.0.cmp(z.0) }
+        out.clear()
+        for k in keys {
+            out.push(k.1)
+        }
+    }
+    out
+}
+
+pub fn gap_of(s: Styles, size: Size, base: f64) -> f64 {
+    std.f64.max(pixels_or_zero(s, size, base), 0.0)
+}
+
+/// Smallest and largest content width of a flex container.
+pub fn Layout.flex_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
+    let it = s.item(l.style(s, b))
+    let column = it.direction is .Column | .ColumnReverse
+    let gap = gap_of(s, it.column_gap, UNSET)
+    let out = Widths {}
+    let count: u64 = 0
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.flags & LAY_OUT == 0 {
+            let w = l.outer_widths(s, c)
+            if column {
+                out.least = std.f64.max(out.least, w.least)
+                out.most = std.f64.max(out.most, w.most)
+            } else {
+                out.most += w.most
+                out.least = if it.wrap == .NoWrap { out.least + w.least } else { std.f64.max(out.least, w.least) }
+            }
+            count += 1
+        }
+        c = box.next
+    }
+    if !column && count > 1 {
+        out.most += gap * (count - 1).to_f64()
+        if it.wrap == .NoWrap {
+            out.least += gap * (count - 1).to_f64()
+        }
+    }
+    out
+}
+
+/// The room in front of the first and between two neighbours for a value of `justify-content` or `align-content`.
+pub fn share_free(how: Place, free: f64, count: u64) -> (f64, f64) {
+    let n = count.to_f64()
+    match how {
+        .End | .Right | .FlexEnd => (free, 0.0)
+        .Center => (snap(free / 2.0), 0.0)
+        .Between => if free > 0.0 && count > 1 { (0.0, free / (n - 1.0)) } else { (0.0, 0.0) }
+        .Around => if free > 0.0 { (free / n / 2.0, free / n) } else { (0.0, 0.0) }
+        .Evenly => if free > 0.0 { (free / (n + 1.0), free / (n + 1.0)) } else { (0.0, 0.0) }
+        _ => (0.0, 0.0)
+    }
+}
+
+/// `auto` margins, `stretch` and the like: what `align-self` comes to.
+priv fn flex_place(p: Place) -> Place {
+    match p {
+        .Normal => Place.Stretch
+        .LastBaseline => Place.End
+        _ => p
+    }
+}
+
+/// A height that an item gets from the outside: the same fragment made higher when nothing inside depends on it.
+pub fn Layout.set_height(mut l: Layout, s: Styles, b: u32, f: u32, h: f64, ask: Ask) -> u32 {
+    let frag = l.frags[f.to_u64()]
+    if std.f64.abs(frag.h - h) < CLOSE {
+        if l.boxes[b.to_u64()].flags & LAY_TALL_PART == 0 {
+            return f
+        }
+    }
+    let box = l.boxes[b.to_u64()]
+    if box.kind == .Block && box.flags & LAY_TALL_PART == 0 {
+        l.frags.push(Frag { h, ..frag })
+        return (l.frags.len() - 1).to_u32()
+    }
+    l.lay(s, b, Ask { h, paged: false, ..ask })
+}
+
+pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
+    let st = l.style(s, b)
+    let it = s.item(st)
+    let frame = l.frame(s, b, ask.room)
+    let w = l.block_width(s, b, ask, frame)
+    let room = std.f64.max(w - frame.across(), 0.0)
+    let asked = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
+    let definite = is_set(asked) && (ask.firm || !is_set(ask.h))
+    let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
+    let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
+    let most_h = l.clamp_height(s, b, FARTHEST, ask.tall, frame) - frame.down()
+    let column = it.direction is .Column | .ColumnReverse
+    let rtl = s.text(st).rtl
+    // whether the main axis runs against x or y
+    let back = if column { it.direction == .ColumnReverse } else { (it.direction == .RowReverse) != rtl }
+    let tall = if definite { inner_h } else { UNSET }
+    let gap_main = if column { gap_of(s, it.row_gap, tall) } else { gap_of(s, it.column_gap, room) }
+    let gap_cross = if column { gap_of(s, it.column_gap, room) } else { gap_of(s, it.row_gap, tall) }
+    let main_size = if column { inner_h } else { room }
+    let wraps = it.wrap != .NoWrap
+    let boxes = l.ordered_items(s, b)
+    let items: Vec<FlexItem> = []
+    for c in boxes {
+        items.push(l.flex_item(s, c, column, back, room, tall, wraps))
+    }
+    // lines
+    let lines: Vec<FlexLine> = []
+    let i: u64 = 0
+    while i < items.len() {
+        let from = i
+        let used = 0.0
+        while i < items.len() {
+            let x = items[i]
+            let hypo = std.f64.max(std.f64.min(x.base, x.most), x.least)
+            let size = hypo + x.m0 + x.m1
+            if wraps && i > from && is_set(main_size) && used + gap_main + size > main_size + CLOSE {
+                break
+            }
+            used += size + if i > from { gap_main } else { 0.0 }
+            i += 1
+        }
+        lines.push(FlexLine { from, to: i })
+    }
+    // the main size of a column follows its items when nothing says it
+    let main = main_size
+    if !is_set(main) {
+        let longest = 0.0
+        for line in lines {
+            let sum = gap_main * (line.to - line.from - 1).to_f64()
+            for k in line.from..line.to {
+                let x = items[k]
+                sum += std.f64.max(std.f64.min(x.base, x.most), x.least) + x.m0 + x.m1
+            }
+            longest = std.f64.max(longest, sum)
+        }
+        main = std.f64.max(std.f64.min(longest, most_h), least_h)
+    }
+    for line in lines {
+        resolve_flexible(mut items, line, main, gap_main)
+    }
+    // sizes across
+    for k in 0..items.len() {
+        let x = items[k]
+        let own = l.item_ask(s, x, column, room, tall)
+        // a column has laid out its items already to find their heights
+        x.frag = if column && x.frag != 0 { l.set_height(s, x.box, x.frag, x.main, own) } else { l.lay(s, x.box, own) }
+        x.cross = if column { l.wide(x.frag) } else { l.high(x.frag) }
+        let base = l.frags[x.frag.to_u64()].base.to_f64()
+        x.base_line = if is_set(base) { base } else { l.high(x.frag) }
+        items[k] = x
+    }
+    let cross_size = if column { room } else { inner_h }
+    let total = 0.0
+    for n in 0..lines.len() {
+        let line = lines[n]
+        let up = 0.0
+        let down = 0.0
+        let shared = false
+        let cross = 0.0
+        for k in line.from..line.to {
+            let x = items[k]
+            if x.place == .Baseline && !column && !x.auto_c0 && !x.auto_c1 {
+                shared = true
+                up = std.f64.max(up, x.c0 + x.base_line)
+                down = std.f64.max(down, x.cross - x.base_line + x.c1)
+            } else {
+                cross = std.f64.max(cross, x.cross + x.c0 + x.c1)
+            }
+        }
+        line.base = if shared { up } else { UNSET }
+        line.cross = std.f64.max(cross, up + down)
+        if !wraps {
+            if is_set(cross_size) {
+                line.cross = cross_size
+            } else if !column {
+                line.cross = std.f64.max(std.f64.min(line.cross, most_h), least_h)
+            }
+        }
+        lines[n] = line
+        total += line.cross
+    }
+    if lines.len() > 1 {
+        total += gap_cross * (lines.len() - 1).to_f64()
+    }
+    let across = if is_set(cross_size) { cross_size } else { std.f64.max(std.f64.min(total, most_h), least_h) }
+    let lead: f64 = 0.0
+    let between: f64 = 0.0
+    if wraps {
+        let free = across - total
+        let how = if it.align_content is .Normal { Place.Stretch } else { it.align_content }
+        if how == .Stretch {
+            if free > 0.0 && lines.len() > 0 {
+                for n in 0..lines.len() {
+                    lines[n].cross += free / lines.len().to_f64()
+                }
+            }
+        } else {
+            let (a, z) = share_free(how, free, lines.len())
+            lead = a
+            between = z
+        }
+    }
+    let at = lead
+    for n in 0..lines.len() {
+        lines[n].at = at
+        at += lines[n].cross + gap_cross + between
+    }
+    let reverse_lines = it.wrap == .WrapReverse != (column && rtl)
+    if reverse_lines {
+        for n in 0..lines.len() {
+            lines[n].at = across - lines[n].at - lines[n].cross
+        }
+    }
+    // stretch, and places
+    for line in lines {
+        let used = gap_main * (std.num.max(line.to - line.from, 1) - 1).to_f64()
+        let autos: u64 = 0
+        for k in line.from..line.to {
+            let x = items[k]
+            used += x.main + x.m0 + x.m1
+            autos += (if x.auto_m0 { 1 } else { 0 }) + if x.auto_m1 { 1 } else { 0 }
+        }
+        let free = main - used
+        let each = if autos > 0 && free > 0.0 { free / autos.to_f64() } else { 0.0 }
+        let how = main_place(it.justify_content, column, back, rtl)
+        let (first, gap) = share_free(if autos > 0 && free > 0.0 { Place.FlexStart } else { how }, free, line.to - line.from)
+        let pos = first
+        for k in line.from..line.to {
+            let x = items[k]
+            pos += x.m0 + if x.auto_m0 { each } else { 0.0 }
+            let p = if back { main - pos - x.main } else { pos }
+            pos += x.main + x.m1 + (if x.auto_m1 { each } else { 0.0 }) + gap_main + gap
+            // across
+            let place = x.place
+            let room_c = line.cross - x.c0 - x.c1
+            if place == .Stretch && x.free_cross && !x.auto_c0 && !x.auto_c1 {
+                if column {
+                    let f = l.frame(s, x.box, room)
+                    let v = l.clamp_width(s, x.box, std.f64.max(room_c, 0.0), room, f)
+                    if std.f64.abs(v - x.cross) > CLOSE {
+                        x.cross = v
+                        x.frag = l.lay(s, x.box, l.item_ask(s, x, column, room, tall))
+                    }
+                } else {
+                    let f = l.frame(s, x.box, room)
+                    let v = l.clamp_height(s, x.box, std.f64.max(room_c, 0.0), tall, f)
+                    x.frag = l.set_height(s, x.box, x.frag, v, l.item_ask(s, x, column, room, tall))
+                    x.cross = v
+                }
+            }
+            let spare = room_c - x.cross
+            let q = x.c0
+            if x.auto_c0 || x.auto_c1 {
+                if spare > 0.0 {
+                    q += if x.auto_c0 && x.auto_c1 { snap(spare / 2.0) } else if x.auto_c0 { spare } else { 0.0 }
+                }
+            } else {
+                // `start` and `end` go by the writing direction, `flex-start` and `flex-end` by the direction of the lines
+                let flips = column && rtl
+                q += match place {
+                    .Center => snap(spare / 2.0)
+                    .End | .Right => if flips { 0.0 } else { spare }
+                    .FlexEnd => if reverse_lines { 0.0 } else { spare }
+                    .Baseline => if is_set(line.base) { line.base - x.c0 - x.base_line } else { 0.0 }
+                    .Start | .Left => if flips { spare } else { 0.0 }
+                    _ => if reverse_lines { spare } else { 0.0 }
+                }
+            }
+            x.x = if column { line.at + q } else { p }
+            x.y = if column { p } else { line.at + q }
+            items[k] = x
+        }
+    }
+    let content_h = if column { main } else { across }
+    let mark = l.stack.len()
+    if ask.paged {
+        let grown = l.page_items(s, b, ask, mut items, lines, column, ask.y + frame.top(), room, tall)
+        if l.push {
+            return 0
+        }
+        if !is_set(inner_h) {
+            content_h = std.f64.max(content_h, grown)
+        }
+    }
+    let base = UNSET
+    for k in 0..items.len() {
+        let x = items[k]
+        let own = l.style(s, x.box)
+        let moved = relative_shift(s, own, room, tall, rtl)
+        l.put(x.frag, frame.left() + x.x + moved.w, frame.top() + x.y + moved.h)
+        let own_base = l.frags[x.frag.to_u64()].base.to_f64()
+        if !is_set(base) && is_set(own_base) && k < lines[0].to {
+            base = frame.top() + x.y + own_base
+        }
+    }
+    l.out_of_flow_items(s, b, frame, room, content_h, column, back, main_place(it.justify_content, column, back, rtl))
+    let h = content_h + frame.down()
+    let broken = ask.paged && (l.any_broken(mark) || ask.y + h > l.page_end(s, ask.y, 0) + CLOSE)
+    l.close(mark, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: b, w: w.to_f32(), h, base: base.to_f32(), base_last: base.to_f32() })
+}
+
+/// `justify-content` along the main axis: `start` and `left` go by the page, not by the axis.
+priv fn main_place(how: Place, column: bool, back: bool, rtl: bool) -> Place {
+    match how {
+        .Start => if back && (column || !rtl) || !back && !column && rtl { Place.FlexEnd } else { Place.FlexStart }
+        .End => if back && (column || !rtl) || !back && !column && rtl { Place.FlexStart } else { Place.FlexEnd }
+        .Left => if back && !column { Place.FlexEnd } else { Place.FlexStart }
+        .Right => if column || back { Place.FlexStart } else { Place.FlexEnd }
+        _ => how
+    }
+}
+
+/// How an item is laid out with the sizes found for it.
+pub fn Layout.item_ask(mut l: Layout, s: Styles, x: FlexItem, column: bool, room: f64, tall: f64) -> Ask {
+    if !column {
+        return Ask { room, tall, w: x.main }
+    }
+    let w = x.cross
+    if x.cross <= 0.0 {
+        w = l.column_item_width(s, x, room)
+    }
+    Ask { room, tall, w, h: x.main }
+}
+
+/// The width of an item of a column.
+pub fn Layout.column_item_width(mut l: Layout, s: Styles, x: FlexItem, room: f64) -> f64 {
+    let frame = l.frame(s, x.box, room)
+    if l.boxes[x.box.to_u64()].kind == .Picture {
+        return l.picture_size(s, x.box, Ask { room }, frame).w
+    }
+    let stretch = x.place == .Stretch && x.free_cross && !x.auto_c0 && !x.auto_c1
+    l.block_width(s, x.box, Ask { room, shrink: !stretch }, frame)
+}
+
+/// The base size and limits of an item (chapter 9.2 and 4.5).
+pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bool, room: f64, tall: f64, wraps: bool) -> FlexItem {
+    let st = l.style(s, c)
+    let box = s.box(st)
+    let own = s.item(st)
+    let frame = l.frame(s, c, room)
+    let m = margins_of(s, st, room)
+    let kind = l.boxes[c.to_u64()].kind
+    let x = FlexItem { box: c, grow: std.f64.max(bounded(own.grow.to_f64()), 0.0), shrink: std.f64.max(bounded(own.shrink.to_f64()), 0.0), place: flex_place(own.align_self) }
+    let a = if column { m.top } else { m.left }
+    let z = if column { m.bottom } else { m.right }
+    if back {
+        let t = a
+        a = z
+        z = t
+    }
+    x.m0 = or_zero(a)
+    x.m1 = or_zero(z)
+    x.auto_m0 = !is_set(a)
+    x.auto_m1 = !is_set(z)
+    let a2 = if column { m.left } else { m.top }
+    let z2 = if column { m.right } else { m.bottom }
+    x.c0 = or_zero(a2)
+    x.c1 = or_zero(z2)
+    x.auto_c0 = !is_set(a2)
+    x.auto_c1 = !is_set(z2)
+    x.frame_main = if column { frame.down() } else { frame.across() }
+    let cross_size = if column { box.width } else { box.height }
+    x.free_cross = cross_size.kind == .Auto || !column && !is_set(l.asked_height(s, c, box.height, tall, frame))
+    let hides = !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip)
+    if !column {
+        let basis = own.basis
+        let v = UNSET
+        if basis.kind == .Auto {
+            v = l.asked_width(s, c, box.width, room, frame)
+        } else if basis.kind == .MaxContent {
+            v = UNSET
+        } else {
+            v = l.asked_width(s, c, basis, room, frame)
+        }
+        let content = UNSET
+        if !is_set(v) {
+            if kind == .Picture {
+                // stretched to a height that is known, it keeps its shape
+                let h = if x.place == .Stretch && x.free_cross && is_set(tall) && !wraps && !x.auto_c0 && !x.auto_c1 { tall - x.c0 - x.c1 } else { UNSET }
+                v = l.picture_size(s, c, Ask { room, tall, h }, frame).w
+            } else if box.ratio > 0.0 && is_set(l.asked_height(s, c, box.height, tall, frame)) {
+                v = l.across_ratio(s, st, l.asked_height(s, c, box.height, tall, frame), frame)
+            } else {
+                content = l.content_widths(s, c).most
+                v = content
+            }
+        }
+        x.base = std.f64.max(v, frame.across())
+        let most = if box.max_width.kind == .None { UNSET } else { l.asked_width(s, c, box.max_width, room, frame) }
+        x.most = if is_set(most) { most } else { FARTHEST }
+        if box.min_width.kind == .Auto {
+            if hides {
+                x.least = frame.across()
+            } else {
+                let least = l.content_widths(s, c).least
+                if kind == .Picture {
+                    least = l.picture_size(s, c, Ask { room, tall }, frame).w
+                }
+                let width = l.asked_width(s, c, box.width, room, frame)
+                if is_set(width) && kind != .Table {
+                    least = std.f64.min(least, width)
+                }
+                x.least = std.f64.min(least, x.most)
+            }
+        } else {
+            x.least = std.f64.max(or_zero(l.asked_width(s, c, box.min_width, room, frame)), frame.across())
+        }
+    } else {
+        let basis = own.basis
+        let v = if basis.kind == .Auto { l.asked_height(s, c, box.height, tall, frame) } else if basis.kind == .MaxContent { UNSET } else { l.asked_height(s, c, basis, tall, frame) }
+        let w = l.column_item_width(s, x, room)
+        x.cross = w
+        let most = l.asked_height(s, c, box.max_height, tall, frame)
+        x.most = if is_set(most) { most } else { FARTHEST }
+        let content = UNSET
+        let least = l.asked_height(s, c, box.min_height, tall, frame)
+        if !is_set(v) || !is_set(least) && !hides {
+            x.frag = l.lay(s, c, Ask { room, tall, w })
+            content = l.high(x.frag)
+        }
+        x.base = std.f64.max(if is_set(v) { v } else { content }, frame.down())
+        if is_set(least) {
+            x.least = std.f64.max(least, frame.down())
+        } else if hides {
+            x.least = frame.down()
+        } else {
+            let height = l.asked_height(s, c, box.height, tall, frame)
+            x.least = std.f64.min(if is_set(height) { std.f64.min(content, height) } else { content }, x.most)
+        }
+    }
+    x.most = std.f64.max(x.most, x.least)
+    x.main = x.base
+    x
+}
+
+/// Chapter 9.7: gives the items of a line their main size.
+priv fn resolve_flexible(mut items: Vec<FlexItem>, line: FlexLine, main: f64, gap: f64) {
+    let gaps = gap * (std.num.max(line.to - line.from, 1) - 1).to_f64()
+    let sum = gaps
+    for k in line.from..line.to {
+        let x = items[k]
+        sum += std.f64.max(std.f64.min(x.base, x.most), x.least) + x.m0 + x.m1
+    }
+    let grows = sum < main
+    let used = gaps
+    for k in line.from..line.to {
+        let x = items[k]
+        let hypo = std.f64.max(std.f64.min(x.base, x.most), x.least)
+        let f = if grows { x.grow } else { x.shrink }
+        x.frozen = f == 0.0 || grows && x.base > hypo || !grows && x.base < hypo
+        x.main = if x.frozen { hypo } else { x.base }
+        used += x.main + x.m0 + x.m1
+        items[k] = x
+    }
+    let initial = main - used
+    loop {
+        let free = main - gaps
+        let factors = 0.0
+        let scaled = 0.0
+        let open: u64 = 0
+        for k in line.from..line.to {
+            let x = items[k]
+            free -= (if x.frozen { x.main } else { x.base }) + x.m0 + x.m1
+            if !x.frozen {
+                open += 1
+                factors += if grows { x.grow } else { x.shrink }
+                scaled += x.shrink * (x.base - x.frame_main)
+            }
+        }
+        if open == 0 {
+            break
+        }
+        if factors < 1.0 && std.f64.abs(initial * factors) < std.f64.abs(free) {
+            free = initial * factors
+        }
+        let violation = 0.0
+        for k in line.from..line.to {
+            let x = items[k]
+            if x.frozen {
+                continue
+            }
+            let v = x.base
+            if grows && factors > 0.0 && free > 0.0 {
+                v = x.base + free * x.grow / factors
+            } else if !grows && scaled > 0.0 && free < 0.0 {
+                v = x.base + free * x.shrink * (x.base - x.frame_main) / scaled
+            }
+            let c = std.f64.max(std.f64.min(v, x.most), x.least)
+            violation += c - v
+            x.main = v
+            items[k] = x
+        }
+        for k in line.from..line.to {
+            let x = items[k]
+            if x.frozen {
+                continue
+            }
+            let c = std.f64.max(std.f64.min(x.main, x.most), x.least)
+            if violation == 0.0 || violation > 0.0 && c > x.main || violation < 0.0 && c < x.main {
+                x.frozen = true
+                x.main = c
+            }
+            items[k] = x
+        }
+    }
+    // whole 64ths; what an item loses goes to the next one
+    let rest = 0.0
+    for k in line.from..line.to {
+        let v = snap(items[k].main + rest + 0.0000001)
+        if items[k].main != items[k].base {
+            rest += items[k].main - v
+        }
+        items[k].main = v
+    }
+}
+
+/// Moves and cuts items where pages end. Returns the height that the content has then.
+pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: Vec<FlexItem>, lines: Vec<FlexLine>, column: bool, strip: f64, room: f64, tall: f64) -> f64 {
+    let bottom: f64 = 0.0
+    let shift: f64 = 0.0
+    let first = true
+    let order: Vec<u64> = []
+    for n in 0..lines.len() {
+        order.push(n)
+    }
+    if lines.len() > 1 && lines[0].at > lines[lines.len() - 1].at {
+        order.reverse()
+    }
+    for n in order {
+        let line = lines[n]
+        if column {
+            // items below each other; lines stand side by side
+            shift = 0.0
+            let seq: Vec<u64> = []
+            for k in line.from..line.to {
+                seq.push(k)
+            }
+            if seq.len() > 1 && items[seq[0]].y > items[seq[seq.len() - 1]].y {
+                seq.reverse()
+            }
+            let before: u32 = 0
+            for k in seq {
+                let x = items[k]
+                let y = x.y + shift
+                if before != 0 {
+                    let kind = l.break_between(s, before, x.box)
+                    if kind is .Page | .Left | .Right {
+                        let here = strip + y
+                        y = l.force_page(s, here, l.starts_page(s, here, ask.inset), kind, l.sheets[l.sheet_at(s, here)].name, ask.inset) - strip
+                    }
+                }
+                let old = l.high(x.frag)
+                let own = Ask { paged: true, y: strip + y, inset: ask.inset, h: UNSET, ..l.item_ask(s, x, column, room, tall) }
+                if strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
+                    let f = l.lay(s, x.box, own)
+                    if l.push {
+                        if before == 0 && !l.starts_page(s, ask.y, ask.inset) {
+                            return 0.0
+                        }
+                        l.push = false
+                        y = l.next_start(s, strip + y, ask.inset) - strip
+                        f = l.lay(s, x.box, Ask { y: strip + y, ..own })
+                        l.push = false
+                    }
+                    if l.high(f) < old {
+                        f = l.set_height(s, x.box, f, old, own)
+                    }
+                    x.frag = f
+                }
+                shift = y - x.y + std.f64.max(l.high(x.frag) - old, 0.0)
+                x.y = y
+                bottom = std.f64.max(bottom, y + l.high(x.frag) + x.m1)
+                items[k] = x
+                before = x.box
+            }
+            continue
+        }
+        // a row: its items run over the end of the page side by side, or all go to the next one
+        let top = line.at + shift
+        let tries: u64 = 0
+        let high = line.cross
+        loop {
+            let push = false
+            high = line.cross
+            let here = strip + top
+            let crosses = here + line.cross > l.page_end(s, here, ask.inset) + CLOSE
+            for k in line.from..line.to {
+                let x = items[k]
+                let y = top + (x.y - line.at)
+                let forced = l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0
+                if crosses && strip + y + l.high(x.frag) > l.page_end(s, strip + y, ask.inset) + CLOSE || forced {
+                    let own = Ask { paged: true, y: strip + y, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
+                    let old = l.high(x.frag)
+                    let f = l.lay(s, x.box, own)
+                    if l.push {
+                        l.push = false
+                        push = true
+                        break
+                    }
+                    if l.high(f) < old {
+                        f = l.set_height(s, x.box, f, old, own)
+                    }
+                    high = std.f64.max(high, x.y - line.at + l.high(f) + x.c1)
+                    items[k].frag = f
+                }
+            }
+            tries += 1
+            if !push || tries > 1 {
+                break
+            }
+            if first && !l.starts_page(s, ask.y, ask.inset) {
+                l.push = true
+                return 0.0
+            }
+            // the fragments made here so far are for this page: from the start again
+            for k in line.from..line.to {
+                let x = items[k]
+                let own = l.item_ask(s, x, column, room, tall)
+                let f = l.lay(s, x.box, own)
+                if x.place == .Stretch && x.free_cross {
+                    f = l.set_height(s, x.box, f, x.cross, own)
+                }
+                items[k].frag = f
+            }
+            top = l.next_start(s, strip + top, ask.inset) - strip
+        }
+        for k in line.from..line.to {
+            items[k].y = top + (items[k].y - line.at)
+            if high > line.cross && items[k].place == .Stretch && items[k].free_cross {
+                // the row got higher, and stretched items with it
+                let f = items[k].frag
+                let h = std.f64.max(high - items[k].c0 - items[k].c1, l.high(f))
+                l.frags.push(Frag { h, flags: l.frags[f.to_u64()].flags | FRAG_BROKEN, ..l.frags[f.to_u64()] })
+                items[k].frag = (l.frags.len() - 1).to_u32()
+            }
+        }
+        shift = top - line.at + high - line.cross
+        bottom = std.f64.max(bottom, top + high)
+        first = false
+    }
+    bottom
+}
+
+/// Where children out of the flow would stand if they were the only item.
+pub fn Layout.out_of_flow_items(mut l: Layout, s: Styles, b: u32, frame: Frame, room: f64, tall: f64, column: bool, back: bool, how: Place) {
+    let c = l.boxes[b.to_u64()].first
+    while c != 0 {
+        let box = l.boxes[c.to_u64()]
+        if box.flags & LAY_OUT != 0 {
+            let st = l.style(s, c)
+            let m = plain_margins(s, st, room)
+            let f = l.lay(s, c, Ask { room, tall, shrink: true })
+            let w = l.wide(f) + m.across()
+            let h = l.high(f) + m.down()
+            let main = if column { tall - h } else { room - w }
+            let cross = if column { room - w } else { tall - h }
+            let along = match how {
+                .FlexEnd => main
+                .Center | .Around | .Evenly => main / 2.0
+                _ => 0.0
+            }
+            if back {
+                along = main - along
+            }
+            let aside = match flex_place(s.item(st).align_self) {
+                .Center => cross / 2.0
+                .End | .FlexEnd => cross
+                _ => 0.0
+            }
+            let o = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+            l.put(o, frame.left() + if column { aside } else { along }, frame.top() + if column { along } else { aside })
+        }
+        c = box.next
+    }
+}
