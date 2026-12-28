@@ -15,6 +15,9 @@ pub struct Around {
 /// nobody reads the eighth part of a line.
 priv const DEEPEST_COLUMNS: u32 = 3
 
+/// Empty elements at the start of a paragraph that are looked at.
+const MOST_IDLE: u64 = 16
+
 /// The paragraph being gathered.
 pub struct Gather {
     /// The box whose children are gathered.
@@ -26,6 +29,8 @@ pub struct Gather {
     open: Vec<Inline> = []
     /// Floats and boxes out of the flow before any inline content: they join the paragraph if one follows.
     early: Vec<u32> = []
+    /// Empty inline elements of another font before any inline content: they have their part in the height of the line, if one follows.
+    idle: Vec<Inline> = []
     used: bool = false
     /// The last character is a blank that swallows further ones.
     blank: bool = true
@@ -609,6 +614,8 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         if g.used {
             g.push_text(bidi_end(st), st.text)
             g.inlines.push(Inline { kind: .Close, at: g.text.len().to_u32(), node, style: open.style, text: st.text })
+        } else if st.text != l.boxes[g.box.to_u64()].text && kids.len() == 0 && g.idle.len() < MOST_IDLE {
+            g.idle.push(open)
         }
         return
     }
@@ -728,6 +735,11 @@ pub fn Layout.begin(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: 
         l.tell(g.box, c)
     }
     g.early.clear()
+    for o in g.idle {
+        g.inlines.push(o)
+        g.inlines.push(Inline { kind: .Close, ..o })
+    }
+    g.idle.clear()
     for i in 0..g.open.len() {
         let o = g.open[i]
         g.inlines.push(Inline { cut: true, at: g.text.len().to_u32(), ..o })
@@ -884,6 +896,7 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
             }
         }
     }
+    g.idle.clear()
     g.text.clear()
     g.plain.clear()
     g.langs.clear()

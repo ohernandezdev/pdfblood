@@ -153,7 +153,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
                     // too few lines would stay behind
                     l.push = true
                     l.wish = if before > 0 { strip } else { UNSET }
-                    l.flows[within.flow].cut(floats)
+                    // with the floats of the lines that go over too
+                    l.flows[within.flow].cut(if before > 0 { sets[page_from].floats } else { floats })
                     return out
                 }
                 if over && before == 0 && !broke {
@@ -350,7 +351,8 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, ope
             let t = s.texts[run.text.to_u64()]
             let collapses = !(t.space is .Pre | .PreWrap | .BreakSpaces)
             let hangs = t.space == .PreWrap
-            let anywhere = t.wrap != .Normal || t.word_break == .BreakWord
+            // in an emergency, but never where lines are not wrapped at all
+            let anywhere = (t.wrap != .Normal || t.word_break == .BreakWord) && !(t.space is .Pre | .NoWrap)
             let last = run.last.to_u64()
             while cur.glyph < last {
                 if content && !anywhere {
@@ -625,6 +627,8 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
     let base: u8 = if p.rtl { 1 } else { 0 }
     let order = base
     let content = false
+    // the last character was a line feed: what is opened after it stands on no line
+    let fed = false
     loop {
         // up to which byte things stand on this line
         let at: u32 = if cur.run < last_run { l.out.glyphs[cur.glyph].at } else { std.u32.MAX }
@@ -636,6 +640,9 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
             match i.kind {
                 .Open => {
                     level = l.enter(s, n, level, true)
+                    if fed && at_end {
+                        l.levels[level.to_u64()] = Level { up: 0.0, down: 0.0, shown: false, ..l.levels[level.to_u64()] }
+                    }
                     open.push(n)
                     let w = inline_edge(s, i, ask.room)
                     l.segs.push(Seg { kind: .Open, level, of: n, w, order, cut: i.cut })
@@ -710,6 +717,7 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
             }
             let g = l.out.glyphs[cur.glyph]
             let c = l.out.text[g.at.to_u64()]
+            fed = c == '\n'
             if c == ' ' && collapses && !content {
                 a = cur.glyph + 1
             } else if c == '\n' || p.tabs && c == '\t' {
@@ -757,6 +765,7 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
         }
         level = v.parent
     }
+    l.trimmed = .None
     let hang = l.trim_end(s, cut.hyphen)
     if l.loose {
         // where only text gives a line its height, blanks that are gone at its end do not
@@ -842,6 +851,9 @@ pub fn Layout.trim_end(mut l: Layout, s: Styles, hyphen: bool) -> f64 {
                 return hang
             }
             continue
+        }
+        if b < g.b.to_u64() {
+            l.trimmed = .Some((g.run, b.to_u32()))
         }
         l.segs[i].b = b.to_u32()
         l.segs[i].w = if b == g.a.to_u64() { 0.0 } else { w }
@@ -1106,6 +1118,13 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
                         more: more.to_f32(),
                     })
                     l.put(f, g.x + v.dx, v.shift - face.ascent + v.dy)
+                }
+                if l.tagging && l.trimmed is .Some((run, blank)) && run == g.run && blank == g.b {
+                    let own = l.out.runs[run.to_u64()]
+                    let face = l.faces[own.text.to_u64()]
+                    let f = l.close(l.stack.len(), Frag { kind: .Text, of: l.text_node(p, l.out.glyphs[blank.to_u64()].at), w: 0.0, h: face.ascent + face.descent, base: face.ascent.to_f32(), a: blank, b: blank + 1, run })
+                    // a hair inside of the line, which may end where the page does
+                    l.put(f, g.x + v.dx + if own.level & 1 == 1 { 0.0 } else { std.f64.max(g.w - 0.1, 0.0) }, v.shift - face.ascent + v.dy)
                 }
             }
             .Atom => {

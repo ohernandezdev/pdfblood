@@ -1,0 +1,378 @@
+// The structure of a tagged PDF as objects of the file: the tree of elements, the way back from marked content to them, and what the
+// file says about itself in XMP.
+namespace pdfblood.html
+
+/// The names of the standard structure types.
+priv fn role_name(t: TagNode) -> str {
+    match t.role {
+        .Content => ""
+        .Document => "Document"
+        .Article => "Art"
+        .Section => "Sect"
+        .Block => "Div"
+        .Quotation => "BlockQuote"
+        .Caption => "Caption"
+        .Paragraph => "P"
+        .Heading => match t.level {
+            1 => "H1"
+            2 => "H2"
+            3 => "H3"
+            4 => "H4"
+            5 => "H5"
+            _ => "H6"
+        }
+        .List => "L"
+        .Item => "LI"
+        .Label => "Lbl"
+        .Body => "LBody"
+        .Table => "Table"
+        .Row => "TR"
+        .HeadCell => "TH"
+        .Cell => "TD"
+        .Span => "Span"
+        .Quote => "Quote"
+        .Note => "Note"
+        .Code => "Code"
+        .Link => "Link"
+        .Figure => "Figure"
+        .Formula => "Formula"
+        .Field => "Form"
+    }
+}
+
+/// Which tags the file gets: those with something painted in them, and all cells of a table that has some.
+pub fn used_tags(tags: Tags, pieces: Vec<TagPiece>) -> Vec<bool> {
+    let n = tags.list.len()
+    let used: Vec<bool> = Vec.filled(n, false)
+    for p in pieces {
+        used[p.tag.to_u64()] = true
+    }
+    // a parent stands before its children
+    for k in 0..n {
+        let i = n - 1 - k
+        if i > 0 && used[i] {
+            used[tags.list[i].parent.to_u64()] = true
+        }
+    }
+    for i in 1..n {
+        let t = tags.list[i]
+        if t.role is .Row | .HeadCell | .Cell && used[t.parent.to_u64()] {
+            used[i] = true
+        }
+    }
+    if n > 1 {
+        used[1] = true
+    }
+    used
+}
+
+/// Attributes of an element, those that say more than their default.
+priv fn put_attributes(mut out: Vec<u8>, t: TagNode, words: Vec<str>) {
+    match t.role {
+        .HeadCell | .Cell => {
+            if t.scope == .None && t.columns <= 1 && t.rows <= 1 {
+                return
+            }
+            pdfblood.put(mut out, "/A<</O/Table")
+            match t.scope {
+                .Column => pdfblood.put(mut out, "/Scope/Column")
+                .Row => pdfblood.put(mut out, "/Scope/Row")
+                .Both => pdfblood.put(mut out, "/Scope/Both")
+                .None => {}
+            }
+            if t.columns > 1 {
+                pdfblood.put(mut out, "/ColSpan ${t.columns}")
+            }
+            if t.rows > 1 {
+                pdfblood.put(mut out, "/RowSpan ${t.rows}")
+            }
+            pdfblood.put(mut out, ">>")
+        }
+        .List => {
+            let name = if t.ordered {
+                "Decimal"
+            } else {
+                match t.bullet {
+                    .Disc => "Disc"
+                    .Circle => "Circle"
+                    .Square => "Square"
+                    _ => ""
+                }
+            }
+            if name.len() > 0 {
+                pdfblood.put(mut out, "/A<</O/List/ListNumbering/$name>>")
+            }
+        }
+        .Field => {
+            let kind: str = match t.field {
+                .Check => "cb"
+                .Radio => "rb"
+                .Push | .File => "pb"
+                _ => "tv"
+            }
+            pdfblood.put(mut out, "/A<</O/PrintField/Role/$kind")
+            if t.field is .Check | .Radio {
+                pdfblood.put(mut out, if t.on { "/checked/on" } else { "/checked/off" })
+            }
+            if t.alt != 0 {
+                pdfblood.put(mut out, "/Desc")
+                pdfblood.put_text(mut out, words[(t.alt - 1).to_u64()])
+            }
+            pdfblood.put(mut out, ">>")
+        }
+        _ => {}
+    }
+}
+
+/// Writes the structure of `tags` with the pieces that were painted. `numbers` are the objects of the pages. Returns the object number of
+/// the root of the structure, for the catalog.
+pub fn write_tags(mut w: pdfblood.PdfWriter, tags: Tags, numbers: Vec<u32>, pieces: Vec<TagPiece>) -> u32 {
+    let n = tags.list.len()
+    let used = used_tags(tags, pieces)
+    let objects: Vec<u32> = Vec.filled(n, 0)
+    let root = w.reserve()
+    objects[0] = root
+    for i in 1..n {
+        if used[i] && tags.list[i].role != .Content {
+            objects[i] = w.reserve()
+        }
+    }
+    // the pieces of each tag, in the order of painting
+    let starts: Vec<u32> = Vec.filled(n + 1, 0)
+    for p in pieces {
+        starts[p.tag.to_u64() + 1] += 1
+    }
+    for i in 0..n {
+        starts[i + 1] += starts[i]
+    }
+    let place = starts.clone()
+    let sorted: Vec<u32> = Vec.filled(pieces.len(), 0)
+    for i in 0..pieces.len() {
+        let t = pieces[i].tag.to_u64()
+        sorted[place[t].to_u64()] = i.to_u32()
+        place[t] += 1
+    }
+    let body: Vec<u8> = []
+    let kids: Vec<u8> = []
+    for i in 1..n {
+        let t = tags.list[i]
+        if objects[i] == 0 {
+            continue
+        }
+        kids.clear()
+        let count: u64 = 0
+        // the page that is meant where nothing else is said
+        let page: Option<u32> = .None
+        // what is painted of the element itself comes in the place of its `Content` children; a link has its annotations at the end
+        let child = t.first
+        loop {
+            let of = if child != 0 { child.to_u64() } else { i }
+            if child != 0 && objects[of] != 0 {
+                pdfblood.put_ref(mut kids, objects[of])
+                count += 1
+            } else {
+                for k in starts[of].to_u64()..starts[of + 1].to_u64() {
+                    let p = pieces[sorted[k].to_u64()]
+                    if page is .None {
+                        page = .Some(p.page)
+                    }
+                    let here = page is .Some(v) && v == p.page
+                    if p.annotation {
+                        pdfblood.put(mut kids, "<</Type/OBJR/Obj")
+                        pdfblood.put_ref(mut kids, p.id)
+                    } else if here && p.stream == 0 {
+                        pdfblood.put(mut kids, " ${p.id}")
+                        count += 1
+                        continue
+                    } else {
+                        pdfblood.put(mut kids, "<</Type/MCR/MCID ${p.id}")
+                        if p.stream != 0 {
+                            pdfblood.put(mut kids, "/Stm")
+                            pdfblood.put_ref(mut kids, p.stream)
+                        }
+                    }
+                    if !here {
+                        pdfblood.put(mut kids, "/Pg")
+                        pdfblood.put_ref(mut kids, numbers[p.page.to_u64()])
+                    }
+                    pdfblood.put(mut kids, ">>")
+                    count += 1
+                }
+            }
+            if child == 0 {
+                break
+            }
+            child = tags.list[child.to_u64()].next
+        }
+        body.clear()
+        pdfblood.put(mut body, "<</S/${role_name(t)}/P")
+        pdfblood.put_ref(mut body, objects[t.parent.to_u64()])
+        if page is .Some(v) {
+            pdfblood.put(mut body, "/Pg")
+            pdfblood.put_ref(mut body, numbers[v.to_u64()])
+        }
+        if t.role == .Note {
+            // a note has a name, so that others can lead to it
+            pdfblood.put(mut body, "/ID")
+            put_note_name(mut body, i)
+        }
+        // the name of a field stands beside what is in it, and not in its place
+        if t.alt != 0 && t.role != .Field {
+            pdfblood.put(mut body, "/Alt")
+            pdfblood.put_text(mut body, tags.words[(t.alt - 1).to_u64()])
+        }
+        if t.lang != 0 {
+            pdfblood.put(mut body, "/Lang")
+            pdfblood.put_text(mut body, tags.words[(t.lang - 1).to_u64()])
+        }
+        put_attributes(mut body, t, tags.words)
+        if count > 0 {
+            pdfblood.put(mut body, if count > 1 { "/K[" } else if kids[0] is ' ' | '<' { "/K" } else { "/K " })
+            body.push_bytes(kids.view_of())
+            pdfblood.put(mut body, if count == 1 { "" } else { "]" })
+        }
+        pdfblood.put(mut body, ">>")
+        w.add(objects[i], body)
+    }
+    let parents = write_parents(mut w, tags, objects, pieces)
+    body.clear()
+    pdfblood.put(mut body, "<</Type/StructTreeRoot/K")
+    pdfblood.put_ref(mut body, objects[1])
+    pdfblood.put(mut body, "/ParentTree")
+    pdfblood.put_ref(mut body, parents.0)
+    pdfblood.put(mut body, "/ParentTreeNextKey ${parents.1}")
+    let notes: Vec<u8> = []
+    for i in 1..n {
+        if objects[i] != 0 && tags.list[i].role == .Note {
+            put_note_name(mut notes, i)
+            pdfblood.put_ref(mut notes, objects[i])
+        }
+    }
+    if notes.len() > 0 {
+        pdfblood.put(mut body, "/IDTree<</Names[")
+        body.push_bytes(notes.view_of())
+        pdfblood.put(mut body, "]>>")
+    }
+    pdfblood.put(mut body, ">>")
+    w.add(root, body)
+    root
+}
+
+/// The name of the note `i`; all are equally long, so that they stand in the order of their letters, as the list of names wants.
+priv fn put_note_name(mut out: Vec<u8>, i: u64) {
+    out.push('(')
+    out.push('n')
+    out.push_hex(i, 8, .Lower)
+    out.push(')')
+}
+
+/// The way from marked content and annotations to their elements, by the key of their page, form or annotation. Returns the number of the
+/// tree and the first key that is free.
+priv fn write_parents(mut w: pdfblood.PdfWriter, tags: Tags, objects: Vec<u32>, pieces: Vec<TagPiece>) -> (u32, u32) {
+    let last: u32 = 0
+    for p in pieces {
+        last = std.num.max(last, p.key + 1)
+    }
+    let starts: Vec<u32> = Vec.filled(last.to_u64() + 1, 0)
+    for p in pieces {
+        starts[p.key.to_u64() + 1] += 1
+    }
+    for i in 0..last.to_u64() {
+        starts[i + 1] += starts[i]
+    }
+    // the pieces of one stream come in the order of their numbers
+    let place = starts.clone()
+    let sorted: Vec<u32> = Vec.filled(pieces.len(), 0)
+    for i in 0..pieces.len() {
+        let k = pieces[i].key.to_u64()
+        sorted[place[k].to_u64()] = i.to_u32()
+        place[k] += 1
+    }
+    let body: Vec<u8> = []
+    let nums: Vec<u8> = []
+    pdfblood.put(mut nums, "<</Nums[")
+    for k in 0..last.to_u64() {
+        if starts[k] == starts[k + 1] {
+            continue
+        }
+        pdfblood.put(mut nums, if k == 0 { "0" } else { " $k" })
+        body.clear()
+        let alone = pieces[sorted[starts[k].to_u64()].to_u64()].annotation
+        if !alone {
+            body.push('[')
+        }
+        for i in starts[k].to_u64()..starts[k + 1].to_u64() {
+            // content itself is no element: the one around it counts
+            let p = pieces[sorted[i].to_u64()]
+            let of = if p.annotation { p.tag } else { tags.list[p.tag.to_u64()].parent }
+            if alone {
+                pdfblood.put_ref(mut nums, objects[of.to_u64()])
+            } else {
+                pdfblood.put_ref(mut body, objects[of.to_u64()])
+            }
+        }
+        if !alone {
+            body.push(']')
+            let num = w.reserve()
+            w.add(num, body)
+            pdfblood.put_ref(mut nums, num)
+        }
+    }
+    pdfblood.put(mut nums, "]>>")
+    let num = w.reserve()
+    w.add(num, nums)
+    (num, last)
+}
+
+/// Text for XML.
+priv fn put_xml(mut out: Vec<u8>, text: str) {
+    for c in std.bytes.of_str(text) {
+        match c {
+            '&' => pdfblood.put(mut out, "&amp;")
+            '<' => pdfblood.put(mut out, "&lt;")
+            '>' => pdfblood.put(mut out, "&gt;")
+            // XML 1.0 has no other control characters
+            _ => if c >= 32 || c == '\n' || c == '\t' { out.push(c) }
+        }
+    }
+}
+
+/// What the file says about itself in XMP: the same as its information dictionary, and with `accessible` that it keeps to PDF/UA-1.
+/// Returns the number of the stream.
+pub fn write_about(mut w: pdfblood.PdfWriter, info: DocInfo, accessible: bool) -> u32 {
+    let x: Vec<u8> = []
+    // the mark for UTF-8, by which programs find the packet
+    x.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">")
+    x.push_str("<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\"")
+    if accessible {
+        x.push_str(" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"><pdfuaid:part>1</pdfuaid:part>")
+    } else {
+        x.push_str(">")
+    }
+    x.push_str("<pdf:Producer>pdfblood</pdf:Producer>")
+    if info.title.len() > 0 {
+        x.push_str("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">")
+        put_xml(mut x, info.title)
+        x.push_str("</rdf:li></rdf:Alt></dc:title>")
+    }
+    if info.author.len() > 0 {
+        x.push_str("<dc:creator><rdf:Seq><rdf:li>")
+        put_xml(mut x, info.author)
+        x.push_str("</rdf:li></rdf:Seq></dc:creator>")
+    }
+    if info.subject.len() > 0 {
+        x.push_str("<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">")
+        put_xml(mut x, info.subject)
+        x.push_str("</rdf:li></rdf:Alt></dc:description>")
+    }
+    if info.keywords.len() > 0 {
+        x.push_str("<pdf:Keywords>")
+        put_xml(mut x, info.keywords)
+        x.push_str("</pdf:Keywords>")
+    }
+    x.push_str("</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"r\"?>")
+    let num = w.reserve()
+    // not packed, for programs that look for it without reading the PDF
+    w.add_encoded(num, std.bytes.of_str("/Type/Metadata/Subtype/XML"), x.view_of())
+    num
+}

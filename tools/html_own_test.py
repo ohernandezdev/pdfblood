@@ -122,7 +122,12 @@ def main():
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("words that stay", sorted(text) == ["cat", "the", "three", "two"], text)
         check("missing picture", done.returncode == 6 and "'pic/a?cat.png' was not loaded" in done.stderr.decode(), done.stderr.decode())
-        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
+        # what stands in fields of forms and on buttons, once each
+        page = b"<input value=one><input placeholder=two><input value=three placeholder=no><input type=password value=no><input type=hidden value=no><input type=submit value=four><button>five</button><textarea>six</textarea><textarea placeholder=seven></textarea><input type=checkbox value=no checked><input type=radio value=no>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().replace("\u2022", "").split()
+        check("fields of forms", done.returncode == 0 and sorted(text) == ["five", "four", "one", "seven", "six", "three", "two"], (text, done.stderr.decode()))
+        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
@@ -253,6 +258,20 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
+        good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
+        out = folder / "tagged.pdf"
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", data=good)
+        check("no tags unless asked for", done.returncode == 0 and b"StructTreeRoot" not in out.read_bytes() and b"pdfuaid" not in out.read_bytes())
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", "--pdf-ua", data=good)
+        said = done.stderr.decode()
+        check("PDF/UA", done.returncode == 0 and b"<pdfuaid:part>1<" in out.read_bytes() and b"<rdf:li xml:lang=\"x-default\">A title<" in out.read_bytes() and "numbered by their depth" in said, said)
+        out.unlink()
+        done = run(args.binary, "from-html", "-", "-o", out, "--pdf-ua", data=b"<html lang='en, id'><p>x</p>\n<svg width=9 height=9></svg>")
+        said = done.stderr.decode()
+        check("what PDF/UA lacks", done.returncode == 4 and not out.exists() and "no title" in said and "language" in said and "(line 2)" in said and "nothing was written" in said, said)
+        done = run(args.binary, "from-html", "-", "-o", out, "--tagged", data=b"<p>x</p><svg width=9 height=9></svg>")
+        check("tags without all that", done.returncode == 0 and out.exists() and not done.stderr, done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)

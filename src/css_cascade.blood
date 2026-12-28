@@ -252,8 +252,13 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     c.collect(doc, css, n)
     let kin = c.kin.to_u64()
     let index = c.kinship.kinds[kin].style
+    let field = if node.space == .Html { field_of(doc, n) } else { Field.None }
     if kin == 0 || index == 0 || c.kinship.kinds[kin].under != parent {
+        if field != .None {
+            c.own = c.field_look(mut doc, n, field, parent, mut css)
+        }
         index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+        c.own = Span {}
         if kin != 0 {
             c.kinship.kinds[kin].style = index
             c.kinship.kinds[kin].under = parent
@@ -297,11 +302,14 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         c.fill(mut doc, n, index, css, mut loader, mut images, mut notes)
         if node.tag == TAG_PROGRESS || node.tag == TAG_METER {
             c.make_bar(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
+        } else if field != .None {
+            c.make_field(mut doc, n, index, field, mut css, mut loader, mut images, mut fonts, mut notes)
         }
     }
     // the boxes in front of the content
     let has_marker = style.display == .ListItem
-    let before = c.has_aspect(.Before)
+    // the text of a field has no boxes beside it
+    let before = c.has_aspect(.Before) && !holds_text(field)
     if has_marker {
         c.make_marker(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
     }
@@ -343,7 +351,7 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if node.space == .Html && !is_made(node.tag) && c.rules.any_after {
         c.collect(doc, css, n)
-        if c.has_aspect(.After) {
+        if c.has_aspect(.After) && !holds_text(field_of(doc, n)) {
             let index = c.styles.of_node[n.to_u64()]
             c.make_aspect(mut doc, n, index, .After, mut css, mut loader, mut images, mut fonts, mut notes)
         }
@@ -353,6 +361,9 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         if c.has_aspect(.FirstLine) {
             c.make_line(mut doc, n, mut css, mut loader, mut images, mut fonts, mut notes)
         }
+    }
+    if node.tag == TAG_BUTTON && node.space == .Html {
+        c.wrap_button(mut doc, n)
     }
     let i = c.counters.len()
     while i > 0 && c.counters[i - 1].owner == n {
@@ -427,9 +438,14 @@ pub fn Cascade.turn(mut c: Cascade, mut doc: Doc, n: u32, way: u8) {
             return
         }
     }
+    c.enclose(mut doc, n, first, TAG_TURNED, pair.to)
+}
+
+/// Puts the children of `n` from `first` on into a box that is made, with a tag of those that go to the end.
+pub fn Cascade.enclose(mut c: Cascade, mut doc: Doc, n: u32, first: u32, tag: u32, style: u32) {
     let last = doc.nodes[n.to_u64()].last
     let before = doc.nodes[first.to_u64()].prev
-    let made = c.make_node(mut doc, n, TAG_TURNED, pair.to)
+    let made = c.make_node(mut doc, n, tag, style)
     doc.nodes[last.to_u64()].next = 0
     doc.nodes[made.to_u64()].prev = before
     doc.nodes[made.to_u64()].first = first
@@ -588,13 +604,17 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
         .MeterGood => 11
         .MeterFair => 12
         .MeterPoor => 13
+        .Placeholder => 15
+        .Inner => 16
         _ => 4
     }
     if !itself {
         inline_ = c.own
     }
     let auto = if itself && node.b > 0 && same_letters(doc.attr(n, ATTR_DIR), "auto") { if runs_left(doc, n) { 2u32 } else { 1u32 } } else { 0u32 }
-    for k in [kind + 8 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang] {
+    // the look of a field stands on top of what rules say
+    let look = if itself { c.own } else { Span {} }
+    for k in [kind + 32 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang, look.from, look.to] {
         c.key.push(k)
     }
     for m in c.matches {
@@ -649,6 +669,9 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
                 c.applied.push(c.rules.decls[i.to_u64()])
             }
         }
+    }
+    for i in look.from..look.to {
+        c.applied.push(c.rules.decls[i.to_u64()])
     }
     let index = c.compute(mut doc, parent, from_browser, lang, auto, node.space == .Svg, node.parent == 0 && itself, itself, mut css, mut loader, mut images, mut fonts, mut notes)
     c.shared.add(c.key, Span { from: index, to: index })

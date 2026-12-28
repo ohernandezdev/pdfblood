@@ -61,6 +61,22 @@ pub struct Painter {
     drawings: u32 = 0
     /// Things that cannot be painted and were said.
     said: Vec<str> = []
+    /// Of a tagged PDF: the mark that is open, and where in the stream it and its content begin.
+    mark: Option<u32> = Option.None
+    /// It began inside the text object that is open.
+    mark_inside: bool = false
+    mark_from: u64 = 0
+    mark_to: u64 = 0
+    /// The next number for marked content in the stream that is being painted, and what its page or form has as `/StructParents`.
+    mark_id: u32 = 0
+    mark_key: u32 = 0
+    /// The key for the next form or annotation.
+    next_key: u32 = 0
+    pieces: Vec<TagPiece> = []
+    /// `mark_id`, `mark_key` and the number of pieces outside of the layers that are open.
+    marks_outside: Vec<(u32, u32, u64)> = []
+    /// What the next form has as `/StructParents`.
+    form_key: Option<u32> = Option.None
 }
 
 /// The contents of pages beyond so many bytes, some 70 pages full of text, are packed with less care: that takes half the time and
@@ -71,10 +87,11 @@ priv const LONG_LEVEL: u8 = 6
 /// Writes the document into `w`, all but the end of the file: returns the numbers of the catalog and of the information
 /// dictionary for `PdfWriter.finish`. `after_page` is called when a page is complete, so that a large file can leave the memory.
 pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, info: DocInfo, move w: pdfblood.PdfWriter, mut notes: Notes, after_page: (mut pdfblood.PdfWriter) -> ()) -> (pdfblood.PdfWriter, u32, u32) needs { std.sys.Fs } {
-    let p = Painter { w }
+    let p = Painter { w, next_key: pages.pages.len().to_u32() }
     for g in styles.grounds {
         p.blending = p.blending || g.blend != 0
     }
+    let tagged = pages.tags.list.len() > 0
     let tree = p.w.reserve()
     let numbers: Vec<u32> = []
     for _ in pages.pages {
@@ -91,6 +108,8 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         p.ink.transform(p.page_matrix)
         p.area = page.area
         p.area_matrix = p.page_matrix
+        p.mark_id = 0
+        p.mark_key = i.to_u32()
         let links: Vec<u8> = []
         let layers: Vec<LayerKept> = []
         for k in page.from.to_u64()..page.to.to_u64() {
@@ -99,6 +118,7 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         while layers.len() > 0 {
             p.end_layer(mut layers)
         }
+        p.end_mark()
         p.end_text()
         let content = p.w.reserve()
         contents += p.ink.out.len()
@@ -124,6 +144,13 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
             pdfblood.put(mut body, "/Annots[")
             body.push_bytes(links.view_of())
             pdfblood.put(mut body, "]")
+            if tagged {
+                // the keyboard goes from link to link as they are read
+                pdfblood.put(mut body, "/Tabs/S")
+            }
+        }
+        if p.mark_id > 0 {
+            pdfblood.put(mut body, "/StructParents $i")
         }
         pdfblood.put(mut body, ">>")
         p.w.add(numbers[i], body)
@@ -138,6 +165,8 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     pdfblood.put(mut body, "]>>")
     p.w.add(tree, body)
     let outline = p.write_outline(doc, styles, pages, numbers)
+    let structure = if tagged { write_tags(mut p.w, pages.tags, numbers, p.pieces) } else { 0 }
+    let metadata = if pages.tags.accessible { write_about(mut p.w, info, true) } else { 0 }
     let catalog = p.w.reserve()
     body.clear()
     pdfblood.put(mut body, "<</Type/Catalog/Pages")
@@ -153,6 +182,14 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
     if info.title.len() > 0 {
         // readers show the title in their window instead of the name of the file
         pdfblood.put(mut body, "/ViewerPreferences<</DisplayDocTitle true>>")
+    }
+    if structure != 0 {
+        pdfblood.put(mut body, "/MarkInfo<</Marked true>>/StructTreeRoot")
+        pdfblood.put_ref(mut body, structure)
+    }
+    if metadata != 0 {
+        pdfblood.put(mut body, "/Metadata")
+        pdfblood.put_ref(mut body, metadata)
     }
     pdfblood.put(mut body, ">>")
     p.w.add(catalog, body)
@@ -195,6 +232,13 @@ pub fn Painter.say(mut p: Painter, mut notes: Notes, text: str) {
 /// Paints item `k`.
 pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, k: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut layers: Vec<LayerKept>, mut notes: Notes) needs { std.sys.Fs } {
     let item = pages.items[k]
+    if pages.tags.list.len() > 0 {
+        if item is .Clip { .. } | .Layer { .. } | .Scale { .. } | .End {
+            p.end_mark()
+        } else if !(item is .Link { .. }) {
+            p.begin_mark(pages.marks[k], item is .Text { .. })
+        }
+    }
     if !(item is .Text { .. }) {
         p.end_text()
     }
@@ -223,7 +267,67 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
         }
         .End => p.end_layer(mut layers)
         .Bullet { rect, shape, color, node } => p.bullet(rect, shape, color)
-        .Link { rect, target, node } => p.link(pages, rect, target, numbers, k, mut links)
+        .Link { rect, target, node } => p.link(doc, styles, pages, rect, target, node, numbers, k, mut links)
+    }
+}
+
+/// What is painted from here on shows the tag `mark`, up to another one. A mark in which nothing is painted leaves nothing. That of `text`
+/// stands inside the text object, which then goes on from one mark to the next.
+pub fn Painter.begin_mark(mut p: Painter, mark: u32, text: bool) {
+    if p.mark is .Some(m) && m == mark {
+        return
+    }
+    p.end_mark()
+    if text {
+        p.begin_text()
+        p.open_mark(mark)
+        p.mark_inside = true
+    } else {
+        p.end_text()
+        p.open_mark(mark)
+    }
+}
+
+pub fn Painter.end_mark(mut p: Painter) {
+    if p.mark is .None {
+        return
+    }
+    if !p.mark_inside {
+        // the text object began inside the mark
+        p.end_text()
+    }
+    p.close_mark()
+}
+
+/// Ends a mark that stands inside of the text object.
+pub fn Painter.close_inside(mut p: Painter) {
+    if p.mark_inside {
+        p.close_mark()
+    }
+}
+
+pub fn Painter.open_mark(mut p: Painter, mark: u32) {
+    p.mark_from = p.ink.out.len()
+    pdfblood.put(mut p.ink.out, if mark == MARK_DECORATION { "/Artifact BMC\n" } else if mark == MARK_PAGE { "/Artifact<</Type/Pagination>>BDC\n" } else { "/P<</MCID ${p.mark_id}>>BDC\n" })
+    p.mark_to = p.ink.out.len()
+    p.mark = .Some(mark)
+    p.mark_inside = false
+}
+
+priv fn Painter.close_mark(mut p: Painter) {
+    let .Some(mark) = p.mark else { return }
+    p.mark = .None
+    p.mark_inside = false
+    if p.ink.out.len() == p.mark_to {
+        p.ink.out.truncate(p.mark_from)
+        return
+    }
+    p.ink.word("EMC")
+    if mark != MARK_DECORATION && mark != MARK_PAGE {
+        // the outermost of the layers that are open stands on the page, whose key is its number
+        let page = if p.marks_outside.len() > 0 { p.marks_outside[0].1 } else { p.mark_key }
+        p.pieces.push(TagPiece { tag: mark, page, id: p.mark_id, key: p.mark_key })
+        p.mark_id += 1
     }
 }
 
@@ -262,6 +366,10 @@ pub fn Painter.begin_layer(mut p: Painter, doc: Doc, styles: Styles, rect: Rect,
         p.waiting.push(outer)
         // the form counts from its own origin
         p.page_matrix = pdfblood.Matrix.identity()
+        p.marks_outside.push((p.mark_id, p.mark_key, p.pieces.len()))
+        p.mark_id = 0
+        p.mark_key = p.next_key
+        p.next_key += 1
     }
     layers.push(LayerKept { opacity: g.opacity, blend: g.blend, group: g.is_group(), matrix: outside })
 }
@@ -274,7 +382,20 @@ pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
     let layer = layers[layers.len() - 1]
     layers.truncate(layers.len() - 1)
     if layer.group && p.waiting.len() > 0 {
+        p.form_key = if p.mark_id > 0 { .Some(p.mark_key) } else { .None }
         let form = p.form(std.mem.take(mut p.ink.out), true)
+        let outside = p.marks_outside.len()
+        if outside > 0 {
+            let (id, key, count) = p.marks_outside[outside - 1]
+            p.marks_outside.truncate(outside - 1)
+            for i in count..p.pieces.len() {
+                if p.pieces[i].key == p.mark_key {
+                    p.pieces[i].stream = form
+                }
+            }
+            p.mark_id = id
+            p.mark_key = key
+        }
         p.ink = p.waiting.pop() ?? Ink {}
         p.alpha(layer.opacity, layer.opacity)
         p.blend(layer.blend)
@@ -295,6 +416,10 @@ pub fn Painter.form(mut p: Painter, content: Vec<u8>, group: bool) -> u32 {
     pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]")
     if group {
         pdfblood.put(mut entries, if p.blending { "/Group<</S/Transparency/CS/DeviceRGB/I true>>" } else { "/Group<</S/Transparency/CS/DeviceRGB>>" })
+    }
+    if p.form_key is .Some(key) {
+        pdfblood.put(mut entries, "/StructParents $key")
+        p.form_key = .None
     }
     pdfblood.put(mut entries, "/Resources")
     p.ink.resources(mut entries)
@@ -414,7 +539,7 @@ priv fn put_place(mut out: Vec<u8>, pages: Pages, numbers: Vec<u32>, spot: Spot)
     pdfblood.put(mut out, " 0]")
 }
 
-pub fn Painter.link(mut p: Painter, pages: Pages, rect: Rect, target: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
+pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect: Rect, target: u32, node: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
     let t = pages.targets[target.to_u64()]
     let page: u64 = 0
     while page + 1 < pages.pages.len() && item >= pages.pages[page].to.to_u64() {
@@ -444,8 +569,25 @@ pub fn Painter.link(mut p: Painter, pages: Pages, rect: Rect, target: u32, numbe
         pdfblood.put(mut body, "/Dest")
         put_place(mut body, pages, numbers, spot)
     }
-    pdfblood.put(mut body, ">>")
+    if pages.tags.accessible && pages.marks[item] == 0 {
+        // one that readers are not to see cannot be there for the keyboard either
+        return
+    }
     let num = p.w.reserve()
+    if pages.tags.list.len() > 0 {
+        let tag = pages.marks[item]
+        if tag != 0 {
+            // what a reader says of the link when it does not read what stands there
+            let of = pages.tags.list[tag.to_u64()]
+            let said = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, of.node) }
+            pdfblood.put(mut body, "/Contents")
+            pdfblood.put_text(mut body, if said.len() > 0 { said } else { t.url.clone() })
+            pdfblood.put(mut body, "/StructParent ${p.next_key}")
+            p.pieces.push(TagPiece { tag, page: page.to_u32(), id: num, key: p.next_key, annotation: true })
+            p.next_key += 1
+        }
+    }
+    pdfblood.put(mut body, ">>")
     p.w.add(num, body)
     pdfblood.put_ref(mut links, num)
 }

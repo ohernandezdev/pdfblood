@@ -13,7 +13,13 @@ pub struct Put {
     order: u8 = 2
     /// The next page or the one before shows the rest of it.
     shared: bool = false
+    /// ASIDE_... when it is painted once more, or belongs to the page.
+    aside: u8 = 0
 }
+
+/// What is painted has been there before, as a repeated head; or it belongs to the page, as margin boxes do.
+pub const ASIDE_AGAIN: u8 = 1
+pub const ASIDE_PAGE: u8 = 2
 
 /// A clip or a layer that items lie in.
 @derive(Copy)
@@ -104,6 +110,8 @@ pub struct PagePainter {
     order: u8 = 2
     /// `Put.shared` of what is painted now.
     shared: bool = false
+    /// `Put.aside` of what is painted now.
+    aside: u8 = 0
     beside: Beyond = Beyond {}
     below: Beyond = Beyond {}
 }
@@ -183,7 +191,7 @@ pub fn PagePainter.put(mut p: PagePainter, page: u64, wrap: u32, item: Item) {
     if p.open[page] != wrap {
         p.turn(page, wrap)
     }
-    p.puts.push(Put { page: page.to_u32(), item, order: p.order, shared: p.shared })
+    p.puts.push(Put { page: page.to_u32(), item, order: p.order, shared: p.shared, aside: p.aside })
 }
 
 /// Whether what is in the fragment `f`, which lies at `y`, is all in one piece and yet on more than one page.
@@ -547,8 +555,11 @@ pub fn Layout.paint_later(mut l: Layout, mut p: PagePainter, s: Styles, x: Later
     for i in 0..l.page_count {
         let _ = l.origin(mut p, s, i)
         p.page = i.to_i64()
+        // it is read once
+        p.aside = if i > 0 { ASIDE_PAGE } else { 0 }
         l.paint_context(mut p, s, x.frag, at, real)
     }
+    p.aside = 0
     p.page = old
 }
 
@@ -701,10 +712,13 @@ pub fn Layout.paint_kids(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
                 l.paint_kids(mut p, s, c, place, phase)
             }
             .Again => {
+                let old = p.aside
+                p.aside = std.num.max(old, ASIDE_AGAIN)
                 if phase == .Boxes {
                     l.paint_own(mut p, s, l.frags[c.a.to_u64()], Where { cut: NO_CUT, ..place })
                 }
                 l.paint_kids(mut p, s, c, Where { cut: NO_CUT, ..place }, phase)
+                p.aside = old
             }
             .Line => {
                 if phase != .Boxes {
@@ -822,7 +836,7 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
     }
     l.judge(mut p, s, frag, at, first, last)
     let w = p.wraps[at.wrap.to_u64()]
-    if at.y >= w.y1 || at.y + frag.h <= w.y0 || at.x >= w.x1 || at.x + frag.w.to_f64() <= w.x0 {
+    if at.y >= w.y1 || at.y + frag.h <= w.y0 || at.x >= w.x1 || at.x + frag.w.to_f64() <= w.x0 && (frag.w > 0.0 || !l.tagging) {
         // cut off as a whole: a reader would find words that nobody sees
         return
     }
@@ -830,7 +844,12 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
     let none: (u32, u32, u32) = (0, 0, 0)
     let (n, a, b) = if style.hidden { none } else { l.final_glyphs(frag) }
     p.shared = last > first
+    let aside = p.aside
     for page in first..last + 1 {
+        if page > first {
+            // the rest of a line on the edge of a page has been read with its first part
+            p.aside = std.num.max(aside, ASIDE_AGAIN)
+        }
         let o = l.origin(mut p, s, page)
         let base = if p.page >= 0 { 0.0 } else { o.top }
         let x = at.x + o.x
@@ -855,6 +874,7 @@ pub fn Layout.paint_text(mut l: Layout, mut p: PagePainter, s: Styles, frag: Fra
         }
     }
     p.shared = false
+    p.aside = aside
 }
 
 /// Makes room for what becomes of each glyph.
@@ -1624,9 +1644,16 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles, mut not
     }
     let place = starts.clone()
     l.out.items = Vec.filled(p.puts.len(), Item.End)
+    let tagged = l.maker.tags.list.len() > 0
+    if tagged {
+        l.out.marks = Vec.filled(p.puts.len(), MARK_DECORATION)
+    }
     for x in p.puts {
         let at = x.page.to_u64() * 3 + x.order.to_u64()
         l.out.items[place[at].to_u64()] = x.item
+        if tagged {
+            l.out.marks[place[at].to_u64()] = l.maker.mark_of(x)
+        }
         place[at] += 1
     }
     for i in 0..pages {
@@ -1634,6 +1661,32 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles, mut not
         let style = s.page_style(sheet.name, i + 1, sheet.blank)
         let area = Rect { x: style.margin[LEFT], y: style.margin[TOP], w: style.width - style.margin[LEFT] - style.margin[RIGHT], h: style.height - style.margin[TOP] - style.margin[BOTTOM] }
         l.out.pages.push(Page { width: style.width, height: style.height, from: starts[i * 3], to: starts[i * 3 + 3], area })
+    }
+    l.out.tags = std.mem.replace(mut l.maker.tags, Tags {})
+}
+
+/// Which tag an item shows.
+priv fn TagMaker.mark_of(m: TagMaker, x: Put) -> u32 {
+    if x.item is .Link { node, .. } {
+        return m.links[node.to_u64()]
+    }
+    if x.aside == ASIDE_PAGE && !(x.item is .Clip { .. } | .Layer { .. } | .Scale { .. } | .End) {
+        return MARK_PAGE
+    }
+    if x.aside != 0 {
+        return MARK_DECORATION
+    }
+    match x.item {
+        .Text { node, .. } => m.content[node.to_u64()]
+        .Image { node, .. } => m.content[node.to_u64()]
+        .Svg { node, .. } => m.content[node.to_u64()]
+        .Bullet { node, .. } => m.content[node.to_u64()]
+        // whether a field is ticked, and how far a slider is, stands in its background
+        .Box { node, .. } => {
+            let tag = m.content[node.to_u64()]
+            if tag != 0 && m.tags.list[m.tags.list[tag.to_u64()].parent.to_u64()].role == .Field { tag } else { MARK_DECORATION }
+        }
+        _ => MARK_DECORATION
     }
 }
 
