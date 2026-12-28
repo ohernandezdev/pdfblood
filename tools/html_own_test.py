@@ -43,6 +43,7 @@ WANT = {
     "writer-export": ["Agreement", "Page two"],
     "gdocs-export": ["Meeting notes", "\u25cf", "1. "],
     "faded": ["plain faded red more under link", "half same quarter"],
+    "capitals": ["İSTANBUL İLİNE ILIK İÇECEK", "ısparta izmir", "İstanbul", "İSTİQLAL", "ΑΝΘΡΩΠΟΣ ΜΑΪΟΥ ΡΟΛΟΪ Ή ΑΛΛΟ", "οδος σοφος", "IJs Bij Het IJsselmeer", "STRASSE", "საქართველო", "İKİ AND I"],
     "vertical-heads": ["Vertical head", "Flex item", "end"],
 }
 
