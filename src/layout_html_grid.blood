@@ -156,6 +156,19 @@ priv fn line_number(l: GridLine, count: i64) -> Option<i64> {
     }
 }
 
+/// Where an item of some size was placed last in a dense grid; `column` is the one it asked for, or -1.
+@derive(Copy)
+priv struct Found {
+    column: i64
+    high: u64
+    wide: u64
+    r: u64
+    c: u64
+}
+
+/// So many sizes are remembered.
+priv const MOST_FOUND: u64 = 32
+
 /// Which cells are taken; `across` cells in each line of the flow.
 priv struct Taken {
     across: u64
@@ -296,6 +309,7 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
     let c: u64 = 0
     // no line before this one has a free cell
     let full: u64 = 0
+    let found: Vec<Found> = []
     for i in 0..items.len() {
         if majors[i] is .Some(_) {
             continue
@@ -308,6 +322,14 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
             }
             r = full
             c = 0
+            // cells are never given back: an item finds nothing above the place that one no larger got before
+            let column_asked = if minors[i] is .Some(b) { b - first_minor } else { -1 }
+            for x in found {
+                if x.column == column_asked && x.high <= high && x.wide <= wide && (x.r > r || x.r == r && x.c > c) {
+                    r = x.r
+                    c = x.c
+                }
+            }
         }
         if minors[i] is .Some(b) {
             let col = (b - first_minor).to_u64()
@@ -330,6 +352,22 @@ priv fn place_items(s: Styles, l: Layout, it: ItemStyle, mut items: Vec<GridItem
         at_major[i] = r.to_i64()
         at_minor[i] = c.to_i64()
         taken.take(r, c, high, wide)
+        if it.dense {
+            let mine = Found { column: if minors[i] is .Some(b) { b - first_minor } else { -1 }, high, wide, r, c }
+            let known = false
+            for k in 0..found.len() {
+                if found[k].column == mine.column && found[k].high == high && found[k].wide == wide {
+                    found[k] = mine
+                    known = true
+                }
+            }
+            if !known {
+                if found.len() == MOST_FOUND {
+                    found.truncate(MOST_FOUND - 1)
+                }
+                found.push(mine)
+            }
+        }
     }
     let end_major = last_major - first_major
     for i in 0..items.len() {
@@ -933,7 +971,7 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         c = l.boxes[c.to_u64()].next
     }
     let h = content_h + frame.down()
-    let broken = ask.paged && (l.any_broken(mark) || ask.y + h > l.page_end(s, ask.y, 0) + CLOSE)
+    let broken = l.goes_over(s, ask, mark, h)
     l.close(mark, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: b, w: w.to_f32(), h, base: base.to_f32(), base_last: base.to_f32() })
 }
 
