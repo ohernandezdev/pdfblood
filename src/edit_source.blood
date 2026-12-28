@@ -28,6 +28,8 @@ pub struct Source {
     knows_places: bool = false
     /// The form fields and tags of the document, and whether it had been scanned when it was opened.
     tagged: bool = false
+    /// The part of PDF/A that the document says it follows; 0 for none.
+    archive_part: u8 = 0
     signed: bool = false
     scanned: bool = false
     /// How often it has been put into the new file already.
@@ -54,6 +56,7 @@ pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, ane
     s.work = s.doc.work_left
     let catalog = s.doc.catalog()
     s.tagged = s.doc.objs.dict_of(s.doc.get(catalog, "StructTreeRoot")) != 0
+    s.archive_part = s.doc.archive_part()
     s.base = Vec.filled(s.doc.xref.len(), 0u32)
     s.is_tree = Vec.filled(s.base.len(), false)
     for num in s.tree.nodes {
@@ -69,6 +72,49 @@ pub fn open_source(move data: Vec<u8>, password: Option<Vec<u8>>, name: str, ane
     }
     s.find_fields()
     s
+}
+
+/// The version of the document, or 1.`least` when that is higher.
+pub fn Source.version(mut s: Source, least: u8) -> (u8, u8) {
+    let d: [u8] = s.doc.data.view_of()
+    let major: u8 = 1
+    let minor = least
+    let at = std.bytes.find(d, 0, std.num.min(d.len(), 1024), b"%PDF-")
+    let named = s.doc.get(s.doc.catalog(), "Version")
+    let own: Vec<u8> = []
+    if at + 8 <= d.len() {
+        own.push_bytes(d[at + 5..at + 8])
+    }
+    for text in [own, s.doc.objs.bytes(named).to_vec()] {
+        if text.len() >= 3 && text[0] >= '1' && text[0] <= '2' && text[1] == '.' && is_digit(text[2]) {
+            let a = text[0] - '0'
+            let b = text[2] - '0'
+            if a > major || (a == major && b > minor) {
+                major = a
+                minor = b
+            }
+        }
+    }
+    (major, minor)
+}
+
+/// Metadata longer than this is not searched.
+const MOST_METADATA: u64 = 4_194_304
+
+/// Which part of PDF/A (ISO 19005) the metadata claims, as `pdfaid:part="1"` or `<pdfaid:part>1</pdfaid:part>`.
+priv fn Document.archive_part(mut doc: Document) -> u8 {
+    let metadata = doc.get(doc.catalog(), "Metadata")
+    if doc.objs.kind(metadata) != .Stream {
+        return 0
+    }
+    let text = doc.decode_stream(metadata, MOST_METADATA).data
+    let at = std.bytes.find(text.view_of(), 0, text.len(), b"pdfaid:part")
+    for i in at..std.num.min(at + 20, text.len()) {
+        if is_digit(text[i]) {
+            return text[i] - '0'
+        }
+    }
+    0
 }
 
 /// The annotations of a page, resolved, with the number of each; 0 for one that stands in the list itself.

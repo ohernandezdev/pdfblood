@@ -285,30 +285,6 @@ priv fn Outcome.note(mut r: Outcome, job: Job, text: str) {
     r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
 }
 
-/// The first line of the file says at least this version; object streams came with 1.5.
-priv fn version_of(mut s: Source) -> (u8, u8) {
-    let d: [u8] = s.doc.data.view_of()
-    let major: u8 = 1
-    let minor: u8 = 5
-    let at = std.bytes.find(d, 0, std.num.min(d.len(), 1024), b"%PDF-")
-    let named = s.doc.get(s.doc.catalog(), "Version")
-    let own: Vec<u8> = []
-    if at + 8 <= d.len() {
-        own.push_bytes(d[at + 5..at + 8])
-    }
-    for text in [own, s.doc.objs.bytes(named).to_vec()] {
-        if text.len() >= 3 && text[0] >= '1' && text[0] <= '2' && text[1] == '.' && is_digit(text[2]) {
-            let a = text[0] - '0'
-            let b = text[2] - '0'
-            if a > major || (a == major && b > minor) {
-                major = a
-                minor = b
-            }
-        }
-    }
-    (major, minor)
-}
-
 /// Splits pages with repetitions into rounds without: a document that gives a page twice is put in twice.
 priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
     let out: Vec<(Vec<Pick>, Vec<u64>)> = []
@@ -380,7 +356,7 @@ priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: 
             .Err(e) => fail setback(p.inputs[i].name, e)
         }
         let parts = rounds(list, place)
-        a.needs_version(version_of(mut s))
+        a.prepare_for(mut s)
         a.parts += parts.len() - 1
         for part in parts {
             a.add(mut s, part.0, part.1, mut file)
@@ -476,6 +452,9 @@ priv fn Outcome.tell(mut r: Outcome, a: Assembly, named: bool) {
     if d.threads {
         gone.push("the article threads, which lead through the whole document")
     }
+    if d.intents {
+        gone.push("the colour profile for printing, which is for the whole document (pages keeps it)")
+    }
     for what in gone {
         r.note(nobody, "left out: $what")
     }
@@ -545,14 +524,13 @@ priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec
     let whole = Dropped {}
     let told: Vec<Told> = []
     let links: u64 = 0
-    let version = version_of(mut s)
     for i in 0..parts.len() {
         let made = try OutputFile.create(places[i])
         match move made {
             .Ok(f) => {
                 let file = f
                 let a = Assembly.new(.Part, 1, p.seed())
-                a.needs_version(version)
+                a.prepare_for(mut s)
                 let picks: Vec<Pick> = []
                 let order: Vec<u64> = []
                 for page in parts[i].pages {
@@ -577,7 +555,7 @@ priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec
                 a.sum_up(mut whole, mut told)
                 links += a.lost_links
                 if i + 1 == parts.len() {
-                    a.dropped = Dropped { attachments: whole.attachments, scripts: whole.scripts, tags: whole.tags, xfa: whole.xfa, threads: whole.threads }
+                    a.dropped = Dropped { attachments: whole.attachments, scripts: whole.scripts, tags: whole.tags, xfa: whole.xfa, threads: whole.threads, intents: whole.intents }
                     a.told = std.mem.take(mut told)
                     if links > 0 {
                         a.tell(s.name, false, if links == 1 { "1 link to a page in another part leads nowhere now" } else { "$links links to pages in other parts lead nowhere now" })
@@ -614,6 +592,7 @@ priv fn Assembly.sum_up(a: Assembly, mut all: Dropped, mut told: Vec<Told>) {
     all.tags = all.tags || a.dropped.tags
     all.xfa = all.xfa || a.dropped.xfa
     all.threads = all.threads || a.dropped.threads
+    all.intents = all.intents || a.dropped.intents
 }
 
 /// Says which file a part went to.

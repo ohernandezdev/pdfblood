@@ -35,6 +35,7 @@ pub struct Dropped {
     tags: bool = false
     xfa: bool = false
     threads: bool = false
+    intents: bool = false
 }
 
 /// Something to say about a document: `lost` when part of it is missing.
@@ -48,6 +49,8 @@ pub struct Assembly {
     w: PdfWriter
     purpose: Purpose
     version: (u8, u8)
+    packed: bool = true
+    archival: bool = false
     /// It is not the one of the first line.
     raised: bool = false
     /// How many documents are put in, counting one that comes twice as two.
@@ -86,9 +89,18 @@ pub fn Assembly.new(purpose: Purpose, parts: u64, seed: u64) -> Assembly {
     Assembly { w: PdfWriter.new(PdfWriterOptions { minor: 5 }), version: (1, 5), purpose, parts, names: NameLists { seed } }
 }
 
-/// Notes the version of a document. The first line of the file says that of the first one, the catalog a later one.
-pub fn Assembly.needs_version(mut a: Assembly, version: (u8, u8)) {
+/// Notes the version of a document and whether it is a PDF/A. The first line of the file says the version of the first one,
+/// the catalog a later one.
+pub fn Assembly.prepare_for(mut a: Assembly, mut s: Source) {
     let own = (a.w.options.major, a.w.options.minor)
+    if a.pages.len() == 0 {
+        a.archival = s.archive_part > 0
+        // the first part of PDF/A knows no object streams
+        a.w.options.packed = s.archive_part != 1
+        a.packed = a.w.options.packed
+    }
+    s.c.archival = a.archival
+    let version = s.version(if a.packed { 5 } else { 4 })
     if a.pages.len() == 0 {
         a.w.set_version(version.0, version.1)
         a.version = version
@@ -349,6 +361,11 @@ priv fn Assembly.add_settings(mut a: Assembly, mut s: Source, whole: bool) {
         a.metadata = true
         for key in (if whole && a.parts == 1 { "$SETTINGS $OWN_SETTINGS" } else { SETTINGS }).split(" ") {
             let value = s.doc.objs.lookup(catalog, key)
+            // the profile of a printing press is often larger than the page; PDF/A needs one
+            if key == "OutputIntents" && a.purpose == .Part && !whole && !a.archival {
+                a.dropped.intents = s.doc.objs.array_len(s.doc.resolve(value)) > 0
+                continue
+            }
             if !s.doc.objs.is_null(s.doc.resolve(value)) {
                 put_key(mut a.catalog, key)
                 s.c.value(mut a.w, mut s.doc, value, mut a.catalog)
