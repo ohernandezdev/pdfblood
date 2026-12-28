@@ -514,7 +514,8 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
   margins of about a centimetre.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
-**Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. `--allow DIR` lets in one
+**Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
+works everywhere. `--allow DIR` lets in one
 more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
 refused and named: other folders, links that lead out of the folder, and the network, which is never used. The output never takes the
 place of a file that the page uses, not even with `--force`.
@@ -542,7 +543,8 @@ installed fonts decide how a page without `@font-face` looks, so set `PDFBLOOD_F
 the same on every computer.
 
 `serif`, `sans-serif` and `monospace` are the fonts that Chrome takes: Times New Roman and Arial, or fonts of the same widths, and on Linux for
-`monospace` the one that the rules of fontconfig name; on a Mac Times, Helvetica and Menlo.
+`monospace` the one that the rules of fontconfig name; on a Mac Times, Helvetica and Menlo; on Windows Times New Roman, Arial and Consolas.
+Installed fonts are those of all users and those that you installed for yourself.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
   Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or

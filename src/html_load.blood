@@ -77,7 +77,7 @@ priv fn has_scheme(url: [u8]) -> bool {
     false
 }
 
-/// An address without blanks at its ends and line feeds inside.
+/// An address without blanks at its ends and line feeds inside. A backslash is a slash, as in browsers, but not in `data:`.
 priv fn clean_address(url: [u8]) -> Vec<u8> {
     let a: u64 = 0
     let b = url.len()
@@ -93,7 +93,46 @@ priv fn clean_address(url: [u8]) -> Vec<u8> {
             out.push(c)
         }
     }
+    if !starts_with_letters(out, "data:") {
+        for i in 0..out.len() {
+            if out[i] == '\\' {
+                out[i] = '/'
+            }
+        }
+    }
     out
+}
+
+/// The part of an address of a file that is its path; none when it names another computer, which would be asked over the network.
+priv fn file_part(url: [u8]) -> Option<Vec<u8>> {
+    if !starts_with_letters(url, "file:") {
+        return .Some(url.to_vec())
+    }
+    if !(url.len() > 6 && url[5] == '/' && url[6] == '/') {
+        return .Some(url[5..].to_vec())
+    }
+    let end = std.bytes.find_byte(url, 7, url.len(), '/')
+    if end > 7 && !same_letters(url[7..end], "localhost") {
+        return .None
+    }
+    .Some(url[end..].to_vec())
+}
+
+/// Where a path from a page leads whose relative ones begin in `folder`. On Windows a path can begin with a drive, and one that
+/// begins with two slashes of either kind is on another computer or a device: none, and nobody may even ask whether it is there.
+priv fn place_of(flavor: std.path.PathFlavor, folder: str, path: str) -> Option<str> {
+    if !(flavor is .Windows) {
+        return .Some(std.path.join(folder, path))
+    }
+    let d: [u8] = path
+    let slash: fn(u8) -> bool = { c => c == '/' || c == '\\' }
+    // file:///C:/x
+    let from: u64 = if d.len() > 2 && slash(d[0]) && is_letter(d[1]) && d[2] == ':' { 1 } else { 0 }
+    if from == 0 && d.len() > 1 && slash(d[0]) && slash(d[1]) {
+        return .None
+    }
+    let rest: str = path[from..].clone()
+    .Some(std.path.join_in(flavor, folder, rest))
 }
 
 priv fn unescaped(text: [u8]) -> Vec<u8> {
@@ -132,13 +171,16 @@ priv fn base64_bytes(text: [u8]) -> Vec<u8> {
 pub fn Loader.set_base(mut l: Loader, address: [u8]) needs { std.sys.Fs } {
     let url = clean_address(address)
     if starts_with_letters(url, "file:") || !has_scheme(url) && !(url.len() > 1 && url[0] == '/' && url[1] == '/') {
-        let text = std.text.from_utf8_lossy(unescaped(if starts_with_letters(url, "file://") { url.view_of()[7..] } else { url.view_of() }))
-        // up to the last slash it is a folder
-        let whole = std.path.join(l.list[0].folder, text)
-        l.list[0].folder = if text.ends_with("/") { whole } else { std.path.parent_in(std.path.host_flavor(), whole) ?? whole }
-    } else {
-        l.remote = true
+        if file_part(url) is .Some(part) {
+            let text = std.text.from_utf8_lossy(unescaped(part))
+            // up to the last slash it is a folder
+            if place_of(std.path.host_flavor(), l.list[0].folder, text) is .Some(whole) {
+                l.list[0].folder = if text.ends_with("/") { whole.clone() } else { std.path.parent_in(std.path.host_flavor(), whole) ?? whole }
+                return
+            }
+        }
     }
+    l.remote = true
 }
 
 /// The most characters of an address in a message; of a longer one the middle is left out.
@@ -197,20 +239,12 @@ priv fn Loader.find(mut l: Loader, address: [u8], base: u32, loss: NoteKind, fil
             notes.add(loss, "$shown was not loaded: a picture in SVG cannot name other files", file, line)
             return 0
         }
-        let path: Vec<u8> = []
         let v = url.view_of()
-        if starts_with_letters(v, "file:") {
-            let from: u64 = 5
-            if v.len() > 7 && v[5] == '/' && v[6] == '/' {
-                // the name of a host, mostly empty
-                from = std.bytes.find_byte(v, 7, v.len(), '/')
-            }
-            path = v[from..].to_vec()
-        } else if has_scheme(v) || v.len() > 1 && v[0] == '/' && v[1] == '/' || l.remote && base == 0 {
+        let far = !starts_with_letters(v, "file:") && (has_scheme(v) || v.len() > 1 && v[0] == '/' && v[1] == '/' || l.remote && base == 0)
+        let part: Option<Vec<u8>> = if far { .None } else { file_part(v) }
+        let .Some(path) = part else {
             notes.add(loss, "$shown was not loaded: there is no access to the network", file, line)
             return 0
-        } else {
-            path = url.clone()
         }
         // a question or a place in the file is not part of its name
         let end = std.bytes.find_byte2(path, 0, path.len(), '?', '#')
@@ -219,7 +253,10 @@ priv fn Loader.find(mut l: Loader, address: [u8], base: u32, loss: NoteKind, fil
         if name.len() == 0 {
             return 0
         }
-        let whole = std.path.join(l.list[base.to_u64()].folder, name)
+        let .Some(whole) = place_of(std.path.host_flavor(), l.list[base.to_u64()].folder, name) else {
+            notes.add(loss, "$shown was not loaded: there is no access to the network", file, line)
+            return 0
+        }
         let real = try std.path.resolve(whole)
         match real {
             .Err(_) => {
@@ -304,6 +341,18 @@ priv fn data_resource(url: [u8]) -> Resource {
     let end = std.bytes.find_byte(head, 0, head.len(), ';')
     let plain = unescaped(body)
     Resource { name: "a data: address", media: std.text.from_utf8_lossy(head[0..end]), bytes: if base64 { base64_bytes(plain) } else { plain } }
+}
+
+test "paths on Windows" {
+    let at: fn(str) -> str = { p => place_of(.Windows, "C:\\page", p) ?? "none" }
+    assert at("img/a.png") == "C:\\page\\img/a.png" && at("C:/x/a.png") == "C:/x/a.png" && at("/C:/x/a.png") == "C:/x/a.png" && at("/x/a.png") == "C:/x/a.png"
+    for far in ["//server/share/a.png", "\\\\server\\share\\a.png", "/\\server/share/a.png", "//./pipe/x", "\\\\?\\C:\\x", "//?/UNC/server/x"] {
+        assert at(far) == "none"
+    }
+    assert place_of(.Posix, "/page", "a\\b") == .Some("/page/a\\b")
+    let part: fn(str) -> str = { a => std.text.from_utf8_lossy(file_part(std.bytes.of_str(a)) ?? b"none".to_vec()) }
+    assert part("file:///C:/x") == "/C:/x" && part("FILE://localhost/x") == "/x" && part("file:x") == "x" && part("file://server/share/x") == "none" && part("a/b") == "a/b"
+    assert clean_address(std.bytes.of_str(" img\\a.png\n")).view_of().eq("img/a.png") && clean_address(std.bytes.of_str("data:,a\\b")).view_of().eq("data:,a\\b")
 }
 
 test "data addresses" {
