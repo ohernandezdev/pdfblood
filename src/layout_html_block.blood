@@ -368,7 +368,30 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
         if own == .Avoid {
             out = .Avoid
         }
-        if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
+        if box.kind == .Flex && box.flags & (LAY_FLOAT | LAY_OUT) == 0 {
+            // items beside each other begin and end together, so what any of them asks for holds for the row
+            let it = s.item(st)
+            if it.direction is .Row | .RowReverse {
+                let whole = it.wrap == .NoWrap
+                let c = box.first
+                while c != 0 {
+                    // of a row in several lines, only the lowest is known: after it is laid out
+                    let flags = l.boxes[c.to_u64()].flags
+                    if flags & LAY_OUT == 0 && (whole || !before && flags & LAY_LAST_LINE != 0) {
+                        let one = s.list[l.boxes[c.to_u64()].style.to_u64()]
+                        let asks = if before { one.break_before } else { one.break_after }
+                        if asks is .Page | .Left | .Right {
+                            return asks
+                        }
+                        if asks == .Avoid {
+                            out = .Avoid
+                        }
+                    }
+                    c = l.boxes[c.to_u64()].next
+                }
+                break
+            }
+        } else if !(box.kind is .Block | .Table | .Group) || box.flags & (LAY_FLOAT | LAY_OUT) != 0 {
             break
         }
         let next: u32 = 0
@@ -550,6 +573,14 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     }
     if box.extra != 0 && box.kind == .Block {
         l.put_marker(s, b, box.extra, frame, frame.left() + room, state)
+        // it is read before the text of its item, though it is placed by its first line
+        let last = l.stack[l.stack.len() - 1]
+        let k = l.stack.len() - 1
+        while k > mark {
+            l.stack[k] = l.stack[k - 1]
+            k -= 1
+        }
+        l.stack[mark] = last
         h = std.f64.max(h, if is_set(asked) { 0.0 } else { l.marker_line(s, b, frame, state) })
     }
     let out = BlockOut {}
