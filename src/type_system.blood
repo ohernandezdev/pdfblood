@@ -1,0 +1,171 @@
+// What the system means by `monospace` and the other kinds of families, as the browsers that people use have it: on Linux
+// Chrome asks fontconfig for `monospace`, on a Mac it takes Times, Helvetica and Menlo.
+namespace pdfblood.fonts
+
+/// Where the rules of fontconfig are, and nothing on other systems or when only one folder of fonts counts.
+pub fn font_rules() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if !(std.os.target() is .Linux) || (std.sys.Env.var("PDFBLOOD_FONTS") ?? "").len() > 0 {
+        return out
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    out.push("/etc/fonts/conf.d")
+    out.push("/etc/fonts/local.conf")
+    if config.len() > 0 || home.len() > 0 {
+        let own = std.path.join(if config.len() > 0 { config } else { std.path.join(home, ".config") }, "fontconfig")
+        out.push(std.path.join(own, "conf.d"))
+        out.push(std.path.join(own, "fonts.conf"))
+    }
+    out
+}
+
+/// The families that the system puts in the place of a kind, best first, by their plain names.
+pub fn system_families(kind: str, rules: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if std.os.target() is .MacOs {
+        if kind == "serif" {
+            out.push("times")
+        } else if kind == "sansserif" {
+            out.push("helvetica")
+        } else if kind == "monospace" {
+            out.push("menlo")
+        }
+        return out
+    }
+    // for the other two Chrome has names of its own, which are the first of ours too
+    if kind != "monospace" || rules.len() == 0 {
+        return out
+    }
+    let first: Vec<str> = []
+    let own = false
+    for name in rule_files(rules[0]) {
+        if !own && name >= "50-user.conf" {
+            // those of the user come at this place, then the ones of the computer
+            own = true
+            if rules.len() > 3 {
+                for n in rule_files(rules[2]) {
+                    read_rules(std.path.join(rules[2], n), kind, mut first, mut out)
+                }
+                read_rules(rules[3], kind, mut first, mut out)
+            }
+            read_rules(rules[1], kind, mut first, mut out)
+        }
+        read_rules(std.path.join(rules[0], name), kind, mut first, mut out)
+    }
+    first.append_cloned(out)
+    first
+}
+
+/// The files with rules in a folder, in the order in which they count.
+priv fn rule_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Ok(entries) = try std.sys.Fs.list(folder) else { return out }
+    for e in entries {
+        if e.name.ends_with(".conf") && e.name.len() > 0 && e.name.byte(0) >= '0' && e.name.byte(0) <= '9' {
+            out.push(e.name.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Files of rules are small; one that is not is not read.
+const MOST_RULES: u64 = 1_000_000
+
+priv fn read_rules(path: str, kind: str, mut first: Vec<str>, mut out: Vec<str>) needs { std.sys.Fs } {
+    let .Ok(d) = try std.sys.Fs.read(path) else { return }
+    if d.len() <= MOST_RULES && std.bytes.find(d, 0, d.len(), kind) < d.len() {
+        take_rules(d, kind, mut first, mut out)
+    }
+}
+
+/// Reads `<alias>` with `<prefer>`, and `<match>` with one test for the family and an edit of it. Other rules depend on what else is
+/// asked for, such as a language, and do not count here. `first` takes what stands before everything else.
+priv fn take_rules(d: [u8], kind: str, mut first: Vec<str>, mut out: Vec<str>) {
+    let names: Vec<str> = []
+    let ours = false
+    let tests: u64 = 0
+    let mode: u8 = 0
+    // 1 inside `<prefer>`, 2 inside a test, 3 inside an edit of the family, 4 inside another list or edit
+    let place: u8 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let open = std.bytes.find_byte(d, i, d.len(), '<')
+        if open == d.len() {
+            break
+        }
+        if std.bytes.starts_with(d[open..], "<!--") {
+            i = std.num.min(std.bytes.find(d, open + 4, d.len(), "-->") + 3, d.len())
+            continue
+        }
+        let close = std.bytes.find_byte(d, open, d.len(), '>')
+        let tag = d[open + 1..close]
+        i = std.num.min(close + 1, d.len())
+        if is_named(tag, "alias") || is_named(tag, "match") {
+            names.clear()
+            ours = false
+            tests = 0
+            mode = 0
+            place = 0
+        } else if is_named(tag, "prefer") {
+            place = 1
+        } else if is_named(tag, "accept") || is_named(tag, "default") {
+            place = 4
+        } else if is_named(tag, "test") {
+            tests += 1
+            place = if holds(tag, "\"family\"") && !holds(tag, "not_eq") { 2 } else { 4 }
+        } else if is_named(tag, "edit") {
+            place = 4
+            if holds(tag, "\"family\"") {
+                place = 3
+                mode = if holds(tag, "\"prepend_first\"") || holds(tag, "\"assign") { 1 } else if holds(tag, "\"prepend\"") { 2 } else { 0 }
+            }
+        } else if is_named(tag, "/prefer") || is_named(tag, "/test") || is_named(tag, "/edit") || is_named(tag, "/accept") || is_named(tag, "/default") {
+            place = 0
+        } else if is_named(tag, "family") || is_named(tag, "string") {
+            let end = std.bytes.find_byte(d, i, d.len(), '<')
+            let name = plain_name(d[i..end])
+            if place == 1 || place == 3 {
+                names.push(name)
+            } else if place == 2 || place == 0 && is_named(tag, "family") {
+                ours = ours || name == kind
+            }
+            i = end
+        } else if is_named(tag, "/alias") && ours {
+            out.append_cloned(names)
+        } else if is_named(tag, "/match") && ours && tests == 1 {
+            if mode == 1 {
+                // the last such rule stands before the others
+                names.append_cloned(first)
+                first = names.clone()
+            } else if mode == 2 {
+                out.append_cloned(names)
+            }
+        }
+    }
+}
+
+priv fn holds(tag: [u8], words: str) -> bool {
+    std.bytes.find(tag, 0, tag.len(), words) < tag.len()
+}
+
+priv fn is_named(tag: [u8], name: str) -> bool {
+    std.bytes.starts_with(tag, name) && (tag.len() == name.len() || tag[name.len()] == ' ' || tag[name.len()] == '\t' || tag[name.len()] == '\n' || tag[name.len()] == '\r')
+}
+
+test "rules of fontconfig" {
+    let first: Vec<str> = []
+    let out: Vec<str> = []
+    let rules = """
+        <!-- <alias><family>monospace</family><prefer><family>No</family></prefer></alias> -->
+        <alias binding="same"><family>monospace</family><prefer><family>DejaVu Sans Mono</family><family>Noto Mono</family></prefer><default><family>x</family></default></alias>
+        <alias><family>Consolas</family><prefer><family>Inconsolata</family></prefer></alias>
+        <alias><family>Hack</family><default><family>monospace</family></default></alias>
+        <match target="pattern"><test qual="any" name="family"><string>monospace</string></test><edit name="family" mode="prepend_first"><string>Fira Code</string></edit></match>
+        <match><test name="lang"><string>ja</string></test><test name="family"><string>monospace</string></test><edit name="family" mode="prepend"><string>IPAGothic</string></edit></match>
+        <match><test name="family" compare="not_eq"><string>monospace</string></test><edit name="family" mode="append"><string>y</string></edit></match>
+        """
+    take_rules(std.bytes.of_str(rules), "monospace", mut first, mut out)
+    assert first == ["firacode"] && out == ["dejavusansmono", "notomono"]
+}

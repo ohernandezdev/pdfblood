@@ -25,6 +25,9 @@ class Browser:
         self.session = None
         self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         self.call("Page.enable")
+        # the names as Chrome on Linux has them; the headless shell alone takes Courier New for `monospace`
+        self.call("Page.setFontFamilies", fontFamilies={"standard": "Times New Roman", "fixed": "Monospace", "serif": "Times New Roman", "sansSerif": "Arial",
+                                                        "cursive": "Comic Sans MS", "fantasy": "Impact"})
         self.call("Emulation.setEmulatedMedia", media="print")
         self.call("Emulation.setScriptExecutionDisabled", value=True)
 

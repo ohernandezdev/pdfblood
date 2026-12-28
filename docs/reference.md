@@ -455,6 +455,9 @@ only the letters it uses. A small font for Latin, Greek and Cyrillic, with some 
 installed fonts decide how a page without `@font-face` looks, so set `PDFBLOOD_FONTS` to a folder to use that one and nothing else: the output is then
 the same on every computer.
 
+`serif`, `sans-serif` and `monospace` are the fonts that Chrome takes: Times New Roman and Arial, or fonts of the same widths, and on Linux for
+`monospace` the one that the rules of fontconfig name; on a Mac Times, Helvetica and Menlo.
+
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
   Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. A note says when a page has text in another script, such as Devanagari
   or Khmer: its letters may stand wrongly.
