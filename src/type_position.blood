@@ -30,6 +30,22 @@ pub fn Shaper.add_value(mut s: Shaper, d: [u8], y: Layout, p: u64, format: u32, 
     if format & 8 != 0 {
         k += 2
     }
+    if format & 0x70 != 0 && y.place.len() > 0 {
+        for bit in 0u32..3 {
+            if format & (0x10u32 << bit) != 0 {
+                let table = u16_at(d, k).to_u64()
+                let change = if table != 0 { y.device(d, base + table) } else { 0 }
+                if bit == 0 {
+                    s.slots[p].dx += change
+                } else if bit == 1 {
+                    s.slots[p].dy += change
+                } else {
+                    s.slots[p].advance += change
+                }
+                k += 2
+            }
+        }
+    }
 }
 
 pub fn Shaper.single_position(mut s: Shaper, d: [u8], y: Layout, at: u64) -> bool {
@@ -113,12 +129,20 @@ pub fn Shaper.pair_position(mut s: Shaper, d: [u8], y: Layout, at: u64, q: Searc
 }
 
 /// The point of an anchor table.
-priv fn anchor(d: [u8], at: u64) -> (i32, i32) {
-    (i16_at(d, at + 2), i16_at(d, at + 4))
+priv fn anchor(d: [u8], y: Layout, at: u64) -> (i32, i32) {
+    let x = i16_at(d, at + 2)
+    let v = i16_at(d, at + 4)
+    if y.place.len() > 0 && u16_at(d, at) == 3 {
+        let dx = u16_at(d, at + 6).to_u64()
+        let dy = u16_at(d, at + 8).to_u64()
+        x += if dx != 0 { y.device(d, at + dx) } else { 0 }
+        v += if dy != 0 { y.device(d, at + dy) } else { 0 }
+    }
+    (x, v)
 }
 
 /// Joins the exit of one glyph to the entry of the next, as handwriting does.
-pub fn Shaper.cursive_position(mut s: Shaper, d: [u8], at: u64, q: Search, rtl: bool) -> bool {
+pub fn Shaper.cursive_position(mut s: Shaper, d: [u8], y: Layout, at: u64, q: Search, rtl: bool) -> bool {
     let j = s.left
     let coverage = at + u16_at(d, at + 2).to_u64()
     let index = covered(d, coverage, s.slots[j].glyph)
@@ -141,8 +165,8 @@ pub fn Shaper.cursive_position(mut s: Shaper, d: [u8], at: u64, q: Search, rtl: 
     if exit == 0 {
         return false
     }
-    let (entry_x, entry_y) = anchor(d, at + entry)
-    let (exit_x, exit_y) = anchor(d, at + exit)
+    let (entry_x, entry_y) = anchor(d, y, at + entry)
+    let (exit_x, exit_y) = anchor(d, y, at + exit)
     if rtl {
         let shift = exit_x + s.slots[i].dx
         s.slots[i].advance -= shift
@@ -202,7 +226,7 @@ pub fn Shaper.turn_chain(mut s: Shaper, from: u64, parent: u64) {
 }
 
 /// Puts a mark on the anchor of its class in the matrix `matrix`, row `row`, of the glyph at `base`.
-pub fn Shaper.attach_mark(mut s: Shaper, d: [u8], marks: u64, index: u32, matrix: u64, row: u64, classes: u32, base: u64) -> bool {
+pub fn Shaper.attach_mark(mut s: Shaper, d: [u8], y: Layout, marks: u64, index: u32, matrix: u64, row: u64, classes: u32, base: u64) -> bool {
     if index >= u16_at(d, marks) {
         return false
     }
@@ -215,8 +239,8 @@ pub fn Shaper.attach_mark(mut s: Shaper, d: [u8], marks: u64, index: u32, matrix
     if place == 0 {
         return false
     }
-    let (mark_x, mark_y) = anchor(d, marks + u16_at(d, record + 2).to_u64())
-    let (base_x, base_y) = anchor(d, matrix + place)
+    let (mark_x, mark_y) = anchor(d, y, marks + u16_at(d, record + 2).to_u64())
+    let (base_x, base_y) = anchor(d, y, matrix + place)
     let i = s.left
     s.slots[i].dx = base_x - mark_x
     s.slots[i].dy = base_y - mark_y
@@ -237,7 +261,7 @@ pub fn Shaper.takes_marks(s: Shaper, j: u64) -> bool {
 }
 
 /// A mark on a letter, or on a letter of a ligature.
-pub fn Shaper.mark_position(mut s: Shaper, d: [u8], at: u64, ligature: bool) -> bool {
+pub fn Shaper.mark_position(mut s: Shaper, d: [u8], y: Layout, at: u64, ligature: bool) -> bool {
     let i = s.left
     let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[i].glyph)
     if index == NOT_COVERED {
@@ -269,7 +293,7 @@ pub fn Shaper.mark_position(mut s: Shaper, d: [u8], at: u64, ligature: bool) -> 
         return false
     }
     if !ligature {
-        return s.attach_mark(d, marks, index, matrix, row.to_u64(), classes, j)
+        return s.attach_mark(d, y, marks, index, matrix, row.to_u64(), classes, j)
     }
     let letters = matrix + u16_at(d, matrix + 2 + 2 * row.to_u64()).to_u64()
     let count = u16_at(d, letters)
@@ -279,10 +303,10 @@ pub fn Shaper.mark_position(mut s: Shaper, d: [u8], at: u64, ligature: bool) -> 
     let mark = s.slots[i]
     let part = part_of(mark)
     let letter = if base.lig != 0 && base.lig == mark.lig && part > 0 && part < count { part - 1 } else { count - 1 }
-    s.attach_mark(d, marks, index, letters, letter.to_u64(), classes, j)
+    s.attach_mark(d, y, marks, index, letters, letter.to_u64(), classes, j)
 }
 
-pub fn Shaper.mark_on_mark(mut s: Shaper, d: [u8], at: u64, q: Search) -> bool {
+pub fn Shaper.mark_on_mark(mut s: Shaper, d: [u8], y: Layout, at: u64, q: Search) -> bool {
     let i = s.left
     let index = covered(d, at + u16_at(d, at + 2).to_u64(), s.slots[i].glyph)
     if index == NOT_COVERED {
@@ -304,7 +328,7 @@ pub fn Shaper.mark_on_mark(mut s: Shaper, d: [u8], at: u64, q: Search) -> bool {
     if row == NOT_COVERED || row >= u16_at(d, matrix) {
         return false
     }
-    s.attach_mark(d, at + u16_at(d, at + 8).to_u64(), index, matrix, row.to_u64(), u16_at(d, at + 6), j)
+    s.attach_mark(d, y, at + u16_at(d, at + 8).to_u64(), index, matrix, row.to_u64(), u16_at(d, at + 6), j)
 }
 
 /// Adds to each attached glyph the shift of what it hangs on, and the way the pen has gone since.

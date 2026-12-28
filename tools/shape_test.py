@@ -71,12 +71,16 @@ def theirs(font, word: str, script: str, language: str, features: dict) -> str:
 
 
 def one_font(job):
-    probe, path, index, texts, most, features, letters = job
+    probe, path, index, texts, most, features, letters, weight = job
     blob = hb.Blob.from_file_path(path)
     face = hb.Face(blob, index)
     font = hb.Font(face)
+    if weight:
+        font.set_variations({"wght": weight, "opsz": 16})
     known = set(face.unicodes)
     lines = [f"F\t{path}\t{index}".replace("F\t", "F \t")]
+    if weight:
+        lines[0] += f"\t{weight}"
     cases = []
     for name, (script, language, system) in LANGUAGES.items():
         file = pathlib.Path(texts) / f"udhr_{name}.txt"
@@ -107,13 +111,14 @@ def main() -> None:
     parser.add_argument("--most", type=int, default=600, help="words for each language")
     parser.add_argument("--features", default="", help="for example liga=0,smcp=1")
     parser.add_argument("--scripts", default="", help="only these, for example Latn,Arab")
+    parser.add_argument("--weight", type=int, default=0, help="for variable fonts")
     parser.add_argument("--show", type=int, default=3, help="differences to print for each font")
     a = parser.parse_args()
     features = {f.split("=")[0]: int(f.split("=")[1]) for f in a.features.split(",") if f}
     jobs = []
     for name in a.fonts:
         path, _, index = name.partition("#")
-        jobs.append((a.probe, path, int(index or 0), a.texts, a.most, features, [s for s in a.scripts.split(",") if s]))
+        jobs.append((a.probe, path, int(index or 0), a.texts, a.most, features, [s for s in a.scripts.split(",") if s], a.weight))
     total = wrong = 0
     by_language, bad_by_language = collections.Counter(), collections.Counter()
     with ThreadPoolExecutor(4) as pool:
