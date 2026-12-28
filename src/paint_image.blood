@@ -1,4 +1,4 @@
-// Pictures in the PDF: PNG and JPEG, each stored once.
+// Pictures in the PDF: PNG, JPEG and GIF, each stored once.
 //
 // A JPEG goes in as it is. So does a PNG without opacity: PDF knows its compression and its row filters. Only opacity has to be
 // taken apart from the colours, for PDF keeps it in a picture of its own.
@@ -82,6 +82,11 @@ pub fn Painter.picture(mut p: Painter, images: Images, loader: Loader, mut fonts
     if !known {
         if images.kinds[i] == .Png {
             num = p.add_png(d)
+            if num != 0 && p.partial_png {
+                notes.add(.Lost, "the picture ${loader.name(images.resources[i])} is damaged; what can be read of it is shown", "", 0)
+            }
+        } else if images.kinds[i] == .Gif {
+            num = p.add_gif(d)
             if num != 0 && p.partial_png {
                 notes.add(.Lost, "the picture ${loader.name(images.resources[i])} is damaged; what can be read of it is shown", "", 0)
             }
@@ -194,6 +199,27 @@ pub fn Painter.add_jpeg(mut p: Painter, d: [u8]) -> u32 {
     }
     let num = p.w.reserve()
     p.w.add_encoded(num, entries, d)
+    num
+}
+
+/// The first frame of a GIF, with its colours as they are.
+pub fn Painter.add_gif(mut p: Painter, d: [u8]) -> u32 {
+    let .Some(h) = gif_head(d) else { return 0 }
+    let .Some(f) = read_gif(d) else { return 0 }
+    p.partial_png = f.partial
+    let size = "/Type/XObject/Subtype/Image/Width ${h.width}/Height ${h.height}/BitsPerComponent 8"
+    let entries: Vec<u8> = []
+    pdfblood.put(mut entries, "$size/ColorSpace[/Indexed/DeviceRGB ${f.palette.len() / 3 - 1}")
+    pdfblood.put_string(mut entries, f.palette.view_of())
+    pdfblood.put(mut entries, "]")
+    if f.alpha.len() > 0 {
+        let mask = p.w.reserve()
+        p.add_samples(mask, std.bytes.of_str("$size/ColorSpace/DeviceGray"), f.alpha, h.width.to_u64(), 1)
+        pdfblood.put(mut entries, "/SMask")
+        pdfblood.put_ref(mut entries, mask)
+    }
+    let num = p.w.reserve()
+    p.w.add_stream(num, entries, f.samples)
     num
 }
 

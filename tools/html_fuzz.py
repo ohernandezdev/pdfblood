@@ -104,6 +104,12 @@ def files():
 
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(grey)) + chunk(b"IEND", b"")
     out["png"] = [png]
+    # a frame with a clear colour that is a part of the whole, its rows in four passes: codes of four bits, begun anew before they grow
+    codes = [c for y in range(12) for x in range(0, 12, 4) for c in (8, *((x + y + i) % 8 for i in range(4)))] + [9]
+    bits = sum(c << 4 * i for i, c in enumerate(codes)).to_bytes(len(codes) // 2 + 1, "little")
+    blocks = b"".join(bytes([len(bits[i:i + 50])]) + bits[i:i + 50] for i in range(0, len(bits), 50))
+    out["gif"] = [b"GIF89a" + struct.pack("<HHBBB", 16, 16, 0xa2, 0, 0) + bytes(range(0, 240, 10)) + b"!\xf9\4\1\0\0\3\0" + b"," + struct.pack("<HHHHB", 2, 3, 12, 12, 0x40)
+                  + b"\3" + blocks + b"\0;"]
     # the first picture inside a PDF of the tests
     for pdf in sorted((root / "tests").rglob("*jpeg.pdf")):
         data = pdf.read_bytes()
@@ -138,7 +144,7 @@ def broken(r, kind):
 
 
 def resources(r):
-    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
+    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
     if r.random() < .6:
         text += f"<style>@font-face{{font-family:F;src:url({broken(r, 'font')})}}</style><p style='font:20px F'>Wort AV fi 123 {element(r, 1)}</p>"
     return text + f"<div style=\"width:50px;height:50px;background:url({broken(r, 'png')}) {value(r)}\">x</div>"

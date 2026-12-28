@@ -524,7 +524,7 @@ place of a file that the page uses, not even with `--force`.
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
+transforms; PNG, JPEG, GIF and SVG, with HTML inside it (`foreignObject`).
 
 - Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
   paper, margins included. `vw` and `vh` are parts of the area of the first page.
@@ -560,9 +560,9 @@ Installed fonts are those of all users and those that you installed for yourself
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
 
-**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG and SVG pictures inside it. A picture in SVG has to hold what it shows, in
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF and SVG pictures inside it. Of a GIF the first frame is shown. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
-supported: GIF, WebP, AVIF, and in SVG filters and `<use>` of another file.
+supported: WebP, AVIF, and in SVG filters and `<use>` of another file.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a
