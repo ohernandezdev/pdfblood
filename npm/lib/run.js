@@ -336,5 +336,5 @@ module.exports = (node) => {
   /** A folder that is not there and never will be: nothing can lie below something that is a file itself. */
   const nowhere = path.join(process.execPath, 'none')
 
-  return { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere }
+  return { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere, ahead: Infinity }
 }

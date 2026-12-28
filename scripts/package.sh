@@ -90,6 +90,7 @@ for target in ${TARGETS:-x64 arm64}; do
   running+=($!)
 done
 for job in "${running[@]}"; do wait "$job"; done
+scripts/wasm.sh
 
 # given KIND FILE NAME: a program that was built elsewhere
 given() {

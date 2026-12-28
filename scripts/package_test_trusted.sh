@@ -35,6 +35,11 @@ for name, data in {"linux-x64/pdfblood": elf(62), "linux-arm64/pdfblood": elf(18
     path = pathlib.Path(sys.argv[1], name)
     path.parent.mkdir(parents=True)
     path.write_bytes(data + b"\0 pdfblood 9.9.9 " + name.encode())
+# no functions, one page of memory, and the version in a section of its own
+module = b"\0asm\1\0\0\0" + b"\1\1\0" + b"\5\3\1\0\1" + b"\x0b\x0c\1\1\x09 9.9.9  \0"
+path = pathlib.Path(sys.argv[1], "wasm", "pdfblood.wasm")
+path.parent.mkdir()
+path.write_bytes(module)
 PY
 python3 -I "$repo/scripts/package_files.py" make "$work/programs" "$work/release" HEAD > /dev/null
 cp -r "$work/release" "$work/served"

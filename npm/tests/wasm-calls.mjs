@@ -103,6 +103,21 @@ export async function faults (lib, files) {
   if (await text() !== want) problems.push('the next file is not read as before')
   const many = await Promise.all(Array.from({ length: 50 }, text))
   if (many.some((one) => one !== want)) problems.push('many at once')
+  // the clock of workerd stands still while a request computes, so nothing can come in between there
+  if (globalThis.navigator?.userAgent !== 'Cloudflare-Workers') {
+    // work without an end, and a time limit
+    const late = await (async () => {
+      const signal = AbortSignal.timeout(300)
+      for (let i = 0; i < 100000; i++) await lib.rotate(files['long.pdf'], 90, { signal })
+    })().then(() => null, (e) => e)
+    if (late?.name !== 'TimeoutError') problems.push(`a time limit between two calls: ${late}`)
+    // and within one file: its pages are read some at a time
+    const pages = await (async () => {
+      const pdf = await lib.open(files['long.pdf'], { signal: AbortSignal.timeout(300) })
+      for (let i = 0; i < 100000; i++) for await (const page of pdf) await page.extractChars()
+    })().then(() => null, (e) => e)
+    if (pages?.name !== 'TimeoutError') problems.push(`a time limit between two pages: ${pages}`)
+  }
   for (const [name, call] of Object.entries({ path: () => lib.open('a.pdf'), output: () => lib.fromHtml('<p>x', { output: 'a.pdf' }), file: () => lib.fromHtml({ file: 'a.html' }) })) {
     const said = await call().then(() => null, (e) => e)
     if (said?.code !== 'usage' || !said.message.includes('there are no files here')) problems.push(`${name}: ${said?.message}`)

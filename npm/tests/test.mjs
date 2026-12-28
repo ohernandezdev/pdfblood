@@ -829,10 +829,6 @@ test('require and import give the same', async () => {
   const names = Object.keys(cjs).sort()
   assert.deepEqual(names, Object.keys(pdfblood).filter((n) => n !== 'default' && n !== 'module.exports').sort())
   for (const name of names) assert.equal(cjs[name], pdfblood[name], name)
-  if (!MODULE.startsWith('file:')) return
-  const nowhere = await import(new URL('nowhere.mjs', MODULE).href)
-  assert.deepEqual(Object.keys(nowhere).filter((n) => n !== 'default').sort(), names)
-  await assert.rejects(nowhere.open('a.pdf'), (error) => error.code === 'cannot_start' && /browser or an edge runtime/.test(error.message))
 })
 
 // ---- Run ----

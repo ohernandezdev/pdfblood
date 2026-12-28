@@ -15,12 +15,18 @@ const PAGE = 65536
 /** An instance that has grown beyond this is let go: memory of WebAssembly never gets smaller. */
 const LARGE = 64 << 20
 
+/** How long, in milliseconds, calls may follow one another before others in this thread get their turn: three pictures of a screen. */
+const BUSY = 50
+/** How many pages are read ahead at most. A run is over at once here, and what it gives is held until it is asked for. */
+const AHEAD = 16
+
 /** The number with which Blood says that there was no more memory. */
 const OUT_OF_MEMORY = 7
 class NoMemory extends Error {}
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
+// a byte order mark stays, as it does with the Buffer of Node.js
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 
 /** Files that a call has put together. They are here from `writeFile` until `rm`. */
 class Files {
@@ -92,18 +98,29 @@ function sizeOf (text) {
 /** @param {Place} place */
 module.exports = (place) => {
   const files = new Files()
-  /** @type {WebAssembly.Module | null} */
-  let module = null
+  /** @type {Promise<WebAssembly.Module> | null} */
+  let compiling = null
+  /** how long the engine has worked since others had their turn */
+  let busy = 0
   /** @type {{ engine: Engine, most: number } | null} */
   let ready = null
 
-  /** The instance for a call that may take so many bytes. @param {number} bytes */
-  function engineFor (bytes) {
+  /** One for all calls; when it could not be had, the next call tries again. */
+  function compiled () {
+    compiling ??= (async () => await place.compile())().catch((error) => {
+      compiling = null
+      throw error
+    })
+    return compiling
+  }
+
+  /** The instance for a call that may take so many bytes. @param {WebAssembly.Module} module @param {number} bytes */
+  function engineFor (module, bytes) {
     // four gigabytes are the most that there can be
     const most = Math.min(65536, Math.max(place.pages, Math.floor(bytes / PAGE)))
     if (ready === null || ready.most !== most) {
       const memory = new WebAssembly.Memory({ initial: place.pages, maximum: most })
-      const { exports } = new WebAssembly.Instance(/** @type {WebAssembly.Module} */ (module), { env: { memory } })
+      const { exports } = new WebAssembly.Instance(module, { env: { memory } })
       const engine = /** @type {Engine} */ (/** @type {unknown} */ ({ ...exports, memory }))
       engine.__wasm_call_ctors?.()
       ready = { engine, most }
@@ -118,11 +135,10 @@ module.exports = (place) => {
   }
 
   /** One command over files in memory.
-   * @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given */
-  function command (args, password, given) {
+   * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given */
+  function command (module, args, password, given) {
     const at = args.indexOf('--max-memory')
     const limit = (at < 0 ? null : sizeOf(args[at + 1])) ?? place.most
-    const engine = engineFor(limit)
     const request = new Writer()
     request.number(args.length)
     for (const arg of args) request.bytes(arg)
@@ -134,7 +150,10 @@ module.exports = (place) => {
     }
     /** @type {Uint8Array[]} */
     const answers = []
+    /** @type {Engine | null} */
+    let engine = null
     try {
+      engine = engineFor(module, limit)
       const start = engine.blood_alloc(request.size, 16) >>> 0
       if (start === 0) throw new NoMemory()
       let end = start
@@ -158,12 +177,13 @@ module.exports = (place) => {
     } catch (cause) {
       // Whatever went wrong inside, this instance is not used again: the next call gets one that is as new.
       ready = null
-      if (cause instanceof NoMemory || (cause instanceof WebAssembly.RuntimeError && lastFault(engine) === OUT_OF_MEMORY)) {
+      const fault = engine === null ? OUT_OF_MEMORY : lastFault(engine)
+      if (cause instanceof NoMemory || (fault === OUT_OF_MEMORY && (cause instanceof WebAssembly.RuntimeError || cause instanceof RangeError))) {
         throw new PdfbloodError(`this takes more than ${Math.floor(limit / 1048576)} MB of memory (maxMemory allows more)`, 'limit_exceeded', null, { cause })
       }
       // also when the calls inside one another take more than the place allows
       if (cause instanceof WebAssembly.RuntimeError || cause instanceof RangeError) {
-        throw new PdfbloodError(`pdfblood itself failed on this. Please report it (${cause.message}, ${lastFault(engine)})`, 'internal_error', null, { cause })
+        throw new PdfbloodError(`pdfblood itself failed on this. Please report it (${cause.message}, ${fault})`, 'internal_error', null, { cause })
       }
       throw cause
     }
@@ -188,7 +208,7 @@ module.exports = (place) => {
 
     async work () {
       if (this.done !== null) return this.done
-      module ??= await place.compile()
+      const module = await compiled()
       if (this.ended) throw new PdfbloodError('stopped', 'closed')
       // the folder for new files has one name inside
       const args = [...this.args]
@@ -201,7 +221,14 @@ module.exports = (place) => {
         const inside = `${this.fonts}/`
         for (const [name, data] of files.held) if (name.startsWith(inside)) given.push([`/fonts/${name.slice(inside.length)}`, data])
       }
-      const [status, out, errors, ...made] = command(args, this.password, given)
+      const start = performance.now()
+      let answers
+      try {
+        answers = command(module, args, this.password, given)
+      } finally {
+        busy += performance.now() - start
+      }
+      const [status, out, errors, ...made] = answers
       for (let i = 0; i + 1 < made.length; i += 2) files.held.set(`${folder}/${decoder.decode(made[i])}`, /** @type {Uint8Array} */ (made[i + 1]))
       this.done = { out: /** @type {Uint8Array} */ (out), said: parse(decoder.decode(errors)), status: /** @type {Uint8Array} */ (status)[0] ?? 1 }
       return this.done
@@ -239,9 +266,13 @@ module.exports = (place) => {
     return () => { signal?.removeEventListener('abort', stop) }
   }
 
-  /** One after another, for each has the whole of this thread. Between two of them others get their turn.
+  /** One after another, for each has the whole of this thread. Others get their turn when that has lasted, such as the timer of a signal.
    * @template T @param {AbortSignal | undefined} signal @param {() => Promise<T>} work @returns {Promise<T>} */
   async function turn (signal, work) {
+    if (busy > BUSY) {
+      busy = 0
+      await new Promise((resolve) => { setTimeout(resolve, 0) })
+    }
     signal?.throwIfAborted()
     return await work()
   }
@@ -256,7 +287,7 @@ module.exports = (place) => {
     throw new PdfbloodError('there is no program here: pdfblood runs as WebAssembly', 'cannot_start')
   }
 
-  /** @param {unknown} _ @param {string} what @returns {string} */
+  /** @param {unknown} _ @param {string} what @returns {never} */
   function pathOf (_, what) {
     throw new UsageError(`${what} is a path, and there are no files here: give bytes, and take the bytes that come back`, 'usage')
   }
@@ -290,6 +321,6 @@ module.exports = (place) => {
     return [...seen.values()]
   }
 
-  const runs = { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), nowhere: '/none' }
+  const runs = { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), nowhere: '/none', ahead: AHEAD }
   return { runs, node: { fs: files, os: { tmpdir: () => '' }, path } }
 }

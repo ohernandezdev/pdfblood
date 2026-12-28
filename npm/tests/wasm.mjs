@@ -27,7 +27,18 @@ function bomb () {
   return Buffer.concat(parts)
 }
 
+/** Pages of text whose first letter stands for a byte order mark. */
+function long (count) {
+  const map = '/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 2 beginbfchar <41> <feff> <42> <0042> endbfchar endcmap end'
+  const text = `BT /F 9 Tf 20 700 Td 10 TL (ABBB) Tj ${'T* (BBB BBB BBBBB BB) Tj '.repeat(50)} ET`
+  const stream = (s) => `<</Length ${s.length}>>stream\n${s}\nendstream`
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${count}/Kids[${Array.from({ length: count }, (_, i) => `${i + 6} 0 R`).join(' ')}]>>`,
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 5 0 R>>', stream(text), stream(map), ...Array.from({ length: count }, () => '<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F 3 0 R>>>>/Contents 4 0 R>>')]
+  return Buffer.from(`%PDF-1.7\n${objects.map((o, i) => `${i + 1} 0 obj\n${o}\nendobj\n`).join('')}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\n%%EOF\n`)
+}
+
 const files = {
+  'long.pdf': long(40),
   ...Object.fromEntries(fs.readdirSync(path.join(root, 'tests', 'cases')).filter((n) => /^[A-Z][0-9]+-.*\.pdf$/.test(n)).filter((n, i) => i % 6 === 0 || /^(A3-invoice|Y9-tables|N1-filled-form)\.pdf$/.test(n)).map((n) => [n, cases(n)])),
   'logo.png': fs.readFileSync(path.join(root, 'tests', 'paint', 'tile.png')),
   'font.ttf': fs.readFileSync(path.join(root, 'tests', 'fonts', 'axis.ttf')),
@@ -161,6 +172,29 @@ const PLACES = {
 }
 
 let failed = 0
+{
+  // the first calls, all at once, make one module; one that could not be had is asked for again
+  const { default: make } = await import('../wasm/core.mjs')
+  let compiled = 0
+  const compile = async () => {
+    if (++compiled === 1) throw new Error('no network')
+    return await WebAssembly.compile(fs.readFileSync(path.join(wasm, 'pdfblood.wasm')))
+  }
+  const lib = make({ pages: 100, most: 1 << 30, compile })
+  const invoice = own['A3-invoice.pdf']
+  const first = await lib.open(invoice).then(() => 'no error', (error) => error.message)
+  const counts = await Promise.all(Array.from({ length: 9 }, async () => (await lib.open(invoice)).pageCount))
+  const names = (one) => Object.keys(one).filter((name) => name !== 'default' && name !== 'module.exports').sort().join()
+  const same = names(lib) === names(await import('../lib/index.mjs')) && names(lib) === names(await import('../wasm/node.mjs'))
+  // a place that has no memory to give
+  const { Memory } = WebAssembly
+  WebAssembly.Memory = function () { throw new RangeError('could not allocate memory') }
+  const none = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then(() => null, (error) => error)
+  WebAssembly.Memory = Memory
+  for (const [what, right] of Object.entries({ 'the names of the library': same, 'a module that cannot be had': first === 'no network', 'one module for all': compiled === 3 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
+    if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}`) }
+  }
+}
 try {
   for (const one of process.argv.length > 2 ? process.argv.slice(2) : ['node']) {
     const [place, program] = one.split(/=(.*)/s)

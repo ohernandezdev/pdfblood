@@ -69,7 +69,7 @@ function settingsOf (settings) {
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
-  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf } = runs
+  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf, ahead } = runs
 
   /** Runs the program on one file, and keeps what is needed to do that seldom. */
   class File {
@@ -202,8 +202,14 @@ module.exports = (runs) => {
       const back = number > 1 && (afterPrevious || (command[0] === 'tables' && on && this.follows(number - 1, number)))
       /** @type {number[]} */
       const wanted = back ? [number - 1] : []
-      if (on) for (const n of this.from(number)) wanted.push(n)
-      else wanted.push(number)
+      if (on) {
+        // Markdown looks over the whole file each time, so it is not asked for in parts
+        const most = command[0] === 'markdown' ? Infinity : wanted.length + ahead
+        for (const n of this.from(number)) {
+          if (wanted.length === most) break
+          wanted.push(n)
+        }
+      } else wanted.push(number)
       const { spec, count } = specOf(wanted)
       wanted.length = count
       const [name, ...options] = /** @type {[string, ...string[]]} */ (command)
