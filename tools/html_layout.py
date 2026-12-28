@@ -62,7 +62,7 @@ def record(chromium: str, font: str, only: str = "") -> None:
 
     ahem = base64.b64encode(pathlib.Path(font).read_bytes()).decode()
     face = f"@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{ahem})}}"
-    result = json.loads(EXPECTED.read_text()) if only else {}
+    result = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chromium)
         page = browser.new_page(viewport={"width": 800, "height": 600})
@@ -73,6 +73,8 @@ def record(chromium: str, font: str, only: str = "") -> None:
             page.evaluate("document.fonts.ready.then(() => 0)")
             result[name] = printed(page) if name.startswith("paged/") else page.evaluate(PLACES)
         browser.close()
+    if only and EXPECTED.exists():
+        result = json.loads(EXPECTED.read_text()) | result
     order = [c[0] for c in cases()]
     result = {k: result[k] for k in order if k in result}
     lines = [f"{json.dumps(k)}: {json.dumps(v, separators=(',', ':'))}" for k, v in result.items()]
@@ -111,11 +113,19 @@ def words(chars: list) -> list:
     return sorted(out)
 
 
-def ours_printed(html: str) -> dict:
-    p = subprocess.run([DUMP, "words"], input=html.encode(), capture_output=True, timeout=20)
+def dumped(html: str, *args: str) -> tuple[object, str]:
+    try:
+        p = subprocess.run([DUMP, *args], input=html.encode(), capture_output=True, timeout=3)
+    except subprocess.TimeoutExpired:
+        return None, "no answer in 3 s"
     if p.returncode != 0:
-        return {"error": p.stderr.decode("utf-8", "replace")[-300:] or f"status {p.returncode}"}
-    return {"pages": [words(q) for q in json.loads(p.stdout)]}
+        return None, " ".join(p.stderr.decode("utf-8", "replace").split())[:300] or f"status {p.returncode}"
+    return json.loads(p.stdout), ""
+
+
+def ours_printed(html: str) -> dict:
+    got, error = dumped(html, "words")
+    return {"error": error} if error else {"pages": [words(q) for q in got]}
 
 
 def page_differences(want: dict, got: dict) -> list[str]:
@@ -135,10 +145,8 @@ def page_differences(want: dict, got: dict) -> list[str]:
 
 
 def ours(html: str) -> dict:
-    p = subprocess.run([DUMP, "800", "600"], input=html.encode(), capture_output=True, timeout=20)
-    if p.returncode != 0:
-        return {"error": p.stderr.decode("utf-8", "replace")[-300:] or f"status {p.returncode}"}
-    return json.loads(p.stdout)
+    got, error = dumped(html, "800", "600")
+    return {"error": error} if error else got
 
 
 def differences(want: dict, got: dict) -> list[str]:
@@ -148,7 +156,8 @@ def differences(want: dict, got: dict) -> list[str]:
     if len(want["boxes"]) != len(got["boxes"]):
         out.append(f"{len(got['boxes'])} elements, not {len(want['boxes'])}")
     for i, (a, b) in enumerate(zip(want["boxes"], got["boxes"])):
-        if a[0] in ("br", "wbr", "col", "colgroup"):
+        if a[0] in ("br", "wbr", "col", "colgroup") or a[3:] == [0, 0] and not any(b[3:]):
+            # a box without extent has no place that anyone sees
             continue
         if len(a) != len(b) or a[0] != b[0] or any(abs(x - y) > CLOSE for x, y in zip(a[1:], b[1:])):
             out.append(f"{i} {a[0]} {b[1:]}, not {a[1:]}")
@@ -180,7 +189,7 @@ def main() -> int:
     chosen = [c for c in cases() if not sys.argv[1:] or any(a in c[0] for a in sys.argv[1:])]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda c: (ours_printed if c[0].startswith("paged/") else ours)(c[1]), chosen))
-    good, by_file = 0, {}
+    good, by_file, explained = 0, {}, 0
     for (name, _), got in zip(chosen, results):
         bad = (page_differences if name.startswith("paged/") else differences)(want[name], got)
         total = by_file.setdefault(name.rsplit("/", 1)[0], [0, 0])

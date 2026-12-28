@@ -53,18 +53,29 @@ pub fn Places.add(mut p: Places, node: u32, a: Area) {
     p.areas[n] = Area { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
 }
 
-priv fn note_places(l: Layout, f: u32, x: f64, y: f64, mut p: Places) {
+priv fn note_places(l: Layout, doc: Doc, styles: Styles, f: u32, x: f64, y: f64, mut p: Places) {
     let frag = l.frags[f.to_u64()]
     let area = Area { x, y, w: frag.w.to_f64(), h: frag.h }
     match frag.kind {
-        .Box => p.add(l.boxes[frag.of.to_u64()].node, area)
+        .Box => {
+            let box = l.boxes[frag.of.to_u64()]
+            p.add(box.node, area)
+            if box.node != 0 && box.flags & (LAY_OUT | LAY_FLOAT | LAY_INLINE) == 0 {
+                // an inline element that a block cuts holds that block too
+                let up = doc.nodes[box.node.to_u64()].parent
+                while up != 0 && styles.of(up).display == .Inline {
+                    p.add(up, area)
+                    up = doc.nodes[up.to_u64()].parent
+                }
+            }
+        }
         .Inline => p.add(l.inlines[frag.of.to_u64()].node, area)
         .Text => p.texts.push((l.inlines[frag.of.to_u64()].node, area))
         .Out => {
             let n = if frag.of.to_u64() < l.placed_of.len() { l.placed_of[frag.of.to_u64()] } else { 0 }
             if n != 0 {
                 let q = l.placed[(n - 1).to_u64()]
-                note_places(l, q.frag, q.x, q.y, mut p)
+                note_places(l, doc, styles, q.frag, q.x, q.y, mut p)
             }
             return
         }
@@ -73,14 +84,14 @@ priv fn note_places(l: Layout, f: u32, x: f64, y: f64, mut p: Places) {
     }
     for k in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
         let kid = l.kids[k]
-        note_places(l, kid.frag, x + kid.x.to_f64(), y + kid.y, mut p)
+        note_places(l, doc, styles, kid.frag, x + kid.x.to_f64(), y + kid.y, mut p)
     }
 }
 
-pub fn dump_places(l: Layout, doc: Doc, mut out: std.bytes.Bytes) {
+pub fn dump_places(l: Layout, doc: Doc, styles: Styles, mut out: std.bytes.Bytes) {
     let p = Places { seen: Vec.filled(doc.nodes.len(), false), areas: Vec.filled(doc.nodes.len(), Area {}) }
     if l.root != 0 {
-        note_places(l, l.root, 0.0, 0.0, mut p)
+        note_places(l, doc, styles, l.root, 0.0, 0.0, mut p)
     }
     out.push_str("{\"boxes\":[")
     let first = true
@@ -377,4 +388,84 @@ priv fn put_base64(mut out: std.bytes.Bytes, data: [u8]) {
         out.push_byte(if i + 2 < data.len() { letters[(v & 63).to_u64()] } else { '=' })
         i += 3
     }
+}
+
+/// Every character of every page: text, left edge, baseline and width.
+pub fn dump_words(pages: Pages, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    for n in 0..pages.pages.len() {
+        out.push_str(if n == 0 { "[" } else { ",\n[" })
+        let first = true
+        for i in pages.pages[n].from.to_u64()..pages.pages[n].to.to_u64() {
+            if pages.items[i] is .Text { x, y, run, from, to, .. } {
+                let at = x
+                let count = to - from
+                for k in 0..count {
+                    let g = pages.glyphs[(if pages.runs[run.to_u64()].level % 2 == 1 { to - 1 - k } else { from + k }).to_u64()]
+                    if g.id > 32 {
+                        out.push_str(if first { "[" } else { ",[" })
+                        first = false
+                        let c: Vec<u8> = []
+                        let _ = c.push_scalar(g.id.to_u32())
+                        pdfblood.json_text(mut out, std.text.from_utf8_lossy(c))
+                        for v in [at, y, g.advance] {
+                            out.push_byte(',')
+                            put_number(mut out, v.to_f64())
+                        }
+                        out.push_byte(']')
+                    }
+                    at += g.advance
+                }
+            }
+        }
+        out.push_byte(']')
+    }
+    out.push_str("]\n")
+}
+
+namespace pdfblood.layoutdump
+
+fn number(args: Vec<str>, i: u64) -> f32 {
+    if i < args.len() { (std.num.parse_f64(args[i]) ?? 0.0).to_f32() } else { 0.0 }
+}
+
+/// Reads a page from standard input. All text is set in squares, as in the font Ahem.
+///
+///   WIDTH HEIGHT                              the place of every element and text, on a screen of that size
+///   words                                     the characters on every page
+///   items WIDTH HEIGHT                        what is painted, on a screen
+///   items 0 0 WIDTH HEIGHT MARGIN             what is painted, on pages
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let notes = pdfblood.html.Notes {}
+    let items = args.len() > 0 && args[0] == "items"
+    let words = args.len() > 0 && args[0] == "words"
+    let from: u64 = if items { 1 } else { 0 }
+    let width = if words { 0.0 } else { number(args, from) }
+    let height = if words { 0.0 } else { number(args, from + 1) }
+    let options = pdfblood.html.PageOptions {}
+    if width > 0.0 {
+        options = pdfblood.html.PageOptions { width, height, margin: [0.0f32; 4] }
+    } else if number(args, 3) > 0.0 {
+        options = pdfblood.html.PageOptions { width: number(args, 3), height: number(args, 4), margin: [number(args, 5); 4] }
+    }
+    let page = pdfblood.html.prepare(input, options, mut notes)
+    let l = pdfblood.html.lay_out_with(page.doc, page.styles, page.images, mut page.fonts, mut notes, pdfblood.html.LayoutOptions {
+        screen_width: width.to_f64(),
+        screen_height: height.to_f64(),
+        paint: items,
+        all: !items && !words,
+        square: true,
+    })
+    let out = std.bytes.Bytes.new()
+    if words {
+        pdfblood.html.dump_words(l.out, mut out)
+    } else if items {
+        pdfblood.html.dump_items(l.out, page.styles, page.images, page.loader, mut out)
+    } else {
+        pdfblood.html.dump_places(l, page.doc, page.styles, mut out)
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
 }

@@ -118,6 +118,10 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             l.stack.truncate(stack)
         }
         let h = l.high(f)
+        if ask.paged && ask.inset != 0 {
+            // the head of a table around stands at the top of the page
+            y = std.f64.max(y, l.page_start(s, ask.y + y, ask.inset) - ask.y)
+        }
         if ask.paged && h > 0.0 {
             let top = ask.y + y
             if top + h > l.page_end(s, top, ask.inset) + CLOSE && !l.starts_page(s, top, ask.inset) {
@@ -226,12 +230,15 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
     let (low, end) = l.flows[flow].slot(within.y + y, high, x0, x1)
     let floats = l.flows[flow].list.len()
     let stack = l.stack.len()
+    // where the line begins once the floats at its start have their place
+    let start = from
+    let start_x = indent
     let last_inline = p.last_inline.to_u64()
     let last_run = p.last_run.to_u64()
     loop {
         // once more from the start when the line has to go further down
-        let cur = from
-        let x = indent
+        let cur = start
+        let x = start_x
         let trail = 0.0
         let best = Cut { end: from, w: 0.0, low, high: end }
         let found = false
@@ -312,6 +319,12 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                         }
                     }
                     cur.inline += 1
+                    if i.kind == .Float && !content && later_count == 0 {
+                        start = cur
+                        start_x = x
+                        floats = l.flows[flow].list.len()
+                        stack = l.stack.len()
+                    }
                 }
                 if l.is_atom(glyph.at) {
                     cur.glyph += 1
@@ -746,14 +759,19 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
     let up = l.levels[0].up
     let down = l.levels[0].down
     if edges {
+        // the highest one decides; the others then fit
+        let highest: u64 = 0
         for j in 1..l.levels.len() {
             let v = l.levels[j]
-            let more = v.up + v.down - up - down
-            if more > 0.0 && v.align == .Top {
-                down += more
-            } else if more > 0.0 && v.align == .Bottom {
-                up += more
+            if v.align is .Top | .Bottom && (highest == 0 || v.up + v.down > l.levels[highest].up + l.levels[highest].down) {
+                highest = j
             }
+        }
+        let more = l.levels[highest].up + l.levels[highest].down - up - down
+        if more > 0.0 && l.levels[highest].align == .Top {
+            down += more
+        } else if more > 0.0 {
+            up += more
         }
     }
     let h = std.f64.max(up + down, 0.0)
