@@ -337,14 +337,16 @@ appearances of annotations. A picture in a layer that is switched off is left ou
 
 **Names.** `p003-02` is the second picture of page 3, where it is drawn first. The number does not depend on `--pages`,
 and with `--min-size` the others keep their names. Nothing in the file has a say in the names, and nothing is written outside the directory: a
-link in it that has the name of a picture is not followed. Files that are there already are replaced only with `--force`.
+link in it that has the name of a picture is not followed. Files that are there already are replaced only with `--force`, and
+then a link is replaced itself.
 
 **Format.** A JPEG or JPEG 2000 picture is written as it is in the file, byte for byte, when any program shows it right
 that way (`"original": true`). Everything else becomes PNG without loss, with the number of bits it has: pictures of 1 to
-16 bits, fax, JBIG2, palettes, and also JPEG with a mask, turned values, or inks. Masks become the transparency of the picture;
+16 bits, fax, JBIG2, palettes, and also JPEG with a mask or turned values. A JPEG of four inks (CMYK) stays one where its
+numbers stand for light, as programs take them; if it lacks the marker of Adobe that says so, that is put in and the rest is as it was. Masks become the transparency of the picture;
 a stencil is written in the colour that it is painted with. RGB profiles stay in the PNG.
 
-Colours for printing (CMYK, spot colours) are brought to RGB by formula, without the profile of the press. They can differ from
+Grey and RGB with exponents of their own (`CalGray`, `CalRGB`) are converted to sRGB. Colours for printing (CMYK, spot colours) are brought to RGB by formula, without the profile of the press. They can differ from
 what a viewer shows, and `"approximate": true` says so.
 
 **`--json`** gives one object with `images`; with several files one for each, with `file`:
@@ -373,21 +375,27 @@ pdfblood form form.pdf --set name=Ada --flatten -o out.pdf
 
 **Listing** gives for each field its full name, `type` (`text`, `checkbox`, `radio`, `combo`, `list`, `button`, `signature`),
 `value`, the values that it takes (`allowed`, and `shown_as` where the reader sees other words), `max_length`, `required`,
-`read_only`, a `label` and its `places`: page and box. The label is the one the file gives, or else words found beside
-the field, which is a guess.
+`read_only`, a `label` and its `places`: page and box. The label is the one the file gives. Where it gives none, the words
+nearest to the field are taken, or the question over a group of radio buttons; then `label_guessed` is true. Where it is not clear
+which words belong to a field, there is no label. The places of a radio group have the `value` that each button stands for, and
+the `words` beside it.
 
 **Filling** takes `--set 'NAME=VALUE'`, any number of times, and `--fill` with a JSON file or `-`: `{"name": "value"}`, or what
-`--json` printed. A list that takes several values is given an array. Either all values are accepted or nothing is written. A
+`--json` printed. A list that takes several values is given an array. The last value for a name counts. Either all values are accepted or nothing is written. A
 field that is not there, is read-only, takes other values or fewer letters is named, with what it does take or the names that come close.
 
-pdfblood draws the fields itself, with the font, size, colour and alignment that the form asks for. Letters which that font does not have
-are drawn with a font of the form that has them. Otherwise the value is refused; `--font FILE.ttf` gives a font for them, and the
+A check box takes its own value, or `yes`, `true` and `on`; `Off`, `no`, `false` and nothing leave it empty. A group of radio buttons, and
+a check box with several choices, takes only what is `allowed`; `Off` or nothing leaves it empty. Required fields that are empty after filling are named.
+
+pdfblood draws the fields itself, with the font, size, colour, alignment, border and cells that the form asks for. Letters which that font does not have
+are drawn with one of the standard fonts. Otherwise the value is refused; `--font FILE.ttf` gives a TrueType font for them, and the
 letters used are put into the output. Writing systems that need shaping, such as Arabic and Indic ones, are not drawn.
 
 Fields that are not named keep their look. Some files ask viewers to draw all fields anew (`/NeedAppearances`), as their own
 drawings may be old; that wish stays in the output.
 
-`--flatten` makes the fields part of the page. Other annotations stay. Fields without a drawing, and all fields of a file that
+`--flatten` makes the fields part of the page. Other annotations stay. Buttons that are for the screen, such as "Print" or "Clear form", are
+left out, which is said; one that is printed and only shows something, or holds a picture, stays. Fields without a drawing, and all fields of a file that
 asks for new ones, are drawn from their values and signs, much as viewers do; colours of lists and heights of a line can differ a little.
 
 **What is not done**, and is said when the file has it:
