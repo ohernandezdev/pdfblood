@@ -16,6 +16,8 @@ $CAP python3 -I tools/cases.py
 $CAP python3 -I tools/cli_test.py
 $CAP python3 -I tools/read_test.py
 $CAP python3 -I tools/marks_test.py
+$CAP blood build pdfblood.layoutdump.main -o build/layout_dump
+$CAP python3 -I tools/html_layout.py
 $CAP python3 -I tools/from_html_test.py
 $CAP python3 -I tools/edit_test.py
 $CAP python3 -I tools/readme_test.py

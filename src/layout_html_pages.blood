@@ -9,8 +9,6 @@ namespace pdfblood.html
 pub struct Put {
     page: u32
     item: Item
-    /// The clip around everything on the area for content, which only pages need where something sticks out of it.
-    edge: bool = false
     /// Below what order counts among the items of its page: 0 the page box, 1 its margin boxes, 2 the content.
     order: u8 = 2
 }
@@ -50,8 +48,9 @@ pub struct Origin {
 @derive(Copy, Eq)
 pub enum Phase { Boxes, Floats, Lines }
 
-/// More pieces than this are not painted: a hostile page could otherwise cut a million boxes over a million pages.
-priv const MOST_ITEMS: u64 = 40_000_000
+/// More pieces than this are not painted, a hundred for each of 50,000 pages: a hostile page could otherwise cut a million boxes
+/// over a million pages.
+priv const MOST_ITEMS: u64 = 5_000_000
 
 pub struct PagePainter {
     puts: Vec<Put> = []
@@ -95,10 +94,7 @@ pub fn Layout.origin(mut l: Layout, mut p: PagePainter, s: Styles, page: u64) ->
         p.origins.push(Origin { x: std.f64.round(style.margin[LEFT].to_f64()) + e.left + d.left, y: std.f64.round(style.margin[TOP].to_f64()) + e.top + d.top, top: sheet.top, end: sheet.top + sheet.height })
         p.open.push(0)
         if !l.endless {
-            // what sticks out of the area for content is not seen, as in browsers
             l.put_canvas(mut p, s, i)
-            let o = p.origins[i]
-            p.puts.push(Put { page: i.to_u32(), item: Item.Clip { rect: Rect { x: o.x.to_f32(), y: o.y.to_f32(), w: sheet.width.to_f32(), h: sheet.height.to_f32() }, style: 0 }, edge: true })
         }
     }
     p.origins[page]
@@ -898,9 +894,6 @@ pub fn Layout.paint_all(mut l: Layout, mut p: PagePainter, s: Styles, root: u32)
         if p.open[i] != 0 {
             p.turn(i, 0)
         }
-        if !l.endless {
-            p.puts.push(Put { page: i.to_u32(), item: Item.End, edge: true })
-        }
     }
     for x in l.link_items {
         p.puts.push(Put { page: x.0, item: Item.Link { rect: x.1, target: x.2, node: x.3 } })
@@ -916,18 +909,6 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
     }
     // three groups for each page
     let starts: Vec<u32> = Vec.filled(pages * 3 + 1, 0)
-    // the edge is only drawn where something crosses it
-    let crossed: Vec<bool> = Vec.filled(pages, l.endless)
-    let inside: Vec<bool> = Vec.filled(pages, false)
-    for x in p.puts {
-        let i = x.page.to_u64()
-        if x.edge {
-            inside[i] = x.item is .Clip { .. }
-        } else if !crossed[i] && inside[i] && x.order == 2 && i < p.origins.len() {
-            crossed[i] = sticks_out(x.item, p.origins[i], l.sheets[i])
-        }
-    }
-    p.puts.retain({ x => !x.edge || crossed[x.page.to_u64()] })
     for x in p.puts {
         starts[x.page.to_u64() * 3 + x.order.to_u64() + 1] += 1
     }
@@ -946,17 +927,6 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
         let style = s.page_style(sheet.name, i + 1, sheet.blank)
         l.out.pages.push(Page { width: style.width, height: style.height, from: starts[i * 3], to: starts[i * 3 + 3] })
     }
-}
-
-/// Whether an item reaches over the area for content by more than a hair.
-priv fn sticks_out(item: Item, o: Origin, sheet: PageSheet) -> bool {
-    let r = match item {
-        .Box { rect, .. } | .Image { rect, .. } | .Svg { rect, .. } | .Bullet { rect, .. } => rect
-        .Line { x0, y0, x1, y1, .. } => Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-        _ => return false
-    }
-    let hair: f64 = 0.6
-    r.x.to_f64() < o.x - hair || r.y.to_f64() < o.y - hair || (r.x + r.w).to_f64() > o.x + sheet.width + hair || (r.y + r.h).to_f64() > o.y + sheet.height + hair
 }
 
 /// The box of the page itself, whose background covers the sheet, and over it the background of the root element, or of `<body>`
