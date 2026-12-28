@@ -8,6 +8,7 @@ import argparse
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,34 @@ def plain(pdf: bytes) -> list[bytes]:
         except zlib.error:
             out.append(data)
     return out
+
+
+def layered(font: bytes) -> bytes:
+    """A font whose W is two other glyphs in red and blue: the tables COLR and CPAL, added to one without colours."""
+    tables = {font[12 + 16 * i:16 + 16 * i]: struct.unpack(">II", font[20 + 16 * i:28 + 16 * i]) for i in range(struct.unpack(">H", font[4:6])[0])}
+    tables = {name: font[at:at + size] for name, (at, size) in tables.items()}
+    cmap = tables[b"cmap"]
+    for k in range(struct.unpack(">H", cmap[2:4])[0]):
+        sub = cmap[struct.unpack(">I", cmap[8 + 8 * k:12 + 8 * k])[0]:]
+        if sub[:2] == b"\0\4":
+            break
+    count = struct.unpack(">H", sub[6:8])[0] // 2
+    ends, starts, deltas, offsets = (struct.unpack(f">{count}H", sub[at:at + 2 * count]) for at in (14, 16 + 2 * count, 16 + 4 * count, 16 + 6 * count))
+
+    def glyph(char: str) -> int:
+        k = next(k for k in range(count) if ends[k] >= ord(char))
+        if not offsets[k]:
+            return (ord(char) + deltas[k]) & 0xFFFF
+        at = 16 + 6 * count + 2 * k + offsets[k] + 2 * (ord(char) - starts[k])
+        return struct.unpack(">H", sub[at:at + 2])[0]
+
+    tables[b"COLR"] = struct.pack(">HHIIH", 0, 1, 14, 20, 2) + struct.pack(">HHH", glyph("W"), 0, 2) + struct.pack(">HHHH", glyph("e"), 0, glyph("i"), 1)
+    tables[b"CPAL"] = struct.pack(">HHHHIH", 0, 2, 1, 2, 14, 0) + bytes((0, 0, 255, 255, 255, 0, 0, 255))
+    at, head, body = 12 + 16 * len(tables), b"", b""
+    for name, data in sorted(tables.items()):
+        head += name + struct.pack(">III", 0, at + len(body), len(data))
+        body += data + b"\0" * (-len(data) % 4)
+    return font[:4] + struct.pack(">HHHH", len(tables), 0, 0, 0) + head + body
 
 
 class Page:
@@ -78,6 +107,12 @@ def main() -> None:
 
         p = Page(binary, folder, f"<style>{face}body{{font:14px 'Page Font'}}p{{font-size:15px;width:20ch}}h1{{font-size:2ex}}</style><p>Weight</p><h1>Weight</h1>", "lengths that ask for the font")
         p.check("styles that the cascade tried out leave no trace", p.fonts == ["PdfbloodTest"])
+
+        (folder / "layers.ttf").write_bytes(layered((ROOT / "tests/fonts/axis.ttf").read_bytes()))
+        layers = "@font-face{font-family:Layers;src:url(layers.ttf)}p{font-family:Layers}"
+        p = Page(binary, folder, f"<style>{layers}</style><p>e W i</p><p style='text-align:justify;width:90px;font-weight:bold'>W W eWi</p><p dir=rtl>W", "glyphs in layers, as emoji are")
+        p.check("each layer has its colour", p.status == 0 and p.content.count(b"1 0 0 rg") >= 5 and p.content.count(b"0 0 1 rg") >= 5)
+        p.check("their text is there once", p.text == "e W i W W eWi W")
 
         (folder / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="40" height="40"><rect width="10" height="10" fill="#123456"/></svg>')
         p = Page(binary, folder, "<img src=a.svg><img src=a.svg><p>after</p>", "picture in SVG")
