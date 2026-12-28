@@ -1159,6 +1159,8 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
     let wants = false
     // where that was last: asked once more at the same place, it gets what there is
     let wanted_at = UNSET
+    // how far down there are only rows without a height
+    let empty_to = y
     while r < rows {
         let row = l.rows[first_row + r]
         let is_foot = foot > 0 && r >= rows - foot
@@ -1179,6 +1181,13 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             y = std.f64.max(y, l.page_start(s, ask.y + y, inset) - ask.y)
         }
         let h = heights.list[r]
+        if ask.paged && y <= empty_to + CLOSE {
+            // rows without a height above it do not count
+            let _ = l.begin_at(s, given.y, ask.y + y, inset)
+            empty_to = y + if h > 0.0 { 0.0 } else { plan.gap_y }
+        }
+        // a row with a break asked for inside is cut there, not moved
+        let whole = l.style(s, row.box).break_inside == .Avoid && l.boxes[row.box.to_u64()].flags & LAY_FORCED == 0
         // cells from above that end here may need more
         for x in reach {
             if x.last.to_u64() == r {
@@ -1190,7 +1199,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
         if ask.paged && h > 0.0 {
             let strip = ask.y + y
             let need = h
-            if l.style(s, row.box).break_inside == .Avoid {
+            if whole {
                 // nor should a cell that begins here and reaches further down be cut
                 for i in row.cell_from.to_u64()..row.cell_to.to_u64() {
                     let sum = plan.gap_y * (std.num.max(l.cells[i].rows, 1) - 1).to_f64()
@@ -1220,7 +1229,7 @@ pub fn Layout.place_rows(mut l: Layout, s: Styles, b: u32, plan: TablePlan, widt
             }
             // the page ended just before this row, where it should not
             let edge = r > 0 && forced_row != r && l.page_between(s, ask.y + bottoms[r - 1], strip) && (l.row_break(s, l.rows[first_row + r - 1], row) == .Avoid || repeats_head && r == head)
-            if edge || (over || wants) && !l.is_held(s, strip, inset) && (wants || l.style(s, row.box).break_inside == .Avoid) {
+            if edge || (over || wants) && !l.is_held(s, strip, inset) && (wants || whole) {
                 // the default style of `<tr>` avoids a cut
                 let wanted = wants
                 wants = false
