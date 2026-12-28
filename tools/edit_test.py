@@ -680,6 +680,15 @@ def test_lost_parts():
         check(f"content that is gone: {args[0]}", r.returncode == 6 and b"is missing" in r.stderr, (r.returncode, r.stderr))
 
 
+def test_lost_list():
+    """A page whose list of resources is gone, and whose content is not to be read: it gets an empty list, not none."""
+    m = two_pages("/Resources{gone}", more={"c1": ("<</Filter/FlateDecode>>", b"no such data"), "gone": "null"})
+    m.write("lost-list.pdf")
+    run("pages", "lost-list.pdf", "--keep", "1", "-o", "lost-list1.pdf")
+    d = out("lost-list1.pdf")
+    check("a lost list of resources", d[d.pages[0]].get("Resources") == {}, d[d.pages[0]])
+
+
 def growing_files():
     """Small files whose parts multiply when one thing is written out for each that names it."""
     n = 2000
