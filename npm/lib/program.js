@@ -37,7 +37,7 @@ function programs (fs, path, here, resolve) {
     }
     let found
     try {
-      found = outside(path.join(path.dirname(resolve(`${name}/package.json`)), program))
+      found = outside(resolve(`${name}/${program}`))
     } catch {
       found = places.find((file) => fs.existsSync(file))
       if (found === undefined) return null
