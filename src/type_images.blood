@@ -9,23 +9,174 @@ pub struct ImageSize {
     ratio: f32 = 0.0
 }
 
+@derive(Copy, Eq)
+pub enum ImageKind { None, Png, Jpeg, Svg }
+
 /// Every picture of the document, once. Entry 0 stands for one that cannot be shown.
 pub struct Images {
     sizes: Vec<ImageSize> = [ImageSize {}]
     resources: Vec<u32> = [0]
+    kinds: Vec<ImageKind> = [ImageKind.None]
 }
 
 /// Takes in a resource of the loader that a page uses as a picture: PNG, JPEG or SVG by its content. 0 and a note when it cannot
 /// be shown. The same resource gives the same number.
 pub fn Images.add(mut im: Images, loader: Loader, resource: u32, mut notes: Notes) -> u32 {
-    0
+    if resource == 0 {
+        return 0
+    }
+    for i in 1..im.resources.len() {
+        if im.resources[i] == resource {
+            return if im.kinds[i] == .None { 0 } else { i.to_u32() }
+        }
+    }
+    let d = loader.bytes(resource)
+    let size = ImageSize {}
+    let kind = ImageKind.None
+    let why: str = "is not a picture that can be shown: PNG, JPEG and SVG are"
+    if png_head(d) is .Some(h) {
+        kind = .Png
+        size = pixels(h.width, h.height)
+    } else if jpeg_head(d) is .Some(h) {
+        kind = .Jpeg
+        size = if h.turn >= 5 { pixels(h.height, h.width) } else { pixels(h.width, h.height) }
+    } else if d.len() >= 8 && d[0] == 0x89 && d[1] == 'P' || d.len() >= 3 && d[0] == 0xff && d[1] == 0xd8 {
+        why = "is damaged"
+    } else if d.len() >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F' {
+        why = "is a GIF, which is not supported"
+    } else if d.len() >= 12 && std.bytes.eq(d[8..12], b"WEBP") {
+        why = "is WebP, which is not supported"
+    } else if d.len() >= 12 && std.bytes.eq(d[4..11], b"ftypavi") {
+        why = "is AVIF, which is not supported"
+    }
+    if kind == .None {
+        notes.add(.Lost, "the picture ${loader.name(resource)} $why", "", 0)
+    }
+    im.sizes.push(size)
+    im.resources.push(resource)
+    im.kinds.push(kind)
+    if kind == .None { 0 } else { (im.kinds.len() - 1).to_u32() }
+}
+
+priv fn pixels(w: u32, h: u32) -> ImageSize {
+    ImageSize { width: w.to_f32(), height: h.to_f32(), ratio: w.to_f32() / h.to_f32() }
 }
 
 pub fn Images.size(im: Images, image: u32) -> ImageSize {
     im.sizes[image.to_u64()]
 }
 
-/// The size of an `<svg>` element of the document by itself, from its attributes and `viewBox`.
-pub fn svg_size(doc: Doc, node: u32) -> ImageSize {
-    ImageSize {}
+/// No picture for print is larger on a side, and the samples of one must fit in memory.
+const MOST_SIDE: u32 = 65_535
+pub const MOST_PIXELS: u64 = 268_435_456
+
+@derive(Copy)
+pub struct PngHead {
+    width: u32
+    height: u32
+    bits: u32
+    /// 0 grey, 2 colour, 3 palette, 4 grey with opacity, 6 colour with opacity.
+    color: u32
+    interlaced: bool
+}
+
+pub fn png_head(d: [u8]) -> Option<PngHead> {
+    if d.len() < 33 || !std.bytes.eq(d[0..8], b"\x89PNG\r\n\x1a\n") || !std.bytes.eq(d[12..16], b"IHDR") {
+        return .None
+    }
+    let h = PngHead { width: pdfblood.fonts.u32_at(d, 16), height: pdfblood.fonts.u32_at(d, 20), bits: d[24].to_u32(), color: d[25].to_u32(), interlaced: d[28] == 1 }
+    let deep = h.bits == 8 || h.bits == 16
+    let known = if h.color == 0 { h.bits == 1 || h.bits == 2 || h.bits == 4 || deep } else if h.color == 3 { h.bits == 1 || h.bits == 2 || h.bits == 4 || h.bits == 8 } else { (h.color == 2 || h.color == 4 || h.color == 6) && deep }
+    if h.width == 0 || h.height == 0 || h.width > MOST_SIDE || h.height > MOST_SIDE || h.width.to_u64() * h.height.to_u64() > MOST_PIXELS || !known || d[28] > 1 {
+        return .None
+    }
+    .Some(h)
+}
+
+@derive(Copy)
+pub struct JpegHead {
+    width: u32
+    height: u32
+    bits: u32
+    parts: u32
+    /// An Adobe marker is there: four parts are then stored inverted.
+    adobe: bool
+    /// The turn that the camera noted, 1 to 8 as in EXIF.
+    turn: u32
+}
+
+pub fn jpeg_head(d: [u8]) -> Option<JpegHead> {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 {
+        return .None
+    }
+    let adobe = false
+    let turn: u32 = 1
+    let i: u64 = 2
+    while i + 4 <= d.len() {
+        if d[i] != 0xff {
+            // rubbish between the segments
+            i += 1
+            continue
+        }
+        let mark = d[i + 1]
+        if mark == 0xff {
+            i += 1
+            continue
+        }
+        if mark == 0 || mark == 1 || (mark >= 0xd0 && mark <= 0xd8) {
+            i += 2
+            continue
+        }
+        if mark == 0xda || mark == 0xd9 {
+            return .None
+        }
+        let len = pdfblood.fonts.u16_at(d, i + 2).to_u64()
+        let at = i + 4
+        if mark >= 0xc0 && mark <= 0xcf && mark != 0xc4 && mark != 0xc8 && mark != 0xcc {
+            let h = JpegHead { bits: pdfblood.fonts.u8_at(d, at), height: pdfblood.fonts.u16_at(d, at + 1), width: pdfblood.fonts.u16_at(d, at + 3), parts: pdfblood.fonts.u8_at(d, at + 5), adobe, turn }
+            // baseline, extended and progressive, which is what readers of PDF can decode
+            if mark > 0xc2 || h.bits != 8 || h.width == 0 || h.height == 0 || !(h.parts == 1 || h.parts == 3 || h.parts == 4) {
+                return .None
+            }
+            return .Some(h)
+        }
+        if mark == 0xee && len >= 14 && at + 5 <= d.len() && std.bytes.eq(d[at..at + 5], b"Adobe") {
+            adobe = true
+        } else if mark == 0xe1 && len >= 16 && at + 6 <= d.len() && std.bytes.eq(d[at..at + 6], b"Exif\x00\x00") {
+            turn = exif_turn(d, at + 6, if i + 2 + len < d.len() { i + 2 + len } else { d.len() })
+        }
+        if len < 2 {
+            return .None
+        }
+        i += 2 + len
+    }
+    .None
+}
+
+/// The orientation of an EXIF block, a small TIFF file.
+priv fn exif_turn(d: [u8], from: u64, to: u64) -> u32 {
+    if from + 8 > to {
+        return 1
+    }
+    let little = d[from] == 'I'
+    let start = if little { short_at(d, from + 4, to, little) | (short_at(d, from + 6, to, little) << 16) } else { (short_at(d, from + 4, to, little) << 16) | short_at(d, from + 6, to, little) }
+    let list = from + start
+    for k in 0..short_at(d, list, to, little) {
+        let row = list + 2 + 12 * k
+        if row + 12 > to {
+            break
+        }
+        if short_at(d, row, to, little) == 0x112 {
+            let v = short_at(d, row + 8, to, little)
+            return if v >= 1 && v <= 8 { v.to_u32() } else { 1 }
+        }
+    }
+    1
+}
+
+priv fn short_at(d: [u8], at: u64, to: u64, little: bool) -> u64 {
+    if at + 2 > to {
+        return 0
+    }
+    if little { d[at].to_u64() | (d[at + 1].to_u64() << 8) } else { (d[at].to_u64() << 8) | d[at + 1].to_u64() }
 }

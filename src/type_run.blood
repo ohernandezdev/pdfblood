@@ -1,0 +1,989 @@
+// Shaping, the whole way of a run: characters are matched to glyphs in the composition that the font has, the features that
+// the script needs are switched on where they belong, then substitutions and positions are applied.
+namespace pdfblood.fonts
+
+/// Widths of blanks that a font may lack, in `Slot.blank`: a part of the em when below 100.
+priv const BLANK_EM_4_18: u8 = 100
+priv const BLANK_FIGURE: u8 = 101
+priv const BLANK_POINT: u8 = 102
+priv const BLANK_NARROW: u8 = 103
+
+/// Marks in a row that are put in order; more of them are no text.
+priv const MOST_MARKS: u64 = 32
+
+/// What `Shaper.shape` needs to know of a run.
+@derive(Copy)
+pub struct RunKind {
+    /// The place of its plan in `Layout.plans`.
+    plan: u64
+    rtl: bool
+}
+
+pub fn runs_left(script: u8) -> bool {
+    script == pdfblood.SCRIPT_HEBR || script == pdfblood.SCRIPT_ARAB || script == pdfblood.SCRIPT_SYRC || script == pdfblood.SCRIPT_NKOO
+}
+
+/// For the combining classes 10 to 26.
+priv const HEBREW_ORDER: [u8; 17] = [22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26]
+
+/// The order in which marks are stacked by fonts, where it is not the canonical one: Hebrew points, the Arabic shadda before
+/// the vowels, and a few of Thai and Tibetan.
+priv fn mark_order(c: u32, class: u8) -> u8 {
+    if class < 10 || class >= 200 {
+        return if c == 0x1a60 || c == 0x0fc6 { 254 } else { class }
+    }
+    if class <= 26 {
+        return HEBREW_ORDER[class.to_u64() - 10]
+    }
+    if class <= 33 {
+        return if class == 33 { 27 } else { class + 1 }
+    }
+    if c == 0x0f39 {
+        return 127
+    }
+    if class == 84 {
+        4
+    } else if class == 91 {
+        5
+    } else if class == 103 {
+        3
+    } else if class == 130 {
+        132
+    } else if class == 132 {
+        131
+    } else {
+        class
+    }
+}
+
+priv fn slot_of(c: u32, at: u32, mask: u32) -> Slot {
+    let slot = Slot { glyph: 0, char: c, at, mask }
+    slot.describe()
+    slot
+}
+
+/// Fills in what follows from the character.
+priv fn Slot.describe(mut slot: Slot) {
+    let c = slot.char
+    if c < 0x80 {
+        slot.bits = if c >= '0' && c <= '9' { SLOT_DIGIT } else { 0 }
+        slot.order = 0
+        return
+    }
+    let info = pdfblood.char_info(c)
+    let bits: u16 = 0
+    if pdfblood.is_mark_category(info.category) {
+        bits |= SLOT_MARK | SLOT_FOLLOWS
+        if info.category == pdfblood.GC_MN {
+            bits |= SLOT_NONSPACING
+        }
+    }
+    if info.category == pdfblood.GC_ND {
+        bits |= SLOT_DIGIT
+    }
+    // the Hangul fillers stand for a missing letter, with its width
+    if info.flags & pdfblood.CHAR_IGNORABLE != 0 && !(c == 0x115f || c == 0x1160 || c == 0x3164 || c == 0xffa0) {
+        bits |= SLOT_IGNORED
+        if c == 0x200c {
+            bits |= SLOT_ZWNJ
+        } else if c == 0x200d {
+            bits |= SLOT_ZWJ | SLOT_FOLLOWS
+        } else if (c >= 0x180b && c <= 0x180f && c != 0x180e) || c == 0x34f || (c >= 0xe0020 && c <= 0xe007f) {
+            bits |= SLOT_FIRM
+        }
+    }
+    if (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0xff9e || c == 0xff9f || (c >= 0xe0020 && c <= 0xe007f) {
+        bits |= SLOT_FOLLOWS
+    }
+    slot.bits = bits
+    slot.order = mark_order(c, info.combining)
+}
+
+@inline
+priv fn is_selector(c: u32) -> bool {
+    (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe0100 && c <= 0xe01ef) || (c >= 0x180b && c <= 0x180d) || c == 0x180f
+}
+
+/// Shapes `text`, whose characters have the places `ats` in the source, and leaves the glyphs in `slots` in the order of
+/// the text. Their places are for drawing them side by side from the left, the last one first in a run to the left.
+pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u32], kind: RunKind) {
+    s.slots.clear()
+    s.left = 0
+    s.right = 0
+    s.next_lig = 0
+    let n = text.len()
+    if n == 0 {
+        return
+    }
+    // far more than any real font uses, and still soon done
+    s.work = 4096 + 512 * n
+    s.room = 1024 + 32 * n
+    let face = y.face
+    let start = y.plans[kind.plan].start
+    let manner = y.plans[kind.plan].manner
+    let native = runs_left(y.plans[kind.plan].script)
+    let fraction = false
+    let marks = false
+    let letters = false
+    let digits = false
+    for i in 0..n {
+        let slot = slot_of(text[i], ats[i], start)
+        if slot.bits & SLOT_FOLLOWS != 0 {
+            marks = true
+        }
+        if slot.bits & SLOT_DIGIT != 0 {
+            digits = true
+        }
+        if text[i] == 0x2044 {
+            fraction = true
+        }
+        s.slots.push(slot)
+    }
+    if marks {
+        s.gather()
+    }
+    // A text that runs against its script is turned round first, and back at the end, so that rules see it as they expect.
+    if native && !kind.rtl && digits {
+        for slot in s.slots {
+            let category = pdfblood.char_info(slot.char).category
+            if category >= 1 && category <= 5 {
+                letters = true
+            }
+        }
+        if !letters {
+            native = false
+        }
+    }
+    let turned = native != kind.rtl
+    if turned {
+        s.turn_round()
+    }
+    if kind.rtl {
+        let mask = y.plans[kind.plan].mirrored
+        for i in 0..s.slots.len() {
+            let c = pdfblood.mirrored(s.slots[i].char)
+            if c != s.slots[i].char && face.glyph(d, c) != 0 {
+                s.slots[i].char = c
+            } else {
+                s.slots[i].mask |= mask
+            }
+        }
+    }
+    if manner == .Thai {
+        s.split_am()
+    } else if manner == .Hangul {
+        s.join_jamo(d, face)
+    }
+    s.find_glyphs(d, face, manner, y.plans[kind.plan].has_marks)
+    if fraction {
+        s.mark_fractions(y.plans[kind.plan], native)
+    }
+    if manner == .Arabic {
+        s.mark_forms(y.plans[kind.plan].forms, y.plans[kind.plan].script)
+    }
+    let hang = !y.plans[kind.plan].uses_gpos && !native
+    s.classify(d, y)
+    let filter = GlyphFilter {}
+    for i in 0..y.plans[kind.plan].sub.len() {
+        // the glyphs may be others after each step
+        if i == 0 || s.next_lig != 255 {
+            filter = GlyphFilter {}
+            for slot in s.slots {
+                filter.add(slot.glyph)
+            }
+        }
+        let step = y.plans[kind.plan].sub[i]
+        s.pass(d, mut y, step, false, native, filter)
+    }
+    let blanks = false
+    for i in 0..s.slots.len() {
+        s.slots[i].advance = y.advance(d, s.slots[i].glyph)
+        blanks = blanks || s.slots[i].blank != 0
+    }
+    if blanks {
+        s.widen_blanks(d, y)
+    }
+    filter = GlyphFilter {}
+    for slot in s.slots {
+        filter.add(slot.glyph)
+    }
+    for i in 0..y.plans[kind.plan].pos.len() {
+        let step = y.plans[kind.plan].pos[i]
+        s.pass(d, mut y, step, true, native, filter)
+    }
+    if y.plans[kind.plan].uses_kern {
+        s.kern_pairs(d, face.kern)
+    }
+    let still = manner == .Hangul
+    for i in 0..s.slots.len() {
+        if s.slots[i].class & CLASS_MARK != 0 && !still {
+            // without positions, a mark is drawn over what the pen has just left
+            if hang {
+                s.slots[i].dx -= s.slots[i].advance
+            }
+            s.slots[i].advance = 0
+        }
+        if s.slots[i].bits & SLOT_IGNORED != 0 {
+            s.slots[i].advance = 0
+            s.slots[i].dx = 0
+        }
+    }
+    s.settle(native)
+    if !y.plans[kind.plan].uses_gpos && manner != .Hangul && manner != .Thai {
+        s.place_marks(d, y, native)
+    }
+    let blank = face.glyph(d, 32)
+    for i in 0..s.slots.len() {
+        if s.slots[i].bits & SLOT_IGNORED != 0 {
+            s.slots[i].glyph = blank
+        }
+    }
+    if turned {
+        s.reverse(0, s.slots.len())
+    }
+}
+
+/// Gives characters that belong together the place of the first.
+priv fn Shaper.gather(mut s: Shaper) {
+    for i in 1..s.slots.len() {
+        let slot = s.slots[i]
+        let joined = slot.bits & SLOT_FOLLOWS != 0
+        // an emoji after a joiner
+        if !joined && s.slots[i - 1].char == 0x200d && slot.char >= 0xa9 {
+            joined = pdfblood.char_info(slot.char).flags & pdfblood.CHAR_PICTOGRAPHIC != 0
+        }
+        if joined {
+            s.slots[i].at = s.slots[i - 1].at
+            s.slots[i].bits |= SLOT_FOLLOWS
+        }
+    }
+}
+
+priv fn Shaper.reverse(mut s: Shaper, from: u64, to: u64) {
+    let a = from
+    let b = to
+    while a + 1 < b {
+        b -= 1
+        let slot = s.slots[a]
+        s.slots[a] = s.slots[b]
+        s.slots[b] = slot
+        a += 1
+    }
+}
+
+/// Reverses the text, marks staying after their letters.
+priv fn Shaper.turn_round(mut s: Shaper) {
+    let n = s.slots.len()
+    s.reverse(0, n)
+    let i: u64 = 0
+    while i < n {
+        let j = i + 1
+        while j < n && s.slots[j - 1].bits & SLOT_FOLLOWS != 0 {
+            j += 1
+        }
+        s.reverse(i, j)
+        i = j
+    }
+}
+
+/// The vowel am of Thai and Lao is a mark and a letter; the mark goes before the tone marks.
+priv fn Shaper.split_am(mut s: Shaper) {
+    let some = false
+    for slot in s.slots {
+        some = some || slot.char == 0xe33 || slot.char == 0xeb3
+    }
+    if !some {
+        return
+    }
+    let old = std.mem.take(mut s.slots)
+    for slot in old {
+        if slot.char != 0xe33 && slot.char != 0xeb3 {
+            s.slots.push(slot)
+            continue
+        }
+        let ring = Slot { char: slot.char + 0x1a, ..slot }
+        ring.describe()
+        let vowel = Slot { char: slot.char - 1, ..slot }
+        vowel.describe()
+        let p = s.slots.len()
+        while p > 0 && above_base(s.slots[p - 1].char) {
+            p -= 1
+        }
+        s.slots.push(ring)
+        let i = s.slots.len() - 1
+        while i > p {
+            s.slots[i] = s.slots[i - 1]
+            i -= 1
+        }
+        s.slots[p] = ring
+        // all of them are one character to the reader
+        if p > 0 && p + 1 < s.slots.len() {
+            let at = s.slots[p - 1].at
+            for k in p..s.slots.len() {
+                s.slots[k].at = at
+            }
+            vowel.at = at
+        }
+        s.slots.push(vowel)
+    }
+}
+
+priv fn above_base(c: u32) -> bool {
+    let c = if c >= 0xe80 && c <= 0xeff { c - 0x80 } else { c }
+    (c >= 0xe34 && c <= 0xe37) || (c >= 0xe47 && c <= 0xe4e) || c == 0xe31 || c == 0xe3b
+}
+
+/// Hangul letters that make a syllable the font has.
+priv fn Shaper.join_jamo(mut s: Shaper, d: [u8], face: Face) {
+    let kept: u64 = 0
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i]
+        if kept > 0 {
+            let last = s.slots[kept - 1].char
+            let c = slot.char
+            let whole: u32 = 0
+            if last >= 0x1100 && last <= 0x1112 && c >= 0x1161 && c <= 0x1175 {
+                whole = 0xac00 + ((last - 0x1100) * 21 + (c - 0x1161)) * 28
+            } else if last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 == 0 && c > 0x11a7 && c <= 0x11c2 {
+                whole = last + c - 0x11a7
+            }
+            if whole != 0 && face.glyph(d, whole) != 0 {
+                s.slots[kept - 1].char = whole
+                continue
+            }
+        }
+        s.slots[kept] = slot
+        kept += 1
+    }
+    s.slots.truncate(kept)
+}
+
+/// Finds the glyph of every character. A letter with marks is taken apart, its marks are put in order, and what the font has
+/// in one piece is put together again.
+priv fn Shaper.find_glyphs(mut s: Shaper, d: [u8], face: Face, manner: Manner, has_marks: bool) {
+    let simple = true
+    let i: u64 = 0
+    let n = s.slots.len()
+    while i < n {
+        let marked = i + 1 < n && s.slots[i + 1].bits & SLOT_MARK != 0 && manner != .Hangul
+        if !marked {
+            let glyph = face.glyph(d, s.slots[i].char)
+            if glyph == 0 {
+                // rare enough to start again with the slower way
+                simple = false
+                break
+            }
+            s.slots[i].glyph = glyph
+            i += 1
+        } else {
+            simple = false
+            break
+        }
+    }
+    if simple {
+        return
+    }
+    let old = std.mem.take(mut s.slots)
+    let plain = true
+    i = 0
+    while i < n {
+        let end = i + 1
+        while end < n && old[end].bits & SLOT_MARK != 0 {
+            end += 1
+        }
+        if end == i + 1 || manner == .Hangul {
+            let before = s.slots.len()
+            s.take_apart(d, face, old[i], true)
+            if s.slots.len() != before + 1 {
+                plain = false
+            }
+            i += 1
+            continue
+        }
+        plain = false
+        let selected = false
+        for k in i..end {
+            selected = selected || is_selector(old[k].char)
+        }
+        while i < end {
+            if !selected {
+                s.take_apart(d, face, old[i], false)
+                i += 1
+                continue
+            }
+            // a variant that a selector asks for
+            let slot = old[i]
+            slot.glyph = face.glyph(d, slot.char)
+            if i + 1 < end && is_selector(old[i + 1].char) {
+                let known = true
+                match face.varied_glyph(d, slot.char, old[i + 1].char) {
+                    .Glyph { id } => slot.glyph = id
+                    .Usual => known = slot.glyph != 0
+                    .Unknown => known = false
+                }
+                if known {
+                    i += 1
+                }
+            }
+            s.slots.push(slot)
+            i += 1
+        }
+    }
+    if plain || manner == .Hangul {
+        return
+    }
+    s.order_marks(manner)
+    s.put_together(d, face, manner, has_marks)
+}
+
+/// Appends a character as the font can show it: itself, or its parts. `whole` prefers it in one piece.
+priv fn Shaper.take_apart(mut s: Shaper, d: [u8], face: Face, slot: Slot, whole: bool) {
+    let glyph = face.glyph(d, slot.char)
+    if whole && glyph != 0 {
+        s.slots.push(Slot { glyph, ..slot })
+        return
+    }
+    if s.push_parts(d, face, slot, slot.char, whole, 0) {
+        return
+    }
+    if glyph != 0 {
+        s.slots.push(Slot { glyph, ..slot })
+        return
+    }
+    let blank = blank_of(slot.char)
+    if blank != 0 {
+        s.slots.push(Slot { glyph: face.glyph(d, 32), blank, ..slot })
+        return
+    }
+    s.slots.push(Slot { glyph: if slot.char == 0x2011 { face.glyph(d, 0x2010) } else { 0 }, ..slot })
+}
+
+priv fn Shaper.push_parts(mut s: Shaper, d: [u8], face: Face, slot: Slot, c: u32, whole: bool, depth: u32) -> bool {
+    let .Some((first, second)) = pdfblood.canonical_parts(c) else { return false }
+    let second_glyph = if second != 0 { face.glyph(d, second) } else { 0 }
+    if second != 0 && second_glyph == 0 {
+        return false
+    }
+    let first_glyph = face.glyph(d, first)
+    // no character has more than four levels of parts
+    let deeper = !(whole && first_glyph != 0) && depth < 4 && s.push_parts(d, face, slot, first, whole, depth + 1)
+    if !deeper {
+        if first_glyph == 0 {
+            return false
+        }
+        let a = Slot { char: first, glyph: first_glyph, ..slot }
+        a.describe()
+        s.slots.push(a)
+    }
+    if second != 0 {
+        let b = Slot { char: second, glyph: second_glyph, ..slot }
+        b.describe()
+        s.slots.push(b)
+    }
+    true
+}
+
+priv fn blank_of(c: u32) -> u8 {
+    if c == 0xa0 {
+        1
+    } else if c < 0x2000 || (c > 0x200a && c != 0x202f && c != 0x205f && c != 0x3000) {
+        0
+    } else if c == 0x2000 || c == 0x2002 {
+        2
+    } else if c == 0x2001 || c == 0x2003 || c == 0x3000 {
+        // an em: told apart from the plain blank, which is 1
+        99
+    } else if c == 0x2004 {
+        3
+    } else if c == 0x2005 {
+        4
+    } else if c == 0x2006 {
+        6
+    } else if c == 0x2007 {
+        BLANK_FIGURE
+    } else if c == 0x2008 {
+        BLANK_POINT
+    } else if c == 0x2009 {
+        5
+    } else if c == 0x200a {
+        16
+    } else if c == 0x202f {
+        BLANK_NARROW
+    } else {
+        BLANK_EM_4_18
+    }
+}
+
+priv fn Shaper.widen_blanks(mut s: Shaper, d: [u8], y: Layout) {
+    let em = y.face.units.to_i32()
+    for i in 0..s.slots.len() {
+        let blank = s.slots[i].blank
+        if blank < 2 || s.slots[i].bits & SLOT_LIGATED != 0 {
+            continue
+        }
+        s.slots[i].advance = if blank == 99 {
+            em
+        } else if blank < 99 {
+            (em + blank.to_i32() / 2) / blank.to_i32()
+        } else if blank == BLANK_EM_4_18 {
+            em * 4 / 18
+        } else if blank == BLANK_NARROW {
+            s.slots[i].advance / 2
+        } else {
+            let glyph: u32 = 0
+            if blank == BLANK_FIGURE {
+                for c in 0x30u32..0x3a {
+                    glyph = y.face.glyph(d, c)
+                    if glyph != 0 {
+                        break
+                    }
+                }
+            } else {
+                glyph = y.face.glyph(d, '.')
+                if glyph == 0 {
+                    glyph = y.face.glyph(d, ',')
+                }
+            }
+            if glyph != 0 { y.advance(d, glyph) } else { s.slots[i].advance }
+        }
+    }
+}
+
+/// Puts the marks on each letter in the order in which fonts expect them.
+priv fn Shaper.order_marks(mut s: Shaper, manner: Manner) {
+    let n = s.slots.len()
+    let i: u64 = 0
+    while i < n {
+        if s.slots[i].order == 0 {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < n && s.slots[end].order != 0 {
+            end += 1
+        }
+        if end - i > 1 && end - i <= MOST_MARKS {
+            for a in i + 1..end {
+                let slot = s.slots[a]
+                let b = a
+                while b > i && s.slots[b - 1].order > slot.order {
+                    s.slots[b] = s.slots[b - 1]
+                    b -= 1
+                }
+                if b != a {
+                    s.slots[b] = slot
+                    s.join(b, a + 1)
+                }
+            }
+            if manner == .Hebrew {
+                s.order_hebrew(i, end)
+            } else if manner == .Arabic {
+                s.order_arabic(i, end)
+            }
+        }
+        i = end
+    }
+    // U+034F that keeps no two marks apart is like any ignored character
+    for k in 1..n {
+        if k + 1 < n && s.slots[k].char == 0x34f && (s.slots[k + 1].order == 0 || s.slots[k - 1].order <= s.slots[k + 1].order) {
+            s.slots[k].bits = s.slots[k].bits & ~(SLOT_FIRM)
+        }
+    }
+}
+
+/// A meteg goes before a sheva or hiriq that follows a patah or qamats.
+priv fn Shaper.order_hebrew(mut s: Shaper, from: u64, to: u64) {
+    for i in from + 2..to {
+        let a = s.slots[i - 2].order
+        let b = s.slots[i - 1].order
+        let c = s.slots[i].order
+        if (a == 20 || a == 21) && (b == 22 || b == 23) && (c == 25 || c == 220) {
+            s.join(i - 1, i + 1)
+            let t = s.slots[i]
+            s.slots[i] = s.slots[i - 1]
+            s.slots[i - 1] = t
+            break
+        }
+    }
+}
+
+/// Marks that change the letter, such as a hamza, go before the vowels (UTR #53).
+priv fn Shaper.order_arabic(mut s: Shaper, from: u64, to: u64) {
+    let start = from
+    let i = from
+    for class in [220u8, 230] {
+        while i < to && s.slots[i].order < class {
+            i += 1
+        }
+        if i == to {
+            break
+        }
+        let j = i
+        while j < to && s.slots[j].order == class && changes_letter(s.slots[j].char) {
+            j += 1
+        }
+        if i == j {
+            continue
+        }
+        s.join(start, j)
+        let count = j - i
+        // the marks from `i` to `j` move to the start, the ones before them up
+        for k in 0..count {
+            let slot = s.slots[i + k]
+            // below all Arabic marks, so that the order still holds
+            slot.order = if class == 220 { 25 } else { 26 }
+            let p = i + k
+            while p > start + k {
+                s.slots[p] = s.slots[p - 1]
+                p -= 1
+            }
+            s.slots[start + k] = slot
+        }
+        start += count
+        i = j
+    }
+}
+
+priv fn changes_letter(c: u32) -> bool {
+    c == 0x654 || c == 0x655 || c == 0x658 || c == 0x6dc || c == 0x6e3 || c == 0x6e7 || c == 0x6e8 || c == 0x8ca || c == 0x8cb || c == 0x8cd || c == 0x8ce || c == 0x8cf || c == 0x8d3 || c == 0x8f3
+}
+
+/// Composes marks with the letter before them, where the font has the result.
+priv fn Shaper.put_together(mut s: Shaper, d: [u8], face: Face, manner: Manner, has_marks: bool) {
+    let kept: u64 = 0
+    let starter: u64 = 0
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i]
+        if kept > 0 && slot.bits & SLOT_MARK != 0 && (starter == kept - 1 || s.slots[kept - 1].order < slot.order) {
+            let whole = pdfblood.composed(s.slots[starter].char, slot.char)
+            if whole == 0 && manner == .Hebrew && !has_marks {
+                whole = hebrew_form(s.slots[starter].char, slot.char)
+            }
+            if whole != 0 {
+                let glyph = face.glyph(d, whole)
+                if glyph != 0 {
+                    for k in starter + 1..kept {
+                        s.slots[k].at = s.slots[starter].at
+                    }
+                    s.slots[starter].char = whole
+                    s.slots[starter].glyph = glyph
+                    s.slots[starter].describe()
+                    continue
+                }
+            }
+        }
+        s.slots[kept] = slot
+        if slot.order == 0 {
+            starter = kept
+        }
+        kept += 1
+    }
+    s.slots.truncate(kept)
+}
+
+/// The presentation forms of pointed Hebrew letters, for fonts that do not place marks; Unicode does not compose them.
+priv fn hebrew_form(a: u32, b: u32) -> u32 {
+    if b == 0x5bc {
+        // alef to tav with a dagesh lie in the order of the letters, with holes where there is none
+        if a >= 0x5d0 && a <= 0x5ea && a != 0x5d7 && a != 0x5dd && a != 0x5df && a != 0x5e2 && a != 0x5e5 {
+            return 0xfb30 + (a - 0x5d0)
+        }
+        return if a == 0xfb2a { 0xfb2c } else if a == 0xfb2b { 0xfb2d } else { 0 }
+    }
+    if b == 0x5b4 {
+        return if a == 0x5d9 { 0xfb1d } else { 0 }
+    }
+    if b == 0x5b7 {
+        return if a == 0x5f2 { 0xfb1f } else if a == 0x5d0 { 0xfb2e } else { 0 }
+    }
+    if b == 0x5b8 {
+        return if a == 0x5d0 { 0xfb2f } else { 0 }
+    }
+    if b == 0x5b9 {
+        return if a == 0x5d5 { 0xfb4b } else { 0 }
+    }
+    if b == 0x5bf {
+        return if a == 0x5d1 { 0xfb4c } else if a == 0x5db { 0xfb4d } else if a == 0x5e4 { 0xfb4e } else { 0 }
+    }
+    if b == 0x5c1 {
+        return if a == 0x5e9 { 0xfb2a } else if a == 0xfb49 { 0xfb2c } else { 0 }
+    }
+    if b == 0x5c2 {
+        return if a == 0x5e9 { 0xfb2b } else if a == 0xfb49 { 0xfb2d } else { 0 }
+    }
+    0
+}
+
+/// Digits around a fraction slash become numerator and denominator.
+priv fn Shaper.mark_fractions(mut s: Shaper, p: Plan, rtl: bool) {
+    let before = p.fraction | if rtl { p.denominator } else { p.numerator }
+    let after = p.fraction | if rtl { p.numerator } else { p.denominator }
+    if before | after == 0 {
+        return
+    }
+    let n = s.slots.len()
+    let i: u64 = 0
+    while i < n {
+        if s.slots[i].char != 0x2044 {
+            i += 1
+            continue
+        }
+        let from = i
+        while from > 0 && s.slots[from - 1].bits & SLOT_DIGIT != 0 {
+            from -= 1
+        }
+        let to = i + 1
+        while to < n && s.slots[to].bits & SLOT_DIGIT != 0 {
+            to += 1
+        }
+        if from < i && to > i + 1 {
+            for k in from..i {
+                s.slots[k].mask |= before
+            }
+            s.slots[i].mask |= p.fraction
+            for k in i + 1..to {
+                s.slots[k].mask |= after
+            }
+        }
+        i = to
+    }
+}
+
+/// Finds the form that each letter of a joining script takes from its neighbours.
+priv fn Shaper.mark_forms(mut s: Shaper, forms: [u32; 7], script: u8) {
+    // places in FORMS
+    let isolated: u64 = 0
+    let final: u64 = 1
+    let final_2: u64 = 2
+    let final_3: u64 = 3
+    let medial: u64 = 4
+    let medial_2: u64 = 5
+    let initial: u64 = 6
+    let last = NOWHERE
+    let last_form: u64 = 7
+    // whether the letter before can join to the left; and, for the Syriac alaph, what letter it was
+    let joins = false
+    let after_alaph: u8 = 0
+    let after_right = false
+    let after_dalath = false
+    for i in 0..s.slots.len() {
+        let c = s.slots[i].char
+        let type = pdfblood.char_info(c).joining
+        if type == pdfblood.JOINS_SEEN_THROUGH {
+            continue
+        }
+        let alaph = c == 0x710
+        let dalath = c == 0x715 || c == 0x716 || c == 0x71e || c == 0x72a || c == 0x72f
+        let form: u64 = 7
+        let to_right = type == pdfblood.JOINS_RIGHT || type == pdfblood.JOINS_BOTH || type == pdfblood.JOINS_CAUSES
+        let to_left = type == pdfblood.JOINS_LEFT || type == pdfblood.JOINS_BOTH || type == pdfblood.JOINS_CAUSES
+        if type != pdfblood.JOINS_NOT {
+            if joins && to_right {
+                form = final
+                last_form = if last_form == isolated { initial } else { medial }
+            } else {
+                form = isolated
+                if alaph && last != NOWHERE {
+                    // an alaph that cannot join looks at the letter before it
+                    if after_dalath {
+                        form = final_3
+                    } else if after_right || after_alaph != 0 {
+                        form = final_2
+                    }
+                }
+                if after_alaph == 1 && to_right {
+                    last_form = medial_2
+                } else if after_alaph == 2 && to_right {
+                    last_form = isolated
+                }
+            }
+        }
+        if last != NOWHERE && last_form < 7 {
+            s.slots[last].form(forms, last_form)
+        }
+        after_alaph = if !alaph { 0 } else if form == final { 1 } else if form == final_2 || form == final_3 { 2 } else { 0 }
+        after_right = type == pdfblood.JOINS_RIGHT && !dalath && after_alaph == 0
+        after_dalath = dalath
+        joins = to_left
+        last = i
+        last_form = form
+        if type == pdfblood.JOINS_NOT {
+            joins = false
+        }
+    }
+    if last != NOWHERE && last_form < 7 {
+        s.slots[last].form(forms, last_form)
+    }
+}
+
+@inline
+priv fn Slot.form(mut slot: Slot, forms: [u32; 7], form: u64) {
+    slot.mask |= forms[form]
+}
+
+/// Gives every glyph its class: from the font, or from the character when the font says nothing.
+priv fn Shaper.classify(mut s: Shaper, d: [u8], y: Layout) {
+    let known = y.classes.len() > 0
+    for i in 0..s.slots.len() {
+        let glyph = s.slots[i].glyph
+        if known {
+            let class = if glyph.to_u64() < y.classes.len() { y.classes[glyph.to_u64()] } else { 0 }
+            s.slots[i].class = class
+            if class == CLASS_MARK && y.attach != 0 {
+                s.slots[i].attach = class_of(d, y.attach, glyph).to_u8()
+            }
+        } else {
+            s.slots[i].class = if s.slots[i].bits & (SLOT_NONSPACING | SLOT_IGNORED) == SLOT_NONSPACING { CLASS_MARK } else { CLASS_BASE }
+        }
+    }
+}
+
+pub fn Face.has_outlines(f: Face) -> bool {
+    f.glyf.len > 0 || f.cff.len > 0
+}
+
+/// The box of a glyph in units of the font: left, bottom, right, top. None when it draws nothing.
+pub fn Face.box(f: Face, d: [u8], glyph: u32) -> Option<(i32, i32, i32, i32)> {
+    if f.cff.len > 0 {
+        let .Some(c) = Cff.read(d, f.cff) else { return .None }
+        return c.box(d, glyph)
+    }
+    let t = f.outline(d, glyph)
+    if t.len < 10 {
+        return .None
+    }
+    .Some((i16_at(d, t.at + 2), i16_at(d, t.at + 4), i16_at(d, t.at + 6), i16_at(d, t.at + 8)))
+}
+
+pub fn Layout.advance(y: Layout, d: [u8], glyph: u32) -> i32 {
+    y.face.advance(d, glyph)
+}
+
+/// The combining class by which a mark is placed when the font does not say where.
+priv fn side_of(c: u32, order: u8) -> u8 {
+    if order >= 200 {
+        return order
+    }
+    if c & 0xffffff80 == 0xe00 {
+        if order == 0 {
+            return if c == 0xe31 || (c >= 0xe34 && c <= 0xe37) || c == 0xe47 || c == 0xe4c || c == 0xe4d || c == 0xe4e { 232 } else { 0 }
+        }
+        return if order == 3 { 222 } else if order == 107 { 232 } else { order }
+    }
+    // Hebrew: rafe and holam above, dagesh, dots and the rest around the letter
+    if (order >= 15 && order <= 25 && order != 14) {
+        return 220
+    }
+    if order == 13 || order == 26 {
+        return 230
+    }
+    if order == 11 || order == 14 {
+        return 228
+    }
+    if order == 10 {
+        return 232
+    }
+    // Arabic: tanwin, vowels, shadda and sukun
+    if order == 27 || order == 28 || order == 29 || order == 31 || order == 32 || order == 34 || order == 35 || order == 36 {
+        return 230
+    }
+    if order == 30 || order == 33 {
+        return 220
+    }
+    order
+}
+
+/// Stacks marks over and under their letter by the boxes of the glyphs, for a font that has no positions at all.
+priv fn Shaper.place_marks(mut s: Shaper, d: [u8], y: Layout, rtl: bool) {
+    let n = s.slots.len()
+    let gap = y.face.units.to_i32() / 16
+    let i: u64 = 0
+    while i < n {
+        if s.slots[i].bits & SLOT_MARK != 0 {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < n && s.slots[end].bits & (SLOT_MARK | SLOT_IGNORED) != 0 {
+            end += 1
+        }
+        if end == i + 1 {
+            i = end
+            continue
+        }
+        let base = s.slots[i]
+        if y.face.box(d, base.glyph) is .Some((_, bottom, _, top)) {
+            let width = y.advance(d, base.glyph)
+            let parts = parts_of(base).to_i32()
+            let low = bottom + base.dy
+            let high = top + base.dy
+            let left = base.dx
+            let pen = if rtl { 0 } else { 0 - base.advance }
+            let side: u8 = 0
+            let letter: i32 = -1
+            let from = left
+            let room = width
+            for k in i + 1..end {
+                let mark = s.slots[k]
+                let place = side_of(mark.char, mark.order)
+                if place == 0 {
+                    pen += if rtl { mark.advance } else { 0 - mark.advance }
+                    continue
+                }
+                if parts > 1 {
+                    let own = if base.lig != 0 && base.lig == mark.lig && part_of(mark) > 0 && part_of(mark).to_i32() <= parts { part_of(mark).to_i32() - 1 } else { parts - 1 }
+                    if own != letter {
+                        letter = own
+                        side = 0
+                        from = left + (if rtl { parts - 1 - own } else { own }) * width / parts
+                        room = width / parts
+                    }
+                }
+                if place != side {
+                    side = place
+                    low = bottom + base.dy
+                    high = top + base.dy
+                }
+                if y.face.box(d, mark.glyph) is .Some((x0, y0, x1, y1)) {
+                    let w = x1 - x0
+                    let dx = if place == 234 || place == 233 {
+                        (if rtl { from } else { from + room }) - w / 2 - x0
+                    } else if place == 200 || place == 218 || place == 228 {
+                        from - x0
+                    } else if place == 216 || place == 222 || place == 232 {
+                        from + room - w - x0
+                    } else {
+                        from + (room - w) / 2 - x0
+                    }
+                    let dy: i32 = 0
+                    if place == 233 || place == 218 || place == 220 || place == 222 || place == 200 || place == 202 {
+                        if place != 200 && place != 202 {
+                            low -= gap
+                        }
+                        dy = low - y1
+                        if dy > 0 {
+                            low -= dy
+                            dy = 0
+                        }
+                        low -= y1 - y0
+                    } else if place == 234 || place == 228 || place == 230 || place == 232 || place == 214 || place == 216 {
+                        if place != 214 && place != 216 {
+                            high += gap
+                        }
+                        dy = high - y0
+                        if dy <= 0 {
+                            let up = 0 - dy / 2
+                            high += up
+                            dy += up
+                        }
+                        high += y1 - y0
+                    }
+                    s.slots[k].dx = dx + pen
+                    s.slots[k].dy = dy
+                }
+                s.slots[k].advance = 0
+            }
+        }
+        i = end
+    }
+}

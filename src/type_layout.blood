@@ -1,0 +1,734 @@
+// The OpenType layout tables (GDEF, GSUB, GPOS): coverage and classes, scripts and languages, features and lookups.
+//
+// A Layout belongs to one face. It loads a lookup the first time a text needs it, with a small filter of the glyphs it can
+// begin at, so that the many lookups that do not concern a text cost next to nothing.
+namespace pdfblood.fonts
+
+pub const NOT_COVERED: u32 = 0xffffffff
+
+/// The place of a glyph in a coverage table.
+pub fn covered(d: [u8], at: u64, glyph: u32) -> u32 {
+    let format = u16_at(d, at)
+    let count = u16_at(d, at + 2).to_u64()
+    let low: u64 = 0
+    let high = count
+    if format == 1 {
+        while low < high {
+            let mid = (low + high) / 2
+            let g = u16_at(d, at + 4 + 2 * mid)
+            if g == glyph {
+                return mid.to_u32()
+            }
+            if g < glyph {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+    } else if format == 2 {
+        while low < high {
+            let mid = (low + high) / 2
+            let row = at + 4 + 6 * mid
+            if glyph < u16_at(d, row) {
+                high = mid
+            } else if glyph > u16_at(d, row + 2) {
+                low = mid + 1
+            } else {
+                return u16_at(d, row + 4) + glyph - u16_at(d, row)
+            }
+        }
+    }
+    NOT_COVERED
+}
+
+/// The class of a glyph in a class definition; 0 for one that is not listed.
+pub fn class_of(d: [u8], at: u64, glyph: u32) -> u32 {
+    let format = u16_at(d, at)
+    if format == 1 {
+        let start = u16_at(d, at + 2)
+        if glyph < start || glyph - start >= u16_at(d, at + 4) {
+            return 0
+        }
+        return u16_at(d, at + 6 + 2 * (glyph - start).to_u64())
+    }
+    if format == 2 {
+        let low: u64 = 0
+        let high = u16_at(d, at + 2).to_u64()
+        while low < high {
+            let mid = (low + high) / 2
+            let row = at + 4 + 6 * mid
+            if glyph < u16_at(d, row) {
+                high = mid
+            } else if glyph > u16_at(d, row + 2) {
+                low = mid + 1
+            } else {
+                return u16_at(d, row + 4)
+            }
+        }
+    }
+    0
+}
+
+/// Which glyphs may be in a set: two rows of 64 bits, by the low bits of the glyph and by the bits above them. A glyph
+/// outside either row is surely not in the set.
+@derive(Copy)
+pub struct GlyphFilter {
+    low: u64 = 0
+    high: u64 = 0
+}
+
+@inline
+pub fn GlyphFilter.add(mut f: GlyphFilter, glyph: u32) {
+    f.low |= 1u64 << (glyph & 63).to_u64()
+    f.high |= 1u64 << ((glyph >> 6) & 63).to_u64()
+}
+
+@inline
+pub fn GlyphFilter.may_have(f: GlyphFilter, glyph: u32) -> bool {
+    (f.low >> (glyph & 63).to_u64()) & (f.high >> ((glyph >> 6) & 63).to_u64()) & 1 == 1
+}
+
+@inline
+pub fn GlyphFilter.meets(f: GlyphFilter, g: GlyphFilter) -> bool {
+    f.low & g.low != 0 && f.high & g.high != 0
+}
+
+priv fn GlyphFilter.add_range(mut f: GlyphFilter, first: u32, last: u32) {
+    if last < first {
+        return
+    }
+    if last - first >= 4095 {
+        f.low = 0xffffffffffffffff
+        f.high = 0xffffffffffffffff
+        return
+    }
+    if last - first >= 63 {
+        f.low = 0xffffffffffffffff
+    } else {
+        for g in first..=last {
+            f.low |= 1u64 << (g & 63).to_u64()
+        }
+    }
+    for b in (first >> 6)..=(last >> 6) {
+        f.high |= 1u64 << (b & 63).to_u64()
+    }
+}
+
+priv fn GlyphFilter.add_coverage(mut f: GlyphFilter, d: [u8], at: u64) {
+    let count = u16_at(d, at + 2).to_u64()
+    let format = u16_at(d, at)
+    for i in 0..count {
+        if format == 1 {
+            f.add(u16_at(d, at + 4 + 2 * i))
+        } else if format == 2 {
+            f.add_range(u16_at(d, at + 4 + 6 * i), u16_at(d, at + 6 + 6 * i))
+        }
+    }
+}
+
+/// A lookup with its extensions resolved.
+@derive(Copy)
+pub struct Lookup {
+    /// 0 until it is loaded.
+    kind: u8 = 0
+    loaded: bool = false
+    flag: u32 = 0
+    /// The mark filtering set, as an offset of its coverage table; 0 for none.
+    marks: u64 = 0
+    /// Its subtables in `LookupTable.parts`.
+    first: u32 = 0
+    count: u32 = 0
+    filter: GlyphFilter = GlyphFilter {}
+}
+
+/// GSUB or GPOS.
+pub struct LookupTable {
+    table: Table
+    /// Kind of the extension lookup: 7 in GSUB, 9 in GPOS.
+    extension: u32
+    lookups: Vec<Lookup>
+    parts: Vec<u32>
+}
+
+priv fn LookupTable.new(d: [u8], table: Table, extension: u32) -> LookupTable {
+    let count: u64 = 0
+    if table.len >= 10 && u16_at(d, table.at) == 1 {
+        count = u16_at(d, table.at + u16_at(d, table.at + 8).to_u64()).to_u64()
+    }
+    LookupTable { table, extension, lookups: Vec.filled(count, Lookup {}), parts: [] }
+}
+
+/// No lookup of a real font has as many subtables; a damaged one could name 65,535.
+priv const MOST_PARTS: u64 = 4096
+
+/// Glyph classes as bits. The first three are the bits by which a lookup flag leaves the class out.
+pub const CLASS_BASE: u8 = 2
+pub const CLASS_LIGATURE: u8 = 4
+pub const CLASS_MARK: u8 = 8
+
+pub struct Layout {
+    face: Face
+    sub: LookupTable
+    pos: LookupTable
+    /// The class of every glyph by GDEF; empty when the font does not say.
+    classes: Vec<u8>
+    /// The class definition of mark attachment classes, and the list of mark glyph sets; 0 for none.
+    attach: u64
+    mark_sets: u64
+    plans: Vec<Plan>
+}
+
+pub fn Layout.new(d: [u8], face: Face) -> Layout {
+    let y = Layout {
+        face,
+        sub: LookupTable.new(d, face.gsub, 7),
+        pos: LookupTable.new(d, face.gpos, 9),
+        classes: [],
+        attach: 0,
+        mark_sets: 0,
+        plans: [],
+    }
+    let at = face.gdef.at
+    if face.gdef.len >= 12 && u16_at(d, at) == 1 {
+        let classes = u16_at(d, at + 4).to_u64()
+        if classes != 0 {
+            y.read_classes(d, at + classes)
+        }
+        let attach = u16_at(d, at + 10).to_u64()
+        if attach != 0 {
+            y.attach = at + attach
+        }
+        if u16_at(d, at + 2) >= 2 {
+            let sets = u16_at(d, at + 12).to_u64()
+            if sets != 0 {
+                y.mark_sets = at + sets
+            }
+        }
+    }
+    y
+}
+
+priv fn Layout.read_classes(mut y: Layout, d: [u8], at: u64) {
+    y.classes = Vec.filled(y.face.glyphs.to_u64(), 0)
+    let format = u16_at(d, at)
+    let n = y.classes.len()
+    if format == 1 {
+        let start = u16_at(d, at + 2).to_u64()
+        for i in 0..u16_at(d, at + 4).to_u64() {
+            if start + i < n {
+                y.classes[start + i] = class_bits(u16_at(d, at + 6 + 2 * i))
+            }
+        }
+    } else if format == 2 {
+        // sorted ranges fill each place once; `past` keeps a damaged table from filling them over and over
+        let past: u64 = 0
+        for i in 0..u16_at(d, at + 2).to_u64() {
+            let row = at + 4 + 6 * i
+            let from = u16_at(d, row).to_u64()
+            let to = u16_at(d, row + 2).to_u64() + 1
+            let bits = class_bits(u16_at(d, row + 4))
+            let g = if from > past { from } else { past }
+            while g < to && g < n {
+                y.classes[g] = bits
+                g += 1
+            }
+            if g > past {
+                past = g
+            }
+        }
+    }
+}
+
+priv fn class_bits(class: u32) -> u8 {
+    if class == 1 { CLASS_BASE } else if class == 2 { CLASS_LIGATURE } else if class == 3 { CLASS_MARK } else { 0 }
+}
+
+/// Whether a mark is in the filtering set of a lookup.
+@inline
+pub fn in_mark_set(d: [u8], set: u64, glyph: u32) -> bool {
+    set != 0 && covered(d, set, glyph) != NOT_COVERED
+}
+
+/// Loads a lookup on its first use.
+pub fn LookupTable.load(mut t: LookupTable, d: [u8], index: u32, mark_sets: u64) -> Lookup {
+    let i = index.to_u64()
+    if i >= t.lookups.len() {
+        return Lookup { loaded: true }
+    }
+    if t.lookups[i].loaded {
+        return t.lookups[i]
+    }
+    let list = t.table.at + u16_at(d, t.table.at + 8).to_u64()
+    let at = list + u16_at(d, list + 2 + 2 * i).to_u64()
+    let kind = u16_at(d, at)
+    let count = u16_at(d, at + 4).to_u64()
+    if count > MOST_PARTS {
+        count = MOST_PARTS
+    }
+    let l = Lookup { loaded: true, flag: u16_at(d, at + 2), first: t.parts.len().to_u32() }
+    if l.flag & 0x10 != 0 && mark_sets != 0 {
+        let set = u16_at(d, at + 6 + 2 * count).to_u64()
+        if set < u16_at(d, mark_sets + 2).to_u64() {
+            l.marks = mark_sets + u32_at(d, mark_sets + 4 + 4 * set).to_u64()
+        }
+    }
+    let real = kind
+    for k in 0..count {
+        let part = at + u16_at(d, at + 6 + 2 * k).to_u64()
+        if kind == t.extension {
+            real = u16_at(d, part + 2)
+            part += u32_at(d, part + 4).to_u64()
+        }
+        if part + 4 > d.len() || part > 0xffffffff || real == t.extension {
+            continue
+        }
+        // all the subtables of an extension have the kind of the first one
+        if l.kind == 0 {
+            l.kind = real.to_u8()
+        }
+        if real != l.kind.to_u32() {
+            continue
+        }
+        t.parts.push(part.to_u32())
+        l.count += 1
+        let format = u16_at(d, part)
+        let chained = (t.extension == 7 && real == 6) || (t.extension == 9 && real == 8)
+        let context = (t.extension == 7 && real == 5) || (t.extension == 9 && real == 7)
+        let coverage = if chained && format == 3 {
+            // after the backtrack sequence comes the input, whose first coverage counts
+            part + u16_at(d, part + 6 + 2 * u16_at(d, part + 2).to_u64()).to_u64()
+        } else if context && format == 3 {
+            part + u16_at(d, part + 6).to_u64()
+        } else {
+            part + u16_at(d, part + 2).to_u64()
+        }
+        l.filter.add_coverage(d, coverage)
+    }
+    t.lookups[i] = l
+    l
+}
+
+// ---------------------------------------------------------------- scripts, languages, features
+
+/// The language system of a script: an offset, 0 when there is none. `found` is set to the script tag that the font has.
+pub fn LookupTable.language(t: LookupTable, d: [u8], scripts: [u32], languages: [u32], mut found: u32) -> u64 {
+    found = 0
+    if t.lookups.len() == 0 {
+        return 0
+    }
+    let list = t.table.at + u16_at(d, t.table.at + 4).to_u64()
+    let count = u16_at(d, list).to_u64()
+    let script: u64 = 0
+    // what a font offers for any script, in the order in which the usual engines ask
+    let others: [u32; 3] = [0x44464c54, 0x64666c74, 0x6c61746e]
+    for k in 0..scripts.len() + 3 {
+        let want = if k < scripts.len() { scripts[k] } else { others[k - scripts.len()] }
+        for i in 0..count {
+            if u32_at(d, list + 2 + 6 * i) == want {
+                script = list + u16_at(d, list + 6 + 6 * i).to_u64()
+                found = want
+                break
+            }
+        }
+        if script != 0 {
+            break
+        }
+    }
+    if script == 0 {
+        return 0
+    }
+    let systems = u16_at(d, script + 2).to_u64()
+    for want in languages {
+        for i in 0..systems {
+            if u32_at(d, script + 4 + 6 * i) == want {
+                return script + u16_at(d, script + 8 + 6 * i).to_u64()
+            }
+        }
+    }
+    let usual = u16_at(d, script).to_u64()
+    if usual != 0 { script + usual } else { 0 }
+}
+
+/// The feature table of a tag in a language system, 0 when there is none.
+pub fn LookupTable.feature(t: LookupTable, d: [u8], language: u64, tag: u32) -> u64 {
+    if language == 0 {
+        return 0
+    }
+    let list = t.table.at + u16_at(d, t.table.at + 6).to_u64()
+    for i in 0..u16_at(d, language + 4).to_u64() {
+        let k = u16_at(d, language + 6 + 2 * i)
+        if k < u16_at(d, list) && u32_at(d, list + 2 + 6 * k.to_u64()) == tag {
+            return list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64()
+        }
+    }
+    0
+}
+
+/// The feature that a language system always wants: its tag and its table, 0 and 0 when there is none.
+pub fn LookupTable.required(t: LookupTable, d: [u8], language: u64) -> (u32, u64) {
+    let k = if language == 0 { 0xffff } else { u16_at(d, language + 2) }
+    let list = t.table.at + u16_at(d, t.table.at + 6).to_u64()
+    if k == 0xffff || k >= u16_at(d, list) {
+        return (0, 0)
+    }
+    (u32_at(d, list + 2 + 6 * k.to_u64()), list + u16_at(d, list + 6 + 6 * k.to_u64()).to_u64())
+}
+
+// ---------------------------------------------------------------- plans
+
+/// How text of a script is prepared and which features it always gets.
+@derive(Copy, Eq)
+pub enum Manner {
+    Plain,
+    Arabic,
+    Hebrew,
+    Hangul,
+    Thai,
+}
+
+/// One lookup to apply, for the glyphs that have a bit of `mask`.
+@derive(Copy)
+pub struct Step {
+    lookup: u32
+    mask: u32
+    /// Lookups of one stage are applied in the order of the font.
+    stage: u8
+    /// Sequences may be matched across a zero-width (non-)joiner.
+    over_zwnj: bool
+    over_zwj: bool
+}
+
+/// The forms of a joining letter in the order of the features `isol fina fin2 fin3 medi med2 init`.
+pub const FORMS: [u32; 7] = [0x69736f6c, 0x66696e61, 0x66696e32, 0x66696e33, 0x6d656469, 0x6d656432, 0x696e6974]
+
+/// The bit that every glyph has.
+pub const MASK_ALL: u32 = 0x80000000
+
+/// What to do with a text of one script, language, direction and set of features.
+pub struct Plan {
+    script: u8
+    language: u32
+    rtl: bool
+    wanted: Vec<Wanted>
+    manner: Manner
+    sub: Vec<Step>
+    pos: Vec<Step>
+    /// The mask that every glyph begins with.
+    start: u32
+    forms: [u32; 7]
+    fraction: u32
+    numerator: u32
+    denominator: u32
+    mirrored: u32
+    has_marks: bool
+    uses_gpos: bool
+    uses_kern: bool
+}
+
+/// A feature that a style asks for or switches off.
+@derive(Copy, Eq)
+pub struct Wanted {
+    tag: u32
+    value: u32
+}
+
+@derive(Copy)
+priv struct Request {
+    tag: u32
+    value: u32
+    stage: u8
+    /// Applies to all glyphs, not only to those that get its mask.
+    everywhere: bool
+    strict_zwnj: bool
+    strict_zwj: bool
+    mask: u32
+}
+
+priv struct Requests {
+    list: Vec<Request>
+    stage: u8
+}
+
+/// A later request for the same feature replaces the value and keeps the earlier stage.
+priv fn Requests.add(mut r: Requests, tag: u32, value: u32, everywhere: bool, strict_zwnj: bool, strict_zwj: bool) {
+    for i in 0..r.list.len() {
+        if r.list[i].tag == tag {
+            if everywhere {
+                r.list[i].value = value
+                r.list[i].everywhere = true
+            }
+            return
+        }
+    }
+    r.list.push(Request { tag, value, stage: r.stage, everywhere, strict_zwnj, strict_zwj, mask: 0 })
+}
+
+pub fn manner_of(script: u8) -> Manner {
+    if script == pdfblood.SCRIPT_ARAB || script == pdfblood.SCRIPT_SYRC {
+        .Arabic
+    } else if script == pdfblood.SCRIPT_HEBR {
+        .Hebrew
+    } else if script == pdfblood.SCRIPT_HANG {
+        .Hangul
+    } else if script == pdfblood.SCRIPT_THAI || script == pdfblood.SCRIPT_LAOO {
+        .Thai
+    } else {
+        .Plain
+    }
+}
+
+/// The OpenType tag of a script: the ISO one in small letters but for a few.
+pub fn script_tag(script: u8) -> u32 {
+    let at = 4 * script.to_u64()
+    let iso = u32_at(pdfblood.TYPE_SCRIPTS[0..], at) | 0x20000000
+    if script == pdfblood.SCRIPT_HIRA || script == pdfblood.SCRIPT_KANA {
+        tag("kana")
+    } else if script == pdfblood.SCRIPT_LAOO {
+        tag("lao ")
+    } else if script == pdfblood.SCRIPT_YIII {
+        tag("yi  ")
+    } else if script == pdfblood.SCRIPT_NKOO {
+        tag("nko ")
+    } else if script == pdfblood.SCRIPT_VAII {
+        tag("vai ")
+    } else if script <= 2 {
+        tag("DFLT")
+    } else {
+        iso
+    }
+}
+
+/// The number of an ISO 15924 script code, 0 for one that Unicode does not have.
+pub fn script_number(code: str) -> u8 {
+    for i in 0..pdfblood.TYPE_SCRIPTS.len() / 4 {
+        if code.len() == 4 && u32_at(pdfblood.TYPE_SCRIPTS[0..], 4 * i) == tag(code) {
+            return i.to_u8()
+        }
+    }
+    0
+}
+
+/// The plan for a text, made on first use. Returns its place in `plans`.
+pub fn Layout.plan(mut y: Layout, d: [u8], script: u8, languages: [u32], rtl: bool, wanted: [Wanted]) -> u64 {
+    let language = if languages.len() > 0 { languages[0] } else { 0 }
+    for i in 0..y.plans.len() {
+        let p = y.plans[i]
+        if p.script == script && p.language == language && p.rtl == rtl && same_wishes(p.wanted.view_of(), wanted) {
+            return i
+        }
+    }
+    let manner = manner_of(script)
+    let r = Requests { list: [], stage: 0 }
+    r.add(tag("rvrn"), 1, true, false, false)
+    r.stage += 1
+    if rtl {
+        r.add(tag("rtla"), 1, true, false, false)
+        r.add(tag("rtlm"), 1, false, false, false)
+    } else {
+        r.add(tag("ltra"), 1, true, false, false)
+        r.add(tag("ltrm"), 1, true, false, false)
+    }
+    r.add(tag("frac"), 1, false, false, false)
+    r.add(tag("numr"), 1, false, false, false)
+    r.add(tag("dnom"), 1, false, false, false)
+    if manner == .Arabic {
+        // Each group of features sees the glyphs that the groups before it have made. A joiner there means "join", not
+        // "make a ligature", so that sequences are not matched across it.
+        r.add(tag("stch"), 1, true, false, false)
+        r.stage += 1
+        r.add(tag("ccmp"), 1, true, false, true)
+        r.add(tag("locl"), 1, true, false, true)
+        r.stage += 1
+        for form in FORMS {
+            r.add(form, 1, false, false, true)
+            r.stage += 1
+        }
+        r.add(tag("rlig"), 1, true, false, true)
+        if script == pdfblood.SCRIPT_ARAB {
+            r.stage += 1
+        }
+        r.add(tag("calt"), 1, true, false, true)
+        let found: u32 = 0
+        let scripts: [u32; 1] = [script_tag(script)]
+        let system = y.sub.language(d, scripts, languages, mut found)
+        if y.sub.feature(d, system, tag("rclt")) == 0 {
+            r.stage += 1
+        }
+        r.add(tag("liga"), 1, true, false, true)
+        r.add(tag("clig"), 1, true, false, true)
+        r.add(tag("mset"), 1, true, false, true)
+    } else if manner == .Hangul {
+        r.add(tag("ljmo"), 1, false, false, false)
+        r.add(tag("vjmo"), 1, false, false, false)
+        r.add(tag("tjmo"), 1, false, false, false)
+    }
+    r.add(tag("abvm"), 1, true, false, false)
+    r.add(tag("blwm"), 1, true, false, false)
+    r.add(tag("ccmp"), 1, true, false, false)
+    r.add(tag("locl"), 1, true, false, false)
+    r.add(tag("mark"), 1, true, true, true)
+    r.add(tag("mkmk"), 1, true, true, true)
+    r.add(tag("rlig"), 1, true, false, false)
+    r.add(tag("calt"), 1, true, false, false)
+    r.add(tag("clig"), 1, true, false, false)
+    r.add(tag("curs"), 1, true, false, false)
+    r.add(tag("dist"), 1, true, false, false)
+    r.add(tag("kern"), 1, true, false, false)
+    r.add(tag("liga"), 1, true, false, false)
+    r.add(tag("rclt"), 1, true, false, false)
+    for w in wanted {
+        r.add(w.tag, w.value, true, false, false)
+    }
+    if manner == .Hangul {
+        // CJK fonts put rules for single jamo there, which would break whole syllables
+        r.add(tag("calt"), 0, true, false, false)
+    }
+    let p = Plan {
+        script,
+        language,
+        rtl,
+        wanted: wanted.to_vec(),
+        manner,
+        sub: [],
+        pos: [],
+        start: MASK_ALL,
+        forms: [0, 0, 0, 0, 0, 0, 0],
+        fraction: 0,
+        numerator: 0,
+        denominator: 0,
+        mirrored: 0,
+        has_marks: false,
+        uses_gpos: false,
+        uses_kern: false,
+    }
+    // the bits below the one that every glyph has go to features with a value or a place of their own
+    let bit: u32 = 0
+    for i in 0..r.list.len() {
+        let q = r.list[i]
+        if q.value == 0 {
+            continue
+        }
+        if q.everywhere && q.value == 1 {
+            r.list[i].mask = MASK_ALL
+            continue
+        }
+        let size: u32 = 1
+        while q.value >> size != 0 && size < 8 {
+            size += 1
+        }
+        if bit + size > 31 {
+            continue
+        }
+        r.list[i].mask = ((1u32 << size) - 1) << bit
+        if q.everywhere {
+            p.start |= (q.value << bit) & r.list[i].mask
+        }
+        bit += size
+    }
+    for q in r.list {
+        for k in 0u64..7 {
+            if FORMS[k] == q.tag && manner == .Arabic && !q.everywhere {
+                p.forms[k] = q.mask
+            }
+        }
+        if q.everywhere {
+            continue
+        }
+        if q.tag == tag("frac") {
+            p.fraction = q.mask
+        } else if q.tag == tag("numr") {
+            p.numerator = q.mask
+        } else if q.tag == tag("dnom") {
+            p.denominator = q.mask
+        } else if q.tag == tag("rtlm") {
+            p.mirrored = q.mask
+        }
+    }
+    let scripts: [u32; 1] = [script_tag(script)]
+    let found: u32 = 0
+    let system = y.sub.language(d, scripts, languages, mut found)
+    let has_fraction = y.sub.feature(d, system, tag("frac")) != 0 || (y.sub.feature(d, system, tag("numr")) != 0 && y.sub.feature(d, system, tag("dnom")) != 0)
+    if !has_fraction {
+        p.fraction = 0
+        p.numerator = 0
+        p.denominator = 0
+    }
+    p.sub = y.sub.steps(d, system, r.list.view_of(), true)
+    let place = y.pos.language(d, scripts, languages, mut found)
+    let kern = false
+    for q in r.list {
+        if q.tag == tag("kern") {
+            kern = q.value != 0
+        }
+    }
+    // a Hebrew text takes only positions made for Hebrew
+    p.uses_gpos = y.pos.table.len > 0 && !(manner == .Hebrew && found != tag("hebr"))
+    p.has_marks = p.uses_gpos && y.pos.feature(d, place, tag("mark")) != 0
+    if p.uses_gpos {
+        p.pos = y.pos.steps(d, place, r.list.view_of(), false)
+    }
+    let (required, _) = y.pos.required(d, place)
+    let gpos_kerns = kern && (y.pos.feature(d, place, tag("kern")) != 0 || required == tag("kern"))
+    p.uses_kern = kern && (!gpos_kerns || !p.uses_gpos) && y.face.kern.len > 0 && manner != .Hangul && manner != .Thai
+    y.plans.push(p)
+    y.plans.len() - 1
+}
+
+priv fn same_wishes(a: [Wanted], b: [Wanted]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// The lookups of the requested features in the order in which they are applied, each once per stage.
+priv fn LookupTable.steps(t: LookupTable, d: [u8], language: u64, requests: [Request], staged: bool) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    let (required, required_at) = t.required(d, language)
+    if required_at != 0 {
+        let stage: u8 = 0
+        for q in requests {
+            if q.tag == required && staged {
+                stage = q.stage
+            }
+        }
+        t.add_steps(d, required_at, Step { lookup: 0, mask: MASK_ALL, stage, over_zwnj: true, over_zwj: true }, mut steps)
+    }
+    for q in requests {
+        if q.mask != 0 {
+            let at = t.feature(d, language, q.tag)
+            if at != 0 {
+                t.add_steps(d, at, Step { lookup: 0, mask: q.mask, stage: if staged { q.stage } else { 0 }, over_zwnj: !q.strict_zwnj, over_zwj: !q.strict_zwj }, mut steps)
+            }
+        }
+    }
+    steps.sort_by { a, b => if a.stage != b.stage { a.stage.cmp(b.stage) } else { a.lookup.cmp(b.lookup) } }
+    let kept: u64 = 0
+    for i in 0..steps.len() {
+        let s = steps[i]
+        if kept > 0 && steps[kept - 1].stage == s.stage && steps[kept - 1].lookup == s.lookup {
+            steps[kept - 1].mask |= s.mask
+            steps[kept - 1].over_zwnj = steps[kept - 1].over_zwnj && s.over_zwnj
+            steps[kept - 1].over_zwj = steps[kept - 1].over_zwj && s.over_zwj
+        } else {
+            steps[kept] = s
+            kept += 1
+        }
+    }
+    steps.truncate(kept)
+    steps
+}
+
+priv fn LookupTable.add_steps(t: LookupTable, d: [u8], feature: u64, step: Step, mut steps: Vec<Step>) {
+    for i in 0..u16_at(d, feature + 2).to_u64() {
+        let lookup = u16_at(d, feature + 4 + 2 * i)
+        if lookup.to_u64() < t.lookups.len() {
+            steps.push(Step { lookup, ..step })
+        }
+    }
+}

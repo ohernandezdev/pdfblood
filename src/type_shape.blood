@@ -1,0 +1,910 @@
+// Shaping: from the characters of a run to glyphs with their places, as OpenType describes it.
+//
+// The glyphs lie in one array with a gap at the place of work. What is before the gap is done, what is after it is still to
+// come; a substitution that makes the text shorter or longer only moves the edge of the gap, so a pass over the text stays
+// linear however much it changes. Without such a substitution there is no gap and nothing moves at all.
+namespace pdfblood.fonts
+
+/// Bits of `Slot.bits`.
+pub const SLOT_MARK: u16 = 1
+/// Drawn as nothing when no rule of the font took it (Default_Ignorable_Code_Point).
+pub const SLOT_IGNORED: u16 = 2
+/// Ignored, but a rule cannot look past it: U+034F and the like.
+pub const SLOT_FIRM: u16 = 4
+pub const SLOT_ZWNJ: u16 = 8
+pub const SLOT_ZWJ: u16 = 16
+/// Made by a ligature, or by a substitution of one glyph by several.
+pub const SLOT_LIGATED: u16 = 32
+pub const SLOT_MULTIPLIED: u16 = 64
+/// `comp` counts the parts of this ligature; without it, it says to which part a mark belongs.
+pub const SLOT_WHOLE: u16 = 128
+/// Belongs to the character before it.
+pub const SLOT_FOLLOWS: u16 = 256
+pub const SLOT_DIGIT: u16 = 512
+/// A mark without a width of its own (Mn).
+pub const SLOT_NONSPACING: u16 = 1024
+/// The text cannot be cut before this glyph without shaping both sides again.
+pub const SLOT_TIED: u16 = 2048
+
+/// A glyph while it is shaped.
+@derive(Copy)
+pub struct Slot {
+    glyph: u32
+    /// The character it comes from; of several, the first.
+    char: u32
+    /// The place of that character in the source.
+    at: u32
+    mask: u32 = 0
+    bits: u16 = 0
+    class: u8 = 0
+    /// The mark attachment class.
+    attach: u8 = 0
+    /// Canonical combining class, with the changes that shaping needs.
+    order: u8 = 0
+    /// The ligature it belongs to, and which part of it.
+    lig: u8 = 0
+    comp: u8 = 0
+    /// The width of a blank that the font does not have; one of `BLANK_...`.
+    blank: u8 = 0
+    advance: i32 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    /// The glyph this one is attached to, counted from here; 0 for none.
+    link: i32 = 0
+    cursive: bool = false
+}
+
+/// The longest sequence that a rule can match.
+pub const MOST_MATCHED: u64 = 64
+/// How deep rules may call rules.
+priv const DEEPEST_RULE: u32 = 32
+pub const NOWHERE: u64 = 0xffffffffffffffff
+
+pub struct Shaper {
+    slots: Vec<Slot>
+    /// The gap: `left..right` in `slots`. The place of work is `left`, counted without the gap.
+    left: u64
+    right: u64
+    /// Rules that may still be applied to this text. A damaged font could ask for work without end.
+    work: u64
+    /// The longest the text may become.
+    room: u64
+    next_lig: u8
+}
+
+pub fn Shaper.new() -> Shaper {
+    Shaper { slots: [], left: 0, right: 0, work: 0, room: 0, next_lig: 0 }
+}
+
+/// Which glyphs a search passes over and which it may stop at.
+@derive(Copy)
+pub struct Search {
+    flag: u32
+    marks: u64
+    mask: u32
+    over_zwnj: bool
+    over_zwj: bool
+    over_firm: bool
+}
+
+@derive(Copy, Eq)
+pub enum Sought { Any, Glyph, Class, Covered }
+
+/// A sequence of `count` glyphs that a rule wants: 16-bit values from `at` on, which are glyphs, classes of the definition
+/// at `base`, or coverage tables counted from `base`.
+@derive(Copy)
+pub struct Row {
+    kind: Sought
+    base: u64
+    at: u64
+    count: u64
+}
+
+@derive(Copy)
+pub struct Matched {
+    ok: bool
+    /// Where the sequence ends.
+    end: u64
+    count: u64
+    /// Letters in the ligature that the sequence would make.
+    parts: u32
+    places: [u32; 64]
+}
+
+// ---------------------------------------------------------------- the array with the gap
+
+@inline
+pub fn Shaper.len(s: Shaper) -> u64 {
+    s.slots.len() - (s.right - s.left)
+}
+
+@inline
+pub fn Shaper.index(s: Shaper, p: u64) -> u64 {
+    if p < s.left { p } else { p + (s.right - s.left) }
+}
+
+@inline
+pub fn Shaper.slot(s: Shaper, p: u64) -> Slot {
+    s.slots[s.index(p)]
+}
+
+@inline
+pub fn Shaper.next(mut s: Shaper) {
+    if s.left != s.right {
+        s.slots[s.left] = s.slots[s.right]
+    }
+    s.left += 1
+    s.right += 1
+}
+
+pub fn Shaper.drop(mut s: Shaper) {
+    s.right += 1
+}
+
+/// Puts a glyph before the place of work.
+pub fn Shaper.insert(mut s: Shaper, slot: Slot) {
+    if s.left == s.right {
+        let tail = s.slots.len() - s.right
+        // a gap in proportion to the text, so that opening it again and again stays cheap
+        let more = 16 + s.slots.len() / 4
+        for _ in 0..more {
+            s.slots.push(slot)
+        }
+        s.slots.copy_within(s.right + more, s.right, tail)
+        s.right += more
+    }
+    s.slots[s.left] = slot
+    s.left += 1
+}
+
+pub fn Shaper.move_to(mut s: Shaper, p: u64) {
+    if s.left == s.right {
+        let n = s.slots.len()
+        s.left = if p < n { p } else { n }
+        s.right = s.left
+        return
+    }
+    while s.left < p && s.right < s.slots.len() {
+        s.next()
+    }
+    while s.left > p {
+        s.left -= 1
+        s.right -= 1
+        s.slots[s.right] = s.slots[s.left]
+    }
+}
+
+/// Closes the gap and goes back to the start.
+pub fn Shaper.rewind(mut s: Shaper) {
+    if s.left != s.right {
+        s.move_to(s.len())
+        s.slots.truncate(s.left)
+    }
+    s.left = 0
+    s.right = 0
+}
+
+// ---------------------------------------------------------------- matching
+
+@inline
+pub fn passed_over(d: [u8], slot: Slot, flag: u32, marks: u64) -> bool {
+    if slot.class.to_u32() & flag & 0xe != 0 {
+        return true
+    }
+    if slot.class & CLASS_MARK != 0 && flag & 0xff10 != 0 {
+        if flag & 0x10 != 0 {
+            return !in_mark_set(d, marks, slot.glyph)
+        }
+        return flag >> 8 != slot.attach.to_u32()
+    }
+    false
+}
+
+@inline
+pub fn fits(d: [u8], glyph: u32, row: Row, k: u64) -> bool {
+    let value = u16_at(d, row.at + 2 * k)
+    if row.kind == .Glyph {
+        value == glyph
+    } else if row.kind == .Class {
+        class_of(d, row.base, glyph) == value
+    } else {
+        covered(d, row.base + value.to_u64(), glyph) != NOT_COVERED
+    }
+}
+
+/// 0 when the search ends at this glyph, 1 when it goes on past it, 2 when it has found what it wants.
+@inline
+pub fn Search.meets(q: Search, d: [u8], slot: Slot, row: Row, k: u64) -> u32 {
+    if passed_over(d, slot, q.flag, q.marks) {
+        return 1
+    }
+    let maybe = slot.bits & SLOT_IGNORED != 0 && (q.over_zwnj || slot.bits & SLOT_ZWNJ == 0) && (q.over_zwj || slot.bits & SLOT_ZWJ == 0) && (q.over_firm || slot.bits & SLOT_FIRM == 0)
+    if slot.mask & q.mask != 0 {
+        if row.kind == .Any {
+            if !maybe {
+                return 2
+            }
+        } else if fits(d, slot.glyph, row, k) {
+            return 2
+        }
+    }
+    if maybe { 1 } else { 0 }
+}
+
+pub const ANYTHING: Row = Row { kind: Sought.Any, base: 0, at: 0, count: 0 }
+
+pub fn Shaper.after(s: Shaper, d: [u8], from: u64, q: Search, row: Row, k: u64) -> u64 {
+    let n = s.len()
+    let p = from + 1
+    while p < n {
+        let answer = q.meets(d, s.slot(p), row, k)
+        if answer == 2 {
+            return p
+        }
+        if answer == 0 {
+            return NOWHERE
+        }
+        p += 1
+    }
+    NOWHERE
+}
+
+pub fn Shaper.before(s: Shaper, d: [u8], from: u64, q: Search, row: Row, k: u64) -> u64 {
+    let p = from
+    while p > 0 {
+        p -= 1
+        let answer = q.meets(d, s.slot(p), row, k)
+        if answer == 2 {
+            return p
+        }
+        if answer == 0 {
+            return NOWHERE
+        }
+    }
+    NOWHERE
+}
+
+/// Letters of the ligature that a glyph is; 1 for any other glyph.
+@inline
+pub fn parts_of(slot: Slot) -> u32 {
+    if slot.class & CLASS_LIGATURE != 0 && slot.bits & SLOT_WHOLE != 0 { slot.comp.to_u32() } else { 1 }
+}
+
+/// The part of a ligature that a mark belongs to, from 1; 0 for none.
+@inline
+pub fn part_of(slot: Slot) -> u32 {
+    if slot.bits & SLOT_WHOLE != 0 { 0 } else { slot.comp.to_u32() }
+}
+
+/// Matches `row` after the glyph at the place of work.
+pub fn Shaper.match_row(s: Shaper, d: [u8], q: Search, row: Row) -> Matched {
+    let m = Matched { ok: false, end: 0, count: row.count + 1, parts: 0, places: [0u32; 64] }
+    if row.count + 1 > MOST_MATCHED {
+        return m
+    }
+    let first = s.slot(s.left)
+    let first_part = part_of(first)
+    m.places[0] = s.left.to_u32()
+    m.parts = parts_of(first)
+    let p = s.left
+    let checked = false
+    for k in 0..row.count {
+        p = s.after(d, p, q, row, k)
+        if p == NOWHERE {
+            return m
+        }
+        m.places[k + 1] = p.to_u32()
+        let slot = s.slot(p)
+        let part = part_of(slot)
+        // Marks on different letters of a ligature do not come together, except over a ligature that the rule passes over.
+        if first.lig != 0 && first_part != 0 {
+            if (first.lig != slot.lig || first_part != part) && !checked {
+                let j = s.left
+                let base = false
+                while j > 0 {
+                    j -= 1
+                    let b = s.slot(j)
+                    if b.lig != first.lig {
+                        break
+                    }
+                    if part_of(b) == 0 {
+                        base = passed_over(d, b, q.flag, q.marks)
+                        break
+                    }
+                }
+                if !base {
+                    return m
+                }
+                checked = true
+            }
+        } else if slot.lig != 0 && part != 0 && slot.lig != first.lig {
+            return m
+        }
+        m.parts += parts_of(slot)
+    }
+    m.ok = true
+    m.end = p + 1
+    m
+}
+
+pub fn Shaper.match_before(s: Shaper, d: [u8], q: Search, row: Row, mut from: u64) -> bool {
+    let p = s.left
+    for k in 0..row.count {
+        p = s.before(d, p, q, row, k)
+        if p == NOWHERE {
+            return false
+        }
+    }
+    from = p
+    true
+}
+
+pub fn Shaper.match_ahead(s: Shaper, d: [u8], q: Search, row: Row, end: u64, mut to: u64) -> bool {
+    let p = end - 1
+    for k in 0..row.count {
+        p = s.after(d, p, q, row, k)
+        if p == NOWHERE {
+            return false
+        }
+    }
+    to = p + 1
+    true
+}
+
+// ---------------------------------------------------------------- applying lookups
+
+/// What stays the same while one lookup goes over the text.
+@derive(Copy)
+pub struct Turn {
+    mask: u32
+    over_zwnj: bool
+    over_zwj: bool
+    positions: bool
+    rtl: bool
+}
+
+pub fn Turn.input(t: Turn, l: Lookup, context: bool) -> Search {
+    Search { flag: l.flag, marks: l.marks, mask: t.mask, over_zwnj: t.positions, over_zwj: t.positions || context || t.over_zwj, over_firm: t.positions }
+}
+
+pub fn Turn.around(t: Turn, l: Lookup) -> Search {
+    Search { flag: l.flag, marks: l.marks, mask: 0xffffffff, over_zwnj: t.positions || t.over_zwnj, over_zwj: true, over_firm: t.positions }
+}
+
+/// Applies a lookup at the place of work; true when a rule matched, and then the place has moved past it.
+pub fn Shaper.apply(mut s: Shaper, d: [u8], mut y: Layout, index: u32, t: Turn, depth: u32) -> bool {
+    let l = if t.positions { y.pos.load(d, index, y.mark_sets) } else { y.sub.load(d, index, y.mark_sets) }
+    let slot = s.slot(s.left)
+    if !l.filter.may_have(slot.glyph) {
+        return false
+    }
+    for i in l.first.to_u64()..l.first.to_u64() + l.count.to_u64() {
+        let at = (if t.positions { y.pos.parts[i] } else { y.sub.parts[i] }).to_u64()
+        let done = if t.positions {
+            if l.kind == 1 {
+                s.single_position(d, y, at)
+            } else if l.kind == 2 {
+                s.pair_position(d, y, at, t.input(l, false))
+            } else if l.kind == 3 {
+                s.cursive_position(d, at, t.input(l, false), t.rtl)
+            } else if l.kind == 4 {
+                s.mark_position(d, at, false)
+            } else if l.kind == 5 {
+                s.mark_position(d, at, true)
+            } else if l.kind == 6 {
+                s.mark_on_mark(d, at, t.input(l, false))
+            } else if l.kind == 7 {
+                s.context(d, mut y, at, l, t, depth)
+            } else if l.kind == 8 {
+                s.chained_context(d, mut y, at, l, t, depth)
+            } else {
+                false
+            }
+        } else if l.kind == 1 {
+            s.single(d, y, at)
+        } else if l.kind == 2 {
+            s.multiple(d, y, at)
+        } else if l.kind == 3 {
+            s.alternate(d, y, at, t.mask)
+        } else if l.kind == 4 {
+            s.ligature(d, y, at, t.input(l, false))
+        } else if l.kind == 5 {
+            s.context(d, mut y, at, l, t, depth)
+        } else if l.kind == 6 {
+            s.chained_context(d, mut y, at, l, t, depth)
+        } else {
+            false
+        }
+        if done {
+            return true
+        }
+    }
+    false
+}
+
+/// Goes over the whole text with one lookup.
+pub fn Shaper.pass(mut s: Shaper, d: [u8], mut y: Layout, step: Step, positions: bool, rtl: bool, glyphs: GlyphFilter) {
+    let l = if positions { y.pos.load(d, step.lookup, y.mark_sets) } else { y.sub.load(d, step.lookup, y.mark_sets) }
+    if l.count == 0 || !l.filter.meets(glyphs) {
+        return
+    }
+    let t = Turn { mask: step.mask, over_zwnj: step.over_zwnj, over_zwj: step.over_zwj, positions, rtl }
+    if !positions && l.kind == 8 {
+        let p = s.len()
+        while p > 0 {
+            p -= 1
+            s.left = p
+            s.right = p
+            let slot = s.slots[p]
+            if l.filter.may_have(slot.glyph) && slot.mask & t.mask != 0 && !passed_over(d, slot, l.flag, l.marks) {
+                for i in l.first.to_u64()..l.first.to_u64() + l.count.to_u64() {
+                    if s.reverse_single(d, y, y.sub.parts[i].to_u64(), t.around(l)) {
+                        break
+                    }
+                }
+            }
+        }
+        s.left = 0
+        s.right = 0
+        return
+    }
+    while s.right < s.slots.len() {
+        let slot = s.slots[s.right]
+        if l.filter.may_have(slot.glyph) && slot.mask & t.mask != 0 && !passed_over(d, slot, l.flag, l.marks) {
+            if s.work == 0 {
+                break
+            }
+            s.work -= 1
+            if s.apply(d, mut y, step.lookup, t, 0) {
+                continue
+            }
+        }
+        s.next()
+    }
+    s.rewind()
+}
+
+/// Notes that the glyphs from `from` to `to` have been seen together by a rule.
+pub fn Shaper.tie(mut s: Shaper, from: u64, to: u64) {
+    for p in from + 1..to {
+        let i = s.index(p)
+        s.slots[i].bits |= SLOT_TIED
+    }
+}
+
+/// Applies the lookups that a contextual rule names to the glyphs it matched. Those lookups may change how many there are.
+pub fn Shaper.apply_records(mut s: Shaper, d: [u8], mut y: Layout, m: Matched, at: u64, records: u64, t: Turn, depth: u32) {
+    let places = m.places
+    let count = m.count
+    let end = m.end
+    s.tie(s.left, end)
+    if depth < DEEPEST_RULE {
+        for r in 0..records {
+            let k = u16_at(d, at + 4 * r).to_u64()
+            let lookup = u16_at(d, at + 4 * r + 2)
+            let before = s.len()
+            if k >= count || places[k].to_u64() >= before {
+                continue
+            }
+            if s.work == 0 {
+                break
+            }
+            s.work -= 1
+            s.move_to(places[k].to_u64())
+            if !s.apply(d, mut y, lookup, t, depth + 1) {
+                continue
+            }
+            let now = s.len()
+            if now > before {
+                // the new glyphs come right after the one that was changed
+                let more = now - before
+                end += more
+                if count + more > MOST_MATCHED {
+                    break
+                }
+                let j = count
+                while j > k + 1 {
+                    j -= 1
+                    places[j + more] = places[j] + more.to_u32()
+                }
+                for j in k + 1..k + 1 + more {
+                    places[j] = places[j - 1] + 1
+                }
+                count += more
+            } else if now < before {
+                // the glyphs after the one that was changed are gone, as many as are missing
+                let less = before - now
+                end = if end >= less + places[k].to_u64() { end - less } else { places[k].to_u64() }
+                let gone = if less < count - (k + 1) { less } else { count - (k + 1) }
+                for j in k + 1 + gone..count {
+                    let p = places[j].to_u64()
+                    places[j - gone] = (if p >= less { p - less } else { 0 }).to_u32()
+                }
+                count -= gone
+            }
+        }
+    }
+    s.move_to(end)
+}
+
+/// One rule of a context: the glyphs after the first, then the records.
+pub fn Shaper.rule(mut s: Shaper, d: [u8], mut y: Layout, at: u64, kind: Sought, base: u64, l: Lookup, t: Turn, depth: u32) -> bool {
+    let count = u16_at(d, at).to_u64()
+    if count == 0 {
+        return false
+    }
+    let m = s.match_row(d, t.input(l, true), Row { kind, base, at: at + 4, count: count - 1 })
+    if !m.ok {
+        return false
+    }
+    s.apply_records(d, mut y, m, at + 4 + 2 * (count - 1), u16_at(d, at + 2).to_u64(), t, depth)
+    true
+}
+
+pub fn Shaper.context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l: Lookup, t: Turn, depth: u32) -> bool {
+    let glyph = s.slot(s.left).glyph
+    let format = u16_at(d, at)
+    if format == 3 {
+        let count = u16_at(d, at + 2).to_u64()
+        if count == 0 || covered(d, at + u16_at(d, at + 6).to_u64(), glyph) == NOT_COVERED {
+            return false
+        }
+        let m = s.match_row(d, t.input(l, true), Row { kind: .Covered, base: at, at: at + 8, count: count - 1 })
+        if !m.ok {
+            return false
+        }
+        s.apply_records(d, mut y, m, at + 6 + 2 * count, u16_at(d, at + 4).to_u64(), t, depth)
+        return true
+    }
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), glyph)
+    if index == NOT_COVERED || format == 0 || format > 3 {
+        return false
+    }
+    let classes = at + u16_at(d, at + 4).to_u64()
+    let sets = if format == 2 { at + 6 } else { at + 4 }
+    if format == 2 {
+        index = class_of(d, classes, glyph)
+    }
+    if index >= u16_at(d, sets) {
+        return false
+    }
+    let set = u16_at(d, sets + 2 + 2 * index.to_u64()).to_u64()
+    if set == 0 {
+        return false
+    }
+    set += at
+    for i in 0..u16_at(d, set).to_u64() {
+        if s.rule(d, mut y, set + u16_at(d, set + 2 + 2 * i).to_u64(), if format == 1 { Sought.Glyph } else { Sought.Class }, classes, l, t, depth) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Shaper.chained_context(mut s: Shaper, d: [u8], mut y: Layout, at: u64, l: Lookup, t: Turn, depth: u32) -> bool {
+    let glyph = s.slot(s.left).glyph
+    let format = u16_at(d, at)
+    let around = t.around(l)
+    if format == 3 {
+        let backs = u16_at(d, at + 2).to_u64()
+        let inputs_at = at + 4 + 2 * backs
+        let inputs = u16_at(d, inputs_at).to_u64()
+        if inputs == 0 || covered(d, at + u16_at(d, inputs_at + 2).to_u64(), glyph) == NOT_COVERED {
+            return false
+        }
+        let aheads_at = inputs_at + 2 + 2 * inputs
+        let aheads = u16_at(d, aheads_at).to_u64()
+        let from: u64 = 0
+        let to: u64 = 0
+        let m = s.match_row(d, t.input(l, true), Row { kind: .Covered, base: at, at: inputs_at + 4, count: inputs - 1 })
+        if !m.ok || !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 4, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, m.end, mut to) {
+            return false
+        }
+        s.tie(from, to)
+        let records = aheads_at + 2 + 2 * aheads
+        s.apply_records(d, mut y, m, records + 2, u16_at(d, records).to_u64(), t, depth)
+        return true
+    }
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), glyph)
+    if index == NOT_COVERED || format == 0 || format > 3 {
+        return false
+    }
+    let kind = if format == 1 { Sought.Glyph } else { Sought.Class }
+    let back_classes = at + u16_at(d, at + 4).to_u64()
+    let classes = at + u16_at(d, at + 6).to_u64()
+    let ahead_classes = at + u16_at(d, at + 8).to_u64()
+    let sets = if format == 2 { at + 10 } else { at + 4 }
+    if format == 2 {
+        index = class_of(d, classes, glyph)
+    }
+    if index >= u16_at(d, sets) {
+        return false
+    }
+    let set = u16_at(d, sets + 2 + 2 * index.to_u64()).to_u64()
+    if set == 0 {
+        return false
+    }
+    set += at
+    for i in 0..u16_at(d, set).to_u64() {
+        let backs_at = set + u16_at(d, set + 2 + 2 * i).to_u64()
+        let backs = u16_at(d, backs_at).to_u64()
+        let inputs_at = backs_at + 2 + 2 * backs
+        let inputs = u16_at(d, inputs_at).to_u64()
+        if inputs == 0 {
+            continue
+        }
+        let aheads_at = inputs_at + 2 * inputs
+        let aheads = u16_at(d, aheads_at).to_u64()
+        let from: u64 = 0
+        let to: u64 = 0
+        let m = s.match_row(d, t.input(l, true), Row { kind, base: classes, at: inputs_at + 2, count: inputs - 1 })
+        if !m.ok || !s.match_before(d, around, Row { kind, base: back_classes, at: backs_at + 2, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind, base: ahead_classes, at: aheads_at + 2, count: aheads }, m.end, mut to) {
+            continue
+        }
+        s.tie(from, to)
+        let records = aheads_at + 2 + 2 * aheads
+        s.apply_records(d, mut y, m, records + 2, u16_at(d, records).to_u64(), t, depth)
+        return true
+    }
+    false
+}
+
+// ---------------------------------------------------------------- substitutions
+
+/// The glyph `glyph` in the place of another, with what the font says of it. `guess` is its class in a font without classes.
+pub fn Layout.replaced(y: Layout, d: [u8], slot: Slot, glyph: u32, guess: u8) -> Slot {
+    let class = slot.class
+    let attach = slot.attach
+    if y.classes.len() > 0 {
+        class = if glyph.to_u64() < y.classes.len() { y.classes[glyph.to_u64()] } else { 0 }
+        attach = if class == CLASS_MARK && y.attach != 0 { class_of(d, y.attach, glyph).to_u8() } else { 0 }
+    } else if guess != 0 {
+        class = guess
+    }
+    Slot { glyph, class, attach, bits: slot.bits & ~(SLOT_IGNORED), ..slot }
+}
+
+pub fn Shaper.single(mut s: Shaper, d: [u8], y: Layout, at: u64) -> bool {
+    let slot = s.slot(s.left)
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), slot.glyph)
+    if index == NOT_COVERED {
+        return false
+    }
+    let glyph: u32 = 0
+    if u16_at(d, at) == 1 {
+        glyph = (slot.glyph + u16_at(d, at + 4)) & 0xffff
+    } else {
+        if index >= u16_at(d, at + 4) {
+            return false
+        }
+        glyph = u16_at(d, at + 6 + 2 * index.to_u64())
+    }
+    s.slots[s.right] = y.replaced(d, slot, glyph, 0)
+    s.next()
+    true
+}
+
+pub fn Shaper.reverse_single(mut s: Shaper, d: [u8], y: Layout, at: u64, around: Search) -> bool {
+    let slot = s.slot(s.left)
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), slot.glyph)
+    let backs = u16_at(d, at + 4).to_u64()
+    let aheads_at = at + 6 + 2 * backs
+    let aheads = u16_at(d, aheads_at).to_u64()
+    let glyphs = aheads_at + 2 + 2 * aheads
+    if index == NOT_COVERED || index >= u16_at(d, glyphs) {
+        return false
+    }
+    let from: u64 = 0
+    let to: u64 = 0
+    if !s.match_before(d, around, Row { kind: .Covered, base: at, at: at + 6, count: backs }, mut from) || !s.match_ahead(d, around, Row { kind: .Covered, base: at, at: aheads_at + 2, count: aheads }, s.left + 1, mut to) {
+        return false
+    }
+    s.tie(from, to)
+    s.slots[s.right] = y.replaced(d, slot, u16_at(d, glyphs + 2 + 2 * index.to_u64()), 0)
+    true
+}
+
+pub fn Shaper.multiple(mut s: Shaper, d: [u8], y: Layout, at: u64) -> bool {
+    let slot = s.slot(s.left)
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), slot.glyph)
+    if index == NOT_COVERED || index >= u16_at(d, at + 4) {
+        return false
+    }
+    let sequence = at + u16_at(d, at + 6 + 2 * index.to_u64()).to_u64()
+    let count = u16_at(d, sequence).to_u64()
+    if count == 1 {
+        s.slots[s.right] = y.replaced(d, slot, u16_at(d, sequence + 2), 0)
+        s.next()
+        return true
+    }
+    if count == 0 {
+        // the characters of the glyph go to its neighbour, so that no text is lost
+        if s.left > 0 {
+            s.join(s.left - 1, s.left + 1)
+        } else if s.len() > 1 {
+            s.join(0, 2)
+        }
+        s.drop()
+        return true
+    }
+    if s.len() + count > s.room {
+        return false
+    }
+    let guess: u8 = if slot.class & CLASS_LIGATURE != 0 { CLASS_BASE } else { 0 }
+    s.drop()
+    for k in 0..count {
+        let made = y.replaced(d, slot, u16_at(d, sequence + 2 + 2 * k), guess)
+        made.bits = (made.bits | SLOT_MULTIPLIED) & ~(SLOT_LIGATED)
+        if slot.lig == 0 {
+            made.bits = made.bits & ~(SLOT_WHOLE)
+            made.comp = (if k < 255 { k } else { 255 }).to_u8()
+        }
+        s.insert(made)
+    }
+    true
+}
+
+pub fn Shaper.alternate(mut s: Shaper, d: [u8], y: Layout, at: u64, mask: u32) -> bool {
+    let slot = s.slot(s.left)
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), slot.glyph)
+    if index == NOT_COVERED || index >= u16_at(d, at + 4) {
+        return false
+    }
+    let set = at + u16_at(d, at + 6 + 2 * index.to_u64()).to_u64()
+    // the value of the feature stands in the bits of its mask
+    let choice = mask & slot.mask
+    let low = mask
+    while low & 1 == 0 && low != 0 {
+        low >>= 1
+        choice >>= 1
+    }
+    if choice == 0 || choice > u16_at(d, set) {
+        return false
+    }
+    s.slots[s.right] = y.replaced(d, slot, u16_at(d, set + 2 * choice.to_u64()), 0)
+    s.next()
+    true
+}
+
+pub fn Shaper.ligature(mut s: Shaper, d: [u8], y: Layout, at: u64, q: Search) -> bool {
+    let slot = s.slot(s.left)
+    let index = covered(d, at + u16_at(d, at + 2).to_u64(), slot.glyph)
+    if index == NOT_COVERED || index >= u16_at(d, at + 4) {
+        return false
+    }
+    let set = at + u16_at(d, at + 6 + 2 * index.to_u64()).to_u64()
+    // the glyph that follows rules out most of the set at a glance
+    let second = s.after_plain(d, q)
+    for i in 0..u16_at(d, set).to_u64() {
+        let rule = set + u16_at(d, set + 2 + 2 * i).to_u64()
+        let count = u16_at(d, rule + 2).to_u64()
+        if count == 0 {
+            continue
+        }
+        if count == 1 {
+            s.slots[s.right] = y.replaced(d, slot, u16_at(d, rule), 0)
+            s.next()
+            return true
+        }
+        if second != NOT_COVERED && u16_at(d, rule + 4) != second {
+            continue
+        }
+        let m = s.match_row(d, q, Row { kind: .Glyph, base: 0, at: rule + 4, count: count - 1 })
+        if m.ok {
+            s.ligate(d, y, m, u16_at(d, rule))
+            return true
+        }
+    }
+    false
+}
+
+/// The next glyph, when no search could pass over it; else NOT_COVERED.
+pub fn Shaper.after_plain(s: Shaper, d: [u8], q: Search) -> u32 {
+    if s.left + 1 >= s.len() {
+        return NOT_COVERED
+    }
+    let next = s.slot(s.left + 1)
+    if next.bits & SLOT_IGNORED != 0 || passed_over(d, next, q.flag, q.marks) { NOT_COVERED } else { next.glyph }
+}
+
+/// Gives the glyphs from `from` to `to` the earliest source among them, and with them all neighbours of the same source.
+pub fn Shaper.join(mut s: Shaper, from: u64, to: u64) {
+    let least = s.slot(from).at
+    let most = least
+    for p in from..to {
+        let at = s.slot(p).at
+        if at < least {
+            least = at
+        }
+        if at > most {
+            most = at
+        }
+    }
+    if least == most {
+        return
+    }
+    let a = from
+    let first = s.slot(from).at
+    while a > 0 && s.slot(a - 1).at == first {
+        a -= 1
+    }
+    let b = to
+    let last = s.slot(to - 1).at
+    while b < s.len() && s.slot(b).at == last {
+        b += 1
+    }
+    for p in a..b {
+        let i = s.index(p)
+        s.slots[i].at = least
+    }
+}
+
+pub fn Shaper.ligate(mut s: Shaper, d: [u8], y: Layout, m: Matched, glyph: u32) {
+    s.join(s.left, m.end)
+    // Marks that make a mark stay a mark; a base with marks stays a base. Only letters make a real ligature, whose parts
+    // the marks around remember.
+    let first = s.slot(s.left)
+    let on_base = first.class & CLASS_BASE != 0
+    let on_mark = first.class & CLASS_MARK != 0
+    for k in 1..m.count {
+        if s.slot(m.places[k].to_u64()).class & CLASS_MARK == 0 {
+            on_base = false
+            on_mark = false
+        }
+    }
+    let real = !on_base && !on_mark
+    let id: u8 = 0
+    if real {
+        s.next_lig = if s.next_lig == 255 { 1 } else { s.next_lig + 1 }
+        id = s.next_lig
+    }
+    let last_id = first.lig
+    let last_parts = parts_of(first)
+    let before = last_parts
+    let made = y.replaced(d, first, glyph, if real { CLASS_LIGATURE } else { 0 })
+    made.bits = (made.bits | SLOT_LIGATED) & ~(SLOT_MULTIPLIED)
+    if real {
+        made.lig = id
+        made.comp = (if m.parts > 255 { 255 } else { m.parts }).to_u8()
+        made.bits = (made.bits | SLOT_WHOLE) & ~(SLOT_MARK | SLOT_NONSPACING)
+    }
+    s.slots[s.right] = made
+    s.next()
+    for k in 1..m.count {
+        while s.left < m.places[k].to_u64() - (k - 1) {
+            if real {
+                s.reattach(s.right, id, before, last_parts)
+            }
+            s.next()
+        }
+        let gone = s.slot(s.left)
+        last_id = gone.lig
+        last_parts = parts_of(gone)
+        before += last_parts
+        s.drop()
+    }
+    if !on_mark && last_id != 0 {
+        // marks after the last letter that belonged to it when it was a ligature itself
+        for p in s.left..s.len() {
+            let i = s.index(p)
+            if s.slots[i].lig != last_id || part_of(s.slots[i]) == 0 {
+                break
+            }
+            if real {
+                s.reattach(i, id, before, last_parts)
+            }
+        }
+    }
+}
+
+/// Counts the part of a mark anew, now that its ligature is a piece of a longer one.
+pub fn Shaper.reattach(mut s: Shaper, i: u64, id: u8, before: u32, parts: u32) {
+    let part = part_of(s.slots[i])
+    if part == 0 || part > parts {
+        part = parts
+    }
+    let sum = before - parts + part
+    s.slots[i].lig = id
+    s.slots[i].comp = (if sum > 255 { 255 } else { sum }).to_u8()
+    s.slots[i].bits = s.slots[i].bits & ~(SLOT_WHOLE)
+}
