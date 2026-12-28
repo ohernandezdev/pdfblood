@@ -552,7 +552,7 @@ the same on every computer.
 
 **Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG and SVG pictures inside it. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
-supported: GIF, WebP, AVIF, and in SVG filters, text along a path, text filled with a gradient and `<use>` of another file.
+supported: GIF, WebP, AVIF, and in SVG filters and `<use>` of another file.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

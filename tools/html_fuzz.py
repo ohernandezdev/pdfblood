@@ -21,9 +21,9 @@ import zlib
 TAGS = """html head body div p span a b i u em strong font table tr td th tbody thead tfoot caption col colgroup ul ol li dl dt dd h1 h2 h3 h6 pre
 code br hr img svg g path rect circle text tspan use defs linearGradient stop clipPath mask pattern marker symbol foreignObject title desc math mi
 select option optgroup input button textarea form fieldset legend details summary template script style noscript iframe object ruby rt rp
-center nobr marquee plaintext xmp x-y section header footer figure sup sub q blockquote picture source label progress meter foreignObject foreignObject switch image""".split()
+center nobr marquee plaintext xmp x-y section header footer figure sup sub q blockquote picture source label progress meter foreignObject foreignObject switch image textPath textPath text tspan""".split()
 ATTRIBUTES = """class id style align valign width height colspan rowspan span border cellpadding cellspacing bgcolor color face size dir lang type
-start value reversed href src nowrap hidden viewBox d x y r cx cy points transform fill stroke xlink:href alt background media rel max min low high optimum systemLanguage""".split()
+start value reversed href src nowrap hidden viewBox d x y r cx cy points transform fill stroke xlink:href alt background media rel max min low high optimum systemLanguage textLength lengthAdjust startOffset rotate transform-origin paint-order filter vector-effect""".split()
 PROPERTIES = """display position float clear width height min-width max-width min-height max-height margin margin-left margin-top padding border
 border-width border-radius border-collapse border-spacing font font-size font-family font-weight line-height letter-spacing word-spacing
 text-align text-indent text-transform text-decoration white-space vertical-align color background background-image background-size
@@ -32,7 +32,7 @@ flex flex-direction flex-wrap flex-basis flex-grow flex-shrink justify-content a
 grid-template grid-template-columns grid-template-rows grid-template-areas grid-column grid-row grid-auto-flow grid-auto-rows content
 counter-reset counter-increment counter-set quotes list-style list-style-type break-before break-after break-inside page widows orphans
 box-sizing object-fit aspect-ratio direction unicode-bidi writing-mode table-layout caption-side empty-cells tab-size word-break
-overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate appearance accent-color x y cx cy r rx ry""".split()
+overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate appearance accent-color paint-order vector-effect transform-box x y cx cy r rx ry""".split()
 VALUES = """0 1 -1 auto none normal inherit initial unset revert 1px -5px 1e9px 1e38px -1e38px 0.001px 100% -50% 1000% 1e9% 2em 1e6em 50vw 3ch 1fr
 0fr 1e9fr block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-row-group table-caption
 table-column list-item contents flow-root absolute relative fixed sticky left right both center justify hidden scroll page avoid always
@@ -44,7 +44,7 @@ minmax(100px,auto) span_9999 1/-1 -9999 9999999 "a_b"_"c_a" "a_a"_"b_c" counter(
 c_1 c_99999999999 rotate(1rad) scale(0) scale(1e20) matrix(0,0,0,0,0,0) translate(1e30px,1e30%) solid dashed double 1px_solid 5px_double_red
 serif monospace "No_Such_Font",serif bold 1 999 1000 decimal lower-roman upper-alpha hebrew all_small-caps 0_0_1e9px_red ltr rtl
 isolate-override plaintext stretch space-between baseline dense column subgrid vertical-rl sideways-lr disclosure-open all windowtext .5 .01 100vh 297mm min-content max-content
-fit-content balance 2 super sub ellipsis collapse separate decimal-leading-zero subgrid cover contain fill 1/0 16/9""".split()
+fit-content non-scaling-stroke fill-box stroke url(#a) spacingAndGlyphs balance 2 super sub ellipsis collapse separate decimal-leading-zero subgrid cover contain fill 1/0 16/9""".split()
 SELECTORS = """* div p .a .b #a td tr:nth-child(2n+1) :not(p) :is(a,b,.a) p>span p~p p+p div_div_div ::before ::after ::marker li::marker
 :has(p) :root [class] [class~=a] :first-child :last-child :empty :nth-last-of-type(3n-1) :nth-child(-n+3_of_.a) a:hover .a::first-line &
 *::first-line p::first-line div::first-line ::first-letter ::-webkit-progress-bar ::-webkit-progress-value ::-webkit-meter-bar foreignObject

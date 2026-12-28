@@ -142,7 +142,7 @@ empty-cells list-style list-style-type list-style-position list-style-image quot
 text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
 text-underline-position 
 background-color background-image background-position background-position-x background-position-y background-size background-repeat
-background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin rotate scale translate
+background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin transform-box vector-effect rotate scale translate
 transform-style perspective object-fit object-position aspect-ratio box-decoration-break
 flex flex-grow flex-shrink flex-basis flex-direction flex-wrap flex-flow order justify-content justify-items justify-self align-content
 align-items align-self place-content place-items place-self gap row-gap column-gap grid-gap grid-row-gap grid-column-gap
@@ -160,10 +160,10 @@ scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior oversc
 caret-color color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
 overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
 interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
-scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing vector-effect enable-background
+scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing enable-background
 high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
 -webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy"""
-WORDS = """inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
+WORDS = """non-scaling-stroke fill-box stroke-box view-box markers inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
 inline-grid inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group
 table-caption static relative absolute fixed sticky both visible hidden collapse scroll avoid always avoid-page avoid-column
 recto verso baseline super text-top text-bottom middle top bottom embed isolate bidi-override isolate-override

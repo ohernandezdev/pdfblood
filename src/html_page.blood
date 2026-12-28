@@ -120,15 +120,117 @@ priv fn style_drawings(mut images: Images, mut loader: Loader, mut fonts: Fonts,
     loader.in_picture = false
 }
 
+/// The most that names of a DOCTYPE may add to a drawing.
+const MOST_NAMED: u64 = 1_000_000
+
+/// Puts in the place of `&name;` what the DOCTYPE of a file in XML says it stands for, as drawing programs write colours and addresses.
+/// Names inside such a value stay as they are: a few of them could ask for more than any memory.
+priv fn with_names(move d: Vec<u8>) -> Vec<u8> {
+    let head = std.num.min(d.len(), 65_536)
+    let from = std.bytes.find(d, 0, head, "<!ENTITY")
+    if from == head {
+        return d
+    }
+    let names: Vec<(u64, u64, u64, u64)> = []
+    let i = from
+    let end = std.bytes.find(d, 0, head, "<svg")
+    while i < end && names.len() < 100 {
+        // <!ENTITY name "value">
+        let a = i + 8
+        while a < end && is_blank(d[a]) {
+            a += 1
+        }
+        let b = a
+        while b < end && !is_blank(d[b]) && d[b] != '>' {
+            b += 1
+        }
+        let q = b
+        while q < end && is_blank(d[q]) {
+            q += 1
+        }
+        if q < end && b > a && (d[q] == '"' || d[q] == '\'') {
+            let close = std.bytes.find_byte(d, q + 1, end, d[q])
+            if close < end {
+                names.push((a, b, q + 1, close))
+            }
+            i = close
+        } else {
+            i = std.num.max(b, i + 8)
+        }
+        i = std.bytes.find(d, std.num.min(i, end), end, "<!ENTITY")
+    }
+    if names.len() == 0 {
+        return d
+    }
+    let out: Vec<u8> = d.view_of()[0..end].to_vec()
+    let at = end
+    let added: u64 = 0
+    while at < d.len() {
+        let amp = std.bytes.find_byte(d, at, d.len(), '&')
+        out.push_bytes(d.view_of()[at..amp])
+        if amp == d.len() {
+            break
+        }
+        let close = std.bytes.find_byte(d, amp, std.num.min(amp + 100, d.len()), ';')
+        at = amp + 1
+        let known = false
+        if close < d.len() && d[close] == ';' {
+            for n in names {
+                if added < MOST_NAMED && std.bytes.eq(d.view_of()[n.0..n.1], d.view_of()[amp + 1..close]) {
+                    out.push_bytes(d.view_of()[n.2..n.3])
+                    added += n.3 - n.2
+                    at = close + 1
+                    known = true
+                    break
+                }
+            }
+        }
+        if !known {
+            out.push('&')
+        }
+    }
+    out
+}
+
+/// A file in XML whose names have a prefix such as `svg:`, without it.
+priv fn without_prefix(d: Vec<u8>, prefix: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        out.push(c)
+        i += 1
+        if c == '<' {
+            if i < d.len() && d[i] == '/' {
+                out.push('/')
+                i += 1
+            }
+            if i + prefix.len() <= d.len() && std.bytes.eq(d.view_of()[i..i + prefix.len()], prefix) {
+                i += prefix.len()
+            }
+        }
+    }
+    out
+}
+
 /// A file as a drawing: its tree and its `<svg>` element. None when it holds none near its start.
 pub fn read_drawing(d: [u8]) -> Option<(Doc, u32)> {
     // after a declaration, a DOCTYPE and comments
     let near = std.num.min(d.len(), 65_536)
-    if std.bytes.find(d, 0, near, "<svg") == near {
+    let known = true
+    // `<svg:svg>` is the same with a prefix for the names
+    let at = std.bytes.find(d, 0, near, ":svg")
+    let from = at
+    while from > 0 && at < near && (is_letter(d[from - 1]) || is_figure(d[from - 1])) && at - from < 20 {
+        from -= 1
+    }
+    let text = decode_text(d, .None, false, mut known)
+    if at < near && from > 0 && from < at && d[from - 1] == '<' {
+        text = without_prefix(text, d[from..at + 1])
+    } else if std.bytes.find(d, 0, near, "<svg") == near {
         return .None
     }
-    let known = true
-    let doc = parse_html(decode_text(d, .None, false, mut known), false)
+    let doc = parse_html(with_names(move text), false)
     doc.quirks = false
     let at = doc.nodes[0].first
     while at != 0 {

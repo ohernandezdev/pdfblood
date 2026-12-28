@@ -185,6 +185,22 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("made boxes", done.returncode == 0 and text[-1] == "124", (done.returncode, text, done.stderr.decode()[-300:]))
+        # text in drawings that is painted as shapes or along a path is there once for readers; what is not drawn is said
+        page = ("<svg width=300 height=200><defs><path id=p d='M9 90C50 10 150 10 290 90'/><linearGradient id=g><stop stop-color=red /></linearGradient></defs><text y=20 stroke=red paint-order=stroke>outlined</text>"
+                "<text y=40 fill='url(#g)'>shaded</text><text><textPath href=#p>curved</textPath></text><text y=60 textLength=200>wide</text><text y=80 rotate='9 20'>turned</text>"
+                "<rect width=9 height=9 style='transform:rotate(9deg);transform-origin:center;transform-box:fill-box;vector-effect:non-scaling-stroke'/></svg>")
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        text = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+        check("text in drawings", done.returncode == 0 and not done.stderr and all(text.count(w) == 1 for w in ("outlined", "shaded")) and sorted(text) == sorted("outlinedshadedcurvedwideturned"), (done.returncode, text, done.stderr.decode()))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<svg width=9 height=9><rect filter='url(#x)' width=9 height=9 /></svg>")
+        check("filters", done.returncode == 0 and "filters in SVG" in done.stderr.decode(), done.stderr.decode())
+        # files in XML: names from the DOCTYPE, and names with a prefix
+        (inside / "n.svg").write_text('<!DOCTYPE svg [<!ENTITY w "named"><!ENTITY x "&w;&w;">]><svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"><text y="15">&w; &lt; &none;</text></svg>')
+        (inside / "q.svg").write_text('<s:svg xmlns:s="http://www.w3.org/2000/svg" width="90" height="20"><s:text y="15">prefixed</s:text></s:svg>')
+        (inside / "index.html").write_text("<img src=n.svg><img src=q.svg>")
+        done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+        check("names in SVG files", done.returncode == 0 and "named <" in text and "prefixed" in text, (done.returncode, text, done.stderr.decode()))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
