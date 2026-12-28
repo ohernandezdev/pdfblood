@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.."
 root=$PWD
 [ $# -gt 0 ] || set -- bundles next deno electron alpine lambda
 version=$(python3 -I scripts/package_files.py versions)
+# the packages are tested with their own program
+unset PDFBLOOD_BINARY
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-places.XXXXXX")
 # free ports: for the registry, two of Next.js and two of Lambda
 read -r port next1 next2 lambda1 lambda2 < <(python3 -c '
