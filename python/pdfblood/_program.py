@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import threading
-from typing import IO, Dict, List, Optional, Sequence, Tuple
+from typing import IO, Dict, Iterator, List, Optional, Sequence, Tuple
 
 NAME = "pdfblood.exe" if os.name == "nt" else "pdfblood"
 # without it, a program without a console would show one for a moment
@@ -15,10 +15,9 @@ FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _found: Optional[str] = None
 
 
-def _candidates() -> List[str]:
+def _candidates() -> Iterator[str]:
     here = os.path.dirname(os.path.abspath(__file__))
     site = os.path.dirname(here)
-    found = []
     # the installer wrote down where it put each file, whatever the kind of installation
     from . import __version__
 
@@ -27,15 +26,14 @@ def _candidates() -> List[str]:
             for line in record:
                 path = line.split(",")[0].strip('"')
                 if path.replace("\\", "/").rpartition("/")[2] == NAME:
-                    found.append(os.path.normpath(os.path.join(site, path)))
+                    yield os.path.normpath(os.path.join(site, path))
     except OSError:
         pass
     # pip install --target
-    found.append(os.path.join(site, "bin", NAME))
+    yield os.path.join(site, "bin", NAME)
     import sysconfig
 
-    found.append(os.path.join(sysconfig.get_path("scripts"), NAME))
-    return found
+    yield os.path.join(sysconfig.get_path("scripts"), NAME)
 
 
 def find_program() -> str:
@@ -45,8 +43,9 @@ def find_program() -> str:
     if named:
         return named
     if _found is None:
-        looked = _candidates()
-        for path in looked:
+        looked = []
+        for path in _candidates():
+            looked.append(path)
             if os.path.isfile(path):
                 _found = path
                 break
