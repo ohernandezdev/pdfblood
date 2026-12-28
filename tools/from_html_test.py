@@ -176,6 +176,9 @@ def main() -> None:
         p = Page(binary, folder, "<p>नमस्ते</p>", "a script that is not shaped")
         p.check("it counts as lost", p.status == 6 and "Deva" in p.said)
 
+        p = Page(binary, folder, "<style>p{color:red}</style><p style='background:linear-gradient(red,blue),url(tile.png)'>x</p><p style='background:url(tile.png) no-repeat,url(none.png)'>y", "layers of a background in an attribute")
+        p.check("both are painted, and the missing one told with its line", p.status == 6 and "none.png" in p.said and "(line 1)" in p.said and b"/Subtype/Image" in p.content + p.raw)
+
         p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
         p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
 
