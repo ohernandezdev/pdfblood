@@ -936,7 +936,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         }
         for k in 0u64..4 {
             if d.line_names[k] != 0 {
-                c.find_line(mut d, k, pitem)
+                c.find_line(mut d, k, pitem, doc.atoms)
             }
         }
         s.item = c.styles.items.len().to_u32()
@@ -990,43 +990,40 @@ pub fn Cascade.node_with(mut c: Cascade, mut doc: Doc, id: u32) -> u32 {
     c.ids.lookup(id) ?? 0
 }
 
-/// Looks up a grid line by its name: an area of the parent, or a name between its tracks.
-pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle) {
-    let name = d.line_names[k]
+/// Looks up a grid line by its name: an area of the parent, `NAME-start` and `NAME-end` for an area without that name, or a name
+/// between its tracks.
+pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle, atoms: Atoms) {
+    let name = atoms.name(d.line_names[k]).to_vec()
     let column = k < 2
     let end = k % 2 == 1
-    let nth: i32 = 1
     let old = match k {
         0 => d.item.column_start
         1 => d.item.column_end
         2 => d.item.row_start
         _ => d.item.row_end
     }
-    if old is .Line { n } {
-        nth = n
-    } else {
-        // a span up to a name is rare; it counts as a span of that many tracks
-        return
-    }
+    // a span up to a name is rare; it counts as a span of that many tracks
+    let .Line { n } = old else { return }
     let line: i32 = 0
+    let whole = name.clone()
+    whole.push_str(if end { "-end" } else { "-start" })
+    // `a-start` is the first line of the area a
+    let cut = if name.view_of().ends_with("-start") { name.len() - 6 } else if name.view_of().ends_with("-end") { name.len() - 4 } else { 0 }
+    let last = if cut > 0 { name.view_of().ends_with("-end") } else { end }
+    let area = atoms.find(if cut > 0 { name.view_of()[0..cut] } else { name.view_of() })
     for i in grid.areas.to_u64()..(grid.areas + grid.area_count).to_u64() {
         let a = c.styles.areas[i]
-        if a.name == name {
-            line = (if column { if end { a.column_end } else { a.column_start } } else if end { a.row_end } else { a.row_start }).to_i32()
+        if a.name == area {
+            line = (if column { if last { a.column_end } else { a.column_start } } else if last { a.row_end } else { a.row_start }).to_i32()
         }
     }
+    let from = if column { grid.column_names } else { grid.row_names }
+    let count = if column { grid.column_name_count } else { grid.row_name_count }
     if line == 0 {
-        let from = if column { grid.column_names } else { grid.row_names }
-        let count = if column { grid.column_name_count } else { grid.row_name_count }
-        let seen: i32 = 0
-        for i in from.to_u64()..(from + count).to_u64() {
-            if c.styles.grid_names[i].name == name {
-                seen += 1
-                if seen == nth {
-                    line = c.styles.grid_names[i].line.to_i32()
-                }
-            }
-        }
+        line = c.nth_line(atoms.find(whole), 1, from, count)
+    }
+    if line == 0 {
+        line = c.nth_line(d.line_names[k], n, from, count)
     }
     let found: GridLine = if line == 0 { .Auto } else { .Line { n: line } }
     match k {
@@ -1035,6 +1032,18 @@ pub fn Cascade.find_line(mut c: Cascade, mut d: Draft, k: u64, grid: ItemStyle) 
         2 => d.item.row_start = found
         _ => d.item.row_end = found
     }
+}
+
+/// The line that has a name for the n-th time, from the end when n is negative; 0 for none.
+pub fn Cascade.nth_line(c: Cascade, name: u32, n: i32, from: u32, count: u32) -> i32 {
+    let seen: Vec<i32> = []
+    for i in from.to_u64()..(from + count).to_u64() {
+        if name != 0 && c.styles.grid_names[i].name == name {
+            seen.push(c.styles.grid_names[i].line.to_i32())
+        }
+    }
+    let at = if n > 0 { n.to_i64() - 1 } else { seen.len().to_i64() + n.to_i64() }
+    if at >= 0 && at < seen.len().to_i64() { seen[at.to_u64()] } else { 0 }
 }
 
 /// Puts the background together, loads its pictures, and joins the four ways to transform.
