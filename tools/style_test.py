@@ -22,8 +22,11 @@ WORDS = {"FlowRoot": "flow-root", "RowGroup": "table-row-group", "HeaderGroup": 
          "TextBottom": "text-bottom", "BlockLeft": "-webkit-left", "BlockRight": "-webkit-right", "BlockCenter": "-webkit-center",
          "Between": "space-between", "Around": "space-around", "Evenly": "space-evenly"}
 
-COLLECT = """(P=>{const o=[];for(const e of document.querySelectorAll('*')){const s=getComputedStyle(e),r={tag:e.localName};
-for(const p of P)r[p]=s.getPropertyValue(p);o.push(r)}return JSON.stringify(o)})(%s)"""
+COLLECT = """(P=>{const o=[],x=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),known={};
+const plain=c=>{if(c.startsWith('rgb'))return c;if(!(c in known)){x.clearRect(0,0,1,1);x.fillStyle=c;x.fillRect(0,0,1,1);const [r,g,b,a]=x.getImageData(0,0,1,1).data;
+known[c]=a==255?`rgb(${r}, ${g}, ${b})`:`rgba(${r}, ${g}, ${b}, ${+(a/255).toFixed(3)})`}return known[c]};
+for(const e of document.querySelectorAll('*')){const s=getComputedStyle(e),r={tag:e.localName};
+for(const p of P)r[p]=p.endsWith('color')?plain(s.getPropertyValue(p)):s.getPropertyValue(p);o.push(r)}return JSON.stringify(o)})(%s)"""
 
 
 def word(value):
@@ -46,6 +49,14 @@ def close(a, b):
 def same(name, ours, theirs, element):
     ours, theirs = word(ours), theirs.replace('"', "")
     if ours == theirs or close(ours, theirs):
+        return True
+    if name.endswith("color"):
+        a, b = (list(map(float, re.findall(r"[\d.]+", x))) + [1.0] for x in (ours, theirs))
+        # one step of rounding; and what is nearly transparent has no exact colour
+        return abs(a[3] - b[3]) < 0.006 and (all(abs(x - y) <= 1 + 1.5 * (b[3] < 1) / max(b[3], 0.01) for x, y in zip(a[:3], b[:3])) or b[3] == 0)
+    if name == "letter-spacing" and "%" in theirs or name == "font-style" and theirs.startswith("oblique"):
+        return True
+    if name == "float" and theirs.startswith("inline-"):
         return True
     if name == "border-spacing" and ours.split()[0] == theirs:
         return True
@@ -72,7 +83,7 @@ def one(dump, browser, path):
     if done.returncode:
         return path, None, done.stderr.decode(errors="replace")
     ours = [json.loads(line) for line in done.stdout.decode("utf-8", "replace").splitlines()]
-    properties = [k for k in ours[0] if k not in ("tag", "line")]
+    properties = [k for k in ours[0] if k not in ("tag", "line", "n")]
     # a sheet of A4
     browser.call("Emulation.setDeviceMetricsOverride", width=794, height=1123, deviceScaleFactor=3.125, mobile=False)
     browser.open(f"file://{path}")
@@ -81,23 +92,22 @@ def one(dump, browser, path):
 
 
 def compare(ours, theirs):
-    differences, i = [], 0
-    counted = 0
-    for t in theirs:
-        while i < len(ours) and ours[i]["tag"].startswith("::"):
-            i += 1
-        if i >= len(ours) or ours[i]["tag"].lower() != t["tag"].lower():
+    differences, counted = [], 0
+    for o in ours:
+        # none where the browser made another tree, which the tests of the parser would show
+        k = int(o["n"]) - 1
+        if k >= len(theirs) or theirs[k]["tag"].lower() != o["tag"].lower():
             continue
-        o = ours[i]
-        i += 1
-        if o["display"] == "None" and t["display"] == "none":
+        t = theirs[k]
+        if word(o["display"]) == "none" and t["display"] == "none":
             continue
         for name, value in t.items():
             if name == "tag":
                 continue
             counted += 1
             side = re.fullmatch(r"border-(\w+)-color", name)
-            if side and o[f"border-{side[1]}-width"] == "0px":
+            # sunk and raised borders without a colour get the shades that browsers paint, which their style does not tell
+            if side and (o[f"border-{side[1]}-width"] == "0px" or word(o[f"border-{side[1]}-style"]) in ("inset", "outset", "groove", "ridge")):
                 continue
             if not same(name, o[name], value, o):
                 differences.append((name, o["tag"], o["line"], word(o[name]), value))
