@@ -515,6 +515,25 @@ def test_page_end():
     check("page end: twins", made[0] == made[1])
 
 
+def test_cells():
+    """A name on two lines of a narrow cell, with other cells close beside it."""
+    m = page_doc("BT /H 9 Tf 72 700 Td (Mr. Jane) Tj 44 0 Td (Unit) Tj 24 0 Td (Rate) Tj -68 -11 Td (Roe) Tj 44 0 Td (per) Tj 24 0 Td (day) Tj ET")
+    m.write("cells.pdf")
+    redact("cells", "cells.pdf", "cells.out.pdf", "--text", A[0])
+    data = bytes_of("cells.out.pdf")
+    check("cells", b"jane" not in data and b"roe" not in data and b"rate" in data and b"day" in data, data[:700])
+
+
+def test_mirrored():
+    """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
+    for a, d in ((-12, 12), (12, -12), (-12, -12)):
+        page_doc(f"BT /H 1 Tf {a} 0 0 {d} 300 500 Tm (We saw Jane Roe there) Tj ET").write("mirror.pdf")
+        redact("mirrored", "mirror.pdf", "mirror.out.pdf", "--text", A[0])
+        mark = re.search(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("mirror.out.pdf"))
+        low, high = (float(mark[2]), float(mark[2]) + float(mark[4])) if mark else (0, 0)
+        check(f"mirrored {a} {d}", (high > 508 and low > 497) if d > 0 else (low < 492 and 499 < high < 503), (low, high))
+
+
 def test_names():
     """A name in the other order goes too, and counts as found; of a surname alone the user is told."""
     page_doc("BT /H 12 Tf 72 700 Td (Roe, Jane) Tj 0 -40 Td (Mr. Roe and Janes Roe) Tj ET").write("names.pdf")
@@ -574,13 +593,14 @@ def test_kept():
     """What has nothing to do with the texts stays: symbols by their names, and layers that begin in one level and end in another."""
     m = page_doc("q /OC /A BDC q 0 0 9 9 re f Q EMC /OC /B BDC Q q 20 0 9 9 re f EMC Q /Pattern cs /P1 scn 0 0 200 200 re f",
                  catalog="/OCProperties<</OCGs[{a}{b}]/D<</OFF[{b}]>>>>", resources="/Properties<</A {a}/B {b}>>/Pattern<</P1 {pat}>>")
-    m.add("a", "<</Type/OCG/Name(One)>>").add("b", "<</Type/OCG/Name(Two)>>")
+    m.add("a", "<</Type/OCG/Name(One)/Usage<</Print<</PrintState/OFF>>>>>>").add("b", "<</Type/OCG/Name(Two)>>")
     m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 2/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<</Font<</Z <</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Differences[1/a109/a110]>>>>>>>>>>",
           b"BT /Z 64 Tf 7 2 Td (\\001\\002) Tj ET")
     m.write("kept.pdf")
     redact("kept", "kept.pdf", "kept.out.pdf", "--text", A[0])
     data = bytes_of("kept.out.pdf")
     check("kept: names of symbols", b"a109" in data and b"a110" in data)
+    check("kept: a layer that is not printed", b"printstate" in data, data[:900])
     check("kept: both layers", data.count(b" bdc") >= 2 and data.count(b" bdc") == data.count(b"emc"), re.findall(rb"/oc.{0,20}|emc", data))
 
 

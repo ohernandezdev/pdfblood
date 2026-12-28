@@ -188,7 +188,7 @@ priv struct GlyphLimits {
 /// How many points and contours a glyph has, with its parts.
 @inline(never)
 priv fn measure(d: [u8], face: Face, glyph: u32, depth: u32, mut left: u64) -> GlyphLimits {
-    let o = face.outline(d, glyph)
+    let o = drawing_of(d, face, glyph)
     let m = GlyphLimits {}
     if o.len < 10 || depth > 8 || left == 0 {
         return m
@@ -219,6 +219,20 @@ priv fn measure(d: [u8], face: Face, glyph: u32, depth: u32, mut left: u64) -> G
     m
 }
 
+/// The outline of a glyph. In some subsets the glyphs lie in another order than their numbers: the next place is then before
+/// this one, and viewers read as far as the outline goes.
+@inline(never)
+priv fn drawing_of(d: [u8], face: Face, glyph: u32) -> Table {
+    let o = face.outline(d, glyph)
+    let g = glyph.to_u64()
+    if o.len > 0 || glyph >= face.glyphs || (if face.long_loca { 4 * g + 8 } else { 2 * g + 4 }) > face.loca.len {
+        return o
+    }
+    let from = if face.long_loca { u32_at(d, face.loca.at + 4 * g).to_u64() } else { 2 * u16_at(d, face.loca.at + 2 * g).to_u64() }
+    let to = if face.long_loca { u32_at(d, face.loca.at + 4 * g + 4).to_u64() } else { 2 * u16_at(d, face.loca.at + 2 * g + 2).to_u64() }
+    if to < from && from < face.glyf.len { Table { at: face.glyf.at + from, len: face.glyf.len - from } } else { o }
+}
+
 /// The file with the glyphs `glyphs`, in this order; the first is the one for what is missing. Parts of glyphs come behind
 /// them. None when it has no outlines of this kind.
 @inline(never)
@@ -238,7 +252,7 @@ pub fn cut_truetype(d: [u8], glyphs: [u32], maps: Vec<NewMap>) -> Option<Vec<u8>
     }
     let i: u64 = 0
     while i < list.len() {
-        parts_of_glyph(d, face.outline(d, list[i])) { g =>
+        parts_of_glyph(d, drawing_of(d, face, list[i])) { g =>
             if !numbers.contains(g) && list.len() < 65535 {
                 numbers.insert(g, list.len().to_u32())
                 list.push(g)
@@ -257,7 +271,7 @@ pub fn cut_truetype(d: [u8], glyphs: [u32], maps: Vec<NewMap>) -> Option<Vec<u8>
     let drawn = false
     let left: u64 = 4_000_000
     for g in list {
-        let o = face.outline(d, g)
+        let o = drawing_of(d, face, g)
         if o.len >= 10 {
             let m = measure(d, face, g, 0, mut left)
             let x0 = i16_at(d, o.at + 2)

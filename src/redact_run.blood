@@ -213,7 +213,13 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         proof = prove(mut bytes, proof_texts(move same, removed), count, maker.own, maker.content, maker.bare, maker.marked)?
         if proof.found.len() > 0 {
             let more = proof.found.len() - 1
-            fail PdfError.new(.UnsupportedFeature, "nothing was written: a text to remove could still be read in the new file, in ${proof.found[0]}${if more > 0 { " and $more more places" } else { "" }}")
+            let text: str = "nothing was written: a text to remove could still be read in the new file, in "
+            text.push(proof.found[0])
+            if more > 0 {
+                text.push(" and ")
+                text.push(counted(more, "more place", "more places"))
+            }
+            fail PdfError.new(.UnsupportedFeature, text)
         }
     }
     let marks: u64 = 0
@@ -250,6 +256,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
 }
 
 /// `Jane Roe` as `Roe Jane`, `Ana de la Cruz` as `Cruz Ana de la`; none for one word, for more than four, and for what has figures.
+@inline(never)
 priv fn last_first(text: str) -> Option<str> {
     let words: Vec<str> = []
     for part in text.split(" ") {
@@ -291,6 +298,13 @@ priv fn RedactOutcome.tell_count(mut r: RedactOutcome, kind: str, code: str, n: 
     let text = counted(n, one, many)
     text.push(after)
     r.tell(kind, code, text)
+}
+
+@inline(never)
+priv fn add_left(mut list: Vec<str>, n: u64, one: str, many: str) {
+    if n > 0 {
+        list.push(counted(n, one, many))
+    }
 }
 
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
@@ -342,27 +356,19 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if left.tags {
         gone.push("the tags for accessibility")
     }
-    if left.attachments > 0 {
-        gone.push(counted(left.attachments, "attachment", "attachments"))
-    }
-    if left.media > 0 {
-        gone.push(counted(left.media, "annotation with a file, sound or film", "annotations with files, sounds or films"))
-    }
+    add_left(mut gone, left.attachments, "attachment", "attachments")
+    add_left(mut gone, left.media, "annotation with a file, sound or film", "annotations with files, sounds or films")
     if left.scripts {
         gone.push("scripts")
     }
     if left.xfa {
         gone.push("the XFA description of the form")
     }
-    if left.signatures > 0 {
-        gone.push(counted(left.signatures, "signature", "signatures"))
-    }
+    add_left(mut gone, left.signatures, "signature", "signatures")
     if left.threads {
         gone.push("article threads")
     }
-    if left.outside > 0 {
-        gone.push(counted(left.outside, "link to another file or program", "links to other files or programs"))
-    }
+    add_left(mut gone, left.outside, "link to another file or program", "links to other files or programs")
     if gone.len() > 0 {
         let list: str = ""
         for i in 0..gone.len() {
@@ -395,6 +401,12 @@ priv fn numbers_text(list: Vec<u64>) -> str {
 @inline(never)
 priv fn RedactOutcome.number_entry(mut r: RedactOutcome, before: str, n: u64) {
     r.out.push_str("$before$n")
+}
+
+@inline(never)
+priv fn RedactOutcome.count_entry(mut r: RedactOutcome, before: str, n: u64, one: str, many: str) {
+    r.out.push_str(before)
+    r.out.push_str(counted(n, one, many))
 }
 
 /// What was written, or would be.
@@ -433,10 +445,19 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
     }
     if dry {
         for one in outcomes {
-            r.out.push_str("page ${one.page + 1}: ${counted(one.marks, "mark", "marks")}\n")
+            r.number_entry("page ", one.page + 1)
+            r.count_entry(": ", one.marks, "mark", "marks")
+            r.out.push_str("\n")
         }
-        r.out.push_str("${counted(marks, "mark", "marks")} on ${counted(outcomes.len(), "page", "pages")} of $pages; nothing was written\n")
+        r.count_entry("", marks, "mark", "marks")
+        r.count_entry(" on ", outcomes.len(), "page", "pages")
+        r.number_entry(" of ", pages)
+        r.out.push_str("; nothing was written\n")
         return
     }
-    r.out.push_str("${shown_path(o.output)}: ${counted(pages, "page", "pages")}, ${counted(marks, "mark", "marks")}, $bytes bytes\n")
+    r.out.push_str(shown_path(o.output))
+    r.count_entry(": ", pages, "page", "pages")
+    r.count_entry(", ", marks, "mark", "marks")
+    r.number_entry(", ", bytes)
+    r.out.push_str(" bytes\n")
 }

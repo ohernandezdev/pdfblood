@@ -347,6 +347,8 @@ pub fn line_place(c: Char) -> (f64, f64, f64) {
 const SAME_LINE: f64 = 0.45
 /// A gap from this part of the size on begins another column.
 const COLUMN_GAP: f64 = 1.5
+/// The same for the cells of a table: wider than any blank that is not stretched.
+const NARROW_GAP: f64 = 0.6
 
 /// A run of characters in a line without a large gap.
 @derive(Copy)
@@ -378,8 +380,13 @@ pub fn line_runs(chars: [Char]) -> LineRuns {
 }
 
 /// The same for some of them.
-@inline(never)
 pub fn line_runs_of(chars: [Char], some: Vec<u32>) -> LineRuns {
+    runs_with_gap(chars, some, COLUMN_GAP)
+}
+
+/// `gap` is the part of the size from which on another run begins.
+@inline(never)
+priv fn runs_with_gap(chars: [Char], some: Vec<u32>, gap: f64) -> LineRuns {
     let out = LineRuns {}
     let list: Vec<u32> = []
     for i in some {
@@ -420,7 +427,7 @@ pub fn line_runs_of(chars: [Char], some: Vec<u32>) -> LineRuns {
             let c = chars[i.to_u64()]
             let (x0, x1, across) = line_place(c)
             let last = out.runs.len()
-            if !begun || x0 - end > COLUMN_GAP * em_of(c) {
+            if !begun || x0 - end > gap * em_of(c) {
                 let at = out.members.len().to_u32()
                 out.runs.push(LineRun { direction: c.direction, from: at, to: at, start: x0, end: x1, base: across, size: em_of(c), line })
                 begun = true
@@ -458,7 +465,22 @@ pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
             across.push(lines.members[k])
         }
     }
-    // down the columns: each run goes on with the nearest one below that begins near where it does
+    // narrow columns stand closer to each other than the words of some lines, so the way down is gone twice
+    let cells = runs_with_gap(chars, across, NARROW_GAP)
+    let out = PageOrders { lists: [drawn, across, down_columns(lines)] }
+    if cells.runs.len() > lines.runs.len() {
+        out.lists.push(down_columns(cells))
+    }
+    let slanted = slanted_order(chars)
+    if slanted.len() > 0 {
+        out.lists.push(slanted)
+    }
+    out
+}
+
+/// Down the columns: each run goes on with the nearest one below that begins near where it does.
+@inline(never)
+priv fn down_columns(lines: LineRuns) -> Vec<u32> {
     let down: Vec<u32> = []
     let n = lines.runs.len()
     let taken: Vec<bool> = Vec.filled(n, false)
@@ -496,12 +518,7 @@ pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
             continue(steps + 1)
         }
     }
-    let out = PageOrders { lists: [drawn, across, down] }
-    let slanted = slanted_order(chars)
-    if slanted.len() > 0 {
-        out.lists.push(slanted)
-    }
-    out
+    down
 }
 
 /// The slanted letters of a page along their lines, whichever way those lean. Which way that is, each letter tells by
