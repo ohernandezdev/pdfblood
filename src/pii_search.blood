@@ -64,6 +64,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     for text in q.texts {
         carried.give(x, text)
     }
+    // what the fields of a form say of themselves
+    let labels: Map<u32, str> = Map.new()
+    let values = filled_values(mut doc, tree, x, mut labels)
     let spoken: Vec<FileText> = []
     let limited = false
     let open: [Vec<OpenColumn>; 2] = [[], []]
@@ -91,6 +94,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             let _ = doc.spend(STEP_WORK * (steps - s.steps))
             limited = limited || s.steps == 0
         }
+        sheet.fill(values, index, mut hits)
         carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
         parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
@@ -122,6 +126,14 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         // XMP names vocabularies, versions and programs, which look like addresses
         let packet = f.place == IN_METADATA && f.path.len() == 0
         hits.retain { h => h.from.to_u64() >= skip && !(packet && (h.kind == PII_URL || h.kind == PII_IP)) && !(h.kind == PII_NAME && f.place == IN_FIELD && f.path.ends_with("/T")) }
+        if f.place == IN_FIELD && (f.path.ends_with("V") || f.path.ends_with("/DV")) {
+            let value = PiiSheet.new(x, string_pii_text(std.bytes.of_str(f.text).view_of()), 0)
+            let label: str = labels.lookup(f.object) ?? f.label
+            if read_field(x, label, value) is .Some(h) {
+                hits.push(PiiHit { from: h.from + skip.to_u32(), to: h.to + skip.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
+                sheet.settle(mut hits)
+            }
+        }
         carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
         if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
