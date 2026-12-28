@@ -651,6 +651,11 @@ def test_input_kept():
         with open(WORK / "same.pdf", "rb") as f:
             r = subprocess.run([BIN, *args, "-o", "same.pdf", "--force"], stdin=f, cwd=WORK, capture_output=True)
         check(f"{args[0]}: the file behind standard input", r.returncode == 2 and b"also an input" in r.stderr and (WORK / "same.pdf").read_bytes() == data, (r.returncode, r.stderr))
+    (WORK / "values.json").write_text("{}")
+    r = run("form", "a.pdf", "--fill", "values.json", "-o", "values.json", "--force")
+    with open(WORK / "values.json", "rb") as f:
+        r2 = subprocess.run([BIN, "form", "a.pdf", "--fill", "-", "-o", "values.json", "--force"], stdin=f, cwd=WORK, capture_output=True)
+    check("the values for a form", b"also an input" in r.stderr and b"also an input" in r2.stderr and (WORK / "values.json").read_text() == "{}", (r.stderr, r2.stderr))
     with open(WORK / "same.pdf", "ab") as f:
         r = subprocess.run([BIN, "pages", "same.pdf", "--keep", "1", "-o", "-"], stdout=f, cwd=WORK, stderr=subprocess.PIPE)
     check("standard output that goes to an input", r.returncode == 2 and (WORK / "same.pdf").read_bytes() == data, (r.returncode, r.stderr))
