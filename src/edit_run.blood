@@ -1,0 +1,813 @@
+// A run of an editing command: the files are opened, their pages put together, and what there is to say is said.
+namespace pdfblood
+
+/// Settles what an editing command is to do; none, with the exit status in `status`, when it cannot be done.
+pub fn plan_edit(command: u8, args: Vec<std.bytes.Bytes>, program: str, machine: u64, mut status: u8) -> Option<Plan> needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = try parse_edit(command, args)
+    match move parsed {
+        .Ok(o) => {
+            let ready = try prepare(o, program, machine)
+            match move ready {
+                .Ok(plan) => return .Some(plan)
+                .Err(e) => {
+                    stop(e, "", program)
+                    status = exit_status(e.code)
+                }
+            }
+        }
+        .Err(e) => {
+            stop(e, "", program)
+            status = exit_status(e.code)
+        }
+    }
+    .None
+}
+
+/// Says on standard error why nothing was made, and what to do.
+priv fn stop(e: PdfError, name: str, program: str) needs { std.sys.Stdio } {
+    let err = std.bytes.Bytes.new()
+    message_line(mut err, Job { name: name.clone(), named: name.len() > 0, first: true }, "error", code_name(e.code), e.message)
+    if e.step is .Some(step) {
+        err.push_str(step_line(step, program))
+    }
+    write_errors(err.view_of())
+}
+
+/// What is settled before anything is read.
+pub struct Plan {
+    o: EditOptions
+    program: str
+    inputs: Vec<Input>
+    pages: Vec<Vec<PageItem>>
+    /// Which inputs are the same file, by the first of them.
+    same: Vec<u64>
+    stats: Vec<std.sys.Stat>
+    /// The one output; for a split, a place in the directory with the temporary name for each part.
+    place: Destination
+    /// The most memory that may be in use.
+    room: u64
+    /// The number of the first process, in the second.
+    first: Option<i32> = Option.None
+}
+
+priv fn prepare(move o: EditOptions, program: str, machine: u64) -> Plan needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let inputs: Vec<Input> = []
+    let pages: Vec<Vec<PageItem>> = []
+    for i in 0..o.files.len() {
+        let one: Vec<std.path.OsPath> = [o.files[i].clone()]
+        let found = gather_inputs(one, false)
+        if found.named && o.command != EDIT_MERGE {
+            fail PdfError.new(.Usage, "${EDIT_COMMANDS[o.command.to_u64()]} takes one file, not a directory")
+        }
+        if found.list.len() == 0 {
+            fail PdfError.new(.IoError, "no PDF files in ${shown_path(o.files[i])}")
+        }
+        for w in found.warnings {
+            std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")
+        }
+        for input in found.list {
+            inputs.push(input.clone())
+            pages.push(o.pages[i].clone())
+        }
+    }
+    let stats: Vec<std.sys.Stat> = []
+    let same: Vec<u64> = []
+    let known: Vec<(u64, std.sys.Stat)> = []
+    let size: u64 = 0
+    for i in 0..inputs.len() {
+        let first = i
+        if !inputs[i].stdin {
+            if (try std.sys.Fs.stat_follow_os(inputs[i].path)) is .Ok(s) {
+                size = std.num.max(size, s.len)
+                stats.push(s)
+                if s.kind is .File {
+                    for k in known {
+                        if k.1.inode == s.inode && k.1.dev == s.dev && k.1.inode_hi == s.inode_hi {
+                            first = k.0
+                            break
+                        }
+                    }
+                    if first == i {
+                        known.push((i, s))
+                    }
+                }
+            }
+        }
+        same.push(first)
+    }
+    let place = if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
+    let room = ceiling(o.max_memory, machine, size)
+    Plan { o, program: program.clone(), inputs, pages, same, stats, place, room }
+}
+
+/// Makes the directory for the parts when it is not there.
+priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } fails { PdfError } {
+    let shown = shown_path(path)
+    if path.len() == 0 || path.has_nul() {
+        fail PdfError.new(.Usage, "-o takes the name of a directory")
+    }
+    let there = try std.sys.Fs.stat_follow_os(path)
+    match there {
+        .Ok(s) => if !(s.kind is .Dir) {
+            fail PdfError.new(.Usage, "split writes one file for each part into a directory; $shown is a file")
+        }
+        .Err(_) => {
+            let made = try std.sys.Fs.create_dir_os(path)
+            if made is .Err(e) {
+                fail write_problem("the directory $shown", e.kind)
+            }
+        }
+    }
+    let seed = std.sys.Fs.temp_seed("pdfblood")
+    Destination { target: path.clone(), temporary: path.join_str(".pdfblood-${seed.0}-${seed.1}.tmp"), replace: false, mode: 0o666 }
+}
+
+/// How the second process ends when the system stops it for its memory.
+const TOO_LARGE: i32 = 102
+
+/// Has a second process do the work and clears up after it: the exit status. None in the second one, which has the work before
+/// it. To be called before there are threads.
+pub fn Plan.hand_over(mut p: Plan) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } {
+    let _ = Processes.signal(if std.os.linux() { 17 } else { 20 }, 0)
+    let _ = Processes.signal(13, 1)
+    let first = Processes.own_number()
+    let child = try Processes.split()
+    match child {
+        .Ok(0) => {
+            // hang-up, interrupt and termination end the first process at once; this one notices that and clears up
+            for number in [1i32, 2, 15] {
+                let _ = Processes.signal(number, 1)
+            }
+            p.first = .Some(first)
+            .None
+        }
+        .Ok(pid) => {
+            let status = wait_for(pid) ?? 1
+            let signal = status & 127
+            let code = status >> 8 & 255
+            if signal == 0 && code != FAULT && code != TOO_LARGE {
+                return .Some(code.to_u8())
+            }
+            p.place.sweep()
+            let e = if signal == 0 && code == TOO_LARGE {
+                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; nothing was written (--max-memory allows more)")
+            } else {
+                PdfError.new(.Internal, "pdfblood itself failed on this; nothing was written. Please report it")
+            }
+            stop(e, "", p.program)
+            .Some(exit_status(e.code))
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Does the work beside a watch on the memory and on the first process.
+pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, Processes, Darwin, AddressSpace } {
+    let room = p.room
+    limit_addresses(room)
+    let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
+    let status: u8 = 0
+    scope {
+        let watch = fork {
+            loop (i: u64 = 0) {
+                let got = done.recv_timeout(5_000_000)
+                if !(got is .Err(e) && e is .Timeout) {
+                    break
+                }
+                if p.first is .Some(number) && Processes.parent() != number {
+                    p.place.sweep()
+                    Processes.leave(1)
+                }
+                if room > 0 && (memory_used() ?? 0) > room {
+                    p.place.sweep()
+                    Processes.leave(TOO_LARGE)
+                }
+                continue(i + 1)
+            }
+        }
+        status = p.work(p.o, password, p.program)
+        done.close()
+        std.tasks.Task.join_ok(move watch)
+    }
+    done.close_drain { move _n => () }
+    status
+}
+
+/// What came of a run.
+priv struct Outcome {
+    /// Lines for standard output.
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    status: u8 = 0
+    notes: Vec<str> = []
+    warned: Vec<bool> = []
+}
+
+/// A run that has to be begun anew because a file turned out to be damaged, or cannot be done.
+priv enum Setback {
+    Damaged { input: u64 },
+    Failed { name: str, code: ErrorCode, message: str },
+}
+
+priv fn setback(name: str, e: PdfError) -> Setback {
+    .Failed { name: name.clone(), code: e.code, message: e.message.clone() }
+}
+
+priv fn Plan.work(p: Plan, o: EditOptions, password: Option<Vec<u8>>, program: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    // files that are read by scanning, whatever their cross-reference data says
+    let anew: Vec<bool> = Vec.filled(p.inputs.len(), false)
+    loop (round: u64 = 0) {
+        let r = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), warned: Vec.filled(p.inputs.len(), false) }
+        let done = try p.attempt(o, password, anew, mut r)
+        match done {
+            .Ok(_) => {
+                write_errors(r.err.view_of())
+                if write_bytes(r.out.view_of()) == WRITE_FAILED {
+                    std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
+                    return 1
+                }
+                return r.status
+            }
+            .Err(e) => match e {
+                .Damaged { input } => anew[input] = true
+                .Failed { name, code, message } => {
+                    write_errors(r.err.view_of())
+                    let e = PdfError.new(code, message)
+                    stop(e, if p.inputs.len() > 1 { name } else { "" }, program)
+                    return exit_status(code)
+                }
+            }
+        }
+        continue(round + 1)
+    }
+}
+
+priv fn Plan.seed(p: Plan) -> u64 {
+    std.hash.xxh64(p.place.temporary.view_of(), 0)
+}
+
+priv fn Plan.open(p: Plan, i: u64, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) -> Source needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+    let input = p.inputs[i]
+    let named = p.inputs.len() > 1
+    let data = std.bytes.Bytes.new()
+    if read_input(input, named, mut data) is .Some(e) {
+        fail setback(input.name, e)
+    }
+    let opened = try open_source(std.bytes.Bytes.into_vec(move data), password.clone(), input.name, anew[i])
+    match move opened {
+        .Ok(source) => {
+            let s = source
+            let job = Job { name: input.name.clone(), named, first: true }
+            if !r.warned[i] {
+                r.warned[i] = true
+                for w in s.doc.warnings {
+                    message_line(mut r.err, job, "warning", "", w)
+                }
+                for e in file_problems(s.doc, s.tree) {
+                    r.status = 6
+                    message_line(mut r.err, job, "error", code_name(e.code), e.message)
+                }
+                if s.doc.is_encrypted() {
+                    r.note(job, "the file is encrypted; the output is not")
+                }
+                if s.signed {
+                    r.note(job, "the file is signed; its signatures do not hold for the output")
+                }
+            }
+            s
+        }
+        .Err(e) => fail setback(input.name, e)
+    }
+}
+
+priv fn Outcome.note(mut r: Outcome, job: Job, text: str) {
+    message_line(mut r.err, job, "note", "", text)
+    r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
+}
+
+/// The first line of the file says at least this version; object streams came with 1.5.
+priv fn version_of(mut s: Source) -> (u8, u8) {
+    let d: [u8] = s.doc.data.view_of()
+    let major: u8 = 1
+    let minor: u8 = 5
+    let at = std.bytes.find(d, 0, std.num.min(d.len(), 1024), b"%PDF-")
+    let named = s.doc.get(s.doc.catalog(), "Version")
+    let own: Vec<u8> = []
+    if at + 8 <= d.len() {
+        own.push_bytes(d[at + 5..at + 8])
+    }
+    for text in [own, s.doc.objs.bytes(named).to_vec()] {
+        if text.len() >= 3 && text[0] >= '1' && text[0] <= '2' && text[1] == '.' && is_digit(text[2]) {
+            let a = text[0] - '0'
+            let b = text[2] - '0'
+            if a > major || (a == major && b > minor) {
+                major = a
+                minor = b
+            }
+        }
+    }
+    (major, minor)
+}
+
+/// Splits pages with repetitions into rounds without: a document that gives a page twice is put in twice.
+priv fn rounds(picks: Vec<Pick>, first: u64) -> Vec<(Vec<Pick>, Vec<u64>)> {
+    let out: Vec<(Vec<Pick>, Vec<u64>)> = []
+    let times: Map<u64, u64> = []
+    for i in 0..picks.len() {
+        let round = times.lookup(picks[i].page) ?? 0
+        times.insert(picks[i].page, round + 1)
+        if round >= out.len() {
+            out.push(([], []))
+        }
+        out[round].0.push(picks[i])
+        out[round].1.push(first + i)
+    }
+    out
+}
+
+priv fn Plan.attempt(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+    if o.command == EDIT_SPLIT {
+        p.split(o, password, anew, mut r)?
+        return
+    }
+    let opened = try OutputFile.create(p.place)
+    match move opened {
+        .Ok(made) => {
+            let file = made
+            let a = Assembly.new(if o.command == EDIT_MERGE { Purpose.Merged } else { Purpose.Selected }, p.inputs.len(), p.seed())
+            let assembled = try p.assemble(o, password, anew, mut r, mut a, mut file)
+            match assembled {
+                .Ok(_) => {
+                    a.finish()
+                    let count = a.pages.len()
+                    let saved = try file.commit(mut a.w, [])
+                    match saved {
+                        .Ok(bytes) => {
+                            r.tell(a, p.inputs.len() > 1)
+                            r.written(o, p.place, count, bytes)
+                        }
+                        .Err(e) => fail setback("", e)
+                    }
+                }
+                .Err(e) => {
+                    file.abandon()
+                    fail e
+                }
+            }
+        }
+        .Err(e) => fail setback("", e)
+    }
+}
+
+/// Puts the pages of all inputs together.
+priv fn Plan.assemble(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome, mut a: Assembly, mut file: OutputFile) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+    // documents that come again stay open
+    let open: Vec<Option<Source>> = []
+    for _ in p.inputs {
+        open.push(.None)
+    }
+    let place: u64 = 0
+    for i in 0..p.inputs.len() {
+        let slot = p.same[i]
+        let waiting = std.mem.replace(mut open[slot], .None)
+        let s = match move waiting {
+            .Some(source) => source
+            .None => p.open(i, password, anew, mut r)?
+        }
+        let picks = try s.picks(o, p.pages[i])
+        let list: Vec<Pick> = match picks {
+            .Ok(l) => l.clone()
+            .Err(e) => fail setback(p.inputs[i].name, e)
+        }
+        let parts = rounds(list, place)
+        a.needs_version(version_of(mut s))
+        a.parts += parts.len() - 1
+        for part in parts {
+            a.add(mut s, part.0, part.1, mut file)
+        }
+        place += list.len()
+        if s.doc.scanned != s.scanned {
+            fail Setback.Damaged { input: slot }
+        }
+        let again = for k in i + 1..p.inputs.len() {
+            if p.same[k] == slot {
+                break true
+            }
+        } else {
+            false
+        }
+        if again {
+            open[slot] = .Some(s)
+        }
+    }
+}
+
+/// The pages of this document that the command asks for, in their new order.
+priv fn Source.picks(s: Source, o: EditOptions, pages: Vec<PageItem>) -> Vec<Pick> fails { PdfError } {
+    let count = s.tree.pages.len()
+    let out: Vec<Pick> = []
+    if o.command == EDIT_ROTATE {
+        let turned: Vec<bool> = Vec.filled(count, false)
+        for page in ordered_pages(o.ranges, count)? {
+            turned[page] = true
+        }
+        for i in 0..count {
+            out.push(Pick { page: i, turn: if turned[i] { o.turn } else { 0 } })
+        }
+        return out
+    }
+    let chosen = ordered_pages(if o.command == EDIT_PAGES { o.ranges } else { pages }, count)?
+    if o.command == EDIT_PAGES && o.drops {
+        let gone: Vec<bool> = Vec.filled(count, false)
+        for page in chosen {
+            gone[page] = true
+        }
+        for i in 0..count {
+            if !gone[i] {
+                out.push(Pick { page: i })
+            }
+        }
+        if out.len() == 0 {
+            fail PdfError.new(.BadPageRange, "--drop leaves no page")
+        }
+        return out
+    }
+    for page in chosen {
+        out.push(Pick { page })
+    }
+    out
+}
+
+/// Says what an assembly found out about its documents.
+priv fn Outcome.tell(mut r: Outcome, a: Assembly, named: bool) {
+    let nobody = Job { name: "", named: false, first: true }
+    for t in a.told {
+        let job = Job { name: t.name.clone(), named, first: true }
+        if t.lost {
+            r.status = 6
+            message_line(mut r.err, job, "error", "damaged_file", t.text)
+            r.notes.push(if named { "${t.name}: ${t.text}" } else { t.text.clone() })
+        } else {
+            r.note(job, t.text)
+        }
+    }
+    if a.renamed_places > 0 {
+        let n = a.renamed_places
+        r.note(nobody, if n == 1 { "1 named destination was renamed, because two files use the name" } else { "$n named destinations were renamed, because two files use the names" })
+    }
+    if a.renamed_fields > 0 {
+        let n = a.renamed_fields
+        r.note(nobody, if n == 1 { "1 form field was renamed, because two files use the name" } else { "$n form fields were renamed, because two files use the names" })
+    }
+    let d = a.dropped
+    let gone: Vec<str> = []
+    if d.tags {
+        gone.push("the tags for accessibility, which describe the whole document")
+    }
+    if d.xfa {
+        gone.push("the XFA description of the form; its fields stay as ordinary fields")
+    }
+    if d.attachments > 0 {
+        gone.push(if d.attachments == 1 { "1 attachment, which belongs to no page" } else { "${d.attachments} attachments, which belong to no page" })
+    }
+    if d.scripts {
+        gone.push("the scripts of the document")
+    }
+    if d.threads {
+        gone.push("the article threads, which lead through the whole document")
+    }
+    for what in gone {
+        r.note(nobody, "left out: $what")
+    }
+    if a.tags.mixed {
+        r.note(nobody, "the files give one name of a tag different meanings; that of the first file counts")
+    }
+}
+
+/// Says what was written.
+priv fn Outcome.written(mut r: Outcome, o: EditOptions, place: Destination, pages: u64, bytes: u64) {
+    if place.stdout {
+        return
+    }
+    let name = shown_path(o.output)
+    if o.json {
+        r.out.push_str("{\"output\":")
+        json_text(mut r.out, name)
+        r.out.push_str(",\"pages\":")
+        r.out.push_u64(pages)
+        r.out.push_str(",\"bytes\":")
+        r.out.push_u64(bytes)
+        r.notes_value()
+        r.out.push_str("}\n")
+        return
+    }
+    r.out.push_str("$name: $pages ${if pages == 1 { "page" } else { "pages" }}, $bytes bytes\n")
+}
+
+priv fn Outcome.notes_value(mut r: Outcome) {
+    r.out.push_str(",\"notes\":[")
+    for i in 0..r.notes.len() {
+        if i > 0 {
+            r.out.push_str(",")
+        }
+        json_text(mut r.out, r.notes[i])
+    }
+    r.out.push_str("]")
+}
+
+/// One part of a split.
+priv struct SplitPart {
+    pages: Vec<u64>
+    name: std.path.OsPath
+    title: Option<str>
+}
+
+priv fn Plan.split(p: Plan, o: EditOptions, password: Option<Vec<u8>>, anew: Vec<bool>, mut r: Outcome) needs { std.sys.Fs, std.sys.Stdio } fails { Setback } {
+    let s = p.open(0, password, anew, mut r)?
+    let listed = try s.parts(o, p.inputs[0])
+    let parts: Vec<SplitPart> = []
+    match move listed {
+        .Ok(l) => parts = l
+        .Err(e) => fail setback("", e)
+    }
+    // all names are looked at before the first file is written
+    let places: Vec<Destination> = []
+    for part in parts {
+        let found = try find_destination(p.place.target.join(part.name.view_of()), o.replace, p.stats)
+        match found {
+            .Ok(d) => places.push(Destination { target: d.target.clone(), temporary: p.place.temporary.clone(), replace: d.replace, mode: d.mode, direct: d.direct })
+            .Err(e) => fail setback("", e)
+        }
+    }
+    if o.json {
+        r.out.push_str("{\"files\":[")
+    }
+    let whole = Dropped {}
+    let told: Vec<Told> = []
+    let links: u64 = 0
+    let version = version_of(mut s)
+    for i in 0..parts.len() {
+        let made = try OutputFile.create(places[i])
+        match move made {
+            .Ok(f) => {
+                let file = f
+                let a = Assembly.new(.Part, 1, p.seed())
+                a.needs_version(version)
+                let picks: Vec<Pick> = []
+                let order: Vec<u64> = []
+                for page in parts[i].pages {
+                    order.push(picks.len())
+                    picks.push(Pick { page })
+                }
+                s.times = 0
+                a.add(mut s, picks, order, mut file)
+                if s.doc.scanned != s.scanned {
+                    file.abandon()
+                    for k in 0..i {
+                        let _ = try std.sys.Fs.remove_os(places[k].target)
+                    }
+                    fail Setback.Damaged { input: 0 }
+                }
+                a.finish()
+                let saved = try file.commit(mut a.w, s.doc.data.view_of())
+                match saved {
+                    .Ok(bytes) => r.part(o, places[i], parts[i], bytes, i == 0)
+                    .Err(e) => fail setback("", PdfError.new(e.code, if i == 0 { e.message } else { "${e.message}; $i of ${parts.len()} files are complete" }))
+                }
+                a.sum_up(mut whole, mut told)
+                links += a.lost_links
+                if i + 1 == parts.len() {
+                    a.dropped = Dropped { attachments: whole.attachments, scripts: whole.scripts, tags: whole.tags, xfa: whole.xfa, threads: whole.threads }
+                    a.told = std.mem.take(mut told)
+                    if links > 0 {
+                        a.tell(s.name, false, if links == 1 { "1 link to a page in another part leads nowhere now" } else { "$links links to pages in other parts lead nowhere now" })
+                    }
+                    r.tell(a, false)
+                }
+            }
+            .Err(e) => fail setback("", e)
+        }
+    }
+    if o.json {
+        r.out.push_str("]")
+        r.notes_value()
+        r.out.push_str("}\n")
+    }
+}
+
+/// Takes over what one part has left out; every part would say the same.
+priv fn Assembly.sum_up(a: Assembly, mut all: Dropped, mut told: Vec<Told>) {
+    for t in a.told {
+        let known = for old in told {
+            if old.text == t.text {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known {
+            told.push(Told { name: t.name.clone(), lost: t.lost, text: t.text.clone() })
+        }
+    }
+    all.attachments = std.num.max(all.attachments, a.dropped.attachments)
+    all.scripts = all.scripts || a.dropped.scripts
+    all.tags = all.tags || a.dropped.tags
+    all.xfa = all.xfa || a.dropped.xfa
+    all.threads = all.threads || a.dropped.threads
+}
+
+/// Says which file a part went to.
+priv fn Outcome.part(mut r: Outcome, o: EditOptions, place: Destination, part: SplitPart, bytes: u64, first: bool) {
+    let name = shown_path(o.output.join(part.name.view_of()))
+    let n = part.pages.len()
+    let from = part.pages[0] + 1
+    let to = part.pages[n - 1] + 1
+    if o.json {
+        r.out.push_str(if first { "" } else { "," })
+        r.out.push_str("{\"output\":")
+        json_text(mut r.out, name)
+        r.out.push_str(",\"first_page\":")
+        r.out.push_u64(from)
+        r.out.push_str(",\"last_page\":")
+        r.out.push_u64(to)
+        r.out.push_str(",\"bytes\":")
+        r.out.push_u64(bytes)
+        if part.title is .Some(title) {
+            r.out.push_str(",\"title\":")
+            json_text(mut r.out, title)
+        }
+        r.out.push_str("}")
+        return
+    }
+    r.out.push_str("$name: ${if n == 1 { "page $from" } else { "pages $from-$to" }}, $bytes bytes")
+    if part.title is .Some(title) {
+        r.out.push_str(", ${quoted_words(title)}")
+    }
+    r.out.push_str("\n")
+}
+
+/// The parts of a document and the names of their files, made of the name of the document and the numbers of the pages.
+priv fn Source.parts(mut s: Source, o: EditOptions, input: Input) -> Vec<SplitPart> fails { PdfError } {
+    let count = s.tree.pages.len()
+    let groups: Vec<Vec<u64>> = []
+    let titles: Vec<Option<str>> = []
+    if o.bookmarks {
+        let found: Vec<(u64, str)> = []
+        for mark in s.doc.bookmarks() {
+            if mark.parent != 0 {
+                continue
+            }
+            let place = s.doc.mark_place(mark.dict)
+            if s.page_at(place) is .Some(page) {
+                found.push((page, text_string(s.doc.objs.bytes(s.doc.get(mark.dict, "Title")))))
+            }
+        }
+        if found.len() == 0 {
+            fail edit_error("the file has no bookmarks that lead to its pages; --every N or --ranges 1-3,4- split it by pages", EDIT_SPLIT)
+        }
+        // two that lead to one page open one part, with the name of the first
+        let starts: Vec<(u64, str)> = []
+        for i in sorted_order(found.len(), { a, b => found[a].0 > found[b].0 }) {
+            starts.push((found[i].0, found[i].1.clone()))
+        }
+        if starts[0].0 > 0 {
+            let before: Vec<u64> = []
+            for i in 0..starts[0].0 {
+                before.push(i)
+            }
+            groups.push(before)
+            titles.push(.None)
+        }
+        for i in 0..starts.len() {
+            if i > 0 && starts[i].0 == starts[i - 1].0 {
+                continue
+            }
+            let end = for k in i + 1..starts.len() {
+                if starts[k].0 > starts[i].0 {
+                    break starts[k].0
+                }
+            } else {
+                count
+            }
+            let group: Vec<u64> = []
+            for page in starts[i].0..end {
+                group.push(page)
+            }
+            groups.push(group)
+            titles.push(.Some(starts[i].1.clone()))
+        }
+    } else if o.every == 0 {
+        for item in o.ranges {
+            groups.push(ordered_pages([item], count)?)
+        }
+    } else {
+        let group: Vec<u64> = []
+        for page in ordered_pages(o.ranges, count)? {
+            if group.len() == o.every {
+                groups.push(std.mem.take(mut group))
+            }
+            group.push(page)
+        }
+        if group.len() > 0 {
+            groups.push(group)
+        }
+    }
+    if groups.len() > MOST_PARTS {
+        fail PdfError.new(.LimitExceeded, "this would make ${groups.len()} files; --every N puts more pages in each")
+    }
+    let digits: u64 = 1
+    let most = count
+    while most >= 10 {
+        most /= 10
+        digits += 1
+    }
+    let stem = part_stem(input)
+    let out: Vec<SplitPart> = []
+    let taken: Map<str, bool> = []
+    for i in 0..groups.len() {
+        let group = groups[i].clone()
+        let name = stem.clone()
+        name.push('-')
+        put_padded(mut name, group[0] + 1, digits)
+        if group.len() > 1 {
+            name.push('-')
+            put_padded(mut name, group[group.len() - 1] + 1, digits)
+        }
+        // a range can be asked for twice
+        let numbers = std.text.from_utf8_lossy(name.view_of()[stem.len()..])
+        let k: u64 = 1
+        while taken.contains(if k == 1 { numbers } else { "$numbers.$k" }) {
+            k += 1
+        }
+        taken.insert(if k == 1 { numbers } else { "$numbers.$k" }, true)
+        if k > 1 {
+            put(mut name, ".$k")
+        }
+        put(mut name, ".pdf")
+        let title: Option<str> = if o.bookmarks { titles[i].clone() } else { .None }
+        out.push(SplitPart { pages: group, name: std.path.OsPath.from_bytes(name.view_of()), title })
+    }
+    out
+}
+
+/// The name of a file without its directory and its `.pdf`, short enough to take the numbers of pages.
+priv fn part_stem(input: Input) -> Vec<u8> {
+    if input.stdin {
+        return std.bytes.of_str("page")
+    }
+    let name: Vec<u8> = []
+    if input.path.file_name() is .Some(last) {
+        name = last.to_vec()
+    }
+    if name.len() > 4 && is_pdf_name(name.view_of()) {
+        name.truncate(name.len() - 4)
+    }
+    // names of files have at most 255 bytes; not in the middle of a character
+    if name.len() > 200 {
+        let end: u64 = 200
+        while end > 0 && name[end] >= 0x80 && name[end] < 0xc0 {
+            end -= 1
+        }
+        name.truncate(end)
+    }
+    name
+}
+
+/// The page, from 0, that a destination of the document leads to.
+priv fn Source.page_at(mut s: Source, value: u32) -> Option<u64> {
+    let place = s.doc.resolve(value)
+    if s.doc.objs.kind(place) == .Name || s.doc.objs.kind(place) == .Text {
+        let wanted = s.doc.objs.bytes(place).to_vec()
+        let catalog = s.doc.catalog()
+        let old = s.doc.objs.kind(place) == .Name
+        place = 0
+        if old {
+            let list = s.doc.get(catalog, "Dests")
+            place = s.doc.resolve(find_entry(s.doc.objs, list, wanted.view_of()))
+        } else {
+            s.read_places()
+            for one in s.c.places {
+                if std.bytes.eq(s.doc.objs.bytes(one.name), wanted.view_of()) {
+                    place = one.place
+                    break
+                }
+            }
+            place = s.doc.resolve(place)
+        }
+    }
+    if s.doc.objs.kind(place) == .Dict {
+        place = s.doc.get(place, "D")
+    }
+    let node = s.doc.objs.node(s.doc.objs.item(place, 0))
+    if node.kind == .Int && node.v < s.tree.pages.len() {
+        return .Some(node.v)
+    }
+    if node.kind == .Ref {
+        for i in 0..s.tree.pages.len() {
+            if s.tree.pages[i].num == node.a {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
