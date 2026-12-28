@@ -186,19 +186,26 @@ pub struct Atoms {
     starts: Vec<u32>
     /// Open addressing; 0 is empty.
     slots: Vec<u32>
+    /// Different on each run, so that no page can choose names that all fall into one place. Numbers of atoms do not depend on it.
+    seed: u64 = 0
 }
 
 @overflow(wrap)
-priv fn atom_hash(name: [u8]) -> u64 {
-    let h: u64 = 0xcbf2_9ce4_8422_2325
+priv fn atom_hash(name: [u8], seed: u64) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed
     for b in name {
         h = (h ^ b.to_u64()) * 0x100_0000_01b3
     }
+    h = (h ^ (h >> 32)) * 0xff51_afd7_ed55_8ccd
     h ^ (h >> 29)
 }
 
 pub fn Atoms.new() -> Atoms {
-    let a = Atoms { starts: [0, 0], slots: Vec.filled(8192, 0) }
+    Atoms.seeded(0)
+}
+
+pub fn Atoms.seeded(seed: u64) -> Atoms {
+    let a = Atoms { starts: [0, 0], slots: Vec.filled(8192, 0), seed }
     for name in FIXED_ATOMS {
         let _ = a.add(std.bytes.of_str(name))
     }
@@ -208,8 +215,7 @@ pub fn Atoms.new() -> Atoms {
 /// The number of a name, 0 when it was never added.
 pub fn Atoms.find(a: Atoms, name: [u8]) -> u32 {
     let mask = a.slots.len() - 1
-    let at = atom_hash(name) & mask
-    // a hostile page can make names collide, but not more of them than it has bytes to spend: see `add`
+    let at = atom_hash(name, a.seed) & mask
     while a.slots[at] != 0 {
         if a.name(a.slots[at]).eq(name) {
             return a.slots[at]
@@ -240,7 +246,7 @@ pub fn Atoms.add(mut a: Atoms, name: [u8]) -> u32 {
 
 priv fn Atoms.place(mut a: Atoms, id: u32) {
     let mask = a.slots.len() - 1
-    let at = atom_hash(a.name(id)) & mask
+    let at = atom_hash(a.name(id), a.seed) & mask
     while a.slots[at] != 0 {
         at = (at + 1) & mask
     }
