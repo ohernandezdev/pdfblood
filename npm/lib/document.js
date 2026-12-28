@@ -69,7 +69,7 @@ function settingsOf (settings) {
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
-  const { Run, turn, readSource, memory, tell, messagesOf, errorOfAll } = runs
+  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll } = runs
 
   /** Runs the program on one file, and keeps what is needed to do that seldom. */
   class File {
@@ -92,10 +92,10 @@ module.exports = (runs) => {
       /** @type {Set<Run>} */
       this.live = new Set()
       const { live } = this
-      this.stop = () => { for (const run of live) run.stop() }
-      const signal = options.signal
-      signal?.addEventListener('abort', this.stop, { once: true })
-      forgotten.register(this, { stop: this.stop, signal }, this)
+      // these must not know this object: it could never be forgotten
+      const stop = () => { for (const run of live) run.stop() }
+      this.forget = onAbort(options.signal, stop)
+      forgotten.register(this, { stop, forget: this.forget }, this)
     }
 
     check () {
@@ -307,7 +307,7 @@ module.exports = (runs) => {
     async close () {
       this.closed = true
       forgotten.unregister(this)
-      this.options.signal?.removeEventListener('abort', this.stop)
+      this.forget()
       await Promise.all([...this.live].map((run) => run.stop()))
       this.live.clear()
       this.slots.clear()
@@ -315,9 +315,9 @@ module.exports = (runs) => {
     }
   }
 
-  /** @type {FinalizationRegistry<{ stop: () => void, signal: AbortSignal | undefined }>} for those that nobody closed */
-  const forgotten = new FinalizationRegistry(({ stop, signal }) => {
-    signal?.removeEventListener('abort', stop)
+  /** @type {FinalizationRegistry<{ stop: () => void, forget: () => void }>} for those that nobody closed */
+  const forgotten = new FinalizationRegistry(({ stop, forget }) => {
+    forget()
     stop()
   })
 
@@ -431,7 +431,7 @@ module.exports = (runs) => {
     /** @param {number} number */
     page (number) {
       const file = this.#file
-      if (file.at(file.place(number)) !== number) throw new UsageError(`there is no page ${number}: ${file.numbers === null ? `the document has ${file.count} pages` : 'it is not one of those the PDF was opened with'}`, 'bad_page_range')
+      if (!Number.isInteger(number) || file.at(file.place(number)) !== number) throw new UsageError(`there is no page ${number}: ${file.numbers === null ? `the document has ${file.count} pages` : 'it is not one of those the PDF was opened with'}`, 'bad_page_range')
       return new Page(file, number, null)
     }
 

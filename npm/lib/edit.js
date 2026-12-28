@@ -13,7 +13,7 @@ const { UsageError, fromJson } = require('./messages.js')
  * @param {ReturnType<typeof import('./run.js')>} runs
  * @param {(pages: PageSpec) => string} pagesOf
  */
-module.exports = ({ fs, os, path }, { Run, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }, pagesOf) => {
+module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }, pagesOf) => {
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
   class Call {
     /** @param {RunOptions} options */
@@ -60,13 +60,12 @@ module.exports = ({ fs, os, path }, { Run, turn, pathOf, readSource, memory, tel
       const { signal, password } = this.options
       signal?.throwIfAborted()
       const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes: true })
-      const stop = () => { run.stop() }
-      signal?.addEventListener('abort', stop, { once: true })
+      const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
         done = await run.finish()
       } finally {
-        signal?.removeEventListener('abort', stop)
+        forget()
       }
       signal?.throwIfAborted()
       if (this.folder !== null) {

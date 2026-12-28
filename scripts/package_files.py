@@ -239,6 +239,7 @@ def npm(out: pathlib.Path, kinds: List[Kind], programs: Dict[str, bytes], number
         main = pathlib.Path(place, "pdfblood")
         (main / "bin").mkdir(parents=True)
         shutil.copy(ROOT / "npm" / "bin" / "pdfblood.js", main / "bin")
+        shutil.copytree(ROOT / "npm" / "lib", main / "lib")
         (main / "bin" / "pdfblood.js").chmod(0o755)
         shutil.copy(ROOT / "README.md", main)
         about["version"] = number

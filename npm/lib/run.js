@@ -66,6 +66,7 @@ module.exports = (node) => {
     constructor (args, { input = null, password, writes = false } = {}) {
       this.writes = writes
       this.ended = false
+      this.held = true
       /** @type {number | null} */
       this.status = null
       /** @type {string | null} */
@@ -173,9 +174,13 @@ module.exports = (node) => {
      * @param {boolean} wanted */
     hold (wanted) {
       const { child } = this
-      for (const one of /** @type {{ ref?: () => void, unref?: () => void }[]} */ ([child, child.stdout, child.stderr, child.stdin])) {
-        if (wanted) one?.ref?.()
-        else one?.unref?.()
+      if (wanted === this.held) return
+      this.held = wanted
+      for (const one of /** @type {{ ref?: () => void, unref?: () => void, destroyed?: boolean }[]} */ ([child, child.stdout, child.stderr, child.stdin])) {
+        // a pipe that is closed would remember each of these until it is opened, which it never is
+        if (!one || one.destroyed) continue
+        if (wanted) one.ref?.()
+        else one.unref?.()
       }
     }
 
@@ -194,6 +199,25 @@ module.exports = (node) => {
       await new Promise((resolve) => this.waiting.push(() => resolve(undefined)))
       clearTimeout(timer)
     }
+  }
+
+  // ---- Giving up ----
+
+  /** @type {WeakMap<AbortSignal, Set<() => void>>} */
+  const waitingFor = new WeakMap()
+
+  /** Calls `stop` when the signal comes, until what this gives is called. One listener serves all: a signal can be that of a whole
+   * server, and Node.js warns of more than ten. @param {AbortSignal | undefined} signal @param {() => void} stop */
+  function onAbort (signal, stop) {
+    if (signal === undefined) return () => {}
+    let all = waitingFor.get(signal)
+    if (all === undefined) {
+      const fresh = all = new Set()
+      waitingFor.set(signal, fresh)
+      signal.addEventListener('abort', () => { for (const one of [...fresh]) one() }, { once: true })
+    }
+    all.add(stop)
+    return () => { all.delete(stop) }
   }
 
   // ---- How many at once ----
@@ -220,15 +244,14 @@ module.exports = (node) => {
     else {
       await new Promise((resolve, reject) => {
         const start = () => {
-          signal?.removeEventListener('abort', stop)
+          forget()
           resolve(undefined)
         }
-        const stop = () => {
+        const forget = onAbort(signal, () => {
           queue.delete(start)
           reject(signal?.reason)
-        }
+        })
         queue.add(start)
-        signal?.addEventListener('abort', stop, { once: true })
       })
     }
     try {
@@ -298,5 +321,5 @@ module.exports = (node) => {
     return [...seen.values()]
   }
 
-  return { Run, findProgram, setConcurrency, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }
+  return { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll }
 }
