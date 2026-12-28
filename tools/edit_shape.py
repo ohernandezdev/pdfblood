@@ -15,6 +15,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref, Stream  # noqa: E402
@@ -85,8 +86,8 @@ def moved_in(objects):
     fixed = set()
     for n, v in objects.items():
         # pages, fields, annotations, layers, bookmarks and tags are told apart by their number
-        if isinstance(v, Stream) or isinstance(v, dict) and ("Type" in v and v["Type"] not in ("Annot", "Font", "FontDescriptor", "Encoding", "Metadata", "Names", "Action", "ExtGState", "Filespec", "StructTreeRoot")
-                                                            or {"Parent", "P", "Subtype", "T", "Title", "Next", "F", "S", "FT", "Kids"} & set(v)):
+        if isinstance(v, Stream) or isinstance(v, dict) and ("Type" in v and v["Type"] not in ("Annot", "Font", "FontDescriptor", "Encoding", "Metadata", "Names", "Action", "ExtGState", "Filespec")
+                                                            or {"Parent", "P", "Subtype", "T", "Title", "Next", "F", "S", "FT", "Kids", "ParentTree"} & set(v)):
             fixed.add(n)
     # what comes back to itself has to be named somewhere on the way
     state = {}
@@ -140,6 +141,16 @@ def refs(v):
             todo += v
 
 
+def unpacked(stream):
+    """The data of a stream; as it stands when it has another filter or is damaged."""
+    if stream.get("Filter", "FlateDecode") not in ("FlateDecode", ["FlateDecode"]):
+        return stream.raw
+    try:
+        return stream.data()
+    except (AssertionError, zlib.error):
+        return stream.raw
+
+
 def shape(pdf):
     """A digest of what the catalog unfolds to."""
     memo = {}
@@ -155,10 +166,10 @@ def shape(pdf):
         h = hashlib.sha1()
         if isinstance(v, dict):
             for k in sorted(v):
-                if k != "Length":
+                if k != "Length" and pdf[v[k]] is not None:
                     h.update(k.encode() + b"=" + digest(v[k], depth - 1) + b";")
             if isinstance(v, Stream):
-                h.update(hashlib.sha1(v.raw if set([v.get("Filter")] if not isinstance(v.get("Filter"), list) else v["Filter"]) - {"FlateDecode"} else v.data()).digest())
+                h.update(hashlib.sha1(unpacked(v)).digest())
         elif isinstance(v, list):
             h.update(b"[")
             for x in v:
