@@ -21,6 +21,8 @@ pub struct OpenFont {
     known: u32 = 0
     /// The glyphs of the document, for the subset: one bit each.
     used: Vec<u64>
+    /// Some glyphs are pictures or have coloured layers.
+    coloured: bool = false
 }
 
 pub fn OpenFont.face(f: OpenFont) -> view Face from { f } {
@@ -73,7 +75,9 @@ priv fn open_bytes(move data: Vec<u8>, index: u32) -> Option<OpenFont> {
     let .Some(face) = Face.read(data, index) else { return .None }
     let used: Vec<u64> = Vec.filled(face.glyphs.to_u64() / 64 + 1, 0)
     let layout = Layout.new(data, face)
-    .Some(OpenFont { data, index, layout, used })
+    let f = OpenFont { data, index, layout, used }
+    f.coloured = f.is_coloured()
+    .Some(f)
 }
 
 /// Opens a face of a file.
@@ -112,6 +116,7 @@ pub fn open_file(path: str, index: u32) -> Option<OpenFont> needs { std.sys.Fs }
     let .Some(face) = Face.read(f.data, index) else { return .None }
     f.used = Vec.filled(face.glyphs.to_u64() / 64 + 1, 0)
     f.layout = Layout.new(f.data, face)
+    f.coloured = f.is_coloured()
     .Some(f)
 }
 
@@ -328,8 +333,17 @@ pub struct FontSet {
 
 pub fn FontSet.new(folders: Vec<str>) -> FontSet {
     let s = FontSet { store: FontStore { folders: folders.clone() }, found: Map.new() }
-    s.open.push(open_bytes(built_in_font(), 0) ?? OpenFont { data: [], layout: Layout.new([], Face { units: 1000, widths: 1 }), used: [0] })
+    s.open.push(OpenFont { data: [], layout: Layout.new([], Face { units: 1000, widths: 1 }), used: [0] })
     s
+}
+
+/// Unpacks the font inside the program; it is font 0.
+pub fn FontSet.need_built_in(mut s: FontSet) {
+    if s.open[0].data.len() == 0 {
+        if open_bytes(built_in_font(), 0) is .Some(font) {
+            s.open[0] = font
+        }
+    }
 }
 
 /// Opens a face of the system, once.
@@ -465,6 +479,7 @@ priv fn FontSet.look_further(mut s: FontSet, c: u64) -> bool needs { std.sys.Fs 
         s.choices[c].fonts.push(use)
         s.choices[c].given.push(0)
     } else if i == n {
+        s.need_built_in()
         s.choices[c].fonts.push(FontUse { font: 0, slant: wish.italic, embolden: wish.weight >= 600 })
         s.choices[c].given.push(0)
     }
@@ -611,6 +626,7 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         // without colours it is a character like any other
         return s.font_for(c.to_u32(), char, script, false)
     }
+    s.need_built_in()
     if s.glyph(0, char) != 0 {
         return FontUse { font: 0 }
     }

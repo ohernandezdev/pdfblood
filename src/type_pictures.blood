@@ -1,0 +1,185 @@
+// Glyphs that are pictures: the PNG files that emoji fonts hold in the tables CBDT and sbix, and the coloured layers of COLR.
+namespace pdfblood.fonts
+
+/// A picture of a glyph: a PNG in the font, and where it goes, in parts of the size of the text. `x` and `top` count from the pen and up
+/// from the baseline.
+@derive(Copy)
+pub struct GlyphPicture {
+    png: Table
+    x: f32
+    top: f32
+    width: f32
+    height: f32
+}
+
+/// The largest picture that a font has of a glyph.
+pub fn OpenFont.glyph_picture(mut f: OpenFont, glyph: u32) -> Option<GlyphPicture> needs { std.sys.Fs } {
+    let index = f.table(0x43424c43)
+    let data = f.table(0x43424454)
+    if index.len > 0 && data.len > 0 {
+        if bitmap_place(f.data, index, glyph) is .Some((at, format, ppem)) {
+            return f.bitmap(data, at, format, ppem)
+        }
+        return .None
+    }
+    let t = f.table(0x73626978)
+    if t.len < 12 {
+        return .None
+    }
+    f.need(t.at, 4096)
+    let best: u64 = 0
+    let ppem: u32 = 0
+    for i in 0..std.num.min(u32_at(f.data, t.at + 4), 64) {
+        let strike = t.at + u32_at(f.data, t.at + 8 + 4 * i.to_u64()).to_u64()
+        f.need(strike, 4 + 4 * (f.layout.face.glyphs.to_u64() + 1))
+        // sharp enough for print, and no larger than that
+        let size = u16_at(f.data, strike)
+        if size > ppem && (ppem < 128 || size <= 160) {
+            ppem = size
+            best = strike
+        }
+    }
+    if ppem == 0 {
+        return .None
+    }
+    let row = best + 4 + 4 * glyph.to_u64()
+    let from = u32_at(f.data, row).to_u64()
+    let to = u32_at(f.data, row + 4).to_u64()
+    if to < from + 8 {
+        return .None
+    }
+    f.need(best + from, to - from)
+    if u32_at(f.data, best + from + 4) != tag("png ") {
+        return .None
+    }
+    let png = Table { at: best + from + 8, len: to - from - 8 }
+    let w = u32_at(f.data, png.at + 16).to_f32() / ppem.to_f32()
+    let h = u32_at(f.data, png.at + 20).to_f32() / ppem.to_f32()
+    .Some(GlyphPicture { png, x: i16_at(f.data, best + from).to_f32() / ppem.to_f32(), top: i16_at(f.data, best + from + 2).to_f32() / ppem.to_f32() + h, width: w, height: h })
+}
+
+/// Where CBLC says that the picture of a glyph lies in CBDT: the offset, the format, and the size it is made for.
+priv fn bitmap_place(d: [u8], t: Table, glyph: u32) -> Option<(u64, u32, u32)> {
+    let best: Option<(u64, u32, u32)> = .None
+    let size: u32 = 0
+    for i in 0..std.num.min(u32_at(d, t.at + 4), 64).to_u64() {
+        let strike = t.at + 8 + 48 * i
+        let ppem = u8_at(d, strike + 45)
+        if ppem <= size || glyph < u16_at(d, strike + 40) || glyph > u16_at(d, strike + 42) {
+            continue
+        }
+        let list = t.at + u32_at(d, strike).to_u64()
+        for k in 0..std.num.min(u32_at(d, strike + 8), 65536).to_u64() {
+            let row = list + 8 * k
+            if row + 8 > d.len() {
+                break
+            }
+            let first = u16_at(d, row)
+            if glyph < first || glyph > u16_at(d, row + 2) {
+                continue
+            }
+            let sub = list + u32_at(d, row + 4).to_u64()
+            let kind = u16_at(d, sub)
+            let base = u32_at(d, sub + 4).to_u64()
+            let n = (glyph - first).to_u64()
+            let at: Option<u64> = if kind == 1 {
+                if u32_at(d, sub + 8 + 4 * n) == u32_at(d, sub + 12 + 4 * n) { .None } else { .Some(u32_at(d, sub + 8 + 4 * n).to_u64()) }
+            } else if kind == 3 {
+                if u16_at(d, sub + 8 + 2 * n) == u16_at(d, sub + 10 + 2 * n) { .None } else { .Some(u16_at(d, sub + 8 + 2 * n).to_u64()) }
+            } else if kind == 4 {
+                paired_place(d, sub, glyph)
+            } else {
+                // the other two are for glyphs that are all as large, without a size of their own
+                .None
+            }
+            if at is .Some(v) {
+                best = .Some((base + v, u16_at(d, sub + 2), ppem))
+                size = ppem
+            }
+            break
+        }
+    }
+    best
+}
+
+/// Format 4 lists pairs of a glyph and its offset.
+priv fn paired_place(d: [u8], sub: u64, glyph: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = std.num.min(u32_at(d, sub + 8), 65536).to_u64()
+    while low < high {
+        let mid = (low + high) / 2
+        let g = u16_at(d, sub + 12 + 4 * mid)
+        if g == glyph {
+            return .Some(u16_at(d, sub + 14 + 4 * mid).to_u64())
+        }
+        if g < glyph {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    .None
+}
+
+priv fn OpenFont.bitmap(mut f: OpenFont, data: Table, at: u64, format: u32, ppem: u32) -> Option<GlyphPicture> needs { std.sys.Fs } {
+    let from = data.at + at
+    f.need(from, 16)
+    // 17 has five bytes of measures before the length, 18 has eight
+    let head: u64 = if format == 17 { 5 } else if format == 18 { 8 } else { return .None }
+    let len = u32_at(f.data, from + head).to_u64()
+    if len == 0 || from + head + 4 + len > f.data.len() {
+        return .None
+    }
+    f.need(from + head + 4, len)
+    let em = ppem.to_f32()
+    .Some(GlyphPicture {
+        png: Table { at: from + head + 4, len },
+        x: u8_at(f.data, from + 2).to_i8().to_f32() / em,
+        top: u8_at(f.data, from + 3).to_i8().to_f32() / em,
+        width: u8_at(f.data, from + 1).to_f32() / em,
+        height: u8_at(f.data, from).to_f32() / em,
+    })
+}
+
+/// The coloured layers of a glyph, the lowest first: glyphs of the same font and their colours; 0 for the colour of the text.
+pub fn OpenFont.glyph_layers(f: OpenFont, glyph: u32) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let t = f.table(0x434f4c52)
+    let p = f.table(0x4350414c)
+    if t.len < 14 || p.len < 12 {
+        return out
+    }
+    let d: [u8] = f.data.view_of()
+    let low: u64 = 0
+    let high = u16_at(d, t.at + 2).to_u64()
+    let bases = t.at + u32_at(d, t.at + 4).to_u64()
+    let layers = t.at + u32_at(d, t.at + 8).to_u64()
+    let colors = p.at + u32_at(d, p.at + 8).to_u64()
+    let first = u16_at(d, p.at + 12).to_u64()
+    while low < high {
+        let mid = (low + high) / 2
+        let row = bases + 6 * mid
+        let g = u16_at(d, row)
+        if g == glyph {
+            for k in 0..std.num.min(u16_at(d, row + 4), 256).to_u64() {
+                let layer = layers + 4 * (u16_at(d, row + 2).to_u64() + k)
+                let color = u16_at(d, layer + 2)
+                let c = colors + 4 * (first + color.to_u64())
+                // blue, green, red, alpha
+                out.push((u16_at(d, layer), if color == 0xffff { 0 } else { (u8_at(d, c + 2) << 24) | (u8_at(d, c + 1) << 16) | (u8_at(d, c) << 8) | u8_at(d, c + 3) }))
+            }
+            break
+        }
+        if g < glyph {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    out
+}
+
+/// Whether a font has coloured glyphs of any kind.
+pub fn OpenFont.is_coloured(f: OpenFont) -> bool {
+    f.table(0x43424454).len > 0 || f.table(0x73626978).len > 0 || f.table(0x434f4c52).len > 0
+}
