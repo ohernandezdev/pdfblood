@@ -420,6 +420,52 @@ def column_ranges(text: str, column: str, vertical: bool):
     return out
 
 
+def characters(name: str, ranges) -> dict[int, int]:
+    """What a map for a form of Unicode says, by character; the later of two entries counts."""
+    form = re.search(r"UTF(8|16|32)", name)[1]
+    codec = {"8": "utf-8", "16": "utf-16-be", "32": "utf-32-be"}[form]
+    return {ord(code.to_bytes(length, "big").decode(codec)): cid + code - low for length, low, high, cid in ranges for code in range(low, high + 1)}
+
+
+def number(v: int) -> bytes:
+    """Seven bits in a byte, the lowest first; the highest bit says that more follow."""
+    out = bytearray()
+    while v > 127:
+        out.append(v & 127 | 128)
+        v >>= 7
+    return bytes(out + bytes([v]))
+
+
+# records of a table that lie behind one entry of its index
+BLOCK = 16
+
+
+def code_table(name: bytes, ranges) -> bytes:
+    """Four counts of records, for codes of one to four bytes; for each block of each its first code and where it begins in the table;
+    then the records: twice the distance from the last code, plus one when the span follows; the span; and the distance of the CID from
+    the one that would go on, with its sign in the lowest bit."""
+    records = [[], [], [], []]
+    for length, low, high, cid in ranges:
+        while low <= high:
+            span = min(high - low, 0xFFFF)
+            if cid + span > 0xFFFF:
+                sys.exit(f"{name!r}: a CID does not fit 16 bits")
+            records[length - 1].append((low, span, cid))
+            low += span + 1
+            cid += span + 1
+    index, stream = [], bytearray()
+    for table in records:
+        for i, (low, span, cid) in enumerate(table):
+            if i % BLOCK == 0:
+                index.append((low, len(stream)))
+                next_code, next_cid = low, 0
+            step = cid - next_cid
+            stream += number((low - next_code) << 1 | (span > 0)) + (number(span) if span else b"") + number(step << 1 if step >= 0 else (-step << 1) - 1)
+            next_code, next_cid = low + span + 1, cid + span + 1
+    head = 16 + 8 * len(index)
+    return struct.pack(">4I", *map(len, records)) + b"".join(struct.pack(">II", low, head + at) for low, at in index) + bytes(stream)
+
+
 def cmaps(files: dict[str, bytes]) -> None:
     found = {}
     for path, data in files.items():
@@ -433,29 +479,28 @@ def cmaps(files: dict[str, bytes]) -> None:
         parsed.setdefault(base + "-V", ((base + "-H").encode(), 1, column_ranges(japan, base, True)))
     parsed.setdefault("83pv-RKSJ-V", (b"83pv-RKSJ-H", 1, column_ranges(japan, "83pv-RKSJ", True)))
     names = sorted(n.encode() for n in parsed)
-    blobs, meta = [], []
+    blobs, meta, held = [], [], {}
     for name in names:
         parent, wmode, ranges = parsed[name.decode()]
-        counts, records_of = [0, 0, 0, 0], bytearray()
-        # sorted by length then code: four tables of 8-byte records (low, span, CID) one after another
-        for length, low, high, cid in flatten(ranges):
-            while low <= high:
-                span = min(high - low, 0xFFFF)
-                if cid + span > 0xFFFF:
-                    sys.exit(f"{name!r}: a CID does not fit 16 bits")
-                records_of += struct.pack(">IHH", low, span, cid)
-                counts[length - 1] += 1
-                low += span + 1
-                cid += span + 1
-        blobs.append(struct.pack(">4I", *counts) + bytes(records_of))
-        meta.append((name, parent or b"", wmode))
+        # the maps for UTF-8 and UTF-32 say what the one for UTF-16 says: they are read in it
+        twin = re.sub(r"UTF(8|32)", "UTF16", name.decode())
+        form = 0
+        if twin != name.decode() and twin in parsed and characters(name.decode(), ranges) == characters(twin, parsed[twin][2]):
+            form = 1 if "UTF32" in name.decode() else 2
+        else:
+            twin = name.decode()
+        if form == 0:
+            held[twin] = len(blobs)
+            blobs.append(code_table(name, flatten(ranges)))
+        meta.append((name, parent or b"", wmode, form, twin))
     places = chunked("cmap_blobs.blood", "cmap_blob", blobs)
     index = bytearray(struct.pack(">I", len(names)))
     records, offsets = bytearray(), []
-    for (name, parent, wmode), (chunk, offset, length) in zip(meta, places):
+    for name, parent, wmode, form, twin in meta:
+        chunk, offset, _ = places[held[twin]]
         offsets.append(len(records))
         records += bytes([len(name)]) + name + bytes([len(parent)]) + parent
-        records += struct.pack(">BBII", wmode, chunk, offset, length)
+        records += struct.pack(">BBBI", wmode, form, chunk, offset)
     base = 4 + 4 * len(names)
     index += b"".join(struct.pack(">I", base + o) for o in offsets) + records
     single("cmap_index.blood", "CMAP_INDEX", "cmap_index", bytes(index))
@@ -558,14 +603,26 @@ def cid_table(table) -> bytes:
     return struct.pack(">I", top + 1) + bytes(array) + struct.pack(">I", count) + bytes(extra)
 
 
+def vertical_table(table, base, at: int) -> bytes:
+    """What the vertical map of a collection has otherwise than the horizontal one, which lies at `at`: u32 count with its highest bit
+    set, u32 `at`, per change the CID and its u16 as above; then its own list of the second kind, with its count."""
+    own, under = cid_table(table), cid_table(base)
+    units = lambda d: struct.unpack_from(f">{struct.unpack_from('>I', d)[0]}H", d, 4)
+    a, b = units(own), units(under)
+    b += (0,) * (len(a) - len(b))
+    changes = [(cid, unit) for cid, unit in enumerate(a + (0,) * (len(b) - len(a))) if unit != b[cid]]
+    return struct.pack(">II", 0x80000000 | len(changes), at) + b"".join(struct.pack(">HH", *c) for c in changes) + own[4 + 2 * len(a):]
+
+
 def cid_maps(cmap_files: dict[str, bytes]) -> None:
     blobs = []
     for ordering, directory, columns, how, others in COLLECTIONS:
         text = cmap_files[f"{directory}/cid2code.txt"].decode()
-        for table in collection_maps(text, columns, how, others):
-            if not table:
-                sys.exit(f"no entries for {ordering}")
-            blobs.append(cid_table(table))
+        horizontal, vertical = collection_maps(text, columns, how, others)
+        if not horizontal or not vertical:
+            sys.exit(f"no entries for {ordering}")
+        # all of them lie in one constant
+        blobs += [cid_table(horizontal), vertical_table(vertical, horizontal, sum(map(len, blobs)))]
     places = chunked("cid_blobs.blood", "cid_blob", blobs)
     text = HEADER + "namespace pdfblood\n\n"
     text += "/// Where a CID to Unicode map lies: two per collection (horizontal, vertical), in the order\n"
