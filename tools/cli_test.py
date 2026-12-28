@@ -5,16 +5,17 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 import zlib
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN = str(ROOT / "pdfblood")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT, WINDOWS, end, go_on, pause, processes, second_process
+
 WORK = ROOT / "build" / "cli"
 
 
@@ -126,10 +127,11 @@ def takes_name(name: bytes) -> bool:
         os.close(os.open(folder + b"/" + name, os.O_CREAT | os.O_WRONLY))
         os.unlink(folder + b"/" + name)
         return True
-    except OSError:
+    except (OSError, ValueError):
         return False
     finally:
-        os.rmdir(folder)
+        # Windows makes a file of another name for some
+        shutil.rmtree(folder)
 
 
 def ceiling() -> None:
@@ -148,9 +150,9 @@ def ceiling() -> None:
     check("ceiling in read", code == 6 and "limit_exceeded" in err, (code, out[:200], err))
 
     secret = write("password.pdf", locked_document(b"open sesame"))
-    odd = os.fsencode(WORK / "name-") + (b"\xff.pdf" if takes_name(b"\xff.pdf") else b"\x01.pdf")
-    shutil.copyfile(last, odd)
-    files = [first, heavy, last, heavy, secret, odd]
+    odd = os.fsencode(WORK / "name-") + next(name for name in (b"\xff.pdf", b"\x01.pdf", b"\xc3\xa9.pdf") if takes_name(name))
+    shutil.copyfile(last, os.fsdecode(odd))
+    files = [first, heavy, last, heavy, secret, os.fsdecode(odd)]
     for form in ("--json", "--jsonl", "--csv", ""):
         command = "tables" if form == "--csv" else "text"
         got = set()
@@ -173,44 +175,15 @@ def ceiling() -> None:
     records = [json.loads(line) for line in p.stdout.splitlines()]
     check("ceiling on standard input", p.returncode == 6 and [r["result"] for r in records] == ["first", "before", None, "last"], (p.returncode, records, p.stderr))
     # a reader that takes its time, and one that leaves
-    p = subprocess.run(["sh", "-c", '"$0" text --jobs 4 --max-memory 64M "$@" | (sleep 1; cat)', BIN, first, heavy, last], capture_output=True, timeout=30, env=env)
-    check("ceiling and a slow reader", b"first" in p.stdout and b"last" in p.stdout and p.stderr.count(b"limit_exceeded") == 1, (p.stdout[:200], p.stderr))
+    p = subprocess.Popen([BIN, "text", "--jobs", "4", *small, first, heavy, last], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    time.sleep(1)
+    out, err = p.communicate(timeout=30)
+    check("ceiling and a slow reader", b"first" in out and b"last" in out and err.count(b"limit_exceeded") == 1, (out[:200], err))
     code, _, err = run("text", first, "--max-memory", "10M")
     check("ceiling too low", code == 2 and "from 64M" in err, (code, err))
     for size in ("0", "1G", "300000K", "100000000"):
         code, out, _ = run("text", first, "--max-memory", size)
         check(f"ceiling {size}", code == 0 and out.strip() == "first", (code, out))
-
-
-def processes() -> dict[int, tuple[int, bool, float]]:
-    """Of each process its parent, whether it runs still, and the seconds of work it has done."""
-    out = {}
-    if os.path.exists("/proc/self/stat"):
-        for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
-            try:
-                part = path.read_text().rsplit(")", 1)[1].split()
-            except OSError:
-                continue
-            out[int(path.parent.name)] = (int(part[1]), part[0] != "Z", (int(part[11]) + int(part[12])) / os.sysconf("SC_CLK_TCK"))
-        return out
-    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,time="], capture_output=True, text=True).stdout.splitlines():
-        pid, parent, state, used = line.split()
-        parts = [float(x) for x in used.replace(",", ".").split(":")]
-        out[int(pid)] = (int(parent), "Z" not in state, sum(x * 60**i for i, x in enumerate(reversed(parts))))
-    return out
-
-
-def second_process(first: int, worked: float) -> int | None:
-    """The process that reads for `first`, once it has worked for so many seconds."""
-    for _ in range(4000):
-        now = processes()
-        if first not in now or not now[first][1]:
-            return None
-        for pid, (parent, runs, used) in now.items():
-            if parent == first and runs and used >= worked:
-                return pid
-        time.sleep(0.002)
-    return None
 
 
 def halves() -> None:
@@ -224,15 +197,15 @@ def halves() -> None:
         """Kills the reading process while a page of `big`, longer than a pipe holds, is on its way to the first one."""
         p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         pid = second_process(p.pid, 0.03)
-        os.kill(p.pid, signal.SIGSTOP)
+        pause(p.pid)
         # the first process takes nothing now: once the other one no longer works, it waits in the middle of a page
         worked, since = -1.0, time.time()
         while time.time() - since < 0.4:
             now = processes()[pid][2]
             if now > worked + 0.015:
                 worked, since = now, time.time()
-        os.kill(pid, signal.SIGKILL)
-        os.kill(p.pid, signal.SIGCONT)
+        end(pid)
+        go_on(p.pid)
         out, err = p.communicate(timeout=60)
         return p.returncode, out, err
 
@@ -314,8 +287,6 @@ def faults() -> None:
     slow = write("slow.pdf", document([text_page(b"before")] + [crowd] * 6 + [text_page(b"after")]))
     first, last = write("light-1.pdf", document([text_page(b"first")])), write("light-2.pdf", document([text_page(b"last")]))
     env = {k: v for k, v in os.environ.items() if k != "PDFBLOOD_PASSWORD"}
-    # macOS keeps a report of every process that ends by a fault
-    other = signal.SIGUSR1 if sys.platform == "darwin" else signal.SIGSEGV
     for form in (["--jsonl"], ["--json"], []):
         for jobs in ("1", "4"):
             command = [BIN, "text", *form, "--jobs", jobs, first, slow, last]
@@ -331,7 +302,7 @@ def faults() -> None:
                         if pid is None:
                             break
                         try:
-                            os.kill(pid, other if killed % 2 else signal.SIGKILL)
+                            end(pid, by_fault=killed % 2 == 1)
                         except ProcessLookupError:
                             break
                         killed += 1
@@ -364,34 +335,58 @@ def faults() -> None:
         check("the second process ends with the first", False, pid)
 
 
+def may_link(folder: pathlib.Path) -> bool:
+    """Whether links can be made: Windows leaves that to administrators."""
+    try:
+        (folder / "try-link").symlink_to("nowhere")
+        (folder / "try-link").unlink()
+        return True
+    except OSError:
+        return False
+
+
 def unreadable(folder: pathlib.Path) -> None:
     """Why a file cannot be read, with its name, and what to try as a plain line."""
     (folder / "closed.pdf").write_bytes(b"%PDF-1.4")
-    (folder / "closed.pdf").chmod(0)
-    (folder / "link.pdf").symlink_to("nowhere.pdf")
+    links = may_link(folder)
+    if links:
+        (folder / "link.pdf").symlink_to("nowhere.pdf")
     (folder / "shut").mkdir()
-    (folder / "shut").chmod(0)
+    for name in ("closed.pdf", "shut"):
+        if WINDOWS:
+            subprocess.run(["icacls", str(folder / name), "/deny", "*S-1-1-0:(R)"], check=True, capture_output=True)
+        else:
+            (folder / name).chmod(0)
 
     def told(*args: str) -> tuple[int, str]:
         p = subprocess.run([BIN, *args], capture_output=True, text=True, cwd=folder)
         return p.returncode, p.stderr
 
     start = "pdfblood: error[io_error]: "
+    look = "dir ." if WINDOWS else "ls -la ."
+    kept = ", or another program keeps it open" if WINDOWS else ""
     code, err = told("read", "archivo.pdf")
-    check("no such file", (code, err) == (3, start + 'no such file "archivo.pdf" in this folder\ntry: ls -la .\n'), (code, err))
-    for name, why in (("a b.pdf", 'no such file "a b.pdf" in this folder'), ("sub/a.pdf", 'no such file "sub/a.pdf"'), ("closed.pdf/a.pdf", 'no such file "closed.pdf/a.pdf": a part of its path is no directory'),
+    check("no such file", (code, err) == (3, start + 'no such file "archivo.pdf" in this folder\ntry: ' + look + "\n"), (code, err))
+    # Windows does not say which part of a path is wrong
+    part = "" if WINDOWS else ": a part of its path is no directory"
+    for name, why in (("a b.pdf", 'no such file "a b.pdf" in this folder'), ("sub/a.pdf", 'no such file "sub/a.pdf"'), ("closed.pdf/a.pdf", 'no such file "closed.pdf/a.pdf"' + part),
                       ("link.pdf", 'the link "link.pdf" leads to a file that does not exist')):
+        if name == "link.pdf" and not links:
+            continue
         check(f"why not {name}", told("text", name) == (3, f"{start}{why}\n"), told("text", name))
     # several files: the name stands before the reason
     check("no such file among others", told("text", "archivo.pdf", "otro.pdf") == (3, f"{start}archivo.pdf: no such file in this folder\n{start}otro.pdf: no such file in this folder\n"), told("text", "archivo.pdf", "otro.pdf"))
     code, err = told("read", ".")
     check("a directory", code == 2 and "read takes one file, not a directory\nnext: pdfblood inspect .\n" in err and "<" not in err, (code, err))
     # root may read everything
-    if os.geteuid() != 0:
+    if WINDOWS or os.geteuid() != 0:
         code, err = told("read", "closed.pdf")
-        check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"\ntry: ls -la .\n'), (code, err))
+        check("no permission", (code, err) == (3, start + 'no permission to read the file "closed.pdf"' + f"{kept}\ntry: {look}\n"), (code, err))
         code, err = told("text", "shut")
         check("closed directory", code == 3 and "shut: no permission to read the directory" in err, (code, err))
+    if WINDOWS:
+        for name in ("closed.pdf", "shut"):
+            subprocess.run(["icacls", str(folder / name), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
 
 
 def main() -> None:
@@ -571,19 +566,25 @@ def main() -> None:
     listed.mkdir()
     page = document([text_page(b"odd")])
     (listed / "a.pdf").write_bytes(page)
-    os.mkfifo(listed / "b.pdf")
+    # Windows has no pipes in folders
+    fifo = not WINDOWS
+    if fifo:
+        os.mkfifo(listed / "b.pdf")
     named = {b"c\xfe.pdf": "c\\xfe.pdf", b"c\xff.pdf": "c\\xff.pdf", b"d\x1b[2J.pdf": "d\\x1b[2J.pdf"}
     named = {name: shown for name, shown in named.items() if takes_name(name)}
     for name in named:
         pathlib.Path(os.fsdecode(os.fsencode(listed) + b"/" + name)).write_bytes(page)
-    (listed / "link").symlink_to(odd / "elsewhere")
+    links = may_link(listed)
+    if links:
+        (listed / "link").symlink_to(odd / "elsewhere")
     code, out, err = run("text", str(listed), "--recursive", "--jsonl")
     records = [json.loads(line) for line in out.splitlines()]
-    names = [r["file"].rsplit("/", 1)[1] for r in records]
-    check("pipe in a directory", code == 6 and names[:2] == ["a.pdf", "b.pdf"] and records[1]["error"]["code"] == "io_error", (code, records[:2]))
-    check("names stay apart", names[2:] == list(named.values()), names)
+    names = [re.split(r"[/\\](?!x)", r["file"])[-1] for r in records]
+    if fifo:
+        check("pipe in a directory", code == 6 and names[:2] == ["a.pdf", "b.pdf"] and records[1]["error"]["code"] == "io_error", (code, records[:2]))
+    check("names stay apart", names[1 + fifo :] == list(named.values()), names)
     check("no control characters on stderr", "\x1b" not in err, err)
-    check("linked directory said", "link to a directory" in err, err)
+    check("linked directory said", not links or "link to a directory" in err, err)
     shutil.rmtree(odd)
 
     code, _, err = run("text", "-", "-")

@@ -13,8 +13,9 @@ import sys
 import unicodedata
 from collections import Counter
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN = os.environ.get("PDFBLOOD_BIN", str(ROOT / "pdfblood"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from processes import BIN, ROOT
+
 CASES = ROOT / "tests" / "cases"
 COMPAT = ["--compat", "pdfplumber"]
 
