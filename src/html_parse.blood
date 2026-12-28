@@ -1,0 +1,2516 @@
+// The HTML parser: tokens and tree construction as the HTML standard has them (13.2.5 and 13.2.6), broken markup included.
+//
+// Tokens are not stored: the tokenizer works on whole runs of text and hands each tag to the tree builder at once. Attributes are
+// read straight into the arrays of the document and taken back when the tag is dropped. An element made again from its
+// tag (after `<b><p></b>`) shares the attributes of the first.
+//
+// The standard sets no limits. Here the stack of open elements holds at most DEEPEST elements, as in browsers: deeper ones
+// become siblings. So every search through it is short, and nothing after the parser has to fear deep recursion.
+namespace pdfblood.html
+
+pub const DEEPEST: u64 = 512
+/// Elements made again from their tags, over the length of the file: honest pages need a few per thousand bytes, and without a
+/// limit a small file could ask for billions.
+const SPARE_COPIES: u64 = 100_000
+
+@derive(Copy, Eq)
+priv enum Mode {
+    Initial, BeforeHtml, BeforeHead, InHead, InHeadNoscript, AfterHead, InBody, Text, InTable, InTableText, InCaption,
+    InColumnGroup, InTableBody, InRow, InCell, InTemplate, AfterBody, InFrameset, AfterFrameset, AfterAfterBody, AfterAfterFrameset,
+}
+
+/// What the tokenizer reads next.
+@derive(Copy, Eq)
+priv enum Reading { Markup, Escapable, Raw, Script, Plain }
+
+@derive(Copy)
+priv struct Tag {
+    name: u32
+    /// Its attributes in `Doc.attrs`.
+    from: u32 = 0
+    count: u32 = 0
+    closed: bool = false
+}
+
+priv struct Parser {
+    doc: Doc
+    mode: Mode = Mode.Initial
+    /// Where to go back to from Text and InTableText.
+    before: Mode = Mode.Initial
+    templates: Vec<Mode> = []
+    open: Vec<u32> = []
+    /// The list of active formatting elements; 0 is a marker.
+    active: Vec<u32> = []
+    head: u32 = 0
+    form: u32 = 0
+    frameset_ok: bool = true
+    /// Misplaced content of a table goes in front of it.
+    foster: bool = false
+    reading: Reading = Reading.Markup
+    /// The tag that began raw text.
+    raw_tag: u32 = 0
+    /// Leave out a line feed that comes next.
+    skip_line_feed: bool = false
+    /// Text met directly inside a table.
+    pending: Vec<u8> = []
+    scripting: bool
+    /// The element whose content is parsed, when it is not a whole document.
+    context: u32 = 0
+    copies: u64
+    /// Whether the attributes of the tag in hand now belong to an element.
+    used: bool = false
+    line: u32 = 1
+    /// Text nodes that had to move to the end of the text, with the room they have there.
+    moved: Map<u32, u32>
+    stopped: bool = false
+    /// Names with capitals in SVG, by the atom of the small form.
+    capitals: Vec<u32> = []
+}
+
+// ---------------------------------------------------------------- kinds of elements
+
+const SPECIAL: u32 = 1
+const FORMATTING: u32 = 2
+/// Ends the search for an element in scope.
+const SCOPE: u32 = 4
+const TABLE_SCOPE: u32 = 8
+/// Closed by implication.
+const IMPLIED: u32 = 16
+const VOID: u32 = 32
+
+priv fn tag_kind(tag: u32) -> u32 {
+    match tag {
+        TAG_A | TAG_B | TAG_BIG | TAG_CODE | TAG_EM | TAG_FONT | TAG_I | TAG_NOBR | TAG_S | TAG_SMALL | TAG_STRIKE | TAG_STRONG | TAG_TT | TAG_U => FORMATTING
+        TAG_DD | TAG_DT | TAG_LI | TAG_P => SPECIAL | IMPLIED
+        TAG_OPTGROUP | TAG_OPTION | TAG_RB | TAG_RP | TAG_RT | TAG_RTC => IMPLIED
+        TAG_HTML | TAG_TABLE | TAG_TEMPLATE => SPECIAL | SCOPE | TABLE_SCOPE
+        TAG_APPLET | TAG_CAPTION | TAG_TD | TAG_TH | TAG_MARQUEE | TAG_OBJECT | TAG_SELECT => SPECIAL | SCOPE
+        TAG_AREA | TAG_BASE | TAG_BASEFONT | TAG_BGSOUND | TAG_BR | TAG_COL | TAG_EMBED | TAG_FRAME | TAG_HR | TAG_IMG | TAG_INPUT | TAG_KEYGEN | TAG_LINK | TAG_META | TAG_PARAM | TAG_SOURCE | TAG_TRACK | TAG_WBR => SPECIAL | VOID
+        TAG_ADDRESS | TAG_ARTICLE | TAG_ASIDE | TAG_BLOCKQUOTE | TAG_BODY | TAG_BUTTON | TAG_CENTER | TAG_COLGROUP | TAG_DETAILS | TAG_DIR | TAG_DIV | TAG_DL | TAG_FIELDSET | TAG_FIGCAPTION | TAG_FIGURE | TAG_FOOTER | TAG_FORM | TAG_FRAMESET => SPECIAL
+        TAG_H1 | TAG_H2 | TAG_H3 | TAG_H4 | TAG_H5 | TAG_H6 | TAG_HEAD | TAG_HEADER | TAG_HGROUP | TAG_IFRAME | TAG_LISTING | TAG_MAIN | TAG_MENU | TAG_NAV | TAG_NOEMBED | TAG_NOFRAMES | TAG_NOSCRIPT | TAG_OL | TAG_PLAINTEXT | TAG_PRE | TAG_SCRIPT | TAG_SEARCH | TAG_SECTION => SPECIAL
+        TAG_STYLE | TAG_SUMMARY | TAG_TBODY | TAG_TEXTAREA | TAG_TFOOT | TAG_THEAD | TAG_TITLE | TAG_TR | TAG_UL | TAG_XMP => SPECIAL
+        _ => 0
+    }
+}
+
+priv fn Parser.kind(p: Parser, n: u32) -> u32 {
+    let node = p.doc.nodes[n.to_u64()]
+    match node.space {
+        .Html => tag_kind(node.tag)
+        .MathMl => match node.tag {
+            TAG_MI | TAG_MO | TAG_MN | TAG_MS | TAG_MTEXT | TAG_ANNOTATION_XML => SPECIAL | SCOPE
+            _ => 0
+        }
+        .Svg => match node.tag {
+            TAG_FOREIGNOBJECT | TAG_DESC | TAG_TITLE => SPECIAL | SCOPE
+            _ => 0
+        }
+    }
+}
+
+/// An element after which text and HTML tags are read as HTML again although it is not HTML.
+priv fn Parser.html_inside(p: Parser, n: u32) -> bool {
+    let node = p.doc.nodes[n.to_u64()]
+    if node.space == .Svg {
+        return node.tag == TAG_FOREIGNOBJECT || node.tag == TAG_DESC || node.tag == TAG_TITLE
+    }
+    if node.space == .MathMl && node.tag == TAG_ANNOTATION_XML {
+        let encoding = p.doc.attr(n, ATTR_ENCODING)
+        return same_letters(encoding, "text/html") || same_letters(encoding, "application/xhtml+xml")
+    }
+    false
+}
+
+priv fn Parser.math_text(p: Parser, n: u32) -> bool {
+    let node = p.doc.nodes[n.to_u64()]
+    node.space == .MathMl && match node.tag {
+        TAG_MI | TAG_MO | TAG_MN | TAG_MS | TAG_MTEXT => true
+        _ => false
+    }
+}
+
+priv fn Parser.is(p: Parser, n: u32, tag: u32) -> bool {
+    let node = p.doc.nodes[n.to_u64()]
+    node.tag == tag && node.space == .Html && node.kind == .Element
+}
+
+// ---------------------------------------------------------------- the stack of open elements
+
+priv fn Parser.top(p: Parser) -> u32 {
+    let n = p.open.len()
+    if n == 0 { 0 } else { p.open[n - 1] }
+}
+
+/// The current node, or the element whose content is parsed while nothing in it is open.
+priv fn Parser.adjusted_top(p: Parser) -> u32 {
+    if p.context != 0 && p.open.len() <= 1 { p.context } else { p.top() }
+}
+
+priv fn Parser.top_is(p: Parser, tag: u32) -> bool {
+    p.is(p.top(), tag)
+}
+
+/// The first element stays: it is `html` and goes only when all is done.
+priv fn Parser.pop(mut p: Parser) {
+    let n = p.open.len()
+    if n > 1 {
+        p.open.truncate(n - 1)
+    }
+}
+
+priv fn Parser.pop_until(mut p: Parser, tag: u32) {
+    while p.open.len() > 1 {
+        let done = p.top_is(tag)
+        p.pop()
+        if done {
+            return
+        }
+    }
+}
+
+/// Removes one entry of the stack.
+priv fn Parser.close(mut p: Parser, n: u32) {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        if p.open[i] == n {
+            let _ = p.open.remove_copy(i) ?? 0
+            return
+        }
+    }
+}
+
+priv fn Parser.is_open(p: Parser, n: u32) -> bool {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        if p.open[i] == n {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether an element `tag` is in scope: open, and not beyond an element that ends the search. `also` are up to two further tags
+/// that end it.
+priv fn Parser.in_scope(p: Parser, tag: u32, also: u32, also2: u32) -> bool {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let n = p.open[i]
+        if p.is(n, tag) {
+            return true
+        }
+        if p.kind(n) & SCOPE != 0 || also != 0 && (p.is(n, also) || p.is(n, also2)) {
+            return false
+        }
+    }
+    false
+}
+
+priv fn Parser.scope(p: Parser, tag: u32) -> bool {
+    p.in_scope(tag, 0, 0)
+}
+
+priv fn Parser.button_scope(p: Parser, tag: u32) -> bool {
+    p.in_scope(tag, TAG_BUTTON, TAG_BUTTON)
+}
+
+priv fn Parser.table_scope(p: Parser, tag: u32) -> bool {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let n = p.open[i]
+        if p.is(n, tag) {
+            return true
+        }
+        if p.doc.nodes[n.to_u64()].space == .Html && p.kind(n) & TABLE_SCOPE != 0 {
+            return false
+        }
+    }
+    false
+}
+
+priv fn Parser.has_template(p: Parser) -> bool {
+    if p.templates.len() == 0 {
+        return false
+    }
+    for n in p.open {
+        if p.is(n, TAG_TEMPLATE) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether what is parsed belongs to a template.
+priv fn Parser.in_template(p: Parser) -> bool {
+    p.context != 0 && p.is(p.context, TAG_TEMPLATE) || p.has_template()
+}
+
+priv fn Parser.close_implied(mut p: Parser, but: u32) {
+    while p.open.len() > 1 {
+        let n = p.top()
+        if p.kind(n) & IMPLIED == 0 || p.is(n, but) {
+            return
+        }
+        p.pop()
+    }
+}
+
+priv fn Parser.close_all_implied(mut p: Parser) {
+    while p.open.len() > 1 {
+        let tag = p.doc.nodes[p.top().to_u64()].tag
+        let more = p.doc.nodes[p.top().to_u64()].space == .Html && match tag {
+            TAG_CAPTION | TAG_COLGROUP | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => true
+            _ => tag_kind(tag) & IMPLIED != 0
+        }
+        if !more {
+            return
+        }
+        p.pop()
+    }
+}
+
+priv fn Parser.close_p(mut p: Parser) {
+    p.close_implied(TAG_P)
+    p.pop_until(TAG_P)
+}
+
+priv fn Parser.close_p_in_scope(mut p: Parser) {
+    if p.button_scope(TAG_P) {
+        p.close_p()
+    }
+}
+
+/// Pops up to a table, a table body or a row, by the tags given; html and template always stop it.
+priv fn Parser.clear_to(mut p: Parser, a: u32, b: u32, c: u32) {
+    while p.open.len() > 1 {
+        let n = p.top()
+        if p.is(n, a) || p.is(n, b) || p.is(n, c) || p.is(n, TAG_TEMPLATE) || p.is(n, TAG_HTML) {
+            return
+        }
+        p.pop()
+    }
+}
+
+// ---------------------------------------------------------------- putting nodes into the tree
+
+/// Where the next node goes: its parent, and the node it comes before or 0. `over` stands for the current node when it is not 0.
+priv fn Parser.place(p: Parser, over: u32) -> (u32, u32) {
+    let target = if over != 0 { over } else { p.top() }
+    if !p.foster {
+        return (target, 0)
+    }
+    let node = p.doc.nodes[target.to_u64()]
+    let table = node.space == .Html && match node.tag {
+        TAG_TABLE | TAG_TBODY | TAG_TFOOT | TAG_THEAD | TAG_TR => true
+        _ => false
+    }
+    if !table {
+        return (target, 0)
+    }
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let n = p.open[i]
+        if p.is(n, TAG_TEMPLATE) {
+            return (n, 0)
+        }
+        if p.is(n, TAG_TABLE) {
+            let parent = p.doc.nodes[n.to_u64()].parent
+            if parent != 0 || p.doc.nodes[0].first == n {
+                return (parent, n)
+            }
+            return (if i > 0 { p.open[i - 1] } else { 0 }, 0)
+        }
+    }
+    (if p.open.len() > 0 { p.open[0] } else { 0 }, 0)
+}
+
+/// Links a node that is in no tree into `parent`, before `next` or at the end.
+priv fn Parser.link(mut p: Parser, n: u32, parent: u32, next: u32) {
+    let prev = if next != 0 { p.doc.nodes[next.to_u64()].prev } else { p.doc.nodes[parent.to_u64()].last }
+    p.doc.nodes[n.to_u64()].parent = parent
+    p.doc.nodes[n.to_u64()].prev = prev
+    p.doc.nodes[n.to_u64()].next = next
+    if prev != 0 {
+        p.doc.nodes[prev.to_u64()].next = n
+    } else {
+        p.doc.nodes[parent.to_u64()].first = n
+    }
+    if next != 0 {
+        p.doc.nodes[next.to_u64()].prev = n
+    } else {
+        p.doc.nodes[parent.to_u64()].last = n
+    }
+}
+
+priv fn Parser.unlink(mut p: Parser, n: u32) {
+    let node = p.doc.nodes[n.to_u64()]
+    let parent = node.parent.to_u64()
+    if node.prev != 0 {
+        p.doc.nodes[node.prev.to_u64()].next = node.next
+    } else if p.doc.nodes[parent].first == n {
+        p.doc.nodes[parent].first = node.next
+    }
+    if node.next != 0 {
+        p.doc.nodes[node.next.to_u64()].prev = node.prev
+    } else if p.doc.nodes[parent].last == n {
+        p.doc.nodes[parent].last = node.prev
+    }
+    p.doc.nodes[n.to_u64()].parent = 0
+    p.doc.nodes[n.to_u64()].prev = 0
+    p.doc.nodes[n.to_u64()].next = 0
+}
+
+priv fn Parser.make(mut p: Parser, t: Tag, space: Space) -> u32 {
+    let n = p.doc.nodes.len().to_u32()
+    p.used = true
+    p.doc.nodes.push(Node { kind: .Element, space, tag: t.name, a: t.from, b: t.count, line: p.line })
+    n
+}
+
+/// Makes an element at the right place and opens it.
+priv fn Parser.insert(mut p: Parser, t: Tag, space: Space) -> u32 {
+    if p.open.len() >= DEEPEST {
+        let gone = p.top()
+        p.pop()
+        p.forget(gone)
+    }
+    let place = p.place(0)
+    let n = p.make(t, space)
+    p.link(n, place.0, place.1)
+    p.open.push(n)
+    n
+}
+
+priv fn Parser.insert_html(mut p: Parser, t: Tag) -> u32 {
+    p.insert(t, .Html)
+}
+
+/// An element that no tag in the file stands for.
+priv fn Parser.insert_implied(mut p: Parser, tag: u32) -> u32 {
+    p.insert(Tag { name: tag, from: p.doc.attrs.len().to_u32() }, .Html)
+}
+
+/// An element with no content.
+priv fn Parser.insert_void(mut p: Parser, t: Tag) {
+    let place = p.place(0)
+    let n = p.make(t, .Html)
+    p.link(n, place.0, place.1)
+}
+
+/// Adds text at the right place, to the text node that is there already when there is one.
+priv fn Parser.insert_text(mut p: Parser, text: [u8]) {
+    if text.len() == 0 {
+        return
+    }
+    let place = p.place(0)
+    // a document has no text of its own
+    if place.0 == 0 {
+        return
+    }
+    let beside = if place.1 != 0 { p.doc.nodes[place.1.to_u64()].prev } else { p.doc.nodes[place.0.to_u64()].last }
+    if beside != 0 && p.doc.nodes[beside.to_u64()].kind == .Text {
+        p.lengthen(beside, text)
+        return
+    }
+    let from = p.doc.text.len().to_u32()
+    p.doc.text.push_bytes(text)
+    let n = p.doc.nodes.len().to_u32()
+    p.doc.nodes.push(Node { kind: .Text, a: from, b: text.len().to_u32(), line: p.line })
+    p.link(n, place.0, place.1)
+}
+
+priv fn Parser.lengthen(mut p: Parser, n: u32, text: [u8]) {
+    let node = p.doc.nodes[n.to_u64()]
+    let len = node.b + text.len().to_u32()
+    if node.a.to_u64() + node.b.to_u64() == p.doc.text.len() && !p.moved.contains(n) {
+        p.doc.text.push_bytes(text)
+        p.doc.nodes[n.to_u64()].b = len
+        return
+    }
+    // other text lies behind it: it moves to a place with twice the room, so that text that grows piece by piece is not
+    // copied over and over
+    let room = p.moved.lookup(n) ?? 0
+    if len <= room {
+        p.doc.text.copy_from_slice((node.a + node.b).to_u64(), text, 0, text.len())
+        p.doc.nodes[n.to_u64()].b = len
+        return
+    }
+    let from = p.doc.text.len()
+    let space = 2 * len.to_u64()
+    p.doc.text.resize_u8(from + space, 0)
+    p.doc.text.copy_within(from, node.a.to_u64(), node.b.to_u64())
+    p.doc.text.copy_from_slice(from + node.b.to_u64(), text, 0, text.len())
+    p.moved.insert(n, space.to_u32())
+    p.doc.nodes[n.to_u64()].a = from.to_u32()
+    p.doc.nodes[n.to_u64()].b = len
+}
+
+/// `at` is the parent to use, or none for the usual place.
+priv fn Parser.insert_comment(mut p: Parser, text: [u8], target: u32, at: Option<u32>) {
+    let place = if at is .Some(parent) { (parent, 0u32) } else { p.place(0) }
+    let from = p.doc.text.len().to_u32()
+    p.doc.text.push_bytes(text)
+    let n = p.doc.nodes.len().to_u32()
+    p.doc.nodes.push(Node { kind: .Comment, tag: target, a: from, b: text.len().to_u32(), line: p.line })
+    p.link(n, place.0, place.1)
+}
+
+// ---------------------------------------------------------------- the list of active formatting elements
+
+priv fn Parser.forget(mut p: Parser, n: u32) {
+    let i = p.active.len()
+    while i > 0 {
+        i -= 1
+        if p.active[i] == n && n != 0 {
+            let _ = p.active.remove_copy(i) ?? 0
+            return
+        }
+    }
+}
+
+priv fn Parser.is_active(p: Parser, n: u32) -> bool {
+    let i = p.active.len()
+    while i > 0 {
+        i -= 1
+        if p.active[i] == n {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Parser.same_element(p: Parser, a: u32, b: u32) -> bool {
+    let x = p.doc.nodes[a.to_u64()]
+    let y = p.doc.nodes[b.to_u64()]
+    if x.tag != y.tag || x.space != y.space || x.b != y.b {
+        return false
+    }
+    if x.a == y.a {
+        return true
+    }
+    for i in x.a.to_u64()..x.a.to_u64() + x.b.to_u64() {
+        let name = p.doc.attrs[i].name
+        if !p.doc.has_attr(b, name) || !p.doc.attr(a, name).eq(p.doc.attr(b, name)) {
+            return false
+        }
+    }
+    true
+}
+
+/// At most three of the same kind since the last marker.
+priv fn Parser.activate(mut p: Parser, n: u32) {
+    let same: u64 = 0
+    let earliest: u64 = 0
+    let i = p.active.len()
+    while i > 0 && p.active[i - 1] != 0 {
+        i -= 1
+        if p.same_element(p.active[i], n) {
+            same += 1
+            earliest = i
+        }
+    }
+    if same >= 3 {
+        let _ = p.active.remove_copy(earliest) ?? 0
+    }
+    if p.active.len() >= DEEPEST {
+        let _ = p.active.remove_copy(0) ?? 0
+    }
+    p.active.push(n)
+}
+
+priv fn Parser.mark(mut p: Parser) {
+    if p.active.len() >= DEEPEST {
+        let _ = p.active.remove_copy(0) ?? 0
+    }
+    p.active.push(0)
+}
+
+priv fn Parser.clear_active(mut p: Parser) {
+    while p.active.len() > 0 {
+        let last = p.active[p.active.len() - 1]
+        p.active.truncate(p.active.len() - 1)
+        if last == 0 {
+            return
+        }
+    }
+}
+
+/// The tag that an element was made from, so that it can be made again.
+priv fn Parser.tag_of(p: Parser, n: u32) -> Tag {
+    let node = p.doc.nodes[n.to_u64()]
+    Tag { name: node.tag, from: node.a, count: node.b }
+}
+
+priv fn Parser.may_copy(mut p: Parser) -> bool {
+    if p.copies == 0 {
+        return false
+    }
+    p.copies -= 1
+    true
+}
+
+/// Opens again the formatting elements that were closed by the way.
+priv fn Parser.reopen(mut p: Parser) {
+    let n = p.active.len()
+    if n == 0 || p.active[n - 1] == 0 || p.is_open(p.active[n - 1]) {
+        return
+    }
+    let i = n - 1
+    while i > 0 && p.active[i - 1] != 0 && !p.is_open(p.active[i - 1]) {
+        i -= 1
+    }
+    while i < p.active.len() {
+        if !p.may_copy() {
+            p.active.truncate(i)
+            return
+        }
+        let before = p.active.len()
+        let used = p.used
+        let made = p.insert(p.tag_of(p.active[i]), .Html)
+        p.used = used
+        // a full stack can cost an entry in front
+        if p.active.len() < before {
+            i -= 1
+        }
+        p.active[i] = made
+        i += 1
+    }
+}
+
+/// The adoption agency algorithm: an end tag of a formatting element that is not the innermost one. True when it is not about a
+/// formatting element after all, so that the usual rules for an end tag hold.
+priv fn Parser.adopt(mut p: Parser, tag: u32) -> bool {
+    if p.top_is(tag) && !p.is_active(p.top()) {
+        p.pop()
+        return false
+    }
+    for _ in 0u64..8 {
+        let at = p.active.len()
+        let found: u32 = 0
+        while at > 0 && p.active[at - 1] != 0 {
+            at -= 1
+            if p.is(p.active[at], tag) {
+                found = p.active[at]
+                break
+            }
+        }
+        if found == 0 {
+            return true
+        }
+        let place = p.open.len()
+        while place > 0 && p.open[place - 1] != found {
+            place -= 1
+        }
+        if place == 0 {
+            p.forget(found)
+            return false
+        }
+        place -= 1
+        // beyond an element that ends the scope
+        for i in place + 1..p.open.len() {
+            if p.kind(p.open[i]) & SCOPE != 0 {
+                return false
+            }
+        }
+        let block = place + 1
+        while block < p.open.len() && p.kind(p.open[block]) & SPECIAL == 0 {
+            block += 1
+        }
+        if block == p.open.len() || place == 0 || !p.may_copy() {
+            p.open.truncate(std.num.max(place, 1))
+            p.forget(found)
+            return false
+        }
+        let ancestor = p.open[place - 1]
+        let furthest = p.open[block]
+        let last = furthest
+        // where the new element goes in the list
+        let bookmark = at
+        let first_moved = false
+        let i = block
+        let count: u64 = 0
+        while true {
+            count += 1
+            i -= 1
+            let node = p.open[i]
+            if node == found {
+                break
+            }
+            let entry = p.active.len()
+            while entry > 0 && p.active[entry - 1] != node {
+                entry -= 1
+            }
+            if count > 3 && entry > 0 {
+                let _ = p.active.remove_copy(entry - 1) ?? 0
+                if entry - 1 < bookmark {
+                    bookmark -= 1
+                }
+                entry = 0
+            }
+            if entry == 0 || !p.may_copy() {
+                let _ = p.open.remove_copy(i) ?? 0
+                continue
+            }
+            let copy = p.make(p.tag_of(node), .Html)
+            p.active[entry - 1] = copy
+            p.open[i] = copy
+            if !first_moved {
+                bookmark = entry
+                first_moved = true
+            }
+            p.unlink(last)
+            p.link(last, copy, 0)
+            last = copy
+        }
+        p.unlink(last)
+        let to = p.place(ancestor)
+        p.link(last, to.0, to.1)
+        let made = p.make(p.tag_of(found), .Html)
+        // the children of the furthest block move into the new element
+        let child = p.doc.nodes[furthest.to_u64()].first
+        p.doc.nodes[made.to_u64()].first = child
+        p.doc.nodes[made.to_u64()].last = p.doc.nodes[furthest.to_u64()].last
+        while child != 0 {
+            p.doc.nodes[child.to_u64()].parent = made
+            child = p.doc.nodes[child.to_u64()].next
+        }
+        p.doc.nodes[furthest.to_u64()].first = 0
+        p.doc.nodes[furthest.to_u64()].last = 0
+        p.link(made, furthest, 0)
+        let was = p.active.len()
+        while was > 0 && p.active[was - 1] != found {
+            was -= 1
+        }
+        if was > 0 {
+            let _ = p.active.remove_copy(was - 1) ?? 0
+            if was - 1 < bookmark {
+                bookmark -= 1
+            }
+        }
+        let _ = p.active.insert_copy(std.num.min(bookmark, p.active.len()), made) ?? ()
+        p.close(found)
+        let below = p.open.len()
+        while below > 0 && p.open[below - 1] != furthest {
+            below -= 1
+        }
+        let _ = p.open.insert_copy(below, made) ?? ()
+    }
+    false
+}
+
+// ---------------------------------------------------------------- text
+
+priv fn all_blank(text: [u8]) -> bool {
+    for c in text {
+        if !is_blank(c) {
+            return false
+        }
+    }
+    true
+}
+
+/// Text of the file, as it stands between two tags. NUL characters are still in it.
+priv fn Parser.text(mut p: Parser, whole: [u8]) {
+    let text = whole
+    if p.skip_line_feed && text.len() > 0 {
+        p.skip_line_feed = false
+        if text[0] == '\n' {
+            text = whole[1..]
+        }
+    }
+    if text.len() == 0 {
+        return
+    }
+    let zero = std.bytes.find_byte(text, 0, text.len(), 0)
+    if zero == text.len() {
+        p.clean_text(text)
+        return
+    }
+    // in HTML a NUL is left out, elsewhere it is shown as a replacement character
+    let from: u64 = 0
+    while from < text.len() {
+        if zero > from {
+            p.clean_text(text[from..zero])
+        }
+        if zero < text.len() && p.is_foreign_text() {
+            p.insert_text("\u{fffd}")
+        }
+        from = zero + 1
+        if from < text.len() {
+            zero = std.bytes.find_byte(text, from, text.len(), 0)
+        }
+    }
+}
+
+priv fn Parser.is_foreign_text(p: Parser) -> bool {
+    let n = p.adjusted_top()
+    p.open.len() > 0 && p.doc.nodes[n.to_u64()].space != .Html && !p.math_text(n) && !p.html_inside(n)
+}
+
+priv fn Parser.clean_text(mut p: Parser, whole: [u8]) {
+    if p.is_foreign_text() {
+        if !all_blank(whole) {
+            p.frameset_ok = false
+        }
+        p.insert_text(whole)
+        return
+    }
+    let text = whole
+    while text.len() > 0 {
+        match p.mode {
+            .InBody | .InCaption | .InCell | .InTemplate => {
+                p.body_text(text)
+                return
+            }
+            .Text => {
+                p.insert_text(text)
+                return
+            }
+            .InTableText => {
+                p.pending.push_bytes(text)
+                return
+            }
+            .InTable | .InTableBody | .InRow => {
+                let n = p.doc.nodes[p.top().to_u64()]
+                let table = n.space == .Html && match n.tag {
+                    TAG_TABLE | TAG_TBODY | TAG_TEMPLATE | TAG_TFOOT | TAG_THEAD | TAG_TR => true
+                    _ => false
+                }
+                if table {
+                    p.pending.clear()
+                    p.before = p.mode
+                    p.mode = .InTableText
+                } else {
+                    p.foster = true
+                    p.body_text(text)
+                    p.foster = false
+                    return
+                }
+            }
+            _ => {
+                // the other modes treat blanks and the rest differently
+                let k: u64 = 0
+                while k < text.len() && is_blank(text[k]) {
+                    k += 1
+                }
+                if k > 0 {
+                    p.blank_text(text[0..k])
+                    text = text[k..]
+                    continue
+                }
+                if !p.solid_text() {
+                    // left out up to the next blank
+                    while k < text.len() && !is_blank(text[k]) {
+                        k += 1
+                    }
+                    text = text[k..]
+                }
+            }
+        }
+    }
+}
+
+priv fn Parser.body_text(mut p: Parser, text: [u8]) {
+    p.reopen()
+    p.insert_text(text)
+    if p.frameset_ok && !all_blank(text) {
+        p.frameset_ok = false
+    }
+}
+
+/// Blanks in the modes outside the body.
+priv fn Parser.blank_text(mut p: Parser, text: [u8]) {
+    match p.mode {
+        .Initial | .BeforeHtml | .BeforeHead => {}
+        .AfterBody | .AfterAfterBody | .AfterAfterFrameset => p.body_text(text)
+        _ => p.insert_text(text)
+    }
+}
+
+/// Other text there moves on to the mode where it belongs; false when it is dropped.
+priv fn Parser.solid_text(mut p: Parser) -> bool {
+    match p.mode {
+        .Initial | .BeforeHtml | .BeforeHead | .InHead | .InHeadNoscript | .AfterHead => {
+            p.leave_early()
+            true
+        }
+        .AfterBody | .AfterAfterBody => {
+            p.mode = .InBody
+            true
+        }
+        .InColumnGroup => {
+            if !p.top_is(TAG_COLGROUP) {
+                return false
+            }
+            p.pop()
+            p.mode = .InTable
+            true
+        }
+        _ => false
+    }
+}
+
+/// One step on from the modes before the body, as anything does that they do not know.
+priv fn Parser.leave_early(mut p: Parser) {
+    match p.mode {
+        .Initial => {
+            p.doc.quirks = true
+            p.mode = .BeforeHtml
+        }
+        .BeforeHtml => {
+            let _ = p.insert_root(Tag { name: TAG_HTML, from: p.doc.attrs.len().to_u32() })
+            p.mode = .BeforeHead
+        }
+        .BeforeHead => {
+            p.head = p.insert_implied(TAG_HEAD)
+            p.mode = .InHead
+        }
+        .InHead => {
+            p.pop()
+            p.mode = .AfterHead
+        }
+        .InHeadNoscript => {
+            p.pop()
+            p.mode = .InHead
+        }
+        _ => {
+            let _ = p.insert_implied(TAG_BODY)
+            p.frameset_ok = true
+            p.mode = .InBody
+        }
+    }
+}
+
+priv fn Parser.insert_root(mut p: Parser, t: Tag) -> u32 {
+    let n = p.make(t, .Html)
+    p.link(n, 0, 0)
+    p.open.push(n)
+    n
+}
+
+/// Ends the text inside a table: blanks stay there, anything else goes in front of the table.
+priv fn Parser.end_table_text(mut p: Parser) {
+    if p.mode != .InTableText {
+        return
+    }
+    let text = std.mem.take(mut p.pending)
+    p.mode = p.before
+    if all_blank(text) {
+        p.insert_text(text)
+    } else {
+        p.foster = true
+        p.body_text(text)
+        p.foster = false
+    }
+}
+
+// ---------------------------------------------------------------- start tags
+
+priv fn Parser.start(mut p: Parser, t: Tag) {
+    p.skip_line_feed = false
+    p.end_table_text()
+    if p.open.len() > 0 {
+        let n = p.adjusted_top()
+        let node = p.doc.nodes[n.to_u64()]
+        if node.space != .Html {
+            let html = p.math_text(n) && t.name != TAG_MGLYPH && t.name != TAG_MALIGNMARK || node.space == .MathMl && node.tag == TAG_ANNOTATION_XML && t.name == TAG_SVG || p.html_inside(n)
+            if !html && p.foreign_start(t) {
+                return
+            }
+        }
+    }
+    let again = true
+    while again {
+        let mode = p.mode
+        again = p.start_in(t, mode)
+    }
+}
+
+/// A start tag in one mode; true when the tag is to be tried again in the mode that is now set.
+priv fn Parser.start_in(mut p: Parser, t: Tag, mode: Mode) -> bool {
+    match mode {
+        .Initial => {
+            p.leave_early()
+            true
+        }
+        .BeforeHtml => {
+            if t.name == TAG_HTML {
+                let _ = p.insert_root(t)
+                p.mode = .BeforeHead
+                return false
+            }
+            p.leave_early()
+            true
+        }
+        .BeforeHead => {
+            if t.name == TAG_HTML {
+                return p.start_in(t, .InBody)
+            }
+            if t.name == TAG_HEAD {
+                p.head = p.insert_html(t)
+                p.mode = .InHead
+                return false
+            }
+            p.leave_early()
+            true
+        }
+        .InHead => p.start_in_head(t)
+        .InHeadNoscript => match t.name {
+            TAG_HTML => p.start_in(t, .InBody)
+            TAG_BASEFONT | TAG_BGSOUND | TAG_LINK | TAG_META | TAG_NOFRAMES | TAG_STYLE => p.start_in(t, .InHead)
+            TAG_HEAD | TAG_NOSCRIPT => false
+            _ => {
+                p.leave_early()
+                true
+            }
+        }
+        .AfterHead => match t.name {
+            TAG_HTML => p.start_in(t, .InBody)
+            TAG_BODY => {
+                let _ = p.insert_html(t)
+                p.frameset_ok = false
+                p.mode = .InBody
+                false
+            }
+            TAG_FRAMESET => {
+                let _ = p.insert_html(t)
+                p.mode = .InFrameset
+                false
+            }
+            TAG_BASE | TAG_BASEFONT | TAG_BGSOUND | TAG_LINK | TAG_META | TAG_NOFRAMES | TAG_SCRIPT | TAG_STYLE | TAG_TEMPLATE | TAG_TITLE => {
+                let head = p.head
+                p.open.push(head)
+                let again = p.start_in(t, .InHead)
+                p.close(head)
+                again
+            }
+            TAG_HEAD => false
+            _ => {
+                p.leave_early()
+                true
+            }
+        }
+        .InBody => p.start_in_body(t)
+        // no tags are read there
+        .Text | .InTableText => false
+        .InTable => p.start_in_table(t)
+        .InCaption => match t.name {
+            TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => p.end_caption()
+            _ => p.start_in(t, .InBody)
+        }
+        .InColumnGroup => match t.name {
+            TAG_HTML => p.start_in(t, .InBody)
+            TAG_COL => {
+                p.insert_void(t)
+                false
+            }
+            TAG_TEMPLATE => p.start_in(t, .InHead)
+            _ => {
+                if !p.top_is(TAG_COLGROUP) {
+                    return false
+                }
+                p.pop()
+                p.mode = .InTable
+                true
+            }
+        }
+        .InTableBody => match t.name {
+            TAG_TR => {
+                p.clear_to(TAG_TBODY, TAG_TFOOT, TAG_THEAD)
+                let _ = p.insert_html(t)
+                p.mode = .InRow
+                false
+            }
+            TAG_TH | TAG_TD => {
+                p.clear_to(TAG_TBODY, TAG_TFOOT, TAG_THEAD)
+                let _ = p.insert_implied(TAG_TR)
+                p.mode = .InRow
+                true
+            }
+            TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_TBODY | TAG_TFOOT | TAG_THEAD => p.end_table_body()
+            _ => p.start_in(t, .InTable)
+        }
+        .InRow => match t.name {
+            TAG_TH | TAG_TD => {
+                p.clear_to(TAG_TR, TAG_TR, TAG_TR)
+                let _ = p.insert_html(t)
+                p.mode = .InCell
+                p.mark()
+                false
+            }
+            TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_TBODY | TAG_TFOOT | TAG_THEAD | TAG_TR => p.end_row()
+            _ => p.start_in(t, .InTable)
+        }
+        .InCell => match t.name {
+            TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => {
+                // with no cell open there would be nothing to close, and no end to trying
+                if !p.table_scope(TAG_TD) && !p.table_scope(TAG_TH) {
+                    return false
+                }
+                p.close_cell()
+                true
+            }
+            _ => p.start_in(t, .InBody)
+        }
+        .InTemplate => {
+            let next: Mode = match t.name {
+                TAG_BASE | TAG_BASEFONT | TAG_BGSOUND | TAG_LINK | TAG_META | TAG_NOFRAMES | TAG_SCRIPT | TAG_STYLE | TAG_TEMPLATE | TAG_TITLE => return p.start_in(t, .InHead)
+                TAG_CAPTION | TAG_COLGROUP | TAG_TBODY | TAG_TFOOT | TAG_THEAD => .InTable
+                TAG_COL => .InColumnGroup
+                TAG_TR => .InTableBody
+                TAG_TD | TAG_TH => .InRow
+                _ => .InBody
+            }
+            p.set_template_mode(next)
+            p.mode = next
+            true
+        }
+        .AfterBody | .AfterAfterBody => {
+            if t.name == TAG_HTML {
+                return p.start_in(t, .InBody)
+            }
+            p.mode = .InBody
+            true
+        }
+        .InFrameset => match t.name {
+            TAG_HTML => p.start_in(t, .InBody)
+            TAG_FRAMESET => {
+                let _ = p.insert_html(t)
+                false
+            }
+            TAG_FRAME => {
+                p.insert_void(t)
+                false
+            }
+            TAG_NOFRAMES => p.start_in(t, .InHead)
+            _ => false
+        }
+        .AfterFrameset | .AfterAfterFrameset => match t.name {
+            TAG_HTML => p.start_in(t, .InBody)
+            TAG_NOFRAMES => p.start_in(t, .InHead)
+            _ => false
+        }
+    }
+}
+
+priv fn Parser.set_template_mode(mut p: Parser, mode: Mode) {
+    let n = p.templates.len()
+    if n > 0 {
+        p.templates[n - 1] = mode
+    } else {
+        p.templates.push(mode)
+    }
+}
+
+/// Raw text follows, up to the end tag.
+priv fn Parser.begin_raw(mut p: Parser, t: Tag, reading: Reading) {
+    let _ = p.insert_html(t)
+    p.reading = reading
+    p.raw_tag = t.name
+    p.before = p.mode
+    p.mode = .Text
+}
+
+priv fn Parser.start_in_head(mut p: Parser, t: Tag) -> bool {
+    match t.name {
+        TAG_HTML => return p.start_in(t, .InBody)
+        TAG_BASE | TAG_BASEFONT | TAG_BGSOUND | TAG_LINK | TAG_META => p.insert_void(t)
+        TAG_TITLE => p.begin_raw(t, .Escapable)
+        TAG_NOSCRIPT => {
+            if p.scripting {
+                p.begin_raw(t, .Raw)
+            } else {
+                let _ = p.insert_html(t)
+                p.mode = .InHeadNoscript
+            }
+        }
+        TAG_NOFRAMES | TAG_STYLE => p.begin_raw(t, .Raw)
+        TAG_SCRIPT => p.begin_raw(t, .Script)
+        TAG_TEMPLATE => {
+            let _ = p.insert_html(t)
+            p.mark()
+            p.frameset_ok = false
+            p.mode = .InTemplate
+            p.templates.push(.InTemplate)
+        }
+        TAG_HEAD => {}
+        _ => {
+            p.leave_early()
+            return true
+        }
+    }
+    false
+}
+
+/// Attributes of a second `<html>` or `<body>` that the first does not have.
+priv fn Parser.add_missing(mut p: Parser, n: u32, t: Tag) {
+    let more: Vec<Attr> = []
+    for i in t.from.to_u64()..(t.from + t.count).to_u64() {
+        if p.doc.nodes[n.to_u64()].b < MOST_ATTRIBUTES && !p.doc.has_attr(n, p.doc.attrs[i].name) {
+            more.push(p.doc.attrs[i])
+        }
+    }
+    if more.len() == 0 {
+        return
+    }
+    p.used = true
+    let node = p.doc.nodes[n.to_u64()]
+    let from = p.doc.attrs.len().to_u32()
+    for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+        let a = p.doc.attrs[i]
+        p.doc.attrs.push(a)
+    }
+    for a in more {
+        p.doc.attrs.push(a)
+    }
+    p.doc.nodes[n.to_u64()].a = from
+    p.doc.nodes[n.to_u64()].b = p.doc.attrs.len().to_u32() - from
+}
+
+/// Closes an open item of a list before the next one begins.
+priv fn Parser.close_item(mut p: Parser, a: u32, b: u32) {
+    p.frameset_ok = false
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let n = p.open[i]
+        if p.is(n, a) || p.is(n, b) {
+            let tag = p.doc.nodes[n.to_u64()].tag
+            p.close_implied(tag)
+            p.pop_until(tag)
+            break
+        }
+        if p.kind(n) & SPECIAL != 0 && !p.is(n, TAG_ADDRESS) && !p.is(n, TAG_DIV) && !p.is(n, TAG_P) {
+            break
+        }
+    }
+    p.close_p_in_scope()
+}
+
+priv fn Parser.is_heading(p: Parser, n: u32) -> bool {
+    let node = p.doc.nodes[n.to_u64()]
+    node.space == .Html && node.tag >= TAG_H1 && node.tag <= TAG_H6
+}
+
+priv fn Parser.start_in_body(mut p: Parser, t: Tag) -> bool {
+    match t.name {
+        TAG_HTML => {
+            if !p.has_template() && p.open.len() > 0 {
+                p.add_missing(p.open[0], t)
+            }
+        }
+        TAG_BASE | TAG_BASEFONT | TAG_BGSOUND | TAG_LINK | TAG_META | TAG_NOFRAMES | TAG_SCRIPT | TAG_STYLE | TAG_TEMPLATE | TAG_TITLE => return p.start_in(t, .InHead)
+        TAG_BODY => {
+            if p.open.len() > 1 && p.is(p.open[1], TAG_BODY) && !p.has_template() {
+                p.frameset_ok = false
+                p.add_missing(p.open[1], t)
+            }
+        }
+        TAG_FRAMESET => {
+            if p.open.len() > 1 && p.is(p.open[1], TAG_BODY) && p.frameset_ok {
+                p.unlink(p.open[1])
+                p.open.truncate(1)
+                let _ = p.insert_html(t)
+                p.mode = .InFrameset
+            }
+        }
+        TAG_ADDRESS | TAG_ARTICLE | TAG_ASIDE | TAG_BLOCKQUOTE | TAG_CENTER | TAG_DETAILS | TAG_DIALOG | TAG_DIR | TAG_DIV | TAG_DL | TAG_FIELDSET | TAG_FIGCAPTION | TAG_FIGURE | TAG_FOOTER | TAG_HEADER | TAG_HGROUP | TAG_MAIN | TAG_MENU | TAG_NAV | TAG_OL | TAG_P | TAG_SEARCH | TAG_SECTION | TAG_SUMMARY | TAG_UL => {
+            p.close_p_in_scope()
+            let _ = p.insert_html(t)
+        }
+        TAG_H1 | TAG_H2 | TAG_H3 | TAG_H4 | TAG_H5 | TAG_H6 => {
+            p.close_p_in_scope()
+            if p.is_heading(p.top()) {
+                p.pop()
+            }
+            let _ = p.insert_html(t)
+        }
+        TAG_PRE | TAG_LISTING => {
+            p.close_p_in_scope()
+            let _ = p.insert_html(t)
+            p.skip_line_feed = true
+            p.frameset_ok = false
+        }
+        TAG_FORM => {
+            let inside = p.in_template()
+            if p.form == 0 || inside {
+                p.close_p_in_scope()
+                let n = p.insert_html(t)
+                if !inside {
+                    p.form = n
+                }
+            }
+        }
+        TAG_LI => {
+            p.close_item(TAG_LI, TAG_LI)
+            let _ = p.insert_html(t)
+        }
+        TAG_DD | TAG_DT => {
+            p.close_item(TAG_DD, TAG_DT)
+            let _ = p.insert_html(t)
+        }
+        TAG_PLAINTEXT => {
+            p.close_p_in_scope()
+            let _ = p.insert_html(t)
+            p.reading = .Plain
+        }
+        TAG_BUTTON => {
+            if p.scope(TAG_BUTTON) {
+                p.close_implied(0)
+                p.pop_until(TAG_BUTTON)
+            }
+            p.reopen()
+            let _ = p.insert_html(t)
+            p.frameset_ok = false
+        }
+        TAG_A => {
+            let i = p.active.len()
+            while i > 0 && p.active[i - 1] != 0 {
+                i -= 1
+                let n = p.active[i]
+                if p.is(n, TAG_A) {
+                    if p.adopt(TAG_A) {
+                        p.end_other(TAG_A)
+                    }
+                    p.forget(n)
+                    p.close(n)
+                    break
+                }
+            }
+            p.reopen()
+            let n = p.insert_html(t)
+            p.activate(n)
+        }
+        TAG_B | TAG_BIG | TAG_CODE | TAG_EM | TAG_FONT | TAG_I | TAG_S | TAG_SMALL | TAG_STRIKE | TAG_STRONG | TAG_TT | TAG_U => {
+            p.reopen()
+            let n = p.insert_html(t)
+            p.activate(n)
+        }
+        TAG_NOBR => {
+            p.reopen()
+            if p.scope(TAG_NOBR) {
+                if p.adopt(TAG_NOBR) {
+                    p.end_other(TAG_NOBR)
+                }
+                p.reopen()
+            }
+            let n = p.insert_html(t)
+            p.activate(n)
+        }
+        TAG_APPLET | TAG_MARQUEE | TAG_OBJECT => {
+            p.reopen()
+            let _ = p.insert_html(t)
+            p.mark()
+            p.frameset_ok = false
+        }
+        TAG_TABLE => {
+            if !p.doc.quirks {
+                p.close_p_in_scope()
+            }
+            let _ = p.insert_html(t)
+            p.frameset_ok = false
+            p.mode = .InTable
+        }
+        TAG_AREA | TAG_BR | TAG_EMBED | TAG_IMG | TAG_KEYGEN | TAG_WBR => {
+            p.reopen()
+            p.insert_void(t)
+            p.frameset_ok = false
+        }
+        TAG_INPUT => {
+            if p.context != 0 && p.is(p.context, TAG_SELECT) {
+                return false
+            }
+            if p.scope(TAG_SELECT) {
+                p.pop_until(TAG_SELECT)
+            }
+            p.reopen()
+            let hidden = p.is_hidden_input(t)
+            p.insert_void(t)
+            if !hidden {
+                p.frameset_ok = false
+            }
+        }
+        TAG_PARAM | TAG_SOURCE | TAG_TRACK => p.insert_void(t)
+        TAG_HR => {
+            p.close_p_in_scope()
+            if p.scope(TAG_SELECT) {
+                p.close_implied(0)
+            }
+            p.insert_void(t)
+            p.frameset_ok = false
+        }
+        TAG_IMAGE => {
+            let mode = p.mode
+            return p.start_in(Tag { name: TAG_IMG, ..t }, mode)
+        }
+        TAG_TEXTAREA => {
+            p.begin_raw(t, .Escapable)
+            p.skip_line_feed = true
+            p.frameset_ok = false
+        }
+        TAG_XMP => {
+            p.close_p_in_scope()
+            p.reopen()
+            p.frameset_ok = false
+            p.begin_raw(t, .Raw)
+        }
+        TAG_IFRAME => {
+            p.frameset_ok = false
+            p.begin_raw(t, .Raw)
+        }
+        TAG_NOEMBED => p.begin_raw(t, .Raw)
+        TAG_SELECT => {
+            if p.context != 0 && p.is(p.context, TAG_SELECT) {
+                return false
+            }
+            if p.scope(TAG_SELECT) {
+                p.pop_until(TAG_SELECT)
+                return false
+            }
+            p.reopen()
+            let _ = p.insert_html(t)
+            p.frameset_ok = false
+        }
+        TAG_OPTION => {
+            if p.scope(TAG_SELECT) {
+                p.close_implied(TAG_OPTGROUP)
+            } else if p.top_is(TAG_OPTION) {
+                p.pop()
+            }
+            p.reopen()
+            let _ = p.insert_html(t)
+        }
+        TAG_OPTGROUP => {
+            if p.scope(TAG_SELECT) {
+                p.close_implied(0)
+            } else if p.top_is(TAG_OPTION) {
+                p.pop()
+            }
+            p.reopen()
+            let _ = p.insert_html(t)
+        }
+        TAG_RB | TAG_RTC => {
+            if p.scope(TAG_RUBY) {
+                p.close_implied(0)
+            }
+            let _ = p.insert_html(t)
+        }
+        TAG_RP | TAG_RT => {
+            if p.scope(TAG_RUBY) {
+                p.close_implied(TAG_RTC)
+            }
+            let _ = p.insert_html(t)
+        }
+        TAG_MATH => {
+            p.reopen()
+            p.insert_foreign(t, .MathMl)
+        }
+        TAG_SVG => {
+            p.reopen()
+            p.insert_foreign(t, .Svg)
+        }
+        TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_FRAME | TAG_HEAD | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => {}
+        TAG_NOSCRIPT => {
+            if p.scripting {
+                p.begin_raw(t, .Raw)
+            } else {
+                p.reopen()
+                let _ = p.insert_html(t)
+            }
+        }
+        _ => {
+            p.reopen()
+            let _ = p.insert_html(t)
+        }
+    }
+    false
+}
+
+priv fn Parser.is_hidden_input(p: Parser, t: Tag) -> bool {
+    for i in t.from.to_u64()..(t.from + t.count).to_u64() {
+        let a = p.doc.attrs[i]
+        if a.name == ATTR_TYPE {
+            return same_letters(p.doc.text.view_of()[a.from.to_u64()..(a.from + a.len).to_u64()], "hidden")
+        }
+    }
+    false
+}
+
+priv fn Parser.start_in_table(mut p: Parser, t: Tag) -> bool {
+    match t.name {
+        TAG_CAPTION => {
+            p.clear_to(TAG_TABLE, TAG_TABLE, TAG_TABLE)
+            p.mark()
+            let _ = p.insert_html(t)
+            p.mode = .InCaption
+        }
+        TAG_COLGROUP => {
+            p.clear_to(TAG_TABLE, TAG_TABLE, TAG_TABLE)
+            let _ = p.insert_html(t)
+            p.mode = .InColumnGroup
+        }
+        TAG_COL => {
+            p.clear_to(TAG_TABLE, TAG_TABLE, TAG_TABLE)
+            let _ = p.insert_implied(TAG_COLGROUP)
+            p.mode = .InColumnGroup
+            return true
+        }
+        TAG_TBODY | TAG_TFOOT | TAG_THEAD => {
+            p.clear_to(TAG_TABLE, TAG_TABLE, TAG_TABLE)
+            let _ = p.insert_html(t)
+            p.mode = .InTableBody
+        }
+        TAG_TD | TAG_TH | TAG_TR => {
+            p.clear_to(TAG_TABLE, TAG_TABLE, TAG_TABLE)
+            let _ = p.insert_implied(TAG_TBODY)
+            p.mode = .InTableBody
+            return true
+        }
+        TAG_TABLE => {
+            if !p.table_scope(TAG_TABLE) {
+                return false
+            }
+            p.pop_until(TAG_TABLE)
+            p.reset_mode()
+            return true
+        }
+        TAG_STYLE | TAG_SCRIPT | TAG_TEMPLATE => return p.start_in(t, .InHead)
+        TAG_INPUT if p.is_hidden_input(t) => p.insert_void(t)
+        TAG_FORM => {
+            let inside = p.in_template()
+            if p.form == 0 || inside {
+                let n = p.insert_html(t)
+                if !inside {
+                    p.form = n
+                }
+                p.pop()
+            }
+        }
+        _ => {
+            p.foster = true
+            let again = p.start_in(t, .InBody)
+            p.foster = false
+            return again
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- end tags
+
+priv fn Parser.end(mut p: Parser, tag: u32) {
+    p.skip_line_feed = false
+    p.end_table_text()
+    if p.open.len() > 0 {
+        let n = p.adjusted_top()
+        if p.doc.nodes[n.to_u64()].space != .Html && p.foreign_end(tag) {
+            return
+        }
+    }
+    let again = true
+    while again {
+        let mode = p.mode
+        again = p.end_in(tag, mode)
+    }
+}
+
+priv fn Parser.end_in(mut p: Parser, tag: u32, mode: Mode) -> bool {
+    match mode {
+        .Initial => {
+            p.leave_early()
+            return true
+        }
+        .BeforeHtml | .BeforeHead => match tag {
+            TAG_HEAD | TAG_BODY | TAG_HTML | TAG_BR => {
+                p.leave_early()
+                return true
+            }
+            _ => {}
+        }
+        .InHead => match tag {
+            TAG_HEAD => {
+                p.pop()
+                p.mode = .AfterHead
+            }
+            TAG_BODY | TAG_HTML | TAG_BR => {
+                p.leave_early()
+                return true
+            }
+            TAG_TEMPLATE => {
+                if p.has_template() {
+                    p.close_all_implied()
+                    p.pop_until(TAG_TEMPLATE)
+                    p.clear_active()
+                    p.templates.truncate(std.num.max(p.templates.len(), 1) - 1)
+                    p.reset_mode()
+                }
+            }
+            _ => {}
+        }
+        .InHeadNoscript => match tag {
+            TAG_NOSCRIPT => {
+                p.pop()
+                p.mode = .InHead
+            }
+            TAG_BR => {
+                p.leave_early()
+                return true
+            }
+            _ => {}
+        }
+        .AfterHead => match tag {
+            TAG_TEMPLATE => return p.end_in(tag, .InHead)
+            TAG_BODY | TAG_HTML | TAG_BR => {
+                p.leave_early()
+                return true
+            }
+            _ => {}
+        }
+        .InBody => return p.end_in_body(tag)
+        .Text => {
+            p.pop()
+            p.mode = p.before
+        }
+        .InTableText => {}
+        .InTable => match tag {
+            TAG_TABLE => {
+                if p.table_scope(TAG_TABLE) {
+                    p.pop_until(TAG_TABLE)
+                    p.reset_mode()
+                }
+            }
+            TAG_BODY | TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_HTML | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => {}
+            TAG_TEMPLATE => return p.end_in(tag, .InHead)
+            _ => {
+                p.foster = true
+                let again = p.end_in(tag, .InBody)
+                p.foster = false
+                return again
+            }
+        }
+        .InCaption => match tag {
+            TAG_CAPTION => {
+                let _ = p.end_caption()
+            }
+            TAG_TABLE => return p.end_caption()
+            TAG_BODY | TAG_COL | TAG_COLGROUP | TAG_HTML | TAG_TBODY | TAG_TD | TAG_TFOOT | TAG_TH | TAG_THEAD | TAG_TR => {}
+            _ => return p.end_in(tag, .InBody)
+        }
+        .InColumnGroup => match tag {
+            TAG_COL => {}
+            TAG_TEMPLATE => return p.end_in(tag, .InHead)
+            _ => {
+                if p.top_is(TAG_COLGROUP) {
+                    p.pop()
+                    p.mode = .InTable
+                    return tag != TAG_COLGROUP
+                }
+            }
+        }
+        .InTableBody => match tag {
+            TAG_TBODY | TAG_TFOOT | TAG_THEAD => {
+                if p.table_scope(tag) {
+                    p.clear_to(TAG_TBODY, TAG_TFOOT, TAG_THEAD)
+                    p.pop()
+                    p.mode = .InTable
+                }
+            }
+            TAG_TABLE => return p.end_table_body()
+            TAG_BODY | TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_HTML | TAG_TD | TAG_TH | TAG_TR => {}
+            _ => return p.end_in(tag, .InTable)
+        }
+        .InRow => match tag {
+            TAG_TR => {
+                let _ = p.end_row()
+            }
+            TAG_TABLE => return p.end_row()
+            TAG_TBODY | TAG_TFOOT | TAG_THEAD => return p.table_scope(tag) && p.end_row()
+            TAG_BODY | TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_HTML | TAG_TD | TAG_TH => {}
+            _ => return p.end_in(tag, .InTable)
+        }
+        .InCell => match tag {
+            TAG_TD | TAG_TH => {
+                if p.table_scope(tag) {
+                    p.close_implied(0)
+                    p.pop_until(tag)
+                    p.clear_active()
+                    p.mode = .InRow
+                }
+            }
+            TAG_BODY | TAG_CAPTION | TAG_COL | TAG_COLGROUP | TAG_HTML => {}
+            TAG_TABLE | TAG_TBODY | TAG_TFOOT | TAG_THEAD | TAG_TR => {
+                if p.table_scope(tag) && (p.table_scope(TAG_TD) || p.table_scope(TAG_TH)) {
+                    p.close_cell()
+                    return true
+                }
+            }
+            _ => return p.end_in(tag, .InBody)
+        }
+        .InTemplate => {
+            if tag == TAG_TEMPLATE {
+                return p.end_in(tag, .InHead)
+            }
+        }
+        .AfterBody => {
+            if tag != TAG_HTML {
+                p.mode = .InBody
+                return true
+            }
+            if p.context == 0 {
+                p.mode = .AfterAfterBody
+            }
+        }
+        .AfterAfterBody => {
+            p.mode = .InBody
+            return true
+        }
+        .InFrameset => {
+            if tag == TAG_FRAMESET && p.open.len() > 1 {
+                p.pop()
+                if p.context == 0 && !p.top_is(TAG_FRAMESET) {
+                    p.mode = .AfterFrameset
+                }
+            }
+        }
+        .AfterFrameset => {
+            if tag == TAG_HTML {
+                p.mode = .AfterAfterFrameset
+            }
+        }
+        .AfterAfterFrameset => {}
+    }
+    false
+}
+
+priv fn Parser.end_caption(mut p: Parser) -> bool {
+    if !p.table_scope(TAG_CAPTION) {
+        return false
+    }
+    p.close_implied(0)
+    p.pop_until(TAG_CAPTION)
+    p.clear_active()
+    p.mode = .InTable
+    true
+}
+
+priv fn Parser.end_table_body(mut p: Parser) -> bool {
+    if !p.table_scope(TAG_TBODY) && !p.table_scope(TAG_THEAD) && !p.table_scope(TAG_TFOOT) {
+        return false
+    }
+    p.clear_to(TAG_TBODY, TAG_TFOOT, TAG_THEAD)
+    p.pop()
+    p.mode = .InTable
+    true
+}
+
+priv fn Parser.end_row(mut p: Parser) -> bool {
+    if !p.table_scope(TAG_TR) {
+        return false
+    }
+    p.clear_to(TAG_TR, TAG_TR, TAG_TR)
+    p.pop()
+    p.mode = .InTableBody
+    true
+}
+
+priv fn Parser.close_cell(mut p: Parser) {
+    p.close_implied(0)
+    while p.open.len() > 1 {
+        let done = p.top_is(TAG_TD) || p.top_is(TAG_TH)
+        p.pop()
+        if done {
+            break
+        }
+    }
+    p.clear_active()
+    p.mode = .InRow
+}
+
+/// An end tag with no rule of its own.
+priv fn Parser.end_other(mut p: Parser, tag: u32) {
+    let i = p.open.len()
+    while i > 1 {
+        i -= 1
+        let n = p.open[i]
+        if p.is(n, tag) {
+            p.close_implied(tag)
+            p.open.truncate(std.num.min(i, p.open.len()))
+            return
+        }
+        if p.kind(n) & SPECIAL != 0 {
+            return
+        }
+    }
+}
+
+priv fn Parser.end_in_body(mut p: Parser, tag: u32) -> bool {
+    match tag {
+        TAG_TEMPLATE => return p.end_in(tag, .InHead)
+        TAG_BODY | TAG_HTML => {
+            if p.scope(TAG_BODY) {
+                p.mode = .AfterBody
+                return tag == TAG_HTML
+            }
+        }
+        TAG_ADDRESS | TAG_ARTICLE | TAG_ASIDE | TAG_BLOCKQUOTE | TAG_BUTTON | TAG_CENTER | TAG_DETAILS | TAG_DIALOG | TAG_DIR | TAG_DIV | TAG_DL | TAG_FIELDSET | TAG_FIGCAPTION | TAG_FIGURE | TAG_FOOTER | TAG_HEADER | TAG_HGROUP | TAG_LISTING | TAG_MAIN | TAG_MENU | TAG_NAV | TAG_OL | TAG_PRE | TAG_SEARCH | TAG_SECTION | TAG_SELECT | TAG_SUMMARY | TAG_UL => {
+            if p.scope(tag) {
+                p.close_implied(0)
+                p.pop_until(tag)
+            }
+        }
+        TAG_FORM => {
+            if p.in_template() {
+                if p.scope(TAG_FORM) {
+                    p.close_implied(0)
+                    p.pop_until(TAG_FORM)
+                }
+                return false
+            }
+            let n = p.form
+            p.form = 0
+            if n == 0 {
+                return false
+            }
+            // in scope itself, not another form
+            let i = p.open.len()
+            while i > 0 {
+                i -= 1
+                if p.open[i] == n {
+                    p.close_implied(0)
+                    p.close(n)
+                    return false
+                }
+                if p.kind(p.open[i]) & SCOPE != 0 {
+                    return false
+                }
+            }
+        }
+        TAG_P => {
+            if !p.button_scope(TAG_P) {
+                let _ = p.insert_implied(TAG_P)
+            }
+            p.close_p()
+        }
+        TAG_LI => {
+            if p.in_scope(TAG_LI, TAG_OL, TAG_UL) {
+                p.close_implied(TAG_LI)
+                p.pop_until(TAG_LI)
+            }
+        }
+        TAG_DD | TAG_DT => {
+            if p.scope(tag) {
+                p.close_implied(tag)
+                p.pop_until(tag)
+            }
+        }
+        TAG_H1 | TAG_H2 | TAG_H3 | TAG_H4 | TAG_H5 | TAG_H6 => {
+            let i = p.open.len()
+            while i > 1 {
+                i -= 1
+                if p.is_heading(p.open[i]) {
+                    p.open.truncate(i)
+                    return false
+                }
+                if p.kind(p.open[i]) & SCOPE != 0 {
+                    return false
+                }
+            }
+        }
+        TAG_A | TAG_B | TAG_BIG | TAG_CODE | TAG_EM | TAG_FONT | TAG_I | TAG_NOBR | TAG_S | TAG_SMALL | TAG_STRIKE | TAG_STRONG | TAG_TT | TAG_U => {
+            if p.adopt(tag) {
+                p.end_other(tag)
+            }
+        }
+        TAG_APPLET | TAG_MARQUEE | TAG_OBJECT => {
+            if p.scope(tag) {
+                p.close_implied(0)
+                p.pop_until(tag)
+                p.clear_active()
+            }
+        }
+        TAG_BR => {
+            p.reopen()
+            p.insert_void(Tag { name: TAG_BR, from: p.doc.attrs.len().to_u32() })
+            p.frameset_ok = false
+        }
+        _ => p.end_other(tag)
+    }
+    false
+}
+
+/// The mode that the open elements call for.
+priv fn Parser.reset_mode(mut p: Parser) {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let last = i == 0
+        let n = if last && p.context != 0 { p.context } else { p.open[i] }
+        let node = p.doc.nodes[n.to_u64()]
+        if node.space == .Html {
+            let mode: Option<Mode> = match node.tag {
+                TAG_TD | TAG_TH if !last => .Some(.InCell)
+                TAG_TR => .Some(.InRow)
+                TAG_TBODY | TAG_THEAD | TAG_TFOOT => .Some(.InTableBody)
+                TAG_CAPTION => .Some(.InCaption)
+                TAG_COLGROUP => .Some(.InColumnGroup)
+                TAG_TABLE => .Some(.InTable)
+                TAG_TEMPLATE => .Some(if p.templates.len() > 0 { p.templates[p.templates.len() - 1] } else { .InBody })
+                TAG_HEAD if !last => .Some(.InHead)
+                TAG_BODY => .Some(.InBody)
+                TAG_FRAMESET => .Some(.InFrameset)
+                TAG_HTML => .Some(if p.head == 0 { .BeforeHead } else { .AfterHead })
+                _ => .None
+            }
+            if mode is .Some(m) {
+                p.mode = m
+                return
+            }
+        }
+    }
+    p.mode = .InBody
+}
+
+// ---------------------------------------------------------------- SVG and MathML
+
+const SVG_TAGS: [str; 37] = [
+    "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform", "clipPath", "feBlend",
+    "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap",
+    "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge",
+    "feMergeNode", "feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence",
+    "foreignObject", "glyphRef", "linearGradient", "radialGradient", "textPath",
+]
+
+const SVG_ATTRS: [str; 58] = [
+    "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "diffuseConstant", "edgeMode",
+    "filterUnits", "glyphRef", "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines",
+    "keyTimes", "lengthAdjust", "limitingConeAngle", "markerHeight", "markerUnits", "markerWidth", "maskContentUnits", "maskUnits",
+    "numOctaves", "pathLength", "patternContentUnits", "patternTransform", "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ",
+    "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY", "repeatCount", "repeatDur", "requiredExtensions",
+    "requiredFeatures", "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles",
+    "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget", "xChannelSelector",
+    "yChannelSelector", "zoomAndPan",
+]
+
+/// The name with its capitals, found once for each name: 1 past the atom is kept for tags and attributes apart.
+priv fn Parser.with_capitals(mut p: Parser, atom: u32, attribute: bool) -> u32 {
+    let slot = 2 * atom.to_u64() + if attribute { 1 } else { 0 }
+    while p.capitals.len() <= slot {
+        p.capitals.push(0)
+    }
+    if p.capitals[slot] == 0 {
+        let found = atom
+        let name = p.doc.atoms.name(atom).to_vec()
+        if attribute {
+            for i in 0..SVG_ATTRS.len() {
+                if same_letters(name, SVG_ATTRS[i]) {
+                    found = p.doc.atoms.add(SVG_ATTRS[i])
+                }
+            }
+        } else {
+            for i in 0..SVG_TAGS.len() {
+                if same_letters(name, SVG_TAGS[i]) {
+                    found = p.doc.atoms.add(SVG_TAGS[i])
+                }
+            }
+        }
+        p.capitals[slot] = found
+    }
+    p.capitals[slot]
+}
+
+priv fn Parser.insert_foreign(mut p: Parser, t: Tag, space: Space) {
+    let tag = t
+    for i in t.from.to_u64()..(t.from + t.count).to_u64() {
+        let name = p.doc.attrs[i].name
+        if space == .Svg {
+            p.doc.attrs[i].name = p.with_capitals(name, true)
+        } else if p.doc.atoms.name(name).eq("definitionurl") {
+            p.doc.attrs[i].name = p.doc.atoms.add("definitionURL")
+        }
+    }
+    let _ = p.insert(tag, space)
+    if t.closed {
+        p.pop()
+    }
+}
+
+/// A start tag inside SVG or MathML. False when it is HTML that closes them.
+priv fn Parser.foreign_start(mut p: Parser, t: Tag) -> bool {
+    let out = match t.name {
+        TAG_B | TAG_BIG | TAG_BLOCKQUOTE | TAG_BODY | TAG_BR | TAG_CENTER | TAG_CODE | TAG_DD | TAG_DIV | TAG_DL | TAG_DT | TAG_EM | TAG_EMBED => true
+        TAG_H1 | TAG_H2 | TAG_H3 | TAG_H4 | TAG_H5 | TAG_H6 | TAG_HEAD | TAG_HR | TAG_I | TAG_IMG | TAG_LI | TAG_LISTING | TAG_MENU | TAG_META => true
+        TAG_NOBR | TAG_OL | TAG_P | TAG_PRE | TAG_RUBY | TAG_S | TAG_SMALL | TAG_SPAN | TAG_STRONG | TAG_STRIKE | TAG_SUB | TAG_SUP | TAG_TABLE | TAG_TT | TAG_U | TAG_UL | TAG_VAR => true
+        TAG_FONT => p.has_font_attribute(t)
+        _ => false
+    }
+    if out {
+        p.leave_foreign()
+        return false
+    }
+    let space = p.doc.nodes[p.adjusted_top().to_u64()].space
+    p.insert_foreign(if space == .Svg { Tag { name: p.with_capitals(t.name, false), ..t } } else { t }, space)
+    true
+}
+
+priv fn Parser.has_font_attribute(p: Parser, t: Tag) -> bool {
+    for i in t.from.to_u64()..(t.from + t.count).to_u64() {
+        let name = p.doc.attrs[i].name
+        if name == ATTR_COLOR || name == ATTR_FACE || name == ATTR_SIZE {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Parser.leave_foreign(mut p: Parser) {
+    while p.open.len() > 1 {
+        let n = p.top()
+        if p.doc.nodes[n.to_u64()].space == .Html || p.math_text(n) || p.html_inside(n) {
+            return
+        }
+        p.pop()
+    }
+}
+
+/// An end tag inside SVG or MathML; false when the rules for HTML are to deal with it.
+priv fn Parser.foreign_end(mut p: Parser, tag: u32) -> bool {
+    if tag == TAG_BR || tag == TAG_P {
+        p.leave_foreign()
+        return false
+    }
+    let i = p.open.len()
+    while i > 1 {
+        i -= 1
+        let node = p.doc.nodes[p.open[i].to_u64()]
+        if node.space == .Html {
+            return false
+        }
+        if node.tag == tag || same_letters(p.doc.atoms.name(node.tag), p.doc.atoms.name(tag)) {
+            p.open.truncate(i)
+            return true
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- comments, DOCTYPE, the end
+
+priv fn Parser.comment(mut p: Parser, text: [u8], target: u32) {
+    p.skip_line_feed = false
+    p.end_table_text()
+    let at: Option<u32> = match p.mode {
+        .Initial | .BeforeHtml | .AfterAfterBody | .AfterAfterFrameset => .Some(0)
+        .AfterBody => .Some(p.open[0])
+        _ => .None
+    }
+    p.insert_comment(text, target, at)
+}
+
+const QUIRKY: [str; 55] = [
+    "+//silmaril//dtd html pro v0r11 19970101//", "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//", "-//ietf//dtd html 2.0 level 1//", "-//ietf//dtd html 2.0 level 2//",
+    "-//ietf//dtd html 2.0 strict level 1//", "-//ietf//dtd html 2.0 strict level 2//", "-//ietf//dtd html 2.0 strict//",
+    "-//ietf//dtd html 2.0//", "-//ietf//dtd html 2.1e//", "-//ietf//dtd html 3.0//", "-//ietf//dtd html 3.2 final//",
+    "-//ietf//dtd html 3.2//", "-//ietf//dtd html 3//", "-//ietf//dtd html level 0//", "-//ietf//dtd html level 1//",
+    "-//ietf//dtd html level 2//", "-//ietf//dtd html level 3//", "-//ietf//dtd html strict level 0//",
+    "-//ietf//dtd html strict level 1//", "-//ietf//dtd html strict level 2//", "-//ietf//dtd html strict level 3//",
+    "-//ietf//dtd html strict//", "-//ietf//dtd html//", "-//metrius//dtd metrius presentational//",
+    "-//microsoft//dtd internet explorer 2.0 html strict//", "-//microsoft//dtd internet explorer 2.0 html//",
+    "-//microsoft//dtd internet explorer 2.0 tables//", "-//microsoft//dtd internet explorer 3.0 html strict//",
+    "-//microsoft//dtd internet explorer 3.0 html//", "-//microsoft//dtd internet explorer 3.0 tables//",
+    "-//netscape comm. corp.//dtd html//", "-//netscape comm. corp.//dtd strict html//", "-//o'reilly and associates//dtd html 2.0//",
+    "-//o'reilly and associates//dtd html extended 1.0//", "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+    "-//sq//dtd html 2.0 hotmetal + extensions//", "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//", "-//spyglass//dtd html 2.0 extended//",
+    "-//sun microsystems corp.//dtd hotjava html//", "-//sun microsystems corp.//dtd hotjava strict html//",
+    "-//w3c//dtd html 3 1995-03-24//", "-//w3c//dtd html 3.2 draft//", "-//w3c//dtd html 3.2 final//", "-//w3c//dtd html 3.2//",
+    "-//w3c//dtd html 3.2s draft//", "-//w3c//dtd html 4.0 frameset//", "-//w3c//dtd html 4.0 transitional//",
+    "-//w3c//dtd html experimental 19960712//", "-//w3c//dtd html experimental 970421//", "-//w3c//dtd w3 html//",
+    "-//w3o//dtd w3 html 3.0//", "-//webtechs//dtd mozilla html 2.0//", "-//webtechs//dtd mozilla html//",
+]
+
+priv fn Parser.doctype(mut p: Parser, name: [u8], open_id: Option<Vec<u8>>, system: Option<Vec<u8>>, broken: bool) {
+    p.skip_line_feed = false
+    p.end_table_text()
+    if p.mode != .Initial {
+        return
+    }
+    let from = p.doc.attrs.len().to_u32()
+    let public: Vec<u8> = open_id ?? []
+    let private: Vec<u8> = system ?? []
+    let at = p.doc.text.len().to_u32()
+    p.doc.text.push_bytes(public)
+    p.doc.attrs.push(Attr { name: 1, from: at, len: public.len().to_u32() })
+    p.doc.text.push_bytes(private)
+    p.doc.attrs.push(Attr { name: 2, from: at + public.len().to_u32(), len: private.len().to_u32() })
+    p.used = true
+    let tag = p.doc.atoms.add(name)
+    let n = p.doc.nodes.len().to_u32()
+    p.doc.nodes.push(Node { kind: .Doctype, tag, a: from, b: 2, line: p.line })
+    p.link(n, 0, 0)
+    let html_401 = starts_with_letters(public, "-//w3c//dtd html 4.01 frameset//") || starts_with_letters(public, "-//w3c//dtd html 4.01 transitional//")
+    let quirks = broken || !name.eq("html") || same_letters(public, "-//w3o//dtd w3 html strict 3.0//en//") || same_letters(public, "-/w3c/dtd html 4.0 transitional/en") || same_letters(public, "html") || same_letters(private, "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd") || html_401 && private.len() == 0
+    if !quirks && public.len() > 0 {
+        for q in QUIRKY {
+            quirks = quirks || starts_with_letters(public, q)
+        }
+    }
+    p.doc.quirks = quirks
+    p.doc.limited_quirks = !quirks && (html_401 || starts_with_letters(public, "-//w3c//dtd xhtml 1.0 frameset//") || starts_with_letters(public, "-//w3c//dtd xhtml 1.0 transitional//"))
+    p.mode = .BeforeHtml
+}
+
+priv fn Parser.finish(mut p: Parser) {
+    p.end_table_text()
+    while p.mode != .InFrameset && p.mode != .AfterFrameset && p.mode != .AfterAfterFrameset {
+        match p.mode {
+            .Initial | .BeforeHtml | .BeforeHead | .InHead | .InHeadNoscript | .AfterHead => p.leave_early()
+            .Text => {
+                p.pop()
+                p.mode = p.before
+            }
+            _ => {
+                if p.templates.len() == 0 || !p.has_template() {
+                    return
+                }
+                p.pop_until(TAG_TEMPLATE)
+                p.clear_active()
+                p.templates.truncate(p.templates.len() - 1)
+                p.reset_mode()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the tokenizer
+
+/// Appends `text`, with a replacement character for each NUL.
+priv fn push_without_nul(mut out: Vec<u8>, text: [u8]) {
+    let from: u64 = 0
+    while from < text.len() {
+        let zero = std.bytes.find_byte(text, from, text.len(), 0)
+        out.push_bytes(text[from..zero])
+        if zero < text.len() {
+            out.push_str("\u{fffd}")
+        }
+        from = zero + 1
+    }
+}
+
+/// Reads the attributes of a tag from `at` on, up to and with its `>`. Returns the place after it, or none when the file ends before.
+priv fn Parser.attributes(mut p: Parser, d: [u8], at: u64, mut t: Tag, mut name: Vec<u8>) -> Option<u64> {
+    let i = at
+    t.from = p.doc.attrs.len().to_u32()
+    while true {
+        while i < d.len() && (is_blank(d[i]) || d[i] == '/') {
+            if d[i] == '/' && i + 1 < d.len() && d[i + 1] == '>' {
+                t.closed = true
+                return .Some(i + 2)
+            }
+            i += 1
+        }
+        if i >= d.len() {
+            return .None
+        }
+        if d[i] == '>' {
+            return .Some(i + 1)
+        }
+        name.clear()
+        let first = true
+        while i < d.len() && !is_blank(d[i]) && d[i] != '/' && d[i] != '>' && (d[i] != '=' || first) {
+            if d[i] == 0 {
+                name.push_str("\u{fffd}")
+            } else {
+                name.push(lower(d[i]))
+            }
+            first = false
+            i += 1
+        }
+        while i < d.len() && is_blank(d[i]) {
+            i += 1
+        }
+        let from = p.doc.text.len()
+        if i < d.len() && d[i] == '=' {
+            i += 1
+            while i < d.len() && is_blank(d[i]) {
+                i += 1
+            }
+            if i >= d.len() {
+                return .None
+            }
+            if d[i] == '"' || d[i] == '\'' {
+                let end = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+                if end == d.len() {
+                    return .None
+                }
+                push_value(d[i + 1..end], mut p.doc.text)
+                i = end + 1
+            } else if d[i] != '>' {
+                let end = i
+                while end < d.len() && !is_blank(d[end]) && d[end] != '>' {
+                    end += 1
+                }
+                push_value(d[i..end], mut p.doc.text)
+                i = end
+            }
+        }
+        let atom = p.doc.atoms.add(name)
+        let known = false
+        for k in t.from.to_u64()..p.doc.attrs.len() {
+            known = known || p.doc.attrs[k].name == atom
+        }
+        // more attributes than any page has would make the search for the first of a name slow
+        if known || t.count >= MOST_ATTRIBUTES {
+            p.doc.text.truncate(from)
+        } else {
+            p.doc.attrs.push(Attr { name: atom, from: from.to_u32(), len: (p.doc.text.len() - from).to_u32() })
+            t.count += 1
+        }
+    }
+    .None
+}
+
+const MOST_ATTRIBUTES: u32 = 1000
+
+/// The value of an attribute with its character references resolved.
+priv fn push_value(v: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0
+    while i < v.len() {
+        let stop = std.bytes.find_byte2(v, i, v.len(), '&', 0)
+        out.push_bytes(v[i..stop])
+        i = stop
+        if i < v.len() {
+            if v[i] == 0 {
+                out.push_str("\u{fffd}")
+                i += 1
+            } else {
+                i = push_reference(v, i, true, mut out)
+            }
+        }
+    }
+}
+
+/// `<!DOCTYPE` was read; returns the place after its end.
+priv fn Parser.read_doctype(mut p: Parser, d: [u8], at: u64) -> u64 {
+    let i = at
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    let name: Vec<u8> = []
+    while i < d.len() && !is_blank(d[i]) && d[i] != '>' {
+        if d[i] == 0 {
+            name.push_str("\u{fffd}")
+        } else {
+            name.push(lower(d[i]))
+        }
+        i += 1
+    }
+    let broken = name.len() == 0 || i >= d.len()
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    let open_id: Option<Vec<u8>> = .None
+    let system: Option<Vec<u8>> = .None
+    let rest = d[i..]
+    let public = starts_with_letters(rest, "public")
+    if public || starts_with_letters(rest, "system") {
+        i += 6
+        // one or two quoted strings; anything wrong makes the page quirky
+        let first = read_quoted(d, mut i, mut broken)
+        if public {
+            open_id = first
+            if !broken {
+                let k = i
+                while k < d.len() && is_blank(d[k]) {
+                    k += 1
+                }
+                if k < d.len() && d[k] != '>' {
+                    system = read_quoted(d, mut i, mut broken)
+                }
+            }
+        } else {
+            system = first
+        }
+    } else if i < d.len() && d[i] != '>' {
+        broken = true
+    }
+    let end = std.bytes.find_byte(d, i, d.len(), '>')
+    // the file ends inside it
+    broken = broken || end == d.len()
+    p.doctype(name, open_id, system, broken)
+    std.num.min(end + 1, d.len())
+}
+
+priv fn read_quoted(d: [u8], mut i: u64, mut broken: bool) -> Option<Vec<u8>> {
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    if i >= d.len() || d[i] != '"' && d[i] != '\'' {
+        broken = true
+        return .None
+    }
+    let quote = d[i]
+    let from = i + 1
+    i = from
+    while i < d.len() && d[i] != quote && d[i] != '>' {
+        i += 1
+    }
+    let out: Vec<u8> = []
+    push_without_nul(mut out, d[from..i])
+    if i < d.len() && d[i] == quote {
+        i += 1
+    } else {
+        broken = true
+    }
+    .Some(out)
+}
+
+/// The end of the comment whose text begins at `at`: where its text ends, and the place after the comment.
+priv fn comment_end(d: [u8], at: u64) -> (u64, u64) {
+    // `<!-->` and `<!--->`
+    if at < d.len() && d[at] == '>' {
+        return (at, at + 1)
+    }
+    if at + 1 < d.len() && d[at] == '-' && d[at + 1] == '>' {
+        return (at, at + 2)
+    }
+    let i = at
+    while i < d.len() {
+        i = std.bytes.find(d, i, d.len(), "--")
+        if i + 2 < d.len() && d[i + 2] == '>' {
+            return (i, i + 3)
+        }
+        if i + 3 < d.len() && d[i + 2] == '!' && d[i + 3] == '>' {
+            return (i, i + 4)
+        }
+        if i < d.len() {
+            i += 1
+        }
+    }
+    // dashes at the end of the file belong to the end that never came
+    let to = d.len()
+    if to >= at + 3 && d[to - 1] == '!' && d[to - 2] == '-' && d[to - 3] == '-' {
+        to -= 3
+    } else if to >= at + 2 && d[to - 1] == '-' && d[to - 2] == '-' {
+        to -= 2
+    } else if to >= at + 1 && d[to - 1] == '-' {
+        to -= 1
+    }
+    (to, d.len())
+}
+
+/// `<?` was read: a processing instruction, or a comment when it is not a good one. Returns the place after it.
+priv fn Parser.read_instruction(mut p: Parser, d: [u8], at: u64) -> u64 {
+    let i = at
+    if i >= d.len() {
+        return i
+    }
+    if is_letter(d[i]) || d[i] == '_' {
+        while i < d.len() && (is_letter(d[i]) || is_figure(d[i]) || d[i] == '-' || d[i] == '_') {
+            i += 1
+        }
+        if i >= d.len() {
+            return i
+        }
+        let target = d[at..i]
+        if (is_blank(d[i]) || d[i] == '?' || d[i] == '>') && !same_letters(target, "xml") && !same_letters(target, "xml-stylesheet") {
+            while i < d.len() && is_blank(d[i]) {
+                i += 1
+            }
+            let end = std.bytes.find_byte(d, i, d.len(), '>')
+            if end == d.len() {
+                return end
+            }
+            let to = if end > i && d[end - 1] == '?' { end - 1 } else { end }
+            let atom = p.doc.atoms.add(target)
+            p.comment(d[i..to], atom)
+            return end + 1
+        }
+    }
+    p.bogus_comment(d, at - 1)
+}
+
+priv fn Parser.bogus_comment(mut p: Parser, d: [u8], at: u64) -> u64 {
+    let end = std.bytes.find_byte(d, at, d.len(), '>')
+    let text: Vec<u8> = []
+    push_without_nul(mut text, d[at..end])
+    p.comment(text, 0)
+    std.num.min(end + 1, d.len())
+}
+
+/// Text with character references, `from..to` of the file.
+priv fn Parser.escapable_text(mut p: Parser, d: [u8], from: u64, to: u64, mut spare: Vec<u8>) {
+    let i = from
+    while i < to {
+        let stop = std.bytes.find_byte(d, i, to, '&')
+        if stop > i {
+            p.text(d[i..stop])
+        }
+        i = stop
+        if i < to {
+            spare.clear()
+            // several in a row go together
+            while i < to && d[i] == '&' {
+                i = push_reference(d[0..to], i, false, mut spare)
+            }
+            p.text(spare)
+        }
+    }
+}
+
+priv fn Parser.run(mut p: Parser, d: [u8]) {
+    let i: u64 = 0
+    let name: Vec<u8> = []
+    // lines are counted up to `counted` only
+    let counted: u64 = 0
+    while i < d.len() {
+        if p.reading != .Markup {
+            let tag = p.doc.atoms.name(p.raw_tag).to_vec()
+            let end = match p.reading {
+                .Plain => d.len()
+                // inside a fragment no end tag belongs to the raw text
+                _ if p.raw_tag == 0 => d.len()
+                .Script => script_end(d, i)
+                _ => raw_end(d, i, tag)
+            }
+            if p.reading == .Escapable {
+                name.clear()
+                if std.bytes.find_byte(d, i, end, 0) < end {
+                    let clean: Vec<u8> = []
+                    push_without_nul(mut clean, d[i..end])
+                    p.escapable_text(clean, 0, clean.len(), mut name)
+                } else {
+                    p.escapable_text(d, i, end, mut name)
+                }
+            } else {
+                let clean: Vec<u8> = []
+                push_without_nul(mut clean, d[i..end])
+                p.text(clean)
+            }
+            p.reading = .Markup
+            i = end
+            if i >= d.len() {
+                break
+            }
+        }
+        if d[i] != '<' {
+            let end = std.bytes.find_byte(d, i, d.len(), '<')
+            p.escapable_text(d, i, end, mut name)
+            i = end
+            continue
+        }
+        p.line += std.bytes.count_byte(d[counted..i], '\n').to_u32()
+        counted = i
+        let next: u8 = if i + 1 < d.len() { d[i + 1] } else { 0 }
+        if is_letter(next) || next == '/' && i + 2 < d.len() && is_letter(d[i + 2]) {
+            let end_tag = next == '/'
+            let k = if end_tag { i + 2 } else { i + 1 }
+            name.clear()
+            while k < d.len() && !is_blank(d[k]) && d[k] != '/' && d[k] != '>' {
+                if d[k] == 0 {
+                    name.push_str("\u{fffd}")
+                } else {
+                    name.push(lower(d[k]))
+                }
+                k += 1
+            }
+            let t = Tag { name: p.doc.atoms.add(name) }
+            let text_before = p.doc.text.len()
+            let attrs_before = p.doc.attrs.len()
+            if p.attributes(d, k, mut t, mut name) is .Some(after) {
+                p.used = false
+                if end_tag {
+                    p.doc.text.truncate(text_before)
+                    p.doc.attrs.truncate(attrs_before)
+                    p.end(t.name)
+                } else {
+                    let text_after = p.doc.text.len()
+                    p.start(t)
+                    if !p.used && p.doc.text.len() == text_after {
+                        p.doc.text.truncate(text_before)
+                        p.doc.attrs.truncate(attrs_before)
+                    }
+                }
+                i = after
+            } else {
+                // the file ends inside the tag, which is then no tag at all
+                p.doc.text.truncate(text_before)
+                p.doc.attrs.truncate(attrs_before)
+                i = d.len()
+            }
+        } else if next == '!' {
+            let rest = d[i + 2..]
+            if rest.len() >= 2 && rest[0] == '-' && rest[1] == '-' {
+                let end = comment_end(d, i + 4)
+                let text: Vec<u8> = []
+                push_without_nul(mut text, d[i + 4..end.0])
+                p.comment(text, 0)
+                i = end.1
+            } else if starts_with_letters(rest, "doctype") {
+                i = p.read_doctype(d, i + 9)
+            } else if rest.len() >= 7 && rest[0..7].eq("[CDATA[") && p.open.len() > 0 && p.doc.nodes[p.adjusted_top().to_u64()].space != .Html {
+                let end = std.bytes.find(d, i + 9, d.len(), "]]>")
+                p.text(d[i + 9..end])
+                i = std.num.min(end + 3, d.len())
+            } else {
+                i = p.bogus_comment(d, i + 2)
+            }
+        } else if next == '?' {
+            i = p.read_instruction(d, i + 2)
+        } else if next == '/' && i + 2 < d.len() {
+            // `</>` is nothing, `</ ...>` a comment
+            i = if d[i + 2] == '>' { i + 3 } else { p.bogus_comment(d, i + 2) }
+        } else {
+            let to = if next == '/' { i + 2 } else { i + 1 }
+            p.text(d[i..to])
+            i = to
+        }
+    }
+}
+
+/// Parses a page. `text` is UTF-8 with line feeds only, as `decode_text` gives it. With `scripting`, `<noscript>` is hidden, as in
+/// a browser that runs scripts.
+pub fn parse_html(text: [u8], scripting: bool) -> Doc {
+    let p = Parser { doc: Doc.new(), scripting, copies: SPARE_COPIES + text.len(), moved: Map.new() }
+    // text and attributes never take more room than the file, but for a few references
+    p.doc.text.reserve(text.len())
+    p.run(text)
+    p.finish()
+    let Parser { doc, .. } = move p
+    doc
+}
+
+/// Parses what stands inside an element, as `innerHTML` does; the nodes are the children of the first child of the document.
+/// Only the tests need it.
+pub fn parse_fragment(text: [u8], tag: str, space: Space, scripting: bool) -> Doc {
+    let p = Parser { doc: Doc.new(), scripting, copies: SPARE_COPIES + text.len(), moved: Map.new() }
+    let atom = p.doc.atoms.add(tag)
+    let context = p.make(Tag { name: atom }, space)
+    p.context = context
+    let _ = p.insert_root(Tag { name: TAG_HTML, from: p.doc.attrs.len().to_u32() })
+    if space == .Html {
+        match atom {
+            TAG_TITLE | TAG_TEXTAREA => p.reading = .Escapable
+            TAG_STYLE | TAG_XMP | TAG_IFRAME | TAG_NOEMBED | TAG_NOFRAMES => p.reading = .Raw
+            TAG_NOSCRIPT if scripting => p.reading = .Raw
+            TAG_SCRIPT => p.reading = .Script
+            TAG_PLAINTEXT => p.reading = .Plain
+            _ => {}
+        }
+        if atom == TAG_TEMPLATE {
+            p.templates.push(.InTemplate)
+        }
+        if atom == TAG_FORM {
+            p.form = context
+        }
+    }
+    p.reset_mode()
+    p.run(text)
+    p.finish()
+    let Parser { doc, .. } = move p
+    doc
+}

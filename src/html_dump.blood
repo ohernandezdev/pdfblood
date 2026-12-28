@@ -1,0 +1,127 @@
+// Prints the tree of a page in the form of the public parser tests. Not part of the command: `blood build pdfblood.htmltree.main`.
+namespace pdfblood.html
+
+priv fn begin(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_str("| ")
+    for _ in 0..depth {
+        out.push_str("  ")
+    }
+}
+
+pub fn dump_node(d: Doc, n: u32, depth: u64, mut out: std.bytes.Bytes) {
+    let node = d.nodes[n.to_u64()]
+    let text: [u8] = d.text.view_of()
+    begin(mut out, depth)
+    match node.kind {
+        .Text => {
+            out.push_byte('"')
+            out.push_bytes(d.text_of(n))
+            out.push_str("\"\n")
+        }
+        .Comment => {
+            let body = text[node.a.to_u64()..(node.a + node.b).to_u64()]
+            if node.tag == 0 {
+                out.push_str("<!-- ")
+                out.push_bytes(body)
+                out.push_str(" -->\n")
+            } else {
+                out.push_str("<?")
+                out.push_bytes(d.atoms.name(node.tag))
+                out.push_byte(' ')
+                out.push_bytes(body)
+                out.push_str("?>\n")
+            }
+        }
+        .Doctype => {
+            out.push_str("<!DOCTYPE ")
+            out.push_bytes(d.atoms.name(node.tag))
+            let a = d.attrs[node.a.to_u64()]
+            let b = d.attrs[node.a.to_u64() + 1]
+            if a.len > 0 || b.len > 0 {
+                for x in [a, b] {
+                    out.push_str(" \"")
+                    out.push_bytes(text[x.from.to_u64()..(x.from + x.len).to_u64()])
+                    out.push_byte('"')
+                }
+            }
+            out.push_str(">\n")
+        }
+        .Element => {
+            out.push_str(match node.space {
+                .Html => "<"
+                .Svg => "<svg "
+                .MathMl => "<math "
+            })
+            out.push_bytes(d.atoms.name(node.tag))
+            out.push_str(">\n")
+            let lines: Vec<str> = []
+            for i in node.a.to_u64()..(node.a + node.b).to_u64() {
+                let a = d.attrs[i]
+                let name = std.text.from_utf8_lossy(d.atoms.name(a.name))
+                if node.space != .Html && (name.starts_with("xlink:") || name == "xml:lang" || name == "xml:space" || name == "xmlns:xlink") {
+                    name = name.replace(":", " ")
+                }
+                lines.push("$name=\"${std.text.from_utf8_lossy(text[a.from.to_u64()..(a.from + a.len).to_u64()])}\"\n")
+            }
+            lines.sort()
+            for l in lines {
+                begin(mut out, depth + 1)
+                out.push_str(l)
+            }
+        }
+        .Document => {}
+    }
+    let below = depth + 1
+    if node.kind == .Element && node.tag == TAG_TEMPLATE && node.space == .Html {
+        begin(mut out, below)
+        out.push_str("content\n")
+        below += 1
+    }
+    let child = node.first
+    while child != 0 {
+        dump_node(d, child, below, mut out)
+        child = d.nodes[child.to_u64()].next
+    }
+}
+
+namespace pdfblood.htmltree
+
+/// Arguments: `scripts` or `no-scripts`, and for a fragment the tag it stands in, such as `td` or `svg:path`. Reads the page
+/// from standard input. With `count`, prints only how many nodes there are.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let known = true
+    let text = pdfblood.html.decode_text(input, .None, false, mut known)
+    let scripting = args.len() > 0 && args[0] == "scripts"
+    let out = std.bytes.Bytes.new()
+    let from: u32 = 0
+    let doc = pdfblood.html.Doc.new()
+    if args.len() > 1 && args[1] != "count" {
+        let space = pdfblood.html.Space.Html
+        let tag = args[1].clone()
+        if tag.starts_with("svg:") {
+            space = .Svg
+            tag = tag.replace("svg:", "")
+        } else if tag.starts_with("math:") {
+            space = .MathMl
+            tag = tag.replace("math:", "")
+        }
+        doc = pdfblood.html.parse_fragment(text, tag, space, scripting)
+        from = doc.nodes[0].first
+    } else {
+        doc = pdfblood.html.parse_html(text, scripting)
+    }
+    if args.len() > 1 && args[1] == "count" {
+        out.push_u64(doc.nodes.len())
+        out.push_str(" nodes\n")
+    } else {
+        let child = doc.nodes[from.to_u64()].first
+        while child != 0 {
+            pdfblood.html.dump_node(doc, child, 0, mut out)
+            child = doc.nodes[child.to_u64()].next
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
