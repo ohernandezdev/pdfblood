@@ -151,7 +151,8 @@ pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bo
 /// The width of the border box of a block.
 pub fn Layout.block_width(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> f64 {
     if is_set(ask.w) {
-        return std.f64.max(ask.w, frame.across())
+        // the columns of a table of fixed layout may be narrower than the padding of their cells
+        return if l.boxes[b.to_u64()].kind == .Cell { ask.w } else { std.f64.max(ask.w, frame.across()) }
     }
     let st = l.style(s, b)
     let w = UNSET
@@ -311,36 +312,52 @@ pub fn Layout.place_float(mut l: Layout, s: Styles, at: FloatAsk, ask: Ask, flow
     }
     let left = st.float == .Left
     let x = 0.0
+    // once it had to go to the next page
+    let moved_on = false
     loop {
-        let (low, high) = l.flows[flow].slot(y, h, at.x0, at.x1)
-        let free = low <= at.x0 && high >= at.x1
-        if w <= high - low - at.used + CLOSE || free && !at.strict {
-            x = if left { low } else { high - w }
+        loop {
+            let (low, high) = l.flows[flow].slot(y, h, at.x0, at.x1)
+            let free = low <= at.x0 && high >= at.x1
+            if w <= high - low - at.used + CLOSE || free && !at.strict {
+                x = if left { low } else { high - w }
+                break
+            }
+            if at.strict && !moved_on {
+                return false
+            }
+            let next = l.flows[flow].below(y)
+            if !is_set(next) {
+                x = if left { low } else { high - w }
+                break
+            }
+            y = next
+        }
+        if !ask.paged {
             break
         }
-        if at.strict {
-            return false
-        }
-        let next = l.flows[flow].below(y)
-        if !is_set(next) {
-            x = if left { low } else { high - w }
-            break
-        }
-        y = next
-    }
-    if ask.paged {
         // `strip` is where the root of the flow begins on the strip
-        let paged = Ask { paged: true, y: strip + y + m.top, inset: ask.inset, ..first }
-        let g = l.lay(s, b, paged)
-        if l.push {
-            l.push = false
-            let next = l.next_start(s, paged.y, ask.inset)
-            y = next - strip - m.top
-            g = l.lay(s, b, Ask { y: next, ..paged })
-            l.push = false
+        let begins = strip + y
+        let held = moved_on || l.starts_page(s, begins, ask.inset)
+        let stay = l.stay
+        if held {
+            // its margin stays above it, and no page is better than this one
+            l.stay = begins + m.top
+        }
+        let g = l.lay(s, b, Ask { paged: true, y: begins + m.top, inset: ask.inset, ..first })
+        l.stay = stay
+        let push = l.push
+        l.push = false
+        // it wants all of its margins on the page too
+        let ends = begins + m.top + l.high(g) + m.bottom
+        if !held && (push || l.sheet_at(s, begins) == l.sheet_at(s, begins + m.top + l.high(g) - CLOSE * 4.0) && ends > l.page_end(s, begins, ask.inset) + CLOSE) {
+            // a negative margin does not pull it back over the end of the page
+            y = l.next_start(s, begins, ask.inset) - strip - std.f64.min(m.top, 0.0)
+            moved_on = true
+            continue
         }
         f = g
         h = l.high(f) + m.down()
+        break
     }
     if w > 0.0 {
         l.flows[flow].list.push(FloatPlace { left, x0: x, x1: x + w, y0: y, y1: y + h })
@@ -525,10 +542,10 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     let frame = l.frame(s, b, ask.room)
     let root = box.flags & LAY_ROOT != 0
     if ask.paged && st.break_inside == .Avoid && !root && box.flags & LAY_FORCED == 0 && !l.is_held(s, ask.y, ask.inset) {
-        // in one piece if that fits, else on the next page
+        // in one piece if that fits, with what sticks out of it, else on the next page
         let floats = l.flows[within.flow].list.len()
         let out = l.block(s, b, Ask { paged: false, ..ask }, within)
-        if ask.y + l.high(out.frag) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+        if ask.y + std.f64.max(l.high(out.frag) + ask.foot, l.frags[out.frag.to_u64()].reach) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return out
         }
         l.flows[within.flow].cut(floats)
@@ -575,6 +592,12 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
     let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
     let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
+    // floats that reach over the content push the marker of a list on as well
+    let pushed = 0.0
+    if box.extra != 0 && box.kind == .Block {
+        let (low, high) = l.flows[inner.flow].slot(inner.y, l.faces[box.text.to_u64()].line, inner.x, inner.x + room)
+        pushed = if s.texts[box.text.to_u64()].rtl { high - inner.x - room } else { low - inner.x }
+    }
     if box.para != 0 {
         let out = l.lines(s, b, box.para, inside, inner, frame, ask.y)
         if l.push {
@@ -634,7 +657,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         h += gap
     }
     if box.extra != 0 && box.kind == .Block {
-        l.put_marker(s, b, box.extra, frame, frame.left() + room, state)
+        l.put_marker(s, b, box.extra, frame, w, pushed, state)
         // it is read before the text of its item, though it is placed by its first line
         let last = l.stack[l.stack.len() - 1]
         let k = l.stack.len() - 1
@@ -900,6 +923,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             y = l.next_start(s, ask.y + y, ask.inset) - ask.y
             state.top = false
+            // even a box without a height holds that place
+            fresh = true
         }
         if rewound {
             // back to the last place where the page may end
@@ -1032,7 +1057,7 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
 // ---------------------------------------------------------------- list markers
 
 /// Puts the marker of a list item beside its first line.
-pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: Frame, right: f64, state: FlowState) {
+pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: Frame, right: f64, pushed: f64, state: FlowState) {
     let st = l.style(s, marker)
     let face = l.faces[st.text.to_u64()]
     let rtl = s.texts[l.boxes[b.to_u64()].text.to_u64()].rtl
@@ -1046,14 +1071,14 @@ pub fn Layout.put_marker(mut l: Layout, s: Styles, b: u32, marker: u32, frame: F
         f = l.close(l.stack.len(), Frag { kind: .Box, of: marker, w: w.to_f32(), h: w })
         // as far from the text as browsers put it
         x = 0.0 - std.f64.floor(face.ascent * 2.0 / 3.0) - 7.0
-        l.put(f, if rtl { right - x - w } else { frame.left() + x }, base - face.ascent + bullet_top(face))
+        l.put(f, pushed + if rtl { right - x - w } else { x }, base - face.ascent + bullet_top(face))
         return
     }
     f = l.lay(s, marker, Ask { room: 0.0, w: l.content_widths(s, marker).most })
     w = l.wide(f)
     x = 0.0 - w
     let own = l.frags[f.to_u64()].base.to_f64()
-    l.put(f, if rtl { right } else { frame.left() + x }, base - if is_set(own) { own } else { face.above })
+    l.put(f, pushed + if rtl { right } else { x }, base - if is_set(own) { own } else { face.above })
 }
 
 /// The triangle beside a `<summary>`, in parts of the font size.
