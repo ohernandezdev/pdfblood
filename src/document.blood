@@ -16,6 +16,8 @@ const ORDERED_PER_BYTE: u64 = 1
 pub const CHAR_WORK: u64 = 16
 pub const MAX_OBJECT_NUMBER: u64 = 2_000_000
 pub const MAX_PREV: u64 = 128
+/// Where the header of a file is looked for.
+const HEADER_WITHIN: u64 = 1024
 pub const MAX_STREAM_ENTRIES: u64 = 500_000
 pub const MAX_PACKED_OBJECTS: u64 = 2_000_000
 pub const MAX_REF_CHAIN: u64 = 32
@@ -175,10 +177,17 @@ pub struct Document {
 }
 
 pub fn Document.warn_scanned(mut doc: Document) {
-    if !doc.warned_scan {
-        doc.warned_scan = true
-        doc.warnings.push("the cross-reference data is damaged; the file was read by scanning it")
+    if doc.warned_scan {
+        return
     }
+    doc.warned_scan = true
+    let extra = doc.bytes_before()
+    if extra == 0 {
+        doc.warnings.push("the cross-reference data is damaged; the file was read by scanning it")
+        return
+    }
+    let what: str = if extra == 1 { "1 byte stands" } else { "$extra bytes stand" }
+    doc.warnings.push("$what before the header of the PDF, so its cross-reference data leads to the wrong places; the file was read by scanning it")
 }
 
 priv fn Document.set_entry(mut doc: Document, num: u64, entry: XEntry) {
@@ -1284,6 +1293,73 @@ priv fn Document.read_sections(mut doc: Document, mut t: Trailer) -> bool {
         doc.odd_sections = true
     }
     true
+}
+
+/// How many bytes stand before the header, when the cross-reference data is right once they are counted; else 0. What
+/// this reads is forgotten, and the document is as it was.
+priv fn Document.bytes_before(mut doc: Document) -> u64 {
+    let extra = std.bytes.find(doc.data.view_of(), 0, std.num.min(doc.data.len(), HEADER_WITHIN), b"%PDF-")
+    if extra == 0 || extra >= std.num.min(doc.data.len(), HEADER_WITHIN) || doc.cut_end {
+        return 0
+    }
+    let .Some(newest) = find_startxref(doc.data.view_of()) else { return 0 }
+    let mark = doc.objs.mark()
+    let odd = doc.odd_sections
+    let limits = doc.limit_hits
+    let broken = doc.broken_hits
+    let many = doc.too_many_objects
+    let work = doc.work_left
+    let scanned = doc.scanned
+    let xref = std.mem.replace(mut doc.xref, [])
+    let cache = std.mem.replace(mut doc.cache, [])
+    let state = std.mem.replace(mut doc.state, [])
+    // nothing that is asked for on the way has the file scanned
+    doc.scanned = true
+    let good = doc.sections_fit(newest, extra)
+    doc.xref = xref
+    doc.cache = cache
+    doc.state = state
+    doc.scanned = scanned
+    doc.odd_sections = odd
+    doc.limit_hits = limits
+    doc.broken_hits = broken
+    doc.too_many_objects = many
+    doc.work_left = work
+    doc.objs.rewind(mark)
+    if good { extra } else { 0 }
+}
+
+/// Whether every section, and every object that they name, is `extra` bytes behind the place that is said.
+priv fn Document.sections_fit(mut doc: Document, newest: u64, extra: u64) -> bool {
+    let seen: Vec<u64> = []
+    let next = newest
+    loop (k: u64 = 0) {
+        if next >= doc.data.len() - extra || seen.len() >= MAX_PREV || seen.contains(next) {
+            return false
+        }
+        seen.push(next)
+        let at = skip_space(doc.data.view_of(), next + extra)
+        let dict = if keyword_at(doc.data.view_of(), at, "xref") { doc.read_table(at) } else { doc.read_xref_stream(next + extra) }
+        let .Some(dict) = dict else { return false }
+        let older = doc.objs.int(doc.objs.lookup(dict, "Prev")) ?? 0
+        if older <= 0 {
+            break
+        }
+        next = older.to_u64()
+        continue(k + 1)
+    }
+    for num in 0..doc.xref.len() {
+        let entry = doc.xref[num]
+        if entry.kind == ENTRY_AT {
+            if entry.offset >= doc.data.len() - extra {
+                return false
+            }
+            if !(object_header(doc.data.view_of(), entry.offset + extra) is .Some(h) && h.0 == num) {
+                return false
+            }
+        }
+    }
+    doc.xref.len() > 0
 }
 
 /// Whether the data of a stream, whose keyword ends at `from`, ends with `endstream` where its length says.

@@ -517,6 +517,28 @@ def main() -> None:
         finally:
             if WINDOWS:
                 subprocess.run(["icacls", folder, "/reset", "/t", "/c"], capture_output=True)
+    # bytes before the header, which the offsets do not count: that is what is said, unless more is wrong
+    for kind in ("a table", "a stream", "a table after blanks"):
+        whole = document([text_page(b"moved")])
+        if kind == "a table after blanks":
+            # the wrong place leads to the table all the same, and only the objects are not found
+            start = whole.index(b"\nxref\n") + 1
+            whole = whole[:start] + b" " * 40 + whole[start:].replace(b"startxref\n%d" % start, b"startxref\n%d" % (start + 40))
+        if kind == "a stream":
+            check("a file with a cross-reference stream", run("rotate", write("whole.pdf", whole), "--by", "90", "-o", str(WORK / "packed.pdf"), "--force")[0] == 0)
+            whole = (WORK / "packed.pdf").read_bytes()
+        want = run("text", write("whole.pdf", whole))[1]
+        for extra, words in ((b"\r\n", "2 bytes stand before the header"), (b"HTTP/1.1 200 OK\r\n\r\n", "19 bytes stand before the header")):
+            code, out, err = run("text", write("moved.pdf", extra + whole))
+            check(f"{len(extra)} bytes before the header, {kind}", (code, out) == (0, want) and words in err and "read by scanning" in err and "damaged" not in err and err.count("warning") == 1, (code, out, err))
+        code, out, err = run("text", write("moved.pdf", b"\n" + whole))
+        check(f"1 byte before the header, {kind}", (code, out) == (0, want) and "damaged" not in err, (code, out, err))
+    spoilt = {"an offset": re.sub(rb"(\n0000000000 65535 f ?\r?\n)\d{10}", rb"\g<1>0000000003", whole_table := document([text_page(b"moved")])), "the start": re.sub(rb"startxref\s+\d+", b"startxref\n7", whole_table)}
+    for kind, data in spoilt.items():
+        check(f"spoilt: {kind}", data != whole_table)
+        code, out, err = run("text", write("moved.pdf", b"junk\n" + data))
+        check(f"bytes before the header and {kind}", code == 0 and "moved" in out and "cross-reference data is damaged" in err and "before the header" not in err, (code, out, err))
+
     code, out, err = run("text", write("junk.pdf", b"this is not a PDF at all, just a line of text\n" * 3))
     check("not a pdf", code == 4 and out == "" and "error[invalid_pdf]" in err, (code, err))
     code, out, err = run("text", write("empty.pdf", b""))
