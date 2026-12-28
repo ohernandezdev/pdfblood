@@ -1,6 +1,6 @@
 # Benchmark
 
-Two tests: the quality of the output, and speed, memory and size. The best of each row or group is bold.
+Two tests: the quality of what is read, and speed, memory and size. The best of each row or group is bold.
 
 ## Quality
 
@@ -9,10 +9,10 @@ The figures in brackets are 95 % intervals.
 <!-- numbers: quality-full -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact (97 pages) | **58 %** (47–67) | – | – | 25 % (15–34) |
-| Tables, Markdown: every table of the page exact (97 pages) | **59 %** (49–68) | 41 % (31–52) | 37 % (27–49) | – |
-| Whole page usable as it is (80 pages) | **76 %** (66–85) | 65 % (54–75) | 59 % (48–68) | – |
-| Headings (F1) (80 pages) | 0.83 (0.73–0.91) | **0.92** (0.88–0.96) | – | – |
+| Tables, `tables` command: every table of the page exact (97 pages) | ?? % | – | – | **25 %** (15–34) |
+| Tables, Markdown: every table of the page exact (97 pages) | ?? % | **41 %** (31–52) | 37 % (27–49) | – |
+| Whole page usable as it is (80 pages) | ?? % | **65 %** (54–75) | 59 % (48–68) | – |
+| Headings (F1) (80 pages) | ?? | **0.92** (0.88–0.96) | – | – |
 <!-- end -->
 
 <!-- numbers: quality-source -->
@@ -46,28 +46,57 @@ pdfplumber has no Markdown output, so it is compared by its tables alone, with t
 <!-- end -->
 
 <!-- numbers: conditions -->
-17 public PDFs, 364 pages, one process per file, medians of 3 to 7 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-27, pdfblood at `355973c`.
+17 public PDFs, 364 pages, one process per file, medians of 1 to 7 runs, AMD Ryzen 7 9800X3D 8-Core Processor, 2026-12-28, pdfblood at `7d89a11`.
+<!-- end -->
+
+Editing and pictures, on the same files:
+
+<!-- numbers: written-full -->
+| | | Time | Peak memory | Files written | Size of them | Version |
+|---|---|---|---|---|---|---|
+| Merge into one | pdfblood | **94 ms** | **16 MB** | 1 | 15 MB | 0.2.0 |
+|  | qpdf | 417 ms | 93 MB | 1 | 16 MB | 12.4.4 |
+|  | pdf-lib | 2.1 s | 247 MB | 1 | 15 MB | 1.17.1 |
+|  | pypdf | 2.7 s | 135 MB | 1 | 16 MB | 7.4.2 |
+| Split into pages | pdfblood | **367 ms** | **16 MB** | 364 | 40 MB | 0.2.0 |
+|  | qpdf | 540 ms | 32 MB | 364 | 43 MB | 12.4.4 |
+|  | pypdf | 6.0 s | 57 MB | 364 | 48 MB | 7.4.2 |
+|  | pdf-lib | 6.3 s | 133 MB | 364 | 43 MB | 1.17.1 |
+| Turn all pages | pdfblood | **141 ms** | **15 MB** | 17 | 15 MB | 0.2.0 |
+|  | qpdf | 533 ms | 27 MB | 17 | 16 MB | 12.4.4 |
+|  | pdf-lib | 3.8 s | 145 MB | 17 | 16 MB | 1.17.1 |
+|  | pypdf | 5.5 s | 70 MB | 17 | 18 MB | 7.4.2 |
+| Pictures | pdfblood | **943 ms** | 67 MB | 106 | 11 MB | 0.2.0 |
+|  | PyMuPDF | 1.60 s | 114 MB | 134 | 9.5 MB | 2.3 |
+|  | pdfimages | 4.0 s | **21 MB** | 579 | 7.8 MB | 26.01.0 |
 <!-- end -->
 
 - **Files**: `benchmark/files.txt` lists them with address and digest. They were picked by one rule, not by their results:
   documents of 15 to 60 pages from the test files of five PDF projects (not all there are), and five papers from arXiv.
-- **Time**: the sum over all files of the median time of each. For pdfblood and pdftotext it is the whole process, start
-  included. For the others the clock starts after imports, models and a first small file. opendataloader starts Java for
-  every file: the time of a file of one page is taken off. The output is read and thrown away.
+- **Time**: the sum over all files of the median time of each. For the native programs (pdfblood, pdftotext, qpdf and
+  pdfimages) it is the whole process, start included. For the others the clock starts after imports, models and a first
+  small file. opendataloader starts Java for every file: the time of a file of one page is taken off. What is read is
+  thrown away; new files are written to the disk.
+- **Editing**: *merge* makes one file of all, in one run. *Split* writes a file for each page and *turn* rotates all pages by
+  90 degrees, file by file. After each run the pages of the new files are counted, and too few make it a failure.
+- **Pictures**: all that the pages of a file show, written to a folder: `pdfblood images`, `pdfimages -all`, and in PyMuPDF
+  `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
+  PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up.
 - **On disk**: the pdfblood binary; for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
-  both faster. A tool may use several threads for one file; pdfblood uses one.
+  both faster. qpdf runs without options
+  for the size of the output. A tool may use several threads for one file; pdfblood uses one.
 - **Computer**: it was otherwise idle. The load that `benchmark/results.json` notes beside each result is that of the tools
   themselves, above all the threads of PyMuPDF4LLM, and it fades only slowly in the results after it.
 - The numbers say nothing about scans, or about files of hundreds of pages.
 
-To run it (Linux, with [uv](https://docs.astral.sh/uv/), and Java for opendataloader):
+To run it (Linux, with [uv](https://docs.astral.sh/uv/); Java for opendataloader, npm for pdf-lib, and qpdf and Poppler if you want them in it):
 
 ```sh
 scripts/build.sh
-python3 benchmark/run.py
+python3 benchmark/run.py          # or only a part: --tasks edit
 python3 benchmark/render.py
 ```
 
