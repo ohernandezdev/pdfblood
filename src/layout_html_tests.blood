@@ -342,3 +342,67 @@ test "columns wider than the page are told, and a placed box that is cut off bes
         }
     }
 }
+
+/// The status that a page with this body gives, as the texts of what is lost, and how many letters the net misses.
+priv fn lost_of(body: str) -> (str, u64) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let notes = Notes {}
+    let page = prepare("<!DOCTYPE html><style>@page{size:480px 280px;margin:40px}body,p{margin:0}body{font:20px/20px Ahem}.w{white-space:nowrap}</style>\n$body", PageOptions {}, mut notes)
+    let l = lay_out_with(page.doc, page.styles, page.images, mut page.fonts, mut notes, LayoutOptions { square: true })
+    let out = ""
+    for n in notes.list {
+        if n.kind == .Lost {
+            out.push("${n.text} (line ${n.line}, ${n.count});")
+        }
+    }
+    (out, l.missing)
+}
+
+test "text that could only be scrolled to is told once for each side, what is hidden on purpose is not" {
+    provide { std.sys.Host } {
+        let wide = "<p class=w>one two three four five six seven</p>"
+        let high = "<p>a</p><p>b</p><p>c</p><p>low</p><p>d</p>"
+        for style in ["overflow:auto", "overflow:scroll", "overflow-x:auto"] {
+            let (told, missing) = lost_of("<div style='$style'>$wide</div>")?
+            assert told == "text beside a box that scrolls is not shown, as paper cannot scroll, first 'five' on page 1; 'overflow: visible' in '@media print' or a wider page helps (line 2, 1);"
+            assert missing == 0
+        }
+        for style in ["overflow:auto;height:60px", "overflow-y:scroll;max-height:60px", "overflow-x:hidden;overflow-y:auto;height:60px"] {
+            let (told, _) = lost_of("<div style='$style'>$high</div>")?
+            assert told == "text below a box that scrolls is not shown, as paper cannot scroll, first 'low' on page 1; 'overflow: visible; height: auto; max-height: none' in '@media print' helps (line 2, 1);"
+        }
+        // both sides, and three boxes
+        let one = "<div style='overflow:auto;height:60px'>$wide$high</div>"
+        let (both, _) = lost_of("$one$one$one")?
+        assert both.contains("beside") && both.contains("below") && both.contains("(line 2, 3)")
+        for quiet in [
+            "<div style='overflow:hidden'>$wide</div>", "<div style='overflow:clip'>$wide</div>", "<div style='overflow:hidden;height:60px'>$high</div>",
+            "<div style='overflow:auto'><div style='overflow:hidden'>$wide</div></div>", "<div style='overflow:auto'><p>fits</p></div>", "<div style='overflow:scroll;height:60px'></div>",
+            "<pre style='overflow:auto'>a                                                  </pre>", "<div style='overflow:auto'><div style='width:900px;height:20px'></div></div>",
+            "<div style='overflow:auto;height:60px'><p>a</p><div style='height:500px'></div></div>", "<div style='overflow:auto;position:relative'>a<b style='position:absolute;left:-9999px'>far</b></div>",
+            "<div style='overflow:auto;color:transparent'>$wide</div>", "<div style='overflow:auto;visibility:hidden'>$wide</div>", "<div style='overflow:auto;opacity:0'>$wide</div>",
+            "<div style='overflow:hidden;height:20px'><p>a</p><div style='overflow:auto'>$wide</div></div>", "<style>html{overflow-y:scroll}body{overflow-x:hidden}</style>$high$high$high$high",
+        ] {
+            let (told, missing) = lost_of(quiet)?
+            assert told == ""
+            assert missing == 0
+        }
+    }
+}
+
+test "text that pages take away is told, and only that" {
+    provide { std.sys.Host } {
+        // the fourth line goes to the next page, where the box of a set height does not reach
+        let (told, missing) = lost_of("<p style='height:125px'>a</p><div style='overflow:hidden;height:80px'><p>1</p><p>2</p><p>3</p><p>last</p></div>")?
+        assert told == "text is missing where a page ends, first 'last' (line 2, 1);"
+        assert missing == 4
+        let long = ""
+        for i in 0..30 {
+            long.push("<p>$i</p>")
+        }
+        for whole in ["<div style='overflow:hidden'>$long</div>", "<i style='float:right'>f</i><div style='overflow:hidden'><div style='display:inline-block'>$long</div></div>", "<div style='columns:3'><div style='display:flex'><div>$long</div></div></div>", "<div style='overflow:hidden;height:100px'>$long</div>", "<p style='position:absolute;left:-900px'>x</p><p style='position:relative;top:-90px'>y</p>"] {
+            let (none, letters) = lost_of(whole)?
+            assert none == ""
+            assert letters == 0
+        }
+    }
+}

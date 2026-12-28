@@ -525,6 +525,10 @@ transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
   paper, margins included. `vw` and `vh` are parts of the area of the first page.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
+- Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
+  names the first such word and the line of the box, and the exit status is 6. `overflow: visible` in `@media print` helps, with
+  `height: auto; max-height: none` where the box is too low, or a wider page. What `overflow: hidden` or `clip` cuts off is not said.
+- After the pages are made, text that is seen without page breaks and is on no page is looked for. It is said in a warning, with exit status 6.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
