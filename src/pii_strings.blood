@@ -12,6 +12,8 @@ pub struct FileText {
     path: str
     /// What the file calls it, to be read as a label before it.
     label: str = ""
+    /// Characters of the text that come before this part of it: long ones are searched in parts.
+    before: u64 = 0
 }
 
 pub struct FileTexts {
@@ -27,6 +29,8 @@ pub struct FileTexts {
 const MOST_FILE_TEXT: u64 = 67_108_864
 const LONGEST_FILE_TEXT: u64 = 16_777_216
 const MOST_STRINGS: u64 = 1_000_000
+/// A longer text is cut after a line, or after this many bytes where it has none.
+const PART_BYTES: u64 = 1_000_000
 
 priv struct TextNode {
     h: u32
@@ -176,7 +180,30 @@ priv fn FileTexts.add(mut f: FileTexts, node: TextNode, place: u8, text: str) {
         return
     }
     f.bytes += text.len() + 64
-    f.list.push(FileText { text: text.clone(), place, page: node.page, object: node.object, path: node.path.clone(), label: node.label.clone() })
+    let from: u64 = 0
+    let before: u64 = 0
+    while from < text.len() {
+        let to = text.len()
+        if to - from > PART_BYTES + PART_BYTES / 10 {
+            // the last end of a line in the last tenth of the part
+            to = text.floor_char_boundary(from + PART_BYTES)
+            let k = to
+            while k > from + PART_BYTES / 10 * 9 {
+                k -= 1
+                if text.byte(k) == '\n' {
+                    to = k + 1
+                    break
+                }
+            }
+        }
+        f.list.push(FileText { text: text[from..to].clone(), place, page: node.page, object: node.object, path: node.path.clone(), label: if from == 0 { node.label.clone() } else { "" }, before })
+        if to < text.len() {
+            for i in from..to {
+                before += if text.byte(i) & 0xc0 != 0x80 { 1 } else { 0 }
+            }
+        }
+        from = to
+    }
 }
 
 /// All strings of a document but those on its pages. `pages` are those whose annotations count.

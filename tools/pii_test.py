@@ -171,7 +171,40 @@ def output() -> None:
     check("only for pii", r.returncode, 2)
 
 
-for part in (layouts, profiles, elsewhere, names, output):
+def documents() -> None:
+    """Pages as people have them, and text that does not run level."""
+    def page(name: str, *rows, **kw):
+        return brief(finds(save(f"{name}.pdf", pages(lines(*rows), **kw))))
+    ssn = "ssn:219-09-9998"
+    check("W-2", page("w2", (30, 750, "a Employee's social security number"), (60, 738, "219-09-9998"), (30, 720, "b Employer identification number (EIN)"), (60, 708, "12-3456789"), (30, 690, "e Employee's first name and initial"), (230, 690, "Last name"), (400, 690, "Suff."), (60, 678, "Marisol Q"), (240, 678, "Vandermeer"), (30, 650, "f Employee's address and ZIP code"), (60, 638, "4100 Orchard Park Road"), (60, 626, "Springfield, IL 62704")),
+          [ssn, "ein:12-3456789", "name:Marisol Q", "name:Vandermeer", "address:4100 Orchard Park Road Springfield, IL 62704"])
+    check("1099", page("f1099", (30, 750, "PAYER'S TIN"), (200, 750, "RECIPIENT'S TIN"), (30, 738, "12-3456789"), (200, 738, "219-09-9998"), (30, 700, "RECIPIENT'S name"), (30, 688, "Marisol Vandermeer"), (30, 660, "Street address (including apt. no.)"), (30, 648, "4100 Orchard Park Road Apt 12")),
+          ["ein:12-3456789", ssn, "name:Marisol Vandermeer", "address:4100 Orchard Park Road Apt 12"])
+    check("caption of a case", page("caption", (60, 700, "JANE ROE,"), (120, 685, "Plaintiff,"), (60, 670, "v."), (60, 655, "ACME TOOLS, INC. and JOHN Q. DOE,"), (120, 640, "Defendants."), (60, 600, "Jane Roe says that Doe struck her. Roe seeks relief.")),
+          ["name:JANE ROE", "name:JOHN Q. DOE", "name:Jane Roe", "name:Doe", "name:Roe"])
+    check("police report", page("police", (30, 700, "VICTIM: ROE, JANE MARIE   DOB: 01/02/1962   SEX: F"), (30, 680, "SUSPECT: DOE, JOHN    PHONE: 217/555-0134   PLATE: IL AB 12345")),
+          ["name:ROE, JANE MARIE", "birth_date:01/02/1962", "name:DOE, JOHN", "phone:217/555-0134", "plate:IL AB 12345"])
+    check("statement", page("statement", (30, 700, "MARISOL VANDERMEER"), (30, 688, "4100 ORCHARD PARK RD"), (30, 676, "SPRINGFIELD IL 62704-1234"), (350, 688, "Primary Account: 0000 1234 5678 9010")),
+          ["name:MARISOL VANDERMEER", "address:4100 ORCHARD PARK RD SPRINGFIELD IL 62704-1234", "account:0000 1234 5678 9010"])
+    check("resume", page("resume", (200, 740, "Marisol Vandermeer"), (120, 725, "(217) 555-0134 | mvandermeer@example.com")), ["name:Marisol Vandermeer", "phone:(217) 555-0134", "email:mvandermeer@example.com"])
+    passport = "P<USAVANDERMEER<<MARISOL<<<<<<<<<<<<<<<<<<<<\n1234567897USA3103146F3101012<<<<<<<<<<<<<<<0".split("\n")
+    check("passport", page("passport", (30, 700, "Passport No."), (30, 688, "123456789"), (30, 100, passport[0]), (30, 88, passport[1])), ["passport:123456789", "mrz:" + " ".join(passport)])
+    check("turned page", page("turned", (30, 750, "SSN: 219-09-9998"), page=b"/Rotate 90"), [ssn])
+    for name, matrix in (("up", b"0 1 -1 0 100 100"), ("upside down", b"-1 0 0 -1 400 400"), ("slanted", b".7 .7 -.7 .7 100 100")):
+        path = save("way.pdf", pages(b"BT /F1 10 Tf " + matrix + b" Tm (SSN: 219-09-9998 and more) Tj ET"))
+        found = finds(path)
+        check(name, brief(found), [ssn])
+        check(f"boxes, {name}", [letters_in(path, f, "boxes").strip() for f in found["findings"]], ["219-09-9998"])
+    check("letters far apart", brief(finds(save("apart.pdf", pages(b"6 Tc " + lines((30, 700, "SSN: 219-09-9998"), (30, 680, "Patient Name: Jane Roe")))))), [ssn, "name:Jane Roe"])
+    hidden = finds(save("cropped.pdf", pages(lines((30, 750, "SSN: 219-09-9998"), (30, 500, "What the page shows")), page=b"/CropBox [0 0 612 600]")))
+    check("outside the page", [(f["value"], f.get("unseen")) for f in hidden["findings"]], [("219-09-9998", True)])
+    fields = [b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (%s) /TU (%s) /V (%s) /DA (/F1 10 Tf) /Rect [%d 600 %d 620] >>" % (t, tu, v, x, x + 60) for t, tu, v, x in (
+        (b"a", b"Social Security Number. Enter first three digits.", b"219", 30), (b"b", b"Social Security Number. Enter middle two digits.", b"09", 120), (b"c", b"Social Security Number. Enter last four digits.", b"9998", 200), (b"d", b"Enter the name of the first inventor", b"Marisol Vandermeer", 300))]
+    path = save("fields.pdf", pages(b"", extra=b"/AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] >>", more=fields, page=b"/Annots [4 0 R 5 0 R 6 0 R 7 0 R]"))
+    check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
+
+
+for part in (layouts, profiles, elsewhere, names, documents, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

@@ -31,7 +31,12 @@ pdfblood tables --csv FILE           # tables with and without lines; --json als
 pdfblood text --layout FILE          # text placed as on the page, for forms and columns of figures
 pdfblood inspect FILE                # per page: text, scan, mixed or empty, and whether it needs OCR
 pdfblood markdown --jsonl DIR        # many files: one JSON record per page
+pdfblood pii FILE                    # personal data: type, place, how sure; values half hidden
 ```
+
+`pii` finds numbers, dates, addresses and names that a label announces; names that stand only in a sentence it does not find. Put
+the names you know, one on each line, into a file for `--text-file`, not into the command. It lists scans and pictures as `unread`: say that somebody has to look at
+those. Never tell the user that a file is free of personal data or meets a law.
 
 ## Making new PDFs
 

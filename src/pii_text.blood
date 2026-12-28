@@ -58,7 +58,13 @@ pub struct PiiText {
     runs: Vec<PiiRun> = []
     /// The same page cell by cell (`by_cells`): of each byte, its place in the text by lines. Empty for that one.
     home: Vec<u32> = []
+    /// There was more than is taken.
+    cut: bool = false
 }
+
+/// Letters of one page that are searched: ten times what the smallest print puts on the largest sheet. A font can spell one of
+/// its letters as a whole book.
+const MOST_LETTERS: u64 = 1_500_000
 
 /// Between two cells of a text by cells: nothing goes on over it.
 pub const CELL_END: u8 = 12
@@ -226,7 +232,9 @@ priv fn comb_length(words: WordList, order: [u32], k: u64, to: u64) -> (u64, f64
 }
 
 /// The text of a page in the order of reading.
-pub fn page_pii_text(page: PageContent, rules: Rules) -> PiiText {
+pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
+    // what the CropBox hides was marked when the page was read, and is searched
+    let rules = Rules { bits: all.bits & ~RULE_CROP_BOX }
     let t = PiiText {}
     let settings = WordSettings {}
     let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
@@ -235,6 +243,10 @@ pub fn page_pii_text(page: PageContent, rules: Rules) -> PiiText {
     let pool: [u8] = page.text.view_of()
     let held: Vec<u8> = []
     for line in lines.lines {
+        // slanted text comes at the end, as it was drawn
+        if words.words[order[line.from].to_u64()].direction == 4 {
+            continue
+        }
         if t.norm.len() > 0 {
             t.separate('\n', false)
         }
@@ -290,6 +302,10 @@ pub fn page_pii_text(page: PageContent, rules: Rules) -> PiiText {
             reach.y1 = std.f64.max(reach.y1, box.y1)
             last = box
             for m in w.first..w.first + w.count {
+                if t.norm.len() > MOST_LETTERS {
+                    t.cut = true
+                    break
+                }
                 let c = page.chars[words.members[m].to_u64()]
                 let marks: u8 = (if k < comb_end { MARK_COMB } else { 0 }) | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 }) | (if c.direction == 4 { MARK_SLANTED } else { 0 })
                 let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
@@ -297,7 +313,44 @@ pub fn page_pii_text(page: PageContent, rules: Rules) -> PiiText {
         }
         t.close_run(from, reach, way)
     }
+    t.add_slanted(page, pool, mut held)
     t
+}
+
+/// Adds the letters that run neither level nor up or down, in the order in which they are drawn: a letter goes on with the one
+/// before it as long as it stands within its reach.
+priv fn PiiText.add_slanted(mut t: PiiText, page: PageContent, pool: [u8], mut held: Vec<u8>) {
+    let last: Option<Char> = .None
+    let from = t.norm.len()
+    for c in page.chars {
+        if c.direction != 4 || c.len == 0 {
+            continue
+        }
+        if t.norm.len() > MOST_LETTERS {
+            t.cut = true
+            break
+        }
+        if last is .Some(p) {
+            let across = 0.5 * (c.x0 + c.x1 - p.x0 - p.x1)
+            let down = 0.5 * (c.top + c.bottom - p.top - p.bottom)
+            let far = std.f64.sqrt(across * across + down * down) / std.f64.max(c.size, 1.0)
+            // the box of a slanted letter is as high as it is long and wide together
+            if far > 2.0 {
+                t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
+                t.separate('\n', false)
+                from = t.norm.len()
+            } else if far > 0.75 {
+                t.separate(' ', false)
+            }
+        } else if t.norm.len() > 0 {
+            t.separate('\n', false)
+            from = t.norm.len()
+        }
+        let marks = MARK_SLANTED | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 })
+        let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+        last = .Some(c)
+    }
+    t.close_run(from, Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 4)
 }
 
 /// A string as such a text; each of its lines is a run.

@@ -6,7 +6,7 @@ const NAME_WORDS: u64 = 5
 /// Words that end the name of an organisation.
 const FIRM_WORDS: [str; 43] = ["gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church"]
 /// Parties of a case: the name can stand before the word.
-const PARTY_WORDS: [str; 11] = ["plaintiff", "defendant", "petitioner", "respondent", "claimant", "debtor", "affiant", "deponent", "declarant", "decedent", "minor"]
+const PARTY_WORDS: [str; 17] = ["plaintiffs", "defendants", "petitioners", "respondents", "appellant", "appellee", "plaintiff", "defendant", "petitioner", "respondent", "claimant", "debtor", "affiant", "deponent", "declarant", "decedent", "minor"]
 /// Phrases of one word after which a surname alone is a name.
 const TITLE_PHRASES: [str; 7] = ["mr", "mrs", "ms", "miss", "dr", "hon", "honorable"]
 /// Phrases that ask for one part of a name.
@@ -25,6 +25,7 @@ pub struct NameForm {
     comma: bool
 }
 
+@inline(never)
 pub fn phrase_is_one_of(phrase: str, list: [str]) -> bool {
     for one in list {
         if one == phrase {
@@ -95,7 +96,8 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             j += 1
             continue
         }
-        if w.form & TOKEN_CAPITAL == 0 {
+        // "House No" announces a number
+        if w.form & TOKEN_CAPITAL == 0 || w.hash == word_hash("no") || w.hash == word_hash("number") {
             break
         }
         if long > 1 {
@@ -204,6 +206,78 @@ pub fn PiiSheet.signatures(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
         if s.name(x, k + 1, NameForm { strict: false, single: false, comma: true }) is .Some(end) {
             hits.push(PiiHit { from: s.tokens[k + 1].from, to: s.tokens[end].to, kind: PII_NAME, sure: SURE_HIGH, how: HOW_SIGNED, phrase: NO_PHRASE })
+        }
+    }
+}
+
+/// Names over a street address or a post office box, as on an envelope: all of the line is the name.
+pub fn PiiSheet.addressees(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let n = hits.len()
+    for i in 0..n {
+        let h = hits[i]
+        if h.kind != PII_ADDRESS || h.sure < SURE_MEDIUM || h.from < 4 {
+            continue
+        }
+        let first = s.token_at(h.from.to_u64())
+        // a city alone stands under a street
+        if first >= s.tokens.len() || s.tokens[first].form & TOKEN_DIGITS == 0 && s.tokens[first].hash != word_hash("p") && s.tokens[first].hash != word_hash("po") {
+            continue
+        }
+        if s.t.norm[h.from.to_u64() - 1] != '\n' {
+            continue
+        }
+        let line = s.t.runs[s.t.run_at(h.from.to_u64() - 2)]
+        // in a page read by lines the line before can be one of another column
+        if s.t.home.len() == 0 && s.rows.len() > 0 {
+            continue
+        }
+        let k = s.token_at(line.from.to_u64())
+        while k < first && x.titles.contains(s.tokens[k].hash) {
+            k += 1
+        }
+        if k + 1 < first && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) && last + 1 == first {
+            hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+        }
+    }
+}
+
+/// E-mail addresses of a page that are compared with its names.
+const MOST_MAILED: u64 = 50
+
+/// Names of which a word of four letters or more is in an e-mail address of the page: Marisol Vandermeer, mvandermeer@example.com.
+pub fn PiiSheet.owners_of_mail(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let owners: Vec<Vec<u8>> = []
+    for h in hits {
+        if h.kind == PII_EMAIL && owners.len() < MOST_MAILED {
+            let to = std.bytes.find_byte(s.t.norm.view_of(), h.from.to_u64(), h.to.to_u64(), '@')
+            owners.push(s.t.small(h.from.to_u64(), to))
+        }
+    }
+    if owners.len() == 0 {
+        return
+    }
+    let k: u64 = 0
+    while k < s.tokens.len() {
+        let first = k
+        k += 1
+        if s.tokens[first].form & TOKEN_CAPITAL == 0 || x.titles.contains(s.tokens[first].hash) {
+            continue
+        }
+        let .Some(last) = s.name(x, first, NameForm { strict: true, single: false, comma: true }) else { continue }
+        k = last + 1
+        for j in first..last + 1 {
+            let word = s.t.small(s.tokens[j].from.to_u64(), s.tokens[j].to.to_u64())
+            if word.len() < 4 {
+                continue
+            }
+            let owned = false
+            for o in owners {
+                owned = owned || std.bytes.find(o.view_of(), 0, o.len(), word.view_of()) < o.len()
+            }
+            if owned {
+                hits.push(PiiHit { from: s.tokens[first].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_MAILED, phrase: NO_PHRASE })
+                break
+            }
         }
     }
 }

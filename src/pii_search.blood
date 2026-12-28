@@ -16,8 +16,9 @@ priv struct PiiPart {
     page: u64
     object: u32 = 0
     path: str = ""
-    /// Bytes at its beginning that are a label of ours.
+    /// Bytes at its beginning that are a label of ours, and characters of the string before it.
     skip: u64 = 0
+    before: u64 = 0
 }
 
 /// Reads a page for this: with the layers that are off and what lies outside the CropBox.
@@ -79,6 +80,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         weigh_page(mut doc, mut page)
         spoken_texts(page, tree.pages[index], index, mut spoken)
         look_for_unread(mut doc, page, tree.pages[index], index, mut out)
+        // it is searched like the rest
+        page.outside_crop = 0
         for note in page_notes(page) {
             out.said.add(index + 1, note)
         }
@@ -92,7 +95,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         let hits = sheet.search(x, dates, mut open)
         for s in sheet.sheets {
             let _ = doc.spend(STEP_WORK * (steps - s.steps))
-            limited = limited || s.steps == 0
+            limited = limited || s.steps == 0 || s.t.cut
         }
         sheet.fill(values, index, mut hits)
         carried.learn(x, sheet, hits, parts.len().to_u32())
@@ -139,7 +142,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
             continue
         }
-        parts.push(PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip })
+        parts.push(PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
     }
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
@@ -183,7 +186,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         out.list[f.0].follows = numbers.lookup(f.1) ?? 0
     }
     if limited || carried.steps == 0 {
-        out.problems.push(PdfError.new(.LimitExceeded, "a page has more cells, or the file more names, than are compared; some places may be missing"))
+        out.problems.push(PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
     }
     for e in file_problems(doc, tree) {
         out.problems.push(e.clone())
@@ -263,7 +266,7 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
     let first = if part.skip < t.number.len() { t.number[part.skip].to_u64() } else { 0 }
     for g in gone {
         if g.0 < g.1 {
-            f.spans.push((t.number[g.0].to_u64() - first, t.number[g.1 - 1].to_u64() + 1 - first))
+            f.spans.push((t.number[g.0].to_u64() - first + part.before, t.number[g.1 - 1].to_u64() + 1 - first + part.before))
         }
     }
     f

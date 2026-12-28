@@ -16,6 +16,10 @@ pub const HOW_BEFORE: u16 = 64
 pub const HOW_SIGNED: u16 = 128
 pub const HOW_SAME: u16 = 256
 pub const HOW_GIVEN: u16 = 512
+/// It stands over a postal address.
+pub const HOW_ABOVE: u16 = 1024
+/// A word of it is in an e-mail address of the page.
+pub const HOW_MAILED: u16 = 2048
 
 pub const NO_PHRASE: u32 = 0xffffffff
 
@@ -68,6 +72,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
 }
 
 /// The first word that begins at a place or after it.
+@inline(never)
 pub fn PiiSheet.token_at(s: PiiSheet, at: u64) -> u64 {
     let low: u64 = 0
     let high = s.tokens.len()
@@ -366,7 +371,8 @@ priv fn PiiText.plate(t: PiiText, at: u64) -> u64 {
             digits += if is_digit(t.norm[i]) { 1 } else { 0 }
             i += 1
         }
-        if i == from || is_letter_or_digit(t.byte_at(i)) || count + i - from > 8 {
+        // the state can stand before it: IL AB 12345
+        if i == from || is_letter_or_digit(t.byte_at(i)) || count + i - from > (if at + 2 < i && t.byte_at(at + 2) == ' ' { 10 } else { 8 }) {
             break
         }
         count += i - from
@@ -894,6 +900,7 @@ priv fn PiiSheet.is_of_other(s: PiiSheet, from: u64) -> bool {
     low > 0 && s.labels[low - 1].kind == LABEL_OTHER && s.labels[low - 1].to.to_u64() <= from && from - s.labels[low - 1].to.to_u64() <= 3
 }
 
+@inline(never)
 priv fn PiiSheet.shape(s: PiiSheet, mut hits: Vec<PiiHit>, from: u64, to: u64, kind: u8, sure: u8, how: u16) {
     // digits put together from boxes are no form
     let form = if s.t.marks[from] & MARK_COMB != 0 && how & HOW_CHECK == 0 { SURE_LOW } else { sure }
@@ -1271,6 +1278,8 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.find_machine_lines(mut hits)
     s.addresses(x, mut hits)
     s.signatures(x, mut hits)
+    s.addressees(x, mut hits)
+    s.owners_of_mail(x, mut hits)
     hits
 }
 
@@ -1413,6 +1422,12 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     }
     if h.how & HOW_SIGNED != 0 {
         parts.push("after \"/s/\"")
+    }
+    if h.how & HOW_ABOVE != 0 {
+        parts.push("over an address")
+    }
+    if h.how & HOW_MAILED != 0 {
+        parts.push("like an e-mail address of the page")
     }
     if h.phrase != NO_PHRASE {
         let words = x.phrases[h.phrase.to_u64()].text.clone()
