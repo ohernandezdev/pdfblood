@@ -318,6 +318,138 @@ pub fn Layout.varied_shape(y: Layout, d: [u8], glyph: u32) -> VariedShape {
     s
 }
 
+/// How deep glyphs may be made of others.
+priv const DEEPEST_PART: u32 = 6
+
+/// From where to where the outline of a glyph reaches between two heights, in units of the font. None when it does not get there.
+pub fn OpenFont.crossing(mut f: OpenFont, glyph: u32, low: f64, high: f64) -> Option<(f64, f64)> needs { std.sys.Fs } {
+    if !f.layout.face.has_outlines() || glyph >= f.layout.face.glyphs {
+        return .None
+    }
+    let e = Extent { banded: true, band_low: low, band_high: high }
+    f.go_along(glyph, mut e)
+    if e.high_x < e.low_x { .None } else { .Some((e.low_x, e.high_x)) }
+}
+
+/// The outline of a glyph in units of the font, as `Extent.steps` has it.
+pub fn OpenFont.drawn(mut f: OpenFont, glyph: u32) -> Vec<f64> needs { std.sys.Fs } {
+    let e = Extent { kept: true }
+    if f.layout.face.has_outlines() && glyph < f.layout.face.glyphs {
+        f.go_along(glyph, mut e)
+    }
+    let Extent { steps, .. } = e
+    steps
+}
+
+priv fn OpenFont.go_along(mut f: OpenFont, glyph: u32, mut e: Extent) needs { std.sys.Fs } {
+    f.fetch([glyph])
+    if f.layout.face.cff.len > 0 {
+        if Cff.read(f.data, f.layout.face.cff) is .Some(c) {
+            c.walk(f.data, glyph, mut e)
+        }
+        return
+    }
+    let parts: u64 = 0
+    f.layout.cross_shape(f.data, glyph, 0.0, 0.0, 1.0, 1.0, 0, mut parts, mut e)
+}
+
+/// Goes along the contours of a glyph, or of those it is made of, moved and scaled.
+priv fn Layout.cross_shape(y: Layout, d: [u8], glyph: u32, dx: f64, dy: f64, sx: f64, sy: f64, depth: u32, mut parts: u64, mut e: Extent) {
+    parts += 1
+    if depth > DEEPEST_PART || parts > 200 {
+        return
+    }
+    let s = y.varied_shape(d, glyph)
+    if s.composite {
+        let o = y.face.outline(d, glyph)
+        let i = o.at + 10
+        let k: u64 = 0
+        while i + 4 <= o.at + o.len && k < s.points.len() {
+            let flags = u16_at(d, i)
+            let at = i + if flags & 1 != 0 { 8u64 } else { 6 }
+            let px: f64 = 1.0
+            let py: f64 = 1.0
+            if flags & 0x08 != 0 {
+                px = i16_at(d, at).to_f64() / 16384.0
+                py = px
+            } else if flags & 0x40 != 0 {
+                px = i16_at(d, at).to_f64() / 16384.0
+                py = i16_at(d, at + 2).to_f64() / 16384.0
+            } else if flags & 0x80 != 0 {
+                px = i16_at(d, at).to_f64() / 16384.0
+                py = i16_at(d, at + 6).to_f64() / 16384.0
+            }
+            y.cross_shape(d, u16_at(d, i + 2), dx + s.points[k].x.to_f64() * sx, dy + s.points[k].y.to_f64() * sy, sx * px, sy * py, depth + 1, mut parts, mut e)
+            if flags & 0x20 == 0 {
+                break
+            }
+            i += part_size(flags)
+            k += 1
+        }
+        return
+    }
+    let from: u64 = 0
+    for end in s.ends {
+        let n = end.to_u64() + 1 - std.num.min(from, end.to_u64() + 1)
+        if n < 2 || from + n > s.points.len() {
+            from = end.to_u64() + 1
+            continue
+        }
+        let last = s.points[from + n - 1]
+        let start = s.points[from]
+        // the pen begins on the curve: at the first point, the last one, or between them
+        let x = if start.on { start.x.to_f64() } else if last.on { last.x.to_f64() } else { (start.x + last.x).to_f64() / 2.0 }
+        let v = if start.on { start.y.to_f64() } else if last.on { last.y.to_f64() } else { (start.y + last.y).to_f64() / 2.0 }
+        let x0 = x
+        let v0 = v
+        if e.kept {
+            e.begin(x * sx + dx, v * sy + dy)
+        }
+        for k in (if start.on { 1u64 } else { 0 })..n + 1 {
+            let q = s.points[from + k % n]
+            if k == n {
+                e.piece(x * sx + dx, v * sy + dy, x0 * sx + dx, v0 * sy + dy)
+                break
+            }
+            if q.on {
+                e.piece(x * sx + dx, v * sy + dy, q.x.to_f64() * sx + dx, q.y.to_f64() * sy + dy)
+                x = q.x.to_f64()
+                v = q.y.to_f64()
+                continue
+            }
+            // a curve to the next point on it, which lies half way to a next one that is off it
+            let r = s.points[from + (k + 1) % n]
+            let tx = if k + 1 == n { x0 } else if r.on { r.x.to_f64() } else { (q.x + r.x).to_f64() / 2.0 }
+            let tv = if k + 1 == n { v0 } else if r.on { r.y.to_f64() } else { (q.y + r.y).to_f64() / 2.0 }
+            let ax = x
+            let av = v
+            if e.kept {
+                // the same curve with two points off it
+                let mx = q.x.to_f64()
+                let mv = q.y.to_f64()
+                e.steps.push(2.0)
+                for (px, pv) in [((ax + 2.0 * mx) / 3.0, (av + 2.0 * mv) / 3.0), ((tx + 2.0 * mx) / 3.0, (tv + 2.0 * mv) / 3.0), (tx, tv)] {
+                    e.steps.push(px * sx + dx)
+                    e.steps.push(pv * sy + dy)
+                }
+                x = tx
+                v = tv
+                continue
+            }
+            for step in 1..7 {
+                let t = step.to_f64() / 6.0
+                let u = 1.0 - t
+                let nx = u * u * ax + 2.0 * u * t * q.x.to_f64() + t * t * tx
+                let nv = u * u * av + 2.0 * u * t * q.y.to_f64() + t * t * tv
+                e.cross(x * sx + dx, v * sy + dy, nx * sx + dx, nv * sy + dy)
+                x = nx
+                v = nv
+            }
+        }
+        from = end.to_u64() + 1
+    }
+}
+
 /// Reads the contours of a simple glyph. Nothing when it is damaged.
 priv fn read_points(d: [u8], o: Table, contours: u64, mut s: VariedShape) {
     let end = o.at + o.len

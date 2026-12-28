@@ -82,6 +82,7 @@ def one_font(job):
     if weight:
         lines[0] += f"\t{weight}"
     cases = []
+    lacking = 0
     for name, (script, language, system) in LANGUAGES.items():
         file = pathlib.Path(texts) / f"udhr_{name}.txt"
         if letters and script not in letters:
@@ -94,13 +95,18 @@ def one_font(job):
         extra = " " + ",".join(f"{k}={int(v)}" for k, v in features.items()) if features else ""
         lines.append(f"S {script} {(system + '    ')[:4].replace(' ', '_')} {int(script in LEFTWARD)}{extra}")
         for w in chosen:
+            want = theirs(font, w, script, language, features)
+            if any(g.startswith("0,") for g in want.split()):
+                # a character the font does not have: layout takes the word from another font
+                lacking += 1
+                continue
             lines.append(" ".join(f"{ord(c):X}" for c in w))
-            cases.append((name, w, theirs(font, w, script, language, features)))
+            cases.append((name, w, want))
     got = ours(probe, lines) if cases else []
     if len(got) != len(cases):
         sys.exit(f"{path}: {len(got)} answers to {len(cases)} words")
     bad = [(name, w, want, g) for (name, w, want), g in zip(cases, got) if want != g]
-    return path, index, len(cases), bad, collections.Counter(c[0] for c in cases)
+    return path, index, len(cases), bad, collections.Counter(c[0] for c in cases), lacking
 
 
 def main() -> None:
@@ -122,12 +128,12 @@ def main() -> None:
     total = wrong = 0
     by_language, bad_by_language = collections.Counter(), collections.Counter()
     with ThreadPoolExecutor(4) as pool:
-        for path, index, count, bad, langs in pool.map(one_font, jobs):
+        for path, index, count, bad, langs, lacking in pool.map(one_font, jobs):
             total += count
             wrong += len(bad)
             by_language += langs
             bad_by_language += collections.Counter(b[0] for b in bad)
-            print(f"{100 * (1 - len(bad) / max(count, 1)):7.2f} %  {count:6} words  {pathlib.Path(path).name}#{index}")
+            print(f"{100 * (1 - len(bad) / max(count, 1)):7.2f} %  {count:6} words  {pathlib.Path(path).name}#{index}{f', and {lacking} with characters it lacks' if lacking else ''}")
             for name, w, want, g in bad[: a.show]:
                 print(f"      {name} {w!r} {' '.join(f'{ord(c):X}' for c in w)}\n        want {want}\n        got  {g}")
     print("by language:", ", ".join(f"{k} {100 * (1 - bad_by_language[k] / n):.2f}" for k, n in by_language.items()))
