@@ -608,7 +608,7 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
 - Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
-- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders, `text-wrap: balance`. The readings of
+- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds

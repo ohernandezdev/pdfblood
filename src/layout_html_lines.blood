@@ -81,6 +81,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
     let cuts = st.box != 0 && s.box(st).ellipsis && st.overflow_x != .Visible && l.faces[whole.text.to_u64()].dots != 0
     // line numbers that must begin a page because of `widows`
     let must = std.u64.MAX
+    // `text-wrap: balance`: how much earlier each line ends
+    let less = if t.balance { l.balance_of(s, whole, ask, within, frame, indent) } else { 0.0 }
     while cur.inline < whole.last_inline.to_u64() || cur.run < whole.last_run.to_u64() {
         // the first line may look different, and is then taken from a paragraph of its own
         let p = whole
@@ -112,7 +114,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
         let f: u32 = 0
         let tries: u64 = 0
         loop {
-            cut = l.find_end(s, p, begin, open, open.len() == 0 && first, within, here, y, high, if first { indent } else { 0.0 }, frame)
+            cut = l.find_end(s, p, begin, open, open.len() == 0 && first, within, Ask { room: here.room - less, ..here }, y, high, if first { indent } else { 0.0 }, frame)
+            cut.high += less
             y = l.line_top
             f = l.set_line(s, p, begin, cut, mut open, here, within, if first { indent } else { 0.0 })
             tries += 1
@@ -174,7 +177,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
                     open.truncate(line_open)
                     l.flows[within.flow].cut(floats)
                     l.stack.truncate(stack)
-                    cut = l.find_end(s, p, begin, open, open.len() == 0 && first, within, here, y, high, if first { indent } else { 0.0 }, frame)
+                    cut = l.find_end(s, p, begin, open, open.len() == 0 && first, within, Ask { room: here.room - less, ..here }, y, high, if first { indent } else { 0.0 }, frame)
+                    cut.high += less
                     y = l.line_top
                     f = l.set_line(s, p, begin, cut, mut open, here, within, if first { indent } else { 0.0 })
                     h = l.high(f)
@@ -203,6 +207,9 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             }
         }
         clear = cut.clear
+        if cut.last {
+            less = 0.0
+        }
         cur = cut.end
         if first && whole.head != 0 {
             cur = l.past_head(whole, p, cut.end)
@@ -253,6 +260,57 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
         }
     }
     out
+}
+
+/// More lines than this are not balanced, as in Chromium, nor what follows a line break.
+priv const MOST_BALANCED: u64 = 6
+
+/// How much narrower the lines of a paragraph can be without making more of them.
+priv fn Layout.balance_of(mut l: Layout, s: Styles, p: Paragraph, ask: Ask, within: Within, frame: Frame, indent: f64) -> f64 {
+    if p.floats || p.head != 0 || l.flows[within.flow].list.len() > 0 {
+        return 0.0
+    }
+    let count = l.lines_within(s, p, ask, within, frame, indent, ask.room, MOST_BALANCED)
+    if count < 2 || count > MOST_BALANCED {
+        return 0.0
+    }
+    let low = 0.0
+    let high = ask.room
+    while high - low > 1.0 / 64.0 {
+        let mid = (low + high) / 2.0
+        if l.lines_within(s, p, ask, within, frame, indent, mid, count) <= count {
+            high = mid
+        } else {
+            low = mid
+        }
+    }
+    ask.room - high
+}
+
+/// How many lines a paragraph has in a room of this width; more than `most` when it has more, or when something is wider than the room.
+priv fn Layout.lines_within(mut l: Layout, s: Styles, p: Paragraph, ask: Ask, within: Within, frame: Frame, indent: f64, room: f64, most: u64) -> u64 {
+    let stack = l.stack.len()
+    let cur = l.start_of(p)
+    let n: u64 = 0
+    let open: Vec<u32> = []
+    while n <= most && (cur.inline < p.last_inline.to_u64() || cur.run < p.last_run.to_u64()) {
+        open.truncate(0)
+        l.reopen(p, cur, mut open)
+        let cut = l.find_end(s, p, cur, open, open.len() == 0 && n == 0, within, Ask { room, paged: false, ..ask }, 0.0, l.faces[p.text.to_u64()].line, if n == 0 { indent } else { 0.0 }, frame)
+        if cut.w > room + SLACK {
+            n = most
+        }
+        n += 1
+        if cut.end.run == cur.run && cut.end.glyph == cur.glyph && cut.end.inline == cur.inline {
+            break
+        }
+        if cut.last {
+            break
+        }
+        cur = cut.end
+    }
+    l.stack.truncate(stack)
+    n
 }
 
 priv fn Layout.start_of(l: Layout, p: Paragraph) -> Cursor {
