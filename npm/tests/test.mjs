@@ -678,8 +678,10 @@ test('a page that waits for its scripts', async () => {
   // made to be slow
   const start = performance.now()
   const { waitsForScripts } = scriptsOf()
-  for (const part of ['<script', '<script>', '<!--', '<', '<a', '</script', '<p>', '&nbsp;', ' ', '<script type=', '<template></template>']) waitsForScripts(part.repeat(2e6 / part.length))
-  assert(performance.now() - start < 4000, `${performance.now() - start} ms`)
+  for (const part of ['<script', '<script>', '<!--', '<', '<a', '</script', '<p>', '&nbsp;', ' ', '<script type=', '<template></template>', '<script></script>', '<!---->', '<a >']) {
+    waitsForScripts(part.repeat(2e6 / part.length))
+    assert(performance.now() - start < 6000, `${part}: ${performance.now() - start} ms`)
+  }
 })
 
 test('what is encrypted or damaged', async () => {

@@ -7,7 +7,7 @@ const LITTLE = 40
 /** What is not seen, or is there for those without scripts: `<noscript>` often only says that they are needed. */
 const UNSEEN = new Set(['script', 'style', 'template', 'noscript', 'title', 'textarea'])
 const PICTURE = new Set(['img', 'svg', 'picture', 'object', 'embed', 'math', 'hr', 'meter', 'progress'])
-const NAME = /[a-z][a-z0-9-]*/y
+const NAME = /^[a-z][a-z0-9-]*/
 
 /** Goes over the page once, and only until it has seen enough. @param {string} html */
 function waitsForScripts (html) {
@@ -27,8 +27,8 @@ function waitsForScripts (html) {
       at = end + 3
       continue
     }
-    NAME.lastIndex = open + 1
-    const name = NAME.exec(small)?.[0] ?? ''
+    // on a short piece: up to Node.js 22 an expression that starts inside a long text takes time for all of it
+    const name = NAME.exec(small.slice(open + 1, open + 20))?.[0] ?? ''
     if (PICTURE.has(name)) return false
     let end = html.indexOf('>', open)
     if (end < 0) break
