@@ -338,13 +338,10 @@ pub fn Layout.place_float(mut l: Layout, s: Styles, at: FloatAsk, ask: Ask, flow
         // `strip` is where the root of the flow begins on the strip
         let begins = strip + y
         let held = moved_on || l.starts_page(s, begins, ask.inset)
-        let stay = l.stay
-        if held {
-            // its margin stays above it, and no page is better than this one
-            l.stay = begins + m.top
-        }
+        // its margin stays above it, and no page is better than this one
+        let old = if held { l.hold_between(begins + m.top, begins + m.top) } else { (l.stay, l.stay_to) }
         let g = l.lay(s, b, Ask { paged: true, y: begins + m.top, inset: ask.inset, ..first })
-        l.stay = stay
+        let _ = l.hold_between(old.0, old.1)
         let push = l.push
         l.push = false
         // it wants all of its margins on the page too
@@ -550,6 +547,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         }
         l.flows[within.flow].cut(floats)
         l.push = true
+        l.wish = ask.y
         return BlockOut {}
     }
     let w = l.block_width(s, b, ask, frame)
@@ -579,10 +577,12 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     if ask.paged && box.para == 0 && box.first == 0 && !is_set(asked) && frame.down() > 0.0 && ask.y + frame.down() + ask.foot > l.page_end(s, ask.y, ask.inset) + CLOSE && !l.is_held(s, ask.y, ask.inset) {
         // nothing but edges: they are not cut
         l.push = true
+        l.wish = UNSET
         return BlockOut {}
     }
     if l.parts_from_edge(s, b, ask, frame.top()) {
         l.push = true
+        l.wish = UNSET
         return BlockOut {}
     }
     let mark = l.stack.len()
@@ -652,6 +652,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
             // nothing between that child and the edge, so no page may end there
             l.stack.truncate(mark)
             l.push = true
+            l.wish = UNSET
             return BlockOut {}
         }
         h += gap
@@ -816,6 +817,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         if ask.paged && state.before == 0 && !state.top && !is_set(from.y) && st.clear == .None && !l.is_held(s, strip, ask.inset) && l.sheet_at(s, strip) < l.sheet_at(s, ask.y + y) {
             // the margin of the first child goes over the end of the page
             l.push = true
+            l.wish = UNSET
             return state
         }
         let floats = l.flows[flow].list.len()
@@ -834,6 +836,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             if !l.is_held(s, strip, ask.inset) && !l.page_between(s, strip + CLOSE * 8.0, near) {
                 l.push = true
+                l.wish = UNSET
                 return state
             }
             if short == 0 && prior.child != 0 && retried != c && prior.floats == floats {
@@ -863,6 +866,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         let x = 0.0
         let tries: u64 = 0
         let rewound = false
+        let old_stay = (l.stay, l.stay_to)
+        let stayed = false
         loop {
             let child_strip = ask.y + y
             let room = ask.room
@@ -920,11 +925,20 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             }
             if state.before != 0 && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page && l.break_between(s, state.before, c) == .Avoid {
                 l.torn += 1
+                if !stayed && is_set(l.wish) {
+                    // nowhere is a better place: what may not be cut is cut, rather than parted from what stands before it
+                    stayed = true
+                    let _ = l.hold_between(ask.y + y, l.wish)
+                    continue
+                }
             }
             y = l.next_start(s, ask.y + y, ask.inset) - ask.y
             state.top = false
             // even a box without a height holds that place
             fresh = true
+        }
+        if stayed {
+            let _ = l.hold_between(old_stay.0, old_stay.1)
         }
         if rewound {
             // back to the last place where the page may end
