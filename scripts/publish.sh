@@ -30,6 +30,10 @@ if [ -z "$(git branch --remotes --contains "$commit" --list origin/main)" ]; the
   [ -n "$dry" ] || stop "$commit is not on GitHub's main branch: push it first"
   echo "NOT YET: $commit is not on GitHub's main branch; push it first"
 fi
+# The commit in the tap is signed as the commits of this repository are, whatever git is set to on this computer
+name_of_owner=$(git show -s --format=%an "$commit")
+address=$(git show -s --format=%ae "$commit")
+case $address in *@users.noreply.github.com) ;; *) stop "the author of $commit has no address of GitHub's (noreply): the tap would show a private one" ;; esac
 # GitHub would take a tag that is there, whatever it stands for
 tagged=$(git ls-remote --tags origin "v$version" "v$version^{}" | tail -n 1 | cut -f 1)
 [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || stop "the tag v$version is there already, on another commit: $tagged"
@@ -46,11 +50,13 @@ on_npm() { # NAME
   case $answer in *E404*) ;; *) stop "cannot ask npm about $1:" "$answer" ;; esac
 }
 sum_of() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"; }
-names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 pdfblood-win32-x64 pdfblood)
+names=(pdfblood-linux-x64 pdfblood-linux-arm64 pdfblood-darwin-arm64 @ohernandezdev/pdfblood-win32-x64 pdfblood)
+# the file that npm pack makes of a package
+file_of() { local name=${1#@}; echo "$release/npm/${name//\//-}-$version.tgz"; }
 missing=()
 for name in "${names[@]}"; do
   out=$(on_npm "$name")
-  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$release/npm/$name-$version.tgz")" ]; then
+  if [ -z "$out" ]; then missing+=("$name"); elif [ "$out" != "$(sum_of "$(file_of "$name")")" ]; then
     stop "npm has another $name $version than this release: do not go on"
   fi
 done
@@ -89,7 +95,7 @@ if [ "$state" = true ]; then run gh release edit "v$version" --repo $repository 
 step "npm"
 [ ${#missing[@]} -gt 0 ] || echo "all packages are out already"
 for name in ${missing[@]+"${missing[@]}"}; do
-  run npm publish "$release/npm/$name-$version.tgz" --access public || stop "npm did not take $name. Run this again to go on from here"
+  run npm publish "$(file_of "$name")" --access public || stop "npm did not take $name. Run this again to go on from here"
 done
 
 # ---- PyPI ----
@@ -113,7 +119,8 @@ else
   cp "$release/homebrew/pdfblood.rb" "$tap/Formula/"
   git -C "$tap" add Formula/pdfblood.rb
   if git -C "$tap" diff --cached --quiet; then echo "the tap has this formula already"; else
-    git -C "$tap" commit --quiet -m "pdfblood $version"
+    GIT_AUTHOR_NAME=$name_of_owner GIT_AUTHOR_EMAIL=$address GIT_COMMITTER_NAME=$name_of_owner GIT_COMMITTER_EMAIL=$address \
+      git -C "$tap" commit --quiet -m "pdfblood $version"
     git -C "$tap" push --quiet
     echo "the tap has the formula of $version"
   fi

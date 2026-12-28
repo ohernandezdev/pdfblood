@@ -368,10 +368,19 @@ def abandoned() -> None:
                 time.sleep(0.002)
             second = second_process(first, 0.05)
             check(f"{name} is still at work, {way}", second is not None, (first, processes().get(first)))
+            before = processes()
             stop(p, first, second)
             began = time.time()
             runs = lambda pid: processes().get(pid, (0, False, 0))[1]
-            while (runs(first) or runs(second)) and time.time() - began < 5:
+            # On a busy computer they may wait long for their turn. What counts is that they do not go on working: the work
+            # that is left would take them several seconds of the processor.
+            worked = 0.0
+            while worked < 1.5 and time.time() - began < 60:
+                now = processes()
+                still = [pid for pid in (first, second) if now.get(pid, (0, False, 0))[1]]
+                if not still:
+                    break
+                worked = sum(now[pid][2] - before.get(pid, (0, False, 0.0))[2] for pid in still)
                 time.sleep(0.005)
             took = time.time() - began
             slowest = max(slowest, took)
@@ -381,7 +390,7 @@ def abandoned() -> None:
             if not p.stdout.closed:
                 p.stdout.close()
             p.wait(10)
-            check(f"{name} ends after {way}", not left and took < 1.5, (left, took))
+            check(f"{name} ends after {way}", not left, (left, took, worked))
     # what goes to a file is wanted, whoever listens to what is said about it
     out = WORK / "unheard.pdf"
     out.unlink(missing_ok=True)
