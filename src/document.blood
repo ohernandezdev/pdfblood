@@ -105,6 +105,8 @@ pub struct Document {
     data: Vec<u8>
     objs: Objects
     xref: Vec<XEntry>
+    /// Which objects it named, once the file had to be read by scanning.
+    listed: Vec<bool> = []
     cache: Vec<u32>
     state: Vec<u8>
     /// The catalog, the encryption dictionary (unresolved) and the first element of /ID.
@@ -367,6 +369,11 @@ pub fn Document.leads_nowhere(doc: Document, h: u32) -> bool {
     num >= doc.xref.len() || (doc.xref[num].kind != ENTRY_AT && doc.xref[num].kind != ENTRY_PACKED)
 }
 
+/// Whether the cross-reference data named object `num`, before the file was read by scanning because that data was damaged.
+pub fn Document.was_listed(doc: Document, num: u32) -> bool {
+    num.to_u64() < doc.listed.len() && doc.listed[num.to_u64()]
+}
+
 /// The object numbered `num`, parsed on first use.
 pub fn Document.load(mut doc: Document, num: u64) -> u32 {
     // whoever asks for an object the file does not hold loses something: it counts as broken
@@ -546,7 +553,14 @@ priv fn Document.stream_length(mut doc: Document, dict: u32, start: u64) -> (u64
     // `endstream` is missing but the object ends where the length says: looking further would take
     // the next object for data
     if clamped is .Some(n) && !too_long && leads_to(doc.data.view_of(), start + n, "endobj") {
-        return (n, false)
+        // unless the length counts the keyword as well
+        let end = start + n
+        while end > start && is_space(doc.data[end - 1]) {
+            end -= 1
+        }
+        if end < start + 9 || !same_bytes(doc.data.view_of()[end - 9..end], "endstream") {
+            return (n, false)
+        }
     }
     let found = doc.find_endstream(start)
     if found >= size {
@@ -1390,6 +1404,11 @@ pub fn Document.scan(mut doc: Document, keep: bool) {
             doc.offer_entry(numbers[k], found[k])
         }
     } else {
+        if doc.listed.len() == 0 {
+            for entry in doc.xref {
+                doc.listed.push(entry.kind == ENTRY_AT || entry.kind == ENTRY_PACKED)
+            }
+        }
         doc.xref.clear()
         doc.cache.clear()
         doc.state.clear()

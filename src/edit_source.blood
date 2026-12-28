@@ -67,11 +67,16 @@ pub struct Source {
     styles_known: bool = true
     /// Fields of the form go into the new file.
     has_fields: bool = false
+    /// Lost objects that have been told.
+    missed: Map<u32, bool> = []
     /// By object, 2 for a list of annotations that several pages share; and the lists of this file that several pages share.
     note_lists: Vec<u8> = []
     shared: Map<u32, u32> = []
     /// Lists of resources that stand above the pages, by their handle.
     shared_lists: Map<u32, u32> = []
+    /// Shortened lists by a digest of what is in them, and how many bytes of such lists one new file may still get.
+    same_lists: Map<u64, u32> = []
+    list_room: u64 = 0
     /// Lists of the catalog, once they have been read: labels of pages, names in each tree, and the layers.
     labels: Option<Vec<(u64, u32)>> = Option.None
     name_counts: Option<Vec<u64>> = Option.None
@@ -221,10 +226,48 @@ pub fn Source.part(mut s: Source) {
     for i in 0..s.roots.len() {
         s.root_at.insert(s.roots[i], i.to_u32())
     }
+    s.hold_articles()
     s.c.content_of = Vec.filled(s.base.len(), 0u32)
     for i in 0..s.tree.pages.len() {
         let page = s.tree.pages[i]
         s.mark_content(page, 1)
+    }
+}
+
+/// Notes which objects are the annotations of a page: something else may lead to them first.
+pub fn Source.mark_notes(mut s: Source, index: u64) {
+    let info = s.tree.pages[index]
+    for note in s.annotations(info) {
+        s.c.mark(note.1, ROLE_NOTE)
+    }
+}
+
+/// Holds back the articles: the threads that the catalog lists, and their parts, which are listed there and by the pages.
+priv fn Source.hold_articles(mut s: Source) {
+    let lists: Vec<u32> = []
+    for page in s.tree.pages {
+        let beads = s.doc.objs.lookup(page.dict, "B")
+        if beads != 0 {
+            lists.push(beads)
+        }
+    }
+    let threads = s.doc.get(s.doc.catalog(), "Threads")
+    lists.push(threads)
+    let found: Vec<u32> = []
+    for list in lists {
+        let items = s.doc.resolve(list)
+        for i in 0..s.doc.objs.array_len(items) {
+            found.push(s.doc.objs.item(items, i))
+        }
+    }
+    for i in 0..s.doc.objs.array_len(threads) {
+        found.push(s.doc.objs.lookup(s.doc.item(threads, i), "F"))
+    }
+    for one in found {
+        let node = s.doc.objs.node(one)
+        if node.kind == .Ref && node.a.to_u64() < s.base.len() {
+            s.base[node.a.to_u64()] = NOT_COPIED
+        }
     }
 }
 
@@ -236,19 +279,24 @@ priv fn Source.mark_content(mut s: Source, page: PageRef, round: u32) {
     let scanned = s.doc.scanned
     let mark = s.doc.pass_by()
     if node.kind == .Ref {
-        if node.a.to_u64() < s.c.content_of.len() {
-            s.c.content_of[node.a.to_u64()] = round
-        }
+        s.mark_part(node.a, round)
         // a stream need not be read for this
         list = if s.doc.may_be_array(node.a) { s.doc.resolve(h) } else { 0 }
     }
     for i in 0..s.doc.objs.array_len(list) {
         let one = s.doc.objs.node(s.doc.objs.item(list, i))
-        if one.kind == .Ref && one.a.to_u64() < s.c.content_of.len() {
-            s.c.content_of[one.a.to_u64()] = round
+        if one.kind == .Ref {
+            s.mark_part(one.a, round)
         }
     }
     s.doc.let_go(mark, scanned)
+}
+
+pub fn Source.mark_part(mut s: Source, num: u32, round: u32) {
+    let i = num.to_u64()
+    if i < s.c.content_of.len() && s.c.content_of[i] != DRAWN_ELSEWHERE {
+        s.c.content_of[i] = round
+    }
 }
 
 /// Walks the tree of form fields.
@@ -275,6 +323,7 @@ priv fn Source.find_fields(mut s: Source) {
 priv fn Source.walk_fields(mut s: Source, from: Vec<u32>) {
     let stack = from.clone()
     while (try stack.pop()).ok() is .Some(num) {
+        s.c.mark(num, ROLE_NOTE)
         if s.parted && !s.is_tree[num.to_u64()] {
             // it was not known when the others were held back
             s.base[num.to_u64()] = NOT_COPIED
@@ -378,6 +427,12 @@ pub fn Source.begin(mut s: Source, again: bool) {
     s.doc.work_left = s.work
     if s.c.streams.len() == 0 {
         s.c.streams = Vec.filled(s.base.len(), false)
+        s.c.roles = Vec.filled(s.base.len(), ROLE_PLAIN)
+        for i in 0..s.is_field.len() {
+            if s.is_field[i] {
+                s.c.roles[i] = ROLE_NOTE
+            }
+        }
         for i in 0..s.base.len() {
             s.c.numbers[i] = s.base[i]
         }
@@ -401,6 +456,10 @@ pub fn Source.begin(mut s: Source, again: bool) {
     s.taken_roots.clear()
     s.shared.clear()
     s.shared_lists.clear()
+    s.same_lists.clear()
+    if !again {
+        s.list_room = 2 * s.doc.data.len() + 1_048_576
+    }
     s.styles = NameSet { seed: s.seed }
     s.styles_known = true
 }

@@ -141,6 +141,8 @@ priv fn LayerIndex.add(mut x: LayerIndex, e: LayerEntry) {
 
 /// Reads the nested lists of layers.
 priv fn Source.read_lists(mut s: Source, config: u32, mut index: LayerIndex) {
+    // one list can stand in many places; a file has no more entries than it has room for
+    let most = std.num.min(MOST_LAYER_ENTRIES, s.doc.data.len() + 10_000)
     // what is still to be read: an entry, the one it stands in, the layer right before it, and how deep it is
     let stack: Vec<(u32, u32, u32, u64)> = []
     for i in 0u32..3 {
@@ -150,7 +152,7 @@ priv fn Source.read_lists(mut s: Source, config: u32, mut index: LayerIndex) {
         let from = s.doc.get(config, if list == 0 { "Order" } else if list == 1 { "RBGroups" } else { "AS" })
         s.push_entries(from, list.to_u32(), 1, mut stack)
         while (try stack.pop()).ok() is .Some(next) {
-            if index.entries.len() > MOST_LAYER_ENTRIES || next.3 > MOST_LAYER_DEPTH {
+            if index.entries.len() > most || next.3 > MOST_LAYER_DEPTH {
                 s.doc.limit_hits += 1
                 return
             }
@@ -206,6 +208,7 @@ priv fn Assembly.add_entries(mut a: Assembly, mut s: Source, index: LayerIndex, 
         }
     }
     let out: Vec<u8> = []
+    let titles: Map<u32, Vec<u8>> = []
     // the entries that are open, with what closes each
     let open: Vec<(u32, str)> = [(0, "")]
     let order = sorted_order(list.len(), { x, y => list[x] > list[y] })
@@ -247,7 +250,15 @@ priv fn Assembly.add_entries(mut a: Assembly, mut s: Source, index: LayerIndex, 
         } else {
             out.push('[')
             if e.what != 0 {
-                put_string(mut out, s.doc.objs.bytes(e.what))
+                let title: Vec<u8> = []
+                put_string(mut title, s.doc.objs.bytes(e.what))
+                if title.len() > SMALL_VALUE {
+                    if !titles.contains(e.what) {
+                        titles.insert(e.what, a.w.once(title))
+                    }
+                    title = titles.lookup(e.what) ?? []
+                }
+                put_value(mut out, title.view_of())
             }
             open.push((at, "]"))
         }

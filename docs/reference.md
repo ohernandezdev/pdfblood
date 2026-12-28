@@ -438,7 +438,8 @@ A file that is replaced keeps its permissions, and a link to it stays a link. It
 lists, and other hard links to it are not carried over: the new file is another one with the same name. It is on the disk
 before it takes the place of the old one, so that a power cut leaves one of the two.
 
-Files over 1 GiB are refused, for editing as for reading.
+Files over 1 GiB are refused, for editing as for reading. So is an output that would be more than 100 times as large as its input and
+100 MB: that comes only of files that are made to fill a disk.
 
 **What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
@@ -465,12 +466,15 @@ over one that stays is kept.
 - with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages` and
   `merge --pages` keep both; a note says so for attachments, since these can belong to other pages.
 
-A page that is taken alone brings nothing of the others: fonts, images, form fields, layers and titles of layers it does not
-use are left out, also where the file lists them for every page, or for a drawing, a pattern, a note, a font or a form on it.
-To be sure of that all their content is searched for the names it uses. Where it cannot be read, all that is listed there is
-kept, and a note says so. What a page uses comes whole: a font with all its letters, a form field with the value it shares
-with its other places. What describes the document as a whole also stays: title, author and metadata, and the titles of
-bookmarks over one that is kept.
+When a page is taken alone, fonts, images and layers whose names its content does not use stay behind, and so do the form fields of
+other pages. That holds also where the file lists them for every page, or for a drawing, a pattern, a note, a font or a form on it: all
+their content is searched for names. A name counts wherever it stands, so an image can come along because a font or a word on the page is
+called the same. Where content cannot be read, or the lists would grow out of proportion, all that is listed there is kept, and a note
+says so. Without a note, what a drawing or an action names under a key that is not in the standard also comes along.
+
+What a page uses comes whole: a font with all its letters, a form field with the value it shares with its other places, a note with
+the one that it answers. What describes the document as a whole also stays: title, author and metadata, and the titles of bookmarks over
+one that is kept.
 
 **Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
 One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no
