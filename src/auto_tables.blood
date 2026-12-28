@@ -474,12 +474,18 @@ priv fn part_at_columns(ink: Ink, mut area: Region) {
         return
     }
     let parts: Vec<bool> = Vec.filled(area.atoms.len(), false)
+    let asked: Vec<bool> = Vec.filled(area.atoms.len(), false)
+    for g in gaps {
+        asked[g] = true
+    }
     let any = false
     for g in gaps {
         let (x0, x1) = (area.atoms[g - 1].x1, area.atoms[g].x0)
         let slack = 0.25 * (x1 - x0)
         let open: u64 = 0
         let crossed: u64 = 0
+        // one other line whose gap is in question too may have it there by chance, as two lines of justified text do
+        let sure = false
         for l in area.lines {
             let from = area.segs[l.0].from
             let to = area.segs[l.1 - 1].to
@@ -500,9 +506,10 @@ priv fn part_at_columns(ink: Ink, mut area: Region) {
                 crossed += 1
             } else if left + 1 < to && apart(ink, area.atoms[left], area.atoms[left + 1]) {
                 open += 1
+                sure = sure || !asked[left + 1]
             }
         }
-        if open > 0 && crossed * 4 <= open {
+        if (open >= 2 || sure) && crossed * 4 <= open {
             parts[g] = true
             any = true
         }
@@ -1090,6 +1097,8 @@ priv struct Looks {
     bands: u64
     /// Merged cells that hold about as many lines as they have rows.
     lumps: u64
+    /// Rows without text.
+    blank: u64
     /// Its first drawn row names the columns: a short text over each, the labels of the rows aside.
     headed: bool
 }
@@ -1401,9 +1410,50 @@ priv fn only_marks(ink: Ink, area: Region, segs: Vec<Seg>, strip: Strip) -> bool
     any
 }
 
+/// Whether all texts to the right of `x` are one and the same word, three or more: what they count (`27 years`, `28 years`).
+priv fn is_unit(ink: Ink, area: Region, segs: Vec<Seg>, x: f64) -> bool {
+    let first: Option<Atom> = .None
+    let n: u64 = 0
+    for s in segs {
+        if s.x0 < x - 0.5 {
+            continue
+        }
+        let a = area.atoms[s.from]
+        if s.to - s.from != 1 {
+            return false
+        }
+        if first is .Some(f) {
+            if !is_same_word(ink, f, a) {
+                return false
+            }
+        } else {
+            first = .Some(a)
+        }
+        n += 1
+    }
+    n >= 3
+}
+
+/// Whether a bracket stands alone among the texts between `x0` and `x1`: it belongs to what it encloses, on the lines beside it.
+priv fn holds_bracket(ink: Ink, area: Region, segs: Vec<Seg>, x0: f64, x1: f64) -> bool {
+    for s in segs {
+        let a = area.atoms[s.from]
+        if s.x0 >= x0 - 0.5 && s.x1 <= x1 + 0.5 && s.to - s.from == 1 && a.len == 1 {
+            let c = ink.text[a.at]
+            if c == '[' || c == ']' || c == '(' || c == ')' || c == '{' || c == '}' {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Whether nothing crosses the gap `x0..x1` of a drawn column and two in three of its drawn rows, three at least, have text at
 /// both sides of it: the lines of cells wrapped to different lengths do not stand beside each other, the cells do.
-priv fn parted_in_rows(segs: Vec<Seg>, ys: Vec<f64>, x0: f64, x1: f64) -> bool {
+priv fn parted_in_rows(ink: Ink, area: Region, segs: Vec<Seg>, ys: Vec<f64>, x0: f64, x1: f64) -> bool {
+    if is_unit(ink, area, segs, x1) {
+        return false
+    }
     let left: Vec<bool> = Vec.filled(ys.len(), false)
     let right: Vec<bool> = Vec.filled(ys.len(), false)
     for s in segs {
@@ -1802,7 +1852,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         part_at_edges(ink, mut area)
     }
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, headed: false }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, blank: 0, headed: false }
     let same: Vec<Member> = []
     for m in members {
         same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
@@ -1927,10 +1977,10 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             // two rows are the least that shows a column; a ruled column needs more to be cut
             // a gap that figures keep to on both sides is one however few rows fill both
             let figures = both >= 3 && figures_beside(mine, (strips[k - 1].x1 + strips[k].x0) * 0.5)
-            let enough = if !open && only_marks(ink, area, mine, strips[k - 1]) {
-                // the numbers or bullets of a list within a drawn column
+            let enough = if !open && (only_marks(ink, area, mine, strips[k - 1]) || holds_bracket(ink, area, mine, strips[k - 1].x0, strips[k].x1)) {
+                // the numbers or bullets of a list within a drawn column, or a formula in brackets
                 false
-            } else if figures || !open && parted_in_rows(mine, ys, strips[k - 1].x1, strips[k].x0) {
+            } else if figures || !open && parted_in_rows(ink, area, mine, ys, strips[k - 1].x1, strips[k].x0) {
                 true
             } else if open { both >= 2 || both >= 1 && (in_lines <= 2 || strips[k].x0 - strips[k - 1].x1 > 4.0 * height) } else { both >= 3 && both * 2 >= in_lines }
             if enough {
@@ -1972,9 +2022,15 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     // the line right above the first figures names the columns
     let names = area.lines.len()
     if open {
-        for s in area.segs {
-            if s.value && s.line > 0 && !is_year(ink, area, s) {
-                names = s.line - 1
+        for i in 1..area.lines.len() {
+            let figures: u64 = 0
+            for k in area.lines[i].0..area.lines[i].1 {
+                if area.segs[k].value && !is_year(ink, area, area.segs[k]) {
+                    figures += 1
+                }
+            }
+            if figures >= 2 {
+                names = i - 1
                 break
             }
         }
@@ -1985,7 +2041,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
         let b = blocks[owners[i].to_u64()]
         let pieces = cut_line_of_headings(area, cuts, figures, area.segs[i])
-        if pieces.len() == 1 && names < area.lines.len() && area.segs[i].line <= names && !heads_others(area, area.segs[i], names) {
+        if pieces.len() == 1 && names < area.lines.len() && area.segs[i].line <= names && area.segs[i].line + 4 > names && !heads_others(area, area.segs[i], names) && !is_group_title(area, blocks, owners, i) {
             let shared = share_headings(area, cuts, figures, area.segs[i])
             if shared.len() > 0 {
                 pieces = shared
@@ -2101,7 +2157,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
     }
     if !open && ruled_heads.len() == 0 {
-        keep_drawn_rows(area, blocks, spots, bands, mut row_cuts, mut first_row)
+        keep_drawn_rows(ink, area, blocks, spots, bands, mut row_cuts, mut first_row)
     }
     first_row.push(row_cuts.len())
     row_cuts.push(ys[bands])
@@ -2291,6 +2347,11 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
     }
     looks.rows = row_cuts.len() - 1 - first_cut
+    for r in first_cut..row_cuts.len() - 1 {
+        if r < filled_in.len() && filled_in[r] == 0 {
+            looks.blank += 1
+        }
+    }
     looks.cols = columns
     for f in filled_in {
         if f >= 2 {
@@ -2309,7 +2370,19 @@ priv fn has_centred_label(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r:
     let label = Strip { x0: FAR, x1: -FAR }
     let texts = Strip { x0: FAR, x1: -FAR }
     let lines: u64 = 0
+    // those that share their line with texts of the rows
+    let level: u64 = 0
     let height: f64 = 0.0
+    // boxes side by side have rows of their own
+    let beside: u64 = 0
+    for b in blocks {
+        if b.r0 == r {
+            beside += 1
+        }
+    }
+    if beside != 1 {
+        return false
+    }
     for p in spots {
         if blocks[p.block].r0 != r {
             continue
@@ -2322,6 +2395,12 @@ priv fn has_centred_label(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r:
             // lines of one label follow each other
             if lines > 0 && s.top - label.x1 > 0.6 * (s.bottom - s.top) {
                 return false
+            }
+            for q in spots {
+                if q.from > 0 && std.f64.abs(area.segs[q.seg].top - s.top) < 0.05 * (s.bottom - s.top) {
+                    level += 1
+                    break
+                }
             }
             label = Strip { x0: std.f64.min(label.x0, s.top), x1: std.f64.max(label.x1, s.bottom) }
             height = s.bottom - s.top
@@ -2337,7 +2416,7 @@ priv fn has_centred_label(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r:
         }
     }
     // two lines may as well be the labels of two rows
-    if lines == 0 || lines * 2 > rows {
+    if lines == 0 || lines * 2 > rows || lines >= 2 && level == lines {
         return false
     }
     for n in others {
@@ -2428,7 +2507,7 @@ priv fn names_columns(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, column
 
 /// In a grid with a rule under every row the lines of a cell are one text: where only some of four drawn rows or more were cut
 /// by their text, those cuts go, but for rows with figures on three lines and rows whose pieces have text in all the same columns.
-priv fn keep_drawn_rows(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, bands: u64, mut row_cuts: Vec<f64>, mut first_row: Vec<u64>) {
+priv fn keep_drawn_rows(ink: Ink, area: Region, blocks: Vec<Block>, spots: Vec<Spot>, bands: u64, mut row_cuts: Vec<f64>, mut first_row: Vec<u64>) {
     let cut: u64 = 0
     for r in 0..bands {
         let end = if r + 1 < bands { first_row[r + 1] } else { row_cuts.len() }
@@ -2446,7 +2525,7 @@ priv fn keep_drawn_rows(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, band
         let end = if r + 1 < bands { first_row[r + 1] } else { row_cuts.len() }
         firsts.push(cuts.len())
         cuts.push(row_cuts[from])
-        if end - from > 1 && has_full_pieces(area, blocks, spots, r, row_cuts.view_of()[from..end]) {
+        if end - from > 1 && has_full_pieces(ink, area, blocks, spots, r, row_cuts.view_of()[from..end]) {
             for k in from + 1..end {
                 cuts.push(row_cuts[k])
             }
@@ -2457,7 +2536,7 @@ priv fn keep_drawn_rows(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, band
 }
 
 /// Whether the pieces that `tops` cut a drawn row into have text in the same columns each, or three lines hold figures.
-priv fn has_full_pieces(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, tops: [f64]) -> bool {
+priv fn has_full_pieces(ink: Ink, area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, tops: [f64]) -> bool {
     let figures: u64 = 0
     for l in band_lines(area, blocks, spots, r) {
         if l.values {
@@ -2467,6 +2546,8 @@ priv fn has_full_pieces(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u
     if figures >= 3 {
         return true
     }
+    // each piece has a number of its own
+    let numbers: Vec<u64> = Vec.filled(tops.len(), 0u64)
     let held: Vec<Vec<u64>> = []
     for _ in 0..tops.len() {
         held.push([])
@@ -2484,6 +2565,17 @@ priv fn has_full_pieces(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u
         if !held[k].contains(p.from) {
             held[k].push(p.from)
         }
+        let a = area.atoms[s.from]
+        if p.from == 0 && s.to - s.from == 1 && (s.value || is_enumerator(ink.text.view_of()[a.at..a.at + a.len])) {
+            numbers[k] += 1
+        }
+    }
+    let numbered = true
+    for n in numbers {
+        numbered = numbered && n == 1
+    }
+    if numbered {
+        return true
     }
     for k in 1..held.len() {
         if held[k].len() != held[0].len() {
@@ -3351,6 +3443,19 @@ priv fn heads_others(area: Region, s: Seg, last: u64) -> bool {
     false
 }
 
+/// Whether a text under the first rule across a table has two texts or more over it, above that rule: these name the columns, and it is
+/// the title of the rows under it.
+priv fn is_group_title(area: Region, blocks: Vec<Block>, owners: Vec<u32>, i: u64) -> bool {
+    let s = area.segs[i]
+    let over: u64 = 0
+    for k in 0..area.lines[s.line].0 {
+        if owners[k] != 0xffffffffu32 && blocks[owners[k].to_u64()].r1 <= blocks[owners[i].to_u64()].r0 && area.segs[k].x1 > s.x0 && area.segs[k].x0 < s.x1 {
+            over += 1
+        }
+    }
+    over >= 2
+}
+
 /// Whether a text is one year: `2024`, `2023-24`.
 priv fn is_year(ink: Ink, area: Region, s: Seg) -> bool {
     let a = area.atoms[s.from]
@@ -3767,15 +3872,15 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     }
     if open {
         // the numbers of rows are a column where the rows are drawn or the columns have names
-        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && l.cols >= 3 && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && !shaded && l.cols >= 3 && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
             return false
         }
         // a frame around several things, to be looked at one by one
         if l.bands < 2 && l.filled * 2 < l.cells {
             return false
         }
-        // the key of a chart in its frame
-        if l.values == 0 && l.bands < 2 && l.rows < 4 {
+        // the key of a chart in its frame, or lines of code
+        if l.values <= 1 && l.bands < 2 && l.rows < 4 {
             return false
         }
         // the boxes of a diagram between two lines
@@ -3788,12 +3893,16 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         return false
     }
     // a form with a label in each row and room beside it
-    if l.values == 0 && l.rows >= 3 && l.filled >= l.rows && l.filled <= l.rows + 1 {
+    if l.values == 0 && l.blank == 0 && l.rows >= 3 && l.filled >= l.rows && l.filled <= l.rows + 1 {
         return true
     }
     // or with names over the columns and beside the rows, to fill in
     if !shaded && l.headed && l.cols >= 3 && l.rows >= 3 && l.filled + 2 >= l.rows + l.cols && l.bands >= l.rows {
         return true
+    }
+    // nothing but figures here and there: the values over the bars of a chart
+    if l.values == l.filled && l.filled * 10 < l.cells * 4 {
+        return false
     }
     // the squares of a chart hold little, and nothing that heads them
     if l.filled * 10 < l.cells * 4 && l.head < 0.6 {
@@ -4173,7 +4282,7 @@ priv fn is_open_table(l: Looks, ruled: bool) -> bool {
         return false
     }
     // lines of a description and titles leave rows with one text
-    let least = if l.values * 3 >= l.filled { if l.full_rows >= 3 { 4u64 } else { 5u64 } } else { 6u64 }
+    let least = if l.values * 4 >= l.filled { if l.full_rows >= 3 { 4u64 } else { 5u64 } } else { 6u64 }
     if l.filled * 2 < l.cells || l.full_rows * 10 < l.rows * least {
         return false
     }
@@ -5225,7 +5334,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, headed: false }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, blank: 0, headed: false }
 }
 
 /// Further out than any page: the largest is 14,400 points wide. Beyond it a point more or less is lost in rounding.
@@ -6232,14 +6341,14 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         if looks.bands < 2 && box.y0 <= page.geometry.box.y0 + 1.0 && box.y1 >= page.geometry.box.y1 - 1.0 {
             continue
         }
-        if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells) && plotted(page, box) {
+        if in_figure(page, box, looks) || (open || looks.filled * 2 < looks.cells || trimmed.len() * 2 < looks.cells || looks.lumps > 0 && looks.filled < 12) && plotted(page, box) {
             for m in trimmed {
                 frames.push(m)
             }
             continue
         }
-        // most of its squares hold nothing from side to side: the grid behind a chart
-        if trimmed.len() >= 2 * looks.cells && looks.filled * 10 < looks.cells * 4 {
+        // most of its squares hold nothing from side to side: the grid behind a chart; or nothing but one mark each
+        if trimmed.len() >= 2 * looks.cells && looks.filled * 10 < looks.cells * 4 || looks.filled > 0 && looks.bullets == looks.filled {
             continue
         }
         if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 && (open || !looks.headed && !(looks.cols >= 2 && looks.bands >= 3 && looks.bands >= looks.rows)) {
@@ -6550,6 +6659,12 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
                 }
             }
             near = if up { top } else { bottom }
+        }
+        // rows that begin in the midst of another grid are its own
+        for o in others {
+            if o.x0 < box.x1 && o.x1 > box.x0 && (up && o.y1 <= edge + 1.0 && reach > o.y0 + 3.0 && reach < o.y1 - 3.0 || !up && o.y0 >= edge - 1.0 && reach > o.y0 + 3.0 && reach < o.y1 - 3.0) {
+                reach = edge
+            }
         }
         if reach != edge {
             if up {
