@@ -56,7 +56,7 @@ priv fn code_book(counts: [u8], symbols: [u8]) -> Option<CodeBook> {
             }
             if n <= 10 {
                 let from = (code << (10 - n.to_u32())).to_u64()
-                let steps: u32 = if s == 0 { 128 } else { (s >> 4) + 1 }
+                let steps: u32 = if ends_block(s) { 128 } else { (s >> 4) + 1 }
                 for k in from..from + (1u64 << (10 - n.to_u32())) {
                     b.quick[k] = ((n.to_u32() << 8) | s).to_u16()
                     b.leap[k] = ((steps << 8) | (n.to_u32() + (s & 15))).to_u16()
@@ -68,6 +68,18 @@ priv fn code_book(counts: [u8], symbols: [u8]) -> Option<CodeBook> {
         b.above[n] = code << (16 - n.to_u32())
     }
     .Some(b)
+}
+
+/// In a plain pass a symbol without a value ends the block, whatever run it names, but for the run of 16. Only damaged tables have
+/// others than 0, and all readers go by this.
+@inline
+priv fn ends_block(symbol: u32) -> bool {
+    symbol & 15 == 0 && symbol != 0xf0
+}
+
+test "symbols that end a block" {
+    assert ends_block(0) && ends_block(0x80) && ends_block(0xe0)
+    assert !ends_block(0xf0) && !ends_block(0x01) && !ends_block(0x81)
 }
 
 priv struct JpegPart {
@@ -651,7 +663,7 @@ priv fn CodeBook.rest_of_block(b: CodeBook, d: [u8], mut r: Bits) -> bool {
         if s > 255 {
             return false
         }
-        if s == 0 {
+        if ends_block(s) {
             return true
         }
         if s & 15 != 0 {

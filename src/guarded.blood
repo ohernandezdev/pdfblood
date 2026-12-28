@@ -1,5 +1,5 @@
-// Work that makes one file, done by a second process: when that dies of a fault or of too much memory, the first removes the
-// unfinished file and says so.
+// Work that makes one file, done by a second process (`system.blood`): when that dies of a fault, of too much memory or of work
+// without an end, the first removes the unfinished file and says so. `edit_run.blood` does the same for the commands that edit.
 namespace pdfblood
 
 pub struct Guard {
@@ -8,15 +8,17 @@ pub struct Guard {
     program: str
     /// The most memory that may be in use; 0 for no limit.
     room: u64
-    /// The number of the first process, in the second.
-    first: Option<i32> = Option.None
+    /// Who may begin the file: nobody has asked (0), it is being begun (1), or it is not any more, because the program ends (2).
+    gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    /// In the second process, the pipe to the first and what `left_alone` knows that by.
+    first: Option<(i32, i32)> = Option.None
 }
 
 /// The last resort against work without an end. The largest documents we know take a few seconds, the worst hostile pages half a
 /// minute on a busy computer.
 const LONGEST: u64 = 600
-/// How the second process ends then.
-const OUT_OF_TIME: i32 = 103
+/// How the second process ends then; it announces that, so that every system hands the number on.
+const OUT_OF_TIME: i32 = 104
 
 /// Says on standard error why nothing was made, and what to do.
 pub fn say_failure(e: PdfError, program: str) needs { std.sys.Stdio } {
@@ -28,33 +30,36 @@ pub fn say_failure(e: PdfError, program: str) needs { std.sys.Stdio } {
     write_errors(err.view_of())
 }
 
-/// Has a second process do the work: the exit status when it is done. None in the second one, which has the work before it. To
-/// be called before there are threads.
-pub fn Guard.hand_over(mut g: Guard) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } {
-    let _ = Processes.signal(if std.os.linux() { 17 } else { 20 }, 0)
-    let _ = Processes.signal(13, 1)
-    let first = Processes.own_number()
-    let child = try Processes.split()
-    match child {
-        .Ok(0) => {
-            // hang-up, interrupt and termination end the first process at once; this one notices that and clears up
-            for number in [1i32, 2, 15] {
-                let _ = Processes.signal(number, 1)
-            }
-            g.first = .Some(first)
+/// Has a second process do the work: the exit status when it is done. None in the second one, which has the work before it, and
+/// where there is no other. To be called before there are threads. `words` are those of the command line, `input` the file read.
+pub fn Guard.hand_over(mut g: Guard, words: Vec<std.bytes.Bytes>, input: Input) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } {
+    let handed: Vec<u8> = []
+    if std.os.target() is .Windows {
+        handed = hand_plan(words, Inputs { list: [input.clone()] }, [0], g.place)
+    }
+    match split_off(handed, g.room, true) {
+        .Copy { pipe, first } => {
+            g.first = .Some((pipe, first))
             .None
         }
-        .Ok(pid) => {
-            let status = wait_for(pid) ?? 1
-            let signal = status & 127
-            let code = status >> 8 & 255
-            if signal == 0 && code != FAULT && code != AT_CEILING && code != OUT_OF_TIME {
-                return .Some(code.to_u8())
+        .First { second } => {
+            let orderly = follow(second.pipe)
+            close_pipe(second.pipe)
+            let ending = wait_for(second, orderly)
+            if ending is .Status { code } && code != OUT_OF_TIME.to_u8() {
+                return .Some(code)
             }
             g.place.sweep()
-            let e = if signal == 0 && code == AT_CEILING {
+            if ending is .Unheard {
+                say_failure(write_problem("the output", .BrokenPipe), g.program)
+                return .Some(exit_status(.CannotWrite))
+            }
+            if ending is .Stopped { signal } {
+                return .Some(128 + signal)
+            }
+            let e = if ending is .AtCeiling {
                 PdfError.new(.LimitExceeded, "this takes more than ${size_text(g.room)} of memory; nothing was written (--max-memory allows more)")
-            } else if signal == 0 && code == OUT_OF_TIME {
+            } else if ending is .Status { .. } {
                 PdfError.new(.LimitExceeded, "this takes more than ${LONGEST / 60} minutes; nothing was written")
             } else {
                 PdfError.new(.Internal, "pdfblood itself failed on this; nothing was written. Please report it")
@@ -62,45 +67,62 @@ pub fn Guard.hand_over(mut g: Guard) -> Option<u8> needs { std.sys.Fs, std.sys.S
             say_failure(e, g.program)
             .Some(exit_status(e.code))
         }
-        .Err(_) => .None
+        .Alone => .None
     }
 }
 
-/// Room for the calls that follow the nesting of a page: Linux looks at this limit when the stack grows, so it can still be raised.
-/// Elsewhere the program has what it was started with, and a page that needs more ends as a fault of its own process.
-pub fn widen_stack() needs { AddressSpace } {
-    if !std.os.linux() {
-        return
+/// Begins the file, unless the program is about to end: what was begun then would stay.
+pub fn Guard.begin_file(g: Guard) -> OutputFile needs { std.sys.Fs } fails { PdfError } {
+    while !g.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
+        // the watch has closed the gate, and ends this process at once
+        continue
     }
-    let limit = AddressLimit { now: 0, most: 0 }
-    if AddressSpace.getrlimit(LINUX_STACK, mut limit) == 0 && limit.now < WIDE_STACK {
-        let _ = AddressSpace.setrlimit(LINUX_STACK, AddressLimit { now: std.num.min(WIDE_STACK, limit.most), most: limit.most })
+    let made = try OutputFile.create(g.place)
+    g.gate.store(0, .SeqCst)
+    match move made {
+        .Ok(file) => file
+        .Err(e) => fail e
     }
 }
 
-const LINUX_STACK: i32 = 3
-const WIDE_STACK: u64 = 67_108_864
+/// Removes the unfinished file when the program has to end, and sees to it that there is no other after it.
+priv fn Guard.stop_writing(g: Guard) needs { std.sys.Fs } {
+    while !g.gate.compare_exchange(0, 2, .SeqCst, .SeqCst).1 {
+        continue
+    }
+    g.place.sweep()
+}
 
-/// Watches the memory, the time and the first process until `done` is closed.
-pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, Processes, Darwin } {
+/// Watches the memory, the time, the first process and requests to end until `done` is closed.
+pub fn Guard.watch(g: Guard, done: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Signals, Processes } {
+    let asked = if g.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     let begun = std.perf.now_ns()
     loop (i: u64 = 0) {
         let got = done.recv_timeout(5_000_000)
         if !(got is .Err(e) && e is .Timeout) {
             break
         }
-        if g.first is .Some(number) && Processes.parent() != number {
-            g.place.sweep()
-            Processes.leave(1)
+        if told_to_end(asked) is .Some(status) {
+            g.stop_writing()
+            leave(status)
+        }
+        if g.place.stdout && is_unheard() {
+            leave(if g.first is .None { 0 } else { UNHEARD })
+        }
+        if g.first is .Some(first) && left_alone(first.1) {
+            g.stop_writing()
+            leave(1)
         }
         if g.room > 0 && (memory_used() ?? 0) > g.room {
-            g.place.sweep()
-            Processes.leave(AT_CEILING)
+            g.stop_writing()
+            leave(AT_CEILING)
         }
         if (std.perf.now_ns() - begun) / 1_000_000_000 >= LONGEST {
-            g.place.sweep()
-            Processes.leave(OUT_OF_TIME)
+            g.stop_writing()
+            end_in_order(if g.first is .Some(first) { .Some(first.0) } else { .None })
+            leave(OUT_OF_TIME)
         }
         continue(i + 1)
     }
+    heed_no_more(move asked)
 }

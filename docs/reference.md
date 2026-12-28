@@ -525,6 +525,7 @@ transforms; PNG, JPEG and SVG.
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
+- Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 

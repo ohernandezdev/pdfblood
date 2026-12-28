@@ -7,8 +7,11 @@ expected pages and texts, and that broken arguments and refused files are told.
 import argparse
 import json
 import pathlib
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # the texts that must be there, in this order
@@ -111,7 +114,8 @@ def main():
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("words that stay", sorted(text) == ["cat", "the", "three", "two"], text)
         check("missing picture", done.returncode == 6 and "'pic/a?cat.png' was not loaded" in done.stderr.decode(), done.stderr.decode())
-        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0)):
+        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
+                             (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
         # a page that asks for more paper than there may be is refused, also when only painting finds out
@@ -125,6 +129,21 @@ def main():
                 page = f'<div style="width:50px;height:50px;background-image:{first[0]};background-size:16px 16px;background-position:{place}">x</div>'
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
                 check(f"background at {place}", done.returncode == 0, done.stderr.decode()[-300:])
+        # a program that is stopped leaves nothing behind, and neither process goes on
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
+            stopped = folder / "stopped"
+            stopped.mkdir()
+            begun = subprocess.Popen([args.binary, "from-html", "-", "-o", stopped / "o.pdf"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            begun.stdin.write(b"<style>@page{size:60px 60px;margin:0}</style>" + b"<div style='position:absolute;height:3e6px;border:1px solid'>a</div>" * 60)
+            begun.stdin.close()
+            time.sleep(0.4)
+            running = begun.poll() is None
+            begun.send_signal(number)
+            # its output ends when the second process is gone as well
+            begun.stdout.read()
+            begun.wait(timeout=20)
+            check(f"stopped by {number.name}", running and not list(stopped.iterdir()), (running, begun.returncode, list(stopped.iterdir())))
+            shutil.rmtree(stopped)
         # paper
         for extra, size in (([], "595"), (["--paper", "letter"], "612"), (["--paper", "100mmx50mm"], "283"), (["--landscape"], "841")):
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")
