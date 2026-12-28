@@ -1957,7 +1957,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
         let b = blocks[owners[i].to_u64()]
         let pieces = cut_line_of_headings(area, cuts, figures, area.segs[i])
-        if pieces.len() == 1 && area.segs[i].line == names {
+        if pieces.len() == 1 && names < area.lines.len() && area.segs[i].line <= names && !heads_others(area, area.segs[i], names) {
             let shared = share_headings(area, cuts, figures, area.segs[i])
             if shared.len() > 0 {
                 pieces = shared
@@ -2083,6 +2083,11 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         by_block[spots[i].block].push(i)
     }
     let rows = row_cuts.len() - 1
+    let centred: Vec<bool> = []
+    for r in 0..bands {
+        let end = first_row[r + 1]
+        centred.push(open && (r > 0 || heading_rows == 0) && end - first_row[r] >= 2 && has_centred_label(area, blocks, spots, r, row_cuts.view_of()[first_row[r]..end + 1]))
+    }
     let filled_in: Vec<u64> = Vec.filled(rows, 0u64)
     let out: Vec<Member> = []
     // whether each cell of `out` has text
@@ -2106,6 +2111,31 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
             let c = first_new[b.c0]
             let end = first_new[b.c1]
+            if centred[b.r0] {
+                // one cell for its label beside all of the rows
+                if r == first_row[b.r0] {
+                    let chars: u64 = 0
+                    for i in by_block[bi] {
+                        let s = area.segs[spots[i].seg]
+                        for k in s.from..s.to {
+                            let a = area.atoms[k]
+                            if spots[i].from == 0 {
+                                chars += a.count
+                                for j in a.first..a.first + a.count {
+                                    chars_of.push((ink.members[j], out.len().to_u32()))
+                                }
+                            }
+                        }
+                    }
+                    looks.cells += last - r
+                    looks.filled += last - r
+                    looks.chars += chars
+                    filled_in[r] += 1
+                    out.push(Member { group: out.len().to_u32(), x0: cuts[0], top, x1: cuts[1], bottom: row_cuts[last] })
+                    filled.push(true)
+                }
+                c += 1
+            }
             // a ruled cell over several columns stays whole unless its text sits in several of them
             let several = false
             for m in mine {
@@ -2238,6 +2268,53 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     out.sort_by { a, b => if a.top != b.top { order_of(a.top, b.top) } else { order_of(a.x0, b.x0) } }
     out
+}
+
+/// Whether the rows between two rules, cut at `tops`, share one label: the only text in the first column, set at the middle of their
+/// height, while each of them has two texts or more in the others.
+priv fn has_centred_label(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, tops: [f64]) -> bool {
+    let rows = tops.len() - 1
+    let others: Vec<u64> = Vec.filled(rows, 0u64)
+    let label = Strip { x0: FAR, x1: -FAR }
+    let texts = Strip { x0: FAR, x1: -FAR }
+    let lines: u64 = 0
+    let height: f64 = 0.0
+    for p in spots {
+        if blocks[p.block].r0 != r {
+            continue
+        }
+        let s = area.segs[p.seg]
+        if p.from == 0 {
+            if p.to != 0 || s.value {
+                return false
+            }
+            // lines of one label follow each other
+            if lines > 0 && s.top - label.x1 > 0.6 * (s.bottom - s.top) {
+                return false
+            }
+            label = Strip { x0: std.f64.min(label.x0, s.top), x1: std.f64.max(label.x1, s.bottom) }
+            height = s.bottom - s.top
+            lines += 1
+            continue
+        }
+        texts = Strip { x0: std.f64.min(texts.x0, s.top), x1: std.f64.max(texts.x1, s.bottom) }
+        let y = (s.top + s.bottom) * 0.5
+        for k in 0..rows {
+            if y >= tops[k] && y < tops[k + 1] {
+                others[k] += 1
+            }
+        }
+    }
+    // two lines may as well be the labels of two rows
+    if lines == 0 || lines * 2 > rows {
+        return false
+    }
+    for n in others {
+        if n < 2 {
+            return false
+        }
+    }
+    std.f64.abs(label.x0 + label.x1 - texts.x0 - texts.x1) * 0.5 < 0.35 * height
 }
 
 /// The longest text that names a column: a heading of three or four lines in a narrow one.
@@ -3180,6 +3257,22 @@ priv fn completes(ink: Ink, area: Region, spots: Vec<Spot>, above: BandLine, bel
         }
     }
     true
+}
+
+/// Whether a heading has two texts or more under it on the lines down to `last`: it stands over their columns.
+priv fn heads_others(area: Region, s: Seg, last: u64) -> bool {
+    for i in s.line + 1..last + 1 {
+        let under: u64 = 0
+        for k in area.lines[i].0..area.lines[i].1 {
+            if area.segs[k].x1 > s.x0 && area.segs[k].x0 < s.x1 {
+                under += 1
+            }
+        }
+        if under >= 2 {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether a text is one year: `2024`, `2023-24`.
@@ -6121,6 +6214,14 @@ priv fn is_part(area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4
         let inside = false
         let before = false
         let after = false
+        // a text of the same row stands on its line exactly; the words of a column beside the table only come near
+        let own: Option<Seg> = .None
+        for k in l.0..l.1 {
+            let x = (area.segs[k].x0 + area.segs[k].x1) * 0.5
+            if own is .None && x >= box.x0 && x < box.x1 {
+                own = .Some(area.segs[k])
+            }
+        }
         for k in l.0..l.1 {
             let s = area.segs[k]
             let x = (s.x0 + s.x1) * 0.5
@@ -6134,6 +6235,10 @@ priv fn is_part(area: Region, prose: Vec<bool>, horizontal: Vec<Edge>, box: Box4
             let other = prose[k] || x > box.x1 && !s.value
             for h in beside {
                 other = other || x > h.start && x < h.end
+            }
+            if own is .Some(o) {
+                let off = std.f64.min(std.f64.abs(s.top - o.top), std.f64.min(std.f64.abs(s.bottom - o.bottom), std.f64.abs(s.top + s.bottom - o.top - o.bottom) * 0.5))
+                other = other || s.to - s.from >= 4 && off > 0.12 * (o.bottom - o.top)
             }
             if !other && x < box.x0 {
                 before = true
