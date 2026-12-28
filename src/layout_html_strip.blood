@@ -325,7 +325,7 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let st = s.list[box.style.to_u64()]
     let avoids = st.break_inside == .Avoid
     let solid = box.kind == .Picture || box.flags & LAY_TURNED != 0
-    if box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid || box.flags & LAY_COLUMNS != 0) {
+    if l.cuts_whole(s, b) || box.flags & LAY_FORCED == 0 && (avoids || solid || box.kind is .Flex | .Grid || box.flags & LAY_COLUMNS != 0) {
         let f = l.lay(s, b, whole)
         if ask.y + std.f64.max(l.high(f) + ask.foot, l.frags[f.to_u64()].reach) <= l.page_end(s, ask.y, ask.inset) + CLOSE {
             return f
@@ -345,6 +345,45 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         return 0
     }
     l.lay_fresh(s, b, ask)
+}
+
+/// Lays out a box that has to begin at `ask.y`: what has no room there goes on below inside of it. `whole` is the box in one piece,
+/// for when even that is refused.
+pub fn Layout.lay_here(mut l: Layout, s: Styles, b: u32, ask: Ask, whole: u32) -> u32 {
+    let old = l.hold_between(ask.y, ask.y)
+    let f = l.lay(s, b, ask)
+    let _ = l.hold_between(old.0, old.1)
+    if std.mem.replace(mut l.push, false) { whole } else { f }
+}
+
+/// Lays out a box that must not come back empty: at `ask.y`, or on the first page after it that takes it, or else in one piece.
+/// Returns its fragment and where that begins.
+pub fn Layout.lay_somewhere(mut l: Layout, s: Styles, b: u32, ask: Ask) -> (u32, f64) {
+    let own = ask
+    // only low columns refuse a box at their top, and there are no more of them than columns
+    for _ in 0..l.column_heights.len() + 2 {
+        let f = l.lay(s, b, own)
+        if !std.mem.replace(mut l.push, false) {
+            return (f, own.y)
+        }
+        let to = l.next_start(s, own.y, own.inset)
+        if to <= own.y + CLOSE {
+            break
+        }
+        own.y = to
+    }
+    (l.lay(s, b, Ask { paged: false, y: 0.0, inset: 0, follows: false, foot: 0.0, ..own }), own.y)
+}
+
+/// The box cuts off what sticks out of it. When it has room on its page, what is cut off is no matter of the pages, or it would push
+/// what is seen to the next one: it is laid out as if there were none. Breaks asked for inside count only when its height is not set.
+pub fn Layout.cuts_whole(l: Layout, s: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.flags & LAY_CUTS == 0 {
+        return false
+    }
+    let own = s.box(l.style(s, b))
+    box.flags & LAY_FORCED == 0 || own.height.kind == .Fixed || own.max_height.kind == .Fixed
 }
 
 /// The fragment `f` at `y`, or what sticks out of it, goes on after the end of its page; `foot` is an edge that has to stay with it.

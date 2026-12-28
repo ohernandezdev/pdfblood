@@ -356,7 +356,8 @@ pub fn Layout.place_float(mut l: Layout, s: Styles, at: FloatAsk, ask: Ask, flow
             moved_on = true
             continue
         }
-        f = g
+        // refused where it has to stay: in one piece then
+        f = if push { f } else { g }
         h = l.high(f) + m.down()
         break
     }
@@ -587,6 +588,14 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         l.push = true
         l.wish = ask.y
         return BlockOut {}
+    }
+    if ask.paged && !root && l.cuts_whole(s, b) {
+        let floats = l.flows[within.flow].list.len()
+        let out = l.block(s, b, Ask { paged: false, ..ask }, within)
+        if ask.y + l.high(out.frag) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+            return out
+        }
+        l.flows[within.flow].cut(floats)
     }
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
@@ -1125,6 +1134,9 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
     let f = set.frag
     let narrow = l.wide(f)
     let last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+    if l.holds_solid(s, f, own.y) {
+        return set
+    }
     let wider: f64 = 0.0
     let again = widens
     let from = last + 1
@@ -1145,13 +1157,16 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
         l.widening = true
         f = l.lay(s, c, Ask { w: UNSET, room: narrow + m.across(), follows: true, shrink: false, ..own })
         l.widening = false
-        l.push = false
+        let refused = std.mem.replace(mut l.push, false)
         for p in first..from {
             if p < l.sheets.len() {
                 l.sheets[p].width = widths[p - first]
             }
         }
         last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+        if refused || l.holds_solid(s, f, own.y) {
+            return set
+        }
     } else {
         again = false
     }
@@ -1179,6 +1194,32 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
     }
     l.pieces_high = high_all
     head
+}
+
+/// Something in the fragment `f` at `y` goes over the end of a page in one piece: then `f` cannot be cut into one piece for each page,
+/// as all of that would be in the first one.
+priv fn Layout.holds_solid(mut l: Layout, s: Styles, f: u32, y: f64) -> bool {
+    let frag = l.frags[f.to_u64()]
+    if !(frag.kind is .Box | .Line) {
+        return false
+    }
+    let whole = frag.kind == .Box && frag.flags & FRAG_BROKEN == 0
+    let h = if whole { l.extent(f) } else { frag.h }
+    if whole || frag.kind == .Line {
+        if y + h > l.page_end(s, y, 0) + CLOSE {
+            return true
+        }
+        if whole {
+            return false
+        }
+    }
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        if l.holds_solid(s, k.frag, y + k.y) {
+            return true
+        }
+    }
+    false
 }
 
 /// Between where and where floats leave room at the top of page `p`, against the content box around, margins taken off.

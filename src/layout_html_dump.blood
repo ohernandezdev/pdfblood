@@ -479,11 +479,43 @@ fn number(args: Vec<str>, i: u64) -> f32 {
 ///   words                                     the characters on every page
 ///   items WIDTH HEIGHT                        what is painted, on a screen
 ///   items 0 0 WIDTH HEIGHT MARGIN             what is painted, on pages
+/// Lays out each page and says which ones have text that is on no page, though the author did not hide it.
+priv fn net(all: std.bytes.Bytes) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let input = all.view_of()
+    let status: u8 = 0
+    let from: u64 = 0
+    let number: u64 = 0
+    while from < input.len() {
+        let to = from
+        while to < input.len() && input[to] != 0 {
+            to += 1
+        }
+        let notes = pdfblood.html.Notes {}
+        let page = pdfblood.html.prepare(input[from..to].to_vec(), pdfblood.html.PageOptions {}, mut notes)
+        let l = pdfblood.html.lay_out_with(page.doc, page.styles, page.images, mut page.fonts, mut notes, pdfblood.html.LayoutOptions { square: true, strict: true })
+        if l.missing > 0 {
+            for n in notes.list {
+                if n.text.starts_with("text is missing") {
+                    std.sys.Stdio.write_out(std.bytes.of_str("$number: ${l.missing} letters, ${n.text}, ${if l.missing_as == pdfblood.html.FATE_NONE { "never painted" } else if l.missing_as == pdfblood.html.FATE_CUT { "cut off" } else { "cut off by pages" }}\n"))?
+                }
+            }
+            status = 1
+        }
+        number += 1
+        from = to + 1
+    }
+    status
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
     let notes = pdfblood.html.Notes {}
     let items = args.len() > 0 && args[0] == "items"
+    // the net: pages of any kind, one after the other with a zero byte between; stops at the first that loses text
+    if args.len() > 0 && args[0] == "net" {
+        return net(input)?
+    }
     let words = args.len() > 0 && args[0] == "words"
     let from: u64 = if items { 1 } else { 0 }
     let width = if words { 0.0 } else { number(args, from) }
