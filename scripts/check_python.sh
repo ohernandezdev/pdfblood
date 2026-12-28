@@ -34,7 +34,8 @@ wheel_tests() {
   uv pip install --quiet --python "$home/bin/python" --no-index --find-links build/release/pypi pdfblood
   cp python/tests/test_pdfblood.py python/tests/test_edit.py "$home/"
   # what is installed, not what is here
-  env -u PDFBLOOD_BINARY -u PYTHONPATH PDFBLOOD_CASES="$PWD/tests/cases" "$home/bin/python" -m unittest -q "$home/test_pdfblood.py" "$home/test_edit.py"
+  local cases=$PWD/tests/cases
+  (cd "$home" && env -u PDFBLOOD_BINARY -u PYTHONPATH PDFBLOOD_CASES="$cases" bin/python -m unittest -q test_pdfblood test_edit)
 }
 for version in "$@"; do start "wheel-$version" wheel_tests "$version"; done
 
