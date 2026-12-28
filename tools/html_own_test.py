@@ -8,12 +8,14 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from processes import BIN, ROOT, WINDOWS, interrupt, may_link  # noqa: E402
@@ -56,6 +58,48 @@ def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
 
 
+def wrong_widths(data):
+    """Compares the widths that the fonts of a file of ours have in the PDF with those in the TrueType files in it. Returns those that
+    differ by more than a thousandth of the size, the most that PDF/UA and PDF/A allow, and how many were compared."""
+    objects = {}
+    streams = {}
+    for m in re.finditer(rb"(\d+) 0 obj\s*(<<.*?>>)\s*stream\r?\n", data, re.S):
+        inside = data[m.end():m.end() + int(re.search(rb"/Length (\d+)", m[2])[1])]
+        streams[int(m[1])] = zlib.decompress(inside) if b"/FlateDecode" in m[2] else inside
+        if b"/ObjStm" in m[2]:
+            body = streams[int(m[1])]
+            first = int(re.search(rb"/First (\d+)", m[2])[1])
+            heads = [int(x) for x in body[:first].split()]
+            ends = heads[3::2] + [len(body) - first]
+            for number, start, end in zip(heads[::2], heads[1::2], ends):
+                objects[number] = body[first + start:first + end]
+    wrong, count = [], 0
+    for head in objects.values():
+        if b"/Type0" not in head:
+            continue
+        body = objects[int(re.search(rb"/DescendantFonts\[(\d+) 0 R", head)[1])]
+        if b"/CIDFontType2" not in body:
+            continue
+        # behind the glyphs with a text stand the parts that some are made of
+        used = [int(x, 16) for x in re.findall(rb"\n<(\w{4})><", streams[int(re.search(rb"/ToUnicode (\d+) 0 R", head)[1])]) if x != b"0000"]
+        descriptor = objects[int(re.search(rb"/FontDescriptor (\d+) 0 R", body)[1])]
+        font = streams[int(re.search(rb"/FontFile2 (\d+) 0 R", descriptor)[1])]
+        tables = {font[12 + 16 * i:16 + 16 * i]: int.from_bytes(font[20 + 16 * i:24 + 16 * i], "big") for i in range(font[5])}
+        em = int.from_bytes(font[tables[b"head"] + 18:tables[b"head"] + 20], "big")
+        usual = re.search(rb"/DW ([\d.]+)", body)
+        widths = dict.fromkeys(used, float(usual[1]) if usual else 1000.0)
+        for start, row in re.findall(rb"(\d+)\[([^\]]*)\]", body.split(b"/W[")[1]):
+            widths.update(enumerate(map(float, row.split()), int(start)))
+        for glyph in used:
+            width = widths[glyph]
+            at = tables[b"hmtx"] + 4 * glyph
+            own = int.from_bytes(font[at:at + 2], "big") * 1000 / em
+            count += 1
+            if abs(width - own) > 1:
+                wrong.append((glyph, width, own))
+    return wrong, count
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=BIN)
@@ -75,6 +119,8 @@ def main():
             if done.returncode:
                 continue
             check(name, json.loads(done.stdout)["bytes"] == out.stat().st_size, "the size told is not that of the file")
+            wrong, count = wrong_widths(out.read_bytes())
+            check(f"widths in {name}", not wrong and count > 0, (count, wrong[:5]))
             text = run(args.binary, "text", out).stdout.decode()
             at = 0
             for t in texts:

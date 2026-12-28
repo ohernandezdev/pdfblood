@@ -1,6 +1,9 @@
 // A font file with only the glyphs that a document uses, for embedding.
 namespace pdfblood.fonts
 
+/// In a list of glyphs to embed: none of the font but an empty one, as wide as the other bits say, in units of the font.
+pub const BLANK: u32 = 0x8000_0000
+
 /// Reads the outlines that a subset of these glyphs needs, where the file is too large to have been read whole.
 pub fn OpenFont.fetch(mut f: OpenFont, glyphs: [u32]) needs { std.sys.Fs } {
     if f.pieces.len() == 0 {
@@ -184,6 +187,11 @@ priv fn checksum(d: [u8]) -> u32 {
     sum.to_u32()
 }
 
+/// How wide an entry of a list of glyphs to embed is, in units of the font.
+priv fn OpenFont.embedded_width(f: OpenFont, glyph: u32) -> u32 {
+    if glyph & BLANK != 0 { glyph ^ BLANK } else { f.layout.advance(f.data, glyph).to_u32() }
+}
+
 /// A TrueType file of the glyphs `glyphs`, in this order, and behind them the parts that some are made of.
 pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
     let d: [u8] = f.data.view_of()
@@ -211,6 +219,12 @@ pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
     let places: Vec<u32> = [0]
     let metrics: Vec<u8> = []
     for g in list {
+        if g & BLANK != 0 {
+            places.push(glyf.len().to_u32())
+            metrics.push_u16_be(f.embedded_width(g).to_u16())
+            metrics.push_u16_be(0)
+            continue
+        }
         let o = face.outline(d, g)
         // a bearing that differs from the outline moves the glyph, so it is that of the font
         let bearing = face.bearing(d, g)
@@ -231,7 +245,7 @@ pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
             glyf.push(0)
         }
         places.push(glyf.len().to_u32())
-        metrics.push_u16_be(f.layout.advance(d, g).to_u16())
+        metrics.push_u16_be(f.embedded_width(g).to_u16())
         metrics.push_u16_be(bearing.to_u16())
     }
     let long = glyf.len() > 131_070
@@ -266,7 +280,7 @@ pub fn OpenFont.subset_glyf(f: OpenFont, glyphs: [u32]) -> Vec<u8> {
     hhea.push_u16_be(face.line_gap.to_u16())
     let widest: u32 = 0
     for g in list {
-        widest = std.num.max(widest, f.layout.advance(d, g).to_u32())
+        widest = std.num.max(widest, f.embedded_width(g))
     }
     hhea.push_u16_be(widest.to_u16())
     for _ in 0..3 {
@@ -349,7 +363,7 @@ pub enum Embedded {
     None
 }
 
-/// A font of the glyphs `glyphs`; the place of a glyph in the list is its number in the new font. The first is glyph 0.
+/// A font of the glyphs `glyphs`, some of which may be `BLANK`; the place of a glyph in the list is its number in the new font. The first is glyph 0.
 pub fn OpenFont.embed(mut f: OpenFont, glyphs: [u32], name: str) -> Embedded needs { std.sys.Fs } {
     f.fetch(glyphs)
     if f.layout.face.cff.len > 0 {
