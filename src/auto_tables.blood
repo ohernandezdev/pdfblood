@@ -111,6 +111,11 @@ priv fn is_value(t: [u8]) -> bool {
     digits > 0 && letters * 2 <= digits || digits == 0 && letters == 0 && dashes > 0 && t.len() <= 3
 }
 
+/// A sign that joins two figures into one, or begins one: `5.4 ± 0.9`, `< 0.001`, `3 × 4`.
+priv fn is_figure_sign(t: [u8]) -> bool {
+    t.len() == 1 && (t[0] == '<' || t[0] == '>' || t[0] == '~') || t.len() == 2 && t[0] == 0xc2 && t[1] == 0xb1 || t.len() == 2 && t[0] == 0xc3 && t[1] == 0x97 || t.len() == 3 && t[0] == 0xe2 && t[1] == 0x89 && (t[2] == 0xa4 || t[2] == 0xa5 || t[2] == 0x88) || t.len() == 3 && t[0] == '+' && t[1] == '/' && t[2] == '-'
+}
+
 /// The characters of dot leaders, which guide the eye from a label to its figure and are no text:
 /// four dots or more in a row, set apart or not.
 priv fn leader_dots(page: PageContent, words: WordList) -> Vec<bool> {
@@ -422,6 +427,9 @@ priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Re
             let at = out.atoms.len()
             out.atoms.push(a)
             let note = i == 1 && !a.value && opens_note(ink, line[0]) && a.x0 - line[0].x1 < 4.0 * (a.bottom - a.top)
+            let sign = is_figure_sign(ink.text.view_of()[a.at..a.at + a.len])
+            // `<` and `±` are as much of a figure as what follows them
+            let value = a.value || sign && i + 1 < line.len() && line[i + 1].value && !apart(ink, a, line[i + 1])
             let leads = i > 0 && (note || leads_text(ink, line[i - 1], a)) && out.segs[out.segs.len() - 1].to - out.segs[out.segs.len() - 1].from == 1
             let joins = i > 0 && (leads || !apart(ink, line[i - 1], a) || stretched(line, i) || closes_value(ink, line[i - 1], a)) && !ruled_between(vertical, line[i - 1], a)
             if joins {
@@ -434,10 +442,10 @@ priv fn build_region(ink: Ink, vertical: Vec<Edge>, move atoms: Vec<Atom>) -> Re
                     out.segs[s].value = a.value
                     out.segs[s].core = a.x0
                 } else {
-                    out.segs[s].value = out.segs[s].value && (a.value || closes_value(ink, line[i - 1], a))
+                    out.segs[s].value = out.segs[s].value && (value || closes_value(ink, line[i - 1], a))
                 }
             } else {
-                out.segs.push(Seg { line: out.lines.len(), x0: a.x0, x1: a.x1, top: a.top, bottom: a.bottom, from: at, to: at + 1, value: a.value, core: a.x0 })
+                out.segs.push(Seg { line: out.lines.len(), x0: a.x0, x1: a.x1, top: a.top, bottom: a.bottom, from: at, to: at + 1, value, core: a.x0 })
             }
         }
         out.lines.push((start, out.segs.len()))
@@ -831,6 +839,8 @@ priv struct Looks {
     bands: u64
     /// Merged cells that hold about as many lines as they have rows.
     lumps: u64
+    /// Its first drawn row names the columns: a short text over each, the labels of the rows aside.
+    headed: bool
 }
 
 priv fn unique(mut values: Vec<f64>) {
@@ -1411,7 +1421,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     }
     let area = build_region(ink, vertical, atoms_inside(ink, reach, taken))
     let height = median_height(area.atoms)
-    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0 }
+    looks = Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: area.lines.len(), covered: covered / ((box.x1 - box.x0) * (box.y1 - box.y0)), aligned: 1.0, numbering: 0, tangled: 0, prose: 0, segs: area.segs.len(), head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, headed: false }
     let same: Vec<Member> = []
     for m in members {
         same.push(Member { group: same.len().to_u32(), x0: m.x0, top: m.top, x1: m.x1, bottom: m.bottom })
@@ -1616,6 +1626,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
         }
     }
     looks.bands = bands
+    looks.headed = names_columns(area, blocks, spots, columns)
     judge_columns(ink, area, spots, columns, height, mut looks)
     // labels far short of the next column were not wrapped for want of room
     if open && columns > 1 {
@@ -1853,6 +1864,42 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
     out
 }
 
+/// The longest text that names a column: a heading of three or four lines in a narrow one.
+const LONGEST_HEADING: u64 = 80
+
+/// Whether the first drawn row with text holds one short text or more over each column but the first, whose labels often
+/// have no name. What begins at the left and runs on over other columns is a title.
+priv fn names_columns(area: Region, blocks: Vec<Block>, spots: Vec<Spot>, columns: u64) -> bool {
+    if spots.len() == 0 || columns < 2 {
+        return false
+    }
+    let top = blocks[spots[0].block].r0
+    let last = top
+    for p in spots {
+        top = std.num.min(top, blocks[p.block].r0)
+        last = std.num.max(last, blocks[p.block].r0)
+    }
+    let chars: Vec<u64> = Vec.filled(columns, 0u64)
+    for p in spots {
+        let b = blocks[p.block]
+        if b.r0 != top || b.r1 != top + 1 || p.from == 0 && p.to > 0 {
+            continue
+        }
+        let s = area.segs[p.seg]
+        for i in s.from..s.to {
+            for c in p.from..=p.to {
+                chars[c] += area.atoms[i].count
+            }
+        }
+    }
+    for c in 0..columns {
+        if c > 0 && chars[c] == 0 || chars[c] > LONGEST_HEADING {
+            return false
+        }
+    }
+    last > top
+}
+
 /// Whether a horizontal rule runs between two heights over some of `x0..x1`.
 priv fn rule_between(horizontal: Vec<Edge>, y0: f64, y1: f64, x0: f64, x1: f64) -> Option<f64> {
     let low: u64 = 0
@@ -1957,6 +2004,16 @@ priv fn keyed_rows(ink: Ink, area: Region, spots: Vec<Spot>, lines: Vec<BandLine
         }
         keyed[i] = true
         keys += 1
+    }
+    // figures under figures are a row whose label is empty
+    for i in skip + 1..lines.len() {
+        for p in lines[i].from..lines[i].to {
+            for q in lines[i - 1].from..lines[i - 1].to {
+                if spots[p].from > 0 && spots[p].from == spots[q].from && area.segs[spots[p].seg].value && area.segs[spots[q].seg].value && !(keyed[i] && keyed[i - 1]) {
+                    return false
+                }
+            }
+        }
     }
     // titles between the rows would go with one of them
     if keys < 3 || keys == lines.len() - skip || keys * 3 < lines.len() - skip {
@@ -2335,6 +2392,11 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 fresh += 1
                 continue
             }
+            // the items of a list are in one cell unless its label breaks too
+            let opening = area.atoms[area.segs[below.seg].from]
+            if !open && below.from > 0 && is_bullet(ink.text.view_of()[opening.at..opening.at + opening.len]) {
+                continue
+            }
             shared += 1
             short = short && area.segs[below.seg].to - area.segs[below.seg].from == 1
             let over = spots[above]
@@ -2417,7 +2479,7 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 titles += 1
             }
             // and one under a row that is complete
-            if !apart_at[i] && breaks == 1 && b.to - b.from == 1 && spots[b.from].from == 0 && a.values && a.to - a.from >= 3 {
+            if !apart_at[i] && breaks == 1 && b.to - b.from == 1 && spots[b.from].from == 0 && a.values && a.to - a.from >= 3 && i + 1 < lines.len() {
                 apart_at[i] = true
                 titles += 1
             }
@@ -2990,7 +3052,7 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         return false
     }
     // a frame around paragraphs is layout
-    if l.longest > 600 && l.filled < 8 {
+    if l.longest > 600 && l.filled < 8 && !l.headed {
         return false
     }
     // one frame around everything, or boxes side by side, say nothing of rows: what holds for text alone holds here
@@ -2998,7 +3060,8 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
         return false
     }
     if open {
-        if l.cols - l.numbering < 2 || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 {
+        // the numbers of rows are a column where the rows are drawn or the columns have names
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !l.headed {
             return false
         }
         // a frame around several things, to be looked at one by one
@@ -3306,6 +3369,7 @@ priv fn is_contents(ink: Ink, atoms: Vec<Atom>, two: bool) -> bool {
     let texts: u64 = 0
     let before: u64 = 0
     let part: u64 = 0
+    let lowest: u64 = 0
     if area.lines.len() == 0 {
         return false
     }
@@ -3339,8 +3403,15 @@ priv fn is_contents(ink: Ink, atoms: Vec<Atom>, two: bool) -> bool {
         if !area.segs[l.1 - 2].value {
             texts += 1
         }
+        if numbers == 0 {
+            lowest = n
+        }
         before = n
         numbers += 1
+    }
+    // a column of years
+    if part == 0 && lowest >= 1900 && before <= 2100 {
+        return false
     }
     // a heading over the numbers makes it a table
     let first = area.lines[0]
@@ -4407,7 +4478,7 @@ priv fn banded(box: Box4, horizontal: Vec<Edge>) -> Vec<Member> {
 // ---- All together ----
 
 priv fn no_looks() -> Looks {
-    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0 }
+    Looks { rows: 0, cols: 0, cells: 0, filled: 0, values: 0, full_rows: 0, longest: 0, chars: 0, lines: 0, covered: 0.0, aligned: 0.0, numbering: 0, tangled: 0, prose: 0, segs: 0, head: 0.0, bullets: 0, items: 0, bands: 0, lumps: 0, headed: false }
 }
 
 /// Further out than any page: the largest is 14,400 points wide. Beyond it a point more or less is lost in rounding.
@@ -5237,7 +5308,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
         if trimmed.len() >= 2 * looks.cells && looks.filled * 10 < looks.cells * 4 {
             continue
         }
-        if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 {
+        if open && is_contents(ink, atoms_inside(ink, box, none), looks.cols == 2) || looks.bullets * 10 >= looks.filled * 6 && looks.filled > 0 && (open || !looks.headed) {
             continue
         }
         if !is_ruled_table(looks, open, shaded) || open && is_part(whole, prose, edges.horizontal, box) || shaded && goes_beyond(whole, prose, box) {
