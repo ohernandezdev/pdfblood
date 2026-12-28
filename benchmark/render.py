@@ -154,6 +154,16 @@ def quality() -> str:
     return "\n".join(lines)
 
 
+def making() -> str:
+    """How right the new files are: ours against the best of the others in the same test."""
+    lines = ["| | pdfblood | Next best |", "|---|---|---|"]
+    for m in QUALITY["making"]:
+        count = WAITS if m["pages"] is None else m["pages"]
+        beside = f"{share(m['next'], '%')} ({m['tool'] or WAITS})"
+        lines.append(f"| {m['name']} ({count}) | {bold(share(m['ours'], '%'), m['ours'] is not None and m['ours'] >= (m['next'] or 0))} | {beside} |")
+    return "\n".join(lines).replace(" %", "\u00a0%")
+
+
 def speed(full: bool) -> str:
     extra = " Pages per second | Version |" if full else ""
     lines = [f"| | | {SPEED['pages']} pages | Peak memory | On disk |{extra}", "|---|---|---|---|---|" + ("---|---|" if full else "")]
@@ -180,7 +190,7 @@ def conditions() -> str:
 def quality_source() -> str:
     versions = "; ".join(f"{name} {version}" for name, version in QUALITY["versions"].items())
     notes = " ".join(m["note"] for m in QUALITY["measures"] if m.get("note"))
-    return f"Measured on {QUALITY['date']}, default settings, against {versions}. The tables of pdfblood are those of `{QUALITY['build']}`; the whole pages and their headings were read on `{QUALITY['pages_build']}`, an earlier build of the same day. {notes}"
+    return f"Measured on {QUALITY['date']}, default settings, against {versions}. The tables of pdfblood are those of `{QUALITY['build']}`; the whole pages and their headings were read on `{QUALITY['pages_build']}`, an earlier build of the same day. 0.2.0 reads the same, byte for byte. {notes}"
 
 
 def chart_words() -> str:
@@ -224,16 +234,33 @@ BLOCKS = {
     "quality-source": quality_source,
     "speed": lambda: speed(False),
     "speed-full": lambda: speed(True),
+    "making": making,
     "edit": edit,
     "pictures": pictures,
     "written-full": written,
     "conditions": conditions,
+    "load": lambda: load(),
     "chart": chart_words,
 }
 
 
+def load() -> str:
+    """How busy the computer was before each measurement, for those that note it."""
+    seen = [r["load_before"] for r in SPEED["results"] if "load_before" in r]
+    return f"The load when each measurement began was {min(seen)} to {max(seen)}, on {SPEED['machine']['threads']} threads." if seen else ""
+
+
+def animation() -> str:
+    """What the animation on top shows, in words. It has to be made anew when these numbers change."""
+    ours, next_ = one("pdfblood", "markdown"), one("PyMuPDF4LLM", "markdown")
+    tables = QUALITY["measures"][1]["values"]
+    return (f"pdfblood turns {ours['pages']} PDF pages into Markdown in {ours['seconds']:.3f} s, {times(next_['seconds'] / ours['seconds'])} faster than PyMuPDF4LLM, in {ours['peak_mb']} MB of memory, "
+            f"{times(next_['peak_mb'] / ours['peak_mb'])} less. Every table is exact on {tables['pdfblood'][0]} % of the pages, against {tables['PyMuPDF4LLM'][0]} %. One {number(ours['installed_mb'])} MB binary")
+
+
 def badges(text: str) -> str:
-    """The numbers in the badges on top of the README, which cannot stand in a block of their own."""
+    """The numbers in the pictures on top of the README, which cannot stand in a block of their own."""
+    text = re.sub(r"!\[[^\]]*\]\((\S*/demo\.gif)\)", rf"![{animation()}](\g<1>)", text)
     ours = one("pdfblood", "markdown")
     pages, size = int(ours["pages"] / ours["seconds"] / 10) * 10, number(ours["installed_mb"])
     text = re.sub(r"\[!\[\d+ pages a second to Markdown\]\((.*?)speed-\d+_", rf"[![{pages} pages a second to Markdown](\g<1>speed-{pages}_", text)

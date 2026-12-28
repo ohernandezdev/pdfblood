@@ -9,14 +9,14 @@ The figures in brackets are 95 % intervals.
 <!-- numbers: quality-full -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Tables, `tables` command: every table of the page exact (97 pages) | ?? % | – | – | 25 % (15–34) |
-| Tables, Markdown: every table of the page exact (97 pages) | ?? % | 41 % (31–52) | 37 % (27–49) | – |
-| Whole page usable as it is (80 pages) | ?? % | 65 % (54–75) | 59 % (48–68) | – |
-| Headings (F1) (80 pages) | ?? | 0.92 (0.88–0.96) | – | – |
+| Tables, `tables` command: every table of the page exact (97 pages) | **58 %** (47–67) | – | – | 25 % (15–34) |
+| Tables, Markdown: every table of the page exact (97 pages) | **59 %** (49–68) | 41 % (31–52) | 37 % (27–49) | – |
+| Whole page usable as it is (80 pages) | **76 %** (66–85) | 65 % (54–75) | 59 % (48–68) | – |
+| Headings (F1) (80 pages) | 0.83 (0.73–0.91) | **0.92** (0.88–0.96) | – | – |
 <!-- end -->
 
 <!-- numbers: quality-source -->
-Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; opendataloader 2.7.0, local mode; PyMuPDF4LLM 2.3, default layout mode, OCR off. The tables of pdfblood are those of `355973c`; the whole pages and their headings were read on `f10ff1b`, an earlier build of the same day. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
+Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; opendataloader 2.7.0, local mode; PyMuPDF4LLM 2.3, default layout mode, OCR off. The tables of pdfblood are those of `355973c`; the whole pages and their headings were read on `f10ff1b`, an earlier build of the same day. 0.2.0 reads the same, byte for byte. On whole pages the difference to PyMuPDF4LLM may be chance; the one to opendataloader is not.
 <!-- end -->
 
 - **Tables**: 97 pages with tables from real business documents, one page per publisher, most of them in Spanish and
@@ -27,6 +27,16 @@ Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; open
   Markdown went from 57 % to 59 %; nobody read the whole pages again.
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
+
+New files, made by merging, splitting and turning, by filling forms, and by taking pictures out:
+
+<!-- numbers: making -->
+| | pdfblood | Next best |
+|---|---|---|
+| Edits without any fault (??) | ?? % | ?? % (??) |
+| Forms filled right (??) | ?? % | ?? % (??) |
+| Pictures right to the pixel (??) | ?? % | ?? % (??) |
+<!-- end -->
 
 ## Speed, memory and size
 
@@ -43,6 +53,10 @@ pdfplumber has no Markdown output, so it is compared by its tables alone, with t
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java | 38 | 2.7.0 |
 |  | MarkItDown | 15 s | 192 MB | 192 MB | 25 | 0.1.10 |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB | 7 | 2.3 |
+<!-- end -->
+
+<!-- numbers: load -->
+
 <!-- end -->
 
 <!-- numbers: conditions -->
@@ -88,7 +102,7 @@ Editing and pictures, on the same files:
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options
   for the size of the output. A tool may use several threads for one file; pdfblood uses one.
-- **Computer**: it was otherwise idle. The load that `benchmark/results.json` notes beside each result is that of the tools
+- **Computer**: it was otherwise idle. `benchmark/results.json` notes the load beside each result. That is the load of the tools
   themselves, above all the threads of PyMuPDF4LLM, and it fades only slowly in the results after it.
 - The numbers say nothing about scans, or about files of hundreds of pages.
 

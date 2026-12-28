@@ -16,7 +16,7 @@ Tables and clean Markdown come out of a PDF. Merged, split, turned and filled PD
 AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
 
 <!-- numbers: top -->
-- **Better.** Every table is exact on ?? % of the business pages; the next tool measured gets 41 %.
+- **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
 - **Faster.** 364 pages to Markdown in about half a second, 17 times as fast as the next one. Merges, splits and turns pages 1.4 to 4 times as fast.
 - **Lighter.** One binary of 6.5 MB: no Python, no Java, no models. That Markdown takes 15 MB of memory; the next lightest takes 192 MB.
 <!-- end -->
@@ -167,7 +167,17 @@ page with what the program prints.
 <!-- numbers: exact-tables -->
 | | pdfblood | PyMuPDF4LLM | opendataloader | pdfplumber |
 |---|---|---|---|---|
-| Pages with every table exact | **?? %** (`tables`: **?? %**) | 41 % | 37 % | 25 % (against `tables`) |
+| Pages with every table exact | **59 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
+<!-- end -->
+
+**New files**, in a test of ours too:
+
+<!-- numbers: making -->
+| | pdfblood | Next best |
+|---|---|---|
+| Edits without any fault (??) | ?? % | ?? % (??) |
+| Forms filled right (??) | ?? % | ?? % (??) |
+| Pictures right to the pixel (??) | ?? % | ?? % (??) |
 <!-- end -->
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,
@@ -225,7 +235,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 - It does not change the text or the pictures on a page.
 - New files are not encrypted. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
-- Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 11 (x86-64).
+- Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 11).
 - It is version 0.2.0, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in

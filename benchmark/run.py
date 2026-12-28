@@ -175,8 +175,12 @@ def complete(task: str, binary: pathlib.Path, out: pathlib.Path, pages: int) -> 
     return bool(info.stdout) and json.loads(info.stdout)["page_count"] == pages
 
 
+def load() -> float:
+    return round(os.getloadavg()[0], 1)
+
+
 def measure(engine: str, task: str, binary: pathlib.Path, pages: dict[str, int], args: argparse.Namespace) -> dict:
-    native = engine in NATIVE
+    native, before = engine in NATIVE, load()
     per_file, peak, failed, written, made = {}, 0, [], 0, 0
     listed = files.listed("speed")
     out = files.CACHE / "out"
@@ -220,7 +224,8 @@ def measure(engine: str, task: str, binary: pathlib.Path, pages: dict[str, int],
         "failed": failed,
         "runs": args.runs,
         "date": datetime.date.today().isoformat(),
-        "load": round(os.getloadavg()[0], 1),
+        "load_before": before,
+        "load": load(),
         "per_file": per_file,
     }
 
@@ -253,6 +258,7 @@ def main() -> None:
         info = subprocess.run([binary, "info", path], capture_output=True, check=True)
         pages[path.name] = json.loads(info.stdout)["page_count"]
 
+    print(f"load of the computer: {load()} on {os.cpu_count()} threads; it should be idle", flush=True)
     old = json.loads(RESULTS.read_text()) if RESULTS.is_file() else {"results": []}
     for engine in args.engines:
         needs = {"pdfblood": None, "opendataloader": "java", "pdf-lib": "npm"}.get(engine, "uv" if engine in PYTHON else engine)

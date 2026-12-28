@@ -43,7 +43,7 @@ It runs on:
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
   it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser.
-- Windows 10 or later, x86-64: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
+- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
   but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
 
 ## Commands
