@@ -19,12 +19,20 @@ pub struct Painter {
     ink: Ink = Ink {}
     /// Content streams that wait while a layer inside them is painted.
     waiting: Vec<Ink> = []
+    /// From the pixels of the page, or of the layer that is being painted, to its points.
+    page_matrix: pdfblood.Matrix = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
     fonts: Vec<PdfFont> = []
     /// For each font of the text interface, its place in `fonts` plus one.
     font_of: Vec<u32> = []
     /// Graphics states for opacity, by the two values.
     alphas: Vec<(u32, u32)> = []
     pictures: Vec<Pictured> = []
+    /// Inside a text object: where its line begins, and whether its matrix is set and slants.
+    in_text: bool = false
+    line_x: f32 = 0.0
+    line_y: f32 = 0.0
+    upright: bool = false
+    slanted: bool = false
     /// Things that cannot be painted and were said.
     said: Vec<str> = []
 }
@@ -42,7 +50,8 @@ pub fn paint<E>(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fo
     for i in 0..pages.pages.len() {
         let page = pages.pages[i]
         p.ink = Ink {}
-        p.ink.transform(pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS })
+        p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS }
+        p.ink.transform(p.page_matrix)
         let links: Vec<u8> = []
         let layers: Vec<LayerKept> = []
         for k in page.from.to_u64()..page.to.to_u64() {
@@ -135,7 +144,7 @@ pub fn Painter.say(mut p: Painter, mut notes: Notes, text: str) {
 }
 
 /// Paints item `k`.
-priv fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, k: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut layers: Vec<LayerKept>, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, pages: Pages, k: u64, numbers: Vec<u32>, mut links: Vec<u8>, mut layers: Vec<LayerKept>, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
     let item = pages.items[k]
     if !(item is .Text { .. }) {
         p.end_text()
@@ -159,7 +168,7 @@ priv fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, l
     }
 }
 
-priv fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u32, mut layers: Vec<LayerKept>) {
+pub fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u32, mut layers: Vec<LayerKept>) {
     let s = styles.list[style.to_u64()]
     let g = styles.ground(s)
     p.ink.save()
@@ -185,7 +194,7 @@ priv fn Painter.begin_layer(mut p: Painter, styles: Styles, rect: Rect, style: u
     layers.push(LayerKept { opacity: g.opacity, empty: false })
 }
 
-priv fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
+pub fn Painter.end_layer(mut p: Painter, mut layers: Vec<LayerKept>) {
     if layers.len() == 0 {
         return
     }
@@ -265,7 +274,7 @@ pub fn Painter.stroke_color(mut p: Painter, color: u32) {
     }
 }
 
-priv fn Painter.bullet(mut p: Painter, rect: Rect, shape: Bullet, color: u32) {
+pub fn Painter.bullet(mut p: Painter, rect: Rect, shape: Bullet, color: u32) {
     let half = Rounded {
         rect,
         rx: [rect.w / 2.0, rect.w / 2.0, rect.w / 2.0, rect.w / 2.0],
@@ -312,7 +321,7 @@ priv fn put_place(mut out: Vec<u8>, pages: Pages, numbers: Vec<u32>, spot: Spot)
     pdfblood.put(mut out, " 0]")
 }
 
-priv fn Painter.link(mut p: Painter, pages: Pages, rect: Rect, target: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
+pub fn Painter.link(mut p: Painter, pages: Pages, rect: Rect, target: u32, numbers: Vec<u32>, item: u64, mut links: Vec<u8>) {
     let t = pages.targets[target.to_u64()]
     let page: u64 = 0
     while page + 1 < pages.pages.len() && item >= pages.pages[page].to.to_u64() {
@@ -407,7 +416,7 @@ priv struct Bookmark {
 }
 
 /// Bookmarks from the headings. Returns the number of the outline, 0 when there are no headings.
-priv fn Painter.write_outline(mut p: Painter, doc: Doc, pages: Pages, numbers: Vec<u32>) -> u32 {
+pub fn Painter.write_outline(mut p: Painter, doc: Doc, pages: Pages, numbers: Vec<u32>) -> u32 {
     // entry 0 is the outline itself
     let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0, spot: 0 }]
     let titles: Vec<str> = [""]

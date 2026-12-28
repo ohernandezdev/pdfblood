@@ -1,0 +1,1206 @@
+// Painting of boxes: backgrounds, borders of every style, rounded corners, shadows and gradients.
+namespace pdfblood.html
+
+/// The corners of a border box, made smaller together where two of them would overlap (CSS Backgrounds 3, section 4.5). Sides cut by a
+/// page break have none.
+priv fn corners(styles: Styles, rect: Rect, edge: EdgeStyle, open: u8) -> Rounded {
+    let r = Rounded { rect }
+    let scale: f32 = 1.0
+    for i in 0u64..4 {
+        r.rx[i] = std.f32.max(0.0, styles.resolve(edge.radius_x[i], rect.w) ?? 0.0)
+        r.ry[i] = std.f32.max(0.0, styles.resolve(edge.radius_y[i], rect.h) ?? 0.0)
+    }
+    if open & SIDE_TOP != 0 {
+        r.rx[TOP_LEFT] = 0.0
+        r.rx[TOP_RIGHT] = 0.0
+    }
+    if open & SIDE_BOTTOM != 0 {
+        r.rx[BOTTOM_LEFT] = 0.0
+        r.rx[BOTTOM_RIGHT] = 0.0
+    }
+    if open & SIDE_LEFT != 0 {
+        r.rx[TOP_LEFT] = 0.0
+        r.rx[BOTTOM_LEFT] = 0.0
+    }
+    if open & SIDE_RIGHT != 0 {
+        r.rx[TOP_RIGHT] = 0.0
+        r.rx[BOTTOM_RIGHT] = 0.0
+    }
+    for i in 0u64..4 {
+        if r.rx[i] <= 0.0 || r.ry[i] <= 0.0 {
+            r.rx[i] = 0.0
+            r.ry[i] = 0.0
+        }
+    }
+    let sums: [f32; 4] = [r.rx[0] + r.rx[1], r.ry[1] + r.ry[2], r.rx[2] + r.rx[3], r.ry[3] + r.ry[0]]
+    for i in 0u64..4 {
+        let side = if i % 2 == 0 { rect.w } else { rect.h }
+        if sums[i] > side && sums[i] > 0.0 {
+            scale = std.f32.min(scale, side / sums[i])
+        }
+    }
+    if scale < 1.0 {
+        for i in 0u64..4 {
+            r.rx[i] = r.rx[i] * scale
+            r.ry[i] = r.ry[i] * scale
+        }
+    }
+    r
+}
+
+/// A shape moved inwards by the widths of its sides: top, right, bottom, left. Negative ones move it out.
+pub fn Rounded.inside(r: Rounded, by: [f32; 4]) -> Rounded {
+    let w = std.f32.max(0.0, r.rect.w - by[LEFT] - by[RIGHT])
+    let h = std.f32.max(0.0, r.rect.h - by[TOP] - by[BOTTOM])
+    let s = Rounded { rect: Rect { x: r.rect.x + by[LEFT], y: r.rect.y + by[TOP], w, h }, ..r }
+    let across: [f32; 4] = [by[LEFT], by[RIGHT], by[RIGHT], by[LEFT]]
+    let along: [f32; 4] = [by[TOP], by[TOP], by[BOTTOM], by[BOTTOM]]
+    for i in 0u64..4 {
+        if r.rx[i] > 0.0 && r.ry[i] > 0.0 {
+            s.rx[i] = std.f32.max(0.0, r.rx[i] - across[i])
+            s.ry[i] = std.f32.max(0.0, r.ry[i] - along[i])
+        }
+    }
+    s
+}
+
+/// The widths of the borders that this piece of a box has.
+priv fn widths_of(edge: EdgeStyle, open: u8) -> [f32; 4] {
+    let w = edge.width
+    if open & SIDE_TOP != 0 {
+        w[TOP] = 0.0
+    }
+    if open & SIDE_RIGHT != 0 {
+        w[RIGHT] = 0.0
+    }
+    if open & SIDE_BOTTOM != 0 {
+        w[BOTTOM] = 0.0
+    }
+    if open & SIDE_LEFT != 0 {
+        w[LEFT] = 0.0
+    }
+    for i in 0u64..4 {
+        if edge.style[i] == .None || edge.style[i] == .Hidden {
+            w[i] = 0.0
+        }
+    }
+    w
+}
+
+/// The padding box of a box with its corners, which clips what is inside.
+pub fn Painter.padding_shape(p: Painter, styles: Styles, rect: Rect, style: Style) -> Rounded {
+    let edge = styles.edge(style)
+    corners(styles, rect.outset(edge.width), edge, 0).inside(edge.width)
+}
+
+/// A rectangle with borders of these widths around it.
+pub fn Rect.outset(r: Rect, by: [f32; 4]) -> Rect {
+    Rect { x: r.x - by[LEFT], y: r.y - by[TOP], w: r.w + by[LEFT] + by[RIGHT], h: r.h + by[TOP] + by[BOTTOM] }
+}
+
+pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loader, rect: Rect, style: u32, open: u8, whole: f32, before: f32, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    let s = styles.list[style.to_u64()]
+    if styles.text(s).hidden {
+        return
+    }
+    let edge = styles.edge(s)
+    let ground = styles.ground(s)
+    let outer = corners(styles, rect, edge, open)
+    let widths = widths_of(edge, open)
+    let k = ground.shadow_count.to_u64()
+    while k > 0 {
+        k -= 1
+        let shadow = styles.shadows[ground.shadows.to_u64() + k]
+        if !shadow.inset {
+            p.shadow(outer, shadow)
+        }
+    }
+    let padding: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    let sizes = styles.box(s).padding
+    for i in 0u64..4 {
+        padding[i] = widths[i] + (styles.resolve(sizes[i], rect.w) ?? 0.0)
+    }
+    if ground.color & 255 != 0 {
+        p.fill_color(ground.color)
+        p.ink.rounded(p.part_shape(outer, widths, padding, ground.color_clip, edge))
+        p.ink.word("f")
+    }
+    // the first layer lies on top
+    k = ground.layer_count.to_u64()
+    while k > 0 {
+        k -= 1
+        let layer = styles.layers[ground.layers.to_u64() + k]
+        if layer.kind == .None {
+            continue
+        }
+        let clip = p.part_shape(outer, widths, padding, layer.clip, edge)
+        let origin = p.part_shape(outer, widths, padding, layer.origin, edge).rect
+        // a box in pieces is one box to its background
+        if whole > 0.0 {
+            origin.y -= before
+            origin.h += whole - rect.h
+        }
+        p.ground_layer(styles, images, loader, layer, clip, origin, mut notes)
+    }
+    k = ground.shadow_count.to_u64()
+    while k > 0 {
+        k -= 1
+        let shadow = styles.shadows[ground.shadows.to_u64() + k]
+        if shadow.inset {
+            p.inner_shadow(outer.inside(widths), shadow)
+        }
+    }
+    p.borders(outer, widths, edge)
+    if edge.outline_width > 0.0 && edge.outline_style != .None && edge.outline_style != .Hidden {
+        let far = 0.0 - edge.outline_offset - edge.outline_width
+        let around = outer.inside([far, far, far, far])
+        let line = EdgeStyle {
+            width: [edge.outline_width, edge.outline_width, edge.outline_width, edge.outline_width],
+            style: [edge.outline_style, edge.outline_style, edge.outline_style, edge.outline_style],
+            color: [edge.outline_color, edge.outline_color, edge.outline_color, edge.outline_color],
+        }
+        p.borders(around, line.width, line)
+    }
+}
+
+/// The part of a box that a background goes to.
+pub fn Painter.part_shape(p: Painter, outer: Rounded, widths: [f32; 4], padding: [f32; 4], part: BoxPart, edge: EdgeStyle) -> Rounded {
+    match part {
+        .Border | .Text => outer
+        .Padding => outer.inside(widths)
+        .Content => outer.inside(padding)
+    }
+}
+
+// ---------------------------------------------------------------- borders
+
+/// A colour in shadow, for the sides of a border that look away from the light.
+priv fn darker(color: u32) -> u32 {
+    let r = color >> 24
+    let g = (color >> 16) & 255
+    let b = (color >> 8) & 255
+    let most = std.num.max(r, std.num.max(g, b))
+    if most == 0 {
+        // black cannot be darker
+        return color
+    }
+    let v = most.to_f32() / 255.0
+    let by = std.f32.max(0.0, (v - 0.33) / v)
+    (dim(r, by) << 24) | (dim(g, by) << 16) | (dim(b, by) << 8) | (color & 255)
+}
+
+@inline
+priv fn dim(v: u32, by: f32) -> u32 {
+    (v.to_f32() * by + 0.5).to_u32()
+}
+
+pub fn Painter.borders(mut p: Painter, outer: Rounded, widths: [f32; 4], edge: EdgeStyle) {
+    let sides: u64 = 0
+    let first: u64 = 4
+    let alike = true
+    for i in 0u64..4 {
+        if widths[i] > 0.0 && edge.color[i] & 255 != 0 {
+            sides += 1
+            if first == 4 {
+                first = i
+            }
+            alike = alike && edge.color[i] == edge.color[first] && edge.style[i] == edge.style[first]
+        }
+    }
+    if sides == 0 {
+        return
+    }
+    let style = edge.style[first]
+    let inner = outer.inside(widths)
+    if alike && sides == 4 && (style == .Solid || style == .Double) {
+        p.fill_color(edge.color[first])
+        if style == .Solid {
+            p.ring(outer, inner)
+        } else {
+            p.double_ring(outer, widths)
+        }
+        return
+    }
+    if alike && sides == 4 && (style == .Dashed || style == .Dotted) && !outer.is_square() && widths[0] == widths[1] && widths[1] == widths[2] && widths[2] == widths[3] {
+        // one line all the way round the corners
+        let half = widths[0] / 2.0
+        let middle = outer.inside([half, half, half, half])
+        p.stroke_color(edge.color[first])
+        p.dashes(around(middle), widths[0], style, true)
+        p.ink.rounded(middle)
+        p.ink.word("S")
+        p.ink.dash([], 0.0)
+        return
+    }
+    for i in 0u64..4 {
+        if widths[i] <= 0.0 || edge.color[i] & 255 == 0 {
+            continue
+        }
+        p.side(outer, inner, widths, i, edge.style[i], edge.color[i], alike && style == .Solid)
+    }
+}
+
+/// The length of the line around a shape.
+priv fn around(r: Rounded) -> f32 {
+    let sum = 2.0 * (r.rect.w + r.rect.h)
+    for i in 0u64..4 {
+        let a = r.rx[i]
+        let b = r.ry[i]
+        // a quarter of an ellipse after Ramanujan, for the two straight pieces it takes the place of
+        if a > 0.0 && b > 0.0 {
+            sum += 3.1415927 / 4.0 * (3.0 * (a + b) - std.f32.sqrt((3.0 * a + b) * (a + 3.0 * b))) - (a + b)
+        }
+    }
+    sum
+}
+
+/// Fills between two shapes.
+pub fn Painter.ring(mut p: Painter, outer: Rounded, inner: Rounded) {
+    p.ink.rounded(outer)
+    if inner.rect.w > 0.0 && inner.rect.h > 0.0 {
+        p.ink.rounded(inner)
+    }
+    p.ink.word("f*")
+}
+
+pub fn Painter.double_ring(mut p: Painter, outer: Rounded, widths: [f32; 4]) {
+    let third: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    let rest: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0u64..4 {
+        // two whole lines at least a pixel apart
+        third[i] = std.f32.max(std.f32.min(1.0, widths[i]), std.f32.ceil(widths[i] / 3.0))
+        if widths[i] < 3.0 {
+            third[i] = widths[i]
+        }
+        rest[i] = widths[i] - if widths[i] < 3.0 { 0.0 } else { third[i] }
+    }
+    p.ring(outer, outer.inside(third))
+    if widths[0] >= 3.0 || widths[1] >= 3.0 || widths[2] >= 3.0 || widths[3] >= 3.0 {
+        p.ring(outer.inside(rest), outer.inside(widths))
+    }
+}
+
+/// The four-sided piece of the border that belongs to side `i`, cut along the corners.
+pub fn Painter.side_piece(mut p: Painter, outer: Rounded, widths: [f32; 4], i: u64) {
+    let r = outer.rect
+    let x0 = r.x
+    let y0 = r.y
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    let tl = corner_cut(outer, widths, TOP_LEFT)
+    let tr = corner_cut(outer, widths, TOP_RIGHT)
+    let br = corner_cut(outer, widths, BOTTOM_RIGHT)
+    let bl = corner_cut(outer, widths, BOTTOM_LEFT)
+    if i == TOP {
+        p.ink.move_to(x0, y0)
+        p.ink.line_to(x1, y0)
+        p.ink.line_to(x1 - tr.0, y0 + tr.1)
+        p.ink.line_to(x0 + tl.0, y0 + tl.1)
+    } else if i == RIGHT {
+        p.ink.move_to(x1, y0)
+        p.ink.line_to(x1, y1)
+        p.ink.line_to(x1 - br.0, y1 - br.1)
+        p.ink.line_to(x1 - tr.0, y0 + tr.1)
+    } else if i == BOTTOM {
+        p.ink.move_to(x1, y1)
+        p.ink.line_to(x0, y1)
+        p.ink.line_to(x0 + bl.0, y1 - bl.1)
+        p.ink.line_to(x1 - br.0, y1 - br.1)
+    } else {
+        p.ink.move_to(x0, y1)
+        p.ink.line_to(x0, y0)
+        p.ink.line_to(x0 + tl.0, y0 + tl.1)
+        p.ink.line_to(x0 + bl.0, y1 - bl.1)
+    }
+    p.ink.word("h")
+}
+
+/// How far from the corner of the box the cut between its two sides reaches.
+priv fn corner_cut(outer: Rounded, widths: [f32; 4], corner: u64) -> (f32, f32) {
+    let w = if corner == TOP_LEFT || corner == BOTTOM_LEFT { widths[LEFT] } else { widths[RIGHT] }
+    let h = if corner == TOP_LEFT || corner == TOP_RIGHT { widths[TOP] } else { widths[BOTTOM] }
+    if w <= 0.0 || h <= 0.0 {
+        return (w, h)
+    }
+    let more = std.f32.max(1.0, std.f32.max(outer.rx[corner] / w, outer.ry[corner] / h))
+    // not past the middle of the box
+    let most = std.f32.min(outer.rect.w / 2.0 / w, outer.rect.h / 2.0 / h)
+    let by = std.f32.max(1.0, std.f32.min(more, most))
+    (w * by, h * by)
+}
+
+/// One side of a border by itself. `plain` when all sides look the same and need no cut between them.
+pub fn Painter.side(mut p: Painter, outer: Rounded, inner: Rounded, widths: [f32; 4], i: u64, style: LineStyle, color: u32, plain: bool) {
+    let r = outer.rect
+    let w = widths[i]
+    let square = outer.is_square()
+    if style == .Dashed || style == .Dotted {
+        p.ink.save()
+        if !square {
+            p.side_piece(outer, widths, i)
+            p.ink.clip(false)
+            p.stroke_color(color)
+            let half: [f32; 4] = [widths[0] / 2.0, widths[1] / 2.0, widths[2] / 2.0, widths[3] / 2.0]
+            let middle = outer.inside(half)
+            p.dashes(around(middle), w, style, true)
+            p.ink.rounded(middle)
+            p.ink.word("S")
+        } else {
+            p.stroke_color(color)
+            let across = i == TOP || i == BOTTOM
+            let y = if i == TOP { r.y + w / 2.0 } else { r.y + r.h - w / 2.0 }
+            let x = if i == LEFT { r.x + w / 2.0 } else { r.x + r.w - w / 2.0 }
+            if across {
+                p.dashed_line(r.x, y, r.x + r.w, y, w, style)
+            } else {
+                p.dashed_line(x, r.y, x, r.y + r.h, w, style)
+            }
+        }
+        p.ink.restore()
+        return
+    }
+    // the neighbours that this side meets
+    let a = if i == TOP || i == BOTTOM { widths[LEFT] } else { widths[TOP] }
+    let b = if i == TOP || i == BOTTOM { widths[RIGHT] } else { widths[BOTTOM] }
+    if style == .Solid && square && (plain || (a <= 0.0 && b <= 0.0)) {
+        p.fill_color(color)
+        p.ink.rectangle(if i == TOP {
+            Rect { x: r.x, y: r.y, w: r.w, h: w }
+        } else if i == BOTTOM {
+            Rect { x: r.x, y: r.y + r.h - w, w: r.w, h: w }
+        } else if i == LEFT {
+            Rect { x: r.x, y: r.y, w, h: r.h }
+        } else {
+            Rect { x: r.x + r.w - w, y: r.y, w, h: r.h }
+        })
+        p.ink.word("f")
+        return
+    }
+    if style == .Solid && square {
+        p.fill_color(color)
+        p.side_piece(outer, widths, i)
+        p.ink.word("f")
+        return
+    }
+    p.ink.save()
+    p.side_piece(outer, widths, i)
+    p.ink.clip(false)
+    let dark = darker(color)
+    let lit = i == TOP || i == LEFT
+    if style == .Solid || style == .Inset || style == .Outset {
+        p.fill_color(if style == .Solid { color } else if (style == .Inset) == lit { dark } else { color })
+        p.ring(outer, inner)
+    } else if style == .Double {
+        p.fill_color(color)
+        p.double_ring(outer, widths)
+    } else {
+        // groove and ridge: two halves, lit from the top left
+        let half: [f32; 4] = [widths[0] / 2.0, widths[1] / 2.0, widths[2] / 2.0, widths[3] / 2.0]
+        let middle = outer.inside(half)
+        let sunk = style == .Groove
+        p.fill_color(if sunk == lit { dark } else { color })
+        p.ring(outer, middle)
+        p.fill_color(if sunk == lit { color } else { dark })
+        p.ring(middle, inner)
+    }
+    p.ink.restore()
+}
+
+/// Sets the dashes for a line of this length, so that whole dashes fit on it: twice as long as wide, dots as long as wide, closer
+/// together or further apart as it comes out even.
+pub fn Painter.dashes(mut p: Painter, length: f32, width: f32, style: LineStyle, closed: bool) {
+    p.ink.line_width(width)
+    let dotted = style == .Dotted
+    // thin dots are squares, for nobody sees that they are round
+    let round = dotted && width >= 3.0
+    p.ink.line_cap(if round { 1 } else { 0 })
+    let dash = if dotted { width } else if width >= 3.0 { 2.0 * width } else { 3.0 * width }
+    let gap = if dotted { width } else if width >= 3.0 { width } else { 2.0 * width }
+    let best = even_gap(length, dash, gap, closed)
+    if round {
+        // the round ends make the dot
+        p.ink.dash([0.0f32, dash + best], if closed { 0.0 } else { 0.0 - width / 2.0 })
+    } else {
+        p.ink.dash([dash, best], 0.0)
+    }
+}
+
+/// The gap nearest to `gap` with which dashes fill the line.
+priv fn even_gap(length: f32, dash: f32, gap: f32, closed: bool) -> f32 {
+    let room = if closed { length } else { length + gap }
+    let few = std.f32.floor(room / (dash + gap))
+    let many = few + 1.0
+    let few_gaps = if closed { few } else { few - 1.0 }
+    let many_gaps = if closed { many } else { many - 1.0 }
+    let wide = if few_gaps > 0.0 { (length - few * dash) / few_gaps } else { gap }
+    let narrow = if many_gaps > 0.0 { (length - many * dash) / many_gaps } else { 0.0 }
+    if narrow <= 0.0 || std.f32.abs(wide - gap) < std.f32.abs(narrow - gap) { wide } else { narrow }
+}
+
+pub fn Painter.dashed_line(mut p: Painter, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, style: LineStyle) {
+    let length = std.f32.abs(x1 - x0) + std.f32.abs(y1 - y0)
+    p.dashes(length, width, style, false)
+    p.ink.move_to(x0, y0)
+    p.ink.line_to(x1, y1)
+    p.ink.word("S")
+}
+
+/// A straight line of a table, a column rule or a decoration of text, along its middle.
+pub fn Painter.line(mut p: Painter, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, style: LineStyle, color: u32) {
+    if width <= 0.0 || color & 255 == 0 || style == .None || style == .Hidden {
+        return
+    }
+    let flat = std.f32.abs(y1 - y0) < std.f32.abs(x1 - x0)
+    let r = if flat {
+        Rect { x: std.f32.min(x0, x1), y: y0 - width / 2.0, w: std.f32.abs(x1 - x0), h: width }
+    } else {
+        Rect { x: x0 - width / 2.0, y: std.f32.min(y0, y1), w: width, h: std.f32.abs(y1 - y0) }
+    }
+    match style {
+        .Dashed | .Dotted => {
+            p.ink.save()
+            p.stroke_color(color)
+            p.dashed_line(x0, y0, x1, y1, width, style)
+            p.ink.restore()
+        }
+        .Wavy => p.wave(r, width, color)
+        .Double | .Groove | .Ridge => {
+            // in a table, groove and ridge are drawn like ridge and groove would be on a box: a dark and a light half
+            let part = if style == .Double { if width < 3.0 { width } else { std.f32.ceil(width / 3.0) } } else { width / 2.0 }
+            let near = if flat { Rect { h: part, ..r } } else { Rect { w: part, ..r } }
+            let far = if flat { Rect { y: r.y + width - part, h: part, ..r } } else { Rect { x: r.x + width - part, w: part, ..r } }
+            p.fill_color(if style == .Groove { darker(color) } else { color })
+            p.ink.rectangle(near)
+            p.ink.word("f")
+            p.fill_color(if style == .Ridge { darker(color) } else { color })
+            p.ink.rectangle(far)
+            p.ink.word("f")
+        }
+        _ => {
+            p.fill_color(color)
+            p.ink.rectangle(r)
+            p.ink.word("f")
+        }
+    }
+}
+
+/// A wavy underline: one curve up and one down for each wave.
+pub fn Painter.wave(mut p: Painter, r: Rect, width: f32, color: u32) {
+    let height = 3.0 * width
+    let step = std.f32.max(2.0, 2.0 * width)
+    p.ink.save()
+    p.ink.rectangle(Rect { x: r.x, y: r.y - height, w: r.w, h: 2.0 * height + width })
+    p.ink.clip(false)
+    p.stroke_color(color)
+    p.ink.line_width(width)
+    let y = r.y + width / 2.0
+    let x = r.x
+    p.ink.move_to(x, y)
+    // a line of text has some hundred waves; ten thousand are more than any page has room for
+    let n: u64 = 0
+    while x < r.x + r.w && n < 10_000 {
+        p.ink.curve_to(x + step, y + height * 0.66, x + step, y - height * 0.66, x + 2.0 * step, y)
+        x += 2.0 * step
+        n += 1
+    }
+    p.ink.word("S")
+    p.ink.restore()
+}
+
+// ---------------------------------------------------------------- shadows
+
+/// The shadow of a box, only outside it: a page shows no shadow through a box that is not filled.
+pub fn Painter.shadow(mut p: Painter, outer: Rounded, s: Shadow) {
+    if s.color & 255 == 0 {
+        return
+    }
+    let by = 0.0 - s.spread
+    let shape = outer.inside([by, by, by, by])
+    if shape.rect.w <= 0.0 || shape.rect.h <= 0.0 {
+        return
+    }
+    shape.rect.x += s.x
+    shape.rect.y += s.y
+    p.ink.save()
+    let reach = s.blur + 1.0
+    let all = Rect {
+        x: std.f32.min(shape.rect.x - reach, outer.rect.x) - 1.0,
+        y: std.f32.min(shape.rect.y - reach, outer.rect.y) - 1.0,
+        w: std.f32.abs(s.x) + shape.rect.w + outer.rect.w + 2.0 * reach + 2.0,
+        h: std.f32.abs(s.y) + shape.rect.h + outer.rect.h + 2.0 * reach + 2.0,
+    }
+    p.ink.rectangle(all)
+    p.ink.rounded(outer)
+    p.ink.clip(true)
+    if s.blur <= 0.0 {
+        p.fill_color(s.color)
+        p.ink.rounded(shape)
+        p.ink.word("f")
+    } else {
+        p.blurred(shape, s.blur, s.color, false)
+    }
+    p.ink.restore()
+}
+
+/// A shadow inside the padding box, as if the box lay deeper than its frame.
+pub fn Painter.inner_shadow(mut p: Painter, inner: Rounded, s: Shadow) {
+    if s.color & 255 == 0 || inner.rect.w <= 0.0 || inner.rect.h <= 0.0 {
+        return
+    }
+    let hole = inner.inside([s.spread, s.spread, s.spread, s.spread])
+    hole.rect.x += s.x
+    hole.rect.y += s.y
+    p.ink.save()
+    p.ink.rounded(inner)
+    p.ink.clip(false)
+    if s.blur <= 0.0 {
+        p.fill_color(s.color)
+        p.ink.rectangle(Rect { x: inner.rect.x - 1.0, y: inner.rect.y - 1.0, w: inner.rect.w + 2.0, h: inner.rect.h + 2.0 })
+        if hole.rect.w > 0.0 && hole.rect.h > 0.0 {
+            p.ink.rounded(hole)
+        }
+        p.ink.word("f*")
+    } else {
+        p.blurred(hole, s.blur, s.color, true)
+        // what lies further out than the picture of the blur is all shadow
+        let far = 1.5 * s.blur
+        let o = Rect { x: hole.rect.x - far, y: hole.rect.y - far, w: hole.rect.w + 2.0 * far, h: hole.rect.h + 2.0 * far }
+        p.fill_color(s.color)
+        p.ink.rectangle(Rect { x: std.f32.min(inner.rect.x, o.x) - 1.0, y: std.f32.min(inner.rect.y, o.y) - 1.0, w: inner.rect.w + o.w + std.f32.abs(s.x) + 2.0, h: inner.rect.h + o.h + std.f32.abs(s.y) + 2.0 })
+        p.ink.rectangle(o)
+        p.ink.word("f*")
+    }
+    p.ink.restore()
+}
+
+/// The part of a bell curve of width `sigma` below `x`.
+priv fn bell_sum(x: f32, sigma: f32) -> f32 {
+    // the error function to three decimals (Abramowitz and Stegun 7.1.27), enough for 256 shades
+    let v = std.f32.abs(x) / (sigma * 1.4142135)
+    let t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * v) * v) * v) * v
+    let e = 1.0 - 1.0 / (t * t * t * t)
+    if x < 0.0 { 0.5 - e / 2.0 } else { 0.5 + e / 2.0 }
+}
+
+/// The most samples on a side of the picture of a blurred shape. A blur is smooth, so a coarse picture shows no steps.
+priv const MOST_BLUR: f32 = 160.0
+
+/// Paints a shape with blurred edges, as a small picture of its opacity. `hollow` paints everything but the shape.
+pub fn Painter.blurred(mut p: Painter, shape: Rounded, blur: f32, color: u32, hollow: bool) {
+    let sigma = blur / 2.0
+    let reach = 1.5 * blur
+    let r = Rect { x: shape.rect.x - reach, y: shape.rect.y - reach, w: shape.rect.w + 2.0 * reach, h: shape.rect.h + 2.0 * reach }
+    let nx = std.f32.clamp(std.f32.ceil(r.w / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
+    let ny = std.f32.clamp(std.f32.ceil(r.h / std.f32.max(0.5, sigma / 2.0)), 4.0, MOST_BLUR).to_u64()
+    let samples: Vec<u8> = Vec.with_capacity(nx * ny)
+    // Across, the blur of a row is known exactly; down, rows are added up with the weight of the bell curve.
+    let slices: u64 = 24
+    let lefts: [f32; 24] = [0.0f32; 24]
+    let rights: [f32; 24] = [0.0f32; 24]
+    let weights: [f32; 24] = [0.0f32; 24]
+    for j in 0..ny {
+        let y = r.y + (j.to_f32() + 0.5) * r.h / ny.to_f32()
+        let used: u64 = 0
+        for k in 0..slices {
+            // slices of three sigma up and down, each with its part of the curve
+            let a = y - 3.0 * sigma + 6.0 * sigma * k.to_f32() / slices.to_f32()
+            let b = a + 6.0 * sigma / slices.to_f32()
+            let low = std.f32.max(a, shape.rect.y)
+            let high = std.f32.min(b, shape.rect.y + shape.rect.h)
+            if high <= low {
+                continue
+            }
+            let middle = (low + high) / 2.0
+            lefts[used] = shape.rect.x + corner_at(shape, middle, true)
+            rights[used] = shape.rect.x + shape.rect.w - corner_at(shape, middle, false)
+            weights[used] = bell_sum(high - y, sigma) - bell_sum(low - y, sigma)
+            used += 1
+        }
+        for i in 0..nx {
+            let x = r.x + (i.to_f32() + 0.5) * r.w / nx.to_f32()
+            let sum: f32 = 0.0
+            for k in 0..used {
+                sum += weights[k] * (bell_sum(rights[k] - x, sigma) - bell_sum(lefts[k] - x, sigma))
+            }
+            let v = std.f32.clamp(sum, 0.0, 1.0)
+            samples.push(((if hollow { 1.0 - v } else { v }) * 255.0 + 0.5).to_u8())
+        }
+    }
+    let mask = p.w.reserve()
+    p.w.add_stream(mask, std.bytes.of_str("/Type/XObject/Subtype/Image/Width $nx/Height $ny/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true").view_of(), samples.view_of())
+    let picture = p.w.reserve()
+    // one pixel of the colour; all the shape is in the mask
+    p.w.add_stream(picture, std.bytes.of_str("/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask $mask 0 R").view_of(), [(color >> 24).to_u8(), ((color >> 16) & 255).to_u8(), ((color >> 8) & 255).to_u8()])
+    p.ink.save()
+    p.alpha((color & 255).to_f32() / 255.0, 1.0)
+    p.ink.transform(pdfblood.Matrix { a: r.w.to_f64(), b: 0.0, c: 0.0, d: 0.0 - r.h.to_f64(), e: r.x.to_f64(), f: (r.y + r.h).to_f64() })
+    p.ink.name(.Object, picture)
+    p.ink.word("Do")
+    p.ink.restore()
+}
+
+/// How far a rounded corner takes the side in at height `y`.
+priv fn corner_at(s: Rounded, y: f32, left: bool) -> f32 {
+    let top = if left { TOP_LEFT } else { TOP_RIGHT }
+    let bottom = if left { BOTTOM_LEFT } else { BOTTOM_RIGHT }
+    let from_top = y - s.rect.y
+    let from_bottom = s.rect.y + s.rect.h - y
+    let c = if from_top < s.ry[top] { top } else if from_bottom < s.ry[bottom] { bottom } else { 4 }
+    if c == 4 {
+        return 0.0
+    }
+    let v = 1.0 - (if c == top { from_top } else { from_bottom }) / s.ry[c]
+    s.rx[c] * (1.0 - std.f32.sqrt(std.f32.max(0.0, 1.0 - v * v)))
+}
+
+// ---------------------------------------------------------------- gradients
+
+/// A colour at a place of a gradient, from 0 to 1 along its line, or beyond.
+@derive(Copy)
+pub struct ColorStop {
+    at: f32
+    color: u32
+}
+
+/// The stops of a layer with their places: percentages of `length`, missing ones spread evenly, and none before the one ahead of it
+/// (CSS Images 3, section 3.4.3).
+pub fn resolved_stops(styles: Styles, first: u32, count: u32, length: f32) -> Vec<ColorStop> {
+    let out: Vec<ColorStop> = []
+    let known: Vec<bool> = []
+    let hints: Vec<bool> = []
+    let most: f32 = 0.0
+    let unit = if length > 0.0 { length } else { 1.0 }
+    for i in 0..count.to_u64() {
+        let s = styles.stops[first.to_u64() + i]
+        let at: f32 = 0.0
+        let set = true
+        if styles.resolve(s.at, unit) is .Some(v) {
+            at = v / unit
+        } else if i == 0 {
+            at = 0.0
+        } else if i + 1 == count.to_u64() {
+            at = std.f32.max(1.0, most)
+        } else {
+            set = false
+        }
+        if set {
+            at = if i == 0 { at } else { std.f32.max(at, most) }
+            most = at
+        }
+        out.push(ColorStop { at, color: s.color })
+        known.push(set)
+        hints.push(s.hint)
+    }
+    let i: u64 = 0
+    while i < out.len() {
+        if known[i] {
+            i += 1
+            continue
+        }
+        let j = i
+        while !known[j] {
+            j += 1
+        }
+        let a = out[i - 1].at
+        let step = (out[j].at - a) / (j - i + 1).to_f32()
+        for k in i..j {
+            out[k].at = a + step * (k - i + 1).to_f32()
+        }
+        i = j
+    }
+    // a hint is where the two colours around it are even: written out as a few stops along its curve
+    let done: Vec<ColorStop> = []
+    for k in 0..out.len() {
+        if !hints[k] || k == 0 || k + 1 == out.len() {
+            done.push(out[k])
+            continue
+        }
+        let a = out[k - 1]
+        let b = out[k + 1]
+        let h = if b.at > a.at { (out[k].at - a.at) / (b.at - a.at) } else { 0.5 }
+        if h <= 0.0 || h >= 1.0 {
+            done.push(ColorStop { at: out[k].at, color: if h <= 0.0 { b.color } else { a.color } })
+            continue
+        }
+        let power = std.f32.ln(0.5) / std.f32.ln(h)
+        for n in 1u64..8 {
+            let t = n.to_f32() / 8.0
+            done.push(ColorStop { at: a.at + t * (b.at - a.at), color: mixed(a.color, b.color, std.f32.pow(t, power)) })
+        }
+    }
+    done
+}
+
+/// Between two colours, with the opacity multiplied in as CSS wants it.
+pub fn mixed(a: u32, b: u32, t: f32) -> u32 {
+    let pa = (a & 255).to_f32()
+    let pb = (b & 255).to_f32()
+    let alpha = pa + (pb - pa) * t
+    if alpha <= 0.0 {
+        return 0
+    }
+    let out: u32 = 0
+    for shift in [24u32, 16, 8] {
+        let v = (((a >> shift) & 255).to_f32() * pa * (1.0 - t) + ((b >> shift) & 255).to_f32() * pb * t) / alpha
+        out |= std.num.min((v + 0.5).to_u32(), 255) << shift
+    }
+    out | std.num.min((alpha + 0.5).to_u32(), 255)
+}
+
+/// A function of one number for the colours of the stops, or with `alpha` for their opacity. The stops go from 0 to 1.
+priv fn put_function(mut out: Vec<u8>, stops: Vec<ColorStop>, alpha: bool) {
+    let n = stops.len()
+    let pieces: Vec<u8> = []
+    let bounds: Vec<u8> = []
+    let encode: Vec<u8> = []
+    let count: u64 = 0
+    for i in 1..n {
+        let a = stops[i - 1]
+        let b = stops[i]
+        if b.at <= a.at && n > 2 {
+            continue
+        }
+        if count > 0 {
+            put_short(mut bounds, a.at.to_f64(), 5)
+        }
+        pdfblood.put(mut encode, " 0 1")
+        pdfblood.put(mut pieces, "<</FunctionType 2/N 1/Domain[0 1]/C0[")
+        put_channels(mut pieces, a.color, b.color, alpha)
+        pdfblood.put(mut pieces, "]/C1[")
+        put_channels(mut pieces, b.color, a.color, alpha)
+        pdfblood.put(mut pieces, "]>>")
+        count += 1
+    }
+    if count == 1 {
+        out.push_bytes(pieces.view_of())
+        return
+    }
+    pdfblood.put(mut out, "<</FunctionType 3/Domain[0 1]/Functions[")
+    out.push_bytes(pieces.view_of())
+    pdfblood.put(mut out, "]/Bounds[")
+    out.push_bytes(bounds.view_of())
+    pdfblood.put(mut out, "]/Encode[")
+    out.push_bytes(encode.view_of())
+    pdfblood.put(mut out, "]>>")
+}
+
+/// The red, green and blue of a colour, or its opacity. A colour that is not seen takes those of the one it goes over to, so that the
+/// change does not pass through black.
+priv fn put_channels(mut out: Vec<u8>, color: u32, other: u32, alpha: bool) {
+    if alpha {
+        put_short(mut out, (color & 255).to_f64() / 255.0, 3)
+        return
+    }
+    let c = if color & 255 == 0 { other } else { color }
+    for shift in [24u32, 16, 8] {
+        put_short(mut out, ((c >> shift) & 255).to_f64() / 255.0, 3)
+    }
+}
+
+/// The line or the two circles of a gradient.
+@derive(Copy)
+pub enum GradientShape {
+    Linear { x0: f32, y0: f32, x1: f32, y1: f32 }
+    /// From a point, the focus, to a circle around the centre.
+    Radial { fx: f32, fy: f32, fr: f32, cx: f32, cy: f32, r: f32 }
+}
+
+/// Fills the current clip with a gradient. `stops` may reach beyond 0 to 1; `matrix` turns the space of `shape` into that of the page;
+/// `repeat` 1 repeats and 2 mirrors it as far as `reach`, in lengths of the gradient on both sides.
+pub fn Painter.gradient(mut p: Painter, shape: GradientShape, given: Vec<ColorStop>, matrix: pdfblood.Matrix, repeat: u8, reach: (f32, f32)) {
+    if given.len() == 0 {
+        return
+    }
+    let stops = given.clone()
+    if stops.len() == 1 {
+        stops.push(stops[0])
+    }
+    let low = stops[0].at
+    let high = stops[stops.len() - 1].at
+    if repeat != 0 && high > low {
+        // written out as often as it is seen
+        let span = high - low
+        let first = std.f32.floor((reach.0 - low) / span)
+        let last = std.f32.ceil((reach.1 - low) / span)
+        let times = std.f32.clamp(last - first, 1.0, 400.0).to_u64()
+        let all: Vec<ColorStop> = []
+        for t in 0..times {
+            let shift = (first + t.to_f32()) * span
+            let back = repeat == 2 && std.f32.abs(first + t.to_f32()) % 2.0 >= 1.0
+            for k in 0..stops.len() {
+                let s = if back { stops[stops.len() - 1 - k] } else { stops[k] }
+                all.push(ColorStop { at: (if back { low + high - s.at } else { s.at }) + shift, color: s.color })
+            }
+        }
+        stops = all
+        low = stops[0].at
+        high = stops[stops.len() - 1].at
+    }
+    if high - low < 0.00001 {
+        // all colours at one place: the first before it, the last behind it
+        high = low + 0.00001
+        stops[stops.len() - 1].at = high
+    }
+    // the function runs from 0 to 1, so the shape is cut to where the stops are
+    let place = shape
+    match shape {
+        .Linear { x0, y0, x1, y1 } => place = GradientShape.Linear { x0: x0 + (x1 - x0) * low, y0: y0 + (y1 - y0) * low, x1: x0 + (x1 - x0) * high, y1: y0 + (y1 - y0) * high }
+        .Radial { fx, fy, fr, cx, cy, r } => {
+            // a radius below 0 cannot be written: what lies there is cut off the stops
+            if fr + (r - fr) * low < 0.0 && r > fr {
+                let zero = (0.0 - fr) / (r - fr)
+                stops = stops_from(stops, zero)
+                low = zero
+            }
+            place = GradientShape.Radial { fx: fx + (cx - fx) * low, fy: fy + (cy - fy) * low, fr: std.f32.max(0.0, fr + (r - fr) * low), cx: fx + (cx - fx) * high, cy: fy + (cy - fy) * high, r: fr + (r - fr) * high }
+        }
+    }
+    let clear = false
+    for i in 0..stops.len() {
+        stops[i].at = (stops[i].at - low) / (high - low)
+        clear = clear || stops[i].color & 255 != 255
+    }
+    p.ink.save()
+    if clear {
+        // the opacity is a gradient of its own, painted as a mask
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.ink.transform(matrix)
+        let gray = p.shading(place, stops, true)
+        p.ink.name(.Shading, gray)
+        p.ink.word("sh")
+        let entries: Vec<u8> = []
+        pdfblood.put(mut entries, "/Type/XObject/Subtype/Form/BBox[-20000 -20000 20000 20000]/Group<</S/Transparency/CS/DeviceGray>>/Resources")
+        p.ink.resources(mut entries)
+        let form = p.w.reserve()
+        p.w.add_stream(form, entries, p.ink.out.view_of())
+        p.ink = outer
+        let state = p.w.reserve()
+        p.w.add(state, std.bytes.of_str("<</SMask<</S/Luminosity/G $form 0 R>>>>").view_of())
+        p.ink.name(.State, state)
+        p.ink.word("gs")
+    }
+    p.alpha(1.0, 1.0)
+    p.ink.transform(matrix)
+    let colors = p.shading(place, stops, false)
+    p.ink.name(.Shading, colors)
+    p.ink.word("sh")
+    p.ink.restore()
+}
+
+/// The stops from a place on, with the colour at that place first.
+priv fn stops_from(stops: Vec<ColorStop>, at: f32) -> Vec<ColorStop> {
+    let out: Vec<ColorStop> = []
+    for i in 0..stops.len() {
+        if stops[i].at >= at {
+            if out.len() == 0 && i > 0 && stops[i].at > at {
+                let a = stops[i - 1]
+                out.push(ColorStop { at, color: mixed(a.color, stops[i].color, (at - a.at) / (stops[i].at - a.at)) })
+            }
+            out.push(stops[i])
+        }
+    }
+    if out.len() == 0 {
+        out.push(ColorStop { at, color: stops[stops.len() - 1].color })
+    }
+    if out.len() == 1 {
+        out.push(ColorStop { at: at + 0.00001, color: out[0].color })
+    }
+    out
+}
+
+pub fn Painter.shading(mut p: Painter, shape: GradientShape, stops: Vec<ColorStop>, alpha: bool) -> u32 {
+    let body: Vec<u8> = []
+    pdfblood.put(mut body, "<</ShadingType ")
+    match shape {
+        .Linear { x0, y0, x1, y1 } => {
+            pdfblood.put(mut body, "2/Coords[")
+            for v in [x0, y0, x1, y1] {
+                put_short(mut body, v.to_f64(), 3)
+            }
+        }
+        .Radial { fx, fy, fr, cx, cy, r } => {
+            pdfblood.put(mut body, "3/Coords[")
+            for v in [fx, fy, fr, cx, cy, r] {
+                put_short(mut body, v.to_f64(), 3)
+            }
+        }
+    }
+    pdfblood.put(mut body, if alpha { "]/ColorSpace/DeviceGray/Extend[true true]/Function" } else { "]/ColorSpace/DeviceRGB/Extend[true true]/Function" })
+    put_function(mut body, stops, alpha)
+    pdfblood.put(mut body, ">>")
+    let num = p.w.reserve()
+    p.w.add(num, body)
+    num
+}
+
+/// One layer of a background inside `clip`, placed by `origin`.
+pub fn Painter.ground_layer(mut p: Painter, styles: Styles, images: Images, loader: Loader, layer: GroundLayer, clip: Rounded, origin: Rect, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    if clip.rect.w <= 0.0 || clip.rect.h <= 0.0 || origin.w <= 0.0 || origin.h <= 0.0 {
+        return
+    }
+    // the size of one tile
+    let own = if layer.kind == .Image { images.size(layer.image) } else { ImageSize {} }
+    let (w, h) = tile_size(styles, layer, own, origin)
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let x = origin.x + (styles.resolve(layer.x, origin.w - w) ?? 0.0)
+    let y = origin.y + (styles.resolve(layer.y, origin.h - h) ?? 0.0)
+    let gap_x: f32 = 0.0
+    let gap_y: f32 = 0.0
+    if layer.repeat_x == .Round {
+        w = origin.w / std.f32.max(1.0, std.f32.round(origin.w / w))
+        x = origin.x
+    } else if layer.repeat_x == .Space {
+        let n = std.f32.floor(origin.w / w)
+        if n >= 2.0 {
+            gap_x = (origin.w - n * w) / (n - 1.0)
+            x = origin.x
+        }
+    }
+    if layer.repeat_y == .Round {
+        h = origin.h / std.f32.max(1.0, std.f32.round(origin.h / h))
+        y = origin.y
+    } else if layer.repeat_y == .Space {
+        let n = std.f32.floor(origin.h / h)
+        if n >= 2.0 {
+            gap_y = (origin.h - n * h) / (n - 1.0)
+            y = origin.y
+        }
+    }
+    // which tiles touch the clip
+    let (x_from, x_to) = tiles(clip.rect.x, clip.rect.w, x, w + gap_x, layer.repeat_x)
+    let (y_from, y_to) = tiles(clip.rect.y, clip.rect.h, y, h + gap_y, layer.repeat_y)
+    p.ink.save()
+    p.ink.rounded(clip)
+    p.ink.clip(false)
+    let count = (x_to - x_from + 1.0) * (y_to - y_from + 1.0)
+    if count <= 0.0 {
+        p.ink.restore()
+        return
+    }
+    if count <= 4.0 {
+        let j = y_from
+        while j <= y_to {
+            let i = x_from
+            while i <= x_to {
+                p.tile(styles, images, loader, layer, Rect { x: x + i * (w + gap_x), y: y + j * (h + gap_y), w, h }, count > 1.0, mut notes)
+                i += 1.0
+            }
+            j += 1.0
+        }
+    } else {
+        // one tile as a pattern, however often it is seen
+        let outer = std.mem.replace(mut p.ink, Ink {})
+        p.tile(styles, images, loader, layer, Rect { x: 0.0, y: 0.0, w, h }, false, mut notes)
+        let entries: Vec<u8> = []
+        pdfblood.put(mut entries, "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0")
+        put_short(mut entries, w.to_f64(), 3)
+        put_short(mut entries, h.to_f64(), 3)
+        pdfblood.put(mut entries, "]/XStep")
+        put_short(mut entries, (w + gap_x).to_f64(), 4)
+        pdfblood.put(mut entries, "/YStep")
+        put_short(mut entries, (h + gap_y).to_f64(), 4)
+        // a pattern does not know the matrix of the page, only its own
+        pdfblood.put(mut entries, "/Matrix[")
+        let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x.to_f64(), f: y.to_f64() }.then(p.page_matrix)
+        for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
+            put_short(mut entries, v, 4)
+        }
+        pdfblood.put(mut entries, "]/Resources")
+        p.ink.resources(mut entries)
+        let num = p.w.reserve()
+        p.w.add_stream(num, entries, p.ink.out.view_of())
+        p.ink = outer
+        p.ink.word("/Pattern cs")
+        p.ink.name(.Pattern, num)
+        p.ink.word("scn")
+        p.ink.rectangle(clip.rect)
+        p.ink.word("f")
+    }
+    p.ink.restore()
+}
+
+/// The first and last tile that a side of the clip needs, counted from the one at `at`.
+priv fn tiles(from: f32, len: f32, at: f32, step: f32, repeat: Repeat) -> (f32, f32) {
+    if repeat == .NoRepeat || step <= 0.0 {
+        return (0.0, 0.0)
+    }
+    // a hair less, so that a tile that only touches the edge does not count
+    (std.f32.floor((from - at) / step + 0.0001), std.f32.ceil((from + len - at) / step - 0.0001) - 1.0)
+}
+
+/// `background-size` (CSS Backgrounds 3, section 3.9).
+priv fn tile_size(styles: Styles, layer: GroundLayer, own: ImageSize, origin: Rect) -> (f32, f32) {
+    let ratio = if own.ratio > 0.0 { own.ratio } else if own.width > 0.0 && own.height > 0.0 { own.width / own.height } else { 0.0 }
+    if layer.fit == .Contain || layer.fit == .Cover {
+        if ratio <= 0.0 {
+            return (origin.w, origin.h)
+        }
+        let by_width = (origin.w / origin.h < ratio) == (layer.fit == .Contain)
+        return if by_width { (origin.w, origin.w / ratio) } else { (origin.h * ratio, origin.h) }
+    }
+    let w = styles.resolve(layer.width, origin.w)
+    let h = styles.resolve(layer.height, origin.h)
+    if w is .Some(a) {
+        if h is .Some(b) {
+            return (a, b)
+        }
+        return (a, if ratio > 0.0 { a / ratio } else if own.height > 0.0 { own.height } else { origin.h })
+    }
+    if h is .Some(b) {
+        return (if ratio > 0.0 { b * ratio } else if own.width > 0.0 { own.width } else { origin.w }, b)
+    }
+    if own.width > 0.0 && own.height > 0.0 {
+        return (own.width, own.height)
+    }
+    if own.width > 0.0 {
+        return (own.width, if ratio > 0.0 { own.width / ratio } else { origin.h })
+    }
+    if own.height > 0.0 {
+        return (if ratio > 0.0 { own.height * ratio } else { origin.w }, own.height)
+    }
+    if ratio > 0.0 {
+        return if origin.w / origin.h < ratio { (origin.w, origin.w / ratio) } else { (origin.h * ratio, origin.h) }
+    }
+    (origin.w, origin.h)
+}
+
+pub fn Painter.tile(mut p: Painter, styles: Styles, images: Images, loader: Loader, layer: GroundLayer, r: Rect, cut: bool, mut notes: Notes) needs { std.sys.Fs, std.sys.Env } {
+    match layer.kind {
+        .Image => p.picture(images, loader, layer.image, r, mut notes)
+        .Linear | .Radial | .Conic => {
+            p.ink.save()
+            p.ink.rectangle(r)
+            p.ink.clip(false)
+            if layer.kind == .Linear {
+                p.linear(styles, layer, r)
+            } else if layer.kind == .Radial {
+                p.radial(styles, layer, r)
+            } else {
+                p.conic(styles, layer, r)
+            }
+            p.ink.restore()
+        }
+        .None => {}
+    }
+}
+
+pub fn Painter.linear(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
+    let turn = layer.angle * 3.1415927 / 180.0
+    let dx = std.f32.sin(turn)
+    let dy = 0.0 - std.f32.cos(turn)
+    if layer.corner {
+        dx = layer.x_side.to_f32()
+        dy = layer.y_side.to_f32()
+        if dx != 0.0 && dy != 0.0 {
+            // towards a corner, the colour in the middle runs through the two other corners
+            let a = dx * r.h
+            let b = dy * r.w
+            let n = std.f32.sqrt(a * a + b * b)
+            dx = a / n
+            dy = b / n
+        }
+    }
+    let length = std.f32.abs(r.w * dx) + std.f32.abs(r.h * dy)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let shape = GradientShape.Linear { x0: cx - dx * length / 2.0, y0: cy - dy * length / 2.0, x1: cx + dx * length / 2.0, y1: cy + dy * length / 2.0 }
+    p.gradient(shape, resolved_stops(styles, layer.stops, layer.stop_count, length), pdfblood.Matrix.identity(), if layer.repeating { 1 } else { 0 }, (0.0, 1.0))
+}
+
+pub fn Painter.radial(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
+    let cx = styles.resolve(layer.center_x, r.w) ?? r.w / 2.0
+    let cy = styles.resolve(layer.center_y, r.h) ?? r.h / 2.0
+    let left = std.f32.abs(cx)
+    let right = std.f32.abs(r.w - cx)
+    let top = std.f32.abs(cy)
+    let bottom = std.f32.abs(r.h - cy)
+    let near_x = std.f32.min(left, right)
+    let near_y = std.f32.min(top, bottom)
+    let far_x = std.f32.max(left, right)
+    let far_y = std.f32.max(top, bottom)
+    let rx: f32 = 0.0
+    let ry: f32 = 0.0
+    if layer.extent == 4 {
+        rx = styles.resolve(layer.size_x, r.w) ?? 0.0
+        ry = if layer.circle { rx } else { styles.resolve(layer.size_y, r.h) ?? rx }
+    } else if layer.circle {
+        rx = if layer.extent == 1 {
+            std.f32.min(near_x, near_y)
+        } else if layer.extent == 3 {
+            std.f32.max(far_x, far_y)
+        } else if layer.extent == 2 {
+            std.f32.sqrt(near_x * near_x + near_y * near_y)
+        } else {
+            std.f32.sqrt(far_x * far_x + far_y * far_y)
+        }
+        ry = rx
+    } else {
+        // the ellipse to a corner has the shape of the one to the sides, and goes through the corner
+        let near = layer.extent == 1 || layer.extent == 2
+        rx = if near { near_x } else { far_x }
+        ry = if near { near_y } else { far_y }
+        if layer.extent == 0 || layer.extent == 2 {
+            rx = rx * 1.4142135
+            ry = ry * 1.4142135
+        }
+    }
+    rx = std.f32.max(rx, 0.001)
+    ry = std.f32.max(ry, 0.001)
+    let m = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: (ry / rx).to_f64(), e: (r.x + cx).to_f64(), f: (r.y + cy).to_f64() }
+    let reach = std.f32.sqrt(far_x * far_x + far_y * rx / ry * (far_y * rx / ry)) / rx
+    p.gradient(GradientShape.Radial { fx: 0.0, fy: 0.0, fr: 0.0, cx: 0.0, cy: 0.0, r: rx }, resolved_stops(styles, layer.stops, layer.stop_count, rx), m, if layer.repeating { 1 } else { 0 }, (0.0, reach))
+}
+
+/// A gradient around a point, which PDF does not have: narrow wedges, each of one colour, which no eye tells from a smooth change.
+pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect) {
+    let cx = r.x + (styles.resolve(layer.center_x, r.w) ?? r.w / 2.0)
+    let cy = r.y + (styles.resolve(layer.center_y, r.h) ?? r.h / 2.0)
+    let stops = resolved_stops(styles, layer.stops, layer.stop_count, 1.0)
+    if stops.len() == 0 {
+        return
+    }
+    let far = r.w + r.h + std.f32.abs(cx - r.x) + std.f32.abs(cy - r.y)
+    let low = stops[0].at
+    let span = stops[stops.len() - 1].at - low
+    let steps: u64 = 360
+    let i: u64 = 0
+    while i < steps {
+        let color = conic_color(stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating)
+        let j = i + 1
+        // wedges of the same colour are one, up to a quarter of the turn
+        while j < steps && j - i < 90 && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating) == color {
+            j += 1
+        }
+        if color & 255 != 0 {
+            let a = (layer.angle + i.to_f32()) * 3.1415927 / 180.0
+            // a little over the next one, so that no line shows between them
+            let b = (layer.angle + j.to_f32() + if j < steps && color & 255 == 255 { 0.5 } else { 0.0 }) * 3.1415927 / 180.0
+            p.fill_color(color)
+            p.ink.move_to(cx, cy)
+            p.ink.line_to(cx + far * 1.5 * std.f32.sin(a), cy - far * 1.5 * std.f32.cos(a))
+            p.ink.line_to(cx + far * 1.5 * std.f32.sin((a + b) / 2.0), cy - far * 1.5 * std.f32.cos((a + b) / 2.0))
+            p.ink.line_to(cx + far * 1.5 * std.f32.sin(b), cy - far * 1.5 * std.f32.cos(b))
+            p.ink.word("f")
+        }
+        i = j
+    }
+}
+
+priv fn conic_color(stops: Vec<ColorStop>, turn: f32, low: f32, span: f32, repeating: bool) -> u32 {
+    let t = turn
+    if repeating && span > 0.0 {
+        t = low + (turn - low) - std.f32.floor((turn - low) / span) * span
+    }
+    if t <= stops[0].at {
+        return stops[0].color
+    }
+    for i in 1..stops.len() {
+        if t < stops[i].at {
+            let a = stops[i - 1]
+            return mixed(a.color, stops[i].color, (t - a.at) / (stops[i].at - a.at))
+        }
+    }
+    stops[stops.len() - 1].color
+}
