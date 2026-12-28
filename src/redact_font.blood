@@ -35,7 +35,8 @@ pub struct FontUse {
     locked: u64 = 0
     /// Names for the codes, in the order of `used`; empty where there are none.
     names: Vec<Vec<u8>> = []
-    /// Its outlines could not be cut and are left out.
+    /// Its outlines were cut to the letters in use; or they could not be and are left out.
+    cut: bool = false
     bare: bool = false
 }
 
@@ -162,7 +163,8 @@ priv fn FontUse.settle(mut u: FontUse, mut doc: Document, f: Font) {
             u.cut_simple(mut doc, f, data.view_of())
         }
     }
-    if data.len() > 0 && u.program.len() == 0 {
+    u.cut = u.program.len() > 0
+    if data.len() > 0 && !u.cut {
         u.keep_or_drop(mut doc, descriptor, data)
     }
 }
@@ -647,7 +649,11 @@ priv fn Redactor.descriptor(mut r: Redactor, mut doc: Document, descriptor: u32,
             put(mut entries, if data.view_of().starts_with(b"OTTO") { "/Subtype/OpenType" } else if composite { "/Subtype/CIDFontType0C" } else { "/Subtype/Type1C" })
             put(mut body, "/FontFile3")
         }
-        put_ref(mut body, r.add_stream_once(entries, data.view_of(), false))
+        let number = r.add_stream_once(entries, data.view_of(), false)
+        if r.fonts[font].cut {
+            r.own.push(number)
+        }
+        put_ref(mut body, number)
     }
     put(mut body, ">>")
     put(mut out, "/FontDescriptor")
@@ -705,7 +711,9 @@ priv fn Redactor.character_map(mut r: Redactor, f: Font, font: u64, mut out: Vec
     }
     put(mut data, "endcmap\nend\nend\n")
     put(mut out, "/ToUnicode")
-    put_ref(mut out, r.add_stream_once([], data.view_of(), false))
+    let number = r.add_stream_once([], data.view_of(), false)
+    r.own.push(number)
+    put_ref(mut out, number)
 }
 
 priv fn Redactor.composite_font(mut r: Redactor, mut doc: Document, f: Font, font: u64, count: u64, mut body: Vec<u8>) {
@@ -992,7 +1000,7 @@ priv fn Redactor.glyph(mut r: Redactor, mut doc: Document, mut store: FontStore,
         }
         let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), Matrix.identity(), false, std.mem.replace(mut names, NewNames {}))
         names = std.mem.replace(mut pen.names, NewNames {})
-        number = r.add_stream_once([], pen.out.view_of(), false)
+        number = r.add_content([], pen.out.view_of())
     } else {
         r.unread += 1
     }

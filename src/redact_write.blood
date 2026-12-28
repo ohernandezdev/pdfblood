@@ -69,6 +69,17 @@ pub struct Redactor {
     /// Named destinations: the digest of a name and what it stands for.
     places: Map<u64, u32> = []
     left: RedactLeft = RedactLeft {}
+    /// Streams of the new file that hold nothing but words of ours and numbers: maps of characters and cut fonts.
+    own: Vec<u32> = []
+    /// Streams with content.
+    content: Vec<u32> = []
+}
+
+/// Writes content once, and notes that it is some.
+pub fn Redactor.add_content(mut r: Redactor, entries: Vec<u8>, data: [u8]) -> u32 {
+    let number = r.add_stream_once(entries, data, false)
+    r.content.push(number)
+    number
 }
 
 /// A graphics state: what stays of its dictionary, the font size it sets, and whether it has a mask.
@@ -154,6 +165,53 @@ const PLAIN_KEYS: str = "FunctionType Domain Range Size BitsPerSample Order Enco
 
 const MOST_PLAIN: u64 = 40
 
+/// Names of colours, families, modes and filters that the standard gives, and which say nothing of anybody.
+const OWN_WORDS: str = "DeviceGray DeviceRGB DeviceCMYK CalGray CalRGB Lab ICCBased Indexed Separation DeviceN NChannel Pattern Cyan Magenta Yellow Black Red Green Blue Gray All None Default Identity Normal Compatible Multiply Screen Overlay Darken Lighten ColorDodge ColorBurn HardLight SoftLight Difference Exclusion Hue Saturation Color Luminosity Perceptual AbsoluteColorimetric RelativeColorimetric Round Diamond Ellipse Square Cross Line"
+
+pub fn is_own_word(name: [u8]) -> bool {
+    is_listed(name, OWN_WORDS)
+}
+
+/// A colour profile without its descriptions, when one of them says a text that has to go.
+priv fn Redactor.clean_profile(r: Redactor, mut data: Vec<u8>) {
+    if data.len() < 132 || !std.bytes.eq(data.view_of()[36..40], b"acsp") {
+        return
+    }
+    let count = pdfblood.fonts.u32_at(data.view_of(), 128).to_u64()
+    for i in 0..std.num.min(count, 200) {
+        let row = 132 + 12 * i
+        let name = pdfblood.fonts.u32_at(data.view_of(), row)
+        let at = pdfblood.fonts.u32_at(data.view_of(), row + 4).to_u64()
+        let len = pdfblood.fonts.u32_at(data.view_of(), row + 8).to_u64()
+        let told = for t in ["desc", "cprt", "dmnd", "dmdd", "vued", "targ"] {
+            if pdfblood.fonts.tag(t) == name {
+                break true
+            }
+        } else {
+            false
+        }
+        if !told || at + len > data.len() {
+            continue
+        }
+        // two bytes for each letter in some: without the empty ones they read the same
+        let said: Vec<u8> = []
+        for b in data.view_of()[at..at + len] {
+            if b != 0 {
+                said.push(if b < 0x80 { b } else { ' ' })
+            }
+        }
+        if !r.wanted.is_in(said.view_of()) {
+            continue
+        }
+        // behind the kind of the entry and the lengths of its texts
+        for k in at + 28..at + len {
+            if is_letter_or_digit(data[k]) {
+                data[k] = 'x'
+            }
+        }
+    }
+}
+
 /// Copies a value of which only known keys are kept; the names of inks are keys of the file's own. False when something of it
 /// cannot be copied.
 pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bool, depth: u64, mut out: Vec<u8>) -> bool {
@@ -166,7 +224,15 @@ pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bo
         .Bool => put_bool(mut out, node.v != 0)
         .Int => put_int(mut out, node.v.to_i64())
         .Real => put_number(mut out, std.f64.from_bits(node.v))
-        .Name => put_name(mut out, doc.objs.bytes(h))
+        .Name => {
+            // the name of an ink can be anything
+            let name = doc.objs.bytes(h)
+            if is_own_word(name) || !r.wanted.is_in(name) {
+                put_name(mut out, name)
+            } else {
+                put(mut out, "/Ink")
+            }
+        }
         // the colours of a table
         .Text => put_hex(mut out, doc.objs.bytes(h))
         .Array => {
@@ -211,6 +277,9 @@ pub fn Redactor.copy_plain(mut r: Redactor, mut doc: Document, h: u32, named: bo
                 let read = doc.decode_stream(target, doc.limits.stream)
                 if read.status != 0 {
                     return false
+                }
+                if r.wanted.texts.len() > 0 {
+                    r.clean_profile(mut read.data)
                 }
                 number = r.add_stream_once(body, read.data.view_of(), false)
             } else {
@@ -644,7 +713,7 @@ pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, m
         r.layer_entry(mut doc, object, mut body)
         put(mut body, "/Resources")
         pen.names.write(mut body)
-        number = r.add_stream_once(body, pen.out.view_of(), false)
+        number = r.add_content(body, pen.out.view_of())
     }
     if clean {
         r.forms.insert(object, number)
@@ -693,7 +762,7 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
         let pen = write_visit(mut r, mut doc, mut store, mut s, 0, data.view_of(), matrix, false, NewNames {})
         put(mut body, "/Resources")
         pen.names.write(mut body)
-        number = r.add_stream_once(body, pen.out.view_of(), false)
+        number = r.add_content(body, pen.out.view_of())
     } else {
         r.unread += 1
     }
@@ -746,8 +815,8 @@ pub fn Redactor.check_scene(mut r: Redactor, s: Scene) {
         // `(cid:12)` is what a character is called that its font does not name
         if c.len > 6 && s.page.text[c.at.to_u64()] == '(' {
             r.nameless += 1
-            if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page {
-                r.nameless_on.push(r.page)
+            if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page + 1 {
+                r.nameless_on.push(r.page + 1)
             }
         }
     }

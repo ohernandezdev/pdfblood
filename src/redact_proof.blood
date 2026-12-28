@@ -6,6 +6,10 @@ namespace pdfblood
 /// Texts as bytes, in small letters, found at any place of some data.
 priv struct ByteSearch {
     patterns: Vec<Vec<u8>> = []
+    /// For each: how a letter is written in it, and whether it is more than one word or a number, so that it stands nowhere
+    /// by chance.
+    units: Vec<u8> = []
+    strong: Vec<bool> = []
     /// By the first four bytes, mixed: which patterns begin so; and whether any does.
     starts: Map<u32, Vec<u32>> = []
     quick: Vec<bool> = []
@@ -27,8 +31,14 @@ priv fn mixed(v: u32) -> u64 {
     ((v * 2654435761u32) >> 16).to_u64()
 }
 
+const UNIT_BYTE: u8 = 0
+/// Two bytes, the letter in the second or in the first; or two hexadecimal digits.
+const UNIT_WIDE: u8 = 1
+const UNIT_WIDE_BACK: u8 = 2
+const UNIT_HEX: u8 = 3
+
 /// Adds bytes to look for; short ones would be found by chance.
-priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8]) {
+priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8], unit: u8, strong: bool) {
     if bytes.len() < 6 {
         return
     }
@@ -50,6 +60,26 @@ priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8]) {
     list.push(s.patterns.len().to_u32())
     s.starts.insert(key, list)
     s.patterns.push(low)
+    s.units.push(unit)
+    s.strong.push(strong)
+}
+
+/// Whether the byte at `at`, in the way in which a pattern is written, is a letter: then the word goes on.
+priv fn letter_at(d: [u8], at: i64, unit: u8) -> bool {
+    if at < 0 || at.to_u64() + 1 >= d.len() + (if unit == UNIT_BYTE { 1 } else { 0 }) {
+        return false
+    }
+    let i = at.to_u64()
+    if unit == UNIT_BYTE {
+        return is_letter(d[i])
+    }
+    if unit == UNIT_WIDE {
+        return d[i] == 0 && is_letter(d[i + 1])
+    }
+    if unit == UNIT_WIDE_BACK {
+        return d[i + 1] == 0 && is_letter(d[i])
+    }
+    hex_number(d[i..i + 2]) is .Some(v) && is_letter(v.to_u8())
 }
 
 /// A figure or a point before or behind a number makes another number of it.
@@ -57,7 +87,25 @@ priv fn more_figures(d: [u8], at: u64) -> bool {
     at < d.len() && (is_digit(d[at]) || d[at] == '.')
 }
 
-priv fn ByteSearch.finds(s: ByteSearch, d: [u8]) -> bool {
+/// Whether what stands at `from` is a part of a name behind its `/`, or a word of the syntax. Names are looked at one by
+/// one, with what they are for.
+priv fn is_syntax(d: [u8], from: u64, len: u64) -> bool {
+    let at = from
+    while at > 0 && !is_space(d[at - 1]) && !is_delimiter(d[at - 1]) {
+        at -= 1
+    }
+    if at > 0 && d[at - 1] == '/' {
+        return true
+    }
+    let end = from + len
+    while end < d.len() && !is_space(d[end]) && !is_delimiter(d[end]) {
+        end += 1
+    }
+    is_listed(d[at..end], "endobj stream endstream trailer startxref")
+}
+
+/// `syntax` says that names and words of PDF stand in the data, `drawn` that it is content whose letters are read with the pages.
+priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool) -> bool {
     if s.patterns.len() == 0 || d.len() < 6 {
         return false
     }
@@ -81,7 +129,15 @@ priv fn ByteSearch.finds(s: ByteSearch, d: [u8]) -> bool {
             } else {
                 true
             }
-            if same && !(is_digit(p[0]) && from > 0 && more_figures(d, from - 1)) && !(is_digit(p[p.len() - 1]) && more_figures(d, from + p.len())) {
+            if !same || drawn && !s.strong[index.to_u64()] {
+                continue
+            }
+            let unit = s.units[index.to_u64()]
+            let step: i64 = if unit == UNIT_BYTE { 1 } else { 2 }
+            if letter_at(p, 0, unit) && letter_at(d, from.to_i64() - step, unit) || letter_at(p, p.len().to_i64() - step, unit) && letter_at(d, (from + p.len()).to_i64(), unit) {
+                continue
+            }
+            if !(syntax && is_syntax(d, from, p.len())) && !(is_digit(p[0]) && from > 0 && more_figures(d, from - 1)) && !(is_digit(p[p.len() - 1]) && more_figures(d, from + p.len())) {
                 return true
             }
         }
@@ -118,25 +174,26 @@ priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
             wide_back.push((v >> 8).to_u8())
         }
     }
-    let forms: Vec<Vec<u8>> = [plain.view_of().to_vec(), wide, wide_back]
+    let strong = plain.len() > 0 && (is_digit(plain[0]) || text.contains(" "))
+    let forms: Vec<(Vec<u8>, u8)> = [(plain.view_of().to_vec(), UNIT_BYTE), (wide, UNIT_WIDE), (wide_back, UNIT_WIDE_BACK)]
     if fits {
-        forms.push(latin)
+        forms.push((latin, UNIT_BYTE))
     }
     for form in forms {
-        s.add(form.view_of())
-        s.add(turned_bytes(form.view_of()).view_of())
+        s.add(form.0.view_of(), form.1, strong)
+        s.add(turned_bytes(form.0.view_of()).view_of(), if form.1 == UNIT_WIDE { UNIT_WIDE_BACK } else if form.1 == UNIT_WIDE_BACK { UNIT_WIDE } else { UNIT_BYTE }, strong)
         let digits: Vec<u8> = []
-        for b in form {
+        for b in form.0 {
             let set = "0123456789abcdef"
             digits.push(set.byte((b >> 4).to_u64()))
             digits.push(set.byte((b & 15).to_u64()))
         }
-        s.add(digits.view_of())
+        s.add(digits.view_of(), if form.1 == UNIT_BYTE { UNIT_HEX } else { UNIT_BYTE }, true)
     }
     let coded = text.replace(" ", "%20")
-    s.add(std.bytes.of_str(coded).view_of())
+    s.add(std.bytes.of_str(coded).view_of(), UNIT_BYTE, strong)
     let joined = text.replace(" ", "+")
-    s.add(std.bytes.of_str(joined).view_of())
+    s.add(std.bytes.of_str(joined).view_of(), UNIT_BYTE, strong)
 }
 
 /// Where something was found, in words that do not say what.
@@ -189,10 +246,11 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
     p
 }
 
-/// Searches a finished file; its bytes come back in `data`.
-pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64) -> ProofResult fails { PdfError } {
+/// Searches a finished file; its bytes come back in `data`. `own` are the streams that hold only words of ours, `content`
+/// those with drawings.
+pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, content: Vec<u32>) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
-    if texts.bytes.finds(data.view_of()) {
+    if texts.bytes.finds(data.view_of(), true, false) {
         out.found.push("the bytes of the file")
     }
     let doc = Document.empty()
@@ -234,7 +292,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64) -> ProofResult fa
                 before = v
             }
             if any {
-                out.words_on.push(i)
+                out.words_on.push(i + 1)
             }
         }
     }
@@ -246,13 +304,13 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64) -> ProofResult fa
         let scanned = doc.scanned
         let mark = doc.pass_by()
         let h = doc.load(num)
-        if says(doc.objs, h, texts, 0) {
+        if says(doc.objs, h, texts, false, false, 0) {
             out.found.push("an object of the file")
         }
-        if doc.objs.kind(h) == .Stream {
+        if doc.objs.kind(h) == .Stream && !own.contains(num.to_u32()) && !doc.objs.is_name(doc.get(h, "Type"), "XRef") && !doc.objs.is_name(doc.get(h, "Type"), "ObjStm") {
             let kind = doc.get(h, "Subtype")
             let read = doc.decode_stream(h, doc.limits.stream)
-            if texts.bytes.finds(read.data.view_of()) {
+            if texts.bytes.finds(read.data.view_of(), true, content.contains(num.to_u32())) {
                 out.found.push(if doc.objs.is_name(kind, "Image") { "a picture" } else { "a stream of the file" })
             }
         }
@@ -262,13 +320,18 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64) -> ProofResult fa
     out
 }
 
-/// Whether a string or name in a value says one of the texts, as it is, backwards, or as figures of its bytes.
-priv fn says(o: Objects, h: u32, texts: ProofTexts, depth: u64) -> bool {
+/// Keys whose names are words of the standard or names of typefaces.
+const NAMED_KEYS: str = "Type Subtype S BaseFont FontName FontStretch Filter Encoding BaseEncoding Registry Ordering TilingType BM RI Intent PageMode PageLayout BaseState H FT Name LE Style HT Matrix"
+
+/// Whether a string or name in a value says one of the texts, as it is, backwards, or as figures of its bytes. `known` is
+/// set for names that are words of the standard by their place, and `named` for a list whose keys the file has made up.
+priv fn says(o: Objects, h: u32, texts: ProofTexts, known: bool, named: bool, depth: u64) -> bool {
     if depth > 200 {
         return false
     }
     match o.kind(h) {
-        .Text | .Name => {
+        .Name => !known && !is_own_word(o.bytes(h)) && texts.whole.is_in(o.bytes(h))
+        .Text => {
             let bytes = o.bytes(h)
             let text = text_string(bytes)
             let plain = std.bytes.of_str(text)
@@ -280,17 +343,18 @@ priv fn says(o: Objects, h: u32, texts: ProofTexts, depth: u64) -> bool {
             while (try letters.pop()).ok() is .Some(c) {
                 back.push_char(c)
             }
-            texts.whole.is_in(plain.view_of()) || texts.whole.is_in(bytes) || texts.whole.is_in(std.bytes.of_str(back).view_of()) || texts.bytes.finds(bytes)
+            texts.whole.is_in(plain.view_of()) || !is_utf16(bytes) && texts.whole.is_in(bytes) || texts.whole.is_in(std.bytes.of_str(back).view_of()) || texts.bytes.finds(bytes, false, false)
         }
         .Array => for i in 0..o.array_len(h) {
-            if says(o, o.item(h, i), texts, depth + 1) {
+            if says(o, o.item(h, i), texts, known, false, depth + 1) {
                 break true
             }
         } else {
             false
         }
         .Dict | .Stream => for i in 0..o.dict_len(h) {
-            if texts.whole.is_in(o.dict_key(h, i)) || says(o, o.dict_value(h, i), texts, depth + 1) {
+            let key = o.dict_key(h, i)
+            if named && texts.whole.is_in(key) || says(o, o.dict_value(h, i), texts, is_listed(key, NAMED_KEYS), is_listed(key, "N D R Font"), depth + 1) {
                 break true
             }
         } else {

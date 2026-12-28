@@ -115,7 +115,7 @@ priv struct PenLevel {
     bytes: Vec<u8> = []
     heavy: bool = false
     /// Matrices that are not written, with those of the levels around it.
-    moves: Vec<Matrix> = []
+    moves: Vec<Vec<u8>> = []
     /// The matrix in force, and the one that is written.
     want: Matrix
     done: Matrix
@@ -250,12 +250,6 @@ priv fn Scribe.top(p: Scribe) -> u64 {
     p.levels.len() - 1
 }
 
-priv fn put_matrix(mut out: Vec<u8>, m: Matrix) {
-    for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
-        put_number(mut out, v)
-    }
-}
-
 /// To a hundred-thousandth of a point: far below what any printer shows, and too coarse to carry anything over.
 @inline
 pub fn fine(v: f64) -> f64 {
@@ -287,7 +281,7 @@ priv fn Scribe.settle(mut p: Scribe) {
         return
     }
     for m in moves {
-        put_matrix(mut p.levels[t].bytes, m)
+        p.levels[t].bytes.push_bytes(m.view_of())
         put(mut p.levels[t].bytes, " cm\n")
     }
     p.levels[t].heavy = true
@@ -457,7 +451,7 @@ priv fn path_deed(plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64
             }
         }
         // an underline or a shade that ends within the line; the rules of a table reach past it
-        if s.simple && s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size {
+        if s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size {
             let x0 = b.moved(s.box.x0)
             let x1 = b.moved(s.box.x1)
             if x1 - x0 < 0.01 && s.box.x1 - s.box.x0 > 0.01 {
@@ -512,7 +506,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
                 .Stays => kept.push_bytes(path.view_of()[sub.from..sub.to])
                 .Goes => r.shapes_gone += 1
                 .Moves(box) => {
-                    let moved = p.box_path(g, box, sub.box, sub.points)
+                    let moved = p.moved_path(g, path.view_of()[sub.from..sub.to], sub.box, box)
                     kept.push_bytes(moved.view_of())
                 }
             }
@@ -529,24 +523,50 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
     p.out.push('\n')
 }
 
-/// A rectangle or line in output coordinates as a path of this stream.
-priv fn Scribe.box_path(p: Scribe, g: PageGeometry, box: Box4, old: Box4, points: u64) -> Vec<u8> {
+/// A subpath with the box `old` brought to the box `new`, which differ in where they begin and end across the page.
+priv fn Scribe.moved_path(p: Scribe, g: PageGeometry, path: [u8], old: Box4, new: Box4) -> Vec<u8> {
     let out: Vec<u8> = []
-    let .Some(back) = p.levels[p.top()].want.inverse() else { return out }
-    let up = g.height + g.y_shift
-    let corners: Vec<Point> = if points < 4 {
-        [Point { x: box.x0, y: box.y0 }, Point { x: box.x1, y: box.y1 }]
-    } else {
-        [Point { x: box.x0, y: box.y0 }, Point { x: box.x1, y: box.y0 }, Point { x: box.x1, y: box.y1 }, Point { x: box.x0, y: box.y1 }]
-    }
-    for i in 0..corners.len() {
-        let q = at_matrix(back, corners[i].x - g.x_shift, up - corners[i].y)
-        put_number(mut out, fine(q.x))
-        put_number(mut out, fine(q.y))
-        put(mut out, if i == 0 { " m\n" } else { " l\n" })
-    }
-    if points >= 4 {
-        put(mut out, "h\n")
+    let m = p.levels[p.top()].want
+    let .Some(back) = m.inverse() else { return out }
+    let wide = old.x1 - old.x0
+    let scale = if wide > 0.001 { (new.x1 - new.x0) / wide } else { 1.0 }
+    let numbers: Vec<f64> = []
+    let i: u64 = 0
+    while i < path.len() {
+        if is_space(path[i]) {
+            i += 1
+            continue
+        }
+        if !is_letter(path[i]) {
+            let n = read_number(path, i)
+            numbers.push(n.value_of())
+            i = std.num.max(n.end, i + 1)
+            continue
+        }
+        let end = keyword_end(path, i)
+        let word = path[i..end]
+        i = end
+        if same_bytes(word, "re") && numbers.len() == 4 {
+            let (x, y, w, h) = (numbers[0], numbers[1], numbers[2], numbers[3])
+            numbers = [x, y, x + w, y, x + w, y + h, x, y + h]
+        }
+        for k in 0..numbers.len() / 2 {
+            let d = at_matrix(m, numbers[2 * k], numbers[2 * k + 1])
+            let q = at_matrix(back, new.x0 + (d.x + g.x_shift - old.x0) * scale - g.x_shift, d.y)
+            put_number(mut out, fine(q.x))
+            put_number(mut out, fine(q.y))
+            if same_bytes(word, "re") {
+                put(mut out, if k == 0 { " m\n" } else { " l\n" })
+            }
+        }
+        numbers.clear()
+        if same_bytes(word, "re") {
+            put(mut out, "h\n")
+        } else {
+            put_gap(mut out)
+            out.push_bytes(word)
+            out.push('\n')
+        }
     }
     out
 }
@@ -809,16 +829,36 @@ priv fn key_of(word: [u8]) -> u64 {
     key
 }
 
+/// Writes a number as the source has it, for programs differ in the last bit of what they make of `0.10` and `0.1`.
+priv fn put_as_written(o: Operand, data: [u8], mut out: Vec<u8>) {
+    let from = o.at.to_u64()
+    let to = from + o.len.to_u64()
+    let plain = o.len > 0 && o.len < 20 && to <= data.len() && (for i in from..to {
+        let c = data[i]
+        if !is_digit(c) && c != '.' && !(i == from && (c == '-' || c == '+')) {
+            break false
+        }
+    } else {
+        true
+    })
+    if plain {
+        put_gap(mut out)
+        out.push_bytes(data[from..to])
+    } else {
+        put_number(mut out, o.value)
+    }
+}
+
 /// Writes the numbers on top of the stack; false when there are not as many or some are none.
-priv fn put_top(t: Interpreter, floor: u64, n: u64, mut out: Vec<u8>) -> bool {
-    if t.operands.len() < floor + n {
+priv fn put_top(t: Interpreter, data: [u8], n: u64, mut out: Vec<u8>) -> bool {
+    if t.operands.len() < n {
         return false
     }
     for i in t.operands.len() - n..t.operands.len() {
         if t.operands[i].kind != OPERAND_NUMBER {
             return false
         }
-        put_number(mut out, t.operands[i].value)
+        put_as_written(t.operands[i], data, mut out)
     }
     true
 }
@@ -930,13 +970,19 @@ priv fn Scribe.take_cuts(mut p: Scribe) {
     p.out = out
 }
 
-priv fn Scribe.next_line(mut p: Scribe, tx: f64, ty: f64) {
+/// Moves to the next line; `written` are the two numbers as the source has them, if it does.
+priv fn Scribe.next_line(mut p: Scribe, tx: f64, ty: f64, written: Vec<u8>) {
     let line = p.line
     p.line.e = tx * line.a + ty * line.c + line.e
     p.line.f = tx * line.b + ty * line.d + line.f
     p.flows = false
-    put_number(mut p.steps, tx)
-    put_number(mut p.steps, ty)
+    if written.len() > 0 {
+        put_gap(mut p.steps)
+        p.steps.push_bytes(written.view_of())
+    } else {
+        put_number(mut p.steps, tx)
+        put_number(mut p.steps, ty)
+    }
     put(mut p.steps, " Td\n")
 }
 
@@ -949,7 +995,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
     match key {
         // m l
         0x6d | 0x6c => {
-            if put_top(t, 0, 2, mut line) {
+            if put_top(t, data, 2, mut line) {
                 if key == 0x6d || p.subs.len() == 0 {
                     p.subs.push(SubPath { from: p.path.len(), to: 0, box: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, simple: true, points: 0, last: Point { x: 0.0, y: 0.0 } })
                 }
@@ -962,7 +1008,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // c v y
         0x63 | 0x76 | 0x79 => {
             let n: u64 = if key == 0x63 { 6 } else { 4 }
-            if put_top(t, 0, n, mut line) {
+            if put_top(t, data, n, mut line) {
                 let k = n
                 while k > 0 {
                     p.point(g, top_number(t, k), top_number(t, k - 1), true)
@@ -979,7 +1025,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         // re
         0x7265 => {
-            if put_top(t, 0, 4, mut line) {
+            if put_top(t, data, 4, mut line) {
                 let x = top_number(t, 4)
                 let y = top_number(t, 3)
                 let w = top_number(t, 2)
@@ -1021,7 +1067,8 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 if t.numbers(6, mut v) {
                     let m = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
                     p.levels[top].want = m.then(p.levels[top].want)
-                    p.levels[top].moves.push(m)
+                    let _ = put_top(t, data, 6, mut line)
+                    p.levels[top].moves.push(line)
                     p.flows = false
                 }
                 t.drop_operands(6, 0)
@@ -1031,7 +1078,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         // w J j M i
         0x77 | 0x4a | 0x6a | 0x4d | 0x69 => {
-            if put_top(t, 0, 1, mut line) {
+            if put_top(t, data, 1, mut line) {
                 p.state(line.view_of(), if key == 0x77 { "w" } else if key == 0x4a { "J" } else if key == 0x6a { "j" } else if key == 0x4d { "M" } else { "i" })
             }
             t.drop_operands(1, 0)
@@ -1043,11 +1090,11 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 let list = t.operands[have - 2]
                 for i in list.at.to_u64()..list.at.to_u64() + list.len.to_u64() {
                     if t.items[i].kind == OPERAND_NUMBER {
-                        put_number(mut line, t.items[i].value)
+                        put_as_written(t.items[i], data, mut line)
                     }
                 }
                 line.push(']')
-                put_number(mut line, top_number(t, 1))
+                put_as_written(t.operands[have - 1], data, mut line)
                 p.state(line.view_of(), "d")
             }
             t.clear_stack(0)
@@ -1063,7 +1110,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // g G rg RG k K
         0x67 | 0x47 | 0x7267 | 0x5247 | 0x6b | 0x4b => {
             let n: u64 = if word.len() == 2 { 3 } else if word[0] == 'k' || word[0] == 'K' { 4 } else { 1 }
-            if put_top(t, 0, n, mut line) {
+            if put_top(t, data, n, mut line) {
                 p.state(line.view_of(), if key == 0x67 { "g" } else if key == 0x47 { "G" } else if key == 0x7267 { "rg" } else if key == 0x5247 { "RG" } else if key == 0x6b { "k" } else { "K" })
                 if word[0] >= 'a' {
                     p.levels[top].pattern_drawn = false
@@ -1089,7 +1136,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
             for i in 0..have {
                 let o = t.operands[i]
                 if o.kind == OPERAND_NUMBER {
-                    put_number(mut line, o.value)
+                    put_as_written(o, data, mut line)
                 } else if o.kind == OPERAND_NAME && i + 1 == have {
                     good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), mut p.names, mut line, mut drawn)
                 } else {
@@ -1185,7 +1232,8 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 if key == 0x5444 {
                     p.levels[top].leading = 0.0 - v[1]
                 }
-                p.next_line(v[0], v[1])
+                let _ = put_top(t, data, 2, mut line)
+                p.next_line(v[0], v[1], line)
             }
             if have < 2 { t.clear_stack(0) } else { t.drop_operands(2, 0) }
         }
@@ -1195,12 +1243,12 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 p.line = Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
                 p.flows = false
                 p.steps.clear()
-                put_matrix(mut p.steps, p.line)
+                let _ = put_top(t, data, 6, mut p.steps)
                 put(mut p.steps, " Tm\n")
             }
             if have < 6 { t.clear_stack(0) } else { t.drop_operands(6, 0) }
         }
-        0x542a => p.next_line(0.0, 0.0 - p.levels[top].leading)
+        0x542a => p.next_line(0.0, 0.0 - p.levels[top].leading, [])
         // Tj TJ ' "
         0x546a | 0x544a | 0x27 | 0x22 => {
             let need: u64 = if key == 0x22 { 3 } else { 1 }
@@ -1219,7 +1267,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
             }
             if good {
                 if word.len() == 1 {
-                    p.next_line(0.0, 0.0 - p.levels[top].leading)
+                    p.next_line(0.0, 0.0 - p.levels[top].leading, [])
                 }
                 p.show(mut r, mut s, t, text, op)
             }
@@ -1243,7 +1291,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // d0 d1: the width of a glyph, which comes first
         0x6430 | 0x6431 => {
             let n: u64 = if key == 0x6430 { 2 } else { 6 }
-            if put_top(t, 0, n, mut line) {
+            if put_top(t, data, n, mut line) {
                 p.out.push_bytes(line.view_of())
                 put(mut p.out, if n == 2 { " d0\n" } else { " d1\n" })
             }
