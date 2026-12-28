@@ -593,6 +593,18 @@ def private_files():
     yield "private", two_pages("/PieceInfo<</App<</Private{mine}>>>>/AppOwn{mine}", more=private), False, "private data"
     yield "private-form", two_pages("/Resources<</XObject<</F{f}>>>>", more=private | {"f": (FORM + "/PieceInfo<</App<</Private{mine}>>>>>>", b"% public")}, content="/F Do"), True, "private data"
     yield "private-note", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)/Own{c2}>>]"), True, ""
+    # keys that are not in the standard link the members of a tree: pdfcpu writes /Previous in bookmarks
+    chained = {"m1": "<</Title(public)/Parent{o}/Next{m2}/Dest[{p1}/Fit]/Number 7/Previous{m2}>>", "m2": "<</Title(SECRET two)/Parent{o}/Prev{m1}/Next{m3}/Dest[{p2}/Fit]/Previous{m3}>>",
+               "m3": "<</Title(SECRET three)/Parent{o}/Prev{m2}/Previous{m1}/Dest[{p2}/Fit]>>", "o": "<</First{m1}/Last{m3}/Count 3>>"}
+    yield "bookmark-keys", two_pages("", "/Outlines{o}", chained), True, "private data"
+    yield "bookmark-list", two_pages("", "/Outlines{o}", chained | {"m1": "<</Title(public)/Parent{o}/Next{m2}/Dest[{p1}/Fit]/Others[<</To[{m2}]>>]>>"}), True, "private data"
+    link = "/Annots[<</Subtype/Link/Rect[0 0 9 9]/Contents(public)/Dest(a)>>]"
+    yield "place-keys", two_pages(link, "/Names<</Dests<</Names[(a){d1}(b){d2}]>>>>", {"d1": "<</D[{p1}/Fit]/SD[{t}/Fit]/Previous{d2}>>", "t": "<</S/P/P{t}/Alt(SECRET tag)>>", "d2": "<</D[{p2}/Fit]/Own(SECRET place)>>"}), True, "private data"
+    yield "place-direct", two_pages(link, "/Names<</Dests<</Names[(a)<</D[{p1}/Fit]/Previous{d2}>>(b){d2}]>>>>", {"d2": "<</D[{p2}/Fit]/Own(SECRET place)>>"}), True, "private data"
+    yield "layer-keys", two_pages("/Resources<</Properties<</L{l1}>>>>", "/OCProperties<</OCGs[{l1}{l2}]/D<</AS[<</Event/View/Category[/View]/OCGs[{l1}]/Previous{l2}>>]>>>>",
+                                  {"l1": "<</Type/OCG/Name(public)/Previous{l2}>>", "l2": "<</Type/OCG/Name(SECRET layer)>>"}, "/OC/L BDC EMC"), True, "private data"
+    yield "label-keys", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)>>]", "/PageLabels<</Nums[0<</S/D/Previous{b}>>1{b}]>>", {"b": "<</P(SECRET label)>>"}), True, "private data"
+    yield "field-keys", two_pages("/Annots[{w}]", "/AcroForm<</Fields[{w}{w2}]>>", {"w": "<</Subtype/Widget/FT/Tx/T(public)/Rect[0 0 9 9]/Previous{w2}>>", "w2": "<</FT/Tx/T(SECRET field)/Previous{w}>>"}), True, "private data"
     yield "private-note-2", two_pages("/Annots[<</Subtype/Text/Rect[0 0 9 9]/Contents(public)/Number 7/Own[<</Image{bad}>>]>>]"), True, "private data"
     yield "article", two_pages("/Annots[<</Subtype/Link/Rect[0 0 9 9]/Contents(public)/A<</S/Thread/D{t}>>>>]", "/Threads[{t}]",
                                {"t": "<</F{bead}/I<</Title(SECRET title)>>>>", "bead": "<</T{t}/N{bead}/V{bead}/P{p2}/R[0 0 9 9]/Own(SECRET bead)>>"}), True, "article threads"
