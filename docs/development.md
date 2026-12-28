@@ -37,13 +37,14 @@ The unit tests, the parity with pdfplumber and the examples of the README run on
 No measured number in the README is typed by hand. They come from two files:
 
 - `benchmark/results.json`: speed, memory and size, written by `benchmark/run.py`;
-- `benchmark/quality.json`: the results of the quality test, typed in once from its report.
+- `benchmark/quality.json`: the results of the quality test, typed in once from its report; `null` for one that is still to come,
+  which is shown as `??`.
 
 `benchmark/render.py` puts them in the README, in [benchmark.md](benchmark.md) and in the chart. To refresh them:
 
 ```sh
 TARGETS=x64 scripts/package.sh   # the binary that users get
-python3 benchmark/run.py         # on a quiet computer; --engines pdfblood measures only ours again
+python3 benchmark/run.py         # on a quiet computer; --engines pdfblood measures only ours again, --tasks edit only editing
 python3 benchmark/render.py
 python3 tools/readme_test.py     # runs every example of the README and compares its output
 ```

@@ -116,7 +116,8 @@ pdfblood: note: left out: the tags for accessibility, which describe the whole d
 both.pdf: 3 pages, 62761 bytes
 $ pdfblood split attention-paper.pdf --bookmarks -o chapters
 pdfblood: note: 67 links to pages in other parts lead nowhere now
-chapters/attention-paper-01.pdf: page 1, 89905 bytes
+pdfblood: note: left out: private data of programs, which can lead to other pages
+chapters/attention-paper-01.pdf: page 1, 89899 bytes
 chapters/attention-paper-02-05.pdf: pages 2-5, 396932 bytes, 'Introduction'
 chapters/attention-paper-06.pdf: page 6, 111939 bytes, 'Why Self-Attention'
 [...]
