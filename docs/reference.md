@@ -36,6 +36,8 @@ Every way gives the same program, and none has to be run as administrator.
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
   `--omit=optional` it is missing, and `pdfblood` says so. Where `npm install -g` asks for administrator rights,
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
+- **pip on Windows:** with a Python for all users, pip puts `pdfblood.exe` in a folder that is not in `PATH`, and may not say so; `python -m pdfblood` runs it all the same.
+- **npm on Windows:** where PowerShell says that running scripts is disabled, which stops `npm` as well, write `npm.cmd`, `npx.cmd` and `pdfblood.cmd`, or use `cmd`.
 - **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
 
 It runs on:
@@ -382,7 +384,7 @@ which words belong to a field, there is no label. The places of a radio group ha
 the `words` beside it.
 
 **Filling** takes `--set 'NAME=VALUE'`, any number of times, and `--fill` with a JSON file or `-`: `{"name": "value"}`, or what
-`--json` printed. A list that takes several values is given an array. The last value for a name counts. Either all values are accepted or nothing is written. A
+`--json` printed. The JSON can be UTF-8, or UTF-16 with its mark, which `>` writes in Windows PowerShell 5.1. A list that takes several values is given an array. The last value for a name counts. Either all values are accepted or nothing is written. A
 field that is not there, is read-only, takes other values or fewer letters is named, with what it does take or the names that come close.
 
 A check box takes its own value, or `yes`, `true` and `on`; `Off`, `no`, `false` and nothing leave it empty. A group of radio buttons, and
@@ -449,7 +451,8 @@ Files over 1 GiB are refused, for editing as for reading. So is an output that w
 the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
 the same pages as before. When files are merged, or a page is taken twice, names that are in use already (destinations, form
 fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses
-them follows, but for scripts, which are not changed. Title, author,
+them follows, but for scripts, which are not changed. When one file asks viewers to draw all fields anew (`/NeedAppearances`), that
+holds for the whole output; a note names the other files in which a field looks different from its value, as viewers show the value then. Title, author,
 metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
 document are there, in a merged file too.
 
