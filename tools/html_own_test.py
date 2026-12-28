@@ -122,7 +122,12 @@ def main():
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("words that stay", sorted(text) == ["cat", "the", "three", "two"], text)
         check("missing picture", done.returncode == 6 and "'pic/a?cat.png' was not loaded" in done.stderr.decode(), done.stderr.decode())
-        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
+        # what stands in fields of forms and on buttons, once each
+        page = b"<input value=one><input placeholder=two><input value=three placeholder=no><input type=password value=no><input type=hidden value=no><input type=submit value=four><button>five</button><textarea>six</textarea><textarea placeholder=seven></textarea><input type=checkbox value=no checked><input type=radio value=no>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().replace("\u2022", "").split()
+        check("fields of forms", done.returncode == 0 and sorted(text) == ["five", "four", "one", "seven", "six", "three", "two"], (text, done.stderr.decode()))
+        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")

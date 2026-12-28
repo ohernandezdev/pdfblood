@@ -1,0 +1,408 @@
+// Fields and buttons of forms, as browsers print them: what stands in them, how wide they are without a width, and their usual look
+// where a page gives them none of its own.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum Field { None, Text, Date, Check, Radio, Push, Menu, List, Area, Range, Color, File }
+
+/// Columns and rows that a field may ask for.
+const MOST_ACROSS: i64 = 10000
+
+pub fn field_of(doc: Doc, n: u32) -> Field {
+    match doc.nodes[n.to_u64()].tag {
+        TAG_INPUT => {
+            let kind = doc.attr(n, ATTR_TYPE)
+            if kind.len() == 0 {
+                return .Text
+            }
+            let kinds: [(str, Field); 16] = [("checkbox", .Check), ("radio", .Radio), ("submit", .Push), ("button", .Push), ("reset", .Push), ("range", .Range), ("color", .Color), ("file", .File), ("date", .Date), ("time", .Date), ("month", .Date), ("week", .Date), ("datetime-local", .Date), ("hidden", .None), ("image", .None), ("text", .Text)]
+            for k in kinds {
+                if same_letters(kind, k.0) {
+                    return k.1
+                }
+            }
+            .Text
+        }
+        TAG_TEXTAREA => .Area
+        TAG_BUTTON => .Push
+        TAG_SELECT => if rows_shown(doc, n) == 0 { .Menu } else { .List }
+        _ => .None
+    }
+}
+
+/// Fields that show text or a choice: `::before` and `::after` are nothing there.
+pub fn holds_text(field: Field) -> bool {
+    field is .Text | .Date | .Area | .Menu | .List | .File
+}
+
+/// The rows of a `<select>` that is a list; 0 for one that shows its choice alone.
+priv fn rows_shown(doc: Doc, n: u32) -> i64 {
+    let size = std.num.clamp(doc.number_attr(n, ATTR_SIZE) ?? 0, 0, MOST_ACROSS)
+    let many = doc.has_attr(n, ATTR_MULTIPLE)
+    if many && size == 0 { 4 } else if size > 1 || many { size } else { 0 }
+}
+
+/// Whether a field shows its `placeholder`: it has one, and no text.
+pub fn is_vacant(doc: Doc, n: u32) -> bool {
+    let node = doc.nodes[n.to_u64()]
+    if !doc.has_attr(n, ATTR_PLACEHOLDER) {
+        return false
+    }
+    if node.tag == TAG_TEXTAREA {
+        return node.first == 0 || doc.text_of(node.first).len() == 0
+    }
+    node.tag == TAG_INPUT && field_of(doc, n) == .Text && doc.attr(n, ATTR_VALUE).len() == 0
+}
+
+priv fn as_color(c: u32) -> str {
+    "rgb(${c >> 24} ${c >> 16 & 255} ${c >> 8 & 255} / ${(c & 255).to_f32() / 255.0})"
+}
+
+/// The usual look of a field in declarations that go on top of all others; empty when the page dresses it itself.
+pub fn Cascade.field_look(mut c: Cascade, mut doc: Doc, n: u32, field: Field, parent: u32, mut css: Css) -> Span {
+    let line = doc.nodes[n.to_u64()].line
+    let dress = c.dress_of(mut doc, n, mut css)
+    let round = field == .Check || field == .Radio || field == .Range
+    // boxes to tick keep their look whatever is said of borders and grounds
+    if dress.0 || dress.1 && !round {
+        return Span {}
+    }
+    let off = doc.has_attr(n, ATTR_DISABLED)
+    let given = c.styles.text(c.styles.list[parent.to_u64()]).accent
+    let accent: str = if off { "rgb(118 118 118/.35)" } else if given != 0 { as_color(given) } else { "#0075ff" }
+    let edge: str = if off { "rgb(118 118 118/.3)" } else { "#767676" }
+    let ground: str = if off { "rgb(239 239 239/.3)" } else { "#fff" }
+    let text: str = match field {
+        .Text | .Date => "border-color:transparent;border-radius:2px;outline:1px solid $edge;outline-offset:-1px"
+        .Push => "border-color:transparent;border-radius:3px;outline:1px solid $edge;outline-offset:-1px"
+        .Area => "border-radius:2px"
+        .Menu => "border-radius:2px;background:$ground"
+        .Check | .Radio => {
+            let on = doc.has_attr(n, ATTR_CHECKED)
+            if !on {
+                return c.own_style("border:1px solid $edge;background:$ground;border-radius:${if field == .Check { "2px" } else { "50%" }}", line, mut css, mut doc.atoms)
+            }
+            let shape: str = if field == .Check {
+                "<rect width='13' height='13' rx='2' fill='$accent'/><path d='M3 6.8 5.4 9.2 10.2 3.6' fill='none' stroke='#fff' stroke-width='1.9'/>"
+            } else {
+                "<circle cx='6.5' cy='6.5' r='6' fill='#fff' stroke='$accent'/><circle cx='6.5' cy='6.5' r='4' fill='$accent'/>"
+            }
+            "background:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'>${shape.replace("#", "%23")}</svg>\") 50%/contain no-repeat;border:0"
+        }
+        .Range => {
+            let least = number_attr(doc, n, W_MIN) ?? 0.0
+            let most = std.f32.max(number_attr(doc, n, W_MAX) ?? 100.0, least)
+            let value = std.f32.clamp(number_attr(doc, n, ATTR_VALUE) ?? (least + (most - least) / 2.0), least, most)
+            let part = if most > least { 100.0 * (value - least) / (most - least) } else { 0.0 }
+            "background:radial-gradient(circle closest-side,$accent 96%,transparent) $part%/16px 16px no-repeat,linear-gradient(90deg,$accent $part%,#efefef 0) 50%/100% 6px no-repeat;border:0"
+        }
+        .Color => {
+            let given_color = doc.attr(n, ATTR_VALUE)
+            let hue: Option<u32> = if given_color.len() == 7 && given_color[0] == '#' { hex_color(given_color[1..]) } else { .None }
+            "border-color:$edge;border-radius:3px;background:linear-gradient(${as_color(hue ?? 255)} 0 0) content-box,#efefef"
+        }
+        _ => ""
+    }
+    if text.len() == 0 { Span {} } else { c.own_style(text, line, mut css, mut doc.atoms) }
+}
+
+/// The words that a `<select>` shows: the label of the option, or its text without blanks at its ends and in rows.
+priv fn option_text(doc: Doc, n: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if doc.attr(n, ATTR_LABEL).len() > 0 {
+        out.push_bytes(doc.attr(n, ATTR_LABEL))
+        return out
+    }
+    let at = doc.after(n, n)
+    if doc.nodes[n.to_u64()].first != 0 {
+        at = doc.nodes[n.to_u64()].first
+    }
+    while at != 0 && at != n {
+        let node = doc.nodes[at.to_u64()]
+        if node.kind == .Text {
+            for b in doc.text_of(at) {
+                if !is_blank(b) {
+                    out.push(b)
+                } else if out.len() > 0 && out[out.len() - 1] != ' ' {
+                    out.push(' ')
+                }
+            }
+        }
+        at = if node.kind == .Element && node.first != 0 { node.first } else { doc.after(at, n) }
+    }
+    while out.len() > 0 && out[out.len() - 1] == ' ' {
+        out.truncate(out.len() - 1)
+    }
+    out
+}
+
+/// All options of a `<select>` and the one it shows: the last that is selected, or the first that can be.
+priv fn options_of(doc: Doc, n: u32) -> (Vec<u32>, u32) {
+    let all: Vec<u32> = []
+    let shown: u32 = 0
+    let first: u32 = 0
+    let at = doc.nodes[n.to_u64()].first
+    while at != 0 && at != n {
+        let node = doc.nodes[at.to_u64()]
+        let option = node.kind == .Element && node.tag == TAG_OPTION
+        if option {
+            all.push(at)
+            if doc.has_attr(at, ATTR_SELECTED) {
+                shown = at
+            }
+            if first == 0 && !doc.has_attr(at, ATTR_DISABLED) {
+                first = at
+            }
+        }
+        at = if node.kind == .Element && node.first != 0 && !option { node.first } else { doc.after(at, n) }
+    }
+    if shown == 0 {
+        shown = if first == 0 && all.len() > 0 { all[0] } else { first }
+    }
+    (all, shown)
+}
+
+/// What fills a field and how large it is. `style` is that of the element, which gets another one when that is needed.
+pub fn Cascade.make_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, field: Field, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let s = c.styles.list[style.to_u64()]
+    let node = doc.nodes[n.to_u64()]
+    let line = node.line
+    match field {
+        .None => return
+        .Check | .Radio | .Range | .Color => {
+            if c.dress_of(mut doc, n, mut css).0 || node.first != 0 {
+                return
+            }
+            // the box stands on the line whatever its margin is, and a colour with its inside
+            if s.align == .Baseline {
+                let edge = c.styles.edges[s.edge.to_u64()]
+                let box = c.styles.boxes[s.box.to_u64()]
+                box.raise = Size.px(0.0 - box.margin[BOTTOM].px - if field == .Color { box.padding[BOTTOM].px + edge.width[BOTTOM] } else { 0.0 })
+                s.align = .Length
+                s.box = c.styles.boxes.len().to_u32()
+                c.styles.boxes.push(box)
+                c.styles.of_node[n.to_u64()] = c.add_style(style, s)
+            }
+        }
+        .Push => {
+            // what a `<button>` holds is set when it is all there
+            if node.tag == TAG_BUTTON {
+                return
+            }
+            let words = doc.attr(n, ATTR_VALUE).to_vec()
+            if !doc.has_attr(n, ATTR_VALUE) {
+                let kind = doc.attr(n, ATTR_TYPE)
+                words.push_bytes(if same_letters(kind, "submit") { "Submit" } else if same_letters(kind, "reset") { "Reset" } else { "" })
+            }
+            c.make_text(mut doc, n, if words.len() == 0 { "\u{200b}" } else { words.view_of() }, style)
+            c.wrap_button(mut doc, n)
+        }
+        .File => {
+            let button = c.made_style(mut doc, n, style, .Inner, "display:inline-block;box-sizing:border-box;padding:3px 8px;margin-inline-end:4px;background:#efefef;color:#000;border-radius:3px;outline:1px solid #767676;outline-offset:-1px", mut css, mut loader, mut images, mut fonts, mut notes)
+            let made = c.make_node(mut doc, n, TAG_BEFORE, button)
+            c.make_text(mut doc, made, "Choose File", button)
+            c.make_text(mut doc, n, "No file chosen", style)
+        }
+        .Text | .Date => {
+            let m = fonts.metrics(c.styles, s.text)
+            let vacant = is_vacant(doc, n)
+            let words = doc.attr(n, if vacant { ATTR_PLACEHOLDER } else { ATTR_VALUE }).to_vec()
+            let kind = doc.attr(n, ATTR_TYPE)
+            if same_letters(kind, "password") && !vacant {
+                // one mark for each character
+                let marks: Vec<u8> = []
+                for b in words {
+                    if b & 0xc0 != 0x80 {
+                        marks.push_bytes("\u{2022}")
+                    }
+                }
+                words = marks
+            }
+            let across = 0.0f32
+            if field == .Date {
+                if words.len() > 0 {
+                    notes.add(.Unsupported, "a date or a time in a field is printed as the page writes it", "", line)
+                }
+                // as wide as the parts of a date and the sign for its calendar
+                let columns: f32 = if same_letters(kind, "time") { 11.7 } else if same_letters(kind, "date") { 14.9 } else if same_letters(kind, "week") { 17.6 } else if same_letters(kind, "month") { 18.6 } else { 25.1 }
+                across = columns * m.average
+            } else {
+                let count = std.num.clamp(doc.number_attr(n, ATTR_SIZE) ?? 20, 0, MOST_ACROSS)
+                across = in_columns(m, if count == 0 { 20 } else { count }) + m.widest - m.average
+            }
+            across = std.f32.ceil(across)
+            let t = c.styles.texts[s.text.to_u64()]
+            // a line is never lower than the letters are
+            let low = t.line_height >= 0.0 && t.line_height < m.ascent + m.descent + m.line_gap
+            let own = "display:block;flex:1 1 auto;min-width:0;white-space:pre;overflow:hidden;width:${across}px${if low { ";line-height:normal" } else { "" }}"
+            let above = c.set_field(mut doc, n, style, across, if field == .Date { 1.3 * c.styles.texts[s.text.to_u64()].size } else { 0.0 }, true)
+            let inner = c.made_style(mut doc, n, above, if vacant { .Placeholder } else { .Inner }, own, mut css, mut loader, mut images, mut fonts, mut notes)
+            c.empty(mut doc, n)
+            let made = c.make_node(mut doc, n, TAG_BEFORE, inner)
+            c.make_text(mut doc, made, one_line(words), inner)
+        }
+        .Area => {
+            let m = fonts.metrics(c.styles, s.text)
+            let columns = std.num.clamp(doc.number_attr(n, ATTR_COLS) ?? 20, 1, MOST_ACROSS)
+            let rows = std.num.clamp(doc.number_attr(n, ATTR_ROWS) ?? 2, 1, MOST_ACROSS)
+            let t = c.styles.texts[s.text.to_u64()]
+            let high = if t.line_height < 0.0 { m.ascent + m.descent + m.line_gap } else { t.line_height }
+            // with room for a scroll bar
+            let above = c.set_field(mut doc, n, style, std.f32.ceil(in_columns(m, columns)) + 15.0, high * rows.to_f32(), false)
+            if is_vacant(doc, n) {
+                let inner = c.made_style(mut doc, n, above, .Placeholder, "display:block", mut css, mut loader, mut images, mut fonts, mut notes)
+                let made = c.make_node(mut doc, n, TAG_BEFORE, inner)
+                c.make_text(mut doc, made, doc.attr(n, ATTR_PLACEHOLDER).to_vec(), inner)
+            }
+        }
+        .List => {
+            let size = c.styles.texts[s.text.to_u64()].size
+            // the names of groups are words in attributes
+            let at = node.first
+            while at != 0 {
+                let child = doc.nodes[at.to_u64()]
+                if child.kind == .Element && child.tag == TAG_OPTGROUP && doc.attr(at, ATTR_LABEL).len() > 0 {
+                    let words = doc.attr(at, ATTR_LABEL).to_vec()
+                    let bold = c.made_style(mut doc, n, style, .Inner, "display:block;padding:0 2px 1px;min-height:1.2em;font-weight:bold", mut css, mut loader, mut images, mut fonts, mut notes)
+                    let made = c.make_node(mut doc, at, TAG_BEFORE, bold)
+                    c.make_text(mut doc, made, words, bold)
+                }
+                at = child.next
+            }
+            let _ = c.set_field(mut doc, n, style, 0.0, rows_shown(doc, n).to_f32() * (1.2 * size + 1.0), false)
+        }
+        .Menu => {
+            let options = options_of(doc, n)
+            let bare = c.dress_of(mut doc, n, mut css).0
+            let words: Vec<Vec<u8>> = []
+            if options.1 != 0 {
+                words.push(option_text(doc, options.1))
+            }
+            for o in options.0 {
+                if o != options.1 {
+                    words.push(option_text(doc, o))
+                }
+            }
+            c.empty(mut doc, n)
+            let above = c.set_field(mut doc, n, style, 0.0, 0.0, true)
+            // all options stand in it, the others without a height, so that it is as wide as the widest
+            let color = as_color(c.styles.texts[s.text.to_u64()].color)
+            // the sign stands at the edge of the box, beside a padding of the page's own
+            let beside = c.styles.boxes[s.box.to_u64()].padding[RIGHT].px
+            let look: str = if bare { "display:block;flex:1 1 auto;min-width:0;overflow:hidden" } else { "display:block;flex:1 1 auto;min-width:0;overflow:hidden;padding:1px ${16.0 + beside}px 1px 4px;margin-right:${0.0 - beside}px;background:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 10'><path d='M4 3 8 7 12 3' fill='none' stroke='$color' stroke-width='2'/></svg>\") 100% 50%/16px 10px no-repeat" }
+            let inner = c.made_style(mut doc, n, above, .Inner, look, mut css, mut loader, mut images, mut fonts, mut notes)
+            let made = c.make_node(mut doc, n, TAG_BEFORE, inner)
+            let seen = c.made_style(mut doc, n, inner, .Inner, "display:block;white-space:pre", mut css, mut loader, mut images, mut fonts, mut notes)
+            let unseen = c.made_style(mut doc, n, inner, .Inner, "display:block;white-space:pre;height:0;overflow:hidden;visibility:hidden", mut css, mut loader, mut images, mut fonts, mut notes)
+            if words.len() == 0 {
+                words.push([])
+            }
+            for i in 0..words.len() {
+                let on = if i == 0 { seen } else { unseen }
+                let row = c.make_node(mut doc, made, TAG_AFTER, on)
+                c.make_text(mut doc, row, one_line(words[i].clone()), on)
+            }
+        }
+    }
+}
+
+/// Text for one line; without any, a character that has no width but the height of a line.
+priv fn one_line(text: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in text {
+        if b != '\n' && b != '\r' {
+            out.push(b)
+        }
+    }
+    if out.len() == 0 {
+        out.push_bytes("\u{200b}")
+    }
+    out
+}
+
+/// The width of so many characters of the usual kind.
+priv fn in_columns(m: FontMetrics, count: i64) -> f32 {
+    std.f32.floor(m.average * count.to_f32() * 64.0) / 64.0
+}
+
+priv fn Cascade.empty(mut c: Cascade, mut doc: Doc, n: u32) {
+    doc.nodes[n.to_u64()].first = 0
+    doc.nodes[n.to_u64()].last = 0
+}
+
+/// The style of a box that is made inside of a field.
+priv fn Cascade.made_style(mut c: Cascade, mut doc: Doc, n: u32, above: u32, aspect: Aspect, text: str, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> u32 needs { std.sys.Fs } {
+    c.own = c.own_style(text, doc.nodes[n.to_u64()].line, mut css, mut doc.atoms)
+    let made = c.style_of(mut doc, n, above, aspect, mut css, mut loader, mut images, mut fonts, mut notes)
+    c.own = Span {}
+    made
+}
+
+/// Gives the element `n` the size it has without one of its own, 0 for none; with `centred`, what is in it stands in the middle of its height.
+priv fn Cascade.set_field(mut c: Cascade, mut doc: Doc, n: u32, style: u32, width: f32, height: f32, centred: bool) -> u32 {
+    let around = c.extras[c.styles.of_node[doc.nodes[n.to_u64()].parent.to_u64()].to_u64()].inside
+    // there it may be stretched, and is as wide as its content otherwise
+    let item = around is .Flex | .InlineFlex | .Grid | .InlineGrid
+    let key: [u32; 5] = [0xffff_fffd, style, width.to_bits(), height.to_bits(), (if centred { 1u32 } else { 0u32 }) + if item { 2u32 } else { 0u32 }]
+    if c.shared.find(key) is .Some(found) {
+        c.styles.of_node[n.to_u64()] = found.from
+        return found.from
+    }
+    let s = c.styles.list[style.to_u64()]
+    let box = c.styles.boxes[s.box.to_u64()]
+    let edge = c.styles.edges[s.edge.to_u64()]
+    let more: [f32; 2] = [0.0, 0.0]
+    if box.border_box {
+        more = [edge.width[LEFT] + edge.width[RIGHT] + box.padding[LEFT].px + box.padding[RIGHT].px, edge.width[TOP] + edge.width[BOTTOM] + box.padding[TOP].px + box.padding[BOTTOM].px]
+    }
+    let block = s.display is .Block | .FlowRoot | .ListItem | .Flex | .Grid | .Table
+    if box.width.kind == .Auto {
+        if width > 0.0 && !(item && centred) {
+            box.width = Size.px(width + more[0])
+        } else if block && !item {
+            box.width = Size { kind: .FitContent }
+        }
+    }
+    if box.height.kind == .Auto && height > 0.0 {
+        box.height = Size.px(height + more[1])
+    }
+    s.box = c.styles.boxes.len().to_u32()
+    c.styles.boxes.push(box)
+    if centred {
+        s.display = if block { .Flex } else if s.display is .Inline | .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable { .InlineFlex } else { s.display }
+        let line = c.styles.items[s.item.to_u64()]
+        s.item = c.styles.items.len().to_u32()
+        c.styles.items.push(ItemStyle { direction: .Row, wrap: .NoWrap, justify_content: .Normal, align_content: .Normal, align_items: .Center, ..line })
+    }
+    let index = c.add_style(style, s)
+    if centred {
+        c.extras[index.to_u64()].inside = s.display
+    }
+    c.shared.add(key, Span { from: index, to: index })
+    c.styles.of_node[n.to_u64()] = index
+    index
+}
+
+/// The content of a button stands in the middle of its height and is no wider than it has to be.
+pub fn Cascade.wrap_button(mut c: Cascade, mut doc: Doc, n: u32) {
+    let style = c.styles.of_node[n.to_u64()]
+    let first = doc.nodes[n.to_u64()].first
+    let s = c.styles.list[style.to_u64()]
+    if first == 0 || !(s.display is .Block | .FlowRoot | .ListItem | .Inline | .InlineBlock) {
+        return
+    }
+    let _ = c.set_field(mut doc, n, style, 0.0, 0.0, true)
+    let key: [u32; 2] = [0xffff_fffc, s.text]
+    let inner: u32 = 0
+    if c.shared.find(key) is .Some(found) {
+        inner = found.from
+    } else {
+        inner = c.styles.list.len().to_u32()
+        c.styles.list.push(Style { display: .Block, text: s.text, box: c.styles.boxes.len().to_u32(), item: c.styles.items.len().to_u32() })
+        c.styles.boxes.push(BoxStyle { min_width: ZERO })
+        c.styles.items.push(ItemStyle { grow: 1.0, align_self: .Center })
+        c.extras.push(Extra {})
+        c.shared.add(key, Span { from: inner, to: inner })
+    }
+    c.enclose(mut doc, n, first, TAG_AFTER, inner)
+}
