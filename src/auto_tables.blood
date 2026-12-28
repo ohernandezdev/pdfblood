@@ -304,10 +304,25 @@ priv fn apart(ink: Ink, a: Atom, b: Atom) -> bool {
         return false
     }
     if a.value && b.value && a.len > 1 && b.len > 1 && gap > 0.75 * step {
-        let grouped = b.len >= 3 && is_digit(ink.text[b.at]) && is_digit(ink.text[b.at + 1]) && is_digit(ink.text[b.at + 2]) && (b.len == 3 || !is_digit(ink.text[b.at + 3]))
-        return !grouped
+        return !opens_with_group(ink, b)
     }
     false
+}
+
+/// Whether a figure begins with a group of three digits, as the later parts of `9 816 866,00` do.
+priv fn opens_with_group(ink: Ink, b: Atom) -> bool {
+    b.len >= 3 && is_digit(ink.text[b.at]) && is_digit(ink.text[b.at + 1]) && is_digit(ink.text[b.at + 2]) && (b.len == 3 || !is_digit(ink.text[b.at + 3]))
+}
+
+/// Whether two words are parts of one number whose thousands are set apart: `1` or `-12` or `816`, then `866,00`.
+priv fn is_grouped(ink: Ink, a: Atom, b: Atom) -> bool {
+    let digits: u64 = 0
+    for i in a.at..a.at + a.len {
+        if is_digit(ink.text[i]) {
+            digits += 1
+        }
+    }
+    a.value && b.value && digits >= 1 && digits <= 3 && is_digit(ink.text[a.at + a.len - 1]) && opens_with_group(ink, b)
 }
 
 /// Whether a figure in brackets, or the second one inside them, follows a figure.
@@ -643,6 +658,9 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
     let wide: u64 = 0
     let alike: u64 = 0
     let pair: Option<(Atom, Atom)> = .None
+    // the same words in brackets
+    let unit: Option<Atom> = .None
+    let units: u64 = 0
     for l in area.lines {
         let from = area.segs[l.0].from
         let to = area.segs[l.1 - 1].to
@@ -669,7 +687,23 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         if is_enumerator(t) || is_bullet(t) || follows_figure(ink, a, area.atoms[i]) {
             return false
         }
+        // no column begins within a number
+        if is_grouped(ink, a, area.atoms[i]) {
+            crossed += 1
+            continue
+        }
         begins += 1
+        // `(million yen)` after each label is its unit
+        if ink.text[area.atoms[i].at] == '(' {
+            if unit is .Some(u) {
+                if is_same_word(ink, u, area.atoms[i]) {
+                    units += 1
+                }
+            } else {
+                unit = .Some(area.atoms[i])
+                units = 1
+            }
+        }
         if gap > 0.5 * (a.bottom - a.top) {
             wide += 1
         }
@@ -685,7 +719,7 @@ priv fn begins_column(ink: Ink, area: Region, x0: f64, x1: f64) -> bool {
         height = std.f64.max(height, a.bottom - a.top)
         letter = std.f64.max(letter, a.advance)
     }
-    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (wide * 3 >= begins || begins >= 12) && alike * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > std.f64.max(0.5 * height, 1.05 * letter))
+    begins >= 3 && begins >= 2 * others && crossed * 20 <= begins && (wide * 3 >= begins || begins >= 12) && alike * 2 < begins && units * 2 < begins && (most - least > 0.5 * height && least > 0.15 * height || least > std.f64.max(0.5 * height, 1.05 * letter))
 }
 
 priv fn atoms_inside(ink: Ink, box: Box4, taken: Vec<bool>) -> Vec<Atom> {
