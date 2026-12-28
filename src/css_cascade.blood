@@ -114,6 +114,9 @@ pub struct Cascade {
     /// Declarations of `style` attributes and of hints, by the atoms of their text.
     written: Shared
     matches: Vec<Match> = []
+    kinship: Kinship = Kinship {}
+    /// The kind of the element in hand when it has the same rules as all its kin, else 0.
+    kin: u32 = 0
     key: Vec<u32> = []
     hints: Vec<Hint> = []
     applied: Vec<Decl> = []
@@ -245,7 +248,15 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         return false
     }
     c.collect(doc, css, n)
-    let index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+    let kin = c.kin.to_u64()
+    let index = c.kinship.kinds[kin].style
+    if kin == 0 || index == 0 || c.kinship.kinds[kin].under != parent {
+        index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+        if kin != 0 {
+            c.kinship.kinds[kin].style = index
+            c.kinship.kinds[kin].under = parent
+        }
+    }
     c.styles.of_node[n.to_u64()] = index
     let style = c.styles.list[index.to_u64()]
     if node.parent == 0 {
@@ -438,15 +449,58 @@ pub fn Cascade.turn(mut c: Cascade, mut doc: Doc, n: u32, way: u8) {
 
 pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
     c.matches.clear()
+    c.kin = 0
+    let kind = c.kinship.find_kind(doc, n)
+    let k = kind.to_u64()
+    if c.kinship.kinds[k].alone || !c.kinship.kinds[k].asked && c.kinship.fits.len() + c.kinship.asks.len() > MOST_KEPT_MATCHES {
+        c.collect_all(doc, css, n, false)
+        c.sort_matches()
+        return
+    }
+    if !c.kinship.kinds[k].asked {
+        let fits = c.kinship.fits.len().to_u32()
+        let asks = c.kinship.asks.len().to_u32()
+        c.collect_all(doc, css, n, true)
+        c.sort_matches()
+        c.kinship.fits.append_copy(c.matches)
+        c.kinship.kinds[k].fits = Span { from: fits, to: c.kinship.fits.len().to_u32() }
+        c.kinship.kinds[k].asks = Span { from: asks, to: c.kinship.asks.len().to_u32() }
+        c.kinship.kinds[k].asked = true
+    } else {
+        let of = c.kinship.kinds[k].fits
+        for i in of.from..of.to {
+            c.matches.push(c.kinship.fits[i.to_u64()])
+        }
+    }
+    let shared = c.matches.len()
+    let asks = c.kinship.kinds[k].asks
+    for i in asks.from..asks.to {
+        c.ask(doc, css, n, c.kinship.asks[i.to_u64()])
+    }
+    if c.matches.len() > shared {
+        c.sort_matches()
+    } else {
+        c.kin = kind
+    }
+}
+
+priv fn Cascade.sort_matches(mut c: Cascade) {
+    if c.matches.len() > 1 {
+        c.matches.sort_by { a, b => a.key.cmp(b.key) }
+    }
+}
+
+/// All rules that may fit an element. With `kin`, those that look at its place are only noted.
+priv fn Cascade.collect_all(mut c: Cascade, doc: Doc, css: Css, n: u32, kin: bool) {
     let node = doc.nodes[n.to_u64()]
     let id = c.facts.ids[n.to_u64()].to_u64()
     if id != 0 && id < c.rules.by_id.len() {
-        c.collect_from(doc, css, n, c.rules.by_id[id])
+        c.collect_from(doc, css, n, c.rules.by_id[id], kin)
     }
     for k in c.facts.class_at[n.to_u64()].to_u64()..c.facts.class_at[n.to_u64() + 1].to_u64() {
         let class = c.facts.classes[k].to_u64()
         if class < c.rules.by_class.len() {
-            c.collect_from(doc, css, n, c.rules.by_class[class])
+            c.collect_from(doc, css, n, c.rules.by_class[class], kin)
         }
     }
     let tag = node.tag.to_u64()
@@ -455,26 +509,33 @@ pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
         tag = known_name(doc.atoms.name(node.tag), doc.atoms, true).to_u64()
     }
     if tag != 0 && tag < c.rules.by_tag.len() {
-        c.collect_from(doc, css, n, c.rules.by_tag[tag])
+        c.collect_from(doc, css, n, c.rules.by_tag[tag], kin)
     }
-    c.collect_from(doc, css, n, c.rules.for_all)
-    if c.matches.len() > 1 {
-        c.matches.sort_by { a, b => a.key.cmp(b.key) }
-    }
+    c.collect_from(doc, css, n, c.rules.for_all, kin)
 }
 
-pub fn Cascade.collect_from(mut c: Cascade, doc: Doc, css: Css, n: u32, first: u32) {
+priv fn Cascade.collect_from(mut c: Cascade, doc: Doc, css: Css, n: u32, first: u32, kin: bool) {
     let at = first
     while at != 0 {
         let e = c.rules.entries[at.to_u64()]
-        let s = c.rules.selectors.list[e.selector.to_u64()]
-        if c.facts.matches(doc, css, c.rules.selectors, s, n) {
-            let rule = c.rules.rules[e.rule.to_u64()]
-            let rank = std.num.min(c.rules.layers[rule.layer.to_u64()].rank, 2047)
-            let key = (rule.origin.to_u64() << 63) | (rank.to_u64() << 52) | (s.weight.to_u64() << 22) | (e.rule & 0x3f_ffff).to_u64()
-            c.matches.push(Match { key, rule: e.rule, aspect: s.aspect })
+        if kin && c.kinship.beside(c.rules.selectors, e.selector) {
+            c.kinship.asks.push(at)
+        } else {
+            c.ask(doc, css, n, at)
         }
         at = e.next
+    }
+}
+
+/// Notes the rule of an entry when it fits.
+priv fn Cascade.ask(mut c: Cascade, doc: Doc, css: Css, n: u32, entry: u32) {
+    let e = c.rules.entries[entry.to_u64()]
+    let s = c.rules.selectors.list[e.selector.to_u64()]
+    if c.facts.matches(doc, css, c.rules.selectors, s, n) {
+        let rule = c.rules.rules[e.rule.to_u64()]
+        let rank = std.num.min(c.rules.layers[rule.layer.to_u64()].rank, 2047)
+        let key = (rule.origin.to_u64() << 63) | (rank.to_u64() << 52) | (s.weight.to_u64() << 22) | (e.rule & 0x3f_ffff).to_u64()
+        c.matches.push(Match { key, rule: e.rule, aspect: s.aspect })
     }
 }
 
