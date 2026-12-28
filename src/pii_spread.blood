@@ -45,6 +45,8 @@ pub struct Carried {
     heads: std.SecureMap<u64, u32> = carry_map()
     next_head: Vec<u32> = []
     known: std.SecureMap<u64, u32> = carry_map()
+    /// Words that the file writes in small letters somewhere: they are words of its language.
+    lower: std.SecureMap<u64, u32> = carry_map()
     steps: u64 = CARRY_STEPS
 }
 
@@ -152,6 +154,48 @@ pub fn Carried.give(mut c: Carried, x: PiiLexicon, text: str) {
     }
     if plain {
         c.add_name(x, s, 0, n, PII_TEXT, true, .None)
+    }
+}
+
+/// Different words that are remembered.
+const MOST_WORDS: u64 = 400_000
+
+/// Remembers the words of a text that stand there in small letters.
+pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
+    for w in s.tokens {
+        if w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && w.to - w.from > 2 && c.lower.len() < MOST_WORDS && !c.lower.contains(w.hash) {
+            c.lower.insert(w.hash, 1)
+        }
+    }
+}
+
+/// Whether all long words of a name are words of the language of the file, so that it is a title or a thing.
+priv fn Carried.is_plain(c: Carried, x: PiiLexicon, s: PiiSheet, k: u64, last: u64) -> bool {
+    for j in k..last + 1 {
+        let w = s.tokens[j]
+        if w.to - w.from > 2 && !c.lower.contains(w.hash) && !x.particles.contains(w.hash) || x.first_name(w.hash) == 2 {
+            return false
+        }
+    }
+    true
+}
+
+/// Lowers names that say what the file says in small letters elsewhere: "Previous Page" under "Name".
+pub fn Carried.doubt(c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>) {
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.how & (HOW_GIVEN | HOW_SIGNED) != 0 {
+            continue
+        }
+        let s: PiiSheet = page.sheets[h.sheet()]
+        let k = s.token_at(h.from.to_u64())
+        let last = k
+        while last + 1 < s.tokens.len() && s.tokens[last + 1].to <= h.to {
+            last += 1
+        }
+        if k < s.tokens.len() && c.is_plain(x, s, k, last) {
+            hits[i].sure = SURE_LOW
+        }
     }
 }
 
@@ -270,7 +314,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 let name = c.names[at.to_u64() - 1]
                 let first = at - 1
                 at = c.next_surname[at.to_u64() - 1]
-                if s.around(x, k, last, name) is .Some(h) {
+                if s.around(c, x, k, last, name) is .Some(h) {
                     if best is .None || best is .Some(b) && (h.sure > b.sure || h.sure == b.sure && h.to - h.from > b.to - b.from) {
                         best = .Some(h)
                         which = first
@@ -340,7 +384,7 @@ priv fn PiiSheet.all_capitals(s: PiiSheet, k: u64) -> bool {
 }
 
 /// The name around its surname in words `k` to `last`: the first names before it, or after a comma.
-priv fn PiiSheet.around(s: PiiSheet, x: PiiLexicon, k: u64, last: u64, name: CarriedName) -> Option<PiiHit> {
+priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u64, name: CarriedName) -> Option<PiiHit> {
     let n = s.tokens.len()
     let w = s.tokens[k]
     let from = k
@@ -390,7 +434,7 @@ priv fn PiiSheet.around(s: PiiSheet, x: PiiLexicon, k: u64, last: u64, name: Car
     let relative = false
     if matched == 0 && capital && k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tokens[k - 1].to.to_u64()] == ' ' {
         let p = s.tokens[k - 1]
-        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.given.contains(p.hash) || name.clear) {
+        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || name.clear && !c.lower.contains(p.hash) && !c.lower.contains(name.surname.hash)) {
             relative = true
             from = k - 1
         }
@@ -406,7 +450,7 @@ priv fn PiiSheet.around(s: PiiSheet, x: PiiLexicon, k: u64, last: u64, name: Car
         SURE_MEDIUM
     } else {
         let next = last + 1 < n && s.gap(last) == 0 && (x.streets.lookup(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
-        if next || !name.clear || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+        if next || !name.clear || c.lower.contains(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
     }
     .Some(PiiHit { from: s.tokens[from].from, to: s.tokens[to].to, kind: name.kind, sure, how: HOW_SAME, phrase: NO_PHRASE })
 }
