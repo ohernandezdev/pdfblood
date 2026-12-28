@@ -9,16 +9,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CAP=${PDFBLOOD_RUN_PREFIX:-}
 export PDFBLOOD_BINARY=${PDFBLOOD_BINARY:-$PWD/pdfblood}
-tools=$PWD/build/node
+# outside the repository: the compiler refuses a package directory that holds links
+tools=${PDFBLOOD_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdfblood-build}/node
 # without their install scripts; the lock is that of the exact versions in the file
 if ! cmp -s npm/tests/packages.json "$tools/installed.json"; then
   rm -rf "$tools"
   mkdir -p "$tools"
   cp npm/tests/packages.json "$tools/package.json"
   (cd "$tools" && $CAP npm install --silent --no-audit --no-fund --no-package-lock --ignore-scripts)
-  ln -s "$PWD/npm" "$tools/node_modules/pdfblood"
   cp npm/tests/packages.json "$tools/installed.json"
 fi
+# this checkout, whichever used the folder last
+ln -sfn "$PWD/npm" "$tools/node_modules/pdfblood"
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-node.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -30,19 +32,21 @@ start() { # NAME COMMAND...
   running+=("$name:$!")
 }
 
-types() { "$tools/node_modules/.bin/tsc" -p npm/tests/tsconfig.json && echo "the library is what its types say"; }
+tsc() { "$tools/node_modules/.bin/tsc" --typeRoots "$tools/node_modules/@types" "$@"; }
+types() { tsc -p npm/tests/tsconfig.json && echo "the library is what its types say"; }
 
 compare() {
   local parts=4 failed=0 jobs=()
+  rm -rf build/node-found
   for part in $(seq $parts); do
-    node npm/tests/compare.mjs --part "$part/$parts" --files 300 --python .venv/bin/python --types "$tools/found" corpus tests/cases &
+    node npm/tests/compare.mjs --part "$part/$parts" --files 300 --python .venv/bin/python --types build/node-found corpus tests/cases &
     jobs+=($!)
   done
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   [ $failed = 0 ] || return 1
   # what came out, as TypeScript
-  cat > "$tools/found/tsconfig.json" <<< '{"extends": "../../../npm/tests/tsconfig.json", "files": [], "include": ["*.ts"]}'
-  "$tools/node_modules/.bin/tsc" -p "$tools/found" && echo "the results are those of the command and of Python, and have the types that are written"
+  echo '{"extends": "../../npm/tests/tsconfig.json", "files": [], "include": ["*.ts"]}' > build/node-found/tsconfig.json
+  tsc -p build/node-found && echo "the results are those of the command and of Python, and have the types that are written"
 }
 
 installed() { # COMMAND...: the tests with the packages that are published
@@ -58,7 +62,7 @@ installed() { # COMMAND...: the tests with the packages that are published
 start types types
 start tests $CAP node --expose-gc npm/tests/test.mjs
 start docs $CAP node npm/tests/docs.mjs "$tools"
-export -f compare
+export -f compare tsc
 export tools
 start compare $CAP bash -euo pipefail -c compare
 if [ $# -gt 0 ]; then
