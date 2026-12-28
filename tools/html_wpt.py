@@ -2,7 +2,8 @@
 
   html_wpt.py --choose WPT            writes tests/html_layout/wpt.txt: the tests, chosen by the rules below, not by results
   html_wpt.py WPT [PART...] [--of N/M] [--show]
-                                      runs them: a test passes when it paints the same pixels as its reference
+                                      runs them: a test passes when it paints the same pixels as its reference, on
+                                      the pages that count
   html_wpt.py WPT --pixels TEST OUT   writes test and reference as PNG, to look at
 
 WPT is a checkout of https://github.com/web-platform-tests/wpt. Both pages of a test go through our own parser, cascade and
@@ -525,6 +526,15 @@ def run(job: tuple[str, str]) -> tuple[str, str]:
         return name, f"tool: {type(e).__name__} {e}"[:160]
     if isinstance(a, str) or isinstance(b, str):
         return name, a if isinstance(a, str) else f"reference {b}"
+    only = re.search(r"<meta[^>]*name\s*=\s*[\"']?reftest-pages[^>]*content\s*=\s*[\"']?([\d,\s-]+)", text, re.I)
+    if only:
+        # some tests say which pages count
+        chosen = set()
+        for part in only[1].replace(" ", "").strip(",").split(","):
+            low, _, high = part.partition("-")
+            chosen |= set(range(int(low or 1), int(high or (low if not _ else 40)) + 1))
+        a = [p for n, p in enumerate(a, 1) if n in chosen]
+        b = [p for n, p in enumerate(b, 1) if n in chosen]
     if len(a) != len(b):
         return name, f"{len(a)} pages, not {len(b)}"
     worst, count = fuzz(text)
