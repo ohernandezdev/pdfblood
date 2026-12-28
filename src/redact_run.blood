@@ -34,6 +34,7 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
     }
 }
 
+@inline(never)
 priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let data = std.bytes.Bytes.new()
     let input = Input { path: path.clone(), stdin: path.is_dash(), name: shown_path(path) }
@@ -191,7 +192,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         marks += one.marks
     }
     if unsure > 0 && what.personal {
-        r.tell("note", "", "${counted(unsure, "less sure find was", "less sure finds were")} left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
+        r.tell_count("note", "", unsure, "less sure find was", "less sure finds were", " left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
     }
     r.tell_redaction(maker, proof, numbers, spread, marks, what)
     if what.dry_run {
@@ -225,7 +226,16 @@ priv fn counted(n: u64, one: str, many: str) -> str {
     if n == 1 { "1 $one" } else { "$n $many" }
 }
 
+/// Says `before`, a count with its word, and `after`: many of these sentences would each take a kilobyte by themselves.
+@inline(never)
+priv fn RedactOutcome.tell_count(mut r: RedactOutcome, kind: str, code: str, n: u64, one: str, many: str, after: str) {
+    let text = counted(n, one, many)
+    text.push(after)
+    r.tell(kind, code, text)
+}
+
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
+@inline(never)
 priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, marks: u64, what: RedactOptions) {
     let left = m.left
     let missing: Vec<u64> = []
@@ -238,33 +248,33 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if missing.len() > 0 && missing.len() == texts {
         r.tell("warning", "", if texts == 1 { "the text to remove was found nowhere in the file" } else { "none of the $texts texts to remove was found in the file" })
     } else if missing.len() > 0 {
-        r.tell("warning", "", "${counted(missing.len(), "text", "texts")} of $texts to remove ${if missing.len() == 1 { "was" } else { "were" }} found nowhere: number ${numbers_text(missing)} in the order given")
+        r.tell_count("warning", "", missing.len(), "text of $texts to remove was", "texts of $texts to remove were", " found nowhere: number ${numbers_text(missing)} in the order given")
     }
     if proof.words > 0 {
-        r.tell("warning", "", "single words of the removed texts still stand in ${counted(proof.words, "place", "places")}, on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
+        r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
     }
     if m.nameless > 0 {
         r.status = 6
-        r.tell("error", "unsupported_feature", "${counted(m.nameless, "character", "characters")} cannot be told, because their fonts do not say what they are, on ${page_words(m.nameless_on.view_of())}: a person has to look at them")
+        r.tell_count("error", "unsupported_feature", m.nameless, "character", "characters", " cannot be told, because their fonts do not say what they are, on ${page_words(m.nameless_on.view_of())}: a person has to look at them")
     }
     if m.unread > 0 {
         r.status = 6
-        r.tell("error", "damaged_file", "${counted(m.unread, "part", "parts")} of the content could not be read and ${if m.unread == 1 { "is" } else { "are" }} not in the new file, or only as far as they could")
+        r.tell_count("error", "damaged_file", m.unread, "part of the content could not be read and is", "parts of the content could not be read and are", " not in the new file, or only as far as they could")
     }
     if m.pictures_on.len() > 0 {
         r.tell("note", "", "text in pictures cannot be read: a person has to look at ${page_words(m.pictures_on.view_of())}")
     }
     if m.pictures_gone > 0 {
-        r.tell("note", "", "${counted(m.pictures_gone, "picture", "pictures")} could not be cleaned and went whole")
+        r.tell_count("note", "", m.pictures_gone, "picture", "pictures", " could not be cleaned and went whole")
     }
     if m.reached > 0 {
-        r.tell("note", "", "${counted(m.reached, "drawing", "drawings")} reached out of an area and went whole")
+        r.tell_count("note", "", m.reached, "drawing", "drawings", " reached out of an area and went whole")
     }
     if left.notes + left.links > 0 {
-        r.tell("note", "", "${counted(left.notes + left.links, "annotation or link that lay over a removed text or named it was", "annotations or links that lay over a removed text or named it were")} left out")
+        r.tell_count("note", "", left.notes + left.links, "annotation or link that lay over a removed text or named it was", "annotations or links that lay over a removed text or named it were", " left out")
     }
     if left.texts > 0 {
-        r.tell("note", "", "${counted(left.texts, "text", "texts")} beside the pages, such as values of fields, bookmarks and notes, ${if left.texts == 1 { "was" } else { "were" }} changed")
+        r.tell_count("note", "", left.texts, "text beside the pages, such as the value of a field, a bookmark or a note, was", "texts beside the pages, such as values of fields, bookmarks and notes, were", " changed")
     }
     let gone: Vec<str> = []
     if left.metadata {
@@ -303,7 +313,7 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         r.tell("note", "", "left out, as it could hold anything: $list")
     }
     if m.kept_places > 0 && !what.fixed {
-        r.tell("note", "", "${counted(m.kept_places, "mark", "marks")} on scans and slanted text ${if m.kept_places == 1 { "is" } else { "are" }} as wide as what stood there, which can be enough to guess it")
+        r.tell_count("note", "", m.kept_places, "mark on a scan or slanted text is", "marks on scans and slanted text are", " as wide as what stood there, which can be enough to guess it")
     }
     if what.fixed && marks > 0 {
         r.tell("note", "", "with --keep-places the gaps tell how wide the removed texts were, which can be enough to guess them")
@@ -323,25 +333,38 @@ priv fn numbers_text(list: Vec<u64>) -> str {
     out
 }
 
+@inline(never)
+priv fn RedactOutcome.number_entry(mut r: RedactOutcome, before: str, n: u64) {
+    r.out.push_str("$before$n")
+}
+
 /// What was written, or would be.
+@inline(never)
 priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>, kinds: Vec<u64>) {
     let dry = o.redact.dry_run
     if o.json {
         r.out.push_str("{")
         if !dry {
             json_path(mut r.out, o.output)
-            r.out.push_str(",\"bytes\":$bytes,")
+            r.number_entry(",\"bytes\":", bytes)
+            r.out.push_str(",")
         }
-        r.out.push_str("\"pages\":$pages,\"marks\":$marks,\"marked_pages\":[")
+        r.number_entry("\"pages\":", pages)
+        r.number_entry(",\"marks\":", marks)
+        r.out.push_str(",\"marked_pages\":[")
         for i in 0..outcomes.len() {
-            r.out.push_str("${if i > 0 { "," } else { "" }}{\"page\":${outcomes[i].page + 1},\"marks\":${outcomes[i].marks}}")
+            r.number_entry(if i > 0 { ",{\"page\":" } else { "{\"page\":" }, outcomes[i].page + 1)
+            r.number_entry(",\"marks\":", outcomes[i].marks)
+            r.out.push_str("}")
         }
         r.out.push_str("],\"types\":{")
-        let first = true
+        let before = "\""
         for k in 0..PII_KINDS {
             if kinds[k] > 0 {
-                r.out.push_str("${if first { "" } else { "," }}\"${kind_name(k.to_u8())}\":${kinds[k]}")
-                first = false
+                r.out.push_str(before)
+                r.out.push_str(kind_name(k.to_u8()))
+                r.number_entry("\":", kinds[k])
+                before = ",\""
             }
         }
         r.out.push_str("},\"notes\":")
