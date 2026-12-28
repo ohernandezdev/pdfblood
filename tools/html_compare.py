@@ -23,6 +23,9 @@ from chromium import Browser
 
 ROW_RULE = b"<style>tr{break-inside:avoid}h1,h2,h3,h4,h5,h6{break-after:avoid}</style>"
 
+# In points. A page that wants another size says so in `@page`; media queries see this one all the same, here as in pdfblood.
+A4 = (595.276, 841.89)
+
 
 def browser_print(browser, page, out, size):
     data = page.read_bytes()
@@ -33,12 +36,6 @@ def browser_print(browser, page, out, size):
         copy = pathlib.Path(folder) / "page.html"
         copy.write_bytes(data[:at] + f'<base href="file://{page.parent}/">'.encode() + ROW_RULE + data[at:])
         out.write_bytes(browser.print(f"file://{copy}", *size))
-
-
-def paper(pdf):
-    """The size of the first page, in points."""
-    text = subprocess.run(["pdfinfo", pdf], capture_output=True, timeout=60).stdout.decode()
-    return tuple(map(float, re.search(r"Page size:\s+([\d.]+) x ([\d.]+)", text).groups()))
 
 
 def words(pdf):
@@ -120,7 +117,7 @@ def main():
             continue
         if not args.reference:
             browser = browser or Browser(args.chromium)
-            browser_print(browser, page, theirs, paper(ours))
+            browser_print(browser, page, theirs, A4)
         a, b = words(ours), words(theirs)
         apart, lost = distances(a, b)
         far = [d for d in apart if d[0] > 4]
