@@ -298,7 +298,12 @@ pub fn Layout.put_box(mut l: Layout, mut p: PagePainter, s: Styles, at: Where, a
             let h = std.f64.max(to - from, 0.0)
             if pass == 1 && (h > 0.0 || page == first) {
                 let cut = open | (if page > first { SIDE_TOP } else { 0 }) | if end > o.end + CLOSE { SIDE_BOTTOM } else { 0 }
-                p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, from - o.top + o.y, area.w, h), style, node, open: cut, whole: whole.to_f32(), before: before.to_f32() })
+                if s.edge(s.list[style.to_u64()]).cloned {
+                    // each piece is a box of its own
+                    p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, from - o.top + o.y, area.w, h), style, node, open, whole: 0.0, before: 0.0 })
+                } else {
+                    p.put(page, at.wrap, Item.Box { rect: whole_rect(area.x + o.x, from - o.top + o.y, area.w, h), style, node, open: cut, whole: whole.to_f32(), before: before.to_f32() })
+                }
             }
             before += h
             if end <= o.end + CLOSE || p.full || l.is_last_page(page) {
@@ -394,6 +399,12 @@ pub fn Layout.wrap_of_holder(l: Layout, p: PagePainter, b: u32, wrap: u32) -> u3
     out
 }
 
+/// `box-decoration-break: clone` on a block, the only boxes we do it for besides elements in a line.
+pub fn Layout.is_cloned_block(l: Layout, s: Styles, b: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    box.kind == .Block && box.style != 0 && s.list[box.style.to_u64()].edge != 0 && s.edge(s.list[box.style.to_u64()]).cloned
+}
+
 /// What holds inside a box: its clip, and the room for repeated heads.
 pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, at: Where) -> Where {
     let box = l.boxes[frag.of.to_u64()]
@@ -403,6 +414,9 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
         out.cut = Inset { top: at.cut.top + r.top, bottom: at.cut.bottom + r.bottom, ..r }
     } else if box.kind == .Group && box.flags & (LAY_HEAD | LAY_FOOT) != 0 {
         out.cut = NO_CUT
+    } else if l.is_cloned_block(s, frag.of) {
+        let e = l.frame(s, frag.of, UNSET)
+        out.cut = Inset { top: at.cut.top + e.top(), bottom: at.cut.bottom + e.down() - e.top(), ..at.cut }
     }
     if box.style != 0 && box.kind != .Picture {
         if l.cuts_overflow(s, frag.of) {
