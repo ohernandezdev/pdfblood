@@ -1,0 +1,178 @@
+"""End-to-end tests of `pii` on files built here: where values are found, what a profile lets stand, and what is shown. Every name
+and number is made up."""
+
+import json
+import pathlib
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+
+WORK = ROOT / "build" / "pii"
+failures: list[str] = []
+checks = 0
+
+
+def check(name: str, got, want) -> None:
+    global checks
+    checks += 1
+    if got != want:
+        failures.append(f"{name}: got {str(got)[:600]}\n      not {str(want)[:600]}")
+
+
+def run(*args, status: int = 0, given: bytes = b""):
+    r = subprocess.run([BIN, "pii", *map(str, args)], capture_output=True, input=given, timeout=60)
+    check(f"status of {args[1:]}", r.returncode, status)
+    return r.stdout.decode(), r.stderr.decode()
+
+
+def finds(path, *args, **kw):
+    return json.loads(run(path, "--json", "--show", *args, **kw)[0])
+
+
+def brief(found) -> list[str]:
+    return [f"{f['type']}:{f['value']}" for f in found["findings"]]
+
+
+def save(name: str, data: bytes) -> pathlib.Path:
+    WORK.mkdir(parents=True, exist_ok=True)
+    path = WORK / name
+    path.write_bytes(data)
+    return path
+
+
+def lines(*rows, size: int = 10) -> bytes:
+    """Content with a text at each (x, y)."""
+    return b"BT /F1 %d Tf " % size + b" ".join(b"1 0 0 1 %d %d Tm (%s) Tj" % (x, y, t.encode("cp1252").replace(b"(", b"\\(").replace(b")", b"\\)")) for x, y, t in rows) + b" ET"
+
+
+def pages(*contents: bytes, extra: bytes = b"", more: list[bytes] = [], page: bytes = b"") -> bytes:
+    n = len(contents)
+    first = 4 + len(more)
+    objects = [b"<< /Type /Catalog /Pages 2 0 R %s >>" % extra, b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 612 792] >>" % (b" ".join(b"%d 0 R" % (first + 2 * i) for i in range(n)), n), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", *more]
+    for i, content in enumerate(contents):
+        objects += [b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Resources << /Font << /F1 3 0 R >> >> %s >>" % (first + 2 * i + 1, page), stream(content)]
+    return pdf(objects, b"/Info 4 0 R " if more and b"/Author" in more[0] else b"")
+
+
+def utf16(value: str) -> bytes:
+    return b"<" + (b"\xfe\xff" + value.encode("utf-16-be")).hex().encode() + b">"
+
+
+def letters_in(path, found: dict, key: str) -> str:
+    """The characters of the page of which more than half lies in the boxes of a find."""
+    r = subprocess.run([BIN, "chars", str(path), "--json"], capture_output=True, timeout=60)
+    out = ""
+    for c in json.loads(r.stdout)["pages"][found["page"] - 1]["chars"]:
+        for x0, top, x1, bottom in found[key]:
+            wide, high = min(c["x1"], x1) - max(c["x0"], x0), min(c["bottom"], bottom) - max(c["top"], top)
+            if wide > 0 and high > 0 and 2 * wide * high > (c["x1"] - c["x0"]) * (c["bottom"] - c["top"]):
+                out += c["text"]
+                break
+    return out
+
+
+def layouts() -> None:
+    """Labels before, above and at the head of a column; numbers in boxes, over lines and over pages."""
+    path = save("layouts.pdf", pages(lines(
+        (30, 750, "Social Security No."), (200, 750, "219-09-9998"),
+        (30, 720, "Date of birth"), (200, 720, "Account number"), (30, 706, "03/14/1931"), (200, 706, "0048 2913 77"),
+        (30, 680, "Name"), (200, 680, "MRN"), (30, 664, "Marisol Vandermeer"), (200, 664, "7710042"), (30, 648, "Theodore Brinkley"), (200, 648, "7710043"),
+        *((30 + 18 * i, 600, d) for i, d in enumerate("321549876")), (30, 616, "SSN"),
+        (30, 560, "Phone: (217) 555-"), (30, 548, "0134"),
+        (30, 520, "The part 7710-0044 is in stock.")), lines((30, 750, "Second page, 7710043 again"))))
+    found = finds(path)
+    check("layouts", brief(found), ["ssn:219-09-9998", "birth_date:03/14/1931", "account:0048 2913 77", "name:Marisol Vandermeer", "mrn:7710042", "name:Theodore Brinkley", "mrn:7710043", "ssn:321549876", "phone:(217) 555- 0134", "mrn:7710043"])
+    for f in found["findings"]:
+        check(f"boxes of {f['value']}", letters_in(path, f, "boxes").replace(" ", ""), f["value"].replace(" ", ""))
+    check("why", [found["findings"][i]["why"] for i in (0, 1, 4, 9)], ['after "social security"', 'under "date of birth"', 'under "mrn"', "a value found elsewhere"])
+
+
+def profiles() -> None:
+    path = save("court.pdf", pages(lines((30, 750, "SSN 219-09-9998, born on March 14, 1962. Account No. 1234567890. Phone (217) 555-0134."), (30, 730, "Minor child: Tobias Vandermeer. Discharged on March 3, 2024."))))
+    court = finds(path, "--profile", "court")
+    check("court", [(f["type"], f.get("keeps")) for f in court["findings"]], [("ssn", "9998"), ("birth_date", "1962"), ("account", "7890"), ("minor", "T. V.")])
+    check("court removes", [letters_in(path, f, "remove") for f in court["findings"]], ["219-09-", "March 14,", "123456", "Tobias Vandermeer"])
+    health = finds(path, "--profile", "hipaa")
+    check("hipaa", [(f["type"], f.get("keeps")) for f in health["findings"]], [("ssn", None), ("birth_date", None), ("account", None), ("phone", None), ("minor", None), ("date", "2024")])
+    check("types", brief(finds(path, "--types", "Phone,dob")), ["birth_date:March 14, 1962", "phone:(217) 555-0134"])
+
+
+def elsewhere() -> None:
+    """Fields, notes, bookmarks, metadata, attachments, tags, links and scripts."""
+    xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><dc:creator>\n <rdf:Seq>\n  <rdf:li>Oswald Pemberton</rdf:li></rdf:Seq></dc:creator></rdf:RDF></x:xmpmeta>"
+    more = [
+        b"<< /Author (Janet Holloway) /Producer (Tool 10.20.30.44) >>",
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f1_12) /TU (Your social security number) /V (219099998) /DA (/F1 10 Tf) /Rect [30 600 200 620] >>",
+        b"<< /Type /Annot /Subtype /Text /T (Janet Holloway) /Contents (Call M. Vandermeer) /Rect [400 600 420 620] >>",
+        b"<< /First 8 0 R /Last 8 0 R /Count 1 >>",
+        b"<< /Title %s /Parent 7 0 R >>" % utf16("Chart of Vandermeer, Marisol"),
+        stream(xmp, b"/Type /Metadata /Subtype /XML "),
+        b"<< /Type /Filespec /F (list.csv) /EF << /F 11 0 R >> >>",
+        stream(b"name,ssn\nx,321-54-9876\n", b"/Type /EmbeddedFile "),
+        b"<< /Type /Filespec /F (photo.bin) /EF << /F 13 0 R >> >>",
+        stream(b"\0\1\2\3" * 9, b"/Type /EmbeddedFile "),
+    ]
+    extra = b"/Outlines 7 0 R /Metadata 9 0 R /AcroForm << /Fields [5 0 R] >> /Names << /EmbeddedFiles << /Names [(a) 10 0 R (b) 12 0 R] >> /JavaScript << /Names [(s) << /S /JavaScript /JS (mail 'jane@example.com') >>] >> >> /StructTreeRoot << /K [<< /S /Figure /Alt (Photo of Marisol Vandermeer) >>] >>"
+    content = lines((30, 750, "Patient name: Marisol Vandermeer")) + b" /Span << /ActualText (VANDERMEER) >> BDC EMC"
+    path = save("elsewhere.pdf", pages(content, extra=extra, more=more, page=b"/Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /URI /URI (https://example.com/u/1) >> >>]"))
+    found = finds(path)
+    check("elsewhere", [(f["in"], f["page"], f["type"], f["value"], f["object"], f["path"], f["remove"]) for f in found["findings"] if f["in"] != "page"], [
+        ("tags", 1, "name", "VANDERMEER", 14, "/Contents/ActualText/0", [[0, 10]]),
+        ("field", 1, "ssn", "219099998", 5, "/V", [[0, 9]]),
+        ("note", 1, "name", "Janet Holloway", 6, "/T", [[0, 14]]),
+        ("note", 1, "name", "M. Vandermeer", 6, "/Contents", [[5, 18]]),
+        ("link", 1, "url", "https://example.com/u/1", 14, "/Annots/2/A/URI", [[0, 23]]),
+        ("metadata", None, "name", "Janet Holloway", 4, "/Author", [[0, 14]]),
+        ("metadata", None, "name", "Oswald Pemberton", 9, "", [[xmp.index(b"Oswald"), xmp.index(b"Oswald") + 16]]),
+        ("tags", None, "name", "Marisol Vandermeer", 1, "/StructTreeRoot/K/0/Alt", [[9, 27]]),
+        ("bookmark", None, "name", "Vandermeer, Marisol", 8, "/Title", [[9, 28]]),
+        ("attachment", None, "ssn", "321-54-9876", 11, "", [[11, 22]]),
+        ("script", None, "email", "jane@example.com", 1, "/Names/JavaScript/Names/1/JS", [[6, 22]]),
+    ])
+    check("attachments nobody can read", [(u["in"], u["why"], u["object"]) for u in found["unread"]], [("attachment", "attachment", 13)])
+    check("one page alone", {f["in"] for f in finds(path, "--pages", "1")["findings"]} >= {"page", "field", "note"}, True)
+
+
+def names() -> None:
+    """The same name in other forms, and what the user names."""
+    path = save("names.pdf", pages(lines(
+        (30, 750, "Patient Name: Marisol Q. Vandermeer"), (30, 730, "Ms. Vandermeer came with M. Vandermeer and VANDERMEER, MARISOL."), (30, 700, "It was Vander-"), (30, 688, "meer who said so. Marisol left."),
+        (30, 660, "Vandermeer Street is a street."), (30, 640, "The Halloran file, ref. HX 77 - 12, is closed.")), lines((30, 700, "vandermeer in small letters"))))
+    check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer"])
+    low = [f["value"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"]
+    check("less sure names", low, ["Marisol", "Vandermeer"])
+    same = finds(path)["findings"]
+    check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1])
+    check("given", [b for b in brief(finds(path, "--text", "Halloran", "--text", "hx7712")) if b.startswith("text")], ["text:Halloran", "text:HX 77 - 12"])
+    out, err = run(path, "--text-file", "-", "--json", given="Halloran\r\n\r\nNobody Here\r\n".encode("utf-16"))
+    check("given in a file", [f["type"] for f in json.loads(out)["findings"] if f["type"] == "text"], ["text"])
+    check("nothing given is repeated", "Halloran" in out + err, False)
+
+
+def output() -> None:
+    path = save("output.pdf", pages(lines((30, 750, "SSN: 219-09-9998"), (30, 730, "Patient name: Marisol Vandermeer")), lines((30, 750, "Nothing here"))))
+    plain = "page 1\tssn\t***-**-9998\thigh\tafter \"ssn\"\npage 1\tname\tM*** V***\thigh\tafter \"patient name\"\n"
+    check("plain", run(path)[0], "# place\ttype\tvalue\tsure\twhy\n" + plain)
+    check("two files", run(path, path)[0].count(f"{path}\tpage 1\tssn"), 2)
+    records = [json.loads(line) for line in run(path, "--jsonl")[0].splitlines()]
+    check("jsonl", [(r["page"], len(r["result"]["findings"]), r["error"]) for r in records], [(1, 2, None), (2, 0, None), (None, 0, None)])
+    hidden = run(path, "--json")[0]
+    check("hidden in JSON", ("219-09" in hidden, "Marisol" in hidden, json.loads(hidden)["values"]), (False, False, "hidden"))
+    unseen = save("unseen.pdf", pages(b"3 Tr " + lines((30, 750, "SSN: 219-09-9998")) + b" 0 Tr " + lines((30, 700, "seen"))))
+    check("unseen", [f.get("unseen") for f in finds(unseen)["findings"]], [True])
+    broken = save("broken.pdf", pages(lines((30, 750, "SSN: 219-09-9998"))).replace(b" Tj ET", b" Tj (cut ")[:-40])
+    check("damage is said", "error" in finds(broken, status=6), True)
+    for args in (["--types", "nonsense"], ["--profile", "gdpr"], ["--sure", "very"], ["--text", " "], ["--csv"], ["--text-file", "nowhere.txt"]):
+        r = subprocess.run([BIN, "pii", str(path), *args], capture_output=True, timeout=60)
+        check(f"refused {args}", (r.returncode in (2, 3), r.stdout, r.stderr.startswith(b"pdfblood: error[")), (True, b"", True))
+    r = subprocess.run([BIN, "text", str(path), "--types", "ssn"], capture_output=True, timeout=60)
+    check("only for pii", r.returncode, 2)
+
+
+for part in (layouts, profiles, elsewhere, names, output):
+    part()
+print("\n".join("FAILED " + f for f in failures))
+print(f"{checks} checks, {len(failures)} failed")
+sys.exit(1 if failures else 0)

@@ -1,0 +1,181 @@
+// Form fields. A field says what it holds, in a label that can be a whole sentence ("Enter the name of the first inventor"), and
+// its value is all of it: so little can be mistaken, and less has to speak for it than in a text. Numbers can be spread
+// over several fields, a few digits in each. What is found counts for the string of the file and for the letters on the page.
+namespace pdfblood
+
+/// A value of a field on a page.
+pub struct FieldValue {
+    page: u64
+    box: Box4
+    /// Letters and digits of what was found, in small letters.
+    packed: Vec<u8>
+    kind: u8
+    sure: u8
+    phrase: u32
+}
+
+/// Values of fields that are looked at.
+const MOST_FIELD_VALUES: u64 = 200_000
+
+const PART_WORDS: [str; 14] = ["first", "second", "third", "middle", "last", "digits", "digit", "area", "month", "day", "year", "initial", "part", "prefix"]
+
+/// What the value of a field is by its label. The place is that in the value.
+pub fn read_field(x: PiiLexicon, label: str, value: PiiSheet) -> Option<PiiHit> {
+    let says = PiiSheet.new(x, string_pii_text(std.bytes.of_str(label).view_of()), 0)
+    if value.tokens.len() == 0 {
+        return .None
+    }
+    let other = false
+    for l in says.labels {
+        other = other || l.kind == LABEL_OTHER && l.strength == LABEL_STRONG
+    }
+    let way = AfterLabel { at: value.tokens[0].from.to_u64(), colon: true, cell: false, line: false }
+    let at = way.at
+    // the sign before a telephone number
+    while at > 0 && (value.t.norm[at - 1] == '(' || value.t.norm[at - 1] == '+') {
+        at -= 1
+    }
+    for round in 0u8..2 {
+        for l in says.labels {
+            let weak = l.strength == LABEL_WEAK
+            if l.kind == LABEL_OTHER || weak != (round == 1) || l.kind == PII_NAME && other {
+                continue
+            }
+            // the date of a signature is nobody's
+            let own = PiiLabel { from: 0, to: 0, kind: l.kind, strength: if l.kind == PII_DATE { l.strength } else { LABEL_STRONG }, phrase: l.phrase }
+            let found = value.read(x, own, way, at)
+            if found is .None {
+                found = says.part(value, l)
+            }
+            if found is .Some(h) {
+                return .Some(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: if weak { std.num.min(h.sure, SURE_MEDIUM) } else { h.sure }, how: h.how | HOW_AFTER, phrase: l.phrase })
+            }
+        }
+    }
+    .None
+}
+
+/// A few digits of a number or a date, or an initial, in a field of its own whose label says so.
+priv fn PiiSheet.part(says: PiiSheet, value: PiiSheet, l: PiiLabel) -> Option<PiiHit> {
+    let w = value.tokens[0]
+    let long = w.to - w.from
+    if value.tokens.len() != 1 || long > 4 {
+        return .None
+    }
+    let spread = false
+    for t in says.tokens {
+        spread = spread || is_one_of(t.hash, PART_WORDS)
+    }
+    if !spread {
+        return .None
+    }
+    let digits = w.form & TOKEN_LETTERS == 0
+    let number = l.kind <= PII_ACCOUNT || l.kind == LABEL_TAX || l.kind == PII_BIRTH || l.kind == PII_PHONE || l.kind == PII_FAX
+    if digits && number {
+        return .Some(PiiHit { from: w.from, to: w.to, kind: if l.kind == LABEL_TAX { PII_SSN } else { l.kind }, sure: SURE_HIGH, how: 0, phrase: l.phrase })
+    }
+    // the initial between two names, and the month of a birth as a word
+    if !digits && (l.kind == PII_NAME && long == 1 || l.kind == PII_BIRTH && long == 3) { .Some(PiiHit { from: w.from, to: w.to, kind: l.kind, sure: SURE_HIGH, how: 0, phrase: l.phrase }) } else { .None }
+}
+
+/// The labels of all fields by the objects that hold their values, and what their values are on the pages.
+pub fn filled_values(mut doc: Document, tree: PageTree, x: PiiLexicon, mut labels: Map<u32, str>) -> Vec<FieldValue> {
+    let out: Vec<FieldValue> = []
+    let form = read_form(mut doc, tree)
+    if form.fields.len() == 0 {
+        return out
+    }
+    form.find_labels(mut doc, tree)
+    for f in form.fields {
+        if f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO || out.len() >= MOST_FIELD_VALUES {
+            continue
+        }
+        // what it is called says more than what stands beside it only where nothing does
+        let label: str = if f.label.len() > 0 { f.label.clone() } else { spaced_name(f.name) }
+        for n in f.nodes {
+            if n.1 != 0 {
+                labels.insert(n.1, label.clone())
+            }
+        }
+        for v in f.values {
+            let value = PiiSheet.new(x, string_pii_text(std.bytes.of_str(v).view_of()), 0)
+            let .Some(h) = read_field(x, label, value) else { continue }
+            for w in f.widgets {
+                if w.page != NO_PAGE && w.num != 0 {
+                    labels.insert(w.num, label.clone())
+                }
+                if w.page != NO_PAGE {
+                    out.push(FieldValue { page: w.page, box: w.shown, packed: value.t.small(h.from.to_u64(), h.to.to_u64()), kind: h.kind, sure: h.sure, phrase: h.phrase })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// PatientName, patient_name and form1[0].Name[0] as words.
+pub fn spaced_name(name: str) -> str {
+    let out: Vec<u8> = []
+    let before: u8 = 0
+    for b in std.bytes.of_str(name) {
+        if b == '_' || b == '.' || b == '[' || b == ']' {
+            out.push(' ')
+        } else {
+            if b >= 'A' && b <= 'Z' && before >= 'a' && before <= 'z' {
+                out.push(' ')
+            }
+            out.push(b)
+        }
+        before = b
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Finds the values of fields among the letters of a page.
+pub fn PiiPage.fill(p: PiiPage, values: Vec<FieldValue>, page: u64, mut hits: Vec<PiiHit>) {
+    let t: PiiText = p.sheets[0].t
+    let any = false
+    for v in values {
+        any = any || v.page == page
+    }
+    if !any {
+        return
+    }
+    // letters that annotations show, in the order of the lines
+    for v in values {
+        if v.page != page {
+            continue
+        }
+        let x0 = v.box.x0.to_f32() - 1.0
+        let x1 = v.box.x1.to_f32() + 1.0
+        let top = v.box.y0.to_f32() - 1.0
+        let bottom = v.box.y1.to_f32() + 1.0
+        // the first row of letters in the box that is the value
+        let done: u64 = 0
+        let from: u64 = 0
+        for i in 0..t.norm.len() {
+            let b = t.norm[i]
+            if !is_letter_or_digit(b) && b != OTHER_LETTER {
+                continue
+            }
+            let c = t.boxes[i]
+            let u = 0.5 * (c.x0 + c.x1)
+            let w = 0.5 * (c.top + c.bottom)
+            let small = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+            let inside = u >= x0 && u <= x1 && w >= top && w <= bottom
+            if inside && small == v.packed[done] {
+                from = if done == 0 { i } else { from }
+                done += 1
+                if done == v.packed.len() {
+                    hits.push(PiiHit { from: from.to_u32(), to: (i + 1).to_u32(), kind: v.kind, sure: v.sure, how: HOW_AFTER, phrase: v.phrase })
+                    break
+                }
+            } else {
+                // from the next letter on
+                done = if inside && small == v.packed[0] { 1 } else { 0 }
+                from = i
+            }
+        }
+    }
+    p.settle(mut hits)
+}

@@ -1,0 +1,299 @@
+// Addresses: a number and a street, a box at a post office, and the city, state and ZIP code after them. A state is
+// left standing by the rules for health data, and still goes with its city here: a mark in the middle of a line helps nobody.
+namespace pdfblood
+
+/// Words between the number of a house and the word for its street.
+const STREET_NAME_WORDS: u64 = 5
+const CITY_WORDS: u64 = 4
+
+const UNIT_WORDS: [str; 14] = ["apt", "apartment", "suite", "ste", "unit", "no", "floor", "fl", "room", "rm", "bldg", "building", "lot", "trlr"]
+const COMPASS_WORDS: [str; 16] = ["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]
+/// States of two words, by the first of them.
+const STATE_FIRST: [str; 7] = ["new", "north", "south", "west", "rhode", "puerto", "district"]
+
+priv fn is_one_of(h: u64, words: [str]) -> bool {
+    for w in words {
+        if word_hash(w) == h {
+            return true
+        }
+    }
+    false
+}
+
+/// What stands between two words: 0 at most three blanks, commas, full stops and dashes, 1 a line's end as well, 2 anything else.
+pub fn PiiSheet.gap(s: PiiSheet, k: u64) -> u8 {
+    if k + 1 >= s.tokens.len() {
+        return 2
+    }
+    let from = s.tokens[k].to.to_u64()
+    let to = s.tokens[k + 1].from.to_u64()
+    if to - from > 4 {
+        return 2
+    }
+    let kind: u8 = 0
+    for i in from..to {
+        let b = s.t.norm[i]
+        if b == '\n' {
+            kind = std.num.max(kind, 1)
+        } else if b != ' ' && b != ',' && b != '.' && b != '-' {
+            return 2
+        }
+    }
+    kind
+}
+
+/// The last word of a street address that begins with word `k`, a number; and whether its word for a street is a plain one.
+pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)> {
+    let n = s.tokens.len()
+    let first = s.tokens[k]
+    let long = first.to - first.from
+    // 221B and 12-34 count, 1st does not
+    if first.form & TOKEN_DIGITS == 0 || long > 7 || first.form & TOKEN_LETTERS != 0 && (long > 6 || !is_digit(s.t.norm[first.from.to_u64()]) || s.t.norm[first.to.to_u64() - 1] >= 'a' && !is_digit(s.t.norm[first.to.to_u64() - 2])) {
+        return .None
+    }
+    let j = k + 1
+    // 42. is the number of a paragraph
+    if s.t.byte_at(first.to.to_u64()) == '.' {
+        return .None
+    }
+    if j < n && s.gap(k) == 0 && s.tokens[j].form & TOKEN_LETTERS == 0 && s.t.norm[first.to.to_u64()] == '-' {
+        j += 1
+    }
+    let found: Option<(u64, bool)> = .None
+    let begin = j
+    while j < n && j <= begin + STREET_NAME_WORDS && s.gap(j - 1) <= 1 {
+        let w = s.tokens[j]
+        // the name of a street has capitals, or is a number: 42nd
+        if w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 {
+            break
+        }
+        // 4267 beside another number is one of another column
+        if w.form & TOKEN_LETTERS == 0 {
+            break
+        }
+        // a comma or a full stop after a word that is no short form ends the name
+        if j > begin && s.t.byte_at(s.tokens[j - 1].to.to_u64()) == ',' {
+            break
+        }
+        if x.streets.lookup(w.hash) is .Some(plain) {
+            let named = j > begin
+            // "100 Broadway" has no other word
+            if named || w.hash == word_hash("broadway") {
+                found = .Some((j, plain))
+                if plain {
+                    // "Court Street", "Park Avenue"
+                    let more = j + 1 < n && s.gap(j) == 0 && s.t.byte_at(w.to.to_u64()) == ' ' && x.streets.lookup(s.tokens[j + 1].hash) == .Some(true) && s.tokens[j + 1].form & TOKEN_CAPITAL != 0
+                    if !more {
+                        break
+                    }
+                }
+            }
+        }
+        // "Highway 61", "Route 9"
+        j += 1
+    }
+    let .Some(hit) = found else { return .None }
+    let last = hit.0
+    if last + 1 < n && s.gap(last) == 0 && is_one_of(s.tokens[last + 1].hash, COMPASS_WORDS) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0 {
+        last += 1
+    } else if last + 1 < n && s.gap(last) == 0 && s.tokens[last + 1].form & TOKEN_LETTERS == 0 && s.tokens[last + 1].form & TOKEN_DIGITS != 0 && s.tokens[last + 1].to - s.tokens[last + 1].from <= 4 && is_one_of(s.tokens[last].hash, ["highway", "hwy", "route", "rte", "road"]) {
+        last += 1
+    }
+    .Some((s.unit(last), hit.1))
+}
+
+/// Past the flat, floor or suite after a street.
+priv fn PiiSheet.unit(s: PiiSheet, last: u64) -> u64 {
+    let end = last
+    for _ in 0u64..2 {
+        let from = s.tokens[end].to.to_u64()
+        let j = end + 1
+        if j + 1 >= s.tokens.len() || !is_one_of(s.tokens[j].hash, UNIT_WORDS) {
+            break
+        }
+        for i in from..s.tokens[j].from.to_u64() {
+            let b = s.t.norm[i]
+            if b != ' ' && b != ',' && b != '.' && b != '\n' {
+                return end
+            }
+        }
+        let value = s.tokens[j + 1]
+        if s.gap(j) > 1 || value.to - value.from > 5 || value.form & (TOKEN_DIGITS | TOKEN_CAPITAL) == 0 {
+            break
+        }
+        end = j + 1
+    }
+    end
+}
+
+/// The word that ends the name or code of a state that begins with word `k`.
+priv fn PiiSheet.state(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
+    let w = s.tokens[k]
+    let long = w.to - w.from
+    if x.states.lookup(w.hash) is .Some(code) {
+        if code {
+            return if long == 2 && w.form & TOKEN_ALL_CAPITALS != 0 { .Some(k) } else { .None }
+        }
+        if w.form & TOKEN_CAPITAL != 0 {
+            return .Some(k)
+        }
+    }
+    if k + 1 < s.tokens.len() && w.form & TOKEN_CAPITAL != 0 && is_one_of(w.hash, STATE_FIRST) && s.gap(k) == 0 && x.states.contains(s.tokens[k + 1].hash) && s.tokens[k + 1].form & TOKEN_CAPITAL != 0 { .Some(k + 1) } else { .None }
+}
+
+/// Whether word `k` is a ZIP code, and the last word of it: 62701 or 62701-1234.
+priv fn PiiSheet.zip(s: PiiSheet, k: u64) -> Option<u64> {
+    let w = s.tokens[k]
+    if w.form & TOKEN_LETTERS != 0 || w.to - w.from != 5 {
+        return .None
+    }
+    if k + 1 < s.tokens.len() && s.t.byte_at(w.to.to_u64()) == '-' && s.tokens[k + 1].from - w.to <= (if s.t.byte_at(w.to.to_u64() + 1) == '\n' { 2 } else { 1 }) && s.tokens[k + 1].form & TOKEN_LETTERS == 0 && s.tokens[k + 1].to - s.tokens[k + 1].from == 4 {
+        return .Some(k + 1)
+    }
+    if s.t.clear_after(w.to.to_u64()) { .Some(k) } else { .None }
+}
+
+/// The last word of "Springfield, IL 62701" when it begins with word `k`.
+pub fn PiiSheet.city(s: PiiSheet, x: PiiLexicon, k: u64, needs_zip: bool) -> Option<u64> {
+    let n = s.tokens.len()
+    let j = k
+    while j < n && j < k + CITY_WORDS + 1 {
+        let w = s.tokens[j]
+        if j > k && s.gap(j - 1) == 2 && s.t.norm[s.tokens[j - 1].to.to_u64()] != '\t' {
+            break
+        }
+        // "Tennessee, Vermont" is a list of states
+        if j == k && !needs_zip && s.state(x, k) is .Some(own) && s.t.byte_at(s.tokens[own].to.to_u64()) == ',' {
+            return .None
+        }
+        if j > k && s.state(x, j) is .Some(last) {
+            if last + 1 < n && s.tokens[last + 1].from - s.tokens[last].to <= 4 && s.zip(last + 1) is .Some(zip) {
+                return .Some(zip)
+            }
+            if !needs_zip {
+                return .Some(last)
+            }
+        }
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 {
+            break
+        }
+        j += 1
+    }
+    .None
+}
+
+/// Where the city before a state begins: words with capitals back to the start of its cell or to a comma.
+priv fn PiiSheet.city_start(s: PiiSheet, state: u64) -> u64 {
+    let k = state
+    while k > 0 && state - k < CITY_WORDS {
+        let w = s.tokens[k - 1]
+        if s.gap(k - 1) != 0 || w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 {
+            break
+        }
+        // the comma before the state is the only one inside
+        if k < state && s.t.norm[w.to.to_u64()] == ',' {
+            break
+        }
+        k -= 1
+    }
+    k
+}
+
+/// Finds all addresses by their form.
+pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let n = s.tokens.len()
+    let k: u64 = 0
+    while k < n {
+        let w = s.tokens[k]
+        let from = w.from.to_u64()
+        let end: Option<u64> = .None
+        let sure = SURE_MEDIUM
+        if w.form & TOKEN_DIGITS != 0 && s.t.clear_before(from) {
+            if s.street(x, k) is .Some(street) {
+                end = .Some(street.0)
+                sure = if street.1 { SURE_MEDIUM } else { SURE_LOW }
+            }
+        } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tokens[k + 1].form & TOKEN_DIGITS != 0 && s.gap(k) <= 1 {
+            // P.O. Box 12, Post Office Box 12
+            let back = if k >= 2 && s.tokens[k - 1].hash == word_hash("o") && s.tokens[k - 2].hash == word_hash("p") || k >= 2 && s.tokens[k - 1].hash == word_hash("office") && s.tokens[k - 2].hash == word_hash("post") { k - 2 } else if k >= 1 && s.tokens[k - 1].hash == word_hash("po") { k - 1 } else { k }
+            if back < k {
+                end = .Some(k + 1)
+                from = s.tokens[back].from.to_u64()
+            }
+        }
+        if end is .Some(found) {
+            let last = found
+            // the city comes next, on this line or the one after it
+            let to = s.tokens[last].to.to_u64()
+            let next = last + 1
+            let near = next < n && s.tokens[next].from.to_u64() - to <= 4
+            if near && s.city(x, next, true) is .Some(zip) {
+                last = zip
+                sure = SURE_HIGH
+            }
+            hits.push(PiiHit { from: from.to_u32(), to: s.tokens[last].to, kind: PII_ADDRESS, sure, how: HOW_FORM, phrase: NO_PHRASE })
+            k = last + 1
+            continue
+        }
+        if s.zip(k) is .Some(last) {
+            let back = k
+            // the state stands one or two words before the code
+            for j in (if k >= 2 { k - 2 } else { 0 })..k {
+                if s.state(x, j) is .Some(e) && e + 1 == k && s.tokens[k].from - s.tokens[k - 1].to <= 4 {
+                    back = j
+                    break
+                }
+            }
+            if back < k {
+                let start = s.city_start(back)
+                hits.push(PiiHit { from: s.tokens[start].from, to: s.tokens[last].to, kind: PII_ADDRESS, sure: if start < back { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_FORM, phrase: NO_PHRASE })
+                k = last + 1
+                continue
+            }
+        }
+        k += 1
+    }
+}
+
+/// What stands after a label for an address, a city, a county or a ZIP code: the last word of it.
+pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
+    let n = s.tokens.len()
+    let w = s.tokens[k]
+    if w.form & TOKEN_DIGITS != 0 {
+        if s.zip(k) is .Some(last) {
+            // a code by itself, not the number of a house
+            if last + 1 >= n || s.gap(last) != 0 || s.tokens[last + 1].form & TOKEN_CAPITAL == 0 {
+                return .Some(last)
+            }
+        }
+        let last = if s.street(x, k) is .Some(street) {
+            street.0
+        } else {
+            // a street without the word for one: all of the cell, when it has a name
+            let end = s.t.runs[s.t.run_at(w.from.to_u64())].to
+            let j = k
+            while j + 1 < n && s.tokens[j + 1].to <= end && j < k + 8 && !s.begins_label(j + 1) {
+                j += 1
+            }
+            // "10C. STATE" is the next box of the form
+            if j == k || s.tokens[k + 1].form & TOKEN_CAPITAL == 0 || s.t.byte_at(w.to.to_u64()) == '.' || x.no_name.contains(s.tokens[k + 1].hash) && j == k + 1 {
+                return .None
+            }
+            j
+        }
+        if last + 1 < n && s.tokens[last + 1].from - s.tokens[last].to <= 4 && s.city(x, last + 1, false) is .Some(more) {
+            return .Some(more)
+        }
+        return .Some(last)
+    }
+    if s.city(x, k, false) is .Some(last) {
+        // "Birth Date, Policy ID" is no place in Idaho
+        for j in k..last + 1 {
+            if s.begins_label(j) {
+                return .None
+            }
+        }
+        return .Some(last)
+    }
+    .None
+}

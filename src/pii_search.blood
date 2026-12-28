@@ -1,0 +1,279 @@
+// The search over a whole document: each page and each string by itself, then all of them again for the names and numbers
+// that were found, and at last what the query wants of it.
+namespace pdfblood
+
+/// Texts are kept for the second round up to this many bytes; the pages beyond it are read again.
+const KEPT_TEXTS: u64 = 100_000_000
+/// Work of looking at one run of a page, in bytes read.
+const STEP_WORK: u64 = 32
+
+/// A page or a string and what was found in it.
+priv struct PiiPart {
+    /// Empty when there was no room to keep it.
+    sheet: Option<PiiPage>
+    hits: Vec<PiiHit>
+    place: u8
+    page: u64
+    object: u32 = 0
+    path: str = ""
+    /// Bytes at its beginning that are a label of ours.
+    skip: u64 = 0
+}
+
+/// Reads a page for this: with the layers that are off and what lies outside the CropBox.
+priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiPage {
+    let page = read_page(mut doc, mut store, info)
+    weigh_page(mut doc, mut page)
+    PiiPage.new(x, page_pii_text(page, doc.rules), 0)
+}
+
+/// The parts of a page that a person has to look at.
+priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, number: u64, mut out: Findings) {
+    let seen = inspect_page(mut doc, page, info.dict, false)
+    let boxes: Vec<Box4> = []
+    for a in seen.areas {
+        let why: str = if a.reason == REASON_UNDECODABLE { "undecodable" } else if a.reason == REASON_DRAWN { "drawn_text" } else if a.reason == REASON_DAMAGED { "damaged" } else if seen.kind == "scan" || a.reason == REASON_LAYER { "scan" } else { "picture" }
+        boxes.push(a.box)
+        out.unread.push(UnreadPlace { page: number, box: .Some(a.box), why })
+    }
+    for image in seen.large {
+        let known = false
+        for b in boxes {
+            known = known || b.x0 <= image.box.x0 + 1.0 && b.y0 <= image.box.y0 + 1.0 && b.x1 >= image.box.x1 - 1.0 && b.y1 >= image.box.y1 - 1.0
+        }
+        if !known {
+            boxes.push(image.box)
+            // a picture as large as the page with text over it is a scan that has been read once
+            out.unread.push(UnreadPlace { page: number, box: .Some(image.box), why: if image.share >= PAGE_SHARE { "scan" } else { "picture" } })
+        }
+    }
+}
+
+/// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page. `pages`
+/// count from 0; when they are not all of them, what belongs to no page is left out.
+pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQuery) -> Findings {
+    let out = Findings {}
+    let x = PiiLexicon.new()
+    let rules = doc.rules
+    doc.rules = pii_rules(rules)
+    let store = FontStore.new()
+    let parts: Vec<PiiPart> = []
+    let kept: u64 = 0
+    let dates = q.profile == PROFILE_HIPAA && q.wants(PII_DATE)
+    let carried = Carried {}
+    for text in q.texts {
+        carried.give(x, text)
+    }
+    // what the fields of a form say of themselves
+    let labels: Map<u32, str> = Map.new()
+    let values = filled_values(mut doc, tree, x, mut labels)
+    let spoken: Vec<FileText> = []
+    let limited = false
+    let open: [Vec<OpenColumn>; 2] = [[], []]
+    for index in pages {
+        let page = read_page(mut doc, mut store, tree.pages[index])
+        if doc.wants_more() {
+            doc.rules = rules
+            return out
+        }
+        weigh_page(mut doc, mut page)
+        spoken_texts(page, tree.pages[index], index, mut spoken)
+        look_for_unread(mut doc, page, tree.pages[index], index, mut out)
+        for note in page_notes(page) {
+            out.said.add(index + 1, note)
+        }
+        if page_problem(page, .None) is .Some(e) {
+            out.said.add(index + 1, PageNote.error(e))
+            out.problems.push(e)
+        }
+        // what stands under what is work as well
+        let steps = std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK)
+        let sheet = PiiPage.new(x, page_pii_text(page, doc.rules), steps)
+        let hits = sheet.search(x, dates, mut open)
+        for s in sheet.sheets {
+            let _ = doc.spend(STEP_WORK * (steps - s.steps))
+            limited = limited || s.steps == 0
+        }
+        sheet.fill(values, index, mut hits)
+        carried.learn(x, sheet, hits, parts.len().to_u32())
+        kept += sheet.size()
+        parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
+    }
+    let all = pages.len() >= tree.pages.len()
+    let texts = file_texts(mut doc, tree, pages)
+    for u in texts.unread {
+        out.unread.push(u.clone())
+    }
+    if texts.limited {
+        out.problems.push(PdfError.new(.LimitExceeded, "the file holds more text outside its pages than is searched; some of it was not looked at"))
+    }
+    for t in texts.list {
+        spoken.push(t.clone())
+    }
+    for f in spoken {
+        if !all && f.page == NO_PAGE {
+            continue
+        }
+        let before: str = if f.label.len() > 0 { "${f.label}: " } else { "" }
+        let whole: str = if before.len() > 0 { "$before${f.text}" } else { f.text.clone() }
+        let sheet = PiiPage.new(x, string_pii_text(std.bytes.of_str(whole).view_of()), 0)
+        let skip: u64 = 0
+        while skip < sheet.sheets[0].t.spot.len() && sheet.sheets[0].t.spot[skip].to_u64() < before.len() {
+            skip += 1
+        }
+        let nothing: [Vec<OpenColumn>; 2] = [[], []]
+        let hits = sheet.search(x, dates, mut nothing)
+        // XMP names vocabularies, versions and programs, which look like addresses
+        let packet = f.place == IN_METADATA && f.path.len() == 0
+        hits.retain { h => h.from.to_u64() >= skip && !(packet && (h.kind == PII_URL || h.kind == PII_IP)) && !(h.kind == PII_NAME && f.place == IN_FIELD && f.path.ends_with("/T")) }
+        if f.place == IN_FIELD && (f.path.ends_with("V") || f.path.ends_with("/DV")) {
+            let value = PiiSheet.new(x, string_pii_text(std.bytes.of_str(f.text).view_of()), 0)
+            let label: str = labels.lookup(f.object) ?? f.label
+            if read_field(x, label, value) is .Some(h) {
+                hits.push(PiiHit { from: h.from + skip.to_u32(), to: h.to + skip.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
+                sheet.settle(mut hits)
+            }
+        }
+        carried.learn(x, sheet, hits, parts.len().to_u32())
+        kept += sheet.size()
+        if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
+            continue
+        }
+        parts.push(PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip })
+    }
+    // which find of the list each hit is, for those that follow it
+    let numbers: Map<u64, u64> = Map.new()
+    let follows: Vec<(u64, u64)> = []
+    for i in 0..parts.len() {
+        let read: Option<PiiPage> = .None
+        if parts[i].sheet is .None {
+            read = .Some(read_sheet(mut doc, mut store, x, tree.pages[parts[i].page]))
+        }
+        let origins: Map<(u32, bool), (u32, u32)> = Map.new()
+        let hits = parts[i].hits.clone()
+        let first = hits.clone()
+        if parts[i].sheet is .Some(s) {
+            carried.spread(x, s, mut hits, mut origins)
+        } else if read is .Some(s) {
+            carried.spread(x, s, mut hits, mut origins)
+        }
+        for h in hits {
+            if h.from.to_u64() < parts[i].skip || !q.wants(h.kind) {
+                continue
+            }
+            if h.sure < q.least {
+                out.unsure += 1
+                continue
+            }
+            let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
+            let number = out.list.len() + 1
+            if h.how & HOW_SAME != 0 && origins.lookup((h.from, h.cells)) is .Some(o) {
+                follows.push((number - 1, (o.0.to_u64() << 32) | o.1.to_u64()))
+            }
+            for n in 0..first.len() {
+                if first[n].from == h.from && first[n].to == h.to && first[n].cells == h.cells {
+                    numbers.insert((i << 32) | n, number)
+                    break
+                }
+            }
+            out.list.push(f)
+        }
+    }
+    for f in follows {
+        out.list[f.0].follows = numbers.lookup(f.1) ?? 0
+    }
+    if limited || carried.steps == 0 {
+        out.problems.push(PdfError.new(.LimitExceeded, "a page has more cells, or the file more names, than are compared; some places may be missing"))
+    }
+    for e in file_problems(doc, tree) {
+        out.problems.push(e.clone())
+    }
+    doc.rules = rules
+    out
+}
+
+/// Where the part that stays begins and ends, from the start of the find: the last digits, or the year. Equal when nothing does.
+priv fn kept_part(t: PiiText, h: PiiHit, q: PiiQuery) -> (u64, u64) {
+    let from = h.from.to_u64()
+    let to = h.to.to_u64()
+    let rest = profile_rest(q.profile, h.kind)
+    let last: u64 = if q.keep_last is .Some(n) { if h.kind <= PII_DEVICE || h.kind == PII_PHONE || h.kind == PII_FAX { n } else { 0 } } else if rest == REST_LAST { 4 } else { 0 }
+    if last > 0 {
+        let known: u64 = 0
+        for i in from..to {
+            known += if is_letter_or_digit(t.norm[i]) { 1 } else { 0 }
+        }
+        // of a short number the last four would be nearly all
+        if known < 2 * last {
+            return (to, to)
+        }
+        let i = to
+        let left = last
+        while left > 0 {
+            i -= 1
+            left -= if is_letter_or_digit(t.norm[i]) { 1 } else { 0 }
+        }
+        return (i, to)
+    }
+    if rest == REST_YEAR && q.keep_last is .None {
+        let at = from + year_in(t.norm.view_of()[from..to])
+        if at < to {
+            return (at, at + 4)
+        }
+    }
+    (to, to)
+}
+
+priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: PiiQuery) -> Finding {
+    let s: PiiSheet = page.sheets[h.sheet()]
+    let t: PiiText = s.t
+    let from = h.from.to_u64()
+    let to = h.to.to_u64()
+    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone() }
+    let stays = kept_part(t, h, q)
+    if stays.0 < stays.1 {
+        f.rest = t.value(stays.0, stays.1)
+    }
+    if h.kind == PII_MINOR && profile_rest(q.profile, h.kind) == REST_INITIALS {
+        for k in s.token_at(from)..s.tokens.len() {
+            if s.tokens[k].to.to_u64() > to {
+                break
+            }
+            let head = t.norm[s.tokens[k].from.to_u64()]
+            f.rest.push(if f.rest.len() > 0 { " " } else { "" })
+            f.rest.push(if head == OTHER_LETTER { "_." } else { "${std.text.from_utf8_lossy([head])}." })
+        }
+    }
+    let gone: [(u64, u64); 2] = [(from, stays.0), (stays.1, to)]
+    if part.place == IN_PAGE {
+        t.areas(from, to, mut f.boxes)
+        for g in gone {
+            if g.0 < g.1 {
+                t.areas(g.0, g.1, mut f.cut)
+            }
+        }
+        let unseen = true
+        for i in from..to {
+            unseen = unseen && (t.marks[i] & MARK_UNSEEN != 0 || t.norm[i] == ' ' || t.norm[i] == '\n' || t.norm[i] == '\t' || t.norm[i] == CELL_END)
+        }
+        f.unseen = unseen
+        return f
+    }
+    // characters of the string, without those of the label before it
+    let first = if part.skip < t.number.len() { t.number[part.skip].to_u64() } else { 0 }
+    for g in gone {
+        if g.0 < g.1 {
+            f.spans.push((t.number[g.0].to_u64() - first, t.number[g.1 - 1].to_u64() + 1 - first))
+        }
+    }
+    f
+}
+
+/// Bytes that it holds.
+priv fn PiiPage.size(p: PiiPage) -> u64 {
+    let n: u64 = 0
+    for s in p.sheets {
+        n += s.t.size() + 32 * s.tokens.len() + 24 * s.labels.len()
+    }
+    n
+}

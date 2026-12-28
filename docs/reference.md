@@ -443,7 +443,7 @@ shows them as they are. It helps a person who checks a file and does not replace
 | `sure` | `high`, `medium` or `low`; those under `--sure` (`medium`) are only counted, in `less_sure` |
 | `why` | the form and the words beside it that speak for it, in words of pdfblood |
 | `in`, `page` | `page`, `field`, `note`, `bookmark`, `metadata`, `attachment`, `tags`, `link`, `script` or `other`; the page is `null` for what is on none |
-| `boxes`, `remove` | on a page: all of the value, and what the profile wants gone, a box (`x0, top, x1, bottom`) for each line |
+| `boxes`, `remove` | on a page: all of the value, and what the profile wants gone, a box (`x0, top, x1, bottom`) for each line; what lies in it for more than half belongs to it |
 | `object`, `path`, `remove` | elsewhere: the object, the keys down to the text, and which of its characters have to go, from and to |
 | `keeps` | what the profile lets stand, such as the last four digits |
 | `same_as` | the find whose name this repeats |

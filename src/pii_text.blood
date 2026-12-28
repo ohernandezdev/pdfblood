@@ -1,0 +1,501 @@
+// Text as the search for personal data reads it: one byte for each letter, digit or sign, plain ones for accents, odd blanks
+// and odd dashes, with the way back to where each stands. A page and a string of the file look the same from here on.
+//
+// Between words stands a blank; between parts of a line that are far apart, as cells are, a tab; between lines a line feed.
+// Letters set one by one in the boxes of a form are put together again (`MARK_COMB`).
+namespace pdfblood
+
+/// A letter that has no plain form, and any other sign that is not ASCII.
+pub const OTHER_LETTER: u8 = 0x80
+pub const OTHER_SIGN: u8 = 0x81
+
+pub const MARK_COMB: u8 = 1
+/// Nobody sees it.
+pub const MARK_UNSEEN: u8 = 2
+/// Its box says little about a line: the text is slanted.
+pub const MARK_SLANTED: u8 = 4
+
+/// A gap of this many heights of the line ends a cell. A blank is a quarter of it, and the widest ones of justified text are
+/// about one; the words of forms take the same measure for their labels.
+const CELL_GAP: f64 = 1.2
+/// Letters in the boxes of a form stand at most this many heights apart.
+const COMB_GAP: f64 = 3.0
+/// So many letters by themselves in a row are a comb.
+const COMB_LETTERS: u64 = 4
+
+@derive(Copy)
+pub struct SmallBox {
+    x0: f32
+    top: f32
+    x1: f32
+    bottom: f32
+}
+
+/// A part of a line without a wide gap: a cell, or a line of a column.
+@derive(Copy)
+pub struct PiiRun {
+    from: u32
+    to: u32
+    /// As its reader holds the page: along the line and down.
+    u0: f32
+    u1: f32
+    v0: f32
+    v1: f32
+    /// Which way it runs; only runs of one way are neighbours.
+    way: u8
+}
+
+pub struct PiiText {
+    norm: Vec<u8> = []
+    marks: Vec<u8> = []
+    /// Of each byte: where its character starts in `whole`, the text as it is.
+    spot: Vec<u32> = []
+    whole: Vec<u8> = []
+    /// On a page.
+    boxes: Vec<SmallBox> = []
+    /// In a string: which character it is.
+    number: Vec<u32> = []
+    runs: Vec<PiiRun> = []
+    /// The same page cell by cell (`by_cells`): of each byte, its place in the text by lines. Empty for that one.
+    home: Vec<u32> = []
+}
+
+/// Between two cells of a text by cells: nothing goes on over it.
+pub const CELL_END: u8 = 12
+
+/// Bytes that it holds.
+pub fn PiiText.size(t: PiiText) -> u64 {
+    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len() + 4 * t.home.len()
+}
+
+const NOWHERE: SmallBox = SmallBox { x0: 0.0, top: 0.0, x1: 0.0, bottom: 0.0 }
+
+priv fn PiiText.separate(mut t: PiiText, sign: u8, numbered: bool) {
+    t.norm.push(sign)
+    t.marks.push(0)
+    t.spot.push(t.whole.len().to_u32())
+    t.whole.push(if sign == '\n' { '\n' } else { ' ' })
+    if numbered {
+        t.number.push(std.u32.MAX)
+    } else {
+        t.boxes.push(NOWHERE)
+    }
+}
+
+/// The plain forms of one character that is not ASCII.
+priv fn plain_forms(c: u32, mut out: Vec<u8>) {
+    out.clear()
+    if c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0x1680 {
+        out.push(' ')
+        return
+    }
+    if c == 0x2028 || c == 0x2029 || c == 0x85 {
+        out.push('\n')
+        return
+    }
+    if c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff {
+        return
+    }
+    if c == 0xad || c >= 0x2010 && c <= 0x2015 || c == 0x2043 || c == 0x2212 || c == 0xfe58 || c == 0xfe63 || c == 0xff0d {
+        out.push('-')
+        return
+    }
+    if c >= 0x2018 && c <= 0x201b || c == 0x2032 {
+        out.push('\'')
+        return
+    }
+    if c >= 0x201c && c <= 0x201f || c == 0x2033 {
+        out.push('"')
+        return
+    }
+    // raised and lowered figures are notes and powers
+    if c == 0xb9 || c == 0xb2 || c == 0xb3 || c >= 0x2070 && c <= 0x209f {
+        out.push(OTHER_SIGN)
+        return
+    }
+    let parts: Vec<u32> = []
+    decompose(layout(), c, 0, mut parts)
+    for p in parts {
+        if p >= 0x300 && p < 0x370 {
+            continue
+        }
+        if p < 0x80 {
+            out.push(p.to_u8())
+        } else if p == 0xdf {
+            push_text(mut out, "ss")
+        } else if p == 0xd8 || p == 0xf8 {
+            out.push(if p == 0xd8 { 'O' } else { 'o' })
+        } else if p == 0x141 || p == 0x142 {
+            out.push(if p == 0x141 { 'L' } else { 'l' })
+        } else {
+            // signs lie between U+2000 and U+2E7F, and among the first letters of Latin-1
+            let sign = p >= 0x2000 && p < 0x2e80 || p < 0xc0 || p == 0xd7 || p == 0xf7 || p >= 0xe000 && p < 0xf900 || p == 0xfffd
+            out.push(if sign { OTHER_SIGN } else { OTHER_LETTER })
+        }
+    }
+}
+
+/// Adds the characters of a glyph, or of a string when `numbered`; `first` is the number of the first.
+priv fn PiiText.add(mut t: PiiText, text: [u8], box: SmallBox, marks: u8, numbered: bool, first: u32, mut held: Vec<u8>) -> u32 {
+    let i: u64 = 0
+    let number = first
+    while i < text.len() {
+        let b = text[i]
+        let at = t.whole.len().to_u32()
+        let end = i + 1
+        if b < 0x80 {
+            held.clear()
+            held.push(if b == '\r' || b == '\n' { '\n' } else if b < 32 || b == 127 { ' ' } else { b })
+        } else {
+            while end < text.len() && text[end] >= 0x80 && text[end] < 0xc0 {
+                end += 1
+            }
+            plain_forms(if end - i > 4 { 0xfffd } else { first_point(text[i..end]) }, mut held)
+        }
+        for k in i..end {
+            t.whole.push(text[k])
+        }
+        for p in held {
+            t.norm.push(p)
+            t.marks.push(marks)
+            t.spot.push(at)
+            if numbered {
+                t.number.push(number)
+            } else {
+                t.boxes.push(box)
+            }
+        }
+        number += 1
+        i = end
+    }
+    number
+}
+
+/// The code point of one character of UTF-8.
+priv fn first_point(c: [u8]) -> u32 {
+    let n = c.len()
+    let v: u32 = if n == 1 { 0xfffd } else if n == 2 { (c[0] & 31).to_u32() } else if n == 3 { (c[0] & 15).to_u32() } else { (c[0] & 7).to_u32() }
+    if n > 1 {
+        for k in 1..n {
+            v = (v << 6) | (c[k] & 63).to_u32()
+        }
+    }
+    v
+}
+
+priv fn PiiText.close_run(mut t: PiiText, from: u64, box: Box4, way: u8) {
+    if t.norm.len() > from {
+        t.runs.push(PiiRun { from: from.to_u32(), to: t.norm.len().to_u32(), u0: box.x0.to_f32(), u1: box.x1.to_f32(), v0: box.y0.to_f32(), v1: box.y1.to_f32(), way })
+    }
+}
+
+/// Whether a word only fills room: a line to write on, or the dots that lead to a figure.
+priv fn only_leads(t: [u8]) -> bool {
+    if t.len() < 3 {
+        return false
+    }
+    for b in t {
+        if b != '_' && b != '.' {
+            return false
+        }
+    }
+    true
+}
+
+/// How many words from `k` on are letters by themselves at the steps of a comb, and the smallest step.
+priv fn comb_length(words: WordList, order: [u32], k: u64, to: u64) -> (u64, f64) {
+    let least: f64 = 1000000.0
+    let n: u64 = 0
+    let last = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for i in k..to {
+        let w = words.words[order[i].to_u64()]
+        if w.count != 1 {
+            break
+        }
+        let box = upright_box(w)
+        if i > k {
+            if box.x0 - last.x1 > COMB_GAP * (box.y1 - box.y0) || box.x0 < last.x0 {
+                break
+            }
+            least = std.f64.min(least, 0.5 * (box.x0 + box.x1 - last.x0 - last.x1))
+        }
+        last = box
+        n += 1
+    }
+    (n, least)
+}
+
+/// The text of a page in the order of reading.
+pub fn page_pii_text(page: PageContent, rules: Rules) -> PiiText {
+    let t = PiiText {}
+    let settings = WordSettings {}
+    let words = extract_words(page.chars.view_of(), page.text.view_of(), settings, rules)
+    let lines = reading_lines(page, words, settings.y_tolerance, rules)
+    let order: [u32] = lines.order.view_of()
+    let pool: [u8] = page.text.view_of()
+    let held: Vec<u8> = []
+    for line in lines.lines {
+        if t.norm.len() > 0 {
+            t.separate('\n', false)
+        }
+        let from = t.norm.len()
+        let reach = Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        let begun = false
+        let way: u8 = 0
+        let comb_end = line.from
+        let step: f64 = 0.0
+        let last = reach
+        for k in line.from..line.to {
+            let w = words.words[order[k].to_u64()]
+            let box = upright_box(w)
+            way = w.direction
+            let height = std.f64.max(box.y1 - box.y0, 1.0)
+            if only_leads(words.text.view_of()[w.at..w.at + w.len]) {
+                // what comes after it belongs to what stands before it
+                last = box
+                reach.x1 = std.f64.max(reach.x1, box.x1)
+                continue
+            }
+            let inside = k < comb_end && k > line.from
+            if k >= comb_end {
+                let comb = comb_length(words, order, k, line.to)
+                if comb.0 >= COMB_LETTERS {
+                    comb_end = k + comb.0
+                    step = comb.1
+                }
+            }
+            if begun {
+                let gap = box.x0 - last.x1
+                if inside {
+                    // two boxes with more room between them than the others begin another part
+                    if 0.5 * (box.x0 + box.x1 - last.x0 - last.x1) > 1.6 * step {
+                        t.separate(' ', false)
+                    }
+                } else if gap > CELL_GAP * height || gap < 0.0 - 2.0 * height {
+                    t.close_run(from, reach, way)
+                    t.separate('\t', false)
+                    from = t.norm.len()
+                    begun = false
+                } else {
+                    t.separate(' ', false)
+                }
+            }
+            if !begun {
+                reach = box
+                begun = true
+            }
+            reach.x0 = std.f64.min(reach.x0, box.x0)
+            reach.x1 = std.f64.max(reach.x1, box.x1)
+            reach.y0 = std.f64.min(reach.y0, box.y0)
+            reach.y1 = std.f64.max(reach.y1, box.y1)
+            last = box
+            for m in w.first..w.first + w.count {
+                let c = page.chars[words.members[m].to_u64()]
+                let marks: u8 = (if k < comb_end { MARK_COMB } else { 0 }) | (if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 { MARK_UNSEEN } else { 0 }) | (if c.direction == 4 { MARK_SLANTED } else { 0 })
+                let _ = t.add(pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()], SmallBox { x0: c.x0.to_f32(), top: c.top.to_f32(), x1: c.x1.to_f32(), bottom: c.bottom.to_f32() }, marks, false, 0, mut held)
+            }
+        }
+        t.close_run(from, reach, way)
+    }
+    t
+}
+
+/// A string as such a text; each of its lines is a run.
+pub fn string_pii_text(text: [u8]) -> PiiText {
+    let t = PiiText {}
+    let held: Vec<u8> = []
+    let _ = t.add(text, NOWHERE, 0, true, 0, mut held)
+    let from: u64 = 0
+    let line: f64 = 0.0
+    for i in 0..t.norm.len() + 1 {
+        if i == t.norm.len() || t.norm[i] == '\n' {
+            if i > from {
+                t.runs.push(PiiRun { from: from.to_u32(), to: i.to_u32(), u0: 0.0, u1: 1.0, v0: line.to_f32(), v1: (line + 1.0).to_f32(), way: 9 })
+            }
+            from = i + 1
+            line += 2.0
+        }
+    }
+    t
+}
+
+/// The text from `from` to `to` as it is, with one blank for each gap.
+pub fn PiiText.value(t: PiiText, from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    let blank = false
+    let last = std.u32.MAX
+    for i in from..to {
+        let b = t.norm[i]
+        if b == ' ' || b == '\n' || b == '\t' || b == CELL_END {
+            blank = true
+            continue
+        }
+        // several plain letters can stand for one character
+        let k = t.spot[i]
+        if k == last {
+            continue
+        }
+        last = k
+        if blank && out.len() > 0 {
+            out.push(' ')
+        }
+        blank = false
+        let end = k.to_u64() + 1
+        while end < t.whole.len() && t.whole[end] >= 0x80 && t.whole[end] < 0xc0 {
+            end += 1
+        }
+        for p in k.to_u64()..end {
+            out.push(t.whole[p])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The boxes of the characters from `from` to `to`: one for each part of a line, and one for each character of slanted text.
+pub fn PiiText.areas(t: PiiText, from: u64, to: u64, mut out: Vec<Box4>) {
+    let open = false
+    for i in from..to {
+        let b = t.norm[i]
+        if t.boxes[i].x1 == 0.0 && t.boxes[i].x0 == 0.0 && t.boxes[i].bottom == 0.0 {
+            // a gap between cells or lines: something else may stand there
+            if b != ' ' {
+                open = false
+            }
+            continue
+        }
+        let c = t.boxes[i]
+        let box = Box4 { x0: c.x0.to_f64(), y0: c.top.to_f64(), x1: c.x1.to_f64(), y1: c.bottom.to_f64() }
+        let n = out.len()
+        if open && t.marks[i] & (MARK_SLANTED | MARK_COMB) == 0 {
+            out[n - 1] = Box4 { x0: std.f64.min(out[n - 1].x0, box.x0), y0: std.f64.min(out[n - 1].y0, box.y0), x1: std.f64.max(out[n - 1].x1, box.x1), y1: std.f64.max(out[n - 1].y1, box.y1) }
+        } else {
+            out.push(box)
+            open = true
+        }
+    }
+}
+
+/// The run that holds a place; `runs` are in the order of the text.
+pub fn PiiText.run_at(t: PiiText, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.runs.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if t.runs[middle].from.to_u64() <= at {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Whether the blank at a place is wider than those between words, as between two cells whose words nearly touch. Words stand
+/// a quarter of the height of a line apart, half of it in a typewriter face, and cells at least about the whole of it.
+pub fn PiiText.is_wide(t: PiiText, i: u64) -> bool {
+    if t.boxes.len() == 0 || i == 0 || i + 1 >= t.boxes.len() || t.norm[i] != ' ' {
+        return false
+    }
+    let a = t.boxes[i - 1]
+    let b = t.boxes[i + 1]
+    let height = a.bottom - a.top
+    let along = b.x0 - a.x1
+    let down = b.top - a.bottom
+    // lines that run up or down have their gaps the other way
+    std.f32.max(along, down) > 0.72 * height
+}
+
+/// Where a character begins and ends along its line, as the reader holds the page.
+pub fn PiiText.along(t: PiiText, i: u64, way: u8) -> (f32, f32) {
+    if i >= t.boxes.len() {
+        return (0.0, 0.0)
+    }
+    let b = t.boxes[i]
+    if way == 1 {
+        (0.0 - b.bottom, 0.0 - b.top)
+    } else if way == 2 {
+        (0.0 - b.x1, 0.0 - b.x0)
+    } else if way == 3 {
+        (b.top, b.bottom)
+    } else {
+        (b.x0, b.x1)
+    }
+}
+
+/// Lines of a cell are at most this many heights apart, and rows of a table more: the frame and the room inside it lie between.
+const LINE_GAP: f32 = 0.5
+
+/// The same text with the lines of each cell one after another, where a line goes on in the one under it and not in the cell
+/// beside it. A paragraph is a cell as well.
+pub fn PiiText.by_cells(t: PiiText) -> PiiText {
+    let n = t.runs.len()
+    let order: Vec<u32> = []
+    for i in 0..n {
+        order.push(i.to_u32())
+    }
+    order.sort_by { a, b =>
+        let p = t.runs[a.to_u64()].v0
+        let q = t.runs[b.to_u64()].v0
+        if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { a.cmp(b) }
+    }
+    // for each run the one that goes on under it, and whether it is one itself
+    let below: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let above: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let steps: u64 = 2_000_000
+    for i in 0..n {
+        let index = order[i].to_u64()
+        let r = t.runs[index]
+        let height = r.v1 - r.v0
+        let k = i + 1
+        while k < n && steps > 0 {
+            steps -= 1
+            let other = order[k].to_u64()
+            let s = t.runs[other]
+            k += 1
+            if s.v0 > r.v1 + LINE_GAP * height {
+                break
+            }
+            if s.way != r.way || s.u0 >= r.u1 || s.u1 <= r.u0 || s.v0 < r.v0 + 0.5 * height {
+                continue
+            }
+            let tall = s.v1 - s.v0
+            let level = std.f32.abs(s.u0 - r.u0) < 0.6 * height || std.f32.abs(s.u0 + s.u1 - r.u0 - r.u1) < 1.2 * height || std.f32.abs(s.u1 - r.u1) < 0.6 * height
+            if level && tall < 1.3 * height && height < 1.3 * tall && above[other] == std.u32.MAX {
+                below[index] = other.to_u32()
+                above[other] = index.to_u32()
+            }
+            break
+        }
+    }
+    let out = PiiText { whole: t.whole.clone() }
+    for first in 0..n {
+        if above[first] != std.u32.MAX {
+            continue
+        }
+        let at = first
+        loop (lines: u64 = 0) {
+            let r = t.runs[at]
+            let from = out.norm.len()
+            for i in r.from.to_u64()..r.to.to_u64() {
+                out.norm.push(t.norm[i])
+                out.marks.push(t.marks[i])
+                out.spot.push(t.spot[i])
+                out.boxes.push(t.boxes[i])
+                out.home.push(i.to_u32())
+            }
+            out.runs.push(PiiRun { from: from.to_u32(), to: out.norm.len().to_u32(), u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way })
+            let next = below[at]
+            out.norm.push(if next == std.u32.MAX { CELL_END } else { '\n' })
+            out.marks.push(0)
+            out.spot.push(if r.to.to_u64() < t.spot.len() { t.spot[r.to.to_u64()] } else { t.whole.len().to_u32() })
+            out.boxes.push(NOWHERE)
+            out.home.push(std.u32.MAX)
+            if next == std.u32.MAX {
+                break
+            }
+            at = next.to_u64()
+            continue(lines + 1)
+        }
+    }
+    out
+}

@@ -1,0 +1,1422 @@
+// The search through one text. First every label is followed: what stands after it, under it and further down its column is
+// read as what the label says. Then the forms that speak for themselves are looked for everywhere. Where two finds lie over
+// one another the surer one counts, and of two as sure the one with a check digit.
+namespace pdfblood
+
+// What speaks for a find, as bits.
+pub const HOW_FORM: u16 = 1
+pub const HOW_CHECK: u16 = 2
+/// The check digit is wrong.
+pub const HOW_WRONG: u16 = 4
+pub const HOW_AFTER: u16 = 8
+pub const HOW_UNDER: u16 = 16
+pub const HOW_NEAR: u16 = 32
+/// The label stands after it.
+pub const HOW_BEFORE: u16 = 64
+pub const HOW_SIGNED: u16 = 128
+pub const HOW_SAME: u16 = 256
+pub const HOW_GIVEN: u16 = 512
+
+pub const NO_PHRASE: u32 = 0xffffffff
+
+@derive(Copy)
+pub struct PiiHit {
+    from: u32
+    to: u32
+    kind: u8
+    sure: u8
+    how: u16
+    phrase: u32
+    /// Found in the text by cells.
+    cells: bool = false
+}
+
+/// A text with its words and labels.
+pub struct PiiSheet {
+    t: PiiText
+    tokens: Vec<PiiToken>
+    labels: Vec<PiiLabel>
+    /// The runs from the top down.
+    rows: Vec<u32>
+    /// Runs that may still be looked at for what stands under what.
+    steps: u64
+}
+
+/// For one page: far above what a form with a thousand cells needs, and some hundredths of a second.
+pub const SHEET_STEPS: u64 = 5_000_000
+/// A label and its value are at most this many signs apart; in a string of the file, where tags can stand between them, more.
+const LABEL_REACH: u64 = 48
+const STRING_REACH: u64 = 160
+/// Rows of a column that are followed under its head.
+const COLUMN_ROWS: u64 = 1000
+
+pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
+    let tokens = pii_tokens(t)
+    let labels = x.labels(t, tokens)
+    let rows: Vec<u32> = []
+    if t.boxes.len() > 0 {
+        for i in 0..t.runs.len() {
+            rows.push(i.to_u32())
+        }
+        rows.sort_by { a, b =>
+            let p = t.runs[a.to_u64()].v0
+            let q = t.runs[b.to_u64()].v0
+            if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { a.cmp(b) }
+        }
+    }
+    PiiSheet { t, tokens, labels, rows, steps }
+}
+
+/// The first word that begins at a place or after it.
+pub fn PiiSheet.token_at(s: PiiSheet, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = s.tokens.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.tokens[middle].from.to_u64() < at {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Whether a label of more than a common word begins with word `k`.
+pub fn PiiSheet.begins_label(s: PiiSheet, k: u64) -> bool {
+    if k >= s.tokens.len() {
+        return false
+    }
+    let at = s.tokens[k].from
+    let low: u64 = 0
+    let high = s.labels.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.labels[middle].from < at {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low < s.labels.len() && s.labels[low].from == at && (s.labels[low].strength == LABEL_STRONG && s.labels[low].to - at > 2 || s.t.byte_at(s.labels[low].to.to_u64()) == ':')
+}
+
+/// Where the value after a label begins, and what stands between them.
+@derive(Copy)
+pub struct AfterLabel {
+    at: u64
+    colon: bool
+    cell: bool
+    line: bool
+}
+
+const FILLER_WORDS: [str; 27] = ["is", "was", "are", "were", "no", "number", "id", "the", "of", "and", "on", "at", "mm", "dd", "yyyy", "yy", "mmddyyyy", "month", "day", "year", "digits", "optional", "required", "if", "any", "as", "code"]
+
+/// Steps over what may stand between a label and its value.
+priv fn PiiSheet.after(s: PiiSheet, to: u64) -> Option<AfterLabel> {
+    let i = to
+    let out = AfterLabel { at: 0, colon: false, cell: false, line: false }
+    let n = s.t.norm.len()
+    let words: u64 = 0
+    let reach = if s.rows.len() > 0 { LABEL_REACH } else { STRING_REACH }
+    while i < n && i < to + reach {
+        let b = s.t.norm[i]
+        if b == ':' || b == '#' || b == '=' {
+            out.colon = true
+        } else if b == '\t' {
+            out.cell = true
+        } else if b == CELL_END {
+            return .None
+        } else if b == '\n' {
+            if out.line {
+                return .None
+            }
+            out.line = true
+        } else if b == '(' {
+            // "(mm/dd/yyyy)" is passed over, "(212) 555-0134" is not
+            let end = i + 1
+            while end < n && end < i + 40 && s.t.norm[end] != ')' && s.t.norm[end] != '\t' {
+                end += 1
+            }
+            if end >= n || s.t.norm[end] != ')' || is_digit(s.t.byte_at(i + 1)) {
+                out.at = i
+                return .Some(out)
+            }
+            i = end
+        } else if b == '+' {
+            out.at = i
+            return .Some(out)
+        } else if is_letter_or_digit(b) || b == OTHER_LETTER {
+            let k = s.token_at(i)
+            if words < 4 && k < s.tokens.len() && s.tokens[k].from.to_u64() == i && s.tokens[k].form & TOKEN_DIGITS == 0 && is_one_of(s.tokens[k].hash, FILLER_WORDS) {
+                words += 1
+                i = s.tokens[k].to.to_u64()
+                continue
+            }
+            out.at = i
+            return .Some(out)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The nearest run under a part of a line, at most `reach` lower, that lies between two sides; and where in it the words
+/// between them begin: the start of the cell, and that of its first word that reaches under the label.
+priv fn PiiSheet.under(mut s: PiiSheet, run: PiiRun, u0: f32, u1: f32, reach: f32) -> Option<(u64, u64)> {
+    let height = std.f32.max(run.v1 - run.v0, 1.0)
+    let from = run.v0 + 0.6 * height
+    let low: u64 = 0
+    let high = s.rows.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.t.runs[s.rows[middle].to_u64()].v0 < from {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    while low < s.rows.len() && s.steps > 0 {
+        s.steps -= 1
+        let index = s.rows[low].to_u64()
+        let r = s.t.runs[index]
+        low += 1
+        if r.v0 > run.v1 + reach {
+            break
+        }
+        if r.way != run.way || r.u1 <= u0 || r.u0 >= u1 {
+            continue
+        }
+        if r.u0 >= u0 - height {
+            return .Some((r.from.to_u64(), r.from.to_u64()))
+        }
+        // a wider run: the first word of it that reaches under the label, and the cell that the word is in
+        let i = r.from.to_u64()
+        let end = r.to.to_u64()
+        let begin = i
+        let cell = i
+        while i < end {
+            if s.t.norm[i] == ' ' {
+                begin = i + 1
+                cell = if s.t.is_wide(i) { i + 1 } else { cell }
+            } else if s.t.along(i, r.way).1 > u0 + 0.2 * height {
+                return .Some((cell, begin))
+            }
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn hit(from: u64, to: u64, kind: u8, sure: u8, how: u16) -> Option<PiiHit> {
+    .Some(PiiHit { from: from.to_u32(), to: to.to_u32(), kind, sure, how, phrase: NO_PHRASE })
+}
+
+/// Letters and digits alone, in capitals.
+priv fn PiiText.packed(t: PiiText, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..to {
+        let b = t.norm[i]
+        if is_letter_or_digit(b) {
+            out.push(if b >= 'a' && b <= 'z' { b - 32 } else { b })
+        }
+    }
+    out
+}
+
+/// A telephone number that begins at a digit, `(` or `+`: its end. `labelled` ones can do without signs or an area code.
+/// The second value says how plain its form is.
+priv fn PiiText.phone(t: PiiText, at: u64, labelled: bool) -> Option<(u64, u8)> {
+    let i = at
+    let plus = t.byte_at(i) == '+'
+    if plus {
+        i += 1
+    }
+    let open = t.byte_at(i) == '('
+    if open {
+        i += 1
+    }
+    if !is_digit(t.byte_at(i)) {
+        return .None
+    }
+    let g = t.digits(i, if labelled { SEP_LINE } else { SEP_PAREN })
+    let first: u64 = 0
+    if g.len(0) == 1 && t.norm[i] == '1' && !open && g.n > 1 {
+        first = 1
+    }
+    let d = Digits { n: g.n - first, from: [0u32; 8], to: [0u32; 8], sep: [0u8; 8] }
+    for k in first..g.n {
+        d.from[k - first] = g.from[k]
+        d.to[k - first] = g.to[k]
+        d.sep[k - first] = g.sep[k]
+    }
+    let widest = if labelled { SEP_LINE } else { SEP_PAREN }
+    let end: u64 = 0
+    let sure = SURE_MEDIUM
+    if d.are([3, 3, 4], widest) {
+        // neither area nor exchange begins with 0 or 1
+        if t.norm[d.from[0].to_u64()] < '2' || t.norm[d.from[1].to_u64()] < '2' {
+            return .None
+        }
+        end = d.to[2].to_u64()
+        let signs = d.sep[1] == SEP_PAREN || d.sep[1] >= SEP_DASH && d.sep[1] <= SEP_DOT && same_sign(d.sep[1], d.sep[2])
+        sure = if open || first == 1 && signs || plus { SURE_HIGH } else if signs { SURE_MEDIUM } else { SURE_LOW }
+    } else if plus && g.n >= 2 {
+        // another country: 8 to 15 digits
+        let count: u64 = 0
+        for k in 0..g.n {
+            if count + g.len(k) > 15 || g.sep[k] > SEP_PAREN {
+                break
+            }
+            count += g.len(k)
+            end = g.to[k].to_u64()
+        }
+        if count < 8 {
+            return .None
+        }
+    } else if labelled && d.are([3, 4], SEP_DOT) && t.norm[d.from[0].to_u64()] >= '2' {
+        end = d.to[1].to_u64()
+    } else if labelled && (d.len(0) == 10 && t.norm[d.from[0].to_u64()] >= '2' || first == 0 && d.len(0) == 11 && t.norm[i] == '1') {
+        end = d.to[0].to_u64()
+    } else if labelled && d.are([3, 7], SEP_PAREN) || labelled && d.are([6, 4], SEP_DASH) {
+        end = d.to[1].to_u64()
+    } else {
+        return .None
+    }
+    if !t.clear_after(end) && t.byte_at(end) != 'x' && t.byte_at(end) != 'e' {
+        return .None
+    }
+    // an extension
+    let e = end
+    while t.byte_at(e) == ' ' || t.byte_at(e) == ',' || t.byte_at(e) == '\n' {
+        e += 1
+    }
+    let word: u64 = if t.byte_at(e) == 'x' || t.byte_at(e) == 'X' { 1 } else if (t.byte_at(e) | 32) == 'e' && t.byte_at(e + 1) == 'x' && t.byte_at(e + 2) == 't' { 3 } else { 0 }
+    if word > 0 {
+        e += word
+        while t.byte_at(e) == ' ' || t.byte_at(e) == '.' || t.byte_at(e) == ':' || t.byte_at(e) == '\n' {
+            e += 1
+        }
+        let n: u64 = 0
+        while is_digit(t.byte_at(e + n)) {
+            n += 1
+        }
+        if n >= 1 && n <= 6 {
+            end = e + n
+        }
+    }
+    .Some((end, sure))
+}
+
+/// A number for a foreigner of the US: `A` and seven to nine digits, or a receipt of three letters and ten digits.
+priv fn PiiText.immigration(t: PiiText, at: u64, labelled: bool) -> Option<u64> {
+    let i = at
+    let letter = t.byte_at(i) == 'A' && !is_letter_or_digit(t.byte_at(i + 1)) || t.byte_at(i) == 'A' && is_digit(t.byte_at(i + 1))
+    if letter {
+        i += 1
+        while i < at + 4 && (t.byte_at(i) == ' ' || t.byte_at(i) == '-' || t.byte_at(i) == '#') {
+            i += 1
+        }
+    }
+    if (letter || labelled) && is_digit(t.byte_at(i)) {
+        let g = t.digits(i, if labelled { SEP_TAB } else { SEP_DASH })
+        let end: u64 = 0
+        let count: u64 = 0
+        if g.len(0) >= 7 {
+            count = g.len(0)
+            end = g.to[0].to_u64()
+        } else if g.are([3, 3, 3], SEP_TAB) || g.are([2, 3, 3], SEP_TAB) {
+            count = 9
+            end = g.to[2].to_u64()
+        }
+        if (count >= 7 && count <= 9 || labelled && !letter && (count == 12 || count == 10)) && (labelled || count >= 8) && t.clear_after(end) {
+            return .Some(end)
+        }
+        return .None
+    }
+    // EAC, WAC, LIN, SRC, NBC, MSC, IOE, YSC and ten digits
+    let b = t.byte_at(at)
+    if b == 'E' || b == 'W' || b == 'L' || b == 'S' || b == 'N' || b == 'M' || b == 'I' || b == 'Y' {
+        let codes: [str; 8] = ["EAC", "WAC", "LIN", "SRC", "NBC", "MSC", "IOE", "YSC"]
+        for code in codes {
+            if t.byte_at(at + 1) == code.byte(1) && t.byte_at(at + 2) == code.byte(2) && b == code.byte(0) {
+                let g = t.digits(at + 3 + (if t.byte_at(at + 3) == '-' || t.byte_at(at + 3) == ' ' { 1 } else { 0 }), SEP_DASH)
+                let count: u64 = 0
+                for k in 0..g.n {
+                    count += g.len(k)
+                    if count == 10 && t.clear_after(g.to[k].to_u64()) {
+                        return .Some(g.to[k].to_u64())
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Letters and digits of a plate: up to eight, in at most three pieces, a digit among them.
+priv fn PiiText.plate(t: PiiText, at: u64) -> u64 {
+    let i = at
+    let count: u64 = 0
+    let digits: u64 = 0
+    let end: u64 = 0
+    for _ in 0u64..3 {
+        let from = i
+        while is_digit(t.byte_at(i)) || t.byte_at(i) >= 'A' && t.byte_at(i) <= 'Z' {
+            digits += if is_digit(t.norm[i]) { 1 } else { 0 }
+            i += 1
+        }
+        if i == from || is_letter_or_digit(t.byte_at(i)) || count + i - from > 8 {
+            break
+        }
+        count += i - from
+        if digits > 0 {
+            end = i
+        }
+        if (t.byte_at(i) == ' ' || t.byte_at(i) == '-' || t.byte_at(i) == '\n') && is_letter_or_digit(t.byte_at(i + 1)) {
+            i += 1
+        } else if t.byte_at(i) == '-' && t.byte_at(i + 1) == '\n' {
+            i += 2
+        } else {
+            break
+        }
+    }
+    if count >= 4 && digits > 0 { end } else { 0 }
+}
+
+/// Whether three full stops or more divide it: an address on a net, or the number of a section.
+priv fn PiiText.has_dots(t: PiiText, from: u64, to: u64) -> bool {
+    let n: u64 = 0
+    for i in from..to {
+        n += if t.norm[i] == '.' { 1 } else { 0 }
+    }
+    n >= 3
+}
+
+/// Reads at a place what a label says is there.
+pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
+    let t: PiiText = s.t
+    let kind = l.kind
+    let clear = way.colon || way.cell || way.line || s.says_number(l)
+    if kind <= PII_EIN || kind == LABEL_TAX {
+        if !is_digit(t.byte_at(at)) {
+            return .None
+        }
+        let g = t.digits(at, SEP_LINE)
+        let long: u64 = if g.len(0) == 9 { 1 } else if g.are([3, 2, 4], SEP_LINE) { 3 } else if g.are([2, 7], SEP_LINE) { 2 } else { 0 }
+        // nine boxes of a form with a digit in each
+        let end: u64 = if long > 0 { g.to[long - 1].to_u64() } else { 0 }
+        if long == 0 || !t.clear_after(end) {
+            return .None
+        }
+        let d = t.figures(at, end)
+        if long == 2 || kind == PII_EIN && long == 1 {
+            return if is_ein(d.view_of()) { hit(at, end, PII_EIN, SURE_HIGH, 0) } else { hit(at, end, PII_EIN, SURE_MEDIUM, 0) }
+        }
+        let .Some(found) = ssn_kind(d.view_of()) else { return .None }
+        return hit(at, end, found, SURE_HIGH, 0)
+    }
+    if kind == PII_CARD {
+        let g = t.digits(at, SEP_LINE)
+        let n = card_groups(g, SEP_LINE)
+        if n == 0 || !t.clear_after(g.to[n - 1].to_u64()) {
+            return .None
+        }
+        let end = g.to[n - 1].to_u64()
+        let d = t.figures(at, end)
+        if is_card(d.view_of()) {
+            return hit(at, end, PII_CARD, SURE_HIGH, HOW_CHECK)
+        }
+        return if clear && d.len() >= 13 && d.len() <= 19 && l.strength == LABEL_STRONG { hit(at, end, PII_CARD, SURE_MEDIUM, HOW_WRONG) } else { .None }
+    }
+    if kind == PII_ROUTING || kind == PII_NPI {
+        if !is_digit(t.byte_at(at)) {
+            return .None
+        }
+        let g = t.digits(at, SEP_DASH)
+        let want: u64 = if kind == PII_NPI { 10 } else { 9 }
+        let count: u64 = 0
+        for k in 0..g.n {
+            count += g.len(k)
+            if k < 4 && count == want && t.clear_after(g.to[k].to_u64()) {
+                let end = g.to[k].to_u64()
+                let d = t.figures(at, end)
+                let right = if kind == PII_NPI { is_npi(d.view_of()) } else { is_routing(d.view_of()) }
+                return hit(at, end, kind, if right { SURE_HIGH } else { SURE_MEDIUM }, if right { HOW_CHECK } else { HOW_WRONG })
+            }
+        }
+        return .None
+    }
+    if kind == PII_DEA {
+        let end = t.id_end(at, IdForm { least: 9, most: 9, digits: 7 })
+        if end == 0 {
+            return .None
+        }
+        let p = t.packed(at, end)
+        return if !has_dea_form(p.view_of()) { .None } else if is_dea(p.view_of()) { hit(at, end, kind, SURE_HIGH, HOW_CHECK) } else { hit(at, end, kind, SURE_MEDIUM, HOW_WRONG) }
+    }
+    if kind == PII_MEDICARE {
+        let end = t.id_end(at, IdForm { least: 9, most: 12, digits: 5 })
+        if end == 0 {
+            return .None
+        }
+        if t.has_dots(at, end) {
+            return .None
+        }
+        let p = t.packed(at, end)
+        // until 2018 it was the Social Security number with a letter
+        let old = p.len() >= 10 && p.len() <= 12 && !is_digit(p[9]) && ssn_kind(t.figures(at, end).view_of()[0..std.num.min(9, t.figures(at, end).len())]) is .Some(_)
+        return if is_mbi(p.view_of()) { hit(at, end, kind, SURE_HIGH, HOW_FORM) } else if old || clear { hit(at, end, kind, SURE_MEDIUM, 0) } else { .None }
+    }
+    if kind == PII_GREEN_CARD {
+        if t.immigration(at, true) is .Some(end) {
+            return if l.strength == LABEL_STRONG || !is_digit(t.byte_at(at)) { hit(at, end, kind, SURE_HIGH, HOW_FORM) } else { .None }
+        }
+        return .None
+    }
+    if kind == PII_VIN {
+        let end = t.id_end(at, IdForm { least: 11, most: 17, digits: 4 })
+        if end == 0 {
+            return .None
+        }
+        let right = vin_check(t.packed(at, end).view_of()).1
+        return hit(at, end, kind, if right { SURE_HIGH } else { SURE_MEDIUM }, if right { HOW_CHECK } else { HOW_WRONG })
+    }
+    if kind == PII_PLATE {
+        let end = t.plate(at)
+        return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
+    }
+    if kind == PII_IBAN {
+        let end = t.id_end(at, IdForm { least: 15, most: 34, digits: 8 })
+        return if end > 0 { hit(at, end, kind, if is_iban(t.packed(at, end).view_of()) { SURE_HIGH } else { SURE_MEDIUM }, if is_iban(t.packed(at, end).view_of()) { HOW_CHECK } else { HOW_WRONG }) } else { .None }
+    }
+    if kind == PII_BIRTH || kind == PII_DATE {
+        let .Some(d) = x.date(t, at, true) else { return .None }
+        if l.strength == LABEL_WEAK {
+            return .None
+        }
+        return hit(at, d.to, kind, SURE_HIGH, 0)
+    }
+    if kind == PII_AGE {
+        let g = t.digits(at, SEP_NONE)
+        if g.len(0) < 2 || g.len(0) > 3 || !t.clear_after(g.to[0].to_u64()) {
+            return .None
+        }
+        let years: u64 = 0
+        for v in t.figures(at, g.to[0].to_u64()) {
+            years = 10 * years + v.to_u64()
+        }
+        return if years > 89 && years <= 125 { hit(at, g.to[0].to_u64(), kind, SURE_HIGH, 0) } else { .None }
+    }
+    if kind == PII_PHONE || kind == PII_FAX {
+        let short = l.to - l.from <= 2
+        if short && (way.cell || way.line) && !way.colon {
+            return .None
+        }
+        let .Some(found) = t.phone(at, clear || !short) else { return .None }
+        return hit(at, found.0, kind, SURE_HIGH, 0)
+    }
+    if kind == PII_ADDRESS {
+        let k = s.token_at(at)
+        if !clear || k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
+            return .None
+        }
+        if s.address_after(x, k) is .Some(last) {
+            return hit(at, s.tokens[last].to.to_u64(), kind, if l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
+        }
+        return .None
+    }
+    if kind == PII_NAME || kind == PII_MINOR {
+        return s.read_name(x, l, way, at)
+    }
+    // numbers of which each office has its own form
+    let form = if kind == PII_ACCOUNT { IdForm { least: 5, most: 34, digits: 4 } } else if kind == PII_MEDICAID { IdForm { least: 6, most: 20, digits: 5 } } else if kind == PII_HEALTH_PLAN { IdForm { least: 5, most: 25, digits: 3 } } else if kind == PII_MRN { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_LICENSE { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_DRIVER { IdForm { least: 5, most: 20, digits: 3 } } else if kind == PII_PASSPORT { IdForm { least: 6, most: 9, digits: 6 } } else if kind == PII_VISA { IdForm { least: 8, most: 12, digits: 6 } } else if kind == PII_DEVICE { IdForm { least: 5, most: 60, digits: 3 } } else { return .None }
+    let end = t.id_end(at, form)
+    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon {
+        return .None
+    }
+    if t.has_dots(at, end) {
+        return .None
+    }
+    if t.phone(at, false) is .Some(p) && p.1 >= SURE_MEDIUM {
+        return .None
+    }
+    // a year, a sum of money or a date is none
+    let dashed = kind == PII_MRN && clear && t.norm[at + 2] == '-' && t.figures(at, end).len() == 6
+    if !dashed && x.date(t, at, false) is .Some(d) && d.to >= end || t.byte_at(end) == ',' && is_digit(t.byte_at(end + 1)) || t.byte_at(end) == '.' && is_digit(t.byte_at(end + 1)) {
+        return .None
+    }
+    hit(at, end, kind, if clear && l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
+}
+
+priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
+    let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
+    let k = s.token_at(at)
+    if k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
+        return .None
+    }
+    let named = phrase.contains("name") && l.strength == LABEL_STRONG
+    let title = phrase_is_one_of(phrase, TITLE_PHRASES)
+    if title {
+        if way.cell || way.line || way.colon {
+            return .None
+        }
+        let own = s.token_at(l.from.to_u64())
+        let written = s.tokens[own].form & TOKEN_CAPITAL != 0
+        // MS COCO and MS Office: in capitals a title has its full stop
+        if s.tokens[own].form & TOKEN_ALL_CAPITALS != 0 && s.t.byte_at(l.to.to_u64()) != '.' {
+            return .None
+        }
+        // the word for a street, and a title in a row of capitals of another kind
+        if !written || phrase == "dr" && s.is_drive(own) {
+            return .None
+        }
+    } else if !(way.colon || way.cell || way.line) && !named {
+        if l.strength == LABEL_WEAK {
+            return .None
+        }
+    }
+    if !way.colon && phrase_is_one_of(phrase, PROSE_PHRASES) {
+        return .None
+    }
+    // further words of the title: "Dear Dr. Roe", "Attorney: Mr. John Doe"
+    let first = k
+    while first + 1 < s.tokens.len() && x.titles.contains(s.tokens[first].hash) && s.tokens[first].form & TOKEN_CAPITAL != 0 && s.gap(first) == 0 {
+        first += 1
+    }
+    let titled = title || first > k
+    if !titled && s.begins_label(first) {
+        return .None
+    }
+    let trusted = named && (way.colon || way.cell || way.line) || titled || way.colon && l.strength == LABEL_STRONG
+    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES)
+    let .Some(last) = s.name(x, first, NameForm { strict: !trusted, single, comma: !titled }) else { return .None }
+    let from = s.tokens[first].from.to_u64()
+    let to = s.tokens[last].to.to_u64()
+    // where little speaks for it, the name is all that its line or cell says
+    if !trusted {
+        let run = s.t.runs[s.t.run_at(from)]
+        let rest = if last + 1 < s.tokens.len() { s.tokens[last + 1].from } else { std.u32.MAX }
+        let after = s.t.byte_at(if s.t.byte_at(to) == '.' && s.t.byte_at(to + 1) == ',' { to + 1 } else { to })
+        if rest < run.to && after != ',' && after != '(' && after != ';' && !s.begins_label(last + 1) {
+            return .None
+        }
+    }
+    hit(from, to, l.kind, if trusted && !title && phrase != "author" { SURE_HIGH } else { SURE_MEDIUM }, 0)
+}
+
+/// Whether a line of a column begins a value of its own, where the rows of a table stand as close as lines.
+priv fn PiiSheet.begins_value(s: PiiSheet, run: u64, kind: u8) -> bool {
+    let r = s.t.runs[run]
+    let above = s.t.runs[run - 1]
+    // a line that is about as long as the one before it is another value
+    let own = (r.to - r.from).to_i64()
+    let other = (above.to - above.from).to_i64()
+    kind != PII_ADDRESS && std.i64.abs(own - other) <= 3 && !(s.t.norm[above.to.to_u64() - 1] == '-')
+}
+
+/// Whether the groups of a card are written alike and by themselves, and are not four numbers of a table.
+priv fn PiiSheet.is_one_row(s: PiiSheet, k: u64, g: Digits, n: u64) -> bool {
+    if n == 1 {
+        return true
+    }
+    let lines: u64 = 0
+    let sign: u8 = 0
+    for i in 1..n {
+        if g.sep[i] == SEP_LINE || g.sep[i] == SEP_BROKEN {
+            lines += 1
+        } else if sign == 0 {
+            sign = g.sep[i]
+        } else if g.sep[i] != sign {
+            return false
+        }
+    }
+    let before = k > 0 && s.tokens[k - 1].form & TOKEN_LETTERS == 0 && s.tokens[k].from - s.tokens[k - 1].to <= 2 && s.t.norm[s.tokens[k].from.to_u64() - 1] == ' '
+    let after = g.n > n && g.sep[n] != SEP_NONE && g.sep[n] < SEP_TAB
+    lines <= 1 && sign >= SEP_BLANK && sign <= SEP_DOT && !before && !after
+}
+
+/// A column whose last row is at the foot of a page: it can go on at the top of the next one.
+@derive(Copy)
+pub struct OpenColumn {
+    label: PiiLabel
+    u0: f32
+    u1: f32
+    height: f32
+    /// The label is the last of its page, and its value the first of the next one.
+    cut: bool = false
+}
+
+/// Follows every label. `open` are the columns of the page before; it gets those of this one.
+priv fn PiiSheet.follow_labels(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>, mut open: Vec<OpenColumn>) {
+    let columns: Vec<OpenColumn> = []
+    if s.t.runs.len() > 0 && s.rows.len() > 0 {
+        let top = s.t.runs[s.rows[0].to_u64()]
+        for c in open {
+            if c.cut {
+                let way = AfterLabel { at: 0, colon: true, cell: false, line: true }
+                if s.read(x, c.label, way, 0) is .Some(h) {
+                    hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | HOW_AFTER, phrase: c.label.phrase })
+                }
+                continue
+            }
+            // as if the last row stood right over this page
+            let before = PiiRun { from: 0, to: 0, u0: c.u0, u1: c.u1, v0: top.v0 - 2.0 * c.height, v1: top.v0 - c.height, way: top.way }
+            let _ = s.follow_column(x, c.label, before, c.u0, c.u1, c.height, true, mut hits, mut columns)
+        }
+    }
+    for i in 0..s.labels.len() {
+        let l = s.labels[i]
+        if l.kind == LABEL_OTHER {
+            continue
+        }
+        if l.kind == PII_NAME || l.kind == PII_MINOR {
+            let own = s.token_at(l.from.to_u64())
+            s.names_before(x, l, own, mut hits)
+        }
+        let run = if s.rows.len() > 0 { s.t.runs[s.t.run_at(l.to.to_u64() - 1)] } else { PiiRun { from: 0, to: 0, u0: 0.0, u1: 0.0, v0: 0.0, v1: 0.0, way: 0 } }
+        let u0 = if l.from < run.from { run.u0 } else { s.t.along(l.from.to_u64(), run.way).0 }
+        let height = std.f32.max(run.v1 - run.v0, 1.0)
+        let found = false
+        let beside = false
+        if s.after(l.to.to_u64()) is .Some(way) {
+            // the last head of a row of heads is followed by the first cell of the next row, which is not its own
+            let own = !way.line || s.rows.len() == 0 || s.t.along(way.at, run.way).1 > u0 - height && s.t.along(way.at, run.way).0 < run.u1 + height || !s.is_head(i)
+            if own && s.read(x, l, way, way.at) is .Some(h) {
+                // on the same line, or somewhere under it
+                hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | (if way.line && s.rows.len() > 0 { HOW_UNDER } else { HOW_AFTER }), phrase: l.phrase })
+                found = true
+                beside = !way.line
+            }
+        }
+        if s.rows.len() > 0 && i + 1 == s.labels.len() && s.says_nothing(l.to.to_u64()) {
+            columns.push(OpenColumn { label: l, u0, u1: u0, height, cut: true })
+        }
+        // under it: only a label that is all of its cell, or nearly, and has no value beside it that a colon announces
+        if s.rows.len() == 0 || run.to - run.from > l.to - l.from + 60 || beside || found && s.t.byte_at(l.to.to_u64()) == ':' {
+            continue
+        }
+        let u1 = std.f32.max(s.t.along(l.to.to_u64() - 1, run.way).1, u0 + height)
+        let _ = s.follow_column(x, l, run, u0, u1, height, false, mut hits, mut columns)
+    }
+    open.clear()
+    for c in columns {
+        open.push(c)
+    }
+}
+
+/// Whether a text has no letter or digit from a place on.
+priv fn PiiSheet.says_nothing(s: PiiSheet, from: u64) -> bool {
+    for i in from..s.t.norm.len() {
+        if is_letter_or_digit(s.t.norm[i]) || s.t.norm[i] == OTHER_LETTER {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a label is one of a row of heads: before it on its line stand other labels and nothing else.
+priv fn PiiSheet.is_head(s: PiiSheet, index: u64) -> bool {
+    let k = index
+    let at = s.labels[index].from.to_u64()
+    let others = false
+    loop (steps: u64 = 0) {
+        // back over the signs between two labels
+        while at > 0 && !is_letter_or_digit(s.t.norm[at - 1]) && s.t.norm[at - 1] != '\n' && s.t.norm[at - 1] != CELL_END {
+            at -= 1
+        }
+        if at == 0 || s.t.norm[at - 1] == '\n' || s.t.norm[at - 1] == CELL_END {
+            break others
+        }
+        if k == 0 || s.labels[k - 1].to.to_u64() != at {
+            break false
+        }
+        k -= 1
+        others = true
+        at = s.labels[k].from.to_u64()
+        continue(steps + 1)
+    }
+}
+
+/// Whether a label ends with a word for a number: "State ID No.".
+priv fn PiiSheet.says_number(s: PiiSheet, l: PiiLabel) -> bool {
+    let to = l.to.to_u64()
+    if to > s.t.norm.len() || to < 2 {
+        return false
+    }
+    let k = s.token_at(l.from.to_u64())
+    while k + 1 < s.tokens.len() && s.tokens[k].to < l.to {
+        k += 1
+    }
+    if k >= s.tokens.len() || s.tokens[k].to != l.to {
+        return false
+    }
+    let h = s.tokens[k].hash
+    h == word_hash("no") || h == word_hash("number") || h == word_hash("num") || h == word_hash("nbr")
+}
+
+/// Reads what stands under a label, row by row, for as long as it is what the label says.
+priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, head: PiiRun, u0: f32, u1: f32, height: f32, goes_on: bool, mut hits: Vec<PiiHit>, mut columns: Vec<OpenColumn>) -> bool {
+    let here = AfterLabel { at: 0, colon: false, cell: true, line: true }
+    let place = head
+    let phrase: str = if l.kind == PII_NAME { x.phrases[l.phrase.to_u64()].text.clone() } else { "" }
+    let closing = phrase_is_one_of(phrase, CLOSING_PHRASES)
+    // numbers have their own form; for words the next row is about as far as the last
+    let loose = l.kind != PII_NAME && l.kind != PII_MINOR && l.kind != PII_ADDRESS
+    let in_table = loose && !s.is_line_alone(head)
+    let missed: u64 = 0
+    let step: f32 = 0.0
+    let any = false
+    for row in 0..COLUMN_ROWS {
+        // a value stands right under its label, or in the next lines of the box; a cell can be as high as the longest beside it
+        let reach: f32 = if in_table && any { 160.0 } else if closing || in_table { 80.0 } else if row > 0 && loose { std.f32.max(3.0 * height, 32.0) } else if step > 0.0 { std.f32.max(1.2 * height, 1.6 * step - (place.v1 - place.v0)) } else { std.f32.max(2.5 * height, 26.0) }
+        let under = s.under(place, u0, u1, reach)
+        let .Some(at) = under else {
+            // the page ends here, but for what stands at its foot
+            if (any || row == 0 && in_table) && !closing && s.steps > 0 && s.under(place, u0, u1, 90.0) is .None && s.is_low(place) && columns.len() < 100 {
+                columns.push(OpenColumn { label: l, u0, u1, height })
+            }
+            break
+        }
+        let index = s.t.run_at(at.0)
+        let next = s.t.runs[index]
+        // the rows of a table are about as far apart as the first two
+        step = if row > 0 { next.v0 - place.v0 } else { 0.0 }
+        // the next row is under the last line of this cell
+        while s.t.home.len() > 0 && index + 1 < s.t.runs.len() && s.t.byte_at(s.t.runs[index].to.to_u64()) == '\n' && !s.begins_value(index + 1, l.kind) {
+            index += 1
+        }
+        place = s.t.runs[index]
+        // a line with a label of its own is no row of this column
+        if s.begins_label(s.token_at(next.from.to_u64())) {
+            break
+        }
+        // a centred head stands over the middle of its values, and one run can hold several cells
+        let value = s.read(x, l, here, at.0)
+        if at.1 > at.0 && !(value is .Some(h) && s.t.along(h.to.to_u64() - 1, next.way).1 > u0 && s.t.along(h.from.to_u64(), next.way).0 < u1) {
+            value = s.read(x, l, here, at.1)
+        }
+        if value is .Some(h) {
+            // under the head of a column everything is as sure as the head
+            hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | HOW_UNDER, phrase: l.phrase })
+            missed = 0
+            any = true
+            if closing {
+                break
+            }
+            continue
+        }
+        missed += 1
+        // a sentence ends the table
+        if next.to - next.from > 40 {
+            break
+        }
+        // an empty or odd cell in a column; the first has to be right
+        if missed > (if row == 0 && !closing || goes_on && !any { 0 } else { 2 }) {
+            break
+        }
+    }
+    any
+}
+
+/// Whether no other run stands on the line of this one: it is no head of a table with several columns.
+priv fn PiiSheet.is_line_alone(mut s: PiiSheet, r: PiiRun) -> bool {
+    let low: u64 = 0
+    let high = s.rows.len()
+    let from = r.v0 - 2.0 * (r.v1 - r.v0)
+    while low < high {
+        let k = (low + high) / 2
+        if s.t.runs[s.rows[k].to_u64()].v0 < from {
+            low = k + 1
+        } else {
+            high = k
+        }
+    }
+    while low < s.rows.len() && s.steps > 0 {
+        s.steps -= 1
+        let o = s.t.runs[s.rows[low].to_u64()]
+        low += 1
+        if o.v0 >= r.v1 {
+            break
+        }
+        if o.v1 > r.v0 && o.way == r.way && (o.u0 >= r.u1 || o.u1 <= r.u0) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a run is among the last of the page: under it is at most a tenth of what the text fills.
+priv fn PiiSheet.is_low(s: PiiSheet, r: PiiRun) -> bool {
+    let first = s.t.runs[s.rows[0].to_u64()].v0
+    let last = s.t.runs[s.rows[s.rows.len() - 1].to_u64()].v1
+    r.v1 > last - 0.1 * (last - first) - 1.0
+}
+
+/// How near a label for a kind stands to a find that has none of its own: before it on the same line, or right after it.
+priv fn PiiSheet.near_label(s: PiiSheet, kind: u8, from: u64, to: u64) -> Option<u32> {
+    let low: u64 = 0
+    let high = s.labels.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.labels[middle].from.to_u64() < from {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    let k = low
+    while k > 0 && low - k < 3 {
+        k -= 1
+        let l = s.labels[k]
+        if from - std.num.min(from, l.to.to_u64()) > 60 {
+            break
+        }
+        if l.kind == kind || l.kind == LABEL_TAX && kind <= PII_EIN || kind == PII_PHONE && l.kind == PII_FAX {
+            return .Some(l.phrase)
+        }
+    }
+    if low < s.labels.len() && s.labels[low].from.to_u64() <= to + 4 && s.labels[low].kind == kind && s.labels[low].from.to_u64() >= to { .Some(s.labels[low].phrase) } else { .None }
+}
+
+/// Whether a label for something that is nobody's stands right before a place.
+priv fn PiiSheet.is_of_other(s: PiiSheet, from: u64) -> bool {
+    let low: u64 = 0
+    let high = s.labels.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if s.labels[middle].from.to_u64() < from {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low > 0 && s.labels[low - 1].kind == LABEL_OTHER && s.labels[low - 1].to.to_u64() <= from && from - s.labels[low - 1].to.to_u64() <= 3
+}
+
+priv fn PiiSheet.shape(s: PiiSheet, mut hits: Vec<PiiHit>, from: u64, to: u64, kind: u8, sure: u8, how: u16) {
+    // digits put together from boxes are no form
+    let form = if s.t.marks[from] & MARK_COMB != 0 && how & HOW_CHECK == 0 { SURE_LOW } else { sure }
+    let label = s.near_label(kind, from, to)
+    // "Service Bulletin 737-27-1318"
+    if label is .None && form < SURE_HIGH && s.is_of_other(from) {
+        form = SURE_LOW
+    }
+    if label is .Some(phrase) {
+        hits.push(PiiHit { from: from.to_u32(), to: to.to_u32(), kind, sure: std.num.min(form + 1, SURE_HIGH), how: how | HOW_NEAR, phrase })
+    } else {
+        hits.push(PiiHit { from: from.to_u32(), to: to.to_u32(), kind, sure: form, how, phrase: NO_PHRASE })
+    }
+}
+
+/// Finds what its form alone tells. `dates` also gives every full date.
+priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: Vec<PiiHit>) {
+    let t: PiiText = s.t
+    for k in 0..s.tokens.len() {
+        let w = s.tokens[k]
+        let from = w.from.to_u64()
+        let to = w.to.to_u64()
+        let long = to - from
+        let before = if from > 0 { t.norm[from - 1] } else { 0 }
+        // a telephone number begins with its sign
+        if w.form & TOKEN_DIGITS != 0 && w.form & TOKEN_LETTERS == 0 {
+            let start = from
+            if before == '(' {
+                start -= 1
+            }
+            if start > 0 && t.norm[start - 1] == '+' {
+                start -= 1
+            } else if start > 1 && t.norm[start - 1] == ' ' && t.norm[start] == '(' && t.norm[start - 2] == '1' && (start < 3 || t.norm[start - 3] == '+' || t.clear_before(start - 2)) {
+                // the 1 before it has begun it already
+                start = from
+            }
+            if (start < from || t.clear_before(from)) && t.phone(start, false) is .Some(found) {
+                s.shape(mut hits, start, found.0, PII_PHONE, found.1, HOW_FORM)
+            }
+        }
+        if w.form & TOKEN_DIGITS == 0 && w.form & TOKEN_ALL_CAPITALS == 0 || !t.clear_before(from) {
+            continue
+        }
+        let first = t.norm[from]
+        if is_digit(first) && w.form & TOKEN_LETTERS == 0 {
+            let g = t.digits(from, SEP_LINE)
+            let n = card_groups(g, SEP_LINE)
+            if n > 0 && t.clear_after(g.to[n - 1].to_u64()) && s.is_one_row(k, g, n) && is_card(t.figures(from, g.to[n - 1].to_u64()).view_of()) {
+                s.shape(mut hits, from, g.to[n - 1].to_u64(), PII_CARD, if n > 1 { SURE_HIGH } else { SURE_MEDIUM }, HOW_CHECK)
+            }
+            g = t.digits(from, SEP_SLASH)
+            if g.are([3, 2, 4], SEP_DOT) && same_sign(g.sep[1], g.sep[2]) && t.clear_after(g.to[2].to_u64()) {
+                if ssn_kind(t.figures(from, g.to[2].to_u64()).view_of()) is .Some(kind) {
+                    s.shape(mut hits, from, g.to[2].to_u64(), kind, if same_sign(g.sep[1], SEP_DASH) { SURE_MEDIUM } else { SURE_LOW }, HOW_FORM)
+                }
+            }
+            if g.are([2, 7], SEP_DASH) && g.sep[1] == SEP_DASH && t.clear_after(g.to[1].to_u64()) && is_ein(t.figures(from, g.to[1].to_u64()).view_of()) {
+                s.shape(mut hits, from, g.to[1].to_u64(), PII_EIN, SURE_MEDIUM, HOW_FORM)
+            }
+            if g.n >= 4 && g.sep[1] == SEP_DOT && g.sep[2] == SEP_DOT && g.sep[3] == SEP_DOT && g.to[3].to_u64() - from == g.len(0) + g.len(1) + g.len(2) + g.len(3) + 3 && (g.n == 4 || g.sep[4] != SEP_DOT) {
+                let fits = true
+                let count: u64 = 0
+                for p in 0u64..4 {
+                    let v: u64 = 0
+                    for c in t.figures(g.from[p].to_u64(), std.num.min(g.to[p], g.from[p] + 3).to_u64()) {
+                        v = 10 * v + c.to_u64()
+                    }
+                    count += g.len(p)
+                    fits = fits && g.len(p) <= 3 && v < 256 && (g.len(p) == 1 || t.norm[g.from[p].to_u64()] != '0')
+                }
+                if fits {
+                    // 4.2.1.1 is a section
+                    s.shape(mut hits, from, g.to[3].to_u64(), PII_IP, if count >= 7 { SURE_MEDIUM } else { SURE_LOW }, HOW_FORM)
+                }
+            }
+            if long == 9 && is_routing(t.figures(from, to).view_of()) && (before == OTHER_SIGN && t.byte_at(to) == OTHER_SIGN || before == ':' && from > 1 && t.norm[from - 2] == '|') {
+                s.shape(mut hits, from, to, PII_ROUTING, SURE_HIGH, HOW_CHECK)
+            }
+            if long <= 3 && long >= 2 {
+                let years: u64 = 0
+                for v in t.figures(from, to) {
+                    years = 10 * years + v.to_u64()
+                }
+                if years > 89 && years <= 125 && s.says_years(k) {
+                    s.shape(mut hits, from, to, PII_AGE, SURE_HIGH, HOW_FORM)
+                }
+            }
+        }
+        if dates && (long <= 4 && is_digit(first) || w.form & TOKEN_LETTERS != 0 && x.months.contains(w.hash)) {
+            if x.date(t, from, false) is .Some(d) {
+                s.shape(mut hits, from, d.to, PII_DATE, SURE_LOW, HOW_FORM)
+            }
+        }
+        if w.form & TOKEN_LETTERS == 0 && long != 11 {
+            continue
+        }
+        if long == 17 && w.form & TOKEN_DIGITS != 0 && t.clear_after(to) && vin_check(t.packed(from, to).view_of()).1 {
+            s.shape(mut hits, from, to, PII_VIN, SURE_HIGH, HOW_CHECK)
+        }
+        if first >= 'A' && first <= 'Z' && long >= 4 && iban_length(first, t.byte_at(from + 1)) > 0 && is_digit(t.byte_at(from + 2)) && is_digit(t.byte_at(from + 3)) {
+            // written by fours or in one piece
+            let want = iban_length(first, t.byte_at(from + 1))
+            let i = from
+            let count: u64 = 0
+            while count < want && i < from + 2 * want {
+                if is_letter_or_digit(t.byte_at(i)) {
+                    count += 1
+                } else if t.byte_at(i) != ' ' && t.byte_at(i) != '\n' {
+                    break
+                }
+                i += 1
+            }
+            if count == want && !is_letter_or_digit(t.byte_at(i)) && is_iban(t.packed(from, i).view_of()) {
+                s.shape(mut hits, from, i, PII_IBAN, SURE_HIGH, HOW_CHECK)
+            }
+        }
+        if is_digit(first) && (long == 11 || long == 4 && t.byte_at(to) == '-') {
+            let end = if long == 11 { to } else { from + 13 }
+            if end <= t.norm.len() && t.clear_after(end) && (long == 11 || t.byte_at(from + 8) == '-') {
+                let p = t.packed(from, end)
+                if is_mbi(p.view_of()) {
+                    s.shape(mut hits, from, end, PII_MEDICARE, SURE_MEDIUM, HOW_FORM)
+                }
+            }
+        }
+        if long == 9 && t.clear_after(to) && has_dea_form(t.norm.view_of()[from..to]) && is_dea(t.norm.view_of()[from..to]) {
+            s.shape(mut hits, from, to, PII_DEA, SURE_MEDIUM, HOW_CHECK)
+        }
+        if first >= 'A' && first <= 'Z' && t.immigration(from, false) is .Some(end) {
+            s.shape(mut hits, from, end, PII_GREEN_CARD, SURE_MEDIUM, HOW_FORM)
+        }
+    }
+}
+
+/// "92 years old", "92-year-old", "aged 92 years", "92 y/o".
+priv fn PiiSheet.says_years(s: PiiSheet, k: u64) -> bool {
+    if k + 1 >= s.tokens.len() || s.tokens[k + 1].from - s.tokens[k].to > 2 || !s.t.clear_after(s.tokens[k].to.to_u64()) && s.t.byte_at(s.tokens[k].to.to_u64()) != '-' {
+        return false
+    }
+    let next = s.tokens[k + 1].hash
+    if next == word_hash("yo") || next == word_hash("yrs") {
+        return true
+    }
+    if k + 2 >= s.tokens.len() || s.tokens[k + 2].from - s.tokens[k + 1].to > 2 {
+        return false
+    }
+    let then = s.tokens[k + 2].hash
+    (next == word_hash("years") || next == word_hash("year") || next == word_hash("yr")) && (then == word_hash("old") || then == word_hash("of")) || next == word_hash("y") && then == word_hash("o")
+}
+
+/// Whether a sign can be part of an address on the net.
+priv fn in_address(b: u8) -> bool {
+    is_letter_or_digit(b) || b == '-' || b == '.' || b == '_' || b == '~' || b == '/' || b == '?' || b == '#' || b == '&' || b == '=' || b == '%' || b == '+' || b == '@' || b == ':' || b == ';' || b == ',' || b == '!' || b == '$' || b == '(' || b == ')' || b == '*' || b == '\''
+}
+
+const TOP_DOMAINS: [str; 14] = ["com", "org", "net", "gov", "edu", "us", "io", "info", "biz", "mil", "co", "me", "health", "law"]
+
+/// E-mail and web addresses, and those of devices on a net.
+priv fn PiiSheet.find_net(s: PiiSheet, mut hits: Vec<PiiHit>) {
+    let t: PiiText = s.t
+    let n = t.norm.len()
+    for i in 0..n {
+        let b = t.norm[i]
+        if b == '@' {
+            let from = i
+            while from > 0 && i - from < 64 {
+                let c = t.norm[from - 1]
+                if is_letter_or_digit(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == '%' || c == '\'' {
+                    from -= 1
+                } else if c == '\n' && from > 1 && (t.norm[from - 2] == '.' || t.norm[from - 2] == '_') {
+                    from -= 2
+                } else {
+                    break
+                }
+            }
+            while from < i && !is_letter_or_digit(t.norm[from]) {
+                from += 1
+            }
+            let to = i + 1
+            let dot: u64 = 0
+            if t.byte_at(to) == '\n' {
+                to += 1
+            }
+            while to < n && to < i + 256 {
+                let c = t.norm[to]
+                if is_letter_or_digit(c) || c == '-' {
+                    to += 1
+                } else if c == '.' && is_letter_or_digit(t.byte_at(to + 1)) {
+                    dot = to
+                    to += 1
+                } else if c == '.' && t.byte_at(to + 1) == '\n' && t.byte_at(to + 2) >= 'a' && t.byte_at(to + 2) <= 'z' {
+                    dot = to + 1
+                    to += 2
+                } else {
+                    break
+                }
+            }
+            if from < i && dot > i && to >= dot + 3 && !is_digit(t.norm[dot + 1]) {
+                s.shape(mut hits, from, to, PII_EMAIL, SURE_HIGH, HOW_FORM)
+            }
+            continue
+        }
+        if b == ':' && t.byte_at(i + 1) == '/' && t.byte_at(i + 2) == '/' || b == '.' && i >= 3 && (t.norm[i - 1] | 32) == 'w' && (t.norm[i - 2] | 32) == 'w' && (t.norm[i - 3] | 32) == 'w' && (i == 3 || !is_letter_or_digit(t.norm[i - 4]) && t.norm[i - 4] != '/') {
+            let from = i
+            while from > 0 && i - from < 8 && is_letter_or_digit(t.norm[from - 1]) {
+                from -= 1
+            }
+            let to = t.address_end(i + 1)
+            if from < i && to > i + 4 {
+                s.shape(mut hits, from, to, PII_URL, SURE_HIGH, HOW_FORM)
+            }
+            continue
+        }
+        // example.com/jane and example.com
+        if b == '.' && i > 0 && is_letter_or_digit(t.norm[i - 1]) && t.byte_at(i + 1) >= 'a' && t.byte_at(i + 1) <= 'z' {
+            let end = i + 1
+            while is_letter_or_digit(t.byte_at(end)) {
+                end += 1
+            }
+            let word = std.text.from_utf8_lossy(t.norm.view_of()[i + 1..end])
+            if !phrase_is_one_of(word, TOP_DOMAINS) || t.byte_at(end) == '@' || t.byte_at(end) == '.' && is_letter_or_digit(t.byte_at(end + 1)) || t.byte_at(end) == '-' {
+                continue
+            }
+            let from = i
+            while from > 0 && i - from < 100 && (is_letter_or_digit(t.norm[from - 1]) || t.norm[from - 1] == '-' || t.norm[from - 1] == '.') {
+                from -= 1
+            }
+            if from > 0 && (t.norm[from - 1] == '@' || t.norm[from - 1] == '/' || t.norm[from - 1] == '_') || i - from < 2 {
+                continue
+            }
+            let to = if t.byte_at(end) == '/' { t.address_end(end) } else { end }
+            s.shape(mut hits, from, to, PII_URL, SURE_MEDIUM, HOW_FORM)
+            continue
+        }
+        if (b == ':' || b == '-') && i >= 2 && (i == 2 || !is_letter_or_digit(t.norm[i - 3]) && t.norm[i - 3] != b) {
+            // six pairs of hexadecimal digits
+            let pairs = for k in 0u64..6 {
+                let p = i - 2 + 3 * k
+                if !is_hex(t.byte_at(p)) || !is_hex(t.byte_at(p + 1)) || k < 5 && t.byte_at(p + 2) != b {
+                    break false
+                }
+            } else {
+                true
+            }
+            if pairs && !is_letter_or_digit(t.byte_at(i + 15)) && t.byte_at(i + 15) != b {
+                s.shape(mut hits, i - 2, i + 15, PII_MAC, SURE_HIGH, HOW_FORM)
+                continue
+            }
+        }
+        if b == ':' && i > 0 && is_hex(t.norm[i - 1]) || b == ':' && t.byte_at(i + 1) == ':' {
+            let from = i
+            while from > 0 && i - from < 5 && is_hex(t.norm[from - 1]) {
+                from -= 1
+            }
+            if from > 0 && (is_letter_or_digit(t.norm[from - 1]) || t.norm[from - 1] == ':') {
+                continue
+            }
+            let to = i
+            let groups: u64 = if from < i { 1 } else { 0 }
+            let doubled: u64 = 0
+            let own: u64 = 0
+            let letters = false
+            for p in from..i {
+                letters = letters || !is_digit(t.norm[p])
+            }
+            while to < n && (is_hex(t.norm[to]) || t.norm[to] == ':') {
+                if t.norm[to] == ':' {
+                    doubled += if t.byte_at(to + 1) == ':' { 1 } else { 0 }
+                    own = 0
+                } else {
+                    groups += if own == 0 { 1 } else { 0 }
+                    own += 1
+                    letters = letters || !is_digit(t.norm[to])
+                }
+                if own > 4 {
+                    break
+                }
+                to += 1
+            }
+            if own <= 4 && !is_letter_or_digit(t.byte_at(to)) && (groups == 8 && doubled == 0 || doubled == 1 && groups >= 3 && groups < 8 && letters) && t.norm[to - 1] != ':' {
+                s.shape(mut hits, from, to, PII_IP, SURE_HIGH, HOW_FORM)
+            }
+        }
+    }
+}
+
+priv fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b | 32) >= 'a' && (b | 32) <= 'f'
+}
+
+/// The end of an address on the net; it goes on in the next line where a line is full of it and ends inside it.
+priv fn PiiText.address_end(t: PiiText, at: u64) -> u64 {
+    let to = at
+    while to < t.norm.len() && to < at + 2000 {
+        if in_address(t.norm[to]) {
+            to += 1
+            continue
+        }
+        let last = t.norm[to - 1]
+        let next = t.byte_at(to + 1)
+        if t.norm[to] == '\n' && (last == '/' || last == '-' || last == '_' || last == '=' || last == '&' || last == '?') && (next >= 'a' && next <= 'z' || is_digit(next)) {
+            to += 1
+            continue
+        }
+        break
+    }
+    // what ends the sentence is not part of it
+    while to > at && (t.norm[to - 1] == '.' || t.norm[to - 1] == ',' || t.norm[to - 1] == ';' || t.norm[to - 1] == ':' || t.norm[to - 1] == ')' || t.norm[to - 1] == '\'' || t.norm[to - 1] == '!' || t.norm[to - 1] == '?' || t.norm[to - 1] == '\n') {
+        to -= 1
+    }
+    to
+}
+
+priv fn machine_hit(found: (u64, u64, u8)) -> PiiHit {
+    PiiHit { from: found.0.to_u32(), to: found.1.to_u32(), kind: PII_MRZ, sure: if found.2 == MRZ_CHECKED { SURE_HIGH } else { SURE_MEDIUM }, how: if found.2 == MRZ_CHECKED { HOW_CHECK } else if found.2 == MRZ_WRONG { HOW_WRONG } else { HOW_FORM }, phrase: NO_PHRASE }
+}
+
+/// The lines at the foot of passports, visas and identity cards. Lines that follow one another are one find.
+priv fn PiiSheet.find_machine_lines(s: PiiSheet, mut hits: Vec<PiiHit>) {
+    let t: PiiText = s.t
+    let n = t.norm.len()
+    let i: u64 = 0
+    let last: Option<(u64, u64, u8)> = .None
+    while i <= n {
+        // one piece without blanks, or a whole line whose signs were set far apart
+        let to = i
+        while to < n && (is_digit(t.norm[to]) || t.norm[to] >= 'A' && t.norm[to] <= 'Z' || t.norm[to] == '<') {
+            to += 1
+        }
+        let kind = MRZ_NONE
+        if to - i >= 30 {
+            kind = mrz_line(t.norm.view_of()[i..to])
+        } else if to > i && (i == 0 || t.norm[i - 1] == '\n' || t.norm[i - 1] == CELL_END) {
+            let end = to
+            let line: Vec<u8> = t.norm.view_of()[i..to].to_vec()
+            while end < n && t.norm[end] != '\n' && t.norm[end] != CELL_END && line.len() <= 44 {
+                if t.norm[end] > ' ' {
+                    line.push(t.norm[end])
+                }
+                end += 1
+            }
+            kind = mrz_line(line.view_of())
+            to = if kind == MRZ_NONE { to } else { end }
+        }
+        if kind == MRZ_NAMES && last is .Some(found) && found.2 != MRZ_NAMES {
+            // the line with the names begins the next one
+            hits.push(machine_hit(found))
+            last = .None
+        }
+        if kind != MRZ_NONE {
+            last = if last is .Some(before) { .Some((before.0, to, if before.2 == MRZ_CHECKED || kind == MRZ_CHECKED { MRZ_CHECKED } else { std.num.max(before.2, kind) })) } else { .Some((i, to, kind)) }
+        }
+        if (kind == MRZ_NONE && (to > i || t.byte_at(i) > ' ') || to >= n) && last is .Some(found) {
+            hits.push(machine_hit(found))
+            last = .None
+        }
+        i = to + 1
+    }
+}
+
+/// What counts more of two finds in one place.
+priv fn weight(h: PiiHit) -> u64 {
+    // a check digit beats a label, a label on the same line one above, and any label a form; "account" is said of many numbers
+    let labelled: u64 = if h.how & HOW_AFTER != 0 { 5 } else if h.how & HOW_UNDER != 0 { 3 } else { 1 }
+    let rank: u64 = if h.how & HOW_GIVEN != 0 { 9 } else if h.kind == PII_MRZ || h.kind == PII_IBAN { 8 } else if h.how & HOW_CHECK != 0 && h.kind != PII_ROUTING && h.kind != PII_NPI { 7 } else if labelled > 1 && (h.kind == PII_ACCOUNT || h.kind == PII_NAME) { labelled - 1 } else { labelled }
+    (h.sure.to_u64() << 40) | (rank << 32) | (h.to - h.from).to_u64()
+}
+
+/// Everything in one text, with what lies over one another.
+pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Vec<OpenColumn>) -> Vec<PiiHit> {
+    let hits: Vec<PiiHit> = []
+    s.follow_labels(x, mut hits, mut open)
+    s.find_shapes(x, dates, mut hits)
+    s.find_net(mut hits)
+    s.find_machine_lines(mut hits)
+    s.addresses(x, mut hits)
+    s.signatures(x, mut hits)
+    hits
+}
+
+/// A page by its lines and then by its cells, or a string alone.
+pub struct PiiPage {
+    sheets: Vec<PiiSheet>
+}
+
+pub fn PiiPage.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiPage {
+    let sheets: Vec<PiiSheet> = []
+    if t.boxes.len() > 0 {
+        let cells = t.by_cells()
+        sheets.push(PiiSheet.new(x, move t, steps))
+        sheets.push(PiiSheet.new(x, move cells, steps))
+    } else {
+        sheets.push(PiiSheet.new(x, move t, steps))
+    }
+    PiiPage { sheets }
+}
+
+/// `open` holds the columns that the page before left open, by lines and by cells.
+pub fn PiiPage.search(mut p: PiiPage, x: PiiLexicon, dates: bool, mut open: [Vec<OpenColumn>; 2]) -> Vec<PiiHit> {
+    let hits: Vec<PiiHit> = []
+    for k in 0..p.sheets.len() {
+        for h in p.sheets[k].search(x, dates, mut open[k]) {
+            hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells: k == 1 })
+        }
+    }
+    p.settle(mut hits)
+    hits
+}
+
+/// Which of the two texts a find is in.
+@inline
+pub fn PiiHit.sheet(h: PiiHit) -> u64 {
+    if h.cells { 1 } else { 0 }
+}
+
+/// Takes the lesser of finds that share a letter out, and puts the rest in the order of the lines.
+pub fn PiiPage.settle(p: PiiPage, mut hits: Vec<PiiHit>) {
+    let order: Vec<PiiHit> = p.joined(hits)
+    order.sort_by { a, b =>
+        let u = weight(a)
+        let v = weight(b)
+        if u != v { v.cmp(u) } else if a.cells != b.cells { if b.cells { std.Ordering.Less } else { std.Ordering.Greater } } else if a.from != b.from { a.from.cmp(b.from) } else { a.kind.cmp(b.kind) }
+    }
+    let taken: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    let kept: Vec<(u32, u32)> = []
+    for i in 0..order.len() {
+        let h = order[i]
+        let free = true
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            free = free && !(at < taken.len() && taken[at])
+        }
+        if free {
+            for k in h.from.to_u64()..h.to.to_u64() {
+                let at = p.place(h, k)
+                if at < taken.len() {
+                    taken[at] = true
+                }
+            }
+            kept.push((p.place(h, h.from.to_u64()).to_u32(), i.to_u32()))
+        }
+    }
+    kept.sort_by { a, b => a.0.cmp(b.0) }
+    hits.clear()
+    for k in kept {
+        hits.push(order[k.1.to_u64()])
+    }
+}
+
+/// The finds, each at least as sure as those of its kind that are a part of it: a street with its city, and the city alone
+/// under the label. The parts stay, for the case that something else in its place counts more than the whole.
+priv fn PiiPage.joined(p: PiiPage, hits: Vec<PiiHit>) -> Vec<PiiHit> {
+    let order: Vec<PiiHit> = hits.clone()
+    order.sort_by { a, b =>
+        if a.to - a.from != b.to - b.from { (b.to - b.from).cmp(a.to - a.from) } else { weight(b).cmp(weight(a)) }
+    }
+    let out: Vec<PiiHit> = []
+    // which find of a kind holds a letter, from 1
+    let owner: Vec<u32> = Vec.filled(p.sheets[0].t.norm.len(), 0u32)
+    for h in order {
+        let first: u32 = 0
+        let within = true
+        let letters: u64 = 0
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at >= owner.len() || p.sheets[0].t.norm[at] <= ' ' {
+                continue
+            }
+            if letters == 0 {
+                first = owner[at]
+            }
+            letters += 1
+            within = within && first != 0 && owner[at] == first
+        }
+        if within && first != 0 && out[first.to_u64() - 1].kind == h.kind {
+            let i = first.to_u64() - 1
+            if weight(h) >> 32 > weight(out[i]) >> 32 && h.how & HOW_WRONG == 0 {
+                out[i].sure = h.sure
+                out[i].how = out[i].how | h.how
+                out[i].phrase = if h.phrase != NO_PHRASE { h.phrase } else { out[i].phrase }
+            }
+            out.push(h)
+            continue
+        }
+        out.push(h)
+        let own = out.len().to_u32()
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < owner.len() && (owner[at] == 0 || out[owner[at].to_u64() - 1].kind != h.kind) {
+                owner[at] = own
+            }
+        }
+    }
+    out
+}
+
+/// Where a letter of a find is in the text by lines.
+priv fn PiiPage.place(p: PiiPage, h: PiiHit, k: u64) -> u64 {
+    if h.cells { p.sheets[1].t.home[k].to_u64() } else { k }
+}
+
+/// Why a find is one, in words of ours.
+pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
+    let parts: Vec<str> = []
+    if h.how & HOW_GIVEN != 0 {
+        parts.push("as given")
+    }
+    if h.how & HOW_SAME != 0 {
+        parts.push(if h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_TEXT { "a name found elsewhere" } else { "a value found elsewhere" })
+    }
+    if h.how & HOW_CHECK != 0 {
+        parts.push("right check digit")
+    } else if h.how & HOW_WRONG != 0 {
+        parts.push("wrong check digit")
+    } else if h.how & HOW_FORM != 0 {
+        parts.push("by its form")
+    }
+    if h.how & HOW_SIGNED != 0 {
+        parts.push("after \"/s/\"")
+    }
+    if h.phrase != NO_PHRASE {
+        let words = x.phrases[h.phrase.to_u64()].text.clone()
+        parts.push(if h.how & HOW_UNDER != 0 { "under \"$words\"" } else if h.how & HOW_BEFORE != 0 { "before \"$words\"" } else if h.how & HOW_NEAR != 0 { "near \"$words\"" } else { "after \"$words\"" })
+    }
+    std.text.join(parts, ", ")
+}
