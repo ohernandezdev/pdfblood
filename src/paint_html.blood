@@ -27,6 +27,13 @@ pub struct Painter {
     /// Graphics states for opacity, by the two values.
     alphas: Vec<(u32, u32)> = []
     pictures: Vec<Pictured> = []
+    /// The page inside its margins, in the space of `area_matrix`.
+    area: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    area_matrix: pdfblood.Matrix = pdfblood.Matrix.identity()
+    /// Where glyphs cross a line under them, by font, glyph and height.
+    crossings: Map<u64, (f64, f64)> = Map.new()
+    /// The forms with the outlines of glyphs, by font, glyph and boldness.
+    drawn: Map<u64, u32> = Map.new()
     /// The PNG written last was damaged.
     partial_png: bool = false
     /// Inside a text object: where its line begins, and whether its matrix is set and slants.
@@ -60,6 +67,8 @@ pub fn paint(doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts
         p.ink = Ink {}
         p.page_matrix = pdfblood.Matrix { a: POINTS, b: 0.0, c: 0.0, d: 0.0 - POINTS, e: 0.0, f: page.height.to_f64() * POINTS }
         p.ink.transform(p.page_matrix)
+        p.area = page.area
+        p.area_matrix = p.page_matrix
         let links: Vec<u8> = []
         let layers: Vec<LayerKept> = []
         for k in page.from.to_u64()..page.to.to_u64() {
@@ -162,7 +171,9 @@ pub fn Painter.item(mut p: Painter, doc: Doc, styles: Styles, images: Images, lo
         .Text { x, y, run, from, to, node } => p.text(styles, mut fonts, pages, x, y, pages.runs[run.to_u64()], from, to)
         .Image { rect, image, style, node } => p.image(styles, images, loader, mut fonts, rect, image, style, mut notes)
         .Svg { rect, node } => p.svg_element(doc, styles, images, loader, mut fonts, rect, node, mut notes)
-        .Line { x0, y0, x1, y1, width, style, color } => p.line(x0, y0, x1, y1, width, style, color)
+        .Line { x0, y0, x1, y1, width, style, color } => if !p.underline(mut fonts, pages, k) {
+            p.line(x0, y0, x1, y1, width, style, color)
+        }
         .Clip { rect, style } => {
             p.ink.save()
             p.ink.rounded(p.padding_shape(styles, rect, styles.list[style.to_u64()]))
@@ -273,9 +284,9 @@ pub fn Painter.alpha(mut p: Painter, fill: f32, stroke: f32) {
         num = p.w.reserve()
         let body: Vec<u8> = []
         pdfblood.put(mut body, "<</ca")
-        put_short(mut body, a.to_f64() / 255.0, 3)
+        put_share(mut body, a.to_u32())
         pdfblood.put(mut body, "/CA")
-        put_short(mut body, b.to_f64() / 255.0, 3)
+        put_share(mut body, b.to_u32())
         pdfblood.put(mut body, ">>")
         p.w.add(num, body)
         p.alphas.push((key, num))
@@ -466,7 +477,13 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
     let marks: Vec<Bookmark> = [Bookmark { num: 0, level: 0, parent: 0, prev: 0, next: 0, first: 0, last: 0, count: 0, spot: 0 }]
     let titles: Vec<str> = [""]
     let open: Vec<u32> = [0]
+    // in the order of the document; that of painting is another when something floats or has a place of its own
+    let order: Vec<u64> = []
     for i in 0..pages.spots.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b => if pages.spots[a].node < pages.spots[b].node { std.Ordering.Less } else if pages.spots[a].node > pages.spots[b].node { std.Ordering.Greater } else { std.Ordering.Equal } }
+    for i in order {
         let s = pages.spots[i]
         if s.level == 0 || s.page.to_u64() >= numbers.len() {
             continue

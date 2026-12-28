@@ -31,6 +31,10 @@ pub struct Extra {
     counter_set: Span = Span {}
     lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
     line_bits: u8 = 0
+    /// Inline elements are painted in pieces, so their `opacity` goes into the colours: that of all inline elements around, and the
+    /// colour of the text without it, for boxes inside, which fade as a whole.
+    fade: f32 = 1.0
+    clear: u32 = BLACK
 }
 
 @derive(Copy)
@@ -190,7 +194,7 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
 }
 
 priv fn is_made(tag: u32) -> bool {
-    tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER || tag == TAG_LETTER
+    tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER || tag == TAG_LETTER || tag == TAG_TURNED
 }
 
 /// Gives one node its style, on the way down. True when its children are to be visited.
@@ -218,6 +222,9 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if style.display == .None {
         return false
+    }
+    if node.tag == TAG_RT && node.space == .Html {
+        notes.add(.Unsupported, "the readings of 'ruby' stand after their characters, not above them", "", node.line)
     }
     if node.space == .Svg && node.parent != 0 && doc.nodes[node.parent.to_u64()].space == .Svg {
         return true
@@ -260,6 +267,92 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         i -= 1
     }
     c.counters.truncate(i)
+    let style = c.styles.list[c.styles.of_node[n.to_u64()].to_u64()]
+    let way = c.styles.text(style).vertical
+    if way != 0 && node.space == .Html && !is_made(node.tag) {
+        let up = c.styles.text(c.styles.list[c.styles.of_node[node.parent.to_u64()].to_u64()]).vertical
+        if node.tag == TAG_HTML || node.tag == TAG_BODY {
+            if up == 0 {
+                notes.add(.Unsupported, "a page of vertical text is set in lines across", "", node.line)
+            }
+        } else if up == 0 {
+            if style.display is .Block | .FlowRoot | .Inline | .InlineBlock | .Cell | .ListItem {
+                c.turn(mut doc, n, way)
+            } else {
+                notes.add(.Unsupported, "vertical text is only supported in simple blocks and cells", "", node.line)
+            }
+        }
+    }
+}
+
+/// Vertical text: the content of `n` goes into a box of its own, laid out in lines across and then turned by a quarter.
+pub fn Cascade.turn(mut c: Cascade, mut doc: Doc, n: u32, way: u8) {
+    let first = doc.nodes[n.to_u64()].first
+    if first == 0 {
+        return
+    }
+    let index = c.styles.of_node[n.to_u64()]
+    let own = c.styles.list[index.to_u64()]
+    let key: [u32; 4] = [0xffff_fffe, index, 0, 0]
+    // the style of the element and the one of the turned box
+    let pair = Span {}
+    if c.shared.find(key) is .Some(found) {
+        pair = found
+    } else {
+        // it is as wide as its lines are high
+        if own.display == .Inline {
+            own.display = .InlineBlock
+        }
+        let box = c.styles.boxes[own.box.to_u64()]
+        if own.display is .Block | .FlowRoot && box.width.kind == .Auto {
+            box.width = Size { kind: .FitContent }
+            own.box = c.styles.boxes.len().to_u32()
+            c.styles.boxes.push(box)
+        }
+        pair.from = c.styles.list.len().to_u32()
+        c.styles.list.push(own)
+        c.extras.push(Extra {})
+        // the first line is at the right, but in the middle of a cell that is wider
+        let inner = BoxStyle {}
+        inner.margin[LEFT] = AUTO
+        if own.display == .Cell && own.align == .Middle {
+            inner.margin[RIGHT] = AUTO
+        }
+        let ground = GroundStyle { transforms: c.styles.transforms.len().to_u32(), transform_count: 1 }
+        c.styles.transforms.push(if way == 1 { Transform.Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 0.0, f: 0.0 } } else { Transform.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.0, f: 0.0 } })
+        pair.to = c.styles.list.len().to_u32()
+        c.styles.list.push(Style { display: .Block, text: own.text, box: c.styles.boxes.len().to_u32(), ground: c.styles.grounds.len().to_u32() })
+        c.styles.boxes.push(inner)
+        c.styles.grounds.push(ground)
+        c.extras.push(Extra {})
+        c.shared.add(key, pair)
+    }
+    c.styles.of_node[n.to_u64()] = pair.from
+    // the marker of a list item stays with the item
+    if doc.nodes[first.to_u64()].tag == TAG_MARKER {
+        first = doc.nodes[first.to_u64()].next
+        if first == 0 {
+            return
+        }
+    }
+    let last = doc.nodes[n.to_u64()].last
+    let before = doc.nodes[first.to_u64()].prev
+    let made = c.make_node(mut doc, n, TAG_TURNED, pair.to)
+    doc.nodes[last.to_u64()].next = 0
+    doc.nodes[made.to_u64()].prev = before
+    doc.nodes[made.to_u64()].first = first
+    doc.nodes[made.to_u64()].last = last
+    if before != 0 {
+        doc.nodes[before.to_u64()].next = made
+    } else {
+        doc.nodes[n.to_u64()].first = made
+    }
+    doc.nodes[first.to_u64()].prev = 0
+    let at = first
+    while at != 0 {
+        doc.nodes[at.to_u64()].parent = made
+        at = doc.nodes[at.to_u64()].next
+    }
 }
 
 // ---------------------------------------------------------------- which rules
@@ -675,7 +768,7 @@ pub fn Cascade.say_unsupported(c: Cascade, d: Decl, css: Css, atoms: Atoms, mut 
 
 priv fn always_unsupported(prop: u32) -> bool {
     match prop {
-        W_FILTER | W_BACKDROP_FILTER | W_MIX_BLEND_MODE | W_BACKGROUND_BLEND_MODE | W_BORDER_IMAGE | W_BORDER_IMAGE_SOURCE | W_PERSPECTIVE | W_WRITING_MODE | W_CLIP | W_BOX_DECORATION_BREAK | W_FONT_VARIATION_SETTINGS => true
+        W_FILTER | W_BACKDROP_FILTER | W_MIX_BLEND_MODE | W_BACKGROUND_BLEND_MODE | W_BORDER_IMAGE | W_BORDER_IMAGE_SOURCE | W_PERSPECTIVE | W_CLIP | W_BOX_DECORATION_BREAK | W_FONT_VARIATION_SETTINGS => true
         _ => false
     }
 }
@@ -713,6 +806,10 @@ pub fn Cascade.apply(mut c: Cascade, mut d: Draft, decl: Decl, prop: u32, z: Siz
         }
         _ => {}
     }
+}
+
+priv fn fade_color(color: u32, by: f32) -> u32 {
+    color & 0xffff_ff00 | std.f32.round((color & 255).to_f32() * by).to_u32()
 }
 
 priv fn as_block(display: Display) -> Display {
@@ -907,6 +1004,39 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
     if s.page == 0 {
         s.page = pstyle.page
     }
+    let faded = c.extras[parent.to_u64()].fade
+    let clear = d.text.color
+    if !svg && (faded < 1.0 || s.display == .Inline && d.ground.opacity < 1.0) {
+        // whether the colour is one of its own, not one that came faded from its parent
+        let own = c.stamps[W_COLOR.to_u64()] == c.stamp
+        if own {
+            let how = c.applied[c.winner[W_COLOR.to_u64()].to_u64() - 1].how
+            own = how != .Inherit && how != .Unset
+        }
+        if !own && faded < 1.0 {
+            clear = c.extras[parent.to_u64()].clear
+        }
+        if s.display == .Inline {
+            faded *= d.ground.opacity
+            d.text.color = fade_color(clear, faded)
+            d.ground.color = fade_color(d.ground.color, faded)
+            for k in 0..4 {
+                d.edge.color[k] = fade_color(d.edge.color[k], faded)
+            }
+            if d.line_color is .Some(v) {
+                d.line_color = .Some(fade_color(v, faded))
+            }
+        } else {
+            // a box of its own fades as a whole
+            d.text.color = clear
+            d.ground.opacity *= faded
+            d.touched |= TOUCHED_GROUND
+            faded = 1.0
+        }
+        d.touched |= TOUCHED_TEXT
+    } else {
+        faded = 1.0
+    }
     // ---- text
     if d.touched & TOUCHED_TEXT != 0 || d.text.line_height != c.styles.texts[pstyle.text.to_u64()].line_height {
         s.text = c.styles.texts.len().to_u32()
@@ -1014,7 +1144,7 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         s.svg = 0
     }
     c.styles.list.push(s)
-    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits })
+    c.extras.push(Extra { inside: if s.display == .Contents { around } else { s.display }, container: holder, scope, content: d.content, counter_reset: d.counter_reset, counter_increment: d.counter_increment, counter_set: d.counter_set, lists: d.lists, line_bits: d.line_bits, fade: faded, clear })
     c.styles.list.len().to_u32() - 1
 }
 

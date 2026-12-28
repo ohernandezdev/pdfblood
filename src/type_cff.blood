@@ -397,9 +397,14 @@ priv fn Cff.flatten_part(c: Cff, d: [u8], t: Table, local: Index, depth: u32, mu
     true
 }
 
-/// What the outline of a glyph covers.
-@derive(Copy)
-priv struct Extent {
+/// What the outline of a glyph covers; with a band, only its part between two heights.
+pub struct Extent {
+    /// Keep the outline itself: 0 and a point to begin at, 1 and the end of a line, 2 and the points of a curve, 3 to close.
+    kept: bool = false
+    steps: Vec<f64> = []
+    banded: bool = false
+    band_low: f64 = 0.0
+    band_high: f64 = 0.0
     x: f64 = 0.0
     y: f64 = 0.0
     low_x: f64 = 1e9
@@ -415,7 +420,60 @@ priv fn Extent.take(mut e: Extent, x: f64, y: f64) {
     e.high_y = std.f64.max(e.high_y, y)
 }
 
+/// Ends the contour and moves the pen.
+priv fn Extent.move_by(mut e: Extent, dx: f64, dy: f64) {
+    e.x += dx
+    e.y += dy
+    if e.kept {
+        e.begin(e.x, e.y)
+    }
+}
+
+pub fn Extent.begin(mut e: Extent, x: f64, y: f64) {
+    if e.steps.len() > 0 {
+        e.steps.push(3.0)
+    }
+    e.steps.push(0.0)
+    e.steps.push(x)
+    e.steps.push(y)
+}
+
+/// A straight piece of a contour.
+pub fn Extent.piece(mut e: Extent, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if e.kept {
+        e.steps.push(1.0)
+        e.steps.push(x1)
+        e.steps.push(y1)
+    } else {
+        e.cross(x0, y0, x1, y1)
+    }
+}
+
+/// Takes in the part of a straight line that lies in the band.
+pub fn Extent.cross(mut e: Extent, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if std.f64.max(y0, y1) < e.band_low || std.f64.min(y0, y1) > e.band_high {
+        return
+    }
+    for y in [y0, y1, e.band_low, e.band_high] {
+        if y < e.band_low || y > e.band_high || (y - y0) * (y - y1) > 0.0 {
+            continue
+        }
+        let x = if y1 == y0 { x0 } else { x0 + (x1 - x0) * (y - y0) / (y1 - y0) }
+        e.take(x, y)
+        if y1 == y0 {
+            e.take(x1, y)
+        }
+    }
+}
+
 priv fn Extent.line(mut e: Extent, dx: f64, dy: f64) {
+    if e.banded || e.kept {
+        let (x, y) = (e.x, e.y)
+        e.x += dx
+        e.y += dy
+        e.piece(x, y, x + dx, y + dy)
+        return
+    }
     e.take(e.x, e.y)
     e.x += dx
     e.y += dy
@@ -460,6 +518,31 @@ priv fn Extent.curve(mut e: Extent, a: f64, b: f64, c: f64, d: f64, f: f64, g: f
     let y2 = y1 + d
     let x3 = x2 + f
     let y3 = y2 + g
+    if e.kept {
+        for v in [2.0f64, x1, y1, x2, y2, x3, y3] {
+            e.steps.push(v)
+        }
+        e.x = x3
+        e.y = y3
+        return
+    }
+    if e.banded {
+        // eight straight pieces are near enough to see where a line has to stop
+        let x = e.x
+        let y = e.y
+        for k in 1..9 {
+            let t = k.to_f64() / 8.0
+            let u = 1.0 - t
+            let nx = u * u * u * e.x + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3
+            let ny = u * u * u * e.y + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3
+            e.cross(x, y, nx, ny)
+            x = nx
+            y = ny
+        }
+        e.x = x3
+        e.y = y3
+        return
+    }
     e.take(e.x, e.y)
     e.take(x3, y3)
     curve_reach(e.x, x1, x2, x3, mut e.low_x, mut e.high_x)
@@ -470,11 +553,20 @@ priv fn Extent.curve(mut e: Extent, a: f64, b: f64, c: f64, d: f64, f: f64, g: f
 
 /// The box of a glyph, in whole units outwards; none when it draws nothing or is damaged.
 pub fn Cff.box(c: Cff, d: [u8], glyph: u32) -> Option<(i32, i32, i32, i32)> {
-    let p: Vec<u8> = []
-    if !c.flatten(d, glyph, mut p) {
+    let e = Extent {}
+    c.walk(d, glyph, mut e)
+    if e.high_x < e.low_x {
         return .None
     }
-    let e = Extent {}
+    .Some((std.f64.floor(e.low_x).to_i32(), std.f64.floor(e.low_y).to_i32(), std.f64.ceil(e.high_x).to_i32(), std.f64.ceil(e.high_y).to_i32()))
+}
+
+/// Goes along the outline of a glyph.
+pub fn Cff.walk(c: Cff, d: [u8], glyph: u32, mut e: Extent) {
+    let p: Vec<u8> = []
+    if !c.flatten(d, glyph, mut p) {
+        return
+    }
     let v: [f64; 64] = [0.0f64; 64]
     let n: u64 = 0
     let stems: u64 = 0
@@ -511,12 +603,11 @@ pub fn Cff.box(c: Cff, d: [u8], glyph: u32) -> Option<(i32, i32, i32, i32)> {
             stems += n / 2
             i += (stems + 7) / 8
         } else if b == 21 && n >= 2 {
-            e.x += v[n - 2]
-            e.y += v[n - 1]
+            e.move_by(v[n - 2], v[n - 1])
         } else if b == 22 && n >= 1 {
-            e.x += v[n - 1]
+            e.move_by(v[n - 1], 0.0)
         } else if b == 4 && n >= 1 {
-            e.y += v[n - 1]
+            e.move_by(0.0, v[n - 1])
         } else if b == 5 || b == 25 {
             // lines, and after them one curve for 25
             let k: u64 = 0
@@ -592,10 +683,6 @@ pub fn Cff.box(c: Cff, d: [u8], glyph: u32) -> Option<(i32, i32, i32, i32)> {
         }
         n = 0
     }
-    if e.high_x < e.low_x {
-        return .None
-    }
-    .Some((std.f64.floor(e.low_x).to_i32(), std.f64.floor(e.low_y).to_i32(), std.f64.ceil(e.high_x).to_i32(), std.f64.ceil(e.high_y).to_i32()))
 }
 
 // ---------------------------------------------------------------- writing

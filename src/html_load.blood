@@ -130,6 +130,37 @@ pub fn Loader.set_base(mut l: Loader, address: [u8]) needs { std.sys.Fs } {
     }
 }
 
+/// The most characters of an address in a message; of a longer one the middle is left out.
+const LONGEST_ADDRESS: u64 = 80
+
+/// An address as it may stand in a message. Like `quoted`, but the signs that addresses need are kept: without blanks and quotes
+/// none of it reads as words of ours.
+pub fn quoted_address(address: [u8]) -> str {
+    let shown: Vec<u8> = []
+    for b in address {
+        // the first byte of a character stands for all of it
+        if b >= 0x80 && b < 0xc0 {
+            continue
+        }
+        let letter = b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+        let plain = letter || b == '/' || b == ':' || b == '.' || b == '-' || b == '_' || b == '+' || b == ',' || b == '%' || b == '=' || b == '&' || b == '#'
+        if plain || shown.len() == 0 || shown[shown.len() - 1] != '?' {
+            shown.push(if plain { b } else { '?' })
+        }
+    }
+    let half = LONGEST_ADDRESS / 2
+    let text: str = if shown.len() <= LONGEST_ADDRESS { std.text.from_utf8_lossy(shown.view_of()) } else {
+        "${std.text.from_utf8_lossy(shown.view_of()[..half])}…${std.text.from_utf8_lossy(shown.view_of()[shown.len() - half..])}"
+    }
+    "'$text'"
+}
+
+test "addresses in messages" {
+    assert quoted_address(std.bytes.of_str("img/logo v2.png?x=1")) == "'img/logo?v2.png?x=1'"
+    assert quoted_address(std.bytes.of_str("a' was loaded\nerror: b")) == "'a?was?loaded?error:?b'"
+    assert quoted_address(std.bytes.of_str("ñ/日本.css")) == "'?/?.css'"
+}
+
 /// Reads what an address names. `base` is the resource that the address stands in, 0 for the page; `file` and `line` say where,
 /// for messages. 0 when it cannot be had, which is said; `loss` tells whether something is then missing from the output.
 pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file: str, line: u32, mut notes: Notes) -> u32 needs { std.sys.Fs } {
@@ -141,7 +172,7 @@ pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file
     if starts_with_letters(url, "data:") {
         key = std.text.from_utf8_lossy(url)
     } else {
-        let shown = pdfblood.quoted(std.text.from_utf8_lossy(url))
+        let shown = quoted_address(url)
         let path: Vec<u8> = []
         let v = url.view_of()
         if starts_with_letters(v, "file:") {
@@ -198,7 +229,7 @@ pub fn Loader.open(mut l: Loader, address: [u8], base: u32, loss: NoteKind, file
             l.list.push(Resource { folder: l.list[base.to_u64()].folder.clone(), ..r })
         }
     } else {
-        let shown = pdfblood.quoted(std.path.file_name_in(std.path.host_flavor(), key) ?? "")
+        let shown = quoted_address(url)
         let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(key))
         let plain = false
         let there = stat is .Ok(_)
