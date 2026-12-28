@@ -157,6 +157,9 @@ pub struct Document {
     looking: bool = false
     scanned: bool = false
     warned_scan: bool = false
+    /// Parts of the file that were not read: start and length, in order. And how often something needed them.
+    gaps: Vec<(u64, u64)> = []
+    gap_hits: u64 = 0
     /// Set while objects are looked at that are forgotten afterwards, with the numbers of those loaded meanwhile.
     passing: bool = false
     passed: Vec<u32> = []
@@ -636,8 +639,22 @@ priv fn Document.load_packed(mut doc: Document, num: u64, stream_num: u64, index
     .Some(value)
 }
 
+/// Whether bytes of this part of the file were not read.
+pub fn is_missing(gaps: Vec<(u64, u64)>, start: u64, len: u64) -> bool {
+    for g in gaps {
+        if g.0 < start + len && start < g.0 + g.1 {
+            return true
+        }
+    }
+    false
+}
+
 /// The encoded bytes of a stream, decrypted.
 pub fn Document.raw_stream(mut doc: Document, h: u32, info: StreamData) -> Vec<u8> {
+    if doc.gaps.len() > 0 && is_missing(doc.gaps, info.start, info.len) {
+        doc.gap_hits += 1
+        return []
+    }
     let size = doc.data.len()
     let from = if info.start > size { size } else { info.start }
     let to = if info.len > size - from { size } else { from + info.len }
@@ -821,7 +838,7 @@ pub fn Document.generation(doc: Document, num: u32) -> u32 {
 pub fn Document.catalog_number(mut doc: Document) -> u32 {
     let node = doc.objs.node(doc.root)
     let wanted = doc.catalog()
-    if wanted == 0 {
+    if doc.objs.kind(wanted) != .Dict {
         return 0
     }
     if node.kind == .Ref && doc.resolve(doc.root) == wanted {

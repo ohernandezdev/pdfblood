@@ -37,7 +37,15 @@ pub fn Assembly.begin_form(mut a: Assembly, mut s: Source, whole: bool) {
     s.c.font_names = []
     s.c.closes_gaps = !whole
     let form = s.doc.get(s.doc.catalog(), "AcroForm")
-    if s.doc.objs.kind(form) != .Dict || s.roots.len() == 0 {
+    // the fonts of the form are of no use without fields
+    let used = for num in s.roots {
+        if s.c.numbers[num.to_u64()] != NOT_COPIED && s.doc.objs.kind(s.doc.load(num.to_u64())) == .Dict {
+            break true
+        }
+    } else {
+        false
+    }
+    if s.doc.objs.kind(form) != .Dict || !used {
         return
     }
     // two fields of one name in one document are one field to viewers, and stay so
@@ -116,6 +124,9 @@ priv fn Assembly.take_form_resources(mut a: Assembly, mut s: Source, form: u32) 
             if !s.doc.describe(entry, 0, mut about) {
                 about.clear()
             }
+            if s.doc.objs.is_null(s.doc.resolve(entry)) {
+                continue
+            }
             let clash = false
             let same = false
             for known in a.form.resources {
@@ -188,14 +199,19 @@ pub fn Assembly.add_form(mut a: Assembly, mut s: Source, whole: bool) {
     let fields = s.doc.get(form, "Fields")
     for i in 0..s.doc.objs.array_len(fields) {
         let item = s.doc.objs.item(fields, i)
+        let own = s.doc.objs.kind(item) != .Ref
+        // one that stands in the list itself cannot be told to belong to a page
+        if own && !whole {
+            continue
+        }
         let value: Vec<u8> = []
         s.c.value(mut a.w, mut s.doc, item, mut value)
         if ends_in_null(value.view_of()) {
             continue
         }
-        if s.doc.objs.kind(item) == .Ref {
+        if !own {
             put_value(mut a.form.fields, value.view_of())
-        } else if whole {
+        } else {
             let num = a.w.reserve()
             a.w.add(num, value.view_of())
             put_ref(mut a.form.fields, num)
@@ -319,10 +335,9 @@ pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
         if node.kind != .Ref || node.a.to_u64() >= s.c.numbers.len() {
             continue
         }
-        if !whole && s.c.numbers[node.a.to_u64()] == 0 {
-            s.c.give(node.a, NOT_COPIED)
-        }
+        s.c.adds_nothing = !whole
         let new = s.c.reference(mut a.w, node.a)
+        s.c.adds_nothing = false
         if new == 0 {
             continue
         }
@@ -332,6 +347,7 @@ pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
         }
     }
     s.c.closes_gaps = true
+    s.c.adds_nothing = true
     add_items(mut a.w, mut s, config, "Order", mut a.layers.order)
     if !off_by_default {
         add_items(mut a.w, mut s, config, "OFF", mut a.layers.off)
@@ -340,6 +356,7 @@ pub fn Assembly.add_layers(mut a: Assembly, mut s: Source, whole: bool) {
     add_items(mut a.w, mut s, config, "RBGroups", mut a.layers.radio)
     add_items(mut a.w, mut s, config, "AS", mut a.layers.usage)
     s.c.closes_gaps = false
+    s.c.adds_nothing = false
 }
 
 pub fn LayerParts.write(l: LayerParts, mut catalog: Vec<u8>) {

@@ -20,8 +20,8 @@ pub struct NamedPlace {
     /// Its name, a name or a string of the document, and where it leads.
     name: u32
     place: u32
-    /// It leads to a page that is not copied.
-    lost: bool = false
+    /// It leads to a page that is not copied. So it is until the page is asked for.
+    lost: bool = true
     /// Its name in the new file.
     renamed: Option<Vec<u8>> = Option.None
 }
@@ -56,16 +56,21 @@ pub struct Copier {
     checks_links: bool = false
     /// The objects of the pages in their order, for destinations that count pages.
     pages: Vec<u32> = []
-    /// The named destinations, in the order of their names: those of the name tree and those of the older dictionary.
+    /// The named destinations, in the order of their names: those of the name tree and then, from `old_places` on, those of
+    /// the older dictionary.
     places: Vec<NamedPlace> = []
-    old_places: Vec<NamedPlace> = []
+    old_places: u64 = 0
     /// Links whose page is not copied.
     lost_links: u64 = 0
     tags: u8 = 0
+    /// The file is to be a PDF/A, which wants its metadata in the open.
+    archival: bool = false
     /// What is added to the numbers by which pages and tags find each other.
     tag_shift: i64 = 0
     /// Arrays are written without the objects that are not copied, instead of with a null in their place.
     closes_gaps: bool = false
+    /// References to objects that nothing has asked for yet lead nowhere.
+    adds_nothing: bool = false
     /// Fonts of the form that have another name in the new file.
     font_names: Vec<(Vec<u8>, Vec<u8>)> = []
     /// Which objects are streams, as far as they have been copied.
@@ -96,7 +101,7 @@ pub fn Copier.reference(mut c: Copier, mut w: PdfWriter, num: u32) -> u32 {
     if known == NOT_COPIED {
         return 0
     }
-    if known != 0 {
+    if known != 0 || c.adds_nothing {
         return known
     }
     let new = w.reserve()
@@ -203,7 +208,11 @@ pub fn Copier.value(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32, 
 /// Whether `h` refers to an object that is not to be copied.
 priv fn Copier.stays_behind(c: Copier, doc: Document, h: u32) -> bool {
     let node = doc.objs.node(h)
-    node.kind == .Ref && node.a.to_u64() < c.numbers.len() && c.numbers[node.a.to_u64()] == NOT_COPIED
+    if node.kind != .Ref || node.a.to_u64() >= c.numbers.len() {
+        return false
+    }
+    let number = c.numbers[node.a.to_u64()]
+    number == NOT_COPIED || (number == 0 && c.adds_nothing)
 }
 
 pub fn ends_in_null(written: [u8]) -> bool {
@@ -395,14 +404,14 @@ priv fn rename_fonts(style: [u8], names: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
 }
 
 /// The named destination `h`, a name or a string, among those of the document.
-priv fn Copier.named(c: Copier, doc: Document, h: u32) -> Option<u64> {
+pub fn Copier.named(c: Copier, doc: Document, h: u32) -> Option<u64> {
     let old = doc.objs.kind(h) == .Name
     let wanted = doc.objs.bytes(h)
-    let low: u64 = 0
-    let high = if old { c.old_places.len() } else { c.places.len() }
+    let low = if old { c.old_places } else { 0 }
+    let high = if old { c.places.len() } else { c.old_places }
     while low < high {
         let mid = (low + high) / 2
-        let name = doc.objs.bytes(if old { c.old_places[mid].name } else { c.places[mid].name })
+        let name = doc.objs.bytes(c.places[mid].name)
         match std.bytes.cmp(name, wanted) {
             .Less => low = mid + 1
             .Equal => return .Some(mid)
@@ -423,7 +432,7 @@ pub fn Copier.is_lost(mut c: Copier, mut doc: Document, value: u32) -> bool {
         return c.page_of_place(doc, place) == NOT_COPIED
     }
     if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
-        return if kind == .Name { c.old_places[i].lost } else { c.places[i].lost }
+        return c.places[i].lost
     }
     false
 }
@@ -440,7 +449,7 @@ pub fn Copier.leads(mut c: Copier, mut doc: Document, value: u32) -> bool {
         return page != 0 && page != NOT_COPIED
     }
     if (kind == .Name || kind == .Text) && c.named(doc, place) is .Some(i) {
-        return if kind == .Name { !c.old_places[i].lost } else { !c.places[i].lost }
+        return !c.places[i].lost
     }
     false
 }
@@ -481,8 +490,7 @@ pub fn Copier.place(mut c: Copier, mut w: PdfWriter, mut doc: Document, value: u
     }
     if kind == .Name || kind == .Text {
         if c.named(doc, place) is .Some(i) {
-            let renamed = if kind == .Name { c.old_places[i].renamed.clone() } else { c.places[i].renamed.clone() }
-            if renamed is .Some(name) {
+            if c.places[i].renamed is .Some(name) {
                 put_string(mut out, name.view_of())
                 return
             }
@@ -552,8 +560,7 @@ priv fn Copier.stream(mut c: Copier, mut w: PdfWriter, mut doc: Document, h: u32
             return
         }
     }
-    // metadata is meant to be found by programs that do not know PDF
-    let open = doc.objs.is_name(doc.get(h, "Type"), "Metadata") || w.options.level == 0
+    let open = w.options.level == 0 || (c.archival && doc.objs.is_name(doc.get(h, "Type"), "Metadata"))
     if !open && doc.unwrap_stream(h, MOST_RECOMPRESSED) is .Some(plain) {
         c.entries(mut w, mut doc, h, num, "Filter DecodeParms DP", mut body)
         if plain.left is .Some(first) {

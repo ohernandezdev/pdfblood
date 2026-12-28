@@ -10,6 +10,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+- [merge, split, rotate, pages](#merge-split-rotate-pages)
 
 What pdfblood does with damaged and hostile files is in [robustness.md](robustness.md).
 
@@ -34,6 +35,10 @@ pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
+pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
+pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
+pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
+pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -99,7 +104,7 @@ with its pages and how often. A name from the file, such as that of a font, stan
 | Status | Meaning |
 |---|---|
 | 0 | ok (a closed output pipe also ends quietly with 0) |
-| 1 | the output could not be written |
+| 1 | the output could not be written, or there is a file in its place and no `--force` |
 | 2 | wrong usage |
 | 3 | a file cannot be read |
 | 4 | not a readable PDF, or too big |
@@ -275,3 +280,54 @@ advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI ag
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
 
+## merge, split, rotate, pages
+
+```sh
+pdfblood merge cover.pdf report.pdf --pages 2-9 annex.pdf -o all.pdf
+pdfblood split all.pdf -o parts                  # one file for each page: parts/all-01.pdf, parts/all-02.pdf, ...
+pdfblood split all.pdf --bookmarks -o chapters   # one for each bookmark at the top: chapters/all-01-07.pdf, ...
+pdfblood split all.pdf --ranges 1-3,4-9,10- -o parts
+pdfblood rotate scan.pdf --by 90 --pages 2,5- -o upright.pdf
+pdfblood pages all.pdf --keep 3,1-2 -o some.pdf  # these pages in this order; z-1 is all of them backwards
+pdfblood pages all.pdf --drop 4 -o rest.pdf
+```
+
+These commands write new files and never change the ones they read. An output that is also an input, under any name or
+link, is refused, and a file that is there already is replaced only with `--force`. The new file gets its name when it is
+complete: until then it is `.pdfblood-....tmp` beside it, and nothing is left of it when something goes wrong. `--pages` of
+`merge` is for the file named before it. `--by` adds to the turn a page has. The parts of `split` are named after the file
+and their pages. `--json` prints what was written, its size and all notes; `-o -` writes to standard output.
+
+**What is kept.** Pages look the same and give the same text. They keep the size, turn and resources they take over from
+the document. Links, bookmarks, named destinations, page labels, annotations, form fields and layers go along, and lead to
+the same pages as before. When files are merged, names that two of them use for different things (destinations, form
+fields, fonts of the form, attachments) get a `-2` in the second, and everything that uses them follows. Title, author,
+metadata, language and viewer settings are those of the first file. Tags for accessibility stay when all pages of a
+document are there, in a merged file too.
+
+**What is left out**, and always said on standard error:
+
+- a link to a page that is not in the output keeps its place on the page and leads nowhere;
+- tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
+  files are merged. The fields of the form stay;
+- with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages`
+  keeps both.
+
+A page that is taken alone brings nothing of the others: fonts, images, form fields and layers it does not use are left
+out, also where the file lists them for every page. To be sure of that its content is searched for the names it uses; when it
+cannot be read, all that the page lists is kept.
+
+**Encryption and signatures.** An encrypted file opens with `PDFBLOOD_PASSWORD`; the output is not encrypted, which is said.
+One password serves all files of a `merge`. Signatures hold for the bytes of the original only: they are kept as they are, no
+viewer will take them for valid, and that is said.
+
+**Damaged files.** What can be read is written into a sound file, the damage is reported and the status is 6. A file whose
+pages cannot be found is refused, and then nothing is written. The data of streams is copied without being looked into, so a
+damaged image stays as damaged as it was. `split` looks at all names first and writes nothing when one of them is taken.
+
+**Size and speed.** Streams that are compressed already are copied as they are; others are compressed when that makes them
+smaller. Objects go into object streams (PDF 1.5), but for PDF/A-1, which does not allow them. The same input always gives the
+same bytes. Only one document is held in memory at a time, and the data of large images goes from file to file.
+
+On 1,200 sound PDFs from public test collections, merged with two more pages, split into pages and rewritten, every page
+rendered the same and gave the same text, before and after.
