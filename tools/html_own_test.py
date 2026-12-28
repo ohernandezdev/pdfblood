@@ -167,6 +167,13 @@ def main():
                 text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
                 letters = sorted(c for c in text.upper().replace("SS", "ß").replace("ß", "SS") if c.isalpha())
                 check(f"first line {look} {block}", done.returncode == 0 and not done.stderr and letters == sorted(c for c in (plain * 2).upper() if c.isalpha()), (done.returncode, text, done.stderr.decode()[-300:]))
+        # a sheet that ends inside a bracket, or closes one that is not open; what the end of the file closes still counts
+        for sheet in ("@supports)", "@supports(", "@import url(x)layer(", "p[", "p:not(", "p::before{content:counter(", "@page{@top-left{content:counter(", "p{--a:1;margin:var(--a", "p{color:rgb("):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<p>x<style>{sheet}".encode())
+            check(sheet, done.returncode in (0, 6), (done.returncode, done.stderr.decode()[-300:]))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<style>@page{size:calc(100px + (2px * 50)")
+        info = run(args.binary, "info", folder / "o.pdf").stdout.decode()
+        check("open calc", '"width":150.0' in info, info)
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
