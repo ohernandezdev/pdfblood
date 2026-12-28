@@ -43,7 +43,7 @@ It runs on:
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
   it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser.
-- Windows 10 or later, x86-64: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
+- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
   but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
 
 ## Commands
@@ -464,7 +464,7 @@ over one that stays is kept.
 - tags, article threads, document scripts and the XFA description of a form, when only some pages are taken; XFA also when
   files are merged. The fields of the form stay;
 - private data of programs, when only some pages are taken: `/PieceInfo`, keys that no page has by the standard, and those of
-  notes and fields that lead to other objects;
+  notes, fields, bookmarks, destinations, layers and page labels that lead to other objects;
 - alternative settings of the layers, unless the document is alone and whole;
 - with `split`, attachments of the document and the colour profile for printing (a PDF/A keeps the profile). `pages` and
   `merge --pages` keep both; a note says so for attachments, since these can belong to other pages.
