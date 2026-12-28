@@ -136,6 +136,33 @@ class Test(unittest.TestCase):
         with pdfblood.open(many_pages(1)) as pdf:
             self.assertIsNone(pdf.pages[0].extract_table())
 
+    def test_links(self) -> None:
+        import_from = pathlib.Path(__file__).resolve().parents[2] / "tools"
+        if not import_from.is_dir():
+            self.skipTest("the files are made by the tools of the repository")
+        sys.path.insert(0, str(import_from))
+        try:
+            from links_test import samples
+        finally:
+            sys.path.remove(str(import_from))
+        with pdfblood.open(samples()[0]) as pdf:
+            links = pdf.pages[0].links
+            self.assertEqual({k: links[0][k] for k in ("from", "kind", "target", "text")}, {"from": "link", "kind": "web", "target": "https://example.com/a?b=c#d", "text": "web"})
+            self.assertEqual(pdf.pages[1].links, [])
+            whole = pdf.links()
+            self.assertEqual(whole["pages"][0]["links"], links)
+            self.assertEqual([mark["text"] for mark in whole["bookmarks"]], ["One", "Below\nit"])
+            page = pdf.pages[0]
+            self.assertIn("[web](https://example.com/a?b=c#d)", page.extract_markdown())
+            self.assertIn("](#page=2)", page.extract_markdown(links="all"))
+            self.assertNotIn("](", page.extract_markdown(links="none"))
+            self.assertIn("](#page=2)", pdf.extract_markdown(links="all"))
+            self.assertEqual(page.crop((0, 0, 1, 1)).links, [])
+            with self.assertRaises(pdfblood.UsageError):
+                page.extract_markdown(links="some")
+        with pdfblood.open(samples()[0], pages=[2]) as pdf:
+            self.assertNotIn("bookmarks", pdf.links())
+
     def test_compat(self) -> None:
         name = case("M1-two-columns.pdf")
         with pdfblood.open(name, compat="pdfplumber") as pdf:

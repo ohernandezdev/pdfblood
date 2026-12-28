@@ -16,7 +16,7 @@ from ._document import PDF, Page, Pages, Source, open
 from ._edit import extract_images, fill_form, merge, read_form, rotate, select_pages, split
 from ._messages import Message, OutputExistsError, PartialWarning, PasswordError, PdfbloodError, PdfbloodWarning, UsageError
 from ._program import find_program
-from ._types import Char, Field, FieldPlace, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, OcrArea, PageInfo, PageInspection, PartData, PartFile, Problem, Table, TableSettings, Word
+from ._types import Char, Field, FieldPlace, Form, ImageData, ImageFile, ImagePlace, Info, Inspection, LargeImage, Link, Links, OcrArea, PageInfo, PageInspection, PartData, PartFile, Problem, Table, TableSettings, Word
 
 __version__ = "0.2.0"
 
@@ -32,6 +32,8 @@ __all__ = [
     "Info",
     "Inspection",
     "LargeImage",
+    "Link",
+    "Links",
     "Message",
     "OcrArea",
     "OutputExistsError",

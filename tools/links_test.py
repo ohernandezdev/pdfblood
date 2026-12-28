@@ -218,6 +218,11 @@ def test_areas() -> None:
     q = Page("/MediaBox [100 100 700 800] /CropBox [100 100 600 800]").write("one two three", x=200).link("two", uri("https://example.com/"))
     check("a page that starts elsewhere", first_page(q)[0]["text"] == "two" and first_page(q, "--crop", "0,0,50,50") == [], first_page(q))
     p = Page().write("see note12 and one").link("12", uri("https://example.com/12"))
+    q = Page().write("as it was in 2011", x=60).write("14", x=60 + wide("as it was in 2011"), y=743, size=6).write("and", x=160)
+    q.link("14", uri("https://example.com/14"))
+    check("a raised number beside a number", first_page(q)[0]["text"] == "14" and "[14](https://example.com/14)" in markdown(q), markdown(q))
+    q = Page().write("3https://example.com/x is the note").link("https://example.com/x", uri("https://example.com/x"))
+    check("the number before a note", first_page(q)[0]["text"] == "https://example.com/x" and markdown(q).startswith("3https://example.com/x is"), markdown(q))
     check("the number of a note", first_page(p)[0]["text"] == "12" and "note[12](https://example.com/12) and" in markdown(p), markdown(p))
 
 
@@ -230,6 +235,11 @@ def test_markdown() -> None:
     box = p.rect("long")
     p = Page().write(*PROSE).link([box[0] + 3, box[1], box[2] - 3, box[3]], uri("https://example.com/r"))
     check("whole words", "a [long](https://example.com/r) report" in markdown(p), markdown(p))
+    p = Page().write(*PROSE).link("mitt", uri("https://example.com/part"))
+    box = p.rect("mitt")
+    p.notes.clear()
+    p.link([box[0], box[1], box[0] + 12, box[3]], uri("https://example.com/part"))
+    check("less than half of a word", markdown(p).endswith("copy of\n\n[mit](https://example.com/part)") and first_page(p)[0]["text"] == "mit", markdown(p) + str(first_page(p)))
     p = Page().write(*PROSE).link("state of the", uri("https://example.com/r")).link("harbour", uri("https://example.com/r"))
     check("two areas of one link", "about the [state of the harbour](https://example.com/r), which" in markdown(p), markdown(p))
     p = Page().write(*PROSE).link("report", uri("https://example.com/1")).link("about", uri("https://example.com/2"))

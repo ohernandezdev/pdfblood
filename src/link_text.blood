@@ -16,6 +16,8 @@ pub struct PageLink {
     areas: Vec<Box4>
     /// There is no text under it, but a picture or a drawing.
     picture: bool = false
+    /// The start of the letters under it, for a link that finds no word to stand on.
+    letters: Vec<u8> = []
 }
 
 /// Bytes of the text under one link that are given: a paragraph. A link over a whole page is no longer about its text.
@@ -151,21 +153,22 @@ priv fn PageContent.mark_chars(mut page: PageContent, mut doc: Document) -> bool
 
 /// Comparisons to tell which links of a page have a picture and no text under them.
 const MAX_PICTURE_TESTS: u64 = 20_000_000
+/// Bytes of the letters under a link that are kept.
+const MAX_LETTERS: u64 = 60
 
 /// Finds the links that have no text under them, but a picture or a drawing, inside `box`.
 pub fn PageContent.find_picture_links(mut page: PageContent, box: Box4) {
     if page.links.len() == 0 {
         return
     }
-    let holds: Vec<bool> = Vec.filled(page.links.len(), false)
     for c in page.chars {
-        if c.link != 0 && !blank_char(page, c) {
-            holds[c.link.to_u64() - 1] = true
+        if c.link != 0 && !blank_char(page, c) && c.shade & CHAR_CROPPED == 0 && page.links[c.link.to_u64() - 1].letters.len() < MAX_LETTERS {
+            push_all(mut page.links[c.link.to_u64() - 1].letters, page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()])
         }
     }
     let tests: u64 = 0
     for k in 0..page.links.len() {
-        if holds[k] {
+        if page.links[k].letters.len() > 0 {
             continue
         }
         tests += page.chars.len() + page.images.len() + page.shapes.len()
@@ -224,7 +227,7 @@ priv fn spells(t: [u8]) -> bool {
 ///
 /// Areas cut letters off or touch the next word. So letters and figures that stand together are linked all or not at all, as
 /// most of them are; signs around them only where the area holds them. The number of a note right after a word is no part
-/// of it: where a link has less than half of such letters and figures, either are looked at by themselves.
+/// of it: it is smaller, and where a link has less than half of such letters and figures, either are looked at by themselves.
 priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u32>, text: [u8], at: u64, mut out: Vec<LinkSpan>) {
     let n = links.len()
     // where each character starts in the text, if that is made of them one after another
@@ -249,6 +252,19 @@ priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u
         }
         if same * 2 >= n && text.len() > 0 {
             out.push(LinkSpan { at, len: text.len(), link: first })
+        } else if first != 0 {
+            // a number in a line that runs from the right
+            let part: Vec<u8> = []
+            for k in 0..n {
+                let c = chars[members[k].to_u64()]
+                let t = pool[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
+                if links[k] == first && spells(t) {
+                    push_all(mut part, t)
+                }
+            }
+            if place_of(text, part.view_of(), 0) is .Some(k) && place_of(text, part.view_of(), k + 1) is .None {
+                out.push(LinkSpan { at: at + k, len: part.len(), link: first })
+            }
         }
         return
     }
@@ -259,17 +275,34 @@ priv fn linked_parts(chars: [Char], members: [u32], pool: [u8], mut links: Vec<u
         let first: u32 = 0
         let same: u64 = 0
         let mixed = false
+        // how high the letters are that are linked, and the others
+        let high: f64 = 0.0
+        let other: f64 = 0.0
         while end < n && spells(text[starts[end]..starts[end + 1]]) {
             let l = links[end]
             if l != 0 {
                 first = if first == 0 { l } else { first }
                 mixed = mixed || l != first
                 same += 1
+                high += chars[members[end].to_u64()].size
+            } else {
+                other += chars[members[end].to_u64()].size
             }
             end += 1
         }
+        if same > 0 && same < end - k {
+            let (a, b) = (high / same.to_f64(), other / (end - k - same).to_f64())
+            // raised figures have two thirds of the size of their line
+            mixed = mixed || a < 0.85 * b || b < 0.85 * a
+        }
         if same > 0 && !mixed && same * 2 >= end - k {
-            for i in k..end {
+            // the number of a note stands right before its text as well
+            let from = k
+            while from < end && links[from] == 0 && is_digit(text[starts[from]]) {
+                from += 1
+            }
+            let apart = from < end && links[from] != 0 && !is_digit(text[starts[from]])
+            for i in (if apart { from } else { k })..end {
                 links[i] = first
             }
         } else if same > 0 && !mixed {
@@ -595,8 +628,9 @@ pub fn push_linked(pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>, links: V
     }
 }
 
-/// The links over pictures, for the end of the page; not those that a text of the page has too.
-pub fn picture_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
+/// The links over pictures, and those that found no place in the text, for the end of the page; not those that a text of the
+/// page has too.
+pub fn other_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
     let out: Vec<u8> = []
     let known: Map<Vec<u8>, bool> = []
     for k in 0..links.len() {
@@ -605,13 +639,15 @@ pub fn picture_links(links: Vec<PageLink>, written: Vec<bool>) -> Vec<u8> {
         }
     }
     for l in links {
-        if !l.picture || known.contains(l.address) {
+        if (!l.picture && l.letters.len() == 0) || known.contains(l.address) {
             continue
         }
         known.insert(l.address.clone(), true)
-        push_text(mut out, if out.len() > 0 { " [picture](" } else { "[picture](" })
-        push_all(mut out, l.address.view_of())
-        out.push(')')
+        if out.len() > 0 {
+            out.push(' ')
+        }
+        let text: Vec<u8> = if l.picture { std.bytes.of_str("picture") } else { l.letters.clone() }
+        push_link(mut out, text.view_of(), l.address.view_of(), false)
     }
     out
 }
@@ -641,6 +677,8 @@ priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: O
     for k in 0..links.len() {
         let text: Vec<u8> = []
         let cut = false
+        // letters under it, should none of their words be its own
+        let letters: Vec<u8> = []
         for a in links[k].areas {
             // words of a strip come in the order of the page, and a high word is in several strips
             let found: Vec<u64> = []
@@ -667,6 +705,10 @@ priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: O
                 for m in w.first..w.first + w.count {
                     let under = is_under(page.chars[words.members[m].to_u64()], a)
                     marks.push(if under { 1 } else { 0 })
+                    if under && text.len() == 0 && letters.len() < MAX_LETTERS {
+                        let c = page.chars[words.members[m].to_u64()]
+                        push_all(mut letters, page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()])
+                    }
                     any = any || under
                 }
                 let _ = doc.spend(w.count)
@@ -693,10 +735,14 @@ priv fn texts_under(mut doc: Document, page: PageContent, links: Vec<Link>, o: O
                 push_all(mut text, whole[parts[0].at..last.at + last.len])
             }
         }
+        if text.len() == 0 && !is_blank(letters.view_of()) {
+            text = move letters
+        }
         let _ = doc.spend(text.len())
         let under = UNDER_TEXT
         if text.len() == 0 {
-            if !doc.spend(page.images.len() + page.shapes.len() + 1) {
+            // these comparisons are the cheapest work there is
+            if !doc.spend((page.images.len() + page.shapes.len()) / 4 + 1) {
                 doc.limit_hits += 1
                 return out
             }
