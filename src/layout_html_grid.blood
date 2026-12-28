@@ -788,6 +788,9 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
+    if !is_set(asked) && s.box(st).ratio > 0.0 {
+        asked = l.down_ratio(s, st, w, frame)
+    }
     let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
     let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
     let rtl = s.text(st).rtl
@@ -895,10 +898,13 @@ pub fn Layout.grid_across(mut l: Layout, s: Styles, mut x: GridItem, area: f64) 
     let kind = l.boxes[x.box.to_u64()].kind
     let place = grid_place(l.self_place(s, x.box, false))
     if kind == .Picture {
-        x.w = l.picture_size(s, x.box, Ask { room: area }, frame).w
-        if s.item(st).justify_self == .Normal {
+        let pic = l.pictures[l.boxes[x.box.to_u64()].extra.to_u64()]
+        // a picture with a size or shape of its own is only stretched when that is asked for
+        let shapeless = pic.width == 0.0 && pic.height == 0.0 && l.ratio_of(s, x.box) == 0.0
+        if l.self_place(s, x.box, false) == .Normal && !shapeless {
             place = .Start
         }
+        x.w = if place == .Stretch && s.box(st).width.kind == .Auto && is_set(m.left) && is_set(m.right) { l.clamp_width(s, x.box, area - m.left - m.right, area, frame) } else { l.picture_size(s, x.box, Ask { room: area }, frame).w }
     } else {
         let stretch = place == .Stretch && is_set(m.left) && is_set(m.right) && s.box(st).ratio == 0.0
         x.w = l.block_width(s, x.box, Ask { room: area, shrink: !stretch }, frame)
@@ -931,6 +937,8 @@ pub fn Layout.grid_down(mut l: Layout, s: Styles, mut x: GridItem, room: f64, ar
     if place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && box.kind != .Picture && s.box(st).ratio == 0.0 {
         let h = l.clamp_height(s, x.box, std.f64.max(area - m.top - m.bottom, 0.0), area, frame)
         x.frag = l.set_height(s, x.box, x.frag, h, own)
+    } else if box.kind == .Picture && place == .Stretch && is_set(m.top) && is_set(m.bottom) && auto && (how != .Normal || l.ratio_of(s, x.box) == 0.0 && l.pictures[box.extra.to_u64()].height == 0.0) {
+        x.frag = l.lay(s, x.box, Ask { h: l.clamp_height(s, x.box, std.f64.max(area - m.top - m.bottom, 0.0), area, frame), ..own })
     } else if box.flags & LAY_TALL_PART != 0 {
         x.frag = l.lay(s, x.box, own)
     }
@@ -1050,18 +1058,26 @@ pub fn Layout.grid_out(mut l: Layout, s: Styles, b: u32, c: u32, frame: Frame, s
     let explicit_r = rows.len().to_i64() + shape.first_row
     let (x0, x1) = area_edges(own.column_start, own.column_end, explicit_c, shape.first_column, cols, col_ends, 0.0 - frame.padding.left, room + frame.padding.right)
     let (y0, y1) = area_edges(own.row_start, own.row_end, explicit_r, shape.first_row, rows, row_ends, 0.0 - frame.padding.top, tall + frame.padding.bottom)
-    let area = GridSpot { box: c, x: frame.left() + x0, y: frame.top() + y0, w: x1 - x0, h: y1 - y0 }
-    if l.boxes[c.to_u64()].holder == b && !(own.column_start == .Auto && own.column_end == .Auto && own.row_start == .Auto && own.row_end == .Auto) {
+    let rtl = s.text(l.style(s, b)).rtl
+    let free_c = own.column_start == .Auto && own.column_end == .Auto
+    let free_r = own.row_start == .Auto && own.row_end == .Auto
+    let area = GridSpot { box: c, x: frame.left() + if rtl { room - x1 } else { x0 }, y: frame.top() + y0, w: x1 - x0, h: y1 - y0 }
+    if l.boxes[c.to_u64()].holder == b && !(free_c && free_r) {
         l.grid_areas.push(area)
     }
     let o = l.close(l.stack.len(), Frag { kind: .Out, of: c, w: 0.0, h: 0.0 })
+    // where it would stand by itself: in its area, else in the content box
+    let left = if free_c { 0.0 } else { x0 }
+    let wide = if free_c { room } else { x1 - x0 }
+    let top = if free_r { 0.0 } else { y0 }
+    let high = if free_r { tall } else { y1 - y0 }
     let ax = 0.0
     let ay = 0.0
     if !(grid_place(own.justify_self) is .Stretch | .Start && grid_place(own.align_self) is .Stretch | .Start) {
-        let m = plain_margins(s, l.style(s, c), room)
-        let f = l.lay(s, c, Ask { room, tall, shrink: true })
-        let fx = room - l.wide(f) - m.across()
-        let fy = tall - l.high(f) - m.down()
+        let m = plain_margins(s, l.style(s, c), wide)
+        let f = l.lay(s, c, Ask { room: wide, tall: high, shrink: true })
+        let fx = wide - l.wide(f) - m.across()
+        let fy = high - l.high(f) - m.down()
         ax = match grid_place(own.justify_self) {
             .Center => fx / 2.0
             .End => fx
@@ -1073,7 +1089,8 @@ pub fn Layout.grid_out(mut l: Layout, s: Styles, b: u32, c: u32, frame: Frame, s
             _ => 0.0
         }
     }
-    l.put(o, frame.left() + ax, frame.top() + ay)
+    let x = left + ax
+    l.put(o, frame.left() + if rtl { room - x } else { x }, frame.top() + top + ay)
 }
 
 priv fn area_edges(a: GridLine, z: GridLine, explicit: i64, first: i64, starts: Vec<f64>, ends: Vec<f64>, low: f64, high: f64) -> (f64, f64) {

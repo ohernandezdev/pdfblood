@@ -812,6 +812,15 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     if l.square {
         l.make_squares(styles, first_run)
     }
+    if !l.square {
+        while l.run_faces.len() < first_run.to_u64() {
+            l.run_faces.push((0.0f32, 0.0f32, 0.0f32))
+        }
+        for i in first_run.to_u64()..l.out.runs.len() {
+            let r = l.out.runs[i]
+            l.run_faces.push(if styles.texts[r.text.to_u64()].line_height < 0.0 { fonts.run_metrics(r) } else { (0.0f32, 0.0f32, 0.0f32) })
+        }
+    }
     let rtl = if base == .Auto { found_rtl } else { base == .RightToLeft }
     let level: u8 = if rtl { 1 } else { 0 }
     let mixed = false
@@ -838,6 +847,12 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     (l.paras.len() - 1).to_u32()
 }
 
+/// Whether a text style asks for the font Ahem, whose characters are squares; others count as half as wide in tests.
+pub fn is_ahem(styles: Styles, text: u32) -> bool {
+    let names = styles.families[styles.texts[text.to_u64()].family.to_u64()].names
+    names.len() > 0 && std.text.eq_ignore_ascii_case(names[0].name, "ahem")
+}
+
 /// Gives the runs from `first` on one square glyph for each character.
 pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
     if first.to_u64() >= l.out.runs.len() {
@@ -847,6 +862,7 @@ pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
     for r in first.to_u64()..l.out.runs.len() {
         let run = l.out.runs[r]
         let t = styles.texts[run.text.to_u64()]
+        let wide: f32 = if is_ahem(styles, run.text) { t.size } else { t.size / 2.0 }
         let from = l.out.glyphs.len().to_u32()
         let i = run.from.to_u64()
         while i < run.to.to_u64() {
@@ -860,7 +876,7 @@ pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
             }
             let none = c < 32 || c == 0xad || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069 || c == 0xfeff
             let blank = c == 32 || c == 160
-            let advance = if none { 0.0 } else { t.size + t.letter_spacing + if blank { t.word_spacing } else { 0.0 } }
+            let advance = if none { 0.0 } else { wide + t.letter_spacing + if blank { t.word_spacing } else { 0.0 } }
             l.out.glyphs.push(Glyph { id: c.to_u16(), flags: if blank { GLYPH_SPACE } else { 0 }, at: i.to_u32(), advance })
             i = j
         }
@@ -962,7 +978,7 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
             widths[i] += l.out.glyphs[g].advance.to_f64()
         }
         if l.square {
-            widths[i] = (styles.texts[t].size + styles.texts[t].letter_spacing).to_f64()
+            widths[i] = ((if is_ahem(styles, text) { styles.texts[t].size } else { styles.texts[t].size / 2.0 }) + styles.texts[t].letter_spacing).to_f64()
         }
         l.out.text.truncate(at)
         l.out.runs.truncate(runs)
