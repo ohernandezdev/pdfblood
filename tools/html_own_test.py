@@ -197,7 +197,9 @@ def main():
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
             stopped = folder / "stopped"
             stopped.mkdir()
-            begun = subprocess.Popen([args.binary, "from-html", "-", "-o", stopped / "o.pdf"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            begun = subprocess.Popen([args.binary, "from-html", "-", "-o", stopped / "o.pdf"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     # a job in the background of a shell is born deaf to it
+                                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
             begun.stdin.write(b"<style>@page{size:60px 60px;margin:0}</style>" + b"<div style='position:absolute;height:3e6px;border:1px solid'>a</div>" * 60)
             begun.stdin.close()
             time.sleep(0.4)
