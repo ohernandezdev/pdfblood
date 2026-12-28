@@ -2,6 +2,7 @@
 and the chart docs/speed.svg. With --check nothing is written, and it fails if any of them is out of date.
 """
 
+import decimal
 import json
 import pathlib
 import re
@@ -39,7 +40,9 @@ def short(value: float) -> str:
 
 
 def seconds(value: float) -> str:
-    return f"{value:.0f} s" if value >= 10 else f"{value:.1f} s" if value >= 2 else f"{value:.2f} s"
+    digits = 0 if value >= 10 else 1 if value >= 2 else 2
+    # halves go up, as in the animation: 0.435 is 0.44
+    return f"{decimal.Decimal(str(value)).quantize(decimal.Decimal(1).scaleb(-digits), decimal.ROUND_HALF_UP)} s"
 
 
 def bold(text: str, yes: bool) -> str:

@@ -49,7 +49,7 @@ New files, made by merging, splitting and turning, by filling forms, and by taki
 |  | pdfplumber | 13 s | 124 MB | 56 MB | 27 | 0.11.11 |
 | Tables | pdfblood | **0.31 s** | **17 MB** | **7.7 MB** | 1170 | 0.2.0 |
 |  | pdfplumber | 14 s | 140 MB | 56 MB | 27 | 0.11.11 |
-| Markdown with tables | pdfblood | **0.43 s** | **19 MB** | **7.7 MB** | 837 | 0.2.0 |
+| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.7 MB** | 837 | 0.2.0 |
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java | 38 | 2.7.0 |
 |  | MarkItDown | 15 s | 192 MB | 192 MB | 25 | 0.1.10 |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB | 7 | 2.3 |

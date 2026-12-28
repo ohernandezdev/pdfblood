@@ -17,7 +17,7 @@ AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code,
 
 <!-- numbers: top -->
 - **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
-- **Faster.** 364 pages to Markdown in 0.43 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
+- **Faster.** 364 pages to Markdown in 0.44 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
 - **Lighter.** One binary of 7.7 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
 <!-- end -->
 
@@ -184,7 +184,7 @@ page with what the program prints.
 pdfimages) the start is counted; for the tools in Python, Java and JavaScript it is not.
 
 <!-- numbers: chart -->
-![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.43 s and 19 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)
+![Time and peak memory to turn 364 pages into Markdown: pdfblood 0.44 s and 19 MB; opendataloader 9.6 s and 1298 MB; MarkItDown 15 s and 192 MB; PyMuPDF4LLM 51 s and 431 MB](https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/speed.svg)
 <!-- end -->
 
 <!-- numbers: speed -->
@@ -196,7 +196,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 |  | pdfplumber | 13 s | 124 MB | 56 MB |
 | Tables | pdfblood | **0.31 s** | **17 MB** | **7.7 MB** |
 |  | pdfplumber | 14 s | 140 MB | 56 MB |
-| Markdown with tables | pdfblood | **0.43 s** | **19 MB** | **7.7 MB** |
+| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.7 MB** |
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
 |  | MarkItDown | 15 s | 192 MB | 192 MB |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
