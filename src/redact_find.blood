@@ -270,6 +270,52 @@ pub struct PageOrders {
 }
 
 const NEXT_PIECE: u32 = 0xffffffff
+/// The same where a mark stands: no text goes on behind it.
+const MARK_PIECE: u32 = 0xfffffffe
+
+/// Puts `MARK_PIECE` between characters that have one of the boxes between them. When a number goes from a row of numbers,
+/// those beside it can read like it.
+@inline(never)
+pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>) {
+    if marks.len() == 0 {
+        return
+    }
+    for which in 0..o.lists.len() {
+        let list: Vec<u32> = []
+        let before = NEXT_PIECE
+        for i in o.lists[which] {
+            if i < MARK_PIECE && before < MARK_PIECE && is_between(page.chars[before.to_u64()], page.chars[i.to_u64()], marks) {
+                list.push(MARK_PIECE)
+            }
+            list.push(i)
+            before = i
+        }
+        o.lists[which] = list
+    }
+}
+
+/// Whether the way from one character to the next, along a line or straight down, leads through a box.
+priv fn is_between(a: Char, b: Char, marks: Vec<Box4>) -> bool {
+    let ax = (a.x0 + a.x1) * 0.5
+    let ay = (a.top + a.bottom) * 0.5
+    let bx = (b.x0 + b.x1) * 0.5
+    let by = (b.top + b.bottom) * 0.5
+    let near = 2.0 * std.f64.max(a.size, b.size)
+    if std.f64.abs(ax - bx) > near && std.f64.abs(ay - by) > 0.5 * near {
+        return false
+    }
+    for m in marks {
+        for k in 1u64..16 {
+            let t = k.to_f64() / 16.0
+            let x = ax + t * (bx - ax)
+            let y = ay + t * (by - ay)
+            if x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1 {
+                return true
+            }
+        }
+    }
+    false
+}
 
 /// The size of a character: `Char.size` is how high its box is, which is how wide it is when it stands on its side.
 @inline(never)
@@ -444,7 +490,81 @@ pub fn page_orders(chars: [Char], lines: LineRuns) -> PageOrders {
             continue(steps + 1)
         }
     }
-    PageOrders { lists: [drawn, across, down] }
+    let out = PageOrders { lists: [drawn, across, down] }
+    let slanted = slanted_order(chars)
+    if slanted.len() > 0 {
+        out.lists.push(slanted)
+    }
+    out
+}
+
+/// The slanted letters of a page along their lines, whichever way those lean. Which way that is, each letter tells by
+/// where the one drawn before or behind it stands.
+@inline(never)
+priv fn slanted_order(chars: [Char]) -> Vec<u32> {
+    let list: Vec<u32> = []
+    for i in 0..chars.len() {
+        if chars[i].direction == 4 {
+            list.push(i.to_u32())
+        }
+    }
+    let out: Vec<u32> = []
+    let n = list.len()
+    if n < 2 {
+        return out
+    }
+    // the step to the next letter, in degrees, where the two are close enough to be of one word
+    let steps: Vec<f64> = []
+    for k in 0..n {
+        let step = 1000.0
+        if k + 1 < n {
+            let (dx, dy) = step_between(chars[list[k].to_u64()], chars[list[k + 1].to_u64()])
+            if dx * dx + dy * dy > 0.0001 && dx * dx + dy * dy < 1.0 {
+                step = std.f64.atan2(dy, dx) * 57.29577951308232
+            }
+        }
+        steps.push(step)
+    }
+    // direction, across, along
+    let places: Vec<(f64, f64, f64)> = []
+    let lean = 0.0
+    for k in 0..n {
+        let own = if steps[k] < 999.0 { steps[k] } else if k > 0 && steps[k - 1] < 999.0 { steps[k - 1] } else { lean }
+        // small letters differ a little; lines that lean by five degrees more are others
+        if std.f64.abs(own - lean) > 5.0 || k == 0 {
+            lean = own
+        }
+        let c = chars[list[k].to_u64()]
+        let x = (c.x0 + c.x1) * 0.5
+        let y = (c.top + c.bottom) * 0.5
+        let a = lean / 57.29577951308232
+        let across = 0.0 - x * std.f64.sin(a) + y * std.f64.cos(a)
+        places.push((std.f64.round(lean / 10.0), across, x * std.f64.cos(a) + y * std.f64.sin(a)))
+    }
+    let order = sorted_order(n) { a, b => if places[a].0 != places[b].0 { places[a].0 > places[b].0 } else { places[a].1 > places[b].1 } }
+    let from: u64 = 0
+    while from < n {
+        let first = order[from]
+        let to = from + 1
+        while to < n && places[order[to]].0 == places[first].0 && places[order[to]].1 - places[order[to - 1]].1 < 0.25 * chars[list[first].to_u64()].size {
+            to += 1
+        }
+        let along = sorted_order(to - from) { a, b => places[order[from + a]].2 > places[order[from + b]].2 }
+        if out.len() > 0 {
+            out.push(NEXT_PIECE)
+        }
+        for k in along {
+            out.push(list[order[from + k]])
+        }
+        from = to
+    }
+    out
+}
+
+/// From the middle of one letter to that of another, in sizes.
+priv fn step_between(a: Char, b: Char) -> (f64, f64) {
+    let size = std.f64.max(b.size, 1.0)
+    ((b.x0 + b.x1 - a.x0 - a.x1) * 0.5 / size, (b.top + b.bottom - a.top - a.bottom) * 0.5 / size)
 }
 
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
@@ -456,7 +576,11 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
     let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
     for k in 0..order.len() {
         let i = order[k]
-        if i == NEXT_PIECE {
+        if i >= MARK_PIECE {
+            if i == MARK_PIECE {
+                // a letter that is in no text
+                l.push(0, k.to_u32(), true)
+            }
             l.apart = true
             have = false
             continue
@@ -465,7 +589,11 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
         if have {
             let a = line_place(last)
             let b = line_place(c)
-            if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.0 - b.1 > em_of(c) / 6.0 {
+            if c.direction == 4 && last.direction == 4 {
+                // their boxes overlap, and are as high as they are long and wide together
+                let (dx, dy) = step_between(last, c)
+                l.apart = l.apart || dx * dx + dy * dy > 0.5625
+            } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.0 - b.1 > em_of(c) / 6.0 {
                 l.apart = true
             }
         }
@@ -491,8 +619,12 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
             // across the page once more, without what is drawn a second time
             for i in orders.lists[1] {
                 let m = single.len()
+                if i >= MARK_PIECE {
+                    single.push(i)
+                    continue
+                }
                 let again = for k in (if m > 3 { m - 3 } else { 0 })..m {
-                    if is_drawn_again(page, single[k].to_u64(), i.to_u64()) {
+                    if single[k] < MARK_PIECE && is_drawn_again(page, single[k].to_u64(), i.to_u64()) {
                         break true
                     }
                 } else {
@@ -511,7 +643,7 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
             // the signs between its letters go as well
             let order = if which < orders.lists.len() { orders.lists[which] } else { single }
             for k in l.owners[from].to_u64()..l.owners[to - w.texts[text].keep - 1].to_u64() + 1 {
-                if order[k] != NEXT_PIECE {
+                if order[k] < MARK_PIECE {
                     out[order[k].to_u64()] = text.to_u32() + 1
                 }
             }

@@ -60,6 +60,7 @@ COMMANDS = [
     ["read"],
     ["read", "--find", "a|line 3"],
     ["pii", "--profile", "hipaa", "--sure", "low", "--json"],
+    ["redact", "--text", "word line", "--area", "1:0,0,300,300", "--dry-run", "--json"],
 ]
 # damage has to be said by each way of reading a file
 SAY_COMMANDS = [["text"], ["words", "--json"], ["markdown"], ["inspect"], ["read"]]

@@ -250,7 +250,7 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
 
 /// Searches a finished file; its bytes come back in `data`. `own` are the streams that hold only words of ours, `content`
 /// those with drawings, `bare` boxes in which nothing may stand.
-pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, content: Vec<u32>, bare: Vec<PageArea>) -> ProofResult fails { PdfError } {
+pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, content: Vec<u32>, bare: Vec<PageArea>, marked: Vec<PageArea>) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
     if texts.bytes.finds(data.view_of(), true, false) {
         out.found.push("the bytes of the file")
@@ -273,6 +273,13 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, co
         }
         let lines = line_runs(page.chars.view_of())
         let orders = page_orders(page.chars.view_of(), lines)
+        let marks: Vec<Box4> = []
+        for m in marked {
+            if m.page == i {
+                marks.push(m.box)
+            }
+        }
+        orders.part_at(page, marks)
         let said = for v in texts.whole.on_page(page, orders) {
             if v != 0 {
                 break true
@@ -330,6 +337,19 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, own: Vec<u32>, co
 /// Keys whose names are words of the standard or names of typefaces.
 const NAMED_KEYS: str = "Type Subtype S BaseFont FontName FontStretch Filter Encoding BaseEncoding Registry Ordering TilingType BM RI Intent PageMode PageLayout BaseState H FT Name LE Style HT Matrix"
 
+/// Whether a list of glyphs has a name that says one of the texts and is not one of those that everybody uses, like `period`.
+priv fn says_glyphs(o: Objects, list: u32, texts: ProofTexts) -> bool {
+    let text: Vec<u8> = []
+    for i in 0..o.array_len(list) {
+        let one = o.item(list, i)
+        text.clear()
+        if o.kind(one) == .Name && !glyph_text(o.bytes(one), false, mut text) && texts.whole.is_in(o.bytes(one)) {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether a string or name in a value says one of the texts, as it is, backwards, or as figures of its bytes. `known` is
 /// set for names that are words of the standard by their place, and `named` for a list whose keys the file has made up.
 priv fn says(o: Objects, h: u32, texts: ProofTexts, known: bool, named: bool, depth: u64) -> bool {
@@ -361,6 +381,12 @@ priv fn says(o: Objects, h: u32, texts: ProofTexts, known: bool, named: bool, de
         }
         .Dict | .Stream => for i in 0..o.dict_len(h) {
             let key = o.dict_key(h, i)
+            if same_bytes(key, "Differences") {
+                if says_glyphs(o, o.dict_value(h, i), texts) {
+                    break true
+                }
+                continue
+            }
             if named && texts.whole.is_in(key) || says(o, o.dict_value(h, i), texts, is_listed(key, NAMED_KEYS), is_listed(key, "N D R Font"), depth + 1) {
                 break true
             }

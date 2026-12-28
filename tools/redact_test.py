@@ -484,6 +484,17 @@ def test_spread():
     check("choice", not any(w in data for w in (b"jane", b"anna", b"zoe", b"(roe)", b"/ti")), data[:900])
 
 
+def test_slanted():
+    """Letters on a slanted line are read along it, in whatever order they were drawn."""
+    parts = [("Roe", 60), ("Dear", 0), ("Jane", 33)]
+    m = page_doc("\n".join(f"BT /H 12 Tf .866 .5 -.5 .866 {100 + .866 * d:.3f} {300 + .5 * d:.3f} Tm ({t}) Tj ET" for t, d in parts))
+    m.write("slanted.pdf")
+    r = redact("slanted", "slanted.pdf", "slanted.out.pdf", "--text", A[0])
+    data = bytes_of("slanted.out.pdf")
+    check("slanted", b"jane" not in data and b"roe" not in data and b"dear" in data, data[:600])
+    check("slanted: it says what the marks tell", b"slanted text" in r.stderr, r.stderr)
+
+
 def test_area_fields():
     """A box over fields, notes and ticks takes what they hold, drawn or not."""
     m = page_doc("BT /H 12 Tf 72 745 Td (A form) Tj ET", more="/Annots[{a}{b}{c}{d}{e}]", catalog="/AcroForm<</Fields[{a}{b}{c}{e}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
@@ -528,6 +539,20 @@ def test_raised():
             under = [c["text"] for c in chars if a + 0.5 < (c["x0"] + c["x1"]) / 2 < a + w - 0.5]
             check("raised: nothing lies under the mark", not under, under)
     check("raised: twins", made[0] == made[1])
+
+
+def test_kept():
+    """What has nothing to do with the texts stays: symbols by their names, and layers that begin in one level and end in another."""
+    m = page_doc("q /OC /A BDC q 0 0 9 9 re f Q EMC /OC /B BDC Q q 20 0 9 9 re f EMC Q /Pattern cs /P1 scn 0 0 200 200 re f",
+                 catalog="/OCProperties<</OCGs[{a}{b}]/D<</OFF[{b}]>>>>", resources="/Properties<</A {a}/B {b}>>/Pattern<</P1 {pat}>>")
+    m.add("a", "<</Type/OCG/Name(One)>>").add("b", "<</Type/OCG/Name(Two)>>")
+    m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 2/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<</Font<</Z <</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Differences[1/a109/a110]>>>>>>>>>>",
+          b"BT /Z 64 Tf 7 2 Td (\\001\\002) Tj ET")
+    m.write("kept.pdf")
+    redact("kept", "kept.pdf", "kept.out.pdf", "--text", A[0])
+    data = bytes_of("kept.out.pdf")
+    check("kept: names of symbols", b"a109" in data and b"a110" in data)
+    check("kept: both layers", data.count(b" bdc") >= 2 and data.count(b" bdc") == data.count(b"emc"), re.findall(rb"/oc.{0,20}|emc", data))
 
 
 def test_options():
