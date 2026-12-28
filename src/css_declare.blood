@@ -1,0 +1,1044 @@
+// Declarations: from `margin: 0 auto` to the properties it sets, each with the tokens of its value.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum How {
+    Value, Inherit, Initial, Unset, Revert,
+    /// Holds `var()`: worked out for each element, and only then taken apart if it is a shorthand.
+    Vars,
+    /// A custom property; `prop` is its name.
+    Custom,
+    /// Good CSS that has no effect here: a note is due when an element has it.
+    Unsupported,
+}
+
+@derive(Copy)
+pub struct Decl {
+    prop: u32
+    value: Span
+    how: How = How.Value
+    important: bool = false
+    /// The token of its name, for messages.
+    at: u32 = 0
+}
+
+/// Tokens that every sheet has at its start, for values that a shorthand implies.
+const T_ZERO: u32 = 1
+const T_ONE: u32 = 2
+const T_ZERO_PERCENT: u32 = 3
+const T_AUTO: u32 = 4
+const T_NONE: u32 = 5
+const T_CENTER: u32 = 6
+const T_COMMA: u32 = 7
+const T_REPEAT: u32 = 8
+const T_PADDING_BOX: u32 = 9
+const T_BORDER_BOX: u32 = 10
+const T_SCROLL: u32 = 11
+const T_NORMAL: u32 = 12
+const T_STRETCH: u32 = 13
+const T_ROW: u32 = 14
+const T_WRAP: u32 = 15
+const T_NOWRAP: u32 = 16
+const T_COLLAPSE: u32 = 17
+const T_PRESERVE: u32 = 18
+
+pub fn Css.new() -> Css {
+    let c = Css {}
+    c.tokens.push(END)
+    c.tokens.push(Token { kind: .Number, flag: 1 })
+    c.tokens.push(Token { kind: .Number, flag: 1, num: 1.0 })
+    c.tokens.push(Token { kind: .Percent })
+    for word in [W_AUTO, W_NONE, TAG_CENTER] {
+        c.tokens.push(Token { kind: .Ident, word })
+    }
+    c.tokens.push(Token { kind: .Comma })
+    for word in [W_REPEAT, W_PADDING_BOX, W_BORDER_BOX, W_SCROLL, W_NORMAL, W_STRETCH, W_ROW, W_WRAP, W_NOWRAP, W_COLLAPSE, W_PRESERVE] {
+        c.tokens.push(Token { kind: .Ident, word })
+    }
+    c
+}
+
+priv fn one(t: u32) -> Span {
+    Span { from: t, to: t + 1 }
+}
+
+/// Reads declarations. It keeps a style that is thrown away, to try values on.
+pub struct Declarer {
+    spare: Styles
+    quirks: bool = false
+}
+
+pub fn Declarer.new(quirks: bool) -> Declarer {
+    Declarer { spare: Styles.new(), quirks }
+}
+
+/// The name of a property without the prefix of a browser, 0 when only another browser knows it, or nobody.
+priv fn plain_property(css: Css, t: Token, mut atoms: Atoms, mut silent: bool) -> u32 {
+    silent = false
+    let name = atoms.name(t.word).to_vec()
+    let n = name.view_of()
+    let word = t.word
+    if n.len() > 1 && n[0] == '-' {
+        if n.len() > 8 && n[0..8].eq("-webkit-") {
+            word = atoms.find(n[8..])
+            // what only the prefix form does is of no use on paper
+            silent = word == 0 || !is_property(word)
+        } else {
+            silent = true
+            return 0
+        }
+    }
+    if n.len() > 4 && n[0..4].eq("mso-") {
+        silent = true
+        return 0
+    }
+    match word {
+        W_WORD_WRAP => W_OVERFLOW_WRAP
+        W_PAGE_BREAK_BEFORE => W_BREAK_BEFORE
+        W_PAGE_BREAK_AFTER => W_BREAK_AFTER
+        W_PAGE_BREAK_INSIDE => W_BREAK_INSIDE
+        W_GRID_GAP => W_GAP
+        W_GRID_ROW_GAP => W_ROW_GAP
+        W_GRID_COLUMN_GAP => W_COLUMN_GAP
+        _ => word
+    }
+}
+
+priv fn is_property(word: u32) -> bool {
+    word >= W_DISPLAY && word <= W_SIZE_ADJUST || word == TAG_SVG_MARKER || word == ATTR_COLOR || word == ATTR_CONTENT || word == ATTR_FILL || word == ATTR_STROKE || word == ATTR_WIDTH || word == ATTR_HEIGHT || word == ATTR_BORDER || word == ATTR_DIR || word == TAG_FONT || word == ATTR_CLEAR || word == ATTR_TRANSFORM || word == ATTR_ROTATE || word == TAG_MASK || word == W_CLIP_PATH || word == ATTR_BACKGROUND || word >= HARMLESS_FIRST && word <= HARMLESS_LAST
+}
+
+/// The longhands of a shorthand; empty for a property that is none.
+pub fn longhands(prop: u32) -> Vec<u32> {
+    match prop {
+        W_MARGIN => [W_MARGIN_TOP, W_MARGIN_RIGHT, W_MARGIN_BOTTOM, W_MARGIN_LEFT]
+        W_PADDING => [W_PADDING_TOP, W_PADDING_RIGHT, W_PADDING_BOTTOM, W_PADDING_LEFT]
+        W_INSET => [W_TOP, W_RIGHT, W_BOTTOM, W_LEFT]
+        W_MARGIN_INLINE => [W_MARGIN_INLINE_START, W_MARGIN_INLINE_END]
+        W_MARGIN_BLOCK => [W_MARGIN_BLOCK_START, W_MARGIN_BLOCK_END]
+        W_PADDING_INLINE => [W_PADDING_INLINE_START, W_PADDING_INLINE_END]
+        W_PADDING_BLOCK => [W_PADDING_BLOCK_START, W_PADDING_BLOCK_END]
+        W_INSET_INLINE => [W_INSET_INLINE_START, W_INSET_INLINE_END]
+        W_INSET_BLOCK => [W_INSET_BLOCK_START, W_INSET_BLOCK_END]
+        W_BORDER_WIDTH => [W_BORDER_TOP_WIDTH, W_BORDER_RIGHT_WIDTH, W_BORDER_BOTTOM_WIDTH, W_BORDER_LEFT_WIDTH]
+        W_BORDER_STYLE => [W_BORDER_TOP_STYLE, W_BORDER_RIGHT_STYLE, W_BORDER_BOTTOM_STYLE, W_BORDER_LEFT_STYLE]
+        W_BORDER_COLOR => [W_BORDER_TOP_COLOR, W_BORDER_RIGHT_COLOR, W_BORDER_BOTTOM_COLOR, W_BORDER_LEFT_COLOR]
+        W_BORDER_INLINE_WIDTH => [W_BORDER_INLINE_START_WIDTH, W_BORDER_INLINE_END_WIDTH]
+        W_BORDER_INLINE_STYLE => [W_BORDER_INLINE_START_STYLE, W_BORDER_INLINE_END_STYLE]
+        W_BORDER_INLINE_COLOR => [W_BORDER_INLINE_START_COLOR, W_BORDER_INLINE_END_COLOR]
+        W_BORDER_BLOCK_WIDTH => [W_BORDER_BLOCK_START_WIDTH, W_BORDER_BLOCK_END_WIDTH]
+        W_BORDER_BLOCK_STYLE => [W_BORDER_BLOCK_START_STYLE, W_BORDER_BLOCK_END_STYLE]
+        W_BORDER_BLOCK_COLOR => [W_BORDER_BLOCK_START_COLOR, W_BORDER_BLOCK_END_COLOR]
+        ATTR_BORDER => [W_BORDER_TOP_WIDTH, W_BORDER_RIGHT_WIDTH, W_BORDER_BOTTOM_WIDTH, W_BORDER_LEFT_WIDTH, W_BORDER_TOP_STYLE, W_BORDER_RIGHT_STYLE, W_BORDER_BOTTOM_STYLE, W_BORDER_LEFT_STYLE, W_BORDER_TOP_COLOR, W_BORDER_RIGHT_COLOR, W_BORDER_BOTTOM_COLOR, W_BORDER_LEFT_COLOR]
+        W_BORDER_TOP => [W_BORDER_TOP_WIDTH, W_BORDER_TOP_STYLE, W_BORDER_TOP_COLOR]
+        W_BORDER_RIGHT => [W_BORDER_RIGHT_WIDTH, W_BORDER_RIGHT_STYLE, W_BORDER_RIGHT_COLOR]
+        W_BORDER_BOTTOM => [W_BORDER_BOTTOM_WIDTH, W_BORDER_BOTTOM_STYLE, W_BORDER_BOTTOM_COLOR]
+        W_BORDER_LEFT => [W_BORDER_LEFT_WIDTH, W_BORDER_LEFT_STYLE, W_BORDER_LEFT_COLOR]
+        W_BORDER_INLINE_START => [W_BORDER_INLINE_START_WIDTH, W_BORDER_INLINE_START_STYLE, W_BORDER_INLINE_START_COLOR]
+        W_BORDER_INLINE_END => [W_BORDER_INLINE_END_WIDTH, W_BORDER_INLINE_END_STYLE, W_BORDER_INLINE_END_COLOR]
+        W_BORDER_BLOCK_START => [W_BORDER_BLOCK_START_WIDTH, W_BORDER_BLOCK_START_STYLE, W_BORDER_BLOCK_START_COLOR]
+        W_BORDER_BLOCK_END => [W_BORDER_BLOCK_END_WIDTH, W_BORDER_BLOCK_END_STYLE, W_BORDER_BLOCK_END_COLOR]
+        W_BORDER_INLINE => [W_BORDER_INLINE_START_WIDTH, W_BORDER_INLINE_END_WIDTH, W_BORDER_INLINE_START_STYLE, W_BORDER_INLINE_END_STYLE, W_BORDER_INLINE_START_COLOR, W_BORDER_INLINE_END_COLOR]
+        W_BORDER_BLOCK => [W_BORDER_BLOCK_START_WIDTH, W_BORDER_BLOCK_END_WIDTH, W_BORDER_BLOCK_START_STYLE, W_BORDER_BLOCK_END_STYLE, W_BORDER_BLOCK_START_COLOR, W_BORDER_BLOCK_END_COLOR]
+        W_BORDER_RADIUS => [W_BORDER_TOP_LEFT_RADIUS, W_BORDER_TOP_RIGHT_RADIUS, W_BORDER_BOTTOM_RIGHT_RADIUS, W_BORDER_BOTTOM_LEFT_RADIUS]
+        W_BORDER_IMAGE => [W_BORDER_IMAGE_SOURCE]
+        W_OUTLINE => [W_OUTLINE_WIDTH, W_OUTLINE_STYLE, W_OUTLINE_COLOR]
+        W_OVERFLOW => [W_OVERFLOW_X, W_OVERFLOW_Y]
+        ATTR_BACKGROUND => [W_BACKGROUND_COLOR, W_BACKGROUND_IMAGE, W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y, W_BACKGROUND_SIZE, W_BACKGROUND_REPEAT, W_BACKGROUND_ORIGIN, W_BACKGROUND_CLIP, W_BACKGROUND_ATTACHMENT]
+        W_BACKGROUND_POSITION => [W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y]
+        TAG_FONT => [W_FONT_STYLE, W_FONT_WEIGHT, W_FONT_STRETCH, W_FONT_VARIANT_CAPS, W_FONT_VARIANT_NUMERIC, W_FONT_VARIANT_LIGATURES, W_FONT_FEATURE_SETTINGS, W_FONT_KERNING, W_FONT_FAMILY, W_FONT_SIZE, W_LINE_HEIGHT]
+        W_FONT_VARIANT => [W_FONT_VARIANT_CAPS, W_FONT_VARIANT_NUMERIC, W_FONT_VARIANT_LIGATURES]
+        W_LIST_STYLE => [W_LIST_STYLE_TYPE, W_LIST_STYLE_POSITION, W_LIST_STYLE_IMAGE]
+        W_TEXT_DECORATION => [W_TEXT_DECORATION_LINE, W_TEXT_DECORATION_STYLE, W_TEXT_DECORATION_COLOR, W_TEXT_DECORATION_THICKNESS]
+        W_TEXT_WRAP => [W_TEXT_WRAP_MODE, W_TEXT_WRAP_STYLE]
+        W_FLEX => [W_FLEX_GROW, W_FLEX_SHRINK, W_FLEX_BASIS]
+        W_FLEX_FLOW => [W_FLEX_DIRECTION, W_FLEX_WRAP]
+        W_GAP => [W_ROW_GAP, W_COLUMN_GAP]
+        W_PLACE_CONTENT => [W_ALIGN_CONTENT, W_JUSTIFY_CONTENT]
+        W_PLACE_ITEMS => [W_ALIGN_ITEMS, W_JUSTIFY_ITEMS]
+        W_PLACE_SELF => [W_ALIGN_SELF, W_JUSTIFY_SELF]
+        W_GRID_AREA => [W_GRID_ROW_START, W_GRID_COLUMN_START, W_GRID_ROW_END, W_GRID_COLUMN_END]
+        W_GRID_COLUMN => [W_GRID_COLUMN_START, W_GRID_COLUMN_END]
+        W_GRID_ROW => [W_GRID_ROW_START, W_GRID_ROW_END]
+        W_GRID_TEMPLATE => [W_GRID_TEMPLATE_ROWS, W_GRID_TEMPLATE_COLUMNS, W_GRID_TEMPLATE_AREAS]
+        W_GRID => [W_GRID_TEMPLATE_ROWS, W_GRID_TEMPLATE_COLUMNS, W_GRID_TEMPLATE_AREAS, W_GRID_AUTO_ROWS, W_GRID_AUTO_COLUMNS, W_GRID_AUTO_FLOW]
+        W_COLUMNS => [W_COLUMN_WIDTH, W_COLUMN_COUNT]
+        TAG_SVG_MARKER => [W_MARKER_START, W_MARKER_MID, W_MARKER_END]
+        _ => []
+    }
+}
+
+priv fn global_word(word: u32) -> Option<How> {
+    match word {
+        W_INHERIT => .Some(.Inherit)
+        W_INITIAL => .Some(.Initial)
+        W_UNSET => .Some(.Unset)
+        W_REVERT | W_REVERT_LAYER => .Some(.Revert)
+        _ => .None
+    }
+}
+
+/// Whether `var()` or `env()` stands anywhere in a value.
+priv fn has_vars(css: Css, r: Span) -> bool {
+    for i in r.from..r.to {
+        let t = css.tokens[i.to_u64()]
+        if t.kind == .Function && (t.word == TAG_VAR || t.word == W_ENV) {
+            return true
+        }
+    }
+    false
+}
+
+/// Reads one declaration, `name` and its value without the `!important`, and appends what it sets. Bad ones are left out, as CSS
+/// wants it.
+pub fn Declarer.read(mut d: Declarer, mut css: Css, at: u32, range: Span, important: bool, mut atoms: Atoms, mut out: Vec<Decl>) {
+    let name = css.token(at)
+    let value = css.trimmed(range)
+    let text = css.name(name)
+    if text.len() > 2 && text[0] == '-' && text[1] == '-' {
+        let prop = css.exact(name, mut atoms)
+        let t = css.token(value.from)
+        let how = if value.len() == 1 && t.kind == .Ident { global_word(t.word) ?? How.Custom } else { How.Custom }
+        // `inherit` is what a custom property does anyway
+        out.push(Decl { prop, value: if how == .Initial { Span {} } else { value }, how: if how == .Inherit || how == .Unset || how == .Revert { .Inherit } else { .Custom }, important, at })
+        return
+    }
+    if value.from == value.to {
+        return
+    }
+    let silent = false
+    let prop = plain_property(css, name, mut atoms, mut silent)
+    if silent || prop >= HARMLESS_FIRST && prop <= HARMLESS_LAST || prop == W_CONTAIN {
+        return
+    }
+    if !is_property(prop) {
+        out.push(Decl { prop: name.word, value, how: .Unsupported, important, at })
+        return
+    }
+    if has_vars(css, value) {
+        out.push(Decl { prop, value, how: .Vars, important, at })
+        return
+    }
+    d.expand(mut css, prop, value, important, at, mut atoms, mut out)
+}
+
+/// The same for a value that holds no `var()` any more.
+pub fn Declarer.expand(mut d: Declarer, mut css: Css, prop: u32, value: Span, important: bool, at: u32, mut atoms: Atoms, mut out: Vec<Decl>) {
+    let first = css.token(value.from)
+    let before = out.len()
+    if value.len() == 1 && first.kind == .Ident {
+        if global_word(first.word) is .Some(how) {
+            if longhands(prop).len() == 0 {
+                out.push(Decl { prop, value, how, important, at })
+            }
+            for p in longhands(prop) {
+                out.push(Decl { prop: p, value, how, important, at })
+            }
+            return
+        }
+    }
+    let verdict = d.split(mut css, prop, value, mut atoms, mut out)
+    if verdict != .Good {
+        out.truncate(before)
+        // values with a prefix are for other browsers
+        let vendor = false
+        for i in value.from..value.to {
+            let t = css.token(i)
+            if t.kind == .Ident || t.kind == .Function {
+                let n = css.name(t)
+                vendor = vendor || n.len() > 1 && n[0] == '-' && n[1] != '-'
+            }
+        }
+        if verdict == .Unsupported || !vendor {
+            out.push(Decl { prop, value, how: .Unsupported, important, at })
+        }
+        return
+    }
+    for i in before..out.len() {
+        out[i].important = important
+        out[i].at = at
+    }
+}
+
+/// Tries a value on a longhand and appends it when it fits.
+priv fn Declarer.put(mut d: Declarer, css: Css, prop: u32, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    if value.from >= value.to {
+        return .Bad
+    }
+    let draft = Draft {}
+    let verdict = draft.set(prop, css, value, Sizing { quirks: d.quirks }, TextStyle {}, mut d.spare, mut atoms)
+    // families are kept: they say which fonts the page may need
+    d.spare.sums.clear()
+    d.spare.shadows.clear()
+    d.spare.stops.clear()
+    d.spare.transforms.clear()
+    d.spare.features.clear()
+    d.spare.dashes.clear()
+    d.spare.tracks.clear()
+    d.spare.areas.clear()
+    d.spare.grid_names.clear()
+    if verdict == .Good {
+        out.push(Decl { prop, value })
+    }
+    verdict
+}
+
+priv fn put_initial(prop: u32, mut out: Vec<Decl>) {
+    out.push(Decl { prop, value: Span {}, how: .Initial })
+}
+
+/// The parts of a value between blanks (and, with `sign`, at the first of that delimiter), at most `most`.
+priv fn terms(css: Css, r: Span) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i = css.solid(r.from, r.to)
+    while i < r.to {
+        let end = css.skip(i, r.to)
+        out.push(Span { from: i, to: end })
+        i = css.solid(end, r.to)
+    }
+    out
+}
+
+priv fn is_sign(css: Css, s: Span, sign: u8) -> bool {
+    let t = css.token(s.from)
+    s.len() == 1 && (t.kind == .Delim && t.flag == sign || sign == ',' && t.kind == .Comma)
+}
+
+priv fn Declarer.split(mut d: Declarer, mut css: Css, prop: u32, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    let parts = longhands(prop)
+    if parts.len() == 0 {
+        return d.put(css, prop, value, mut atoms, mut out)
+    }
+    match prop {
+        W_MARGIN | W_PADDING | W_INSET | W_BORDER_WIDTH | W_BORDER_STYLE | W_BORDER_COLOR => {
+            let t = terms(css, value)
+            let n = t.len()
+            if n < 1 || n > 4 {
+                return .Bad
+            }
+            let from: [u64; 4] = [0u64, if n > 1 { 1 } else { 0 }, if n > 2 { 2 } else { 0 }, if n > 3 { 3 } else if n > 1 { 1 } else { 0 }]
+            for k in 0u64..4 {
+                let v = d.put(css, parts[k], t[from[k]], mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        W_MARGIN_INLINE | W_MARGIN_BLOCK | W_PADDING_INLINE | W_PADDING_BLOCK | W_INSET_INLINE | W_INSET_BLOCK | W_BORDER_INLINE_WIDTH | W_BORDER_INLINE_STYLE | W_BORDER_INLINE_COLOR | W_BORDER_BLOCK_WIDTH | W_BORDER_BLOCK_STYLE | W_BORDER_BLOCK_COLOR | W_OVERFLOW | W_GAP => {
+            let t = terms(css, value)
+            if t.len() < 1 || t.len() > 2 {
+                return .Bad
+            }
+            for k in 0u64..2 {
+                let v = d.put(css, parts[k], t[std.num.min(k, t.len() - 1)], mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        W_PLACE_CONTENT | W_PLACE_ITEMS | W_PLACE_SELF => {
+            // the first value may be two words, such as `first baseline`
+            let t = terms(css, value)
+            let cut = value.to
+            if t.len() == 2 && css.token(t[0].from).word != W_FIRST && css.token(t[0].from).word != W_LAST && css.token(t[0].from).word != W_SAFE && css.token(t[0].from).word != W_UNSAFE || t.len() > 2 {
+                cut = if t.len() > 2 { t[t.len() - 1].from } else { t[1].from }
+            }
+            let a = css.trimmed(Span { from: value.from, to: cut })
+            let b = if cut < value.to { Span { from: cut, to: value.to } } else { a }
+            let v = d.put(css, parts[0], a, mut atoms, mut out)
+            if v != .Good { v } else { d.put(css, parts[1], b, mut atoms, mut out) }
+        }
+        ATTR_BORDER | W_BORDER_TOP | W_BORDER_RIGHT | W_BORDER_BOTTOM | W_BORDER_LEFT | W_BORDER_INLINE | W_BORDER_BLOCK | W_BORDER_INLINE_START | W_BORDER_INLINE_END | W_BORDER_BLOCK_START | W_BORDER_BLOCK_END | W_OUTLINE => {
+            let width = Span {}
+            let style = Span {}
+            let color = Span {}
+            for t in terms(css, value) {
+                let k = css.token(t.from)
+                if k.kind == .Ident && is_line_style(k.word) && style.len() == 0 || prop == W_OUTLINE && k.word == W_AUTO && k.kind == .Ident {
+                    style = t
+                } else if width.len() == 0 && (is_amount(k) || k.kind == .Ident && (k.word == W_THIN || k.word == W_MEDIUM || k.word == W_THICK)) {
+                    width = t
+                } else if color.len() == 0 {
+                    color = t
+                } else {
+                    return .Bad
+                }
+            }
+            // as many sides as there are thirds in the list
+            let sides = parts.len() / 3
+            for k in 0..parts.len() {
+                let given = if k / sides == 0 { width } else if k / sides == 1 { style } else { color }
+                if given.len() == 0 {
+                    put_initial(parts[k], mut out)
+                } else {
+                    let v = d.put(css, parts[k], given, mut atoms, mut out)
+                    if v != .Good {
+                        return v
+                    }
+                }
+            }
+            .Good
+        }
+        W_BORDER_RADIUS => {
+            let across: Vec<Span> = []
+            let down: Vec<Span> = []
+            let second = false
+            for t in terms(css, value) {
+                if is_sign(css, t, '/') {
+                    if second {
+                        return .Bad
+                    }
+                    second = true
+                } else if second {
+                    down.push(t)
+                } else {
+                    across.push(t)
+                }
+            }
+            if across.len() < 1 || across.len() > 4 || down.len() > 4 || second && down.len() == 0 {
+                return .Bad
+            }
+            for k in 0u64..4 {
+                let a = across[corner_term(k, across.len())]
+                let pair = a
+                if second {
+                    // both radii side by side
+                    let b = down[corner_term(k, down.len())]
+                    let from = css.tokens.len().to_u32()
+                    css.push_copy(a)
+                    css.push_copy(b)
+                    pair = Span { from, to: css.tokens.len().to_u32() }
+                }
+                let v = d.put(css, parts[k], pair, mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        ATTR_BACKGROUND => d.split_background(mut css, value, mut atoms, mut out)
+        W_BACKGROUND_POSITION => {
+            let x: Vec<Span> = []
+            let y: Vec<Span> = []
+            let i = value.from
+            while true {
+                let end = list_end(css, i, value.to)
+                let one_x = Span {}
+                let one_y = Span {}
+                if !split_position(css, css.trimmed(Span { from: i, to: end }), mut one_x, mut one_y) {
+                    return .Bad
+                }
+                x.push(one_x)
+                y.push(one_y)
+                if end >= value.to {
+                    break
+                }
+                i = end + 1
+            }
+            let v = d.put(css, parts[0], css.joined(x), mut atoms, mut out)
+            if v != .Good { v } else { d.put(css, parts[1], css.joined(y), mut atoms, mut out) }
+        }
+        TAG_FONT => d.split_font(css, value, mut atoms, mut out)
+        W_FONT_VARIANT => {
+            let caps = Span {}
+            let digits: Vec<Span> = []
+            let joins: Vec<Span> = []
+            for t in terms(css, value) {
+                match css.token(t.from).word {
+                    W_NORMAL => {}
+                    W_NONE => joins.push(t)
+                    W_SMALL_CAPS | W_ALL_SMALL_CAPS => caps = t
+                    W_COMMON_LIGATURES | W_NO_COMMON_LIGATURES | W_DISCRETIONARY_LIGATURES | W_NO_DISCRETIONARY_LIGATURES | W_HISTORICAL_LIGATURES | W_NO_HISTORICAL_LIGATURES | W_CONTEXTUAL | W_NO_CONTEXTUAL => joins.push(t)
+                    _ => digits.push(t)
+                }
+            }
+            let v = if caps.len() > 0 { d.put(css, parts[0], caps, mut atoms, mut out) } else { d.put(css, parts[0], one(T_NORMAL), mut atoms, mut out) }
+            if v != .Good {
+                return v
+            }
+            for k in 0u64..2 {
+                let list = if k == 0 { digits.clone() } else { joins.clone() }
+                let v2 = d.put(css, parts[k + 1], if list.len() == 0 { one(T_NORMAL) } else { css.beside(list) }, mut atoms, mut out)
+                if v2 != .Good {
+                    return v2
+                }
+            }
+            .Good
+        }
+        W_LIST_STYLE => {
+            let kind = Span {}
+            let place = Span {}
+            let image = Span {}
+            let nones: u64 = 0
+            for t in terms(css, value) {
+                let k = css.token(t.from)
+                if k.kind == .Ident && k.word == W_NONE {
+                    nones += 1
+                } else if k.kind == .Ident && (k.word == W_INSIDE || k.word == W_OUTSIDE) {
+                    place = t
+                } else if (k.kind == .Url || k.kind == .Function) && image.len() == 0 {
+                    image = t
+                } else if kind.len() == 0 {
+                    kind = t
+                } else {
+                    return .Bad
+                }
+            }
+            if nones > 0 && kind.len() == 0 {
+                kind = one(T_NONE)
+            }
+            let given: [Span; 3] = [kind, place, image]
+            for k in 0u64..3 {
+                if given[k].len() == 0 {
+                    put_initial(parts[k], mut out)
+                } else {
+                    let v = d.put(css, parts[k], given[k], mut atoms, mut out)
+                    if v != .Good {
+                        return v
+                    }
+                }
+            }
+            .Good
+        }
+        W_TEXT_DECORATION => {
+            let lines: Vec<Span> = []
+            let style = Span {}
+            let color = Span {}
+            let thickness = Span {}
+            for t in terms(css, value) {
+                let k = css.token(t.from)
+                let word: u32 = if k.kind == .Ident { k.word } else { 0 }
+                match word {
+                    W_NONE | W_UNDERLINE | W_OVERLINE | W_LINE_THROUGH | W_BLINK => lines.push(t)
+                    W_SOLID | W_DOUBLE | W_DOTTED | W_DASHED | W_WAVY => style = t
+                    W_AUTO | W_FROM_FONT => thickness = t
+                    _ => {
+                        if is_amount(k) {
+                            thickness = t
+                        } else if color.len() == 0 {
+                            color = t
+                        } else {
+                            return .Bad
+                        }
+                    }
+                }
+            }
+            let line = if lines.len() == 0 { one(T_NONE) } else { css.beside(lines) }
+            let given: [Span; 4] = [line, style, color, thickness]
+            for k in 0u64..4 {
+                if given[k].len() == 0 {
+                    put_initial(parts[k], mut out)
+                } else {
+                    let v = d.put(css, parts[k], given[k], mut atoms, mut out)
+                    if v != .Good {
+                        return v
+                    }
+                }
+            }
+            .Good
+        }
+        W_TEXT_WRAP => {
+            put_initial(W_TEXT_WRAP_MODE, mut out)
+            put_initial(W_TEXT_WRAP_STYLE, mut out)
+            for t in terms(css, value) {
+                let word = css.token(t.from).word
+                let v = d.put(css, if word == W_WRAP || word == W_NOWRAP { W_TEXT_WRAP_MODE } else { W_TEXT_WRAP_STYLE }, t, mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        W_FLEX => {
+            let t = terms(css, value)
+            let k = css.token(value.from)
+            if t.len() == 1 && k.kind == .Ident && (k.word == W_NONE || k.word == W_AUTO) {
+                let still = one(if k.word == W_NONE { T_ZERO } else { T_ONE })
+                let _ = d.put(css, W_FLEX_GROW, still, mut atoms, mut out)
+                let _ = d.put(css, W_FLEX_SHRINK, still, mut atoms, mut out)
+                return d.put(css, W_FLEX_BASIS, one(T_AUTO), mut atoms, mut out)
+            }
+            let grow = Span {}
+            let shrink = Span {}
+            let basis = Span {}
+            for i in 0..t.len() {
+                let number = css.token(t[i].from).kind == .Number
+                if number && grow.len() == 0 {
+                    grow = t[i]
+                } else if number && shrink.len() == 0 && i > 0 && css.token(t[i - 1].from).kind == .Number {
+                    shrink = t[i]
+                } else if basis.len() == 0 {
+                    basis = t[i]
+                } else {
+                    return .Bad
+                }
+            }
+            let a = d.put(css, W_FLEX_GROW, if grow.len() == 0 { one(T_ONE) } else { grow }, mut atoms, mut out)
+            let b = d.put(css, W_FLEX_SHRINK, if shrink.len() == 0 { one(T_ONE) } else { shrink }, mut atoms, mut out)
+            let c = d.put(css, W_FLEX_BASIS, if basis.len() == 0 { one(T_ZERO_PERCENT) } else { basis }, mut atoms, mut out)
+            if a != .Good { a } else if b != .Good { b } else { c }
+        }
+        W_FLEX_FLOW => {
+            put_initial(W_FLEX_DIRECTION, mut out)
+            put_initial(W_FLEX_WRAP, mut out)
+            for t in terms(css, value) {
+                let word = css.token(t.from).word
+                let wrap = word == W_WRAP || word == W_NOWRAP || word == W_WRAP_REVERSE
+                let v = d.put(css, if wrap { W_FLEX_WRAP } else { W_FLEX_DIRECTION }, t, mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        W_GRID_AREA | W_GRID_COLUMN | W_GRID_ROW => {
+            let lines: Vec<Span> = []
+            let from = value.from
+            let i = value.from
+            while i <= value.to {
+                if i == value.to || css.token(i).kind == .Delim && css.token(i).flag == '/' {
+                    lines.push(css.trimmed(Span { from, to: i }))
+                    from = i + 1
+                    i += 1
+                } else {
+                    i = css.skip(i, value.to)
+                }
+            }
+            if lines.len() > parts.len() {
+                return .Bad
+            }
+            for k in 0..parts.len() {
+                let line = one(T_AUTO)
+                if k < lines.len() {
+                    line = lines[k]
+                } else {
+                    // a line that is left out is that of the other side when it is a name
+                    let other: u64 = if k >= 2 { k - 2 } else { 0 }
+                    let like = if other < lines.len() { lines[other] } else { lines[0] }
+                    let t = css.token(like.from)
+                    if like.len() == 1 && t.kind == .Ident && t.word != W_AUTO && t.word != TAG_SPAN {
+                        line = like
+                    }
+                }
+                let v = d.put(css, parts[k], line, mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+        W_GRID_TEMPLATE => d.split_grid(mut css, value, mut atoms, mut out)
+        W_GRID => {
+            // only the form of grid-template; the one with auto-flow is rare
+            for t in terms(css, value) {
+                if css.token(t.from).kind == .Ident && css.token(t.from).word == W_AUTO_FLOW {
+                    return .Unsupported
+                }
+            }
+            put_initial(W_GRID_AUTO_ROWS, mut out)
+            put_initial(W_GRID_AUTO_COLUMNS, mut out)
+            put_initial(W_GRID_AUTO_FLOW, mut out)
+            d.split_grid(mut css, value, mut atoms, mut out)
+        }
+        W_COLUMNS => {
+            let auto = true
+            for t in terms(css, value) {
+                auto = auto && css.token(t.from).kind == .Ident && css.token(t.from).word == W_AUTO
+            }
+            if auto { .Good } else { .Unsupported }
+        }
+        _ => {
+            // one value for all
+            for p in parts {
+                let v = d.put(css, p, value, mut atoms, mut out)
+                if v != .Good {
+                    return v
+                }
+            }
+            .Good
+        }
+    }
+}
+
+priv fn corner_term(k: u64, n: u64) -> u64 {
+    if k < n { k } else if k == 3 && n > 1 { 1 } else { 0 }
+}
+
+pub fn list_end(css: Css, from: u32, to: u32) -> u32 {
+    let i = from
+    while i < to && css.token(i).kind != .Comma {
+        i = css.skip(i, to)
+    }
+    i
+}
+
+/// Appends copies of tokens, so that a value can be put together from pieces.
+priv fn Css.push_copy(mut c: Css, s: Span) {
+    for i in s.from..s.to {
+        let t = c.tokens[i.to_u64()]
+        c.tokens.push(t)
+    }
+}
+
+/// The pieces with commas between them; a single one stays where it is.
+priv fn Css.joined(mut c: Css, pieces: Vec<Span>) -> Span {
+    if pieces.len() == 1 {
+        return pieces[0]
+    }
+    let from = c.tokens.len().to_u32()
+    for i in 0..pieces.len() {
+        if i > 0 {
+            c.push_copy(one(T_COMMA))
+        }
+        c.push_copy(pieces[i])
+    }
+    Span { from, to: c.tokens.len().to_u32() }
+}
+
+/// The pieces one after the other.
+priv fn Css.beside(mut c: Css, pieces: Vec<Span>) -> Span {
+    if pieces.len() == 1 {
+        return pieces[0]
+    }
+    let from = c.tokens.len().to_u32()
+    for p in pieces {
+        c.push_copy(p)
+    }
+    Span { from, to: c.tokens.len().to_u32() }
+}
+
+/// The horizontal and the vertical part of a position of one to four words.
+priv fn split_position(css: Css, r: Span, mut x: Span, mut y: Span) -> bool {
+    let t = terms(css, r)
+    let middle = one(T_CENTER)
+    let n = t.len()
+    if n == 0 || n > 4 {
+        return false
+    }
+    let first = position_word(css, t[0])
+    if n == 1 {
+        x = if first == 2 { middle } else { t[0] }
+        y = if first == 2 { t[0] } else { middle }
+        return true
+    }
+    if n == 2 {
+        let swap = first == 2 || position_word(css, t[1]) == 1
+        x = if swap { t[1] } else { t[0] }
+        y = if swap { t[0] } else { t[1] }
+        return !(first == 1 && position_word(css, t[1]) == 1 || first == 2 && position_word(css, t[1]) == 2)
+    }
+    // keywords, each with a distance or without one
+    let i: u64 = 0
+    x = Span {}
+    y = Span {}
+    while i < n {
+        let word = position_word(css, t[i])
+        if word == 0 {
+            return false
+        }
+        let whole = t[i]
+        i += 1
+        if i < n && position_word(css, t[i]) == 0 {
+            whole = Span { from: whole.from, to: t[i].to }
+            i += 1
+        }
+        if word == 1 && x.len() == 0 {
+            x = whole
+        } else if word == 2 && y.len() == 0 {
+            y = whole
+        } else if x.len() == 0 && word == 3 {
+            x = whole
+        } else if y.len() == 0 && word == 3 {
+            y = whole
+        } else {
+            return false
+        }
+    }
+    x.len() > 0 && y.len() > 0
+}
+
+/// 1 for a horizontal word, 2 for a vertical one, 3 for `center`, 0 for another term.
+priv fn position_word(css: Css, s: Span) -> u8 {
+    let t = css.token(s.from)
+    if t.kind != .Ident {
+        return 0
+    }
+    match t.word {
+        W_LEFT | W_RIGHT => 1
+        W_TOP | W_BOTTOM => 2
+        TAG_CENTER => 3
+        _ => 0
+    }
+}
+
+priv fn Declarer.split_background(mut d: Declarer, mut css: Css, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    let lists: [Vec<Span>; 8] = [[], [], [], [], [], [], [], []]
+    let color = Span {}
+    let i = value.from
+    while true {
+        let end = list_end(css, i, value.to)
+        let last = end >= value.to
+        let given: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+        let place = Span {}
+        let boxes: u64 = 0
+        let sized = false
+        for t in terms(css, Span { from: i, to: end }) {
+            let k = css.token(t.from)
+            let word: u32 = if k.kind == .Ident { k.word } else { 0 }
+            if is_sign(css, t, '/') {
+                if place.len() == 0 || sized {
+                    return .Bad
+                }
+                sized = true
+                continue
+            }
+            if sized && (is_amount(k) || word == W_AUTO || word == W_COVER || word == W_CONTAIN) {
+                given[LIST_SIZE] = Span { from: if given[LIST_SIZE].len() == 0 { t.from } else { given[LIST_SIZE].from }, to: t.to }
+                continue
+            }
+            if !sized && (is_amount(k) || position_word(css, t) != 0) {
+                place = Span { from: if place.len() == 0 { t.from } else { place.from }, to: t.to }
+                continue
+            }
+            match word {
+                W_NONE => given[LIST_IMAGE] = t
+                W_REPEAT | W_REPEAT_X | W_REPEAT_Y | W_NO_REPEAT | W_SPACE | W_ROUND => given[LIST_REPEAT] = Span { from: if given[LIST_REPEAT].len() == 0 { t.from } else { given[LIST_REPEAT].from }, to: t.to }
+                W_SCROLL | W_FIXED | W_LOCAL => given[LIST_ATTACHMENT] = t
+                W_BORDER_BOX | W_PADDING_BOX | W_CONTENT_BOX | TAG_TEXT => {
+                    if boxes == 0 && word != TAG_TEXT {
+                        given[LIST_ORIGIN] = t
+                    }
+                    given[LIST_CLIP] = t
+                    boxes += 1
+                }
+                _ => {
+                    let image = k.kind == .Url || k.kind == .Function && (k.word == W_URL || is_gradient(k.word))
+                    if image && given[LIST_IMAGE].len() == 0 {
+                        given[LIST_IMAGE] = t
+                    } else if last && color.len() == 0 {
+                        color = t
+                    } else {
+                        return .Bad
+                    }
+                }
+            }
+        }
+        if place.len() > 0 {
+            let x = Span {}
+            let y = Span {}
+            if !split_position(css, place, mut x, mut y) {
+                return .Bad
+            }
+            given[LIST_X] = x
+            given[LIST_Y] = y
+        }
+        let usual: [u32; 8] = [T_NONE, T_ZERO_PERCENT, T_ZERO_PERCENT, T_AUTO, T_REPEAT, T_PADDING_BOX, T_BORDER_BOX, T_SCROLL]
+        for k in 0u64..8 {
+            lists[k].push(if given[k].len() == 0 { one(usual[k]) } else { given[k] })
+        }
+        if last {
+            break
+        }
+        i = end + 1
+    }
+    if color.len() == 0 {
+        put_initial(W_BACKGROUND_COLOR, mut out)
+    } else {
+        let v = d.put(css, W_BACKGROUND_COLOR, color, mut atoms, mut out)
+        if v != .Good {
+            return v
+        }
+    }
+    let names: [u32; 8] = [W_BACKGROUND_IMAGE, W_BACKGROUND_POSITION_X, W_BACKGROUND_POSITION_Y, W_BACKGROUND_SIZE, W_BACKGROUND_REPEAT, W_BACKGROUND_ORIGIN, W_BACKGROUND_CLIP, W_BACKGROUND_ATTACHMENT]
+    for k in 0u64..8 {
+        let v = d.put(css, names[k], css.joined(lists[k]), mut atoms, mut out)
+        if v != .Good {
+            return v
+        }
+    }
+    .Good
+}
+
+priv fn is_gradient(word: u32) -> bool {
+    match word {
+        W_LINEAR_GRADIENT | W_RADIAL_GRADIENT | W_CONIC_GRADIENT | W_REPEATING_LINEAR_GRADIENT | W_REPEATING_RADIAL_GRADIENT | W_REPEATING_CONIC_GRADIENT | W_WEBKIT_LINEAR_GRADIENT | W_WEBKIT_RADIAL_GRADIENT | W_WEBKIT_GRADIENT | W_IMAGE_SET | W_WEBKIT_IMAGE_SET => true
+        _ => false
+    }
+}
+
+priv fn Declarer.split_font(mut d: Declarer, css: Css, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    for p in longhands(TAG_FONT) {
+        put_initial(p, mut out)
+    }
+    let t = terms(css, value)
+    let i: u64 = 0
+    // up to four words before the size
+    while i < t.len() && i < 5 {
+        let k = css.token(t[i].from)
+        let word: u32 = if k.kind == .Ident { k.word } else { 0 }
+        let prop: u32 = match word {
+            W_NORMAL => 0
+            W_ITALIC | W_OBLIQUE => W_FONT_STYLE
+            W_SMALL_CAPS => W_FONT_VARIANT_CAPS
+            W_BOLD | W_BOLDER | W_LIGHTER => W_FONT_WEIGHT
+            W_ULTRA_CONDENSED | W_EXTRA_CONDENSED | W_CONDENSED | W_SEMI_CONDENSED | W_SEMI_EXPANDED | W_EXPANDED | W_EXTRA_EXPANDED | W_ULTRA_EXPANDED => W_FONT_STRETCH
+            _ => {
+                // a number that is no size
+                if k.kind == .Number && k.num >= 1.0 && i + 1 < t.len() && !is_sign(css, t[i + 1], '/') { W_FONT_WEIGHT } else { break }
+            }
+        }
+        if prop != 0 {
+            let v = d.put(css, prop, t[i], mut atoms, mut out)
+            if v != .Good {
+                return v
+            }
+        }
+        i += 1
+    }
+    if i >= t.len() {
+        return .Bad
+    }
+    if t.len() == 1 && css.token(t[0].from).kind == .Ident {
+        // `caption`, `menu` and the like: the fonts of the desktop
+        return .Unsupported
+    }
+    let v = d.put(css, W_FONT_SIZE, t[i], mut atoms, mut out)
+    if v != .Good {
+        return v
+    }
+    i += 1
+    if i + 1 < t.len() && is_sign(css, t[i], '/') {
+        let line = d.put(css, W_LINE_HEIGHT, t[i + 1], mut atoms, mut out)
+        if line != .Good {
+            return line
+        }
+        i += 2
+    }
+    if i >= t.len() {
+        return .Bad
+    }
+    d.put(css, W_FONT_FAMILY, Span { from: t[i].from, to: value.to }, mut atoms, mut out)
+}
+
+/// `none`, `ROWS / COLUMNS`, or lines of areas each with the height of its row.
+priv fn Declarer.split_grid(mut d: Declarer, mut css: Css, value: Span, mut atoms: Atoms, mut out: Vec<Decl>) -> Verdict {
+    let t = terms(css, value)
+    let slash = t.len()
+    let strings: Vec<Span> = []
+    for i in 0..t.len() {
+        if is_sign(css, t[i], '/') {
+            slash = i
+        } else if css.token(t[i].from).kind == .String {
+            strings.push(t[i])
+        }
+    }
+    let columns = if slash + 1 < t.len() { Span { from: t[slash + 1].from, to: value.to } } else { one(T_NONE) }
+    if slash == 0 || slash == t.len() && strings.len() == 0 && !(t.len() == 1 && css.token(value.from).word == W_NONE) {
+        return .Bad
+    }
+    let rows = Span { from: value.from, to: t[slash - 1].to }
+    if strings.len() > 0 {
+        let pieces: Vec<Span> = []
+        let open = false
+        for i in 0..slash {
+            let string = css.token(t[i].from).kind == .String
+            if string && open {
+                pieces.push(one(T_AUTO))
+            }
+            if string {
+                open = true
+            } else {
+                pieces.push(t[i])
+                if css.token(t[i].from).kind != .OpenSquare {
+                    open = false
+                }
+            }
+        }
+        if open {
+            pieces.push(one(T_AUTO))
+        }
+        rows = css.beside(pieces)
+        let v = d.put(css, W_GRID_TEMPLATE_AREAS, css.beside(strings), mut atoms, mut out)
+        if v != .Good {
+            return v
+        }
+    } else {
+        put_initial(W_GRID_TEMPLATE_AREAS, mut out)
+    }
+    let v = d.put(css, W_GRID_TEMPLATE_ROWS, rows, mut atoms, mut out)
+    if v != .Good { v } else { d.put(css, W_GRID_TEMPLATE_COLUMNS, columns, mut atoms, mut out) }
+}
+
+/// What a declaration sets, as text, for tests.
+priv fn declared(text: str) -> str {
+    let css = Css.new()
+    let atoms = Atoms.new()
+    let r = css.cut(text, mut atoms)
+    let d = Declarer.new(false)
+    let out: Vec<Decl> = []
+    let colon = r.from
+    while css.token(colon).kind != .Colon {
+        colon += 1
+    }
+    d.read(mut css, r.from, Span { from: colon + 1, to: r.to }, false, mut atoms, mut out)
+    let lines: str = ""
+    for x in out {
+        lines.push(if lines.len() > 0 { "; " } else { "" })
+        lines.push(std.text.from_utf8_lossy(atoms.name(x.prop)))
+        lines.push(match x.how {
+            .Value => ":"
+            .Initial => " initial"
+            .Inherit => " inherit"
+            .Unsupported => " unsupported"
+            .Vars => " vars"
+            _ => " other"
+        })
+        if x.how == .Value {
+            for i in x.value.from..x.value.to {
+                let t = css.token(i)
+                lines.push(match t.kind {
+                    .Blank => " "
+                    .Comma => ","
+                    .Delim => std.text.from_utf8_lossy([t.flag])
+                    .Number => "${t.num.to_f64()}"
+                    .Percent => "${t.num.to_f64()}%"
+                    .Dimension => "${t.num.to_f64()}${std.text.from_utf8_lossy(atoms.name(t.word))}"
+                    .CloseParen => ")"
+                    .Function => "${std.text.from_utf8_lossy(atoms.name(t.word))}("
+                    .String => "'${std.text.from_utf8_lossy(css.name(t))}'"
+                    .Url => "url"
+                    _ => std.text.from_utf8_lossy(atoms.name(t.word))
+                })
+            }
+        }
+    }
+    lines
+}
+
+test "shorthands" {
+    assert declared("margin: 1px 2em") == "margin-top:1.0px; margin-right:2.0em; margin-bottom:1.0px; margin-left:2.0em"
+    assert declared("margin: 1px x") == "margin unsupported"
+    assert declared("border-top: solid red") == "border-top-width initial; border-top-style:solid; border-top-color:red"
+    assert declared("flex: 1") == "flex-grow:1.0; flex-shrink:1.0; flex-basis:0.0%"
+    assert declared("flex: 0 0 30%") == "flex-grow:0.0; flex-shrink:0.0; flex-basis:30.0%"
+    assert declared("flex: none") == "flex-grow:0.0; flex-shrink:0.0; flex-basis:auto"
+    assert declared("font: 12px/1.5 'A B', serif").ends_with("font-size:12.0px; line-height:1.5; font-family:'A B', serif")
+    assert declared("background: #fff url(x.png) no-repeat right 10px top / cover").starts_with("background-color:#")  == false
+    assert declared("background: red").starts_with("background-color:red; background-image:none")
+    assert declared("background-position: left, 10px bottom") == "background-position-x:left,10.0px; background-position-y:center,bottom"
+    assert declared("list-style: none") == "list-style-type:none; list-style-position initial; list-style-image initial"
+    assert declared("text-decoration: underline dotted") == "text-decoration-line:underline; text-decoration-style:dotted; text-decoration-color initial; text-decoration-thickness initial"
+    assert declared("grid-area: a") == "grid-row-start:a; grid-column-start:a; grid-row-end:a; grid-column-end:a"
+    assert declared("grid-column: 1 / span 2") == "grid-column-start:1.0; grid-column-end:span 2.0"
+    assert declared("page-break-after: always") == "break-after:always"
+    assert declared("color: var(--x)") == "color vars"
+    assert declared("cursor: pointer") == ""
+    assert declared("mso-x: y") == ""
+    assert declared("display: -ms-flexbox") == ""
+    assert declared("margin: inherit").starts_with("margin-top inherit; ")
+    assert declared("wibble: 1") == "wibble unsupported"
+    assert declared("columns: 2") == "columns unsupported"
+    assert declared("border-radius: 1px 2px / 3px") == "border-top-left-radius:1.0px3.0px; border-top-right-radius:2.0px3.0px; border-bottom-right-radius:1.0px3.0px; border-bottom-left-radius:2.0px3.0px"
+}

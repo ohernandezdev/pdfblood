@@ -1,0 +1,2104 @@
+// What each property does to the style of an element. The same functions check a declaration when a sheet is read (with a draft
+// that is thrown away) and work out its value when an element has it, so there is one grammar for each property.
+namespace pdfblood.html
+
+/// The style of one element while its declarations are applied, from the weakest to the strongest.
+pub struct Draft {
+    style: Style = Style {}
+    text: TextStyle = TextStyle {}
+    box: BoxStyle = BoxStyle {}
+    edge: EdgeStyle = EdgeStyle {}
+    ground: GroundStyle = GroundStyle {}
+    item: ItemStyle = ItemStyle {}
+    svg: SvgStyle = SvgStyle {}
+    /// Which groups differ from what the element starts with: TOUCHED_ bits.
+    touched: u32 = 0
+    /// Sides, and 16 for the outline, whose colour was given; the others take the colour of the text.
+    colored: u8 = 0
+    /// Lists of the background, in the order of LIST_ numbers; put together when all is known.
+    lists: [Span; 8] = [Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}, Span {}]
+    line_bits: u8 = 0
+    line_style: LineStyle = LineStyle.Solid
+    line_color: Option<u32> = Option.None
+    line_thickness: f32 = -1.0
+    line_offset: f32 = 0.0
+    turn: f32 = 0.0
+    grow_x: f32 = 1.0
+    grow_y: f32 = 1.0
+    shift_x: Size = ZERO
+    shift_y: Size = ZERO
+    /// Names of grid lines, as atoms: column start and end, row start and end.
+    line_names: [u32; 4] = [0u32, 0, 0, 0]
+    /// Atoms of `url(#...)`: fill, stroke, clip-path, mask, and the three markers.
+    names: [u32; 7] = [0u32, 0, 0, 0, 0, 0, 0]
+    /// Tokens of `content` and the counters; empty for the initial value.
+    content: Span = Span {}
+    counter_reset: Span = Span {}
+    counter_increment: Span = Span {}
+    counter_set: Span = Span {}
+}
+
+pub const TOUCHED_TEXT: u32 = 1
+pub const TOUCHED_BOX: u32 = 2
+pub const TOUCHED_EDGE: u32 = 4
+pub const TOUCHED_GROUND: u32 = 8
+pub const TOUCHED_ITEM: u32 = 16
+pub const TOUCHED_SVG: u32 = 32
+
+pub const LIST_IMAGE: u64 = 0
+pub const LIST_X: u64 = 1
+pub const LIST_Y: u64 = 2
+pub const LIST_SIZE: u64 = 3
+pub const LIST_REPEAT: u64 = 4
+pub const LIST_ORIGIN: u64 = 5
+pub const LIST_CLIP: u64 = 6
+pub const LIST_ATTACHMENT: u64 = 7
+
+/// What `set` answers: whether the value is one of the property, and one we can do.
+@derive(Copy, Eq)
+pub enum Verdict { Good, Bad, Unsupported }
+
+/// The property that a logical one stands for in text of this direction; others are themselves. Lines always run across the page.
+pub fn physical(prop: u32, rtl: bool) -> u32 {
+    match prop {
+        W_INLINE_SIZE => W_WIDTH
+        W_BLOCK_SIZE => W_HEIGHT
+        W_MIN_INLINE_SIZE => W_MIN_WIDTH
+        W_MIN_BLOCK_SIZE => W_MIN_HEIGHT
+        W_MAX_INLINE_SIZE => W_MAX_WIDTH
+        W_MAX_BLOCK_SIZE => W_MAX_HEIGHT
+        W_MARGIN_BLOCK_START => W_MARGIN_TOP
+        W_MARGIN_BLOCK_END => W_MARGIN_BOTTOM
+        W_MARGIN_INLINE_START => if rtl { W_MARGIN_RIGHT } else { W_MARGIN_LEFT }
+        W_MARGIN_INLINE_END => if rtl { W_MARGIN_LEFT } else { W_MARGIN_RIGHT }
+        W_PADDING_BLOCK_START => W_PADDING_TOP
+        W_PADDING_BLOCK_END => W_PADDING_BOTTOM
+        W_PADDING_INLINE_START => if rtl { W_PADDING_RIGHT } else { W_PADDING_LEFT }
+        W_PADDING_INLINE_END => if rtl { W_PADDING_LEFT } else { W_PADDING_RIGHT }
+        W_INSET_BLOCK_START => W_TOP
+        W_INSET_BLOCK_END => W_BOTTOM
+        W_INSET_INLINE_START => if rtl { W_RIGHT } else { W_LEFT }
+        W_INSET_INLINE_END => if rtl { W_LEFT } else { W_RIGHT }
+        W_BORDER_BLOCK_START_WIDTH => W_BORDER_TOP_WIDTH
+        W_BORDER_BLOCK_END_WIDTH => W_BORDER_BOTTOM_WIDTH
+        W_BORDER_INLINE_START_WIDTH => if rtl { W_BORDER_RIGHT_WIDTH } else { W_BORDER_LEFT_WIDTH }
+        W_BORDER_INLINE_END_WIDTH => if rtl { W_BORDER_LEFT_WIDTH } else { W_BORDER_RIGHT_WIDTH }
+        W_BORDER_BLOCK_START_STYLE => W_BORDER_TOP_STYLE
+        W_BORDER_BLOCK_END_STYLE => W_BORDER_BOTTOM_STYLE
+        W_BORDER_INLINE_START_STYLE => if rtl { W_BORDER_RIGHT_STYLE } else { W_BORDER_LEFT_STYLE }
+        W_BORDER_INLINE_END_STYLE => if rtl { W_BORDER_LEFT_STYLE } else { W_BORDER_RIGHT_STYLE }
+        W_BORDER_BLOCK_START_COLOR => W_BORDER_TOP_COLOR
+        W_BORDER_BLOCK_END_COLOR => W_BORDER_BOTTOM_COLOR
+        W_BORDER_INLINE_START_COLOR => if rtl { W_BORDER_RIGHT_COLOR } else { W_BORDER_LEFT_COLOR }
+        W_BORDER_INLINE_END_COLOR => if rtl { W_BORDER_LEFT_COLOR } else { W_BORDER_RIGHT_COLOR }
+        W_BORDER_START_START_RADIUS => if rtl { W_BORDER_TOP_RIGHT_RADIUS } else { W_BORDER_TOP_LEFT_RADIUS }
+        W_BORDER_START_END_RADIUS => if rtl { W_BORDER_TOP_LEFT_RADIUS } else { W_BORDER_TOP_RIGHT_RADIUS }
+        W_BORDER_END_END_RADIUS => if rtl { W_BORDER_BOTTOM_LEFT_RADIUS } else { W_BORDER_BOTTOM_RIGHT_RADIUS }
+        W_BORDER_END_START_RADIUS => if rtl { W_BORDER_BOTTOM_RIGHT_RADIUS } else { W_BORDER_BOTTOM_LEFT_RADIUS }
+        _ => prop
+    }
+}
+
+/// The side or corner that a property is about; 4 for one that is about none.
+priv fn side_of(prop: u32) -> u64 {
+    match prop {
+        W_MARGIN_TOP | W_PADDING_TOP | W_TOP | W_BORDER_TOP_WIDTH | W_BORDER_TOP_STYLE | W_BORDER_TOP_COLOR | W_BORDER_TOP_LEFT_RADIUS => 0
+        W_MARGIN_RIGHT | W_PADDING_RIGHT | W_RIGHT | W_BORDER_RIGHT_WIDTH | W_BORDER_RIGHT_STYLE | W_BORDER_RIGHT_COLOR | W_BORDER_TOP_RIGHT_RADIUS => 1
+        W_MARGIN_BOTTOM | W_PADDING_BOTTOM | W_BOTTOM | W_BORDER_BOTTOM_WIDTH | W_BORDER_BOTTOM_STYLE | W_BORDER_BOTTOM_COLOR | W_BORDER_BOTTOM_RIGHT_RADIUS => 2
+        W_MARGIN_LEFT | W_PADDING_LEFT | W_LEFT | W_BORDER_LEFT_WIDTH | W_BORDER_LEFT_STYLE | W_BORDER_LEFT_COLOR | W_BORDER_BOTTOM_LEFT_RADIUS => 3
+        _ => 4
+    }
+}
+
+/// Whether children take the value of their parent when nothing else is said.
+pub fn is_inherited(prop: u32) -> bool {
+    match prop {
+        W_COLOR | W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_FONT_VARIANT_CAPS | W_FONT_VARIANT_NUMERIC | W_FONT_VARIANT_LIGATURES | W_FONT_FEATURE_SETTINGS | W_FONT_KERNING | W_LINE_HEIGHT => true
+        W_LETTER_SPACING | W_WORD_SPACING | W_TEXT_ALIGN | W_TEXT_ALIGN_LAST | W_TEXT_INDENT | W_WHITE_SPACE | W_WHITE_SPACE_COLLAPSE | W_TEXT_WRAP_MODE | W_TEXT_WRAP_STYLE | W_TEXT_TRANSFORM | W_WORD_BREAK | W_OVERFLOW_WRAP | W_LINE_BREAK | W_HYPHENS | W_TAB_SIZE => true
+        W_DIRECTION | W_VISIBILITY | W_WIDOWS | W_ORPHANS | W_BORDER_COLLAPSE | W_BORDER_SPACING | W_CAPTION_SIDE | W_EMPTY_CELLS | W_LIST_STYLE_TYPE | W_LIST_STYLE_POSITION | W_LIST_STYLE_IMAGE | W_QUOTES | W_TEXT_SHADOW | W_TEXT_UNDERLINE_OFFSET => true
+        W_FILL | W_STROKE | W_FILL_OPACITY | W_STROKE_OPACITY | W_FILL_RULE | W_CLIP_RULE | W_STROKE_WIDTH | W_STROKE_LINECAP | W_STROKE_LINEJOIN | W_STROKE_MITERLIMIT | W_STROKE_DASHARRAY | W_STROKE_DASHOFFSET | W_TEXT_ANCHOR | W_MARKER_START | W_MARKER_MID | W_MARKER_END => true
+        _ => false
+    }
+}
+
+/// Properties that others are relative to, worked out first: the font and its size, the colour, the direction.
+pub fn is_early(prop: u32) -> bool {
+    match prop {
+        W_COLOR | W_FONT_FAMILY | W_FONT_SIZE | W_FONT_WEIGHT | W_FONT_STYLE | W_FONT_STRETCH | W_DIRECTION | W_LINE_HEIGHT => true
+        _ => false
+    }
+}
+
+const FONT_SIZES: [f32; 9] = [0.0f32, 9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0]
+/// The same for a page or element in `monospace` alone, which browsers set smaller.
+const FIXED_SIZES: [f32; 9] = [0.0f32, 9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0]
+
+pub fn keyword_size(k: u8, fixed: bool) -> f32 {
+    if fixed { FIXED_SIZES[k.to_u64()] } else { FONT_SIZES[k.to_u64()] }
+}
+
+priv fn line_style(word: u32) -> Option<LineStyle> {
+    match word {
+        W_NONE => .Some(.None)
+        W_HIDDEN => .Some(.Hidden)
+        W_SOLID => .Some(.Solid)
+        W_DASHED => .Some(.Dashed)
+        W_DOTTED => .Some(.Dotted)
+        W_DOUBLE => .Some(.Double)
+        W_GROOVE => .Some(.Groove)
+        W_RIDGE => .Some(.Ridge)
+        W_INSET => .Some(.Inset)
+        W_OUTSET => .Some(.Outset)
+        _ => .None
+    }
+}
+
+pub fn is_line_style(word: u32) -> bool {
+    line_style(word).is_some()
+}
+
+/// The width of a border: a length or a word. Whole pixels, at least one, as browsers draw them.
+priv fn read_line_width(css: Css, mut r: Span, z: Sizing) -> Option<f32> {
+    let v: f32 = match read_word(css, mut r) {
+        W_THIN => 1.0
+        W_MEDIUM => 3.0
+        W_THICK => 5.0
+        _ => read_length(css, mut r, z, z.quirks)?
+    }
+    if v < 0.0 {
+        return .None
+    }
+    .Some(if v > 0.0 && v < 1.0 { 1.0 } else { std.f32.floor(v) })
+}
+
+priv fn read_box_size(css: Css, mut r: Span, z: Sizing, limit: bool, mut styles: Styles) -> Option<Size> {
+    let t = css.token(r.from)
+    if t.kind == .Ident {
+        let word = read_word(css, mut r)
+        return match word {
+            W_AUTO if !limit => .Some(AUTO)
+            W_NONE if limit => .Some(NO_SIZE)
+            W_MIN_CONTENT | W_WEBKIT_MIN_CONTENT => .Some(Size { kind: .MinContent })
+            W_MAX_CONTENT | W_WEBKIT_MAX_CONTENT => .Some(Size { kind: .MaxContent })
+            W_FIT_CONTENT | W_WEBKIT_FIT_CONTENT => .Some(Size { kind: .FitContent, px: std.f32.INFINITY })
+            // all that is there
+            W_STRETCH | W_WEBKIT_FILL_AVAILABLE => .Some(Size { kind: .Fixed, part: 1.0 })
+            _ => .None
+        }
+    }
+    if t.kind == .Function && t.word == W_FIT_CONTENT {
+        let inside = read_inside(css, mut r)
+        let s = read_size(css, mut inside, z, false, mut styles)?
+        return if inside.from < inside.to || s.kind != .Fixed { .None } else { .Some(Size { kind: .FitContent, px: s.px, part: s.part }) }
+    }
+    let s = read_size(css, mut r, z, z.quirks, mut styles)?
+    if s.kind == .Fixed && (s.px < 0.0 && s.part <= 0.0 || s.part < 0.0 && s.px <= 0.0) {
+        // calc() is cut at 0 instead
+        return if t.kind == .Function { .Some(ZERO) } else { .None }
+    }
+    .Some(s)
+}
+
+priv fn read_display(css: Css, mut r: Span) -> Option<Display> {
+    let word = read_word(css, mut r)
+    let second = read_word(css, mut r)
+    let third = read_word(css, mut r)
+    if second != 0 {
+        // the form of two or three words
+        let item = word == W_LIST_ITEM || second == W_LIST_ITEM || third == W_LIST_ITEM
+        let inline = word == W_INLINE || second == W_INLINE
+        if item {
+            return .Some(if inline { .Inline } else { .ListItem })
+        }
+        let inner = if word == W_INLINE || word == W_BLOCK { second } else { word }
+        return match inner {
+            W_FLOW => .Some(if inline { .Inline } else { .Block })
+            W_FLOW_ROOT => .Some(if inline { .InlineBlock } else { .FlowRoot })
+            W_FLEX => .Some(if inline { .InlineFlex } else { .Flex })
+            W_GRID => .Some(if inline { .InlineGrid } else { .Grid })
+            TAG_TABLE => .Some(if inline { .InlineTable } else { .Table })
+            _ => .None
+        }
+    }
+    match word {
+        W_NONE => .Some(.None)
+        W_CONTENTS => .Some(.Contents)
+        W_BLOCK | W_FLOW => .Some(.Block)
+        W_INLINE => .Some(.Inline)
+        W_INLINE_BLOCK => .Some(.InlineBlock)
+        W_FLOW_ROOT => .Some(.FlowRoot)
+        W_LIST_ITEM => .Some(.ListItem)
+        W_FLEX | W_WEBKIT_FLEX | W_WEBKIT_BOX => .Some(.Flex)
+        W_INLINE_FLEX | W_WEBKIT_INLINE_FLEX | W_WEBKIT_INLINE_BOX => .Some(.InlineFlex)
+        W_GRID => .Some(.Grid)
+        W_INLINE_GRID => .Some(.InlineGrid)
+        TAG_TABLE => .Some(.Table)
+        W_INLINE_TABLE => .Some(.InlineTable)
+        W_TABLE_ROW_GROUP => .Some(.RowGroup)
+        W_TABLE_HEADER_GROUP => .Some(.HeaderGroup)
+        W_TABLE_FOOTER_GROUP => .Some(.FooterGroup)
+        W_TABLE_ROW => .Some(.Row)
+        W_TABLE_CELL => .Some(.Cell)
+        W_TABLE_COLUMN => .Some(.Column)
+        W_TABLE_COLUMN_GROUP => .Some(.ColumnGroup)
+        W_TABLE_CAPTION => .Some(.Caption)
+        // annotations over text are set in line
+        TAG_RUBY => .Some(.Inline)
+        _ => .None
+    }
+}
+
+priv fn read_place(css: Css, mut r: Span) -> Option<Place> {
+    let _ = read_word_if(css, mut r, W_SAFE) || read_word_if(css, mut r, W_UNSAFE)
+    match read_word(css, mut r) {
+        W_AUTO => .Some(.Normal)
+        W_NORMAL => .Some(.Stretch)
+        W_STRETCH => .Some(.Stretch)
+        W_START | W_SELF_START => .Some(.Start)
+        W_END | W_SELF_END => .Some(.End)
+        TAG_CENTER => .Some(.Center)
+        W_FLEX_START => .Some(.FlexStart)
+        W_FLEX_END => .Some(.FlexEnd)
+        W_LEFT => .Some(.Left)
+        W_RIGHT => .Some(.Right)
+        W_BASELINE => .Some(.Baseline)
+        W_FIRST => if read_word_if(css, mut r, W_BASELINE) { .Some(.Baseline) } else { .None }
+        W_LAST => if read_word_if(css, mut r, W_BASELINE) { .Some(.LastBaseline) } else { .None }
+        W_SPACE_BETWEEN => .Some(.Between)
+        W_SPACE_AROUND => .Some(.Around)
+        W_SPACE_EVENLY => .Some(.Evenly)
+        _ => .None
+    }
+}
+
+priv fn read_break(css: Css, mut r: Span) -> Option<Break> {
+    match read_word(css, mut r) {
+        W_AUTO | W_AVOID_COLUMN => .Some(.Auto)
+        W_AVOID | W_AVOID_PAGE => .Some(.Avoid)
+        W_ALWAYS | W_PAGE | W_ALL => .Some(.Page)
+        W_LEFT | W_VERSO => .Some(.Left)
+        W_RIGHT | W_RECTO => .Some(.Right)
+        W_COLUMN => .Some(.Auto)
+        _ => .None
+    }
+}
+
+priv fn read_box_part(css: Css, mut r: Span) -> Option<BoxPart> {
+    match read_word(css, mut r) {
+        W_BORDER_BOX => .Some(.Border)
+        W_PADDING_BOX => .Some(.Padding)
+        W_CONTENT_BOX => .Some(.Content)
+        TAG_TEXT => .Some(.Text)
+        _ => .None
+    }
+}
+
+/// `list-style-type` and the second argument of `counter()`.
+pub fn counter_style(word: u32) -> Option<CounterStyle> {
+    match word {
+        W_NONE => .Some(.None)
+        W_DISC => .Some(.Disc)
+        TAG_CIRCLE => .Some(.Circle)
+        W_SQUARE => .Some(.Square)
+        W_DECIMAL => .Some(.Decimal)
+        W_DECIMAL_LEADING_ZERO => .Some(.DecimalLeadingZero)
+        W_LOWER_ROMAN => .Some(.LowerRoman)
+        W_UPPER_ROMAN => .Some(.UpperRoman)
+        W_LOWER_ALPHA | W_LOWER_LATIN => .Some(.LowerAlpha)
+        W_UPPER_ALPHA | W_UPPER_LATIN => .Some(.UpperAlpha)
+        W_LOWER_GREEK => .Some(.LowerGreek)
+        W_ARMENIAN => .Some(.Armenian)
+        W_GEORGIAN => .Some(.Georgian)
+        W_HEBREW => .Some(.Hebrew)
+        W_CJK_DECIMAL => .Some(.Cjk)
+        W_HIRAGANA => .Some(.Hiragana)
+        W_KATAKANA => .Some(.Katakana)
+        _ => .None
+    }
+}
+
+priv fn read_shadows(css: Css, mut r: Span, z: Sizing, text: bool, mut styles: Styles, mut count: u32) -> Option<u32> {
+    let first = styles.shadows.len().to_u32()
+    count = 0
+    if read_word_if(css, mut r, W_NONE) {
+        return .Some(first)
+    }
+    while true {
+        let lengths: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+        let n: u64 = 0
+        let color: Option<u32> = .None
+        let inset = false
+        while r.from < r.to && css.token(r.from).kind != .Comma {
+            if !text && !inset && read_word_if(css, mut r, W_INSET) {
+                inset = true
+                continue
+            }
+            let before = r
+            if n == 0 {
+                while n < 4 && read_length(css, mut r, z, false) is .Some(v) {
+                    lengths[n] = v
+                    n += 1
+                }
+                if n > 0 {
+                    continue
+                }
+            }
+            r = before
+            if color.is_some() {
+                return .None
+            }
+            color = .Some(read_color(css, mut r, z)?)
+        }
+        if n < 2 || lengths[2] < 0.0 || text && n > 3 {
+            return .None
+        }
+        styles.shadows.push(Shadow { x: lengths[0], y: lengths[1], blur: lengths[2], spread: lengths[3], color: color ?? z.color, inset })
+        count += 1
+        if !read_sign(css, mut r, ',') {
+            return .Some(first)
+        }
+    }
+    .None
+}
+
+priv fn read_transforms(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> bool {
+    if read_word_if(css, mut r, W_NONE) {
+        return true
+    }
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind != .Function {
+            return false
+        }
+        let inside = read_inside(css, mut r)
+        let one = read_transform(css, t.word, mut inside, z, mut styles)
+        if one is .Some(m) && inside.from == inside.to {
+            styles.transforms.push(m)
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+pub fn turned(degrees: f32) -> Transform {
+    let quarter = std.f32.rem_euclid(degrees, 360.0)
+    // exact at the quarters
+    let s: f32 = if quarter == 0.0 || quarter == 180.0 { 0.0 } else if quarter == 90.0 { 1.0 } else if quarter == 270.0 { -1.0 } else { std.f32.sin(degrees * 0.017453292) }
+    let c: f32 = if quarter == 90.0 || quarter == 270.0 { 0.0 } else if quarter == 0.0 { 1.0 } else if quarter == 180.0 { -1.0 } else { std.f32.cos(degrees * 0.017453292) }
+    Transform.Matrix { a: c, b: s, c: 0.0 - s, d: c, e: 0.0, f: 0.0 }
+}
+
+priv fn read_transform(css: Css, name: u32, mut r: Span, z: Sizing, mut styles: Styles) -> Option<Transform> {
+    match name {
+        W_TRANSLATE | W_TRANSLATEX | W_TRANSLATEY | W_TRANSLATE3D => {
+            let first = read_size(css, mut r, z, false, mut styles)?
+            let second = ZERO
+            if name != W_TRANSLATEX && name != W_TRANSLATEY && read_sign(css, mut r, ',') {
+                second = read_size(css, mut r, z, false, mut styles)?
+            }
+            if name == W_TRANSLATE3D {
+                // what comes towards the reader does not show
+                if !read_sign(css, mut r, ',') {
+                    return .None
+                }
+                let _ = read_length(css, mut r, z, false)?
+            }
+            if name == W_TRANSLATEY {
+                return .Some(.Move { x: ZERO, y: first })
+            }
+            .Some(.Move { x: first, y: second })
+        }
+        W_TRANSLATEZ => {
+            let _ = read_length(css, mut r, z, false)?
+            .Some(.Move { x: ZERO, y: ZERO })
+        }
+        W_SCALE | W_SCALEX | W_SCALEY => {
+            let x = read_factor(css, mut r, z)?
+            let y = if read_sign(css, mut r, ',') { read_factor(css, mut r, z)? } else { x }
+            .Some(.Matrix { a: if name == W_SCALEY { 1.0 } else { x }, b: 0.0, c: 0.0, d: if name == W_SCALEX { 1.0 } else { y }, e: 0.0, f: 0.0 })
+        }
+        ATTR_ROTATE | W_ROTATEZ => .Some(turned(read_angle(css, mut r, z)?))
+        W_SKEW | W_SKEWX | W_SKEWY => {
+            let first = read_angle(css, mut r, z)?
+            let second: f32 = if name == W_SKEW && read_sign(css, mut r, ',') { read_angle(css, mut r, z)? } else { 0.0 }
+            let x = if name == W_SKEWY { 0.0 } else { first }
+            let y = if name == W_SKEWY { first } else { second }
+            .Some(.Matrix { a: 1.0, b: std.f64.tan(y.to_f64() * 0.017453292519943295).to_f32(), c: std.f64.tan(x.to_f64() * 0.017453292519943295).to_f32(), d: 1.0, e: 0.0, f: 0.0 })
+        }
+        W_MATRIX => {
+            let v: [f32; 6] = [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0]
+            for i in 0u64..6 {
+                if i > 0 && !read_sign(css, mut r, ',') {
+                    return .None
+                }
+                v[i] = read_number_value(css, mut r, z)?
+            }
+            .Some(.Matrix { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] })
+        }
+        _ => .None
+    }
+}
+
+/// A number, or a percentage as one.
+priv fn read_factor(css: Css, mut r: Span, z: Sizing) -> Option<f32> {
+    let a = read_amount(css, mut r, z)?
+    if a.kind == .Number { .Some(a.px) } else if a.percent && a.px == 0.0 && a.steps.len() == 0 { .Some(a.part) } else { .None }
+}
+
+/// One coordinate of a position: a keyword of this axis with a distance after it, or a size.
+pub fn read_position_axis(css: Css, mut r: Span, z: Sizing, low: u32, high: u32, mut styles: Styles) -> Option<Size> {
+    let word = read_word(css, mut r)
+    if word == 0 {
+        return read_size(css, mut r, z, z.quirks, mut styles)
+    }
+    let part: f32 = if word == low { 0.0 } else if word == high { 1.0 } else if word == TAG_CENTER { 0.5 } else { return .None }
+    if word != TAG_CENTER && r.from < r.to && css.token(r.from).kind != .Ident && css.token(r.from).kind != .Comma {
+        let s = read_size(css, mut r, z, z.quirks, mut styles)?
+        if s.kind != .Fixed {
+            return .None
+        }
+        return .Some(if word == low { s } else { Size { kind: .Fixed, px: 0.0 - s.px, part: 1.0 - s.part } })
+    }
+    .Some(Size { kind: .Fixed, part })
+}
+
+/// A position of one to four words: horizontal and vertical, in either order when keywords tell them apart.
+pub fn read_position(css: Css, mut r: Span, z: Sizing, mut styles: Styles) -> Option<(Size, Size)> {
+    let middle = Size { kind: .Fixed, px: 0.0, part: 0.5 }
+    let first = css.token(r.from)
+    if first.kind == .Ident && (first.word == W_TOP || first.word == W_BOTTOM) {
+        let y = read_position_axis(css, mut r, z, W_TOP, W_BOTTOM, mut styles)?
+        if css.token(r.from).kind == .Ident && r.from < r.to && is_across(css.token(r.from).word) {
+            return .Some((read_position_axis(css, mut r, z, W_LEFT, W_RIGHT, mut styles)?, y))
+        }
+        return .Some((middle, y))
+    }
+    if first.kind == .Ident && first.word == TAG_CENTER {
+        r.from = css.solid(r.from + 1, r.to)
+        let next = css.token(r.from)
+        if r.from < r.to && next.kind == .Ident && (next.word == W_LEFT || next.word == W_RIGHT) {
+            return .Some((read_position_axis(css, mut r, z, W_LEFT, W_RIGHT, mut styles)?, middle))
+        }
+        if r.from < r.to && (next.kind == .Ident && (next.word == W_TOP || next.word == W_BOTTOM || next.word == TAG_CENTER) || is_amount(next)) {
+            return .Some((middle, read_position_axis(css, mut r, z, W_TOP, W_BOTTOM, mut styles)?))
+        }
+        return .Some((middle, middle))
+    }
+    let keyword = first.kind == .Ident
+    if keyword && first.word != W_LEFT && first.word != W_RIGHT {
+        return .None
+    }
+    // `left 10px` alone means 10 pixels from the top, `left 10px top` a distance from the left
+    let x = middle
+    if keyword {
+        let after = css.solid(r.from + 1, r.to)
+        let further = css.solid(css.skip(after, r.to), r.to)
+        let four = after < r.to && is_amount(css.token(after)) && further < r.to && css.token(further).kind == .Ident && is_upright(css.token(further).word)
+        if four {
+            x = read_position_axis(css, mut r, z, W_LEFT, W_RIGHT, mut styles)?
+        } else {
+            x = Size { kind: .Fixed, part: if first.word == W_RIGHT { 1.0 } else { 0.0 } }
+            r.from = after
+        }
+    } else {
+        x = read_position_axis(css, mut r, z, W_LEFT, W_RIGHT, mut styles)?
+    }
+    let next = css.token(r.from)
+    if r.from < r.to && (next.kind == .Ident && is_upright(next.word) || is_amount(next)) {
+        return .Some((x, read_position_axis(css, mut r, z, W_TOP, W_BOTTOM, mut styles)?))
+    }
+    .Some((x, middle))
+}
+
+priv fn is_across(word: u32) -> bool { word == W_LEFT || word == W_RIGHT || word == TAG_CENTER }
+
+priv fn is_upright(word: u32) -> bool { word == W_TOP || word == W_BOTTOM || word == TAG_CENTER }
+
+pub fn is_amount(t: Token) -> bool {
+    t.kind == .Number || t.kind == .Percent || t.kind == .Dimension || t.kind == .Function && (t.word == W_CALC || t.word == W_MIN || t.word == W_MAX || t.word == W_CLAMP)
+}
+
+priv fn read_families(css: Css, mut r: Span, mut styles: Styles, mut fixed: bool) -> Option<u32> {
+    let names: Vec<FamilyName> = []
+    while true {
+        let t = css.token(r.from)
+        if r.from >= r.to {
+            return .None
+        }
+        if t.kind == .String {
+            r.from = css.solid(r.from + 1, r.to)
+            names.push(FamilyName { name: std.text.from_utf8_lossy(css.name(t)) })
+        } else {
+            let name: str = ""
+            let count: u64 = 0
+            while r.from < r.to && css.token(r.from).kind == .Ident {
+                name.push(if count > 0 { " " } else { "" })
+                name.push(std.text.from_utf8_lossy(css.name(css.token(r.from))))
+                count += 1
+                r.from = css.solid(r.from + 1, r.to)
+            }
+            if count == 0 {
+                return .None
+            }
+            let generic = count == 1 && match t.word {
+                FAMILY_SERIF | FAMILY_SANS_SERIF | FAMILY_MONOSPACE | FAMILY_CURSIVE | FAMILY_FANTASY | FAMILY_SYSTEM_UI | FAMILY_UI_SERIF | FAMILY_UI_SANS_SERIF | FAMILY_UI_MONOSPACE | FAMILY_UI_ROUNDED => true
+                _ => false
+            }
+            names.push(FamilyName { name, generic })
+        }
+        if !read_sign(css, mut r, ',') {
+            break
+        }
+    }
+    fixed = names.len() == 1 && names[0].generic && same_letters(names[0].name, "monospace")
+    for i in 0..styles.families.len() {
+        if styles.families[i].names.len() == names.len() {
+            let same = true
+            for k in 0..names.len() {
+                same = same && names[k].generic == styles.families[i].names[k].generic && names[k].name == styles.families[i].names[k].name
+            }
+            if same {
+                return .Some(i.to_u32())
+            }
+        }
+    }
+    styles.families.push(Family { names })
+    .Some((styles.families.len() - 1).to_u32())
+}
+
+priv fn feature_tag(name: str) -> u32 {
+    (name.byte(0).to_u32() << 24) | (name.byte(1).to_u32() << 16) | (name.byte(2).to_u32() << 8) | name.byte(3).to_u32()
+}
+
+/// Features that come from `font-variant-*` words, and whether the word is one of them.
+priv fn push_variant(word: u32, mut out: Vec<Feature>) -> bool {
+    let one: (str, u32) = match word {
+        W_LINING_NUMS => ("lnum", 1u32)
+        W_OLDSTYLE_NUMS => ("onum", 1u32)
+        W_TABULAR_NUMS => ("tnum", 1u32)
+        W_PROPORTIONAL_NUMS => ("pnum", 1u32)
+        W_DIAGONAL_FRACTIONS => ("frac", 1u32)
+        W_STACKED_FRACTIONS => ("afrc", 1u32)
+        W_ORDINAL => ("ordn", 1u32)
+        W_SLASHED_ZERO => ("zero", 1u32)
+        W_COMMON_LIGATURES => ("liga", 1u32)
+        W_NO_COMMON_LIGATURES => ("liga", 0u32)
+        W_DISCRETIONARY_LIGATURES => ("dlig", 1u32)
+        W_NO_DISCRETIONARY_LIGATURES => ("dlig", 0u32)
+        W_HISTORICAL_LIGATURES => ("hlig", 1u32)
+        W_NO_HISTORICAL_LIGATURES => ("hlig", 0u32)
+        W_CONTEXTUAL => ("calt", 1u32)
+        W_NO_CONTEXTUAL => ("calt", 0u32)
+        _ => return false
+    }
+    out.push(Feature { tag: feature_tag(one.0), value: one.1 })
+    if word == W_COMMON_LIGATURES || word == W_NO_COMMON_LIGATURES {
+        out.push(Feature { tag: feature_tag("clig"), value: one.1 })
+    }
+    true
+}
+
+/// Which of the three properties of features a tag comes from: they replace each other only in their own part.
+priv fn feature_part(tag: u32) -> u64 {
+    if tag == feature_tag("lnum") || tag == feature_tag("onum") || tag == feature_tag("tnum") || tag == feature_tag("pnum") || tag == feature_tag("frac") || tag == feature_tag("afrc") || tag == feature_tag("ordn") || tag == feature_tag("zero") {
+        1
+    } else if tag == feature_tag("liga") || tag == feature_tag("clig") || tag == feature_tag("dlig") || tag == feature_tag("hlig") || tag == feature_tag("calt") {
+        2
+    } else {
+        3
+    }
+}
+
+priv fn Draft.set_features(mut d: Draft, more: Vec<Feature>, part: u64, mut styles: Styles) {
+    let all: Vec<Feature> = []
+    for i in d.text.features.to_u64()..(d.text.features + d.text.feature_count).to_u64() {
+        // settings by tag count more than the words, and replace all settings before them
+        if feature_part(styles.features[i].tag) != part {
+            all.push(styles.features[i])
+        }
+    }
+    for f in more {
+        all.push(f)
+    }
+    d.text.features = styles.features.len().to_u32()
+    d.text.feature_count = all.len().to_u32()
+    for f in all {
+        styles.features.push(f)
+    }
+}
+
+/// `white-space` as its two parts: 0 collapse, 1 preserve, 2 preserve-breaks, 3 break-spaces; and whether lines wrap.
+priv fn space_parts(s: WhiteSpace) -> (u8, bool) {
+    match s {
+        .Normal => (0u8, true)
+        .NoWrap => (0u8, false)
+        .Pre => (1u8, false)
+        .PreWrap => (1u8, true)
+        .PreLine => (2u8, true)
+        .BreakSpaces => (3u8, true)
+    }
+}
+
+priv fn space_of(keep: u8, wrap: bool) -> WhiteSpace {
+    if keep == 0 { if wrap { .Normal } else { .NoWrap } } else if keep == 1 { if wrap { .PreWrap } else { .Pre } } else if keep == 2 { .PreLine } else { .BreakSpaces }
+}
+
+/// Applies a declaration to the draft. `r` holds its tokens without blanks around them, and no `var()`; the words that all
+/// properties share, such as `inherit`, are dealt with before.
+pub fn Draft.set(mut d: Draft, prop: u32, css: Css, range: Span, z: Sizing, parent: TextStyle, mut styles: Styles, mut atoms: Atoms) -> Verdict {
+    let r = range
+    let verdict = d.set_one(prop, css, mut r, z, parent, mut styles, mut atoms) ?? .Bad
+    if verdict == .Good && r.from < r.to { .Bad } else { verdict }
+}
+
+/// None stands for a bad value.
+priv fn Draft.set_one(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing, parent: TextStyle, mut styles: Styles, mut atoms: Atoms) -> Option<Verdict> {
+    let side = side_of(prop)
+    let first = css.token(r.from)
+    let word: u32 = if first.kind == .Ident { first.word } else { 0 }
+    let next = css.solid(r.from + 1, r.to)
+    match prop {
+        // ------------------------------------------------ the box
+        W_DISPLAY => d.style.display = read_display(css, mut r)?
+        W_POSITION => {
+            r.from = next
+            d.style.position = match word {
+                W_STATIC => Position.Static
+                W_RELATIVE => .Relative
+                W_ABSOLUTE => .Absolute
+                W_FIXED => .Fixed
+                W_STICKY | W_WEBKIT_STICKY => .Sticky
+                _ => return .None
+            }
+        }
+        W_FLOAT => {
+            r.from = next
+            d.style.float = match word {
+                W_NONE => Float.None
+                W_LEFT => .Left
+                W_RIGHT => .Right
+                W_INLINE_START => if d.text.rtl { .Right } else { .Left }
+                W_INLINE_END => if d.text.rtl { .Left } else { .Right }
+                _ => return .None
+            }
+        }
+        W_CLEAR => {
+            r.from = next
+            d.style.clear = match word {
+                W_NONE => Clear.None
+                W_LEFT => .Left
+                W_RIGHT => .Right
+                W_BOTH => .Both
+                W_INLINE_START => if d.text.rtl { .Right } else { .Left }
+                W_INLINE_END => if d.text.rtl { .Left } else { .Right }
+                _ => return .None
+            }
+        }
+        W_OVERFLOW_X | W_OVERFLOW_Y => {
+            r.from = next
+            let v: Overflow = match word {
+                W_VISIBLE => .Visible
+                W_HIDDEN => .Hidden
+                W_CLIP => .Clip
+                W_SCROLL => .Scroll
+                W_AUTO | W_OVERLAY => .Auto
+                _ => return .None
+            }
+            if prop == W_OVERFLOW_X {
+                d.style.overflow_x = v
+            } else {
+                d.style.overflow_y = v
+            }
+        }
+        W_BOX_SIZING => {
+            d.touched |= TOUCHED_BOX
+            r.from = next
+            d.box.border_box = if word == W_BORDER_BOX { true } else if word == W_CONTENT_BOX { false } else { return .None }
+        }
+        W_BREAK_BEFORE => d.style.break_before = read_break(css, mut r)?
+        W_BREAK_AFTER => d.style.break_after = read_break(css, mut r)?
+        W_BREAK_INSIDE => {
+            let b = read_break(css, mut r)?
+            d.style.break_inside = if b == .Avoid || b == .Auto { b } else { return .None }
+        }
+        W_TABLE_LAYOUT => {
+            r.from = next
+            d.style.table_fixed = if word == W_FIXED { true } else if word == W_AUTO { false } else { return .None }
+        }
+        W_PAGE => {
+            if word == 0 {
+                return .None
+            }
+            r.from = next
+            d.style.page = if word == W_AUTO { 0 } else { css.exact(first, mut atoms) }
+        }
+        W_VERTICAL_ALIGN => {
+            let align: Align = match word {
+                W_BASELINE => .Baseline
+                TAG_SUB => .Sub
+                W_SUPER => .Super
+                W_TEXT_TOP => .TextTop
+                W_TEXT_BOTTOM => .TextBottom
+                W_MIDDLE | W_WEBKIT_BASELINE_MIDDLE => .Middle
+                W_TOP => .Top
+                W_BOTTOM => .Bottom
+                _ => .Length
+            }
+            if align == .Length {
+                d.box.raise = read_size(css, mut r, z, z.quirks, mut styles)?
+                d.touched |= TOUCHED_BOX
+            } else {
+                r.from = next
+            }
+            d.style.align = align
+        }
+        W_Z_INDEX => {
+            d.touched |= TOUCHED_BOX
+            if word == W_AUTO {
+                r.from = next
+                d.box.z = .None
+            } else {
+                d.box.z = .Some(read_whole(css, mut r, z)?)
+            }
+        }
+        W_WIDTH | W_HEIGHT | W_MIN_WIDTH | W_MIN_HEIGHT | W_MAX_WIDTH | W_MAX_HEIGHT => {
+            let s = read_box_size(css, mut r, z, prop == W_MAX_WIDTH || prop == W_MAX_HEIGHT, mut styles)?
+            d.touched |= TOUCHED_BOX
+            match prop {
+                W_WIDTH => d.box.width = s
+                W_HEIGHT => d.box.height = s
+                W_MIN_WIDTH => d.box.min_width = s
+                W_MIN_HEIGHT => d.box.min_height = s
+                W_MAX_WIDTH => d.box.max_width = s
+                _ => d.box.max_height = s
+            }
+        }
+        W_MARGIN_TOP | W_MARGIN_RIGHT | W_MARGIN_BOTTOM | W_MARGIN_LEFT | W_TOP | W_RIGHT | W_BOTTOM | W_LEFT => {
+            let s = AUTO
+            if word == W_AUTO {
+                r.from = next
+            } else {
+                s = read_size(css, mut r, z, z.quirks, mut styles)?
+            }
+            d.touched |= TOUCHED_BOX
+            if prop == W_TOP || prop == W_RIGHT || prop == W_BOTTOM || prop == W_LEFT {
+                d.box.inset[side] = s
+            } else {
+                d.box.margin[side] = s
+            }
+        }
+        W_PADDING_TOP | W_PADDING_RIGHT | W_PADDING_BOTTOM | W_PADDING_LEFT => {
+            let s = read_size(css, mut r, z, z.quirks, mut styles)?
+            if s.kind == .Fixed && (s.px < 0.0 && s.part == 0.0 || s.part < 0.0) {
+                if first.kind != .Function {
+                    return .None
+                }
+                s = ZERO
+            }
+            d.touched |= TOUCHED_BOX
+            d.box.padding[side] = s
+        }
+        W_ASPECT_RATIO => {
+            let auto = read_word_if(css, mut r, W_AUTO)
+            let ratio: f32 = 0.0
+            if r.from < r.to {
+                let a = read_number_value(css, mut r, z)?
+                let b: f32 = if read_sign(css, mut r, '/') { read_number_value(css, mut r, z)? } else { 1.0 }
+                if a < 0.0 || b < 0.0 {
+                    return .None
+                }
+                ratio = if b > 0.0 { a / b } else { 0.0 }
+            }
+            auto = auto || read_word_if(css, mut r, W_AUTO)
+            if !auto && ratio == 0.0 && first.kind != .Number {
+                return .None
+            }
+            d.touched |= TOUCHED_BOX
+            d.box.ratio = ratio
+            d.box.ratio_auto = auto
+        }
+        W_COLUMN_COUNT | W_COLUMN_WIDTH => {
+            r.from = r.to
+            return .Some(if word == W_AUTO { .Good } else { .Unsupported })
+        }
+        // ------------------------------------------------ borders
+        W_BORDER_TOP_WIDTH | W_BORDER_RIGHT_WIDTH | W_BORDER_BOTTOM_WIDTH | W_BORDER_LEFT_WIDTH => {
+            d.edge.width[side] = read_line_width(css, mut r, z)?
+            d.touched |= TOUCHED_EDGE
+        }
+        W_BORDER_TOP_STYLE | W_BORDER_RIGHT_STYLE | W_BORDER_BOTTOM_STYLE | W_BORDER_LEFT_STYLE => {
+            r.from = next
+            d.edge.style[side] = line_style(word)?
+            d.touched |= TOUCHED_EDGE
+        }
+        W_BORDER_TOP_COLOR | W_BORDER_RIGHT_COLOR | W_BORDER_BOTTOM_COLOR | W_BORDER_LEFT_COLOR => {
+            d.edge.color[side] = read_color(css, mut r, z)?
+            d.colored |= 1u8 << side.to_u8()
+            d.touched |= TOUCHED_EDGE
+        }
+        W_BORDER_TOP_LEFT_RADIUS | W_BORDER_TOP_RIGHT_RADIUS | W_BORDER_BOTTOM_RIGHT_RADIUS | W_BORDER_BOTTOM_LEFT_RADIUS => {
+            let x = read_size(css, mut r, z, z.quirks, mut styles)?
+            let y = if r.from < r.to { read_size(css, mut r, z, z.quirks, mut styles)? } else { x }
+            if x.kind == .Fixed && (x.px < 0.0 || x.part < 0.0) || y.kind == .Fixed && (y.px < 0.0 || y.part < 0.0) {
+                return .None
+            }
+            d.edge.radius_x[side] = x
+            d.edge.radius_y[side] = y
+            d.touched |= TOUCHED_EDGE
+        }
+        W_BORDER_IMAGE_SOURCE => {
+            r.from = r.to
+            return .Some(if word == W_NONE { .Good } else { .Unsupported })
+        }
+        W_OUTLINE_WIDTH => {
+            d.edge.outline_width = read_line_width(css, mut r, z)?
+            d.touched |= TOUCHED_EDGE
+        }
+        W_OUTLINE_STYLE => {
+            r.from = next
+            // only the focus ring of a browser is `auto`
+            d.edge.outline_style = if word == W_AUTO { .Solid } else { line_style(word)? }
+            d.touched |= TOUCHED_EDGE
+        }
+        W_OUTLINE_COLOR => {
+            d.edge.outline_color = read_color(css, mut r, z)?
+            d.colored |= 16
+            d.touched |= TOUCHED_EDGE
+        }
+        W_OUTLINE_OFFSET => {
+            d.edge.outline_offset = read_length(css, mut r, z, false)?
+            d.touched |= TOUCHED_EDGE
+        }
+        // ------------------------------------------------ the font
+        W_COLOR => {
+            d.text.color = read_color(css, mut r, Sizing { color: parent.color, ..z })?
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_FAMILY => {
+            let fixed = false
+            d.text.family = read_families(css, mut r, mut styles, mut fixed)?
+            d.text.fixed = fixed
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_SIZE => {
+            d.touched |= TOUCHED_TEXT
+            let k: u8 = match word {
+                W_XX_SMALL => 1
+                W_X_SMALL => 2
+                TAG_SMALL => 3
+                W_MEDIUM => 4
+                W_LARGE => 5
+                W_X_LARGE => 6
+                W_XX_LARGE => 7
+                W_XXX_LARGE | W_WEBKIT_XXX_LARGE => 8
+                _ => 0
+            }
+            d.text.size_word = k
+            if k > 0 {
+                r.from = next
+                d.text.size = keyword_size(k, d.text.fixed)
+            } else if word == W_LARGER || word == W_SMALLER {
+                r.from = next
+                d.text.size = if word == W_LARGER { parent.size * 1.2 } else { parent.size / 1.2 }
+            } else {
+                // relative to the parent
+                let s = read_size(css, mut r, Sizing { font: parent.size, ..z }, z.quirks, mut styles)?
+                let v = styles.resolve(s, parent.size) ?? parent.size
+                if v < 0.0 && first.kind != .Function {
+                    return .None
+                }
+                // as in browsers
+                d.text.size = std.f32.min(std.f32.max(v, 0.0), 10000.0)
+            }
+        }
+        W_FONT_WEIGHT => {
+            d.touched |= TOUCHED_TEXT
+            let w = parent.weight
+            if word != 0 {
+                r.from = next
+                d.text.weight = match word {
+                    W_NORMAL => 400u16
+                    W_BOLD => 700
+                    W_BOLDER => if w < 350 { 400 } else if w < 550 { 700 } else if w < 900 { 900 } else { w }
+                    W_LIGHTER => if w < 100 { w } else if w < 550 { 100 } else if w < 750 { 400 } else { 700 }
+                    _ => return .None
+                }
+            } else {
+                let v = read_number_value(css, mut r, z)?
+                if v < 1.0 || v > 1000.0 {
+                    return .None
+                }
+                d.text.weight = std.f32.round(v).to_u16()
+            }
+        }
+        W_FONT_STYLE => {
+            r.from = next
+            d.text.slope = match word {
+                W_NORMAL => FontSlope.Normal
+                W_ITALIC => .Italic
+                W_OBLIQUE => {
+                    if r.from < r.to {
+                        let _ = read_angle(css, mut r, z)?
+                    }
+                    .Oblique
+                }
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_STRETCH => {
+            d.text.stretch = read_stretch(css, mut r, z)?
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_VARIANT_CAPS => {
+            r.from = next
+            d.text.caps = match word {
+                W_NORMAL => Caps.Normal
+                W_SMALL_CAPS => .Small
+                W_ALL_SMALL_CAPS => .AllSmall
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_VARIANT_NUMERIC | W_FONT_VARIANT_LIGATURES => {
+            let more: Vec<Feature> = []
+            let part: u64 = if prop == W_FONT_VARIANT_NUMERIC { 1 } else { 2 }
+            if word == W_NORMAL {
+                r.from = next
+            } else if word == W_NONE && part == 2 {
+                r.from = next
+                let _ = push_variant(W_NO_COMMON_LIGATURES, mut more) && push_variant(W_NO_CONTEXTUAL, mut more)
+            } else {
+                while r.from < r.to {
+                    let from = more.len()
+                    if !push_variant(read_word(css, mut r), mut more) || feature_part(more[from].tag) != part {
+                        return .None
+                    }
+                }
+            }
+            d.set_features(more, part, mut styles)
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_FEATURE_SETTINGS => {
+            let more: Vec<Feature> = []
+            if word == W_NORMAL {
+                r.from = next
+            } else {
+                while true {
+                    let t = css.token(r.from)
+                    if t.kind != .String || t.len != 4 {
+                        return .None
+                    }
+                    let name = css.name(t)
+                    let tag = (name[0].to_u32() << 24) | (name[1].to_u32() << 16) | (name[2].to_u32() << 8) | name[3].to_u32()
+                    r.from = css.solid(r.from + 1, r.to)
+                    let value: u32 = 1
+                    if read_word_if(css, mut r, W_OFF) {
+                        value = 0
+                    } else if !read_word_if(css, mut r, W_ON) && css.token(r.from).kind == .Number && r.from < r.to {
+                        value = std.num.max(read_whole(css, mut r, z)?, 0).to_u32()
+                    }
+                    more.push(Feature { tag, value })
+                    if !read_sign(css, mut r, ',') {
+                        break
+                    }
+                }
+            }
+            d.set_features(more, 3, mut styles)
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_KERNING => {
+            r.from = next
+            d.text.kerning = if word == W_AUTO || word == W_NORMAL { true } else if word == W_NONE { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_FONT_VARIANT_POSITION | W_FONT_VARIANT_EAST_ASIAN | W_FONT_VARIANT_ALTERNATES | W_FONT_VARIATION_SETTINGS | W_FONT_SIZE_ADJUST => {
+            r.from = r.to
+            return .Some(if word == W_NORMAL || word == W_NONE { .Good } else { .Unsupported })
+        }
+        W_LINE_HEIGHT => {
+            d.touched |= TOUCHED_TEXT
+            d.text.line_factor = 0.0
+            if word == W_NORMAL {
+                r.from = next
+                d.text.line_height = -1.0
+            } else {
+                let a = read_amount(css, mut r, z)?
+                if a.kind == .Number {
+                    if a.px < 0.0 {
+                        return .None
+                    }
+                    d.text.line_factor = a.px
+                    d.text.line_height = a.px * d.text.size
+                    // 0 has to stay a number for the children too
+                    if a.px == 0.0 {
+                        d.text.line_factor = 0.0000001
+                    }
+                } else {
+                    let v = styles.resolve(amount_size(a, mut styles)?, z.font)?
+                    if v < 0.0 {
+                        return .None
+                    }
+                    d.text.line_height = v
+                }
+            }
+        }
+        // ------------------------------------------------ text
+        W_LETTER_SPACING | W_WORD_SPACING => {
+            let v: f32 = 0.0
+            if word == W_NORMAL {
+                r.from = next
+            } else {
+                v = styles.resolve(read_size(css, mut r, z, z.quirks, mut styles)?, if prop == W_LETTER_SPACING { z.font } else { 0.25 * z.font })?
+            }
+            if prop == W_LETTER_SPACING {
+                d.text.letter_spacing = v
+            } else {
+                d.text.word_spacing = v
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_ALIGN | W_TEXT_ALIGN_LAST => {
+            r.from = next
+            d.touched |= TOUCHED_TEXT
+            if prop == W_TEXT_ALIGN && word == W_WEBKIT_MATCH_PARENT {
+                word = W_MATCH_PARENT
+            }
+            if prop == W_TEXT_ALIGN_LAST && word == W_AUTO {
+                d.text.align_last = .None
+                return .Some(.Good)
+            }
+            let v: TextAlign = match word {
+                W_START => .Start
+                W_END => .End
+                W_LEFT => .Left
+                W_WEBKIT_LEFT => .BlockLeft
+                W_RIGHT => .Right
+                W_WEBKIT_RIGHT => .BlockRight
+                TAG_CENTER => .Center
+                W_WEBKIT_CENTER => .BlockCenter
+                W_JUSTIFY | W_JUSTIFY_ALL => .Justify
+                W_MATCH_PARENT => if parent.align == .Start { if parent.rtl { .Right } else { .Left } } else if parent.align == .End { if parent.rtl { .Left } else { .Right } } else { parent.align }
+                _ => return .None
+            }
+            if prop == W_TEXT_ALIGN {
+                d.text.align = v
+            } else {
+                d.text.align_last = .Some(v)
+            }
+        }
+        W_TEXT_INDENT => {
+            d.text.indent = read_size(css, mut r, z, z.quirks, mut styles)?
+            d.touched |= TOUCHED_TEXT
+            if r.from < r.to {
+                r.from = r.to
+                return .Some(.Unsupported)
+            }
+        }
+        W_WHITE_SPACE => {
+            r.from = next
+            d.text.space = match word {
+                W_NORMAL => WhiteSpace.Normal
+                W_NOWRAP => .NoWrap
+                TAG_PRE => .Pre
+                W_PRE_WRAP => .PreWrap
+                W_PRE_LINE => .PreLine
+                W_BREAK_SPACES => .BreakSpaces
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_WHITE_SPACE_COLLAPSE => {
+            r.from = next
+            let keep: u8 = match word {
+                W_COLLAPSE => 0
+                W_PRESERVE => 1
+                W_PRESERVE_BREAKS => 2
+                W_BREAK_SPACES => 3
+                _ => return .None
+            }
+            d.text.space = space_of(keep, space_parts(d.text.space).1)
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_WRAP_MODE => {
+            r.from = next
+            let wrap = if word == W_WRAP { true } else if word == W_NOWRAP { false } else { return .None }
+            d.text.space = space_of(space_parts(d.text.space).0, wrap)
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_WRAP_STYLE => {
+            r.from = next
+            d.text.balance = match word {
+                W_BALANCE => true
+                W_AUTO | W_STABLE | W_PRETTY => false
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_TRANSFORM => {
+            r.from = next
+            d.text.transform = match word {
+                W_NONE => TextTransform.None
+                W_UPPERCASE => .Uppercase
+                W_LOWERCASE => .Lowercase
+                W_CAPITALIZE => .Capitalize
+                W_FULL_WIDTH => return .Some(.Unsupported)
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_WORD_BREAK => {
+            r.from = next
+            d.text.word_break = match word {
+                W_NORMAL => WordBreak.Normal
+                W_BREAK_ALL => .BreakAll
+                W_KEEP_ALL => .KeepAll
+                W_BREAK_WORD => .BreakWord
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_OVERFLOW_WRAP => {
+            r.from = next
+            d.text.wrap = match word {
+                W_NORMAL => OverflowWrap.Normal
+                W_BREAK_WORD => .BreakWord
+                W_ANYWHERE => .Anywhere
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_LINE_BREAK => {
+            r.from = next
+            return match word {
+                W_AUTO | W_NORMAL => .Some(.Good)
+                W_STRICT | W_LOOSE | W_ANYWHERE => .Some(.Unsupported)
+                _ => .None
+            }
+        }
+        W_HYPHENS => {
+            r.from = next
+            d.text.soft_hyphens = match word {
+                W_NONE => false
+                W_MANUAL | W_AUTO => true
+                _ => return .None
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TAB_SIZE => {
+            let a = read_amount(css, mut r, z)?
+            if a.px < 0.0 || a.kind != .Number && a.kind != .Length || a.percent || a.steps.len() > 0 {
+                return .None
+            }
+            d.text.tab = if a.kind == .Number { a.px } else { 0.0 - a.px }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_WIDOWS | W_ORPHANS => {
+            let n = read_whole(css, mut r, z)?
+            if n < 1 {
+                return .None
+            }
+            if prop == W_WIDOWS {
+                d.text.widows = n.to_u32()
+            } else {
+                d.text.orphans = n.to_u32()
+            }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_DIRECTION => {
+            r.from = next
+            d.text.rtl = if word == W_RTL { true } else if word == W_LTR { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_UNICODE_BIDI => {
+            r.from = next
+            d.style.bidi = match word {
+                W_NORMAL => Bidi.Normal
+                TAG_EMBED => .Embed
+                W_ISOLATE | W_WEBKIT_ISOLATE => .Isolate
+                W_BIDI_OVERRIDE => .Override
+                W_ISOLATE_OVERRIDE => .IsolateOverride
+                TAG_PLAINTEXT => .Plaintext
+                _ => return .None
+            }
+        }
+        W_VISIBILITY => {
+            r.from = next
+            d.text.hidden = match word {
+                W_VISIBLE => false
+                W_HIDDEN | W_COLLAPSE => true
+                _ => return .None
+            }
+            d.text.collapse = word == W_COLLAPSE
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_SHADOW => {
+            let n: u32 = 0
+            d.text.shadows = read_shadows(css, mut r, z, true, mut styles, mut n)?
+            d.text.shadow_count = n
+            d.touched |= TOUCHED_TEXT
+        }
+        W_TEXT_DECORATION_LINE => {
+            let bits: u8 = 0
+            if !read_word_if(css, mut r, W_NONE) {
+                while r.from < r.to {
+                    bits |= match read_word(css, mut r) {
+                        W_UNDERLINE => UNDERLINE
+                        W_OVERLINE => OVERLINE
+                        W_LINE_THROUGH => LINE_THROUGH
+                        W_BLINK => 0u8
+                        _ => return .None
+                    }
+                }
+            }
+            d.line_bits = bits
+        }
+        W_TEXT_DECORATION_STYLE => {
+            r.from = next
+            d.line_style = match word {
+                W_SOLID => LineStyle.Solid
+                W_DOUBLE => .Double
+                W_DOTTED => .Dotted
+                W_DASHED => .Dashed
+                W_WAVY => .Wavy
+                _ => return .None
+            }
+        }
+        W_TEXT_DECORATION_COLOR => d.line_color = .Some(read_color(css, mut r, z)?)
+        W_TEXT_DECORATION_THICKNESS => {
+            if word == W_AUTO || word == W_FROM_FONT {
+                r.from = next
+                d.line_thickness = -1.0
+            } else {
+                d.line_thickness = styles.resolve(read_size(css, mut r, z, false, mut styles)?, z.font)?
+            }
+        }
+        W_TEXT_UNDERLINE_OFFSET => {
+            if word == W_AUTO {
+                r.from = next
+                d.line_offset = 0.0
+            } else {
+                d.line_offset = styles.resolve(read_size(css, mut r, z, false, mut styles)?, z.font)?
+            }
+        }
+        W_TEXT_UNDERLINE_POSITION => {
+            r.from = r.to
+            return .Some(if word == W_AUTO || word == W_FROM_FONT { .Good } else { .Unsupported })
+        }
+        // ------------------------------------------------ tables and lists
+        W_BORDER_COLLAPSE => {
+            r.from = next
+            d.text.border_collapse = if word == W_COLLAPSE { true } else if word == W_SEPARATE { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_BORDER_SPACING => {
+            let x = read_length(css, mut r, z, z.quirks)?
+            let y = if r.from < r.to { read_length(css, mut r, z, z.quirks)? } else { x }
+            if x < 0.0 || y < 0.0 {
+                return .None
+            }
+            d.text.border_spacing_x = x
+            d.text.border_spacing_y = y
+            d.touched |= TOUCHED_TEXT
+        }
+        W_CAPTION_SIDE => {
+            r.from = next
+            d.text.caption_below = if word == W_BOTTOM { true } else if word == W_TOP { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_EMPTY_CELLS => {
+            r.from = next
+            d.text.hide_empty_cells = if word == W_HIDE { true } else if word == W_SHOW { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_LIST_STYLE_TYPE => {
+            d.touched |= TOUCHED_TEXT
+            d.text.list_text = Span {}
+            r.from = next
+            if first.kind == .String {
+                d.text.list_text = Span { from: r.from - 1, to: r.from }
+                // the blanks after a string do not belong to it
+                d.text.list_text = Span { from: range_start(css, r.from), to: range_start(css, r.from) + 1 }
+            } else if counter_style(word) is .Some(s) {
+                d.text.list_type = s
+            } else {
+                return if first.kind == .Ident { .Some(.Unsupported) } else { .None }
+            }
+        }
+        W_LIST_STYLE_POSITION => {
+            r.from = next
+            d.text.list_inside = if word == W_INSIDE { true } else if word == W_OUTSIDE { false } else { return .None }
+            d.touched |= TOUCHED_TEXT
+        }
+        W_LIST_STYLE_IMAGE => {
+            d.touched |= TOUCHED_TEXT
+            d.text.list_image = Span {}
+            if word == W_NONE {
+                r.from = next
+            } else {
+                let from = r.from
+                if !skip_address(css, mut r) {
+                    return if first.kind == .Function { .Some(.Unsupported) } else { .None }
+                }
+                d.text.list_image = Span { from, to: r.from }
+            }
+        }
+        W_QUOTES => {
+            d.touched |= TOUCHED_TEXT
+            if word == W_AUTO || word == W_NONE {
+                d.text.quotes = if word == W_AUTO { Span {} } else { r }
+                r.from = next
+            } else {
+                let from = r.from
+                let n: u64 = 0
+                while r.from < r.to && css.token(r.from).kind == .String {
+                    r.from = css.solid(r.from + 1, r.to)
+                    n += 1
+                }
+                if n == 0 || n % 2 != 0 {
+                    return .None
+                }
+                d.text.quotes = Span { from, to: r.from }
+            }
+        }
+        // ------------------------------------------------ backgrounds and effects
+        W_BACKGROUND_COLOR => {
+            d.ground.color = read_color(css, mut r, z)?
+            d.touched |= TOUCHED_GROUND
+        }
+        W_BACKGROUND_IMAGE | W_BACKGROUND_POSITION_X | W_BACKGROUND_POSITION_Y | W_BACKGROUND_SIZE | W_BACKGROUND_REPEAT | W_BACKGROUND_ORIGIN | W_BACKGROUND_CLIP | W_BACKGROUND_ATTACHMENT => {
+            let list: u64 = match prop {
+                W_BACKGROUND_IMAGE => LIST_IMAGE
+                W_BACKGROUND_POSITION_X => LIST_X
+                W_BACKGROUND_POSITION_Y => LIST_Y
+                W_BACKGROUND_SIZE => LIST_SIZE
+                W_BACKGROUND_REPEAT => LIST_REPEAT
+                W_BACKGROUND_ORIGIN => LIST_ORIGIN
+                W_BACKGROUND_CLIP => LIST_CLIP
+                _ => LIST_ATTACHMENT
+            }
+            let whole = r
+            let layer = GroundLayer {}
+            let verdict = Verdict.Good
+            while true {
+                let one = read_layer_part(css, mut r, z, list, mut layer, mut styles)?
+                if one != .Good {
+                    verdict = one
+                }
+                if !read_sign(css, mut r, ',') {
+                    break
+                }
+            }
+            if verdict == .Good {
+                d.lists[list] = whole
+                d.touched |= TOUCHED_GROUND
+            }
+            return .Some(verdict)
+        }
+        W_BOX_SHADOW => {
+            let n: u32 = 0
+            d.ground.shadows = read_shadows(css, mut r, z, false, mut styles, mut n)?
+            d.ground.shadow_count = n
+            d.touched |= TOUCHED_GROUND
+        }
+        W_OPACITY => {
+            d.ground.opacity = read_share_loose(css, mut r, z)?
+            d.touched |= TOUCHED_GROUND
+        }
+        W_TRANSFORM => {
+            let from = styles.transforms.len().to_u32()
+            if !read_transforms(css, mut r, z, mut styles) {
+                // three dimensions have a flat picture we do not work out
+                return if first.kind == .Function { .Some(.Unsupported) } else { .None }
+            }
+            d.ground.transforms = from
+            d.ground.transform_count = styles.transforms.len().to_u32() - from
+            d.touched |= TOUCHED_GROUND
+        }
+        W_ROTATE => {
+            d.touched |= TOUCHED_GROUND
+            d.turn = 0.0
+            if word == W_NONE {
+                r.from = next
+            } else {
+                d.turn = read_angle(css, mut r, z)?
+            }
+        }
+        W_SCALE => {
+            d.touched |= TOUCHED_GROUND
+            d.grow_x = 1.0
+            d.grow_y = 1.0
+            if word == W_NONE {
+                r.from = next
+            } else {
+                d.grow_x = read_factor(css, mut r, z)?
+                d.grow_y = if r.from < r.to { read_factor(css, mut r, z)? } else { d.grow_x }
+            }
+        }
+        W_TRANSLATE => {
+            d.touched |= TOUCHED_GROUND
+            d.shift_x = ZERO
+            d.shift_y = ZERO
+            if word == W_NONE {
+                r.from = next
+            } else {
+                d.shift_x = read_size(css, mut r, z, false, mut styles)?
+                if r.from < r.to {
+                    d.shift_y = read_size(css, mut r, z, false, mut styles)?
+                }
+            }
+        }
+        W_TRANSFORM_ORIGIN => {
+            let p = read_position(css, mut r, z, mut styles)?
+            if r.from < r.to {
+                let _ = read_length(css, mut r, z, false)?
+            }
+            d.ground.origin_x = p.0
+            d.ground.origin_y = p.1
+            d.touched |= TOUCHED_GROUND
+        }
+        W_OBJECT_FIT => {
+            r.from = next
+            d.ground.fit = match word {
+                W_FILL => Fit.Fill
+                W_CONTAIN => .Contain
+                W_COVER => .Cover
+                W_NONE => .None
+                W_SCALE_DOWN => .ScaleDown
+                _ => return .None
+            }
+            d.touched |= TOUCHED_GROUND
+        }
+        W_OBJECT_POSITION => {
+            let p = read_position(css, mut r, z, mut styles)?
+            d.ground.fit_x = p.0
+            d.ground.fit_y = p.1
+            d.touched |= TOUCHED_GROUND
+        }
+        // ------------------------------------------------ flex and grid
+        W_FLEX_DIRECTION => {
+            r.from = next
+            d.item.direction = match word {
+                W_ROW => FlexDirection.Row
+                W_ROW_REVERSE => .RowReverse
+                W_COLUMN => .Column
+                W_COLUMN_REVERSE => .ColumnReverse
+                _ => return .None
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_FLEX_WRAP => {
+            r.from = next
+            d.item.wrap = match word {
+                W_NOWRAP => FlexWrap.NoWrap
+                W_WRAP => .Wrap
+                W_WRAP_REVERSE => .WrapReverse
+                _ => return .None
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_FLEX_GROW | W_FLEX_SHRINK => {
+            let v = read_number_value(css, mut r, z)?
+            if v < 0.0 {
+                return .None
+            }
+            if prop == W_FLEX_GROW {
+                d.item.grow = v
+            } else {
+                d.item.shrink = v
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_FLEX_BASIS => {
+            if word == W_CONTENT {
+                r.from = next
+                d.item.basis = Size { kind: .MaxContent }
+            } else {
+                d.item.basis = read_box_size(css, mut r, z, false, mut styles)?
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_ORDER => {
+            d.item.order = read_whole(css, mut r, z)?
+            d.touched |= TOUCHED_ITEM
+        }
+        W_JUSTIFY_CONTENT | W_ALIGN_CONTENT | W_ALIGN_ITEMS | W_JUSTIFY_ITEMS | W_ALIGN_SELF | W_JUSTIFY_SELF => {
+            if prop == W_JUSTIFY_ITEMS && word == W_LEGACY {
+                r.from = r.to
+                return .Some(.Good)
+            }
+            let v = if word == W_NORMAL && prop != W_ALIGN_SELF && prop != W_JUSTIFY_SELF {
+                r.from = next
+                Place.Normal
+            } else {
+                read_place(css, mut r)?
+            }
+            match prop {
+                W_JUSTIFY_CONTENT => d.item.justify_content = v
+                W_ALIGN_CONTENT => d.item.align_content = v
+                W_ALIGN_ITEMS => d.item.align_items = v
+                W_JUSTIFY_ITEMS => d.item.justify_items = v
+                W_ALIGN_SELF => d.item.align_self = v
+                _ => d.item.justify_self = v
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_ROW_GAP | W_COLUMN_GAP => {
+            let v = NO_SIZE
+            if word == W_NORMAL {
+                r.from = next
+            } else {
+                v = read_size(css, mut r, z, false, mut styles)?
+                if v.kind == .Fixed && (v.px < 0.0 || v.part < 0.0) {
+                    return .None
+                }
+            }
+            if prop == W_ROW_GAP {
+                d.item.row_gap = v
+            } else {
+                d.item.column_gap = v
+            }
+            d.touched |= TOUCHED_ITEM
+        }
+        W_GRID_TEMPLATE_COLUMNS | W_GRID_TEMPLATE_ROWS | W_GRID_AUTO_COLUMNS | W_GRID_AUTO_ROWS => {
+            if word == W_SUBGRID || word == W_MASONRY {
+                r.from = r.to
+                return .Some(.Unsupported)
+            }
+            let from = styles.tracks.len().to_u32()
+            let names = styles.grid_names.len().to_u32()
+            if word == W_NONE {
+                r.from = next
+            } else {
+                let line: u32 = 1
+                read_tracks(css, mut r, z, mut styles, mut atoms, mut line, 0)?
+            }
+            let count = styles.tracks.len().to_u32() - from
+            let name_count = styles.grid_names.len().to_u32() - names
+            d.touched |= TOUCHED_ITEM
+            match prop {
+                W_GRID_TEMPLATE_COLUMNS => {
+                    d.item.columns = from
+                    d.item.column_count = count
+                    d.item.column_names = names
+                    d.item.column_name_count = name_count
+                }
+                W_GRID_TEMPLATE_ROWS => {
+                    d.item.rows = from
+                    d.item.row_count = count
+                    d.item.row_names = names
+                    d.item.row_name_count = name_count
+                }
+                W_GRID_AUTO_COLUMNS => {
+                    d.item.auto_columns = from
+                    d.item.auto_column_count = count
+                }
+                _ => {
+                    d.item.auto_rows = from
+                    d.item.auto_row_count = count
+                }
+            }
+        }
+        W_GRID_TEMPLATE_AREAS => {
+            d.touched |= TOUCHED_ITEM
+            d.item.areas = styles.areas.len().to_u32()
+            d.item.area_count = 0
+            d.item.area_rows = 0
+            d.item.area_columns = 0
+            if word == W_NONE {
+                r.from = next
+            } else {
+                read_areas(css, mut r, mut styles, mut atoms, mut d.item)?
+            }
+        }
+        W_GRID_AUTO_FLOW => {
+            let column = false
+            let dense = false
+            while r.from < r.to {
+                match read_word(css, mut r) {
+                    W_ROW => {}
+                    W_COLUMN => column = true
+                    W_DENSE => dense = true
+                    _ => return .None
+                }
+            }
+            d.item.flow_column = column
+            d.item.dense = dense
+            d.touched |= TOUCHED_ITEM
+        }
+        W_GRID_COLUMN_START | W_GRID_COLUMN_END | W_GRID_ROW_START | W_GRID_ROW_END => {
+            let name: u32 = 0
+            let line = read_grid_line(css, mut r, z, mut name, mut atoms)?
+            let k: u64 = 0
+            match prop {
+                W_GRID_COLUMN_START => d.item.column_start = line
+                W_GRID_COLUMN_END => {
+                    d.item.column_end = line
+                    k = 1
+                }
+                W_GRID_ROW_START => {
+                    d.item.row_start = line
+                    k = 2
+                }
+                _ => {
+                    d.item.row_end = line
+                    k = 3
+                }
+            }
+            d.line_names[k] = name
+            d.touched |= TOUCHED_ITEM
+        }
+        // ------------------------------------------------ generated content
+        W_CONTENT => {
+            d.content = r
+            if word == W_NORMAL || word == W_NONE {
+                r.from = next
+            } else {
+                return check_content(css, mut r)
+            }
+        }
+        W_COUNTER_RESET | W_COUNTER_INCREMENT | W_COUNTER_SET => {
+            let whole = r
+            if word == W_NONE {
+                r.from = next
+                whole = Span {}
+            } else {
+                while r.from < r.to {
+                    let t = css.token(r.from)
+                    if t.kind == .Function && t.word == ATTR_REVERSED {
+                        r.from = r.to
+                        return .Some(.Unsupported)
+                    }
+                    if read_word(css, mut r) == 0 {
+                        return .None
+                    }
+                    if css.token(r.from).kind == .Number && r.from < r.to {
+                        let _ = read_whole(css, mut r, z)?
+                    }
+                }
+            }
+            if prop == W_COUNTER_RESET {
+                d.counter_reset = whole
+            } else if prop == W_COUNTER_INCREMENT {
+                d.counter_increment = whole
+            } else {
+                d.counter_set = whole
+            }
+        }
+        // ------------------------------------------------ SVG
+        W_FILL | W_STROKE | W_CLIP_PATH | W_MASK | W_MARKER_START | W_MARKER_MID | W_MARKER_END => return d.set_svg_name(prop, css, mut r, z, mut atoms)
+        W_FILL_OPACITY | W_STROKE_OPACITY | W_STOP_OPACITY => {
+            let v = read_share_loose(css, mut r, z)?
+            match prop {
+                W_FILL_OPACITY => d.svg.fill_opacity = v
+                W_STROKE_OPACITY => d.svg.stroke_opacity = v
+                _ => d.svg.stop_opacity = v
+            }
+            d.touched |= TOUCHED_SVG
+        }
+        W_FILL_RULE | W_CLIP_RULE => {
+            r.from = next
+            let v = if word == W_EVENODD { true } else if word == W_NONZERO { false } else { return .None }
+            if prop == W_FILL_RULE {
+                d.svg.fill_evenodd = v
+            } else {
+                d.svg.clip_evenodd = v
+            }
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_WIDTH => {
+            d.svg.stroke_width = read_size(css, mut r, z, true, mut styles)?
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_LINECAP => {
+            r.from = next
+            d.svg.cap = if word == W_BUTT { 0 } else if word == W_ROUND { 1 } else if word == W_SQUARE { 2 } else { return .None }
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_LINEJOIN => {
+            r.from = next
+            d.svg.join = if word == W_MITER { 0 } else if word == W_ROUND { 1 } else if word == W_BEVEL { 2 } else { return .None }
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_MITERLIMIT => {
+            let v = read_number_value(css, mut r, z)?
+            if v < 1.0 {
+                return .None
+            }
+            d.svg.miter = v
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_DASHARRAY => {
+            let from = styles.dashes.len().to_u32()
+            if word == W_NONE {
+                r.from = next
+            } else {
+                while r.from < r.to {
+                    let v = read_length(css, mut r, z, true)?
+                    if v < 0.0 {
+                        return .None
+                    }
+                    styles.dashes.push(v)
+                    let _ = read_sign(css, mut r, ',')
+                }
+            }
+            d.svg.dashes = from
+            d.svg.dash_count = styles.dashes.len().to_u32() - from
+            d.touched |= TOUCHED_SVG
+        }
+        W_STROKE_DASHOFFSET => {
+            d.svg.dash_offset = read_length(css, mut r, z, true)?
+            d.touched |= TOUCHED_SVG
+        }
+        W_TEXT_ANCHOR => {
+            r.from = next
+            d.svg.anchor = if word == W_START { 0 } else if word == W_MIDDLE { 1 } else if word == W_END { 2 } else { return .None }
+            d.touched |= TOUCHED_SVG
+        }
+        W_DOMINANT_BASELINE => {
+            r.from = next
+            d.svg.baseline = match word {
+                W_AUTO | W_ALPHABETIC | W_BASELINE => 0u8
+                W_MIDDLE => 1
+                W_CENTRAL | W_MATHEMATICAL => 2
+                W_HANGING | W_TEXT_TOP => 3
+                W_TEXT_BEFORE_EDGE => 4
+                W_TEXT_AFTER_EDGE | W_TEXT_BOTTOM => 5
+                _ => return .None
+            }
+            d.touched |= TOUCHED_SVG
+        }
+        W_STOP_COLOR => {
+            d.svg.stop_color = read_color(css, mut r, z)?
+            d.touched |= TOUCHED_SVG
+        }
+        _ => {
+            r.from = r.to
+            // what they start with is what everybody has
+            return .Some(if word == W_NONE || word == W_NORMAL || word == W_AUTO || word == W_HORIZONTAL_TB || word == W_FLAT || word == W_SLICE { .Good } else { .Unsupported })
+        }
+    }
+    .Some(.Good)
+}
+
+/// The last token before `i` that is not a blank.
+priv fn range_start(css: Css, i: u32) -> u32 {
+    let k = i - 1
+    while k > 0 && css.token(k).kind == .Blank {
+        k -= 1
+    }
+    k
+}
+
+priv fn read_share_loose(css: Css, mut r: Span, z: Sizing) -> Option<f32> {
+    read_share(css, mut r, z)
+}
+
+pub fn read_stretch(css: Css, mut r: Span, z: Sizing) -> Option<u16> {
+    let word = read_word(css, mut r)
+    if word == 0 {
+        let a = read_amount(css, mut r, z)?
+        return if a.percent && a.part >= 0.0 && a.part < 100.0 { .Some(std.f32.round(a.part * 100.0).to_u16()) } else { .None }
+    }
+    match word {
+        W_ULTRA_CONDENSED => .Some(50)
+        W_EXTRA_CONDENSED => .Some(63)
+        W_CONDENSED => .Some(75)
+        W_SEMI_CONDENSED => .Some(88)
+        W_NORMAL => .Some(100)
+        W_SEMI_EXPANDED => .Some(113)
+        W_EXPANDED => .Some(125)
+        W_EXTRA_EXPANDED => .Some(150)
+        W_ULTRA_EXPANDED => .Some(200)
+        _ => .None
+    }
+}
+
+/// Moves past `url(...)`; false when something else stands there.
+pub fn skip_address(css: Css, mut r: Span) -> bool {
+    let t = css.token(r.from)
+    if r.from < r.to && (t.kind == .Url || t.kind == .Function && t.word == W_URL) {
+        r.from = css.solid(css.skip(r.from, r.to), r.to)
+        return true
+    }
+    false
+}
+
+/// The token that holds the text of an address, from the token where `url(...)` begins; END for a bad one.
+pub fn address_token(css: Css, from: u32) -> Token {
+    let t = css.token(from)
+    if t.kind == .Url {
+        return t
+    }
+    let k = from + 1
+    while css.token(k).kind == .Blank {
+        k += 1
+    }
+    if css.token(k).kind == .String { css.token(k) } else { END }
+}
+
+priv fn Draft.set_svg_name(mut d: Draft, prop: u32, css: Css, mut r: Span, z: Sizing, mut atoms: Atoms) -> Option<Verdict> {
+    let k: u64 = match prop {
+        W_FILL => 0
+        W_STROKE => 1
+        W_CLIP_PATH => 2
+        W_MASK => 3
+        W_MARKER_START => 4
+        W_MARKER_MID => 5
+        _ => 6
+    }
+    let t = css.token(r.from)
+    let at = r.from
+    d.touched |= TOUCHED_SVG
+    d.names[k] = 0
+    if skip_address(css, mut r) {
+        let name = css.name(address_token(css, at))
+        if name.len() < 2 || name[0] != '#' {
+            r.from = r.to
+            return .Some(.Unsupported)
+        }
+        d.names[k] = atoms.add(name[1..])
+        if k > 1 {
+            return .Some(.Good)
+        }
+        // the colour in case the server cannot be used
+        let color: u32 = TRANSPARENT
+        if r.from < r.to && !read_word_if(css, mut r, W_NONE) {
+            color = read_color(css, mut r, z)?
+        }
+        d.set_paint(k, .Color { color })
+        return .Some(.Good)
+    }
+    if read_word_if(css, mut r, W_NONE) {
+        d.set_paint(k, .None)
+        return .Some(.Good)
+    }
+    if k > 1 {
+        r.from = r.to
+        return .Some(.Unsupported)
+    }
+    if t.kind == .Ident && (t.word == W_CONTEXT_FILL || t.word == W_CONTEXT_STROKE) {
+        r.from = r.to
+        return .Some(.Unsupported)
+    }
+    d.set_paint(k, .Color { color: read_color(css, mut r, z)? })
+    .Some(.Good)
+}
+
+priv fn Draft.set_paint(mut d: Draft, k: u64, paint: SvgPaint) {
+    if k == 0 {
+        d.svg.fill = paint
+    } else if k == 1 {
+        d.svg.stroke = paint
+    }
+}
+
+/// Whether all of `content` is something we can make.
+priv fn check_content(css: Css, mut r: Span) -> Option<Verdict> {
+    let verdict = Verdict.Good
+    while r.from < r.to {
+        let t = css.token(r.from)
+        match t.kind {
+            .String => {}
+            .Url => {}
+            .Ident => match t.word {
+                W_OPEN_QUOTE | W_CLOSE_QUOTE | W_NO_OPEN_QUOTE | W_NO_CLOSE_QUOTE => {}
+                _ => return .None
+            }
+            .Function => match t.word {
+                W_COUNTER | W_COUNTERS | W_ATTR | W_URL => {}
+                _ => verdict = .Unsupported
+            }
+            // the words for a screen reader
+            .Delim if t.flag == '/' => {
+                r.from = r.to
+                return .Some(verdict)
+            }
+            _ => return .None
+        }
+        r.from = css.solid(css.skip(r.from, r.to), r.to)
+    }
+    .Some(verdict)
+}
+
+/// The most tracks one list may have, those of `repeat()` written out.
+const MOST_TRACKS: u64 = 10_000
+
+priv fn read_track_size(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut fr: f32) -> Option<Size> {
+    let t = css.token(r.from)
+    fr = 0.0
+    if t.kind == .Dimension && t.word == W_FR {
+        if t.num < 0.0 {
+            return .None
+        }
+        fr = t.num
+        r.from = css.solid(r.from + 1, r.to)
+        return .Some(AUTO)
+    }
+    let s = read_box_size(css, mut r, Sizing { quirks: false, ..z }, false, mut styles)?
+    if s.kind == .None { .None } else { .Some(s) }
+}
+
+/// Reads tracks up to the end of `r` or a slash, and the names of the lines between them. `line` is the number of the next line.
+priv fn read_tracks(css: Css, mut r: Span, z: Sizing, mut styles: Styles, mut atoms: Atoms, mut line: u32, depth: u64) -> Option<()> {
+    let before = styles.tracks.len()
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .OpenSquare {
+            let end = css.skip(r.from, r.to)
+            for i in r.from + 1..end {
+                let n = css.token(i)
+                if n.kind == .Ident {
+                    styles.grid_names.push(GridName { name: css.exact(n, mut atoms), line })
+                }
+            }
+            r.from = css.solid(end, r.to)
+            continue
+        }
+        if t.kind == .Function && t.word == W_REPEAT {
+            let inside = read_inside(css, mut r)
+            let how = css.token(inside.from)
+            if depth > 0 {
+                return .None
+            }
+            if how.kind == .Ident && (how.word == W_AUTO_FILL || how.word == W_AUTO_FIT) {
+                inside.from = css.solid(inside.from + 1, inside.to)
+                if !read_sign(css, mut inside, ',') {
+                    return .None
+                }
+                let at = styles.tracks.len()
+                styles.tracks.push(Track { kind: if how.word == W_AUTO_FILL { .AutoFill } else { .AutoFit } })
+                read_tracks(css, mut inside, z, mut styles, mut atoms, mut line, 1)?
+                styles.tracks[at].count = (styles.tracks.len() - at - 1).to_u32()
+                continue
+            }
+            let n = read_whole(css, mut inside, z)?
+            if n < 1 || !read_sign(css, mut inside, ',') {
+                return .None
+            }
+            for _ in 0..std.num.min(n.to_u64(), MOST_TRACKS) {
+                let again = inside
+                let most = styles.tracks.len()
+                read_tracks(css, mut again, z, mut styles, mut atoms, mut line, 1)?
+                if styles.tracks.len() - before > MOST_TRACKS || styles.tracks.len() == most {
+                    break
+                }
+            }
+            continue
+        }
+        if t.kind == .Function && t.word == W_MINMAX {
+            let inside = read_inside(css, mut r)
+            let fr: f32 = 0.0
+            let min = read_track_size(css, mut inside, z, mut styles, mut fr)?
+            if fr > 0.0 || !read_sign(css, mut inside, ',') {
+                return .None
+            }
+            let max = read_track_size(css, mut inside, z, mut styles, mut fr)?
+            if inside.from < inside.to {
+                return .None
+            }
+            styles.tracks.push(Track { min, max, fr })
+            line += 1
+            continue
+        }
+        let fr: f32 = 0.0
+        let s = read_track_size(css, mut r, z, mut styles, mut fr)?
+        styles.tracks.push(if s.kind == .FitContent { Track { min: AUTO, max: s } } else { Track { min: s, max: s, fr } })
+        line += 1
+    }
+    if styles.tracks.len() == before { .None } else { .Some(()) }
+}
+
+/// The strings of `grid-template-areas`: each name must fill a rectangle.
+priv fn read_areas(css: Css, mut r: Span, mut styles: Styles, mut atoms: Atoms, mut item: ItemStyle) -> Option<()> {
+    let first = styles.areas.len()
+    let row: u32 = 0
+    let width: u32 = 0
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind != .String {
+            return .None
+        }
+        let line = css.name(t)
+        row += 1
+        let column: u32 = 0
+        let i: u64 = 0
+        while i < line.len() {
+            if is_blank(line[i]) {
+                i += 1
+                continue
+            }
+            let from = i
+            while i < line.len() && !is_blank(line[i]) {
+                i += 1
+            }
+            column += 1
+            if line[from] == '.' {
+                continue
+            }
+            let name = atoms.add(line[from..i])
+            let known = false
+            for k in first..styles.areas.len() {
+                if styles.areas[k].name == name {
+                    known = true
+                    let a = styles.areas[k]
+                    if column < a.column_start || row > a.row_end || row == a.row_start && column != a.column_end || row > a.row_start && column >= a.column_end {
+                        return .None
+                    }
+                    if row == a.row_start {
+                        styles.areas[k].column_end = column + 1
+                    } else if row == a.row_end && column + 1 == a.column_end {
+                        styles.areas[k].row_end = row + 1
+                    }
+                }
+            }
+            if !known {
+                styles.areas.push(GridArea { name, row_start: row, row_end: row + 1, column_start: column, column_end: column + 1 })
+            }
+        }
+        if column == 0 || width != 0 && column != width || styles.areas.len() - first > MOST_TRACKS {
+            return .None
+        }
+        width = column
+        r.from = css.solid(r.from + 1, r.to)
+    }
+    if row == 0 {
+        return .None
+    }
+    item.areas = first.to_u32()
+    item.area_count = (styles.areas.len() - first).to_u32()
+    item.area_rows = row
+    item.area_columns = width
+    .Some(())
+}
+
+priv fn read_grid_line(css: Css, mut r: Span, z: Sizing, mut name: u32, mut atoms: Atoms) -> Option<GridLine> {
+    if read_word_if(css, mut r, W_AUTO) {
+        return .Some(.Auto)
+    }
+    let span = read_word_if(css, mut r, TAG_SPAN)
+    let number: Option<i32> = .None
+    while r.from < r.to {
+        let t = css.token(r.from)
+        if t.kind == .Ident && name == 0 {
+            if t.word == TAG_SPAN {
+                span = true
+            } else {
+                name = css.exact(t, mut atoms)
+            }
+            r.from = css.solid(r.from + 1, r.to)
+        } else if number.is_none() {
+            number = .Some(read_whole(css, mut r, z)?)
+        } else {
+            return .None
+        }
+    }
+    let n = number ?? 1
+    if n == 0 || span && n < 1 || !span && number.is_none() && name == 0 {
+        return .None
+    }
+    // no grid on paper has more lines
+    n = std.num.max(std.num.min(n, MOST_TRACKS.to_i32()), 0 - MOST_TRACKS.to_i32())
+    .Some(if span { .Span { n: n.to_u32() } } else { .Line { n } })
+}

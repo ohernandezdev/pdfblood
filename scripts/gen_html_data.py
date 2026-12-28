@@ -109,11 +109,11 @@ viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry fx fy fr points tran
 offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
 checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
-rightmargin bottommargin marginwidth marginheight compact span summary cite datetime"""
+rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
-PROPERTIES = """display position float clear visibility overflow overflow-x overflow-y box-sizing direction unicode-bidi writing-mode table-layout page
+PROPERTIES = """color content fill stroke display position float clear visibility overflow overflow-x overflow-y box-sizing direction unicode-bidi writing-mode table-layout page
 opacity z-index break-before break-after break-inside page-break-before page-break-after page-break-inside vertical-align
 width height min-width min-height max-width max-height inline-size block-size min-inline-size min-block-size max-inline-size max-block-size
 margin margin-top margin-right margin-bottom margin-left margin-inline margin-block margin-inline-start margin-inline-end
@@ -189,7 +189,7 @@ min-aspect-ratio max-aspect-ratio device-width device-height min-device-width ma
 a4 a3 a5 b4 b5 jis-b4 jis-b5 letter legal ledger
 root first-child last-child only-child nth-child nth-last-child first-of-type last-of-type only-of-type nth-of-type
 nth-last-of-type empty is where has matches any lang any-link visited active focus focus-visible focus-within enabled
-read-only read-write scope required optional defined before after first-line first-letter backdrop selection placeholder-shown indeterminate
+read-only read-write scope optional defined before after first-line first-letter backdrop selection placeholder-shown indeterminate
 default valid invalid in-range out-of-range user-valid user-invalid host fullscreen of even odd n blank
 import media-rule supports layer font-face keyframes namespace counter-style container-rule property starting-style initial-value inherits syntax
 top-left-corner top-left top-center top-right top-right-corner right-top right-middle right-bottom bottom-right-corner bottom-right
@@ -197,7 +197,10 @@ bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pa
 px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
 grad rad turn dpi dpcm dppx ms hz khz important swap fallback woff2 woff truetype opentype embedded-opentype collection format tech
 canvastext graytext linktext buttonface buttontext highlight highlighttext mark-color marktext
-hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
+from auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
+-webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available
+-webkit-fit-content -webkit-min-content -webkit-max-content -webkit-flex -webkit-inline-flex -webkit-isolate -webkit-sticky
+-webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
 COLORS = """aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000
 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00
 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b
@@ -228,6 +231,7 @@ def atoms() -> str:
             if word not in names:
                 names.append(word)
             constants.setdefault(prefix + re.sub("[^A-Z0-9]", "_", word.upper().replace("::", "")), names.index(word) + 1)
+    constants["TAG_SVG_MARKER"] = names.index("marker") + 1
     for word in (PROPERTIES + " " + WORDS).split():
         if word not in names:
             names.append(word)
