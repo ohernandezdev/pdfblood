@@ -17,6 +17,13 @@ pub struct Fonts {
     /// The main font of each choice plus one.
     mains: Vec<(u32, pdfblood.fonts.FontUse)> = []
     shaper: pdfblood.fonts.Shaper
+    /// Of `part`: 1 for a character that gives up its left half, 2 for one that gives up its right half.
+    halved: Vec<u8> = []
+    /// The character after `part`, 0 for none.
+    after_part: u32 = 0
+    /// What fonts take off punctuation: font, character, advance and move.
+    halves: Vec<(u32, u32, i32, i32)> = []
+    other: pdfblood.fonts.Shaper = pdfblood.fonts.Shaper.new()
     break_space: pdfblood.BreakSpace
     bidi: pdfblood.BidiSpace
     /// Buffers of `shape`: the characters of a paragraph, where each begins, and what is known of each.
@@ -60,6 +67,7 @@ pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut n
             family: plain_family(FamilyName { name: face.family.clone() }),
             weight_low: face.weight_low.to_u32(),
             weight_high: face.weight_high.to_u32(),
+            any_weight: !face.weighed,
             stretch_low: face.stretch_low.to_u32(),
             stretch_high: face.stretch_high.to_u32(),
             italic: face.slope != .Normal,
@@ -369,7 +377,8 @@ priv fn Fonts.find_scripts(mut f: Fonts, mut notes: Notes) {
             if answer != 0 && !f.said.contains(script.to_u32()) {
                 f.said.push(script.to_u32())
                 let name = pdfblood.fonts.script_name(script)
-                notes.add(.Unsupported, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
+                // letters in the wrong places can make other words
+                notes.add(if answer == 1 { .Unsupported } else { .Lost }, if answer == 1 { "text in the script $name breaks only at spaces, not between words" } else { "text in the script $name is not shaped as it should be; its letters may stand wrongly" }, "", 0)
             }
         }
     }
@@ -552,6 +561,8 @@ priv fn Fonts.shape_piece(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64
             f.part.push(f.chars[k])
             f.part_ats.push(f.ats[k])
         }
+        f.find_halves(i, j)
+        f.after_part = if j < f.chars.len() { f.chars[j] } else { 0 }
         f.shape_part_glyphs(styles, mut pages, use.font, f.scripts[i], level & 1 == 1, style, size)
     }
     pages.runs.push(Run { font: use.font, size, text, level, slant: use.slant, embolden: use.embolden, from: f.ats[i], to: end, first, last: pages.glyphs.len().to_u32() })
@@ -589,8 +600,13 @@ priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, 
     let plan = f.set.open[k].layout.plan(f.set.open[k].data, script, languages, rtl, wanted)
     f.shaper.shape(f.set.open[k].data, mut f.set.open[k].layout, f.part, f.part_ats, pdfblood.fonts.RunKind { plan, rtl })
     let n = f.shaper.slots.len()
+    // the character of `part` that a glyph belongs to
+    let of: u64 = 0
     for i in 0..n {
         let g = f.shaper.slots[i]
+        while !rtl && of + 1 < f.part_ats.len() && f.part_ats[of + 1] <= g.at {
+            of += 1
+        }
         f.set.open[k].use_glyph(g.glyph)
         let advance = g.advance.to_f32() * em
         let last = i + 1 == n || f.shaper.slots[i + 1].at != g.at
@@ -609,7 +625,29 @@ priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, 
         if !drawn {
             flags |= GLYPH_BLANK
         }
-        pages.glyphs.push(Glyph { id: g.glyph.to_u16(), flags, at: g.at, advance, dx: g.dx.to_f32() * em, dy: 0.0 - g.dy.to_f32() * em })
+        let dx = g.dx.to_f32() * em
+        let c = if rtl { g.char } else { f.part[of] }
+        if c == '/' || c == '\\' || c == '_' || c >= 0x1100 && line_runs_through(c) {
+            flags |= GLYPH_OVER_LINE
+        }
+        if last && flags & GLYPH_SPACE == 0 && drawn {
+            // room on both sides of a sign that stands alone, but not twice between two
+            let next = if rtl { 0u32 } else if of + 1 < f.part.len() { f.part[of + 1] } else { f.after_part }
+            if c >= 0x2c7 && stands_alone(c) || next >= 0x2c7 && stands_alone(next) {
+                flags |= GLYPH_SPACE | GLYPH_SIGN
+            }
+        }
+        if of < f.halved.len() && f.halved[of] != 0 && last {
+            let (less, moved) = f.half_of(font, c, script, languages)
+            if f.halved[of] == 3 {
+                flags |= if less != 0 { GLYPH_MAY_HALF } else { 0 }
+            } else if less != 0 && g.advance == f.set.open[k].layout.face.units.to_i32() {
+                advance += less.to_f32() * em
+                dx += moved.to_f32() * em
+                flags |= if f.halved[of] == 1 { GLYPH_HALF } else { GLYPH_HALF_END }
+            }
+        }
+        pages.glyphs.push(Glyph { id: g.glyph.to_u16(), flags, at: g.at, advance, dx, dy: 0.0 - g.dy.to_f32() * em })
     }
 }
 
@@ -676,17 +714,43 @@ priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
     if f.set.missing.len() == 0 {
         return
     }
+    // a page without a font for its script would give a line for every character of it
+    let scripts: Vec<u8> = []
     for c in f.set.missing {
-        let code = std.bytes.Bytes.new()
-        code.push_hex(c.to_u64(), if c > 0xffff { 5 } else { 4 }, .Upper)
-        notes.add(.Lost, "no font has the character U+${std.text.from_utf8_lossy(code.view_of())}", "", 0)
+        let script = pdfblood.char_info(c).script
+        if !scripts.contains(script) {
+            scripts.push(script)
+        }
+    }
+    for script in scripts {
+        let list = std.bytes.Bytes.new()
+        let count: u64 = 0
+        for c in f.set.missing {
+            if pdfblood.char_info(c).script == script {
+                count += 1
+                if count <= 5 {
+                    list.push_str(if count > 1 { ", U+" } else { "U+" })
+                    list.push_hex(c.to_u64(), if c > 0xffff { 5 } else { 4 }, .Upper)
+                }
+            }
+        }
+        let shown = std.text.from_utf8_lossy(list.view_of())
+        if count == 1 {
+            notes.add(.Lost, "no font has the character $shown", "", 0)
+        } else {
+            // the first two stand for signs of many scripts
+            let of = if script > 2 { " of the script ${pdfblood.fonts.script_name(script)}" } else { "" }
+            // the list of what is missing ends at a thousand
+            let least = if f.set.missing.len() >= 1000 { "at least " } else { "" }
+            notes.add(.Lost, "no font has $least$count characters$of, such as $shown", "", 0)
+        }
     }
     f.set.missing.clear()
 }
 
 /// Shapes `from..to` of a run by itself, where a line ends inside a ligature or a joined word, and appends it as a new run.
-/// Returns the index of that run. With `hyphen`, a hyphen follows.
-pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32, from: u32, to: u32, hyphen: bool) -> u32 needs { std.sys.Fs } {
+/// Returns the index of that run. With `hyphen`, a hyphen follows; `starts` when it begins a line.
+pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32, from: u32, to: u32, hyphen: bool, starts: bool) -> u32 needs { std.sys.Fs } {
     let r = pages.runs[run.to_u64()]
     let style = styles.texts[r.text.to_u64()]
     let first = pages.glyphs.len().to_u32()
@@ -700,6 +764,24 @@ pub fn Fonts.shape_part(mut f: Fonts, styles: Styles, mut pages: Pages, run: u32
         // small capitals that the font did not have
         f.part.push(if r.size < font_size(style.size) && style.caps != .Normal { one_upper(f.chars[i], f.is_turkish(style.lang)) } else { f.chars[i] })
         f.part_ats.push(f.ats[i])
+    }
+    // punctuation is as wide as it was, but for the first on a line
+    f.halved.clear()
+    f.halved.resize_u8(f.part.len(), 0)
+    f.after_part = 0
+    let of: u64 = 0
+    for i in r.first.to_u64()..r.last.to_u64() {
+        let g = pages.glyphs[i]
+        while of < f.part_ats.len() && f.part_ats[of] < g.at {
+            of += 1
+        }
+        if of + 1 == f.part_ats.len() && g.at == f.part_ats[of] && g.flags & GLYPH_SIGN != 0 {
+            // it had room after it because of what follows: any sign will do
+            f.after_part = 0x4e00
+        }
+        if of < f.part_ats.len() && f.part_ats[of] == g.at && g.flags & (GLYPH_HALF | GLYPH_HALF_END) != 0 {
+            f.halved[of] = if g.flags & GLYPH_HALF_END != 0 { 2 } else if starts && of == 0 { 0 } else { 1 }
+        }
     }
     if hyphen {
         let c: u32 = if f.set.glyph(r.font, 0x2010) != 0 { 0x2010 } else { '-' }

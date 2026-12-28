@@ -169,6 +169,13 @@ def main() -> None:
             p.check("it is scaled, not cropped", bool(re.search(rb"\.1 0 0 \.1 0 0 cm", p.content)))
             p.check("its black does not depend on what is before it", b"0 g 0 G" in p.content)
 
+        p = Page(binary, folder, "<table style='border-collapse:collapse'><tr><td style='background:#123456;border-radius:8px;padding:9px'>x</table>", "round cell with collapsed borders")
+        p.check("its corners are round", bool(re.search(rb" c\n[^f]*f", p.content)))
+        p = Page(binary, folder, "<p>\ue123 \ue124 \U000f1234</p>", "characters of private use")
+        p.check("they are told in one line, not drawn from another font", p.status == 6 and p.said.count("no font has") == 1)
+        p = Page(binary, folder, "<p>नमस्ते</p>", "a script that is not shaped")
+        p.check("it counts as lost", p.status == 6 and "Deva" in p.said)
+
         p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
         p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
 
