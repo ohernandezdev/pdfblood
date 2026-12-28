@@ -271,7 +271,8 @@ class Canvas:
 def draw_box(c: Canvas, i: dict) -> None:
     x, y, w, h = i["rect"]
     bw, cut = i["border"], i["open"]
-    bw = [0 if cut & 1 << k else v for k, v in enumerate(bw)]
+    # 16: its borders collapse and are painted as lines of the table
+    bw = [0 if cut & (16 | 1 << k) else v for k, v in enumerate(bw)]
     t, r, b, l = bw
     clip = i.get("clip", 0)
     p = i.get("padding", [0, 0, 0, 0])
