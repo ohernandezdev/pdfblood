@@ -25,6 +25,19 @@ priv fn push_line_start(mut out: std.bytes.Bytes, t: [u8]) {
 priv struct Writer {
     out: std.bytes.Bytes
     wrote: bool = false
+    /// Which links of the page are in it.
+    linked: Vec<bool> = []
+}
+
+/// Writes a part of a text with its links.
+priv fn Writer.put(mut w: Writer, d: PageDraft, pool: [u8], at: u64, len: u64, spans: Vec<LinkSpan>) {
+    if w.linked.len() == 0 || spans.len() == 0 {
+        w.out.push_bytes(pool[at..at + len])
+        return
+    }
+    let text: Vec<u8> = []
+    push_linked(pool, at, len, spans, d.links, WRITE_TEXT, mut w.linked, mut text)
+    w.out.push_bytes(text.view_of())
 }
 
 priv fn Writer.separate(mut w: Writer, tight: bool) {
@@ -100,7 +113,7 @@ priv fn inked(t: [u8]) -> u64 {
 }
 
 /// Columns that are empty in every row are left out.
-priv fn write_table(found: Tables, index: u64, mut w: Writer) {
+priv fn write_table(d: PageDraft, found: Tables, index: u64, mut w: Writer) {
     w.separate(false)
     let rows = found.tables[index].rows
     let cols = found.tables[index].cols
@@ -135,8 +148,13 @@ priv fn write_table(found: Tables, index: u64, mut w: Writer) {
             w.out.push_byte(' ')
             if cell.present {
                 let text: Vec<u8> = []
-                push_all(mut text, found.text.view_of()[cell.at..cell.at + cell.len])
-                table_cell(mut w.out, text.view_of())
+                if w.linked.len() > 0 && found.links.len() > 0 {
+                    push_linked(found.text.view_of(), cell.at, cell.len, found.links, d.links, WRITE_CELL, mut w.linked, mut text)
+                    w.out.push_bytes(text.view_of())
+                } else {
+                    push_all(mut text, found.text.view_of()[cell.at..cell.at + cell.len])
+                    table_cell(mut w.out, text.view_of())
+                }
             }
             w.out.push_str(" |")
         }
@@ -251,7 +269,7 @@ priv fn mark_foreign(mut sheet: Sheet) {
 }
 
 /// The words of the page as pieces, leaving out those inside the kept tables.
-priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>) {
+priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, found: Tables, kept: Vec<u64>, missing: Vec<bool>, mut sheet: Sheet, mut turned: Vec<u8>, mut turned_links: Vec<LinkSpan>) {
     let bold_fonts = bold_faces(fonts)
     let mono_fonts: Vec<bool> = []
     let italic_fonts: Vec<bool> = []
@@ -299,6 +317,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
         }
         let at = sheet.text.len()
         let rtl = push_logical(words.text.view_of()[w.at..w.at + w.len], mut sheet.text)
+        word_links(page.chars.view_of(), page.text.view_of(), words, w, at, mut sheet.links)
         let over = w.count > 0 && page.chars[words.members[w.first].to_u64()].shade & CHAR_OVER != 0
         // up or down the page, a stamp across or over it, or nowhere
         if w.direction == 1 || w.direction == 3 || w.direction == 4 || over || !is_placed(Box4 { x0: w.x0, y0: w.top, x1: w.x1, y1: w.bottom }) {
@@ -390,6 +409,7 @@ priv fn collect_pieces(page: PageContent, words: WordList, fonts: FontStore, fou
                 turned.push(' ')
             }
         }
+        word_links(page.chars.view_of(), page.text.view_of(), words, w, turned.len(), mut turned_links)
         for i in w.at..w.at + w.len {
             turned.push(words.text[i])
         }
@@ -520,6 +540,9 @@ priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut foun
             let base = found.text.len()
             for b in more.text {
                 found.text.push(b)
+            }
+            for s in more.links {
+                found.links.push(LinkSpan { at: base + s.at, len: s.len, link: s.link })
             }
             for table in more.tables {
                 let moved = table.clone()
@@ -776,6 +799,9 @@ priv fn collect_down(page: PageContent, fonts: FontStore, beside: Vec<bool>, mut
         for b in t {
             sheet.text.push(b)
         }
+        if c.link != 0 {
+            sheet.links.push(LinkSpan { at, len: t.len(), link: c.link })
+        }
         let f = c.font.to_u64()
         let bold = f < bold_fonts.len() && bold_fonts[f] || c.shade & CHAR_STROKED != 0
         let n = sheet.pieces.len()
@@ -806,6 +832,7 @@ pub struct PageLayer {
     members: Vec<u32>
     /// Text that runs up or down the page.
     turned: Vec<u8> = []
+    turned_links: Vec<LinkSpan> = []
 }
 
 /// Takes the text that runs down the page out of `page`, unless it stands in a table: there it is a
@@ -897,6 +924,7 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
     let sheet = Sheet { plain: page.unordered }
     sheet.height = page.geometry.height
     let turned: Vec<u8> = []
+    let turned_links: Vec<LinkSpan> = []
     let missing: Vec<bool> = Vec.filled(words.words.len(), false)
     let edges: Vec<Edge> = []
     long_edges(page, sheet.body_size, 3.5 * sheet.body_size, mut edges)
@@ -920,8 +948,8 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
             whole.push(k)
         }
     }
-    collect_pieces(page, words, fonts, found, whole, missing, mut sheet, mut turned)
-    let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned }
+    collect_pieces(page, words, fonts, found, whole, missing, mut sheet, mut turned, mut turned_links)
+    let layer = PageLayer { page: PageContent { geometry: page.geometry, visible: page.visible }, found: Tables {}, sheet: move sheet, members: [], turned: move turned, turned_links: move turned_links }
     // what went wrong with the page stays with it
     std.mem.swap(mut layer.page.shapes, mut page.shapes)
     std.mem.swap(mut layer.page.points, mut page.points)
@@ -1089,8 +1117,9 @@ priv fn held_by(draft: PageDraft) -> u64 {
 }
 
 /// What the document has in common, from pages spread evenly over it.
-pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageRef>, o: Options) -> Profile {
+pub fn survey_document(mut doc: Document, mut store: FontStore, tree: PageTree, mut places: Places, o: Options) -> Profile {
     let profile = Profile {}
+    let pages = tree.pages.view_of()
     let n = pages.len()
     if n == 0 {
         return profile
@@ -1105,6 +1134,7 @@ pub fn survey_document(mut doc: Document, mut store: FontStore, pages: Vec<PageR
         let said = doc.warnings.len()
         let page = read_page(mut doc, mut store, pages[index])
         weigh_page(mut doc, mut page)
+        doc.mark_links(mut places, tree, index, o.links, mut page)
         take_unseen(mut page)
         if page.failed is .Some(_) || page.chars.len() > 60_000 {
             continue
@@ -1171,9 +1201,12 @@ pub struct PageDraft {
     whole: bool = false
     /// Characters that nobody can see, which were taken out before.
     unseen: u64 = 0
+    links: Vec<PageLink> = []
 }
 
 priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, index: u64) -> PageDraft fails { PdfError } {
+    page.find_picture_links(box)
+    let links = std.mem.take(mut page.links)
     let turn = main_turn(page)
     let area = box
     if turn != 0 {
@@ -1181,7 +1214,7 @@ priv fn begin_draft(mut page: PageContent, fonts: FontStore, o: Options, box: Bo
         area = Box4 { x0: 0.0, y0: 0.0, x1: page.geometry.width, y1: page.geometry.height }
     }
     let unseen = count_shown(page.left_out.view_of())
-    PageDraft { index, layers: take_apart(mut page, fonts, o, area)?, unseen }
+    PageDraft { index, layers: take_apart(mut page, fonts, o, area)?, unseen, links }
 }
 
 priv fn finish_draft(mut d: PageDraft, profile: Profile) {
@@ -1210,7 +1243,7 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
         let b = blocks.list[i]
         let text = blocks.text.view_of()[b.at..b.at + b.len]
         if b.kind == BLOCK_TABLE {
-            write_table(d.layers[layer].found, b.index, mut w)
+            write_table(d, d.layers[layer].found, b.index, mut w)
         } else if b.kind == BLOCK_ISLAND {
             write_blocks(d, 1, d.arranged.islands[b.index], d.islands[b.index], mut w)
         } else if b.kind == BLOCK_HEADING {
@@ -1219,15 +1252,16 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
                 w.out.push_byte('#')
             }
             w.out.push_byte(' ')
-            w.out.push_bytes(text)
+            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
         } else if b.kind == BLOCK_CODE {
             w.separate(false)
             write_code(d.layers[layer].sheet, reading, b, mut w)
+            write_code_links(d, d.layers[layer].sheet, reading, b, mut w)
         } else if b.kind == BLOCK_ITEM && text[0] == '*' && !starred(blocks, i) {
             // one asterisk alone marks a note, not a list
             w.separate(false)
             w.out.push_byte('\\')
-            w.out.push_bytes(text)
+            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
         } else if b.kind == BLOCK_ITEM {
             // references in brackets are entries of their own, not Markdown items
             let bracket = text[0] == '['
@@ -1243,12 +1277,12 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
             let mark = text[0..b.mark]
             let plain = b.numbered && is_digit(text[0])
             if bracket {
-                w.out.push_bytes(mark)
+                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links)
             } else if plain {
                 w.out.push_bytes(mark)
             } else if b.numbered {
                 w.out.push_str("- ")
-                w.out.push_bytes(mark)
+                w.put(d, blocks.text.view_of(), b.at, b.mark, blocks.links)
             } else {
                 w.out.push_byte('-')
             }
@@ -1259,12 +1293,12 @@ priv fn write_blocks(d: PageDraft, layer: u64, reading: Reading, blocks: Blocks,
             }
             if from < text.len() {
                 w.out.push_byte(' ')
-                w.out.push_bytes(text[from..text.len()])
+                w.put(d, blocks.text.view_of(), b.at + from, text.len() - from, blocks.links)
             }
         } else {
             w.separate(false)
             push_line_start(mut w.out, text)
-            w.out.push_bytes(text)
+            w.put(d, blocks.text.view_of(), b.at, b.len, blocks.links)
         }
         before = b.kind
     }
@@ -1286,26 +1320,66 @@ priv fn write_code(sheet: Sheet, reading: Reading, b: TextBlock, mut w: Writer) 
     w.out.push_str("```")
 }
 
-priv fn write_margin(sheet: Sheet, margin: Reading, mut w: Writer) {
+/// Code has no links in Markdown. Those of a block follow it in a line of their own: text in a typewriter face need not be code.
+priv fn write_code_links(d: PageDraft, sheet: Sheet, reading: Reading, b: TextBlock, mut w: Writer) {
+    if w.linked.len() == 0 || sheet.links.len() == 0 {
+        return
+    }
+    let text: Vec<u8> = []
+    let spans: Vec<LinkSpan> = []
     let line: Vec<u8> = []
+    let linked: Vec<LinkSpan> = []
+    for i in b.first..b.first + b.count {
+        line.clear()
+        linked.clear()
+        row_text(sheet, reading.order.view_of(), reading.rows[i], mut line, mut linked)
+        copy_spans(linked, 0, line.len(), text.len(), mut spans)
+        push_all(mut text, line.view_of())
+        text.push('\n')
+    }
+    let out: Vec<u8> = []
+    push_linked(text.view_of(), 0, text.len(), spans, d.links, WRITE_LINKS, mut w.linked, mut out)
+    if out.len() > 0 {
+        w.separate(false)
+        w.out.push_bytes(out.view_of())
+    }
+}
+
+priv fn write_margin(d: PageDraft, sheet: Sheet, margin: Reading, mut w: Writer) {
+    let line: Vec<u8> = []
+    let linked: Vec<LinkSpan> = []
     for row in margin.rows {
         line.clear()
-        row_text(sheet, margin.order.view_of(), row, mut line)
+        linked.clear()
+        row_text(sheet, margin.order.view_of(), row, mut line, mut linked)
         if line.len() > 0 {
             w.separate(false)
             push_line_start(mut w.out, line.view_of())
-            w.out.push_bytes(line.view_of())
+            w.put(d, line.view_of(), 0, line.len(), linked)
         }
     }
 }
 
 pub fn markdown_value(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, mut out: std.bytes.Bytes) fails { PdfError } {
+    let none = std.bytes.Bytes.new()
+    let _ = markdown_both(mut page, fonts, o, box, profile, index, format, false, mut out, mut none)?
+}
+
+/// The same, and with `both` what the page is without its links, for those who look for words in it. False when it has none:
+/// then there is only one.
+pub fn markdown_both(mut page: PageContent, fonts: FontStore, o: Options, box: Box4, profile: Profile, index: u64, format: u8, both: bool, mut out: std.bytes.Bytes, mut plain: std.bytes.Bytes) -> bool fails { PdfError } {
     let hidden = hidden_in(page.text.view_of())
     let draft = begin_draft(mut page, fonts, o, box, index)?
     finish_draft(mut draft, profile)
-    page.changes = write_draft(mut draft, profile, format, mut out)
+    mark_draft(mut draft, profile)
+    page.changes = write_draft(draft, true, format, mut out)
     // words leave out some of these characters before they come here
     page.changes.hidden = std.num.max(page.changes.hidden, hidden)
+    let two = both && draft.links.len() > 0
+    if two {
+        let _ = write_draft(draft, false, format, mut plain)
+    }
+    two
 }
 
 /// Writes the page if the sample has all of it, and lets it go. Returns what was written in another way.
@@ -1314,7 +1388,8 @@ pub fn write_sampled(mut profile: Profile, index: u64, format: u8, mut out: std.
         if profile.drafts[k].index == index && profile.drafts[k].whole {
             let draft = PageDraft { index, layers: [] }
             std.mem.swap(mut draft, mut profile.drafts[k])
-            return .Some(write_draft(mut draft, profile, format, mut out))
+            mark_draft(mut draft, profile)
+            return .Some(write_draft(draft, true, format, mut out))
         }
     }
     .None
@@ -1329,26 +1404,36 @@ priv fn count_shown(t: [u8]) -> u64 {
     n
 }
 
-/// The one way out for a page: whatever is in it goes through `neutral`.
-priv fn write_draft(mut d: PageDraft, profile: Profile, format: u8, mut out: std.bytes.Bytes) -> Changes {
+priv fn mark_draft(mut d: PageDraft, profile: Profile) {
     mark_headings(d.layers[0].sheet, d.arranged.reading, mut d.blocks, profile)
     for i in 0..d.islands.len() {
         mark_headings(d.layers[1].sheet, d.arranged.islands[i], mut d.islands[i], profile)
     }
-    let w = Writer { out: std.bytes.Bytes.new() }
-    write_margin(d.layers[0].sheet, d.arranged.header, mut w)
+}
+
+/// The one way out for a page: whatever is in it goes through `neutral`.
+priv fn write_draft(d: PageDraft, with_links: bool, format: u8, mut out: std.bytes.Bytes) -> Changes {
+    let w = Writer { out: std.bytes.Bytes.new(), linked: if with_links { Vec.filled(d.links.len(), false) } else { [] } }
+    write_margin(d, d.layers[0].sheet, d.arranged.header, mut w)
     if d.layers.len() > 1 {
-        write_margin(d.layers[1].sheet, d.arranged.side_header, mut w)
+        write_margin(d, d.layers[1].sheet, d.arranged.side_header, mut w)
     }
     write_blocks(d, 0, d.arranged.reading, d.blocks, mut w)
-    write_margin(d.layers[0].sheet, d.arranged.footer, mut w)
+    write_margin(d, d.layers[0].sheet, d.arranged.footer, mut w)
     if d.layers.len() > 1 {
-        write_margin(d.layers[1].sheet, d.arranged.side_footer, mut w)
+        write_margin(d, d.layers[1].sheet, d.arranged.side_footer, mut w)
     }
     for layer in d.layers {
         if layer.turned.len() > 0 {
             w.separate(false)
-            w.out.push_bytes(layer.turned.view_of())
+            w.put(d, layer.turned.view_of(), 0, layer.turned.len(), layer.turned_links)
+        }
+    }
+    if w.linked.len() > 0 {
+        let pictures = picture_links(d.links, w.linked)
+        if pictures.len() > 0 {
+            w.separate(false)
+            w.out.push_bytes(pictures.view_of())
         }
     }
     let changes = Changes {}
