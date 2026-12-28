@@ -58,9 +58,39 @@ pub struct PiiText {
     runs: Vec<PiiRun> = []
     /// The same page cell by cell (`by_cells`): of each byte, its place in the text by lines. Empty for that one.
     home: Vec<u32> = []
+    /// The cells of a text by cells, in the order of the text. Some stand there twice: see `PiiCell.twin`.
+    cells: Vec<PiiCell> = []
+    rules: Rulings = Rulings {}
     /// There was more than is taken.
     cut: bool = false
 }
+
+/// The lines and edges that part a page into boxes: of level ones the height and both ends, sorted by height; of upright ones
+/// the place across and both ends, sorted by that.
+pub struct Rulings {
+    level: Vec<(f32, f32, f32)> = []
+    upright: Vec<(f32, f32, f32)> = []
+}
+
+/// The lines of a text that belong together: a cell of a table, a box of a form or a paragraph.
+@derive(Copy)
+pub struct PiiCell {
+    from: u32
+    to: u32
+    u0: f32
+    u1: f32
+    v0: f32
+    v1: f32
+    way: u8
+    /// The height of its first line.
+    height: f32
+    /// The same cell once more, with the words put together that its width has cut; `NO_CELL` when there are none.
+    twin: u32
+    /// It is such a second one, or a head put together of two cells, and has no place of its own.
+    made: bool
+}
+
+pub const NO_CELL: u32 = 0xffffffff
 
 /// Letters of one page that are searched: ten times what the smallest print puts on the largest sheet. A font can spell one of
 /// its letters as a whole book.
@@ -71,7 +101,7 @@ pub const CELL_END: u8 = 12
 
 /// Bytes that it holds.
 pub fn PiiText.size(t: PiiText) -> u64 {
-    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len() + 4 * t.home.len()
+    6 * t.norm.len() + t.whole.len() + 16 * t.boxes.len() + 4 * t.number.len() + 28 * t.runs.len() + 4 * t.home.len() + 40 * t.cells.len() + 12 * (t.rules.level.len() + t.rules.upright.len())
 }
 
 const NOWHERE: SmallBox = SmallBox { x0: 0.0, top: 0.0, x1: 0.0, bottom: 0.0 }
@@ -242,6 +272,7 @@ pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
     let order: [u32] = lines.order.view_of()
     let pool: [u8] = page.text.view_of()
     let held: Vec<u8> = []
+    t.rules = rulings_of(page)
     for line in lines.lines {
         // slanted text comes at the end, as it was drawn
         if words.words[order[line.from].to_u64()].direction == 4 {
@@ -283,7 +314,7 @@ pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
                     if 0.5 * (box.x0 + box.x1 - last.x0 - last.x1) > 1.6 * step {
                         t.separate(' ', false)
                     }
-                } else if gap > CELL_GAP * height || gap < 0.0 - 2.0 * height {
+                } else if gap > CELL_GAP * height || gap < 0.0 - 2.0 * height || way == 0 && t.rules.parts_words(last, box) {
                     t.close_run(from, reach, way)
                     t.separate('\t', false)
                     from = t.norm.len()
@@ -475,80 +506,381 @@ pub fn PiiText.along(t: PiiText, i: u64, way: u8) -> (f32, f32) {
     }
 }
 
-/// Lines of a cell are at most this many heights apart, and rows of a table more: the frame and the room inside it lie between.
-const LINE_GAP: f32 = 0.5
+/// Lines and edges that are kept of a page. One with more is a drawing.
+const MOST_RULES: u64 = 40_000
 
-/// The same text with the lines of each cell one after another, where a line goes on in the one under it and not in the cell
-/// beside it. A paragraph is a cell as well.
-pub fn PiiText.by_cells(t: PiiText) -> PiiText {
+priv fn rulings_of(page: PageContent) -> Rulings {
+    let out = Rulings {}
+    for s in page.shapes {
+        let seen = s.paint & PAINT_FILL != 0 && s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 || s.paint & PAINT_STROKE != 0 && s.paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
+        if !seen || s.kind == SHAPE_CURVE || s.paint & PAINT_NOTE != 0 {
+            continue
+        }
+        if out.level.len() + out.upright.len() > MOST_RULES {
+            return Rulings {}
+        }
+        let x0 = std.f64.min(s.x0, s.x1).to_f32()
+        let x1 = std.f64.max(s.x0, s.x1).to_f32()
+        let top = std.f64.min(s.top, s.bottom).to_f32()
+        let bottom = std.f64.max(s.top, s.bottom).to_f32()
+        let wide = x1 - x0
+        let high = bottom - top
+        if wide > 6.0 {
+            out.level.push((top, x0, x1))
+            if high > 3.0 && s.kind == SHAPE_RECT {
+                out.level.push((bottom, x0, x1))
+            }
+        }
+        if high > 4.0 && (wide < 3.0 || s.kind == SHAPE_RECT) {
+            out.upright.push((x0, top, bottom))
+            if wide >= 3.0 {
+                out.upright.push((x1, top, bottom))
+            }
+        }
+    }
+    out.level.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    out.upright.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    out
+}
+
+/// The first of a sorted list at `least` or after it.
+priv fn rule_from(list: Vec<(f32, f32, f32)>, least: f32) -> u64 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if list[middle].0 < least {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Whether an upright line stands between two words of a line.
+priv fn Rulings.parts_words(r: Rulings, a: Box4, b: Box4) -> bool {
+    let x0 = a.x1.to_f32() - 1.0
+    let x1 = b.x0.to_f32() + 1.0
+    let y = (0.5 * (b.y0 + b.y1)).to_f32()
+    let k = rule_from(r.upright, x0)
+    let looked: u64 = 0
+    while k < r.upright.len() && r.upright[k].0 <= x1 && looked < 200 {
+        if r.upright[k].1 <= y && r.upright[k].2 >= y {
+            return true
+        }
+        k += 1
+        looked += 1
+    }
+    false
+}
+
+/// Whether a level line lies between two heights over at least half of what is between two sides.
+pub fn Rulings.lies_between(r: Rulings, top: f32, bottom: f32, u0: f32, u1: f32) -> bool {
+    let k = rule_from(r.level, top)
+    let looked: u64 = 0
+    while k < r.level.len() && r.level[k].0 <= bottom && looked < 400 {
+        let over = std.f32.min(u1, r.level[k].2) - std.f32.max(u0, r.level[k].1)
+        if over > 0.5 * (u1 - u0) {
+            return true
+        }
+        k += 1
+        looked += 1
+    }
+    false
+}
+
+/// Lines of a cell are at most this many heights apart, and rows of a table more: the frame and the room inside it lie between.
+const LINE_GAP: f32 = 0.6
+/// A line of so many letters is prose, and goes on in the next one.
+const PROSE_LETTERS: u32 = 35
+
+/// Runs in rows from the top down.
+priv struct PiiRows {
+    /// Of each run its row, and of each row where it begins in `order`.
+    row: Vec<u32>
+    order: Vec<u32>
+    first: Vec<u32>
+    /// From the top of each row to that of the next.
+    pitch: Vec<f32>
+}
+
+priv fn PiiText.rows(t: PiiText) -> PiiRows {
     let n = t.runs.len()
     let order: Vec<u32> = []
     for i in 0..n {
         order.push(i.to_u32())
     }
     order.sort_by { a, b =>
-        let p = t.runs[a.to_u64()].v0
-        let q = t.runs[b.to_u64()].v0
-        if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { a.cmp(b) }
+        let p = t.runs[a.to_u64()]
+        let q = t.runs[b.to_u64()]
+        if p.way != q.way { p.way.cmp(q.way) } else if p.v0 + p.v1 < q.v0 + q.v1 { std.Ordering.Less } else if p.v0 + p.v1 > q.v0 + q.v1 { std.Ordering.Greater } else { a.cmp(b) }
     }
-    // for each run the one that goes on under it, and whether it is one itself
-    let below: Vec<u32> = Vec.filled(n, std.u32.MAX)
-    let above: Vec<u32> = Vec.filled(n, std.u32.MAX)
-    let steps: u64 = 2_000_000
-    for i in 0..n {
-        let index = order[i].to_u64()
-        let r = t.runs[index]
-        let height = r.v1 - r.v0
-        let k = i + 1
-        while k < n && steps > 0 {
-            steps -= 1
-            let other = order[k].to_u64()
-            let s = t.runs[other]
-            k += 1
-            if s.v0 > r.v1 + LINE_GAP * height {
+    let out = PiiRows { row: Vec.filled(n, 0u32), order: [], first: [], pitch: [] }
+    let middle: f32 = 0.0
+    let way: u8 = 255
+    for k in 0..n {
+        let r = t.runs[order[k].to_u64()]
+        let own = 0.5 * (r.v0 + r.v1)
+        if r.way != way || own - middle > 0.3 * (r.v1 - r.v0) {
+            if out.first.len() > 0 {
+                out.pitch.push(if r.way == way { own - middle } else { 1000000.0 })
+            }
+            out.first.push(k.to_u32())
+            middle = own
+            way = r.way
+        }
+        out.row[order[k].to_u64()] = (out.first.len() - 1).to_u32()
+    }
+    out.pitch.push(1000000.0)
+    out.first.push(n.to_u32())
+    out.order = order
+    out
+}
+
+/// Of the other runs beside one, how many there are, and how many of them have one of another row right under or over them.
+priv fn PiiText.neighbours(t: PiiText, rows: PiiRows, run: u64, other: u32) -> (u64, u64) {
+    let row = rows.row[run].to_u64()
+    let count: u64 = 0
+    let level: u64 = 0
+    for k in rows.first[row].to_u64()..std.num.min(rows.first[row + 1].to_u64(), rows.first[row].to_u64() + 60) {
+        let i = rows.order[k].to_u64()
+        if i == run {
+            continue
+        }
+        count += 1
+        let a = t.runs[i]
+        for m in rows.first[other.to_u64()].to_u64()..std.num.min(rows.first[other.to_u64() + 1].to_u64(), rows.first[other.to_u64()].to_u64() + 60) {
+            let b = t.runs[rows.order[m].to_u64()]
+            if b.u0 < a.u1 && b.u1 > a.u0 {
+                level += 1
                 break
             }
-            if s.way != r.way || s.u0 >= r.u1 || s.u1 <= r.u0 || s.v0 < r.v0 + 0.5 * height {
+        }
+    }
+    (count, level)
+}
+
+/// Whether the line under a run is the next row of a table, and not more of the same cell.
+priv fn PiiText.is_next_row(t: PiiText, rows: PiiRows, upper: u64, lower: u64) -> bool {
+    let r = t.runs[upper]
+    let s = t.runs[lower]
+    if t.rules.lies_between(r.v1 - 0.25 * (r.v1 - r.v0), s.v0 + 0.25 * (s.v1 - s.v0), std.f32.max(r.u0, s.u0), std.f32.min(r.u1, s.u1)) && r.way == 0 {
+        return true
+    }
+    if r.to - r.from >= PROSE_LETTERS || s.to - s.from >= PROSE_LETTERS {
+        return false
+    }
+    let row = rows.row[upper].to_u64()
+    let beside = t.neighbours(rows, upper, rows.row[lower])
+    if beside.0 == 0 || beside.1 * 10 < beside.0 * 6 {
+        return false
+    }
+    // lines of one row stand closer than the rows do
+    let own = rows.pitch[row]
+    let before = if row > 0 { rows.pitch[row - 1] } else { 0.0 }
+    let after = if row + 1 < rows.pitch.len() { rows.pitch[row + 1] } else { 0.0 }
+    let wider = std.f32.max(if before < 100.0 { before } else { 0.0 }, if after < 100.0 { after } else { 0.0 })
+    !(wider > 1.2 * own)
+}
+
+/// The same text cell by cell, where a line goes on in the one under it and not in the cell beside it. After all cells come the
+/// made ones: those with cut words put together again, and the heads whose words stand in two cells one over the other.
+pub fn PiiText.by_cells(t: PiiText) -> PiiText {
+    let n = t.runs.len()
+    let rows = t.rows()
+    // for each run the one that goes on under it, and whether it is one itself
+    let below: Vec<u32> = Vec.filled(n, NO_CELL)
+    let above: Vec<u32> = Vec.filled(n, NO_CELL)
+    // the one right under it, of whatever cell
+    let under: Vec<u32> = Vec.filled(n, NO_CELL)
+    let steps: u64 = 2_000_000
+    for i in 0..n {
+        let index = rows.order[i].to_u64()
+        let r = t.runs[index]
+        let height = r.v1 - r.v0
+        let k = rows.first[rows.row[index].to_u64() + 1].to_u64()
+        while k < n && steps > 0 {
+            steps -= 1
+            let other = rows.order[k].to_u64()
+            let s = t.runs[other]
+            k += 1
+            if s.way != r.way || s.v0 > r.v1 + LINE_GAP * height {
+                break
+            }
+            if s.u0 >= r.u1 || s.u1 <= r.u0 {
                 continue
             }
             let tall = s.v1 - s.v0
-            let level = std.f32.abs(s.u0 - r.u0) < 0.6 * height || std.f32.abs(s.u0 + s.u1 - r.u0 - r.u1) < 1.2 * height || std.f32.abs(s.u1 - r.u1) < 0.6 * height
-            if level && tall < 1.3 * height && height < 1.3 * tall && above[other] == std.u32.MAX {
-                below[index] = other.to_u32()
-                above[other] = index.to_u32()
+            let level = std.f32.abs(s.u0 - r.u0) < 0.8 * height || std.f32.abs(s.u0 + s.u1 - r.u0 - r.u1) < 1.6 * height || std.f32.abs(s.u1 - r.u1) < 0.6 * height
+            if tall < 1.35 * height && height < 1.35 * tall {
+                under[index] = other.to_u32()
+                if level && above[other] == NO_CELL && !t.is_next_row(rows, index, other) {
+                    below[index] = other.to_u32()
+                    above[other] = index.to_u32()
+                }
             }
             break
         }
     }
-    let out = PiiText { whole: t.whole.clone() }
+    let out = PiiText { whole: t.whole.clone(), rules: t.rules.clone() }
+    // which cell each run is in, and which run is its first and last
+    let cell_of: Vec<u32> = Vec.filled(n, 0u32)
+    let last_of: Vec<u32> = []
+    let first_of: Vec<u32> = []
     for first in 0..n {
-        if above[first] != std.u32.MAX {
+        if above[first] != NO_CELL {
             continue
         }
         let at = first
+        let from = out.norm.len()
+        let r = t.runs[first]
+        let cell = PiiCell { from: from.to_u32(), to: 0, u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way, height: r.v1 - r.v0, twin: NO_CELL, made: false }
         loop (lines: u64 = 0) {
             let r = t.runs[at]
-            let from = out.norm.len()
-            for i in r.from.to_u64()..r.to.to_u64() {
-                out.norm.push(t.norm[i])
-                out.marks.push(t.marks[i])
-                out.spot.push(t.spot[i])
-                out.boxes.push(t.boxes[i])
-                out.home.push(i.to_u32())
-            }
-            out.runs.push(PiiRun { from: from.to_u32(), to: out.norm.len().to_u32(), u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way })
+            cell.u0 = std.f32.min(cell.u0, r.u0)
+            cell.u1 = std.f32.max(cell.u1, r.u1)
+            cell.v1 = std.f32.max(cell.v1, r.v1)
+            cell_of[at] = out.cells.len().to_u32()
+            out.copy_run(t, r)
             let next = below[at]
-            out.norm.push(if next == std.u32.MAX { CELL_END } else { '\n' })
-            out.marks.push(0)
-            out.spot.push(if r.to.to_u64() < t.spot.len() { t.spot[r.to.to_u64()] } else { t.whole.len().to_u32() })
-            out.boxes.push(NOWHERE)
-            out.home.push(std.u32.MAX)
-            if next == std.u32.MAX {
+            out.end_line(t, r, if next == NO_CELL { CELL_END } else { '\n' })
+            if next == NO_CELL {
                 break
             }
             at = next.to_u64()
             continue(lines + 1)
         }
+        cell.to = (out.norm.len() - 1).to_u32()
+        first_of.push(first.to_u32())
+        last_of.push(at.to_u32())
+        out.cells.push(cell)
+    }
+    let count = out.cells.len()
+    for c in 0..count {
+        out.mend_words(t, c, first_of[c].to_u64(), below)
+    }
+    // "Date of" over "Birth" in a row of heads that are all two lines high
+    for c in 0..count {
+        let head = out.cells[c]
+        let next = under[last_of[c].to_u64()]
+        if next == NO_CELL || head.to - head.from > 24 || !out.is_words(head) {
+            continue
+        }
+        let d = cell_of[next.to_u64()].to_u64()
+        let second = out.cells[d]
+        if d == c || second.to - second.from > 24 || !out.is_words(second) || t.rules.lies_between(head.v1 - 0.25 * head.height, second.v0 + 0.25 * head.height, std.f32.max(head.u0, second.u0), std.f32.min(head.u1, second.u1)) && head.way == 0 {
+            continue
+        }
+        let from = out.norm.len()
+        let k = first_of[c]
+        while k != NO_CELL {
+            out.copy_run(t, t.runs[k.to_u64()])
+            out.end_line(t, t.runs[k.to_u64()], '\n')
+            k = below[k.to_u64()]
+        }
+        k = first_of[d]
+        while k != NO_CELL {
+            let r = t.runs[k.to_u64()]
+            k = below[k.to_u64()]
+            out.copy_run(t, r)
+            out.end_line(t, r, if k == NO_CELL { CELL_END } else { '\n' })
+        }
+        out.cells.push(PiiCell { from: from.to_u32(), to: (out.norm.len() - 1).to_u32(), u0: std.f32.min(head.u0, second.u0), u1: std.f32.max(head.u1, second.u1), v0: head.v0, v1: second.v1, way: head.way, height: head.height, twin: NO_CELL, made: true })
     }
     out
+}
+
+priv fn PiiText.copy_run(mut out: PiiText, t: PiiText, r: PiiRun) {
+    let from = out.norm.len()
+    for i in r.from.to_u64()..r.to.to_u64() {
+        out.norm.push(t.norm[i])
+        out.marks.push(t.marks[i])
+        out.spot.push(t.spot[i])
+        out.boxes.push(t.boxes[i])
+        out.home.push(i.to_u32())
+    }
+    out.runs.push(PiiRun { from: from.to_u32(), to: out.norm.len().to_u32(), u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1, way: r.way })
+}
+
+priv fn PiiText.end_line(mut out: PiiText, t: PiiText, r: PiiRun, sign: u8) {
+    out.norm.push(sign)
+    out.marks.push(0)
+    out.spot.push(if r.to.to_u64() < t.spot.len() { t.spot[r.to.to_u64()] } else { t.whole.len().to_u32() })
+    out.boxes.push(NOWHERE)
+    out.home.push(std.u32.MAX)
+}
+
+/// Whether a cell has letters and no digit.
+priv fn PiiText.is_words(t: PiiText, c: PiiCell) -> bool {
+    let letters = false
+    for i in c.from.to_u64()..c.to.to_u64() {
+        let b = t.norm[i]
+        if is_digit(b) {
+            return false
+        }
+        letters = letters || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+    }
+    letters
+}
+
+/// Adds a cell a second time with its cut words whole: a word longer than the cell is wide fills its line to the last letter,
+/// and goes on in the next one without a sign for it.
+priv fn PiiText.mend_words(mut out: PiiText, t: PiiText, c: u64, first: u64, below: Vec<u32>) {
+    let cell = out.cells[c]
+    if below[first] == NO_CELL || cell.to - cell.from > 400 {
+        return
+    }
+    let wide = cell.u1 - cell.u0
+    let any = false
+    let k = first
+    while below[k] != NO_CELL {
+        any = any || t.is_cut(k, below[k].to_u64(), wide)
+        k = below[k].to_u64()
+    }
+    if !any {
+        return
+    }
+    let from = out.norm.len()
+    k = first
+    loop (lines: u64 = 0) {
+        let r = t.runs[k]
+        let next = below[k]
+        out.copy_run(t, r)
+        if next == NO_CELL {
+            out.end_line(t, r, CELL_END)
+            break
+        }
+        if !t.is_cut(k, next.to_u64(), wide) {
+            out.end_line(t, r, '\n')
+        }
+        k = next.to_u64()
+        continue(lines + 1)
+    }
+    out.cells[c].twin = out.cells.len().to_u32()
+    out.cells.push(PiiCell { from: from.to_u32(), to: (out.norm.len() - 1).to_u32(), u0: cell.u0, u1: cell.u1, v0: cell.v0, v1: cell.v1, way: cell.way, height: cell.height, twin: NO_CELL, made: true })
+}
+
+/// Whether the last word of a line is cut by the width of its cell: it is all of the line, the line is as wide as the cell but
+/// for one letter, and both ends are letters or digits, or signs inside an address on the net.
+priv fn PiiText.is_cut(t: PiiText, upper: u64, lower: u64, wide: f32) -> bool {
+    let r = t.runs[upper]
+    let s = t.runs[lower]
+    let a = t.norm[r.to.to_u64() - 1]
+    let b = t.norm[s.from.to_u64()]
+    if !can_be_cut(a) || !can_be_cut(b) || r.to - r.from < 3 {
+        return false
+    }
+    for i in r.from.to_u64()..r.to.to_u64() {
+        if t.norm[i] == ' ' {
+            return false
+        }
+    }
+    let letter = (r.u1 - r.u0) / (r.to - r.from).to_f32()
+    r.u1 - r.u0 > wide - 1.6 * letter
+}
+
+/// Signs between which a word that is too long for its cell can be cut.
+priv fn can_be_cut(c: u8) -> bool {
+    is_letter_or_digit(c) || c == '@' || c == '.' || c == '_' || c == ':' || c == '/' || c == '<'
 }
