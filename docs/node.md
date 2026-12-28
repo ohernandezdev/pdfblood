@@ -668,7 +668,7 @@ process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 
 
 [As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
 HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
-start took 30 to 80 ms for an invoice from HTML and 15 ms for the tables of a page, and later ones 4 to 9 ms and 1 ms.
+start took 30 to 80 ms for an invoice from HTML and 15 to 30 ms for the tables of a page, and later ones 4 to 9 ms and 1 to 3 ms.
 
 The import takes 6 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
 
