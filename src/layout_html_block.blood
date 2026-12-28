@@ -786,6 +786,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
     // and all there was, to put it back without laying it out a third time
     let undo_state = state
     let undo_kids: Vec<Kid> = []
+    let kept = place
     // the last box in the flow: what follows its end stays with it
     let last: u32 = 0
     let c = l.boxes[b.to_u64()].first
@@ -903,6 +904,24 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         if ask.paged && state.before != 0 && place.child != c && l.page_between(s, ask.y + state.y, ask.y + y) && l.break_between(s, state.before, c) == .Avoid {
             // the page ends just here, where it should not
             let near = ask.y + state.y - CLOSE * 8.0
+            // inside the box before is the nearest place, then before it, then before all of this box
+            if short == 0 && prior.child != 0 && retried != c && prior.floats == floats {
+                retried = c
+                short = l.shorten_page(s, ask.y + state.y, ask.inset)
+                if short != 0 {
+                    kept = place
+                    undo_state = state
+                    undo_kids = l.stack.slice(prior.stack, l.stack.len())
+                    torn = l.torn
+                    cut = l.cut_solids(s, prior_frag)
+                    forced_y = prior.y
+                    state = prior.state
+                    l.stack.truncate(prior.stack)
+                    l.flows[flow].cut(prior.floats)
+                    c = prior.child
+                    continue
+                }
+            }
             if place.child != 0 && !l.page_between(s, place.y, near) && !l.starts_page(s, place.y, ask.inset) {
                 short = 0
                 forced_y = l.next_start(s, place.y, ask.inset) - ask.y
@@ -917,22 +936,6 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 l.push = true
                 l.wish = UNSET
                 return state
-            }
-            if short == 0 && prior.child != 0 && retried != c && prior.floats == floats {
-                retried = c
-                short = l.shorten_page(s, ask.y + state.y, ask.inset)
-                if short != 0 {
-                    undo_state = state
-                    undo_kids = l.stack.slice(prior.stack, l.stack.len())
-                    torn = l.torn
-                    cut = l.cut_solids(s, prior_frag)
-                    forced_y = prior.y
-                    state = prior.state
-                    l.stack.truncate(prior.stack)
-                    l.flows[flow].cut(prior.floats)
-                    c = prior.child
-                    continue
-                }
             }
         }
         if ask.paged && state.before != 0 && l.page_between(s, ask.y + state.y, ask.y + y) && l.break_between(s, state.before, c) == .Avoid {
@@ -989,15 +992,6 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                 continue
             }
             if tries < 2 && state.before != 0 && l.break_between(s, state.before, c) == .Avoid {
-                if place.child != 0 && l.sheet_at(s, place.y) == page && !l.starts_page(s, place.y, ask.inset) {
-                    short = 0
-                    rewound = true
-                    break
-                }
-                if !own_start && l.sheet_at(s, strip) == page {
-                    l.push = true
-                    return state
-                }
                 if short == 0 && prior.child != 0 && retried != c && prior.floats == floats && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page {
                     retried = c
                     short = l.shorten_page(s, ask.y + state.y, ask.inset)
@@ -1006,10 +1000,19 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                         cut = l.cut_solids(s, prior_frag)
                         undo_state = state
                         undo_kids = l.stack.slice(prior.stack, l.stack.len())
-                        place = prior
+                        kept = place
                         rewound = true
                         break
                     }
+                }
+                if place.child != 0 && l.sheet_at(s, place.y) == page && !l.starts_page(s, place.y, ask.inset) {
+                    short = 0
+                    rewound = true
+                    break
+                }
+                if !own_start && l.sheet_at(s, strip) == page {
+                    l.push = true
+                    return state
                 }
             }
             if state.before != 0 && l.sheet_at(s, ask.y + state.y - CLOSE * 8.0) == page && l.break_between(s, state.before, c) == .Avoid {
@@ -1031,12 +1034,15 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         }
         if rewound {
             // back to the last place where the page may end
-            forced_y = if short != 0 { place.y } else { l.next_start(s, place.y, ask.inset) - ask.y }
-            state = place.state
-            l.stack.truncate(place.stack)
-            l.flows[flow].cut(place.floats)
-            c = place.child
-            place.child = 0
+            let to = if short != 0 { prior } else { place }
+            forced_y = if short != 0 { prior.y } else { l.next_start(s, place.y, ask.inset) - ask.y }
+            state = to.state
+            l.stack.truncate(to.stack)
+            l.flows[flow].cut(to.floats)
+            c = to.child
+            if short == 0 {
+                place.child = 0
+            }
             continue
         }
         if short != 0 {
@@ -1044,6 +1050,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             if l.torn > torn || l.cut_solids(s, out.frag) > cut {
                 // that only moved the trouble: as it was
                 state = undo_state
+                place = kept
                 l.stack.truncate(from.stack)
                 l.flows[flow].cut(from.floats)
                 for k in undo_kids {

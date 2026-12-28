@@ -10,6 +10,10 @@ priv struct ColumnShape {
     gap: f64
 }
 
+/// Columns inside others are balanced while the height of those around is looked for, but only so many levels deep: each one
+/// takes ten times as long as the one around it.
+priv const MOST_TRIALS: u8 = 2
+
 /// More columns than this in a row show nothing.
 priv const MOST_IN_ROW: f64 = 1000.0
 
@@ -105,9 +109,9 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
     }
     let trial = l.trial
-    let balances = !trial && own.column_balance
-    // columns inside are balanced only once this one has its height: else each level would ask the next one a dozen times
-    l.trial = trial || balances
+    let balances = trial < MOST_TRIALS && own.column_balance
+    // see `MOST_TRIALS` for columns inside
+    l.trial = if balances { trial + 1 } else { trial }
     if most < FARTHEST && most <= rest + CLOSE {
         // the height of the box ends the columns, not the page: more of them stand beside, as far as it takes
         heights = [first]
@@ -144,12 +148,15 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
         try_heights.push(high)
         let last_good = high
+        let near = low + l.faces[l.boxes[b.to_u64()].text.to_u64()].line * 1.2
         // half a pixel is less than any line; twelve halvings are enough for the longest page
         for _ in 0..24 {
             if high - low < 0.5 {
                 break
             }
-            let mid = (low + high) / 2.0
+            // the best height is mostly a line or so above the least one
+            let mid = if near < high { near } else { (low + high) / 2.0 }
+            near = high
             try_heights[before] = mid
             let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
             if !std.mem.replace(mut l.push, false) && count <= rows * n && !overflows(l, g, count) && l.cut_solids(s, g) == 0 {
@@ -160,7 +167,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             }
         }
         try_heights[before] = last_good
-        l.trial = false
+        l.trial = trial
         let (g, count) = on_columns(mut l, s, b, shape.width, try_heights)
         f = g
         used = count

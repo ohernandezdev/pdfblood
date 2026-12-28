@@ -64,6 +64,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
     let out = LinesOut {}
     let cur = l.start_of(whole)
     let y = 0.0
+    // what is asked of the line that is set now: pages can differ in width
+    let here = ask
     // inline elements that are open where the line begins
     let open: Vec<u32> = []
     // every line since the last break, for `widows`; only when there are pages
@@ -104,14 +106,15 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             broke = true
             page_from = sets.len()
         }
+        here = l.ask_at(s, ask, ask.y + y)
         let high = l.faces[p.text.to_u64()].line
         let cut = Cut { end: begin, w: 0.0, low: 0.0, high: 0.0 }
         let f: u32 = 0
         let tries: u64 = 0
         loop {
-            cut = l.find_end(s, p, begin, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
+            cut = l.find_end(s, p, begin, open.len() == 0 && first, within, here, y, high, if first { indent } else { 0.0 }, frame)
             y = l.line_top
-            f = l.set_line(s, p, begin, cut, mut open, ask, within, if first { indent } else { 0.0 })
+            f = l.set_line(s, p, begin, cut, mut open, here, within, if first { indent } else { 0.0 })
             tries += 1
             // a line that got higher than thought may meet a float further down
             if l.flows[within.flow].list.len() == floats || tries > 3 {
@@ -120,7 +123,7 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             if l.high(f) <= high + CLOSE {
                 break
             }
-            let (low2, high2) = l.flows[within.flow].slot(within.y + y, l.high(f), within.x, within.x + ask.room)
+            let (low2, high2) = l.flows[within.flow].slot(within.y + y, l.high(f), within.x, within.x + here.room)
             if low2 <= cut.low + CLOSE && high2 >= cut.high - CLOSE {
                 break
             }
@@ -129,8 +132,8 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             l.flows[within.flow].cut(floats)
             l.stack.truncate(stack)
         }
-        if cuts && l.wide(f) > ask.room + CLOSE {
-            f = l.end_in_dots(f, p, ask.room)
+        if cuts && l.wide(f) > here.room + CLOSE {
+            f = l.end_in_dots(f, p, here.room)
         }
         let h = l.high(f)
         if ask.paged && ask.inset != 0 {
@@ -162,14 +165,15 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
                 }
                 broke = true
                 page_from = sets.len()
-                if over && l.flows[within.flow].list.len() > 0 {
+                here = l.ask_at(s, ask, ask.y + y)
+                if over && (l.flows[within.flow].list.len() > 0 || here.room != ask.room) {
                     // floats may leave it another room there
                     open.truncate(line_open)
                     l.flows[within.flow].cut(floats)
                     l.stack.truncate(stack)
-                    cut = l.find_end(s, p, begin, open.len() == 0 && first, within, ask, y, high, if first { indent } else { 0.0 }, frame)
+                    cut = l.find_end(s, p, begin, open.len() == 0 && first, within, here, y, high, if first { indent } else { 0.0 }, frame)
                     y = l.line_top
-                    f = l.set_line(s, p, begin, cut, mut open, ask, within, if first { indent } else { 0.0 })
+                    f = l.set_line(s, p, begin, cut, mut open, here, within, if first { indent } else { 0.0 })
                     h = l.high(f)
                 }
             }
@@ -191,7 +195,7 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             // floats that had no room beside their line stand under it
             let x = l.inlines[i]
             if x.kind == .Float {
-                let at = FloatAsk { box: x.box, x0: within.x, x1: within.x + ask.room, y: within.y + y }
+                let at = FloatAsk { box: x.box, x0: within.x, x1: within.x + here.room, y: within.y + y }
                 let _ = l.place_float(s, at, ask, within.flow, ask.y - within.y, frame.left() - within.x, frame.top() - within.y)
             }
         }
@@ -294,6 +298,15 @@ pub fn Layout.reopen(l: Layout, p: Paragraph, at: Cursor, mut open: Vec<u32>) {
             open.truncate(std.num.max(open.len(), 1) - 1)
         }
     }
+}
+
+/// The same with the room of the page of `y`, when the box follows the width of its pages.
+pub fn Layout.ask_at(mut l: Layout, s: Styles, ask: Ask, y: f64) -> Ask {
+    if !ask.follows || !ask.paged {
+        return ask
+    }
+    let more = l.sheets[l.sheet_at(s, y)].width - l.sheets[l.sheet_at(s, ask.y)].width
+    if more == 0.0 { ask } else { Ask { room: std.f64.max(ask.room + more, 0.0), ..ask } }
 }
 
 /// Finds where the line that begins at `from` ends. Leaves its top in `l.line_top`, as it may have to go below floats.
