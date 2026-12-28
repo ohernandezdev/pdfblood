@@ -117,7 +117,9 @@ def moved_in(objects):
 
     def move(v, depth=0):
         if isinstance(v, Ref):
-            return move(objects[v], depth + 1) if v in objects and v not in fixed and depth < 40 else v
+            if v in objects and v not in fixed and depth >= 40:
+                fixed.add(int(v))
+            return move(objects[v], depth + 1) if v in objects and v not in fixed else v
         if isinstance(v, Stream):
             s = Stream({k: move(x, depth + 1) for k, x in v.items()})
             s.raw = v.raw
@@ -126,7 +128,12 @@ def moved_in(objects):
             return {k: move(x, depth + 1) for k, x in v.items()}
         return [move(x, depth + 1) for x in v] if isinstance(v, list) else v
 
-    return {n: move(v) for n, v in objects.items() if n in fixed}
+    # a long chain needs an object now and then
+    while True:
+        before = len(fixed)
+        made = {n: move(v) for n, v in objects.items() if n in fixed}
+        if len(fixed) == before:
+            return made
 
 
 def refs(v):
@@ -141,13 +148,15 @@ def refs(v):
             todo += v
 
 
-def unpacked(stream):
+def unpacked(pdf, stream):
     """The data of a stream; as it stands when it has another filter or is damaged."""
-    if stream.get("Filter", "FlateDecode") not in ("FlateDecode", ["FlateDecode"]):
+    kinds = pdf[stream.get("Filter")]
+    kinds = [pdf[k] for k in kinds] if isinstance(kinds, list) else [kinds] if kinds else []
+    if kinds not in ([], ["FlateDecode"]) or "DecodeParms" in stream:
         return stream.raw
     try:
-        return stream.data()
-    except (AssertionError, zlib.error):
+        return zlib.decompress(stream.raw) if kinds else stream.raw
+    except zlib.error:
         return stream.raw
 
 
@@ -169,7 +178,7 @@ def shape(pdf):
                 if k != "Length" and pdf[v[k]] is not None:
                     h.update(k.encode() + b"=" + digest(v[k], depth - 1) + b";")
             if isinstance(v, Stream):
-                h.update(hashlib.sha1(unpacked(v)).digest())
+                h.update(hashlib.sha1(unpacked(pdf, v)).digest())
         elif isinstance(v, list):
             h.update(b"[")
             for x in v:
@@ -178,7 +187,7 @@ def shape(pdf):
             h.update(repr(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v).encode())
         return h.digest()
 
-    return {k: digest(pdf.root[k], DEPTH).hex()[:12] for k in pdf.root}
+    return {k: digest(pdf.root[k], DEPTH).hex()[:12] for k in pdf.root if pdf[pdf.root[k]] is not None}
 
 
 def compare(binary, path, work, commands=COMMANDS):
