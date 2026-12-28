@@ -76,6 +76,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         let line = l.faces[l.boxes[b.to_u64()].text.to_u64()].line
         if rest < std.f64.min(total, line * 2.0) && !l.is_held(s, ask.y, ask.inset) {
             l.push = true
+            l.wish = UNSET
             return 0
         }
     }
@@ -87,10 +88,9 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let columns = std.mem.take(mut l.column_heights)
     let sheet = l.sheet
     let floor = l.floor
-    let stay = l.stay
+    let stay = l.hold_between(UNSET, UNSET)
     let too_long = l.too_long
     l.floor = UNSET
-    l.stay = UNSET
     // full columns first, to see how many rows of them there are
     let heights: Vec<f64> = []
     for _ in 0..n {
@@ -101,15 +101,23 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let balances = !trial && (own.column_balance || !is_set(ask.tall) && !ask.paged)
     // columns inside are balanced only once this one has its height: else each level would ask the next one a dozen times
     l.trial = trial || balances
+    if most < FARTHEST && most <= rest + CLOSE {
+        // the height of the box ends the columns, not the page: more of them stand beside, as far as it takes
+        heights = [first]
+    }
     let (f, used) = on_columns(mut l, s, b, shape.width, heights)
+    if heights.len() == 1 && used > n {
+        n = used
+    }
     let rows = (used + n - 1) / n
     if balances {
         // the last row as low as its content lets it be
         let before = (rows - 1) * n
         let full = if rows == 1 { first } else { later }
         let done = l.sheets[before].top
-        let low = std.f64.max((l.high(f) - done) / n.to_f64() - 1.0, 1.0)
         let high = std.f64.min(full, std.f64.max(l.high(f) - done, 1.0))
+        // not lower than the lines that `orphans` and `widows` keep together
+        let low = std.f64.max(std.f64.max((l.high(f) - done) / n.to_f64() - 1.0, 1.0), l.lines_together(s, f, 0.0, done) - 0.1)
         let try_heights: Vec<f64> = []
         for i in 0..before {
             try_heights.push(heights[std.num.min(i, heights.len() - 1)])
@@ -158,7 +166,7 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     l.column_heights = columns
     l.sheet = sheet
     l.floor = floor
-    l.stay = stay
+    let _ = l.hold_between(stay.0, stay.1)
     l.too_long = too_long
     let mark = l.stack.len()
     let y = 0.0
@@ -193,6 +201,44 @@ pub fn Layout.set_columns(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let broken = ask.paged && ask.y + h > l.page_end(s, ask.y, 0) + CLOSE
     let base = l.frags[whole.to_u64()].base
     l.close(mark, Frag { kind: .Box, flags: if broken { FRAG_BROKEN } else { 0 }, of: b, w: room.to_f32(), h, base, base_last: base })
+}
+
+/// The highest of the first and last lines of the paragraphs below `from` that `orphans` and `widows` keep together.
+priv fn Layout.lines_together(l: Layout, s: Styles, f: u32, y: f64, from: f64) -> f64 {
+    let frag = l.frags[f.to_u64()]
+    if frag.kind != .Box || y + frag.h <= from + CLOSE {
+        return 0.0
+    }
+    let out = 0.0
+    let box = l.boxes[frag.of.to_u64()]
+    let t = s.texts[box.text.to_u64()]
+    let heights: Vec<f64> = []
+    let fresh = true
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        let kind = l.frags[k.frag.to_u64()].kind
+        // a line with one piece of text is that piece
+        if box.para != 0 && kind is .Line | .Text {
+            if y + k.y >= from - CLOSE {
+                heights.push(l.high(k.frag))
+            } else {
+                fresh = false
+            }
+        } else {
+            out = std.f64.max(out, l.lines_together(s, k.frag, y + k.y, from))
+        }
+    }
+    let first = 0.0
+    let last = 0.0
+    for i in 0..heights.len() {
+        if fresh && i < t.orphans.to_u64() {
+            first += heights[i]
+        }
+        if i + t.widows.to_u64() >= heights.len() {
+            last += heights[i]
+        }
+    }
+    std.f64.max(out, std.f64.max(first, last))
 }
 
 /// Something solid sticks out of a column that was made too low for it.

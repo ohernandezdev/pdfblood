@@ -310,6 +310,15 @@ pub fn Layout.inside(mut l: Layout, mut p: PagePainter, s: Styles, frag: Frag, a
     out
 }
 
+/// Marks the boxes that do not show what sticks out of them.
+pub fn Layout.mark_cuts(mut l: Layout, s: Styles) {
+    for b in 1..l.boxes.len() {
+        if l.cuts_overflow(s, b.to_u32()) {
+            l.boxes[b].flags = l.boxes[b].flags | LAY_CUTS
+        }
+    }
+}
+
 /// Whether what sticks out of a box is not shown.
 pub fn Layout.cuts_overflow(l: Layout, s: Styles, b: u32) -> bool {
     let box = l.boxes[b.to_u64()]
@@ -969,6 +978,86 @@ pub fn Layout.paint_all(mut l: Layout, mut p: PagePainter, s: Styles, root: u32)
     }
 }
 
+/// The area for content of a page, on paper.
+pub fn Layout.paper_area(l: Layout, s: Styles, page: u64, o: Origin) -> Rect {
+    let sheet = if page < l.sheets.len() { l.sheets[page] } else { l.sheets[l.sheets.len() - 1] }
+    let own = s.page_style(sheet.name, page + 1, sheet.blank)
+    let st = s.list[own.style.to_u64()]
+    let frame = Frame { border: borders_of(s, st), padding: paddings_of(s, st, own.width.to_f64()) }
+    let w = own.width.to_f64() - snap_length(own.margin[LEFT].to_f64()) - snap_length(own.margin[RIGHT].to_f64()) - frame.across()
+    let h = own.height.to_f64() - snap_length(own.margin[TOP].to_f64()) - snap_length(own.margin[BOTTOM].to_f64()) - frame.down()
+    Rect { x: o.x.to_f32(), y: o.y.to_f32(), w: std.f64.max(w, 0.0).to_f32(), h: std.f64.max(h, 0.0).to_f32() }
+}
+
+/// Takes the items over into `out`, but not text and pictures that lie outside the area of their page as a whole: a reader would find
+/// words that nobody sees. Links end where the area does.
+priv fn Layout.keep_inside(l: Layout, p: PagePainter, s: Styles, mut out: Vec<Put>) {
+    // by page: how many layers and clips are open since one that turns or moves what is in it, whose places say nothing here
+    let turned: Vec<u32> = Vec.filled(p.origins.len(), 0)
+    for x in p.puts {
+        let k = x.page.to_u64()
+        if x.order != 2 || k >= p.origins.len() {
+            out.push(x)
+            continue
+        }
+        let o = p.origins[k]
+        let sheet = l.sheets[k]
+        let x0 = o.x.to_f32()
+        let y0 = o.y.to_f32()
+        let x1 = x0 + sheet.width.to_f32()
+        let y1 = y0 + sheet.height.to_f32()
+        let item = x.item
+        let shown = true
+        match x.item {
+            .Layer { rect, style } => {
+                if turned[k] > 0 || s.ground(s.list[style.to_u64()]).transform_count > 0 {
+                    turned[k] += 1
+                }
+            }
+            .Clip { .. } => {
+                turned[k] += if turned[k] > 0 { 1 } else { 0 }
+            }
+            .End => {
+                turned[k] -= if turned[k] > 0 { 1 } else { 0 }
+            }
+            .Text { x: tx, y: ty, run, from, to, node } => {
+                if turned[k] == 0 && (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) {
+                    let of = if run & RESHAPE != 0 { l.reshape[(run & 0x7fff_ffff).to_u64()].run } else { run }
+                    let size = l.out.runs[of.to_u64()].size
+                    let w: f32 = 0.0
+                    for g in from.to_u64()..to.to_u64() {
+                        w += l.out.glyphs[g].advance
+                    }
+                    shown = tx < x1 && tx + w > x0 && ty - size < y1 && ty + size / 2.0 > y0
+                }
+            }
+            .Image { rect, .. } => {
+                shown = turned[k] > 0 || meets(rect, x0, y0, x1, y1)
+            }
+            .Svg { rect, .. } => {
+                // its drawing may stick out
+                shown = true
+            }
+            .Link { rect, target, node } => {
+                if turned[k] == 0 {
+                    shown = meets(rect, x0, y0, x1, y1)
+                    let left = std.f32.max(rect.x, x0)
+                    let top = std.f32.max(rect.y, y0)
+                    item = Item.Link { rect: Rect { x: left, y: top, w: std.f32.min(rect.x + rect.w, x1) - left, h: std.f32.min(rect.y + rect.h, y1) - top }, target, node }
+                }
+            }
+            _ => {}
+        }
+        if shown {
+            out.push(Put { item, ..x })
+        }
+    }
+}
+
+priv fn meets(r: Rect, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0
+}
+
 /// Puts the items of each page together.
 pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
     // pages that only something placed far down has made count too, but not the empty ones after the last item
@@ -976,18 +1065,26 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
     for x in p.puts {
         pages = std.num.max(pages, x.page.to_u64() + 1)
     }
-    if l.zoom != 1.0 {
-        // all but the boxes of the page itself
+    if !l.endless {
+        // nothing is shown outside the area of the page but its own box and its margin boxes
         let content: Vec<Put> = []
         for page in 0..pages {
             let o = l.origin(mut p, s, page)
-            content.push(Put { page: page.to_u32(), item: Item.Scale { x: o.x.to_f32(), y: o.y.to_f32(), by: (1.0 / l.zoom).to_f32() } })
+            content.push(Put { page: page.to_u32(), item: Item.Clip { rect: l.paper_area(s, page, o), style: 0 } })
+            if l.zoom != 1.0 {
+                content.push(Put { page: page.to_u32(), item: Item.Scale { x: o.x.to_f32(), y: o.y.to_f32(), by: (1.0 / l.zoom).to_f32() } })
+            }
         }
-        content.append_move(std.mem.take(mut p.puts))
+        l.keep_inside(p, s, mut content)
         for page in 0..pages {
             content.push(Put { page: page.to_u32(), item: Item.End })
+            if l.zoom != 1.0 {
+                content.push(Put { page: page.to_u32(), item: Item.End })
+            }
         }
         p.puts = content
+    }
+    if l.zoom != 1.0 {
         for i in 0..l.out.spots.len() {
             let spot = l.out.spots[i]
             let o = p.origins[spot.page.to_u64()]

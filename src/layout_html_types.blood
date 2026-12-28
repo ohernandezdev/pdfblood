@@ -71,6 +71,9 @@ pub const LAY_TURNED: u32 = 8388608
 /// It stands in `Layout.anchors`.
 pub const LAY_ANCHORS: u32 = 524288
 
+/// What sticks out of it is not shown.
+pub const LAY_CUTS: u32 = 16777216
+
 /// An item of a flex row that stands in its lowest line. Known once the row is laid out.
 pub const LAY_LAST_LINE: u32 = 1048576
 
@@ -274,6 +277,12 @@ pub fn bounded(v: f64) -> f64 {
 pub fn snap(v: f64) -> f64 {
     // a length that came through f32 can lie a hair below the one that was written
     std.f64.floor(v * 64.0 + 0.01) / 64.0
+}
+
+/// The same for a length as it is written, which is cut towards 0.
+@inline
+pub fn snap_length(v: f64) -> f64 {
+    if v < 0.0 { 0.0 - snap(0.0 - v) } else { snap(v) }
 }
 
 @inline
@@ -495,8 +504,12 @@ pub struct Layout {
     /// Where the page begins on which the box that is laid out now begins. What a negative margin pulls above it still belongs to
     /// that page, as nothing goes back to a page that is done.
     floor: f64 = -1.0e30
-    /// A box that begins here on the strip has to stay, as if a page began: boxes out of the flow cannot move.
+    /// A box that begins between these places on the strip has to stay, as if a page began: a box out of the flow cannot move, and
+    /// what must not part from the box above it is rather cut itself.
     stay: f64 = -1.0e30
+    stay_to: f64 = -1.0e30
+    /// With `push`: where the box begins that asked for it, if it could also be cut there; else UNSET.
+    wish: f64 = -1.0e30
     /// Continuous, as on a screen: no pages.
     endless: bool = false
     quirks: bool = false
@@ -585,6 +598,8 @@ pub struct TablePlan {
     known: bool = false
     least: f64 = 0.0
     most: f64 = 0.0
+    /// The largest without what percentages of the columns ask for.
+    plain: f64 = 0.0
     captions: f64 = 0.0
 }
 
@@ -616,8 +631,10 @@ pub struct ColumnPlan {
     part: f64 = -1.0e30
     /// It has a width in pixels.
     firm: bool = false
-    /// The width that `table-layout: fixed` finds; UNSET for none.
+    /// The width in pixels that `table-layout: fixed` finds, or the share of the table as pixels; both UNSET for a column that takes
+    /// what is left.
     fixed: f64 = -1.0e30
+    share: f64 = -1.0e30
 }
 
 /// The border that wins on one edge of the grid of a table.

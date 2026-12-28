@@ -6,15 +6,15 @@ namespace pdfblood.html
 pub fn length_of(s: Styles, size: Size, base: f64) -> f64 {
     if size.kind == .Fixed {
         if size.part == 0.0 {
-            bounded(size.px.to_f64())
+            snap_length(bounded(size.px.to_f64()))
         } else if is_set(base) {
-            snap(bounded(size.px.to_f64() + size.part.to_f64() * base))
+            snap_length(bounded(size.px.to_f64() + size.part.to_f64() * base))
         } else {
             UNSET
         }
     } else if size.kind == .Math && is_set(base) {
         match s.resolve(size, std.f64.max(base, 0.0).to_f32()) {
-            .Some(v) => snap(bounded(v.to_f64()))
+            .Some(v) => snap_length(bounded(v.to_f64()))
             .None => UNSET
         }
     } else {
@@ -137,7 +137,11 @@ pub fn Layout.asked_width(mut l: Layout, s: Styles, b: u32, size: Size, room: f6
             }
         }
         .MinContent => l.content_widths(s, b).least
-        .MaxContent => l.content_widths(s, b).most
+        .MaxContent => {
+            let c = l.content_widths(s, b)
+            // a table that asks for this itself does not count the percentages of its columns
+            if l.boxes[b.to_u64()].kind == .Table { std.f64.max(l.tables[l.plan_of(s, b)].plain + frame.across(), c.least) } else { c.most }
+        }
         .FitContent => {
             let c = l.content_widths(s, b)
             let m = plain_margins(s, l.style(s, b), room)
@@ -441,6 +445,16 @@ pub fn Layout.paragraph_widths(mut l: Layout, s: Styles, para: u32) -> Widths {
 pub fn Layout.is_atom(l: Layout, at: u32) -> bool {
     let i = at.to_u64()
     l.out.text[i] == 0xef && i + 2 < l.out.text.len() && l.out.text[i + 1] == 0xbf && l.out.text[i + 2] == 0xbc
+}
+
+/// How far it is from `x` to the next tab stop, or to the one after it when that is nearer than half a blank.
+pub fn Layout.to_tab_stop(l: Layout, t: TextStyle, text: u32, x: f64) -> f64 {
+    let stop = l.tab_stop(t, text)
+    if stop <= 0.0 {
+        return 0.0
+    }
+    let gap = (std.f64.floor(x / stop + 0.0001) + 1.0) * stop - x
+    if gap < l.faces[text.to_u64()].blank / 2.0 { gap + stop } else { gap }
 }
 
 /// How far tab stops are apart.
