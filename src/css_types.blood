@@ -1,0 +1,736 @@
+// Computed style: what the cascade leaves for layout and painting. Every length is resolved to CSS pixels except where a
+// percentage has to wait for the size it is a part of.
+//
+// A Style is small and copied by value. What it does not hold itself lies in groups that elements share: a paragraph with
+// the font of its parent has the same `text` index, and a box with no border the same `edge` index 0.
+namespace pdfblood.html
+
+/// Colours are a u32: red, green, blue, alpha from the high byte to the low one.
+pub const TRANSPARENT: u32 = 0
+pub const BLACK: u32 = 0x0000_00ff
+
+@derive(Copy, Eq)
+pub enum SizeKind {
+    /// `px + part * base`: a length, a percentage, or a `calc()` of both.
+    Fixed,
+    Auto,
+    /// `none` of max-width and max-height, `normal` of gaps.
+    None,
+    MinContent,
+    MaxContent,
+    /// `fit-content`; with an argument, `px + part * base` is the argument, else `px` is infinite.
+    FitContent,
+    /// `min()`, `max()` or `clamp()` with a percentage inside: `px` is an index in `Styles.sums`.
+    Math,
+}
+
+@derive(Copy, Eq)
+pub struct Size {
+    kind: SizeKind = SizeKind.Fixed
+    px: f32 = 0.0
+    /// 1.0 is 100 %.
+    part: f32 = 0.0
+}
+
+pub const ZERO: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.0 }
+pub const AUTO: Size = Size { kind: SizeKind.Auto, px: 0.0, part: 0.0 }
+pub const NO_SIZE: Size = Size { kind: SizeKind.None, px: 0.0, part: 0.0 }
+
+pub fn Size.px(v: f32) -> Size {
+    Size { kind: .Fixed, px: v, part: 0.0 }
+}
+
+/// It depends on the size of the containing block.
+pub fn Size.has_part(s: Size) -> bool {
+    s.kind == .Math || s.kind == .Fixed && s.part != 0.0
+}
+
+/// A step of a `min()`, `max()` or `clamp()` in postfix order.
+@derive(Copy)
+pub enum Sum {
+    Push { size: Size }
+    Min
+    Max
+    Add
+    Scale { by: f32 }
+    End
+}
+
+// ---------------------------------------------------------------- keywords
+
+/// Already made a block where the standard says so: floats, absolutely placed boxes, items of flex and grid, the root.
+@derive(Copy, Eq)
+pub enum Display {
+    None,
+    Contents,
+    Block,
+    Inline,
+    InlineBlock,
+    FlowRoot,
+    /// A block with a `Marker` child in front.
+    ListItem,
+    Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
+    Table,
+    InlineTable,
+    RowGroup,
+    HeaderGroup,
+    FooterGroup,
+    Row,
+    Cell,
+    Column,
+    ColumnGroup,
+    Caption,
+}
+
+@derive(Copy, Eq)
+pub enum Position { Static, Relative, Absolute, Fixed, Sticky }
+
+@derive(Copy, Eq)
+pub enum Float { None, Left, Right }
+
+@derive(Copy, Eq)
+pub enum Clear { None, Left, Right, Both }
+
+@derive(Copy, Eq)
+pub enum Overflow { Visible, Hidden, Clip, Scroll, Auto }
+
+@derive(Copy, Eq)
+pub enum Break { Auto, Avoid, Page, Left, Right }
+
+@derive(Copy, Eq)
+pub enum Align { Baseline, Sub, Super, TextTop, TextBottom, Middle, Top, Bottom, Length }
+
+@derive(Copy, Eq)
+pub enum Bidi { Normal, Embed, Isolate, Override, IsolateOverride, Plaintext }
+
+@derive(Copy, Eq)
+pub enum TextAlign { Start, End, Left, Right, Center, Justify }
+
+/// `collapse` and `wrap` of the older `white-space`.
+@derive(Copy, Eq)
+pub enum WhiteSpace { Normal, NoWrap, Pre, PreWrap, PreLine, BreakSpaces }
+
+@derive(Copy, Eq)
+pub enum TextTransform { None, Uppercase, Lowercase, Capitalize }
+
+@derive(Copy, Eq)
+pub enum WordBreak { Normal, BreakAll, KeepAll, BreakWord }
+
+@derive(Copy, Eq)
+pub enum OverflowWrap { Normal, BreakWord, Anywhere }
+
+@derive(Copy, Eq)
+pub enum FontSlope { Normal, Italic, Oblique }
+
+@derive(Copy, Eq)
+pub enum Caps { Normal, Small, AllSmall }
+
+@derive(Copy, Eq)
+pub enum LineStyle { None, Hidden, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset, Wavy }
+
+@derive(Copy, Eq)
+pub enum FlexDirection { Row, RowReverse, Column, ColumnReverse }
+
+@derive(Copy, Eq)
+pub enum FlexWrap { NoWrap, Wrap, WrapReverse }
+
+/// Values of all the `align-` and `justify-` properties. `Normal` is also what `auto` of the `-self` ones is when the parent
+/// says nothing: the cascade has already put the `-items` value of the parent there.
+@derive(Copy, Eq)
+pub enum Place { Normal, Stretch, Start, End, Center, FlexStart, FlexEnd, Left, Right, Baseline, LastBaseline, Between, Around, Evenly }
+
+@derive(Copy, Eq)
+pub enum Fit { Fill, Contain, Cover, None, ScaleDown }
+
+@derive(Copy, Eq)
+pub enum Repeat { Repeat, NoRepeat, Space, Round }
+
+@derive(Copy, Eq)
+pub enum BoxPart { Border, Padding, Content, Text }
+
+/// The way a counter is written.
+@derive(Copy, Eq)
+pub enum CounterStyle {
+    None, Disc, Circle, Square, Decimal, DecimalLeadingZero, LowerRoman, UpperRoman, LowerAlpha, UpperAlpha, LowerGreek,
+    Armenian, Georgian, Hebrew, Cjk, Hiragana, Katakana,
+}
+
+/// The shape of a marker that is drawn, not written.
+@derive(Copy, Eq)
+pub enum Bullet { None, Disc, Circle, Square }
+
+// ---------------------------------------------------------------- groups
+
+/// Indices in the arrays of four sides and four corners.
+pub const TOP: u64 = 0
+pub const RIGHT: u64 = 1
+pub const BOTTOM: u64 = 2
+pub const LEFT: u64 = 3
+pub const TOP_LEFT: u64 = 0
+pub const TOP_RIGHT: u64 = 1
+pub const BOTTOM_RIGHT: u64 = 2
+pub const BOTTOM_LEFT: u64 = 3
+
+/// All the inherited properties.
+@derive(Copy)
+pub struct TextStyle {
+    /// An index in `Styles.families`.
+    family: u32 = 0
+    size: f32 = 16.0
+    /// 1 to 1000.
+    weight: u16 = 400
+    slope: FontSlope = FontSlope.Normal
+    /// Per cent: 100 is normal.
+    stretch: u16 = 100
+    caps: Caps = Caps.Normal
+    /// First and count in `Styles.features`: `font-feature-settings`, `font-variant-numeric` and `font-variant-ligatures`.
+    features: u32 = 0
+    feature_count: u32 = 0
+    kerning: bool = true
+    color: u32 = BLACK
+    /// In pixels, already multiplied; negative for `normal`, which is the font's own.
+    line_height: f32 = -1.0
+    letter_spacing: f32 = 0.0
+    word_spacing: f32 = 0.0
+    align: TextAlign = TextAlign.Start
+    /// `None` stands for `auto`.
+    align_last: Option<TextAlign> = Option.None
+    indent: Size = ZERO
+    space: WhiteSpace = WhiteSpace.Normal
+    transform: TextTransform = TextTransform.None
+    word_break: WordBreak = WordBreak.Normal
+    wrap: OverflowWrap = OverflowWrap.Normal
+    /// Soft hyphens count (`hyphens: manual` and `auto`), else they are left out.
+    soft_hyphens: bool = true
+    rtl: bool = false
+    /// `visibility: hidden` and `collapse`.
+    hidden: bool = false
+    collapse: bool = false
+    /// Tab stops: a number of blanks, or a length when negative.
+    tab: f32 = 8.0
+    widows: u32 = 2
+    orphans: u32 = 2
+    /// Tables.
+    border_collapse: bool = false
+    border_spacing_x: f32 = 0.0
+    border_spacing_y: f32 = 0.0
+    caption_below: bool = false
+    hide_empty_cells: bool = false
+    /// The atom of the `lang` in force, 0 for none.
+    lang: u32 = 0
+    /// First and count in `Styles.shadows`.
+    shadows: u32 = 0
+    shadow_count: u32 = 0
+}
+
+/// Sizes and place of a box.
+@derive(Copy)
+pub struct BoxStyle {
+    width: Size = AUTO
+    height: Size = AUTO
+    min_width: Size = AUTO
+    min_height: Size = AUTO
+    max_width: Size = NO_SIZE
+    max_height: Size = NO_SIZE
+    margin: [Size; 4] = [ZERO, ZERO, ZERO, ZERO]
+    padding: [Size; 4] = [ZERO, ZERO, ZERO, ZERO]
+    /// `top`, `right`, `bottom`, `left`.
+    inset: [Size; 4] = [AUTO, AUTO, AUTO, AUTO]
+    /// Only for `Align.Length`: how far the baseline is raised; a part is of the line height.
+    raise: Size = ZERO
+    /// Width by height; 0 for `auto`. With `ratio_auto`, a picture keeps its own.
+    ratio: f32 = 0.0
+    ratio_auto: bool = true
+    border_box: bool = false
+    /// None for `auto`.
+    z: Option<i32> = Option.None
+    /// Columns are not supported yet and are reported; kept for later.
+    columns: u32 = 0
+}
+
+/// Borders and outline. A width is 0 when its style is none or hidden, but for the rule that `hidden` wins in a collapsed table.
+@derive(Copy)
+pub struct EdgeStyle {
+    width: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    style: [LineStyle; 4] = [LineStyle.None, LineStyle.None, LineStyle.None, LineStyle.None]
+    color: [u32; 4] = [BLACK, BLACK, BLACK, BLACK]
+    /// Horizontal and vertical radius of each corner, from the top left clockwise.
+    radius_x: [Size; 4] = [ZERO, ZERO, ZERO, ZERO]
+    radius_y: [Size; 4] = [ZERO, ZERO, ZERO, ZERO]
+    outline_width: f32 = 0.0
+    outline_style: LineStyle = LineStyle.None
+    outline_color: u32 = BLACK
+    outline_offset: f32 = 0.0
+}
+
+/// What is painted behind and over a box.
+@derive(Copy)
+pub struct GroundStyle {
+    color: u32 = TRANSPARENT
+    /// First and count in `Styles.layers`, the topmost first.
+    layers: u32 = 0
+    layer_count: u32 = 0
+    /// The box part that clips the colour.
+    color_clip: BoxPart = BoxPart.Border
+    shadows: u32 = 0
+    shadow_count: u32 = 0
+    opacity: f32 = 1.0
+    /// First and count in `Styles.transforms`; no transform when the count is 0.
+    transforms: u32 = 0
+    transform_count: u32 = 0
+    origin_x: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+    origin_y: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+    fit: Fit = Fit.Fill
+    fit_x: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+    fit_y: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+}
+
+/// Flex and grid, of the container and of the item.
+@derive(Copy)
+pub struct ItemStyle {
+    direction: FlexDirection = FlexDirection.Row
+    wrap: FlexWrap = FlexWrap.NoWrap
+    justify_content: Place = Place.Normal
+    align_content: Place = Place.Normal
+    align_items: Place = Place.Normal
+    justify_items: Place = Place.Normal
+    align_self: Place = Place.Normal
+    justify_self: Place = Place.Normal
+    row_gap: Size = NO_SIZE
+    column_gap: Size = NO_SIZE
+    grow: f32 = 0.0
+    shrink: f32 = 1.0
+    /// `content` is MaxContent.
+    basis: Size = AUTO
+    order: i32 = 0
+    /// Tracks: first and count in `Styles.tracks`.
+    columns: u32 = 0
+    column_count: u32 = 0
+    rows: u32 = 0
+    row_count: u32 = 0
+    auto_columns: u32 = 0
+    auto_column_count: u32 = 0
+    auto_rows: u32 = 0
+    auto_row_count: u32 = 0
+    /// `grid-auto-flow`.
+    flow_column: bool = false
+    dense: bool = false
+    /// `grid-template-areas`: first and count in `Styles.areas`, and the size of the area grid.
+    areas: u32 = 0
+    area_count: u32 = 0
+    area_rows: u32 = 0
+    area_columns: u32 = 0
+    /// Named lines have been resolved against the parent's tracks and areas where they name them.
+    column_start: GridLine = GridLine.Auto
+    column_end: GridLine = GridLine.Auto
+    row_start: GridLine = GridLine.Auto
+    row_end: GridLine = GridLine.Auto
+}
+
+@derive(Copy, Eq)
+pub enum GridLine {
+    Auto,
+    /// From 1, or from -1 at the end of the explicit grid.
+    Line { n: i32 }
+    Span { n: u32 }
+}
+
+@derive(Copy, Eq)
+pub enum TrackKind {
+    /// `min` and `max` are the two bounds; a plain size has both the same; `fr` is used when it is above 0.
+    Size,
+    /// `repeat(auto-fill, ...)` and `repeat(auto-fit, ...)`: `count` tracks follow that repeat. Other repeats are written out.
+    AutoFill,
+    AutoFit,
+}
+
+@derive(Copy)
+pub struct Track {
+    kind: TrackKind = TrackKind.Size
+    min: Size = AUTO
+    max: Size = AUTO
+    /// The maximum as `fr`; 0 for none.
+    fr: f32 = 0.0
+    count: u32 = 0
+}
+
+/// A named area, in lines from 1.
+@derive(Copy)
+pub struct GridArea {
+    name: u32
+    row_start: u32
+    row_end: u32
+    column_start: u32
+    column_end: u32
+}
+
+/// Paint of the elements inside `<svg>`; geometry stays in the attributes, resolved by the painter.
+@derive(Copy)
+pub struct SvgStyle {
+    fill: SvgPaint = SvgPaint.Color { color: BLACK }
+    stroke: SvgPaint = SvgPaint.None
+    fill_opacity: f32 = 1.0
+    stroke_opacity: f32 = 1.0
+    fill_evenodd: bool = false
+    clip_evenodd: bool = false
+    stroke_width: Size = Size { kind: SizeKind.Fixed, px: 1.0, part: 0.0 }
+    /// 0 butt, 1 round, 2 square, as PDF counts them; and 0 miter, 1 round, 2 bevel.
+    cap: u8 = 0
+    join: u8 = 0
+    miter: f32 = 4.0
+    /// First and count in `Styles.dashes`.
+    dashes: u32 = 0
+    dash_count: u32 = 0
+    dash_offset: f32 = 0.0
+    /// 0 start, 1 middle, 2 end.
+    anchor: u8 = 0
+    /// 0 alphabetic, 1 middle, 2 central, 3 hanging, 4 text-before-edge, 5 text-after-edge.
+    baseline: u8 = 0
+    stop_color: u32 = BLACK
+    /// Nodes that `url(#...)` of these properties names; 0 for none.
+    clip_path: u32 = 0
+    mask: u32 = 0
+    marker_start: u32 = 0
+    marker_mid: u32 = 0
+    marker_end: u32 = 0
+}
+
+@derive(Copy)
+pub enum SvgPaint {
+    None,
+    Color { color: u32 }
+    /// A gradient or pattern element, and the colour to use when it cannot be used.
+    Server { node: u32, color: u32 }
+}
+
+/// The computed style of one element.
+@derive(Copy)
+pub struct Style {
+    display: Display = Display.Inline
+    position: Position = Position.Static
+    float: Float = Float.None
+    clear: Clear = Clear.None
+    overflow_x: Overflow = Overflow.Visible
+    overflow_y: Overflow = Overflow.Visible
+    break_before: Break = Break.Auto
+    break_after: Break = Break.Auto
+    break_inside: Break = Break.Auto
+    align: Align = Align.Baseline
+    bidi: Bidi = Bidi.Normal
+    table_fixed: bool = false
+    /// Indices in `Styles.texts`, `boxes`, `edges`, `grounds`, `items` and `svgs`; index 0 of each is the initial value.
+    text: u32 = 0
+    box: u32 = 0
+    edge: u32 = 0
+    ground: u32 = 0
+    item: u32 = 0
+    svg: u32 = 0
+    /// Underlines and the like in force on the text inside, those of ancestors included: first and count in `Styles.decorations`.
+    decorations: u32 = 0
+    decoration_count: u32 = 0
+    /// The atom of the named page, 0 for `auto`.
+    page: u32 = 0
+    /// Of a TAG_MARKER element: drawn as this shape instead of its text; and `list-style-position: inside`.
+    bullet: Bullet = Bullet.None
+    marker_inside: bool = false
+}
+
+/// Bits of `Decoration.lines`.
+pub const UNDERLINE: u8 = 1
+pub const OVERLINE: u8 = 2
+pub const LINE_THROUGH: u8 = 4
+
+@derive(Copy)
+pub struct Decoration {
+    lines: u8
+    style: LineStyle
+    color: u32
+    /// Negative for `auto`, which is the font's own.
+    thickness: f32
+    /// Extra distance of an underline; 0 for `auto`.
+    offset: f32
+    /// The TextStyle of the element that has the decoration: its font size sets thickness and place.
+    text: u32
+}
+
+@derive(Copy)
+pub struct Shadow {
+    x: f32
+    y: f32
+    blur: f32
+    spread: f32
+    color: u32
+    inset: bool
+}
+
+@derive(Copy, Eq)
+pub enum LayerKind { None, Image, Linear, Radial, Conic }
+
+/// One layer of a background.
+@derive(Copy)
+pub struct GroundLayer {
+    kind: LayerKind = LayerKind.None
+    /// Image: a picture of `Images`.
+    image: u32 = 0
+    /// Gradients: first and count in `Styles.stops`.
+    stops: u32 = 0
+    stop_count: u32 = 0
+    repeating: bool = false
+    /// Linear: degrees, 0 upwards, clockwise; or with `corner`, towards the corner `x_side`, `y_side` (-1, 0, 1).
+    angle: f32 = 180.0
+    corner: bool = false
+    x_side: i8 = 0
+    y_side: i8 = 0
+    /// Radial: a circle, or an ellipse; its size by keyword (0 farthest-corner, 1 closest-side, 2 closest-corner, 3 farthest-side) or
+    /// 4 for `size_x` and `size_y`; and its centre.
+    circle: bool = false
+    extent: u8 = 0
+    size_x: Size = AUTO
+    size_y: Size = AUTO
+    center_x: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+    center_y: Size = Size { kind: SizeKind.Fixed, px: 0.0, part: 0.5 }
+    /// `background-position`, `-size`, `-repeat`, `-origin`, `-clip`.
+    x: Size = ZERO
+    y: Size = ZERO
+    width: Size = AUTO
+    height: Size = AUTO
+    /// Fit.Contain or Fit.Cover, else `width` and `height` hold.
+    fit: Fit = Fit.None
+    repeat_x: Repeat = Repeat.Repeat
+    repeat_y: Repeat = Repeat.Repeat
+    origin: BoxPart = BoxPart.Padding
+    clip: BoxPart = BoxPart.Border
+}
+
+@derive(Copy)
+pub struct GradientStop {
+    color: u32
+    /// Auto when it lies evenly between its neighbours. Of a conic gradient, a part of the turn.
+    at: Size
+    /// A hint for the middle of the change instead of a colour.
+    hint: bool = false
+}
+
+/// One function of `transform`, applied in order.
+@derive(Copy)
+pub enum Transform {
+    Matrix { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 }
+    /// Parts are of the border box.
+    Move { x: Size, y: Size }
+}
+
+/// A `font-feature-settings` entry: `tag` as in the font file, `liga` = 0x6c696761.
+@derive(Copy)
+pub struct Feature {
+    tag: u32
+    value: u32
+}
+
+/// A `font-family` list, the names in order. Generic names are atoms like others: `serif`, `sans-serif`, `monospace`.
+pub struct Family {
+    names: Vec<u32>
+}
+
+/// An `@font-face` rule.
+pub struct FontFace {
+    family: u32
+    /// The range of weights and stretches it serves.
+    weight_low: u16 = 400
+    weight_high: u16 = 400
+    stretch_low: u16 = 100
+    stretch_high: u16 = 100
+    slope: FontSlope = FontSlope.Normal
+    /// Candidates in order.
+    sources: Vec<FontSource> = []
+    /// Pairs of first and last character; empty for all.
+    ranges: Vec<u32> = []
+    line: u32 = 0
+}
+
+pub struct FontSource {
+    /// `local(...)`: a full or PostScript name.
+    local: str = ""
+    /// Else a resource of the loader; 0 when it was refused.
+    resource: u32 = 0
+    /// `format(...)` when it was given.
+    format: str = ""
+}
+
+/// What stands in a margin box of `@page`, or in a page of its own.
+@derive(Copy)
+pub enum MarginText {
+    /// Bytes in `Styles.words`.
+    Words { from: u32, len: u32 }
+    /// The number of the page, and of pages, to be written with `counter_text`.
+    Page { style: CounterStyle }
+    PageCount { style: CounterStyle }
+}
+
+/// The sixteen margin boxes, clockwise from the top left corner.
+@derive(Copy, Eq)
+pub enum MarginPlace {
+    TopLeftCorner, TopLeft, TopCenter, TopRight, TopRightCorner,
+    RightTop, RightMiddle, RightBottom,
+    BottomRightCorner, BottomRight, BottomCenter, BottomLeft, BottomLeftCorner,
+    LeftBottom, LeftMiddle, LeftTop,
+}
+
+pub struct MarginBox {
+    place: MarginPlace
+    /// As for a block; `vertical-align` is in `align`.
+    style: Style
+    content: Vec<MarginText> = []
+}
+
+/// The style of a page: `@page` for its name and for :first, :left, :right and :blank.
+pub struct PageStyle {
+    /// The sheet, already turned for `landscape`.
+    width: f32
+    height: f32
+    margin: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    /// Border, padding and background of the page box itself.
+    style: Style = Style {}
+    boxes: Vec<MarginBox> = []
+}
+
+/// What Chromium leaves around a page that says nothing: 0.4 inch, about 1 cm.
+pub const DEFAULT_MARGIN: f32 = 38.4
+
+pub struct Styles {
+    /// The style of each node of the document, as an index in `list`. Text nodes have the style of their parent.
+    of_node: Vec<u32> = []
+    list: Vec<Style>
+    texts: Vec<TextStyle>
+    boxes: Vec<BoxStyle>
+    edges: Vec<EdgeStyle>
+    grounds: Vec<GroundStyle>
+    items: Vec<ItemStyle>
+    svgs: Vec<SvgStyle>
+    sums: Vec<Sum> = []
+    decorations: Vec<Decoration> = []
+    shadows: Vec<Shadow> = []
+    layers: Vec<GroundLayer> = []
+    stops: Vec<GradientStop> = []
+    transforms: Vec<Transform> = []
+    features: Vec<Feature> = []
+    dashes: Vec<f32> = []
+    tracks: Vec<Track> = []
+    areas: Vec<GridArea> = []
+    families: Vec<Family>
+    faces: Vec<FontFace> = []
+    words: Vec<u8> = []
+    pages: Vec<PageStyle> = []
+    /// The names of pages, the first of them 0, and for each name eight indices in `pages`; see `page_style`.
+    page_names: Vec<u32> = [0]
+    page_of: Vec<u32> = [0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Styles with nothing but the initial values, at index 0 of every list.
+pub fn Styles.new() -> Styles {
+    Styles {
+        list: [Style {}],
+        texts: [TextStyle {}],
+        boxes: [BoxStyle {}],
+        edges: [EdgeStyle {}],
+        grounds: [GroundStyle {}],
+        items: [ItemStyle {}],
+        svgs: [SvgStyle {}],
+        families: [Family { names: [] }],
+        // A4 with the margins of a browser
+        pages: [PageStyle { width: 793.7008, height: 1122.5197, margin: [DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN] }],
+    }
+}
+
+pub fn Styles.of(s: Styles, node: u32) -> Style {
+    s.list[s.of_node[node.to_u64()].to_u64()]
+}
+
+/// The style of page `number`, from 1, with the name `name` (0 for none). A blank page is one that a forced break to the
+/// left or right leaves empty.
+pub fn Styles.page_style(s: Styles, name: u32, number: u64, blank: bool) -> view PageStyle from { s } {
+    let row: u64 = 0
+    for i in 0..s.page_names.len() {
+        if s.page_names[i] == name {
+            row = i
+        }
+    }
+    let first: u64 = if number == 1 { 1 } else { 0 }
+    let left: u64 = if number % 2 == 0 { 2 } else { 0 }
+    let empty: u64 = if blank { 4 } else { 0 }
+    s.pages[s.page_of[row * 8 + first + left + empty].to_u64()]
+}
+
+/// The style of a box that no element makes: the inherited properties of `parent`, the rest initial.
+pub fn Styles.anonymous(s: Styles, parent: Style, display: Display) -> Style {
+    Style { display, text: parent.text, decorations: parent.decorations, decoration_count: parent.decoration_count, page: parent.page }
+}
+
+pub fn Styles.text(s: Styles, of: Style) -> view TextStyle from { s } {
+    s.texts[of.text.to_u64()]
+}
+
+pub fn Styles.box(s: Styles, of: Style) -> view BoxStyle from { s } {
+    s.boxes[of.box.to_u64()]
+}
+
+pub fn Styles.edge(s: Styles, of: Style) -> view EdgeStyle from { s } {
+    s.edges[of.edge.to_u64()]
+}
+
+pub fn Styles.ground(s: Styles, of: Style) -> view GroundStyle from { s } {
+    s.grounds[of.ground.to_u64()]
+}
+
+pub fn Styles.item(s: Styles, of: Style) -> view ItemStyle from { s } {
+    s.items[of.item.to_u64()]
+}
+
+pub fn Styles.svg(s: Styles, of: Style) -> view SvgStyle from { s } {
+    s.svgs[of.svg.to_u64()]
+}
+
+/// The pixels of a size against `base`; none for `auto`, `none` and the content sizes. A percentage of a base that is not
+/// known (`base` negative) is none too.
+pub fn Styles.resolve(s: Styles, size: Size, base: f32) -> Option<f32> {
+    match size.kind {
+        .Fixed => if size.part == 0.0 { .Some(size.px) } else if base < 0.0 { .None } else { .Some(size.px + size.part * base) }
+        .Math => if base < 0.0 { .None } else { .Some(s.math(size.px.to_u64(), base)) }
+        _ => .None
+    }
+}
+
+/// The deepest nesting of `min()`, `max()` and `clamp()` that is kept; the parser refuses more.
+pub const DEEPEST_SUM: u64 = 16
+
+priv fn Styles.math(s: Styles, from: u64, base: f32) -> f32 {
+    let stack: [f32; 16] = [0.0f32; 16]
+    let n: u64 = 0
+    let i = from
+    while i < s.sums.len() {
+        match s.sums[i] {
+            .Push { size } => {
+                stack[n] = size.px + size.part * base
+                n += 1
+            }
+            .Min => {
+                n -= 1
+                stack[n - 1] = std.f32.min(stack[n - 1], stack[n])
+            }
+            .Max => {
+                n -= 1
+                stack[n - 1] = std.f32.max(stack[n - 1], stack[n])
+            }
+            .Add => {
+                n -= 1
+                stack[n - 1] = stack[n - 1] + stack[n]
+            }
+            .Scale { by } => stack[n - 1] = stack[n - 1] * by
+            .End => break
+        }
+        i += 1
+    }
+    stack[0]
+}

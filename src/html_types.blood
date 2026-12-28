@@ -1,0 +1,432 @@
+// What the parts of HTML to PDF share: the document tree, the pages that layout makes and painting reads, and notes.
+// Computed style is in css_types.blood. Everything lies in arenas and is named by a plain index; 0 is "none".
+//
+// The way of a document:
+//   parse -> Doc -> cascade -> Styles -> lay_out (asks Fonts and Images) -> Pages -> paint -> PDF
+//
+// The cascade also completes the tree, so that layout sees nothing but elements and text: `::before`, `::after` and the
+// markers of lists become elements (TAG_BEFORE, TAG_AFTER, TAG_MARKER) with the text of their `content`, counters and
+// quotes worked out. A subtree with `display: none` has no style and must be skipped at its root.
+//
+// All lengths are CSS pixels (96 to an inch) as f32, y pointing down. Painting turns them into points.
+namespace pdfblood.html
+
+@derive(Copy, Eq)
+pub enum NodeKind {
+    Document,
+    Element,
+    Text,
+    /// Kept by the parser for its tests; layout skips it.
+    Comment,
+    Doctype,
+}
+
+@derive(Copy, Eq)
+pub enum Space {
+    Html,
+    Svg,
+    MathMl,
+}
+
+/// One node of the tree. Node 0 is the document itself, so 0 also stands for "no such node" in the links.
+@derive(Copy)
+pub struct Node {
+    kind: NodeKind
+    space: Space = Space.Html
+    /// The name of an element as an atom; the names in `TAG_...` have fixed atoms.
+    tag: u32 = 0
+    parent: u32 = 0
+    first: u32 = 0
+    last: u32 = 0
+    next: u32 = 0
+    prev: u32 = 0
+    /// Text: offset and length in `Doc.text`. Element: first attribute and count in `Doc.attrs`.
+    a: u32 = 0
+    b: u32 = 0
+    /// The line of the source on which the node begins, from 1; 0 for one the parser made up.
+    line: u32 = 0
+    /// The picture of `Images` that stands for this element, set by the cascade: `<img>`, and `content: url(...)`. 0 for none.
+    image: u32 = 0
+}
+
+/// The value lies in `Doc.text`.
+@derive(Copy)
+pub struct Attr {
+    name: u32
+    from: u32
+    len: u32
+}
+
+pub struct Doc {
+    nodes: Vec<Node>
+    attrs: Vec<Attr> = []
+    text: Vec<u8> = []
+    atoms: Atoms
+    /// No or an old DOCTYPE: the few layout rules of quirks mode hold.
+    quirks: bool = false
+}
+
+pub fn Doc.new() -> Doc {
+    Doc { nodes: [Node { kind: .Document }], atoms: Atoms.new() }
+}
+
+pub fn Doc.node(d: Doc, n: u32) -> Node {
+    d.nodes[n.to_u64()]
+}
+
+/// The bytes of a text node; UTF-8.
+pub fn Doc.text_of(d: Doc, n: u32) -> [u8] from { d } {
+    let node = d.nodes[n.to_u64()]
+    let text: [u8] = d.text.view_of()
+    if node.kind == .Text { text[node.a.to_u64()..node.a.to_u64() + node.b.to_u64()] } else { text[0..0] }
+}
+
+/// The value of an attribute, empty when it has none; `has_attr` tells the two apart.
+pub fn Doc.attr(d: Doc, n: u32, name: u32) -> [u8] from { d } {
+    let text: [u8] = d.text.view_of()
+    let node = d.nodes[n.to_u64()]
+    if node.kind == .Element {
+        for i in node.a.to_u64()..node.a.to_u64() + node.b.to_u64() {
+            let at = d.attrs[i]
+            if at.name == name {
+                return text[at.from.to_u64()..at.from.to_u64() + at.len.to_u64()]
+            }
+        }
+    }
+    text[0..0]
+}
+
+pub fn Doc.has_attr(d: Doc, n: u32, name: u32) -> bool {
+    let node = d.nodes[n.to_u64()]
+    if node.kind == .Element {
+        for i in node.a.to_u64()..node.a.to_u64() + node.b.to_u64() {
+            if d.attrs[i].name == name {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// A whole number at the start of an attribute, as HTML reads `colspan`; none when there is no digit.
+pub fn Doc.number_attr(d: Doc, n: u32, name: u32) -> Option<i64> {
+    let v = d.attr(n, name)
+    let i: u64 = 0
+    while i < v.len() && (v[i] == ' ' || v[i] == '\n' || v[i] == '\t' || v[i] == '\r' || v[i] == 12) {
+        i += 1
+    }
+    let minus = i < v.len() && v[i] == '-'
+    if i < v.len() && (v[i] == '-' || v[i] == '+') {
+        i += 1
+    }
+    let from = i
+    let sum: i64 = 0
+    while i < v.len() && v[i] >= '0' && v[i] <= '9' {
+        // far beyond any use, and far from overflowing
+        if sum < 1_000_000_000_000 {
+            sum = sum * 10 + (v[i] - '0').to_i64()
+        }
+        i += 1
+    }
+    if i == from { .None } else { .Some(if minus { 0 - sum } else { sum }) }
+}
+
+/// Appends an element, text or other node as the last child of `parent`.
+pub fn Doc.append(mut d: Doc, parent: u32, node: Node) -> u32 {
+    let n = d.nodes.len().to_u32()
+    let last = d.nodes[parent.to_u64()].last
+    d.nodes.push(Node { parent, prev: last, next: 0, ..node })
+    if last == 0 {
+        d.nodes[parent.to_u64()].first = n
+    } else {
+        d.nodes[last.to_u64()].next = n
+    }
+    d.nodes[parent.to_u64()].last = n
+    n
+}
+
+pub fn Doc.append_element(mut d: Doc, parent: u32, tag: u32) -> u32 {
+    d.append(parent, Node { kind: .Element, tag, a: d.attrs.len().to_u32() })
+}
+
+pub fn Doc.append_text(mut d: Doc, parent: u32, text: str) -> u32 {
+    let from = d.text.len().to_u32()
+    d.text.append_copy(std.bytes.of_str(text))
+    d.append(parent, Node { kind: .Text, a: from, b: d.text.len().to_u32() - from })
+}
+
+/// Gives an attribute to the element that was appended last.
+pub fn Doc.add_attr(mut d: Doc, n: u32, name: u32, value: str) {
+    let from = d.text.len().to_u32()
+    d.text.append_copy(std.bytes.of_str(value))
+    d.attrs.push(Attr { name, from, len: d.text.len().to_u32() - from })
+    d.nodes[n.to_u64()].b += 1
+}
+
+/// The next node in document order that is not inside `n`, up to the end of `root`; 0 at the end.
+pub fn Doc.after(d: Doc, n: u32, root: u32) -> u32 {
+    let at = n
+    while at != root && at != 0 {
+        let next = d.nodes[at.to_u64()].next
+        if next != 0 {
+            return next
+        }
+        at = d.nodes[at.to_u64()].parent
+    }
+    0
+}
+
+/// Names as numbers: tags, attributes, classes, identifiers, custom properties.
+pub struct Atoms {
+    text: Vec<u8> = []
+    /// Where each name starts in `text`; one more entry than names.
+    starts: Vec<u32>
+    /// Open addressing; 0 is empty.
+    slots: Vec<u32>
+}
+
+@overflow(wrap)
+priv fn atom_hash(name: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for b in name {
+        h = (h ^ b.to_u64()) * 0x100_0000_01b3
+    }
+    h ^ (h >> 29)
+}
+
+pub fn Atoms.new() -> Atoms {
+    let a = Atoms { starts: [0, 0], slots: Vec.filled(2048, 0) }
+    for name in FIXED_ATOMS {
+        let _ = a.add(std.bytes.of_str(name))
+    }
+    a
+}
+
+/// The number of a name, 0 when it was never added.
+pub fn Atoms.find(a: Atoms, name: [u8]) -> u32 {
+    let mask = a.slots.len() - 1
+    let at = atom_hash(name) & mask
+    // a hostile page can make names collide, but not more of them than it has bytes to spend: see `add`
+    while a.slots[at] != 0 {
+        if a.name(a.slots[at]).eq(name) {
+            return a.slots[at]
+        }
+        at = (at + 1) & mask
+    }
+    0
+}
+
+pub fn Atoms.add(mut a: Atoms, name: [u8]) -> u32 {
+    let known = a.find(name)
+    if known != 0 || name.len() == 0 {
+        return known
+    }
+    let id = (a.starts.len() - 1).to_u32()
+    a.text.append_copy(name.to_vec())
+    a.starts.push(a.text.len().to_u32())
+    if a.starts.len() * 2 > a.slots.len() {
+        a.slots = Vec.filled(a.slots.len() * 2, 0)
+        for i in 1..id + 1 {
+            a.place(i)
+        }
+    } else {
+        a.place(id)
+    }
+    id
+}
+
+priv fn Atoms.place(mut a: Atoms, id: u32) {
+    let mask = a.slots.len() - 1
+    let at = atom_hash(a.name(id)) & mask
+    while a.slots[at] != 0 {
+        at = (at + 1) & mask
+    }
+    a.slots[at] = id
+}
+
+/// The name of an atom; empty for 0.
+pub fn Atoms.name(a: Atoms, id: u32) -> [u8] from { a } {
+    let text: [u8] = a.text.view_of()
+    text[a.starts[id.to_u64()].to_u64()..a.starts[id.to_u64() + 1].to_u64()]
+}
+
+// ---------------------------------------------------------------- notes
+
+/// What the user must know: each different text is said once, with the first place where it happened.
+pub struct Notes {
+    list: Vec<Note> = []
+}
+
+@derive(Copy, Eq)
+pub enum NoteKind {
+    /// Something in the page has no effect here, such as an unknown property. The output is still whole.
+    Unsupported,
+    /// Something is missing from the output: a picture that cannot be read, a refused file. The exit status is 6.
+    Lost,
+}
+
+pub struct Note {
+    kind: NoteKind
+    /// Our words; text of the page only through `pdfblood.quoted`.
+    text: str
+    /// Name of the file and line; empty and 0 when not known.
+    file: str
+    line: u32
+    count: u64 = 1
+}
+
+/// More different notes than anyone reads are counted, not kept.
+pub const MOST_NOTES: u64 = 200
+
+pub fn Notes.add(mut n: Notes, kind: NoteKind, text: str, file: str, line: u32) {
+    for i in 0..n.list.len() {
+        if n.list[i].kind == kind && n.list[i].text == text {
+            n.list[i].count += 1
+            return
+        }
+    }
+    if n.list.len() == MOST_NOTES {
+        n.list.push(Note { kind, text: "more of the kind is not listed", file: "", line: 0 })
+        return
+    }
+    if n.list.len() > MOST_NOTES {
+        n.list[MOST_NOTES].count += 1
+        if kind == .Lost {
+            n.list[MOST_NOTES].kind = .Lost
+        }
+        return
+    }
+    n.list.push(Note { kind, text: text.clone(), file: file.clone(), line })
+}
+
+// ---------------------------------------------------------------- pages
+
+@derive(Copy)
+pub struct Rect {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// Sides as bits, for `Item.Box.open`.
+pub const SIDE_TOP: u8 = 1
+pub const SIDE_RIGHT: u8 = 2
+pub const SIDE_BOTTOM: u8 = 4
+pub const SIDE_LEFT: u8 = 8
+
+/// One thing to paint. Items are in painting order: a later one lies over an earlier one. `node` is the element or text it
+/// comes from, for tags and for tests; 0 for none.
+@derive(Copy)
+pub enum Item {
+    /// Background, border, radius and shadow of `style`. `rect` is the border box of this piece. Where a page break cuts
+    /// the box, the cut sides are in `open`: no border and no radius there. `whole` is the height of all pieces together
+    /// and `before` the height of the ones on earlier pages, for gradients and pictures that run on; `whole` is 0 when
+    /// the box is in one piece.
+    Box { rect: Rect, style: u32, node: u32, open: u8, whole: f32, before: f32 }
+    /// Glyphs `from..to` of `Pages.glyphs`, all of one run. `x` is the left end and `y` the baseline.
+    Text { x: f32, y: f32, run: u32, from: u32, to: u32, node: u32 }
+    /// A picture in the content box `rect`; `object-fit` and `object-position` of `style` still to be applied.
+    Image { rect: Rect, image: u32, style: u32, node: u32 }
+    /// An `<svg>` element of the document, with its own styled children, in the content box `rect`.
+    Svg { rect: Rect, node: u32 }
+    /// A straight line along the middle of a collapsed border, a column rule, an underline.
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, style: LineStyle, color: u32 }
+    /// What follows, up to the matching `End`, shows only inside the padding box `rect` with the radii of `style`.
+    Clip { rect: Rect, style: u32 }
+    /// What follows, up to the matching `End`, is painted as one with the opacity and the transform of `style`; `rect` is the border box.
+    Layer { rect: Rect, style: u32 }
+    End
+    /// The bullet of a list: a filled disc, an empty circle or a filled square inside `rect`.
+    Bullet { rect: Rect, shape: Bullet, color: u32, node: u32 }
+    /// `target` is an index in `Pages.targets`.
+    Link { rect: Rect, target: u32, node: u32 }
+}
+
+/// Glyphs of one font, size and direction, as `Fonts.shape` gives them.
+@derive(Copy)
+pub struct Run {
+    /// A font of `Fonts`.
+    font: u32
+    size: f32
+    /// The index of the TextStyle it was shaped with: colour, features, synthesized caps.
+    text: u32
+    /// Odd for right to left.
+    level: u8
+    /// Drawn upright although the style is italic, or thin although bold: the font has no such face.
+    slant: bool = false
+    embolden: bool = false
+    /// Bytes of the shaped text, and glyphs.
+    from: u32
+    to: u32
+    first: u32
+    last: u32
+}
+
+/// Glyphs are stored in logical order, also where the text runs from right to left: painting then walks them backwards.
+@derive(Copy)
+pub struct Glyph {
+    id: u16
+    /// GLYPH_... bits.
+    flags: u16 = 0
+    /// The byte of the text where its cluster starts. Glyphs of one cluster have the same `at`.
+    at: u32
+    /// How far the pen moves, with kerning, letter-spacing, word-spacing and justification.
+    advance: f32
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+/// A blank that justification may widen.
+pub const GLYPH_SPACE: u16 = 1
+/// The line cannot be cut before this glyph without shaping again (inside a ligature or a kerned joining pair).
+pub const GLYPH_JOINED: u16 = 2
+
+@derive(Copy)
+pub struct Page {
+    width: f32
+    height: f32
+    /// Items `from..to` of `Pages.items`.
+    from: u32
+    to: u32
+}
+
+/// Where a link leads: an address outside, or a place in the document.
+pub struct Target {
+    /// Empty for a place inside.
+    url: str = ""
+    /// The element it leads to, for a place inside.
+    node: u32 = 0
+}
+
+/// Where an element with an `id`, or a heading, begins.
+@derive(Copy)
+pub struct Spot {
+    node: u32
+    page: u32
+    x: f32
+    y: f32
+    /// 1 to 6 for a heading, 0 for another target.
+    level: u8 = 0
+}
+
+/// What the document says about itself.
+pub struct DocInfo {
+    title: str = ""
+    author: str = ""
+    subject: str = ""
+    keywords: str = ""
+    /// The `lang` of the root.
+    lang: str = ""
+}
+
+pub struct Pages {
+    pages: Vec<Page> = []
+    items: Vec<Item> = []
+    runs: Vec<Run> = []
+    glyphs: Vec<Glyph> = []
+    /// The text that was shaped, after white space and `text-transform`: `Glyph.at` and `Run.from` count in it.
+    text: Vec<u8> = []
+    targets: Vec<Target> = []
+    spots: Vec<Spot> = []
+}
