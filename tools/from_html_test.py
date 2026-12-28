@@ -81,9 +81,9 @@ def main() -> None:
 
         (folder / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="40" height="40"><rect width="10" height="10" fill="#123456"/></svg>')
         p = Page(binary, folder, "<img src=a.svg><img src=a.svg><p>after</p>", "picture in SVG")
-        p.check("it is painted, and written once", len(re.findall(rb"\.071 \.204 \.337 rg", p.content)) == 1 and p.status == 0)
+        p.check("it is painted, and written once", len(re.findall(rb"\.071 \.204 \.338 rg", p.content)) == 1 and p.status == 0)
         p = Page(binary, folder, "<div style='height:200px;background:url(a.svg)'></div>", "background in SVG")
-        p.check("it is painted", b".071 .204 .337 rg" in p.content and b"/PatternType 1" in p.content)
+        p.check("it is painted", b".071 .204 .338 rg" in p.content and b"/PatternType 1" in p.content)
 
         p = Page(binary, folder, "<svg width=90 height=40><defs><clipPath id=c><circle r=9 cx=9 cy=9 /></clipPath><linearGradient id=g><stop stop-color=#123 /></linearGradient></defs><rect width=20 height=20 fill=url(#g) /><rect width=20 height=20 clip-path=url(#c) /></svg>", "names in an SVG")
         p.check("the second name is found as well as the first", b"W n" in p.content and p.content.count(b" c\n") >= 4)
@@ -95,13 +95,17 @@ def main() -> None:
         p.check("its parts are words of their own", all(w in p.text.split() for w in ("t", "=", "12", "95")) and "tex" not in p.text)
 
         p = Page(binary, folder, "<hr><div style='border:4px inset;color:red'>a</div>", "sunk borders without a colour")
-        p.check("they are light grey", p.content.count(b".604 g") >= 2 and p.content.count(b".933 g") >= 2)
+        p.check("they are light grey", p.content.count(b".604 g") >= 2 and p.content.count(b".934 g") >= 2)
 
         p = Page(binary, folder, "<p dir=rtl lang=ar style='font-size:20px'>الآن نحلم بالتطوير والإذاعة</p>", "ligatures to the left")
         p.check("every letter is there in its order", p.text == "الآن نحلم بالتطوير والإذاعة")
 
         p = Page(binary, folder, "<style>h2::before{content:'Part '}h1{text-transform:uppercase}</style><h1>a title</h1><h2>of <i>two</i> words</h2>", "bookmarks")
         p.check("they have the words of the headings as shown, without what the style sheet adds", b"/Title(A TITLE)" in p.content and b"/Title(of two words)" in p.content)
+        p = Page(binary, folder, "<div style='float:right'><h2>first</h2></div><div style='position:relative'><h2>second</h2></div><h2>third</h2>", "order of bookmarks")
+        p.check("that of the document", [t for t in re.findall(rb"/Title\((first|second|third)\)", p.content)] == [b"first", b"second", b"third"])
+        p = Page(binary, folder, "<style>@page{margin:20px}body{margin:0}</style><p style='outline:4px solid red'>a", "outline at the edge of the page area")
+        p.check("it does not reach into the margin", bool(re.search(rb"20 20 [\d.]+ [\d.]+ re\s*W n", p.content)))
 
         # e with a dot below and an accent has no character of its own, so the accent is a glyph by itself; so are the marks of Thai
         p = Page(binary, folder, "<p lang=yo>Ẹ̀tọ́ ọmọ</p><p lang=th>ที่นี่ น้ำ</p><p dir=rtl lang=ar>فريقًا نفّذت</p>", "marks that are glyphs")

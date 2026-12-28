@@ -108,12 +108,16 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
     let outer = corners(styles, rect, edge, open)
     let widths = widths_of(edge, open)
     let k = ground.shadow_count.to_u64()
+    let held = k > 0 && p.hold_in_area(rect)
     while k > 0 {
         k -= 1
         let shadow = styles.shadows[ground.shadows.to_u64() + k]
         if !shadow.inset {
             p.shadow(outer, shadow)
         }
+    }
+    if held {
+        p.ink.restore()
     }
     let padding: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
     let sizes = styles.box(s).padding
@@ -159,8 +163,26 @@ pub fn Painter.box(mut p: Painter, styles: Styles, images: Images, loader: Loade
             style: [edge.outline_style, edge.outline_style, edge.outline_style, edge.outline_style],
             color: [edge.outline_color, edge.outline_color, edge.outline_color, edge.outline_color],
         }
+        let held = p.hold_in_area(rect)
         p.borders(around, line.width, line)
+        if held {
+            p.ink.restore()
+        }
     }
+}
+
+/// Keeps what is painted around a box out of the margins of the page, as browsers do; true when the state has to be restored.
+priv fn Painter.hold_in_area(mut p: Painter, r: Rect) -> bool {
+    let a = p.area
+    let inside = r.x + r.w > a.x && r.x < a.x + a.w && r.y + r.h > a.y && r.y < a.y + a.h
+    // a box in the margin has its own rules, and a turned one has other axes
+    if a.w <= 0.0 || a.h <= 0.0 || !inside || p.page_matrix != p.area_matrix {
+        return false
+    }
+    p.ink.save()
+    p.ink.rectangle(a)
+    p.ink.clip(false)
+    true
 }
 
 /// The part of a box that a background goes to.
@@ -829,12 +851,12 @@ priv fn put_function(mut out: Vec<u8>, stops: Vec<ColorStop>, alpha: bool) {
 /// change does not pass through black.
 priv fn put_channels(mut out: Vec<u8>, color: u32, other: u32, alpha: bool) {
     if alpha {
-        put_short(mut out, (color & 255).to_f64() / 255.0, 3)
+        put_share(mut out, color & 255)
         return
     }
     let c = if color & 255 == 0 { other } else { color }
     for shift in [24u32, 16, 8] {
-        put_short(mut out, ((c >> shift) & 255).to_f64() / 255.0, 3)
+        put_share(mut out, (c >> shift) & 255)
     }
 }
 
