@@ -285,7 +285,14 @@ priv fn Coder.large(mut c: Coder, d: [u8], likely: [u8; 1056], p: u64) -> i32 {
     MORE_FROM[class] + v
 }
 
-/// Reads the waves of a block of `kind` from place `first` on, multiplied, into `out` from `to` on. Returns the place behind the last.
+/// Whether a block of `kind` has any waves. Most have none, and then nothing else is asked.
+@inline(always)
+@overflow(wrap)
+priv fn Coder.begins(mut c: Coder, d: [u8], likely: [u8; 1056], kind: u64, near: u64, first: u64) -> bool {
+    c.bit(d, likely[kind * 264 + first * 33 + near * 11])
+}
+
+/// Reads the waves of a block that has some, from place `first` on, multiplied, into `out` from `to` on. Returns the place behind the last.
 @overflow(wrap)
 priv fn read_block(mut coder: Coder, d: [u8], likely: [u8; 1056], kind: u64, near: u64, first: u64, steps: [i32; 2], mut out: [i16; 400], to: u64) -> u64 {
     let c = coder
@@ -293,10 +300,6 @@ priv fn read_block(mut coder: Coder, d: [u8], likely: [u8; 1056], kind: u64, nea
     let n = first
     let p = table + BANDS[n].to_u64() + near * 11
     let step = steps[if first > 0 { 1 } else { 0 }]
-    if !c.bit(d, likely[p]) {
-        coder = c
-        return n
-    }
     while true {
         if !c.bit(d, likely[p + 1]) {
             // a zero, which is never the last
@@ -435,29 +438,36 @@ priv fn add_waves(mut b: [u8; 832], at: u64, mut w: [i16; 400], from: u64, n: u6
     }
 }
 
-/// Guesses a square of `size` places (12.2). `above` and `beside` say whether there is one on that side.
+/// Writes a row of a square: 16 places, or the first 8.
+@inline(always)
+priv fn put_row(mut b: [u8; 832], at: u64, v: simd<u8, 16>, size: u64) {
+    if size == 16 {
+        std.simd.u8x16.store_slice(v, mut b, at)
+    } else {
+        std.bytes.store_u64_le_slice(mut b, at, std.bytes.load_u64_le(std.simd.u8x16.to_array(v), 0))
+    }
+}
+
+/// Guesses a square of 16 or 8 places a side (12.2). `above` and `beside` say whether there is one on that side.
 @overflow(wrap)
 priv fn guess_square(mut b: [u8; 832], at: u64, size: u64, mode: u8, above: bool, beside: bool) {
+    // the row above, of which eight places may belong to something else
+    let top = std.simd.u8x16.load_slice(b, at - ROW)
     if mode == GUESS_DOWN {
         for y in 0..size {
-            for x in 0..size {
-                b[at + ROW * y + x] = b[at - ROW + x]
-            }
+            put_row(mut b, at + ROW * y, top, size)
         }
     } else if mode == GUESS_ACROSS {
         for y in 0..size {
-            let v = b[at + ROW * y - 1]
-            for x in 0..size {
-                b[at + ROW * y + x] = v
-            }
+            put_row(mut b, at + ROW * y, std.simd.u8x16.splat(b[at + ROW * y - 1]), size)
         }
     } else if mode == GUESS_SLOPE {
         let corner = b[at - ROW - 1].to_i32()
         for y in 0..size {
+            // either more or less than above
             let more = b[at + ROW * y - 1].to_i32() - corner
-            for x in 0..size {
-                b[at + ROW * y + x] = byte(b[at - ROW + x].to_i32() + more)
-            }
+            let v = std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(top, std.simd.u8x16.splat(byte(more))), std.simd.u8x16.splat(byte(0 - more)))
+            put_row(mut b, at + ROW * y, v, size)
         }
     } else {
         let sum: u32 = 0
@@ -476,9 +486,19 @@ priv fn guess_square(mut b: [u8; 832], at: u64, size: u64, mode: u8, above: bool
         }
         let v = if count == 0 { 128 } else { ((sum + count / 2) / count).to_u8() }
         for y in 0..size {
-            for x in 0..size {
-                b[at + ROW * y + x] = v
-            }
+            put_row(mut b, at + ROW * y, std.simd.u8x16.splat(v), size)
+        }
+    }
+}
+
+/// The slope for a small block.
+@overflow(wrap)
+priv fn guess_slope(mut b: [u8; 832], at: u64) {
+    let corner = b[at - ROW - 1].to_i32()
+    for y in 0u64..4 {
+        let more = b[at + ROW * y - 1].to_i32() - corner
+        for x in 0u64..4 {
+            b[at + ROW * y + x] = byte(b[at - ROW + x].to_i32() + more)
         }
     }
 }
@@ -500,7 +520,7 @@ priv fn mean3(a: u8, b: u8, c: u8) -> u8 {
 @overflow(wrap)
 priv fn guess_small(mut b: [u8; 832], at: u64, mode: u8) {
     if mode == GUESS_SLOPE {
-        guess_square(mut b, at, 4, mode, true, true)
+        guess_slope(mut b, at)
         return
     }
     let e: [u8; 13] = [0u8; 13]
@@ -727,13 +747,9 @@ priv fn Lossy.read_row(mut f: Lossy, d: [u8], mut c: Coder, mut coder: Coder, ro
             }
         }
         // what stands above
-        for x in 0u64..16 {
-            b[AT_Y - ROW + x] = above.y[16 * i + 1 + x]
-        }
-        for x in 0u64..8 {
-            b[AT_U - ROW + x] = above.u[8 * i + 1 + x]
-            b[AT_V - ROW + x] = above.v[8 * i + 1 + x]
-        }
+        std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(above.y.view_of(), 16 * i + 1), mut b, AT_Y - ROW)
+        std.bytes.store_u64_le_slice(mut b, AT_U - ROW, std.bytes.load_u64_le(above.u, 8 * i + 1))
+        std.bytes.store_u64_le_slice(mut b, AT_V - ROW, std.bytes.load_u64_le(above.v, 8 * i + 1))
         if i > 0 {
             b[AT_Y - ROW - 1] = above.y[16 * i]
             b[AT_U - ROW - 1] = above.u[8 * i]
@@ -775,13 +791,13 @@ priv fn Lossy.read_row(mut f: Lossy, d: [u8], mut c: Coder, mut coder: Coder, ro
         smooth[i].inside = small || any
         // into the planes, and the right side becomes the left one of the next square
         for y in 0u64..16 {
-            f.y.copy_from_slice((16 * row + y) * stride + 16 * i, b, AT_Y + ROW * y, 16)
+            store_row(mut f.y, (16 * row + y) * stride + 16 * i, std.simd.u8x16.load_slice(b, AT_Y + ROW * y))
             b[AT_Y + ROW * y - 1] = b[AT_Y + ROW * y + 15]
         }
         for y in 0u64..8 {
             let to = (8 * row + y) * (stride / 2) + 8 * i
-            f.u.copy_from_slice(to, b, AT_U + ROW * y, 8)
-            f.v.copy_from_slice(to, b, AT_V + ROW * y, 8)
+            f.u.put_u64_le(to, std.bytes.load_u64_le(b, AT_U + ROW * y))
+            f.v.put_u64_le(to, std.bytes.load_u64_le(b, AT_V + ROW * y))
             b[AT_U + ROW * y - 1] = b[AT_U + ROW * y + 7]
             b[AT_V + ROW * y - 1] = b[AT_V + ROW * y + 7]
         }
@@ -789,12 +805,19 @@ priv fn Lossy.read_row(mut f: Lossy, d: [u8], mut c: Coder, mut coder: Coder, ro
     true
 }
 
+@inline(always)
+priv fn store_row(mut out: [u8], at: u64, v: simd<u8, 16>) {
+    std.simd.u8x16.store_slice(v, mut out, at)
+}
+
 /// Reads all waves of a square and where each block ends. True when some place in it changes by them.
 priv fn Lossy.read_waves(f: Lossy, d: [u8], mut coder: Coder, steps: Steps, small: bool, mut above: Vec<u8>, at: u64, mut left: [u8; 9], mut w: [i16; 400], mut ends: [u8; 24]) -> bool {
+    let c = coder
     let kind: u64 = 3
     let first: u64 = 0
     if !small {
-        let n = read_block(mut coder, d, f.likely, 1, (above[at + 8] + left[8]).to_u64(), 0, steps.first, mut w, 384)
+        let near = (above[at + 8] + left[8]).to_u64()
+        let n = if c.begins(d, f.likely, 1, near, 0) { read_block(mut c, d, f.likely, 1, near, 0, steps.first, mut w, 384) } else { 0 }
         let some: u8 = if n > 0 { 1 } else { 0 }
         above[at + 8] = some
         left[8] = some
@@ -809,7 +832,8 @@ priv fn Lossy.read_waves(f: Lossy, d: [u8], mut coder: Coder, steps: Steps, smal
     }
     let any = false
     for k in 0u64..16 {
-        let n = read_block(mut coder, d, f.likely, kind, (above[at + (k & 3)] + left[k >> 2]).to_u64(), first, steps.y, mut w, 16 * k)
+        let near = (above[at + (k & 3)] + left[k >> 2]).to_u64()
+        let n = if c.begins(d, f.likely, kind, near, first) { read_block(mut c, d, f.likely, kind, near, first, steps.y, mut w, 16 * k) } else { first }
         let some: u8 = if n > first { 1 } else { 0 }
         above[at + (k & 3)] = some
         left[k >> 2] = some
@@ -819,12 +843,14 @@ priv fn Lossy.read_waves(f: Lossy, d: [u8], mut coder: Coder, steps: Steps, smal
     for k in 0u64..8 {
         let a = 4 + 2 * (k >> 2) + (k & 1)
         let l = 4 + (k >> 1)
-        let n = read_block(mut coder, d, f.likely, 2, (above[at + a] + left[l]).to_u64(), 0, steps.color, mut w, 256 + 16 * k)
+        let near = (above[at + a] + left[l]).to_u64()
+        let n = if c.begins(d, f.likely, 2, near, 0) { read_block(mut c, d, f.likely, 2, near, 0, steps.color, mut w, 256 + 16 * k) } else { 0 }
         let some: u8 = if n > 0 { 1 } else { 0 }
         above[at + a] = some
         left[l] = some
         ends[16 + k] = n.to_u8()
         any = any || n > 1 || w[256 + 16 * k] != 0
     }
+    coder = c
     any
 }

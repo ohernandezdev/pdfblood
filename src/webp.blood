@@ -105,7 +105,11 @@ pub fn read(d: [u8], h: Head) -> Option<Picture> {
     if h.lossless {
         let v = read_lossless(stream[5..], w, tall)?
         rows = v.rows
-        split(v.list.view_of(), mut p)
+        if v.colors.len() > 0 {
+            p.colors = v.colors
+        } else {
+            split(v.list.view_of(), mut p)
+        }
     } else {
         let v = read_lossy(stream, w, tall)?
         rows = v.rows
@@ -139,9 +143,17 @@ priv fn read_alpha(d: [u8], w: u64, h: u64, mut out: Vec<u8>) -> u64 {
         1 => {
             let .Some(v) = read_lossless(d[1..], w, h) else { return 0 }
             rows = v.rows
-            out = Vec.with_capacity(v.list.len())
-            for c in v.list {
-                out.push((c >> 8 & 255).to_u8())
+            // the opacity is in green
+            if v.colors.len() > 0 {
+                out = Vec.with_capacity(v.colors.len() / 3)
+                for i in 0..v.colors.len() / 3 {
+                    out.push(v.colors[3 * i + 1])
+                }
+            } else {
+                out = Vec.with_capacity(v.list.len())
+                for c in v.list {
+                    out.push((c >> 8 & 255).to_u8())
+                }
             }
         }
         _ => return 0
@@ -181,14 +193,22 @@ priv fn split(list: [u32], mut p: Picture) {
 }
 
 /// Returns the bits that the opacity of all pixels has.
+@overflow(wrap)
 priv fn split_colors(list: [u32], mut out: [u8]) -> u32 {
     let seen: u32 = 0xff
-    for i in 0..list.len() {
-        let c = list[i]
+    let k: u64 = 0
+    // four bytes for three: the next pixel writes over the last one
+    let end = list.len() - std.num.min(list.len(), 1)
+    for c in list[0..end] {
         seen &= c >> 24
-        out[3 * i] = (c >> 16 & 255).to_u8()
-        out[3 * i + 1] = (c >> 8 & 255).to_u8()
-        out[3 * i + 2] = (c & 255).to_u8()
+        std.bytes.store_u32_le_slice(mut out, k, c >> 16 & 255 | c & 0xff00 | (c & 255) << 16)
+        k += 3
+    }
+    for c in list[end..] {
+        seen &= c >> 24
+        out[k] = (c >> 16 & 255).to_u8()
+        out[k + 1] = (c >> 8 & 255).to_u8()
+        out[k + 2] = (c & 255).to_u8()
     }
     seen
 }

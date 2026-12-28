@@ -31,7 +31,7 @@ priv fn color_row(p: Planes, w: u64, y: u64, near: u64, far: u64, mut out: [u8])
     let x: u64 = 0
     let row = y * p.stride
     while x < w {
-        while x & 1 == 1 && x + 32 < w {
+        while x & 1 == 1 && x + 33 < w {
             color_32(p, row + x, near + x / 2, far + x / 2, mut out, 3 * (y * w + x))
             x += 32
         }
@@ -59,36 +59,34 @@ priv fn color_32(p: Planes, light: u64, near: u64, far: u64, mut out: [u8], to: 
     let v0 = wide(p.v, near) * 3 + wide(p.v, far)
     let v1 = wide(p.v, near + 1) * 3 + wide(p.v, far + 1)
     let y = std.simd.i16x16.load(p.y.view_of(), light)
-    let odd = pack(y & 255, u0 * 3 + u1 + 8 >> 4, v0 * 3 + v1 + 8 >> 4)
-    let even = pack(y >> 8 & 255, u1 * 3 + u0 + 8 >> 4, v1 * 3 + v0 + 8 >> 4)
+    // for the odd places and the even ones red with green above it, and then blue
+    let parts: [u8; 128] = [0u8; 128]
+    pack(y & 255, u0 * 3 + u1 + 8 >> 4, v0 * 3 + v1 + 8 >> 4, mut parts, 0)
+    pack(y >> 8 & 255, u1 * 3 + u0 + 8 >> 4, v1 * 3 + v0 + 8 >> 4, mut parts, 64)
     for i in 0u64..16 {
-        // four bytes for three: the next place writes over the last one
-        let k = to + 6 * i
-        std.bytes.store_u32_le_slice(mut out, k, odd.0[i].to_u32() | odd.1[i].to_u32() << 16)
-        std.bytes.store_u32_le_slice(mut out, k + 3, even.0[i].to_u32() | even.1[i].to_u32() << 16)
+        // eight bytes for the six of two places: the next two write over the rest
+        let v = part_of_two(parts, 2 * i) | part_of_two(parts, 64 + 2 * i) << 24
+        std.bytes.store_u64_le_slice(mut out, to + 6 * i, v)
     }
 }
 
-/// As `put_color`, with factors taken apart so that nothing leaves 16 bits: 19077 is 74 times 256 and 133. Returns red with green
-/// above it, and blue.
 @inline(always)
 @overflow(wrap)
-priv fn pack(y: simd<i16, 16>, u: simd<i16, 16>, v: simd<i16, 16>) -> ([u16; 16], [u16; 16]) {
+priv fn part_of_two(parts: [u8; 128], at: u64) -> u64 {
+    std.bytes.load_u16_le(parts, at).to_u64() | std.bytes.load_u16_le(parts, at + 32).to_u64() << 16
+}
+
+/// As `put_color`, with factors taken apart so that nothing leaves 16 bits: 19077 is 74 times 256 and 133.
+@inline(always)
+@overflow(wrap)
+priv fn pack(y: simd<i16, 16>, u: simd<i16, 16>, v: simd<i16, 16>, mut out: [u8; 128], at: u64) {
     let light = y * 74 + (y * 133 >> 8 & 255)
     let red = light - 14234 + v * 102 + (v * 37 >> 8 & 255)
     let green = light + 8708 - u * 25 - (u * 19 >> 8 & 255) - v * 52 - (v >> 5)
     // this one can pass the largest number, which is far beyond the brightest blue
     let blue = std.simd.i16x16.sat_add(light - 17685 + u * 64, u * 65 + (u * 26 >> 8 & 255))
-    let r = std.simd.i16x16.to_array(cut(red >> 6))
-    let g = std.simd.i16x16.to_array(cut(green >> 6))
-    let b = std.simd.i16x16.to_array(cut(blue >> 6))
-    let low: [u16; 16] = [0u16; 16]
-    let high: [u16; 16] = [0u16; 16]
-    for i in 0u64..16 {
-        low[i] = (r[i] & 255).to_u16() | (g[i] & 255).to_u16() << 8
-        high[i] = (b[i] & 255).to_u16()
-    }
-    (low, high)
+    std.simd.i16x16.store(cut(red >> 6) | cut(green >> 6) << 8, mut out, at)
+    std.simd.i16x16.store(cut(blue >> 6), mut out, at + 32)
 }
 
 @inline(always)

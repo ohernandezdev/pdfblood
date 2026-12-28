@@ -463,6 +463,8 @@ priv fn Flow.amount(mut b: Flow, d: [u8], code: u32) -> u64 {
 }
 
 pub struct Pixels {
+    /// Red, green and blue as bytes, when the last thing to do was to look each pixel up; `list` is empty then, and all are opaque.
+    colors: Vec<u8> = []
     /// Opacity, red, green and blue from the high byte to the low one.
     list: Vec<u32>
     /// How many rows from the top were read; the others are clear.
@@ -521,7 +523,12 @@ pub fn read_lossless(d: [u8], w: u64, h: u64) -> Option<Pixels> {
             STEP_PREDICT => undo_predict(step, rows, mut list)
             STEP_COLOR => undo_color(step, rows, mut list)
             STEP_GREEN => undo_green(mut list)
-            _ => list = undo_index(step, rows, list)
+            _ => {
+                if steps.len() == 0 && colors_of(step, rows, list) is .Some(colors) {
+                    return .Some(Pixels { colors, list: [], rows })
+                }
+                list = undo_index(step, rows, list)
+            }
         }
     }
     .Some(Pixels { list, rows })
@@ -706,20 +713,83 @@ priv fn undo_green(mut p: [u32]) {
     }
 }
 
-/// Pixels are places in a list of colours, several in one when the list is short (3.5.4).
+/// For each byte the pixels that it stands for, one after the other.
 @overflow(wrap)
-priv fn undo_index(s: Step, rows: u64, list: Vec<u32>) -> Vec<u32> {
-    let w = s.width
-    let across = up(w, s.bits)
+priv fn Step.bundles(s: Step) -> Vec<u32> {
+    let count = 1u32 << s.bits.to_u32()
     let each = 8u32 >> s.bits.to_u32()
     let mask = (1u32 << each) - 1
-    let out: Vec<u32> = Vec.with_capacity(w * rows)
-    for y in 0..rows {
-        for x in 0..w {
-            let bundle = list[y * across + (x >> s.bits)] >> 8
-            let index = bundle >> ((x & (1u64 << s.bits) - 1).to_u32() * each) & mask
-            out.push(s.data[index.to_u64()])
+    let out: Vec<u32> = Vec.with_capacity(256 * count.to_u64())
+    for v in 0u32..256 {
+        for k in 0u32..count {
+            out.push(s.data[(v >> (k * each) & mask).to_u64()])
         }
     }
     out
 }
+
+/// The same as `undo_index` with red, green and blue as bytes. None when some pixel is not opaque.
+@overflow(wrap)
+priv fn colors_of(s: Step, rows: u64, list: Vec<u32>) -> Option<Vec<u8>> {
+    let w = s.width
+    let across = up(w, s.bits)
+    let count = 1u64 << s.bits
+    let table = s.bundles()
+    for i in 0..table.len() {
+        let c = table[i]
+        table[i] = c >> 16 & 255 | c & 0xff00 | (c & 255) << 16 | c & 0xff000000
+    }
+    // four bytes for three: the next pixel writes over the last one
+    let out: Vec<u8> = Vec.filled(3 * w * rows + 1, 0)
+    let seen: u32 = 0xffffffff
+    for y in 0..rows {
+        let k = 3 * w * y
+        let left = w
+        for v in list.view_of()[y * across..(y + 1) * across] {
+            let at = (v >> 8 & 255).to_u64() << s.bits
+            for c in table.view_of()[at..at + std.num.min(count, left)] {
+                seen &= c
+                out.put_u32_le(k, c)
+                k += 3
+            }
+            left -= std.num.min(count, left)
+        }
+    }
+    out.truncate(3 * w * rows)
+    if seen >> 24 == 0xff { .Some(out) } else { .None }
+}
+
+/// Pixels are places in a list of colours, several in one when the list is short (3.5.4).
+@overflow(wrap)
+priv fn undo_index(s: Step, rows: u64, list: Vec<u32>) -> Vec<u32> {
+    let w = s.width
+    let out: Vec<u32> = Vec.with_capacity(w * rows)
+    if s.bits == 0 {
+        for v in list {
+            out.push(s.data[(v >> 8 & 255).to_u64()])
+        }
+        return out
+    }
+    let across = up(w, s.bits)
+    let count = 1u64 << s.bits
+    let bundles = s.bundles()
+    let table: [u32] = bundles.view_of()
+    let whole = w >> s.bits
+    for y in 0..rows {
+        let row = list.view_of()[y * across..(y + 1) * across]
+        for v in row[0..whole] {
+            let at = (v >> 8 & 255).to_u64() << s.bits
+            for c in table[at..at + count] {
+                out.push(c)
+            }
+        }
+        if whole < across {
+            let at = (row[whole] >> 8 & 255).to_u64() << s.bits
+            for c in table[at..at + w - (whole << s.bits)] {
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+
