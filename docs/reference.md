@@ -93,7 +93,9 @@ Commands, output and exit statuses are the same as on the other systems, to the 
   `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. Even then its `>` writes UTF-16; `cmd` writes the bytes as they are.
 - The commands that pdfblood offers give the same in `cmd`, PowerShell and the bash of Git. No command is given for a name with
   `%`, `$`, `!`, a backtick or typographic double quotes, which some of these take for their own.
-- After Ctrl+C the status is that of Windows, 0xC000013A.
+- A new file cannot have a name that Windows does not take (`a:b.pdf`, `con.pdf`, one that ends with a dot), and one that another
+  program has open is not replaced: both are said, and nothing is written.
+- After Ctrl+C the status is that of Windows, 0xC000013A. A file that was being written is removed.
 
 ## read
 

@@ -11,6 +11,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
+from processes import may_link  # noqa: E402
 
 WORK = ROOT / "build" / "images"
 failures: list[str] = []
@@ -217,11 +218,12 @@ def refusals() -> None:
     target = folder / "outside"
     target.write_text("mine")
     (folder / "out/p001-01.png").unlink()
-    (folder / "out/p001-01.png").symlink_to(folder / "elsewhere")
-    linked = subprocess.run(call, capture_output=True, text=True)
-    check("a link that leads out of the directory", (linked.returncode, (folder / "elsewhere").exists()), (1, False))
-    # the compiler refuses a package with links in it
-    (folder / "out/p001-01.png").unlink()
+    if may_link(folder):
+        (folder / "out/p001-01.png").symlink_to(folder / "elsewhere")
+        linked = subprocess.run(call, capture_output=True, text=True)
+        check("a link that leads out of the directory", (linked.returncode, (folder / "elsewhere").exists()), (1, False))
+        # the compiler refuses a package with links in it
+        (folder / "out/p001-01.png").unlink()
     check("no directory given", subprocess.run([BIN, "images", str(source)], capture_output=True).returncode, 2)
     many = subprocess.run([BIN, "images", str(source), str(source), "-o", str(folder / "many")], capture_output=True, text=True)
     check("the names of several files", (many.returncode, sorted(os.listdir(folder / "many"))), (0, ["in-2-p001-01.png", "in-p001-01.png"]))

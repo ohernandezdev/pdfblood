@@ -19,7 +19,8 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cli_test
 from cli_test import check, document, text_page
-from processes import BIN, kernel32, measured, processes, second_process
+from pdf_reader import Pdf
+from processes import BIN, end, interrupt, kernel32, measured, processes, second_process
 
 ONE = document([text_page(b"the text of one page")])
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD_")}
@@ -201,6 +202,96 @@ def many(home: pathlib.Path) -> None:
     check("a long list", code == 4 and len(lines) == count and json.loads(lines[-1])["file"].endswith(f"{count - 1:05d}.pdf") and "internal_error" not in out + err, (code, len(lines), err[:300]))
 
 
+def left(folder: pathlib.Path) -> list[str]:
+    return [f for f in os.listdir(long(folder)) if f.startswith(".pdfblood")]
+
+
+def writing(home: pathlib.Path) -> None:
+    """New files: names that Windows refuses, long paths, files that others have open, and several runs at a time."""
+    folder = home / "writing"
+    folder.mkdir()
+    (folder / "in.pdf").write_bytes(document([text_page(b"one"), text_page(b"two")]))
+    turn = ["rotate", "in.pdf", "--by", "90", "-o"]
+
+    for name in ("a:b.pdf", "a?.pdf", "a*.pdf", "a|b.pdf", 'a"b.pdf', "<a>.pdf", "dot.pdf.", "blank ", "CON", "con.pdf", "Aux.pdf", "COM1.pdf", "lpt9", "nul.pdf", "sub\\prn.txt"):
+        code, _, err = call([*turn, name], folder, 10)
+        check(f"refused name {name!r}", code == 2 and "on Windows" in err and "\n" in err, (code, err))
+        for command in (["split", "in.pdf", "-o", name], ["images", "in.pdf", "-o", name]):
+            code, _, err = call(command, folder, 10)
+            check(f"refused folder {name!r} {command[0]}", code == 2 and "on Windows" in err, (code, err))
+    check("NUL takes everything", call([*turn, "NUL"], folder, 10)[0] == 0, call([*turn, "NUL"], folder, 10))
+    check("nothing was made", os.listdir(folder) == ["in.pdf"], os.listdir(folder))
+    code, _, err = call([*turn, "IN.PDF", "--force"], folder)
+    check("the input by another case", code == 2 and "also an input" in err, (code, err))
+
+    # places for new files
+    for place in ("out.pdf", ".\\o2.pdf", "./o3.pdf", str(folder / "o4.pdf"), long(folder / "o5.pdf"), f"{str(folder)[:2]}o6.pdf", "two words \u00e9 \u6f22.pdf"):
+        code, out, err = call([*turn, place], folder)
+        check(f"output {place!r}", code == 0 and out.startswith(place + ": 2 pages") and err == "", (code, out, err))
+    check("all of them are there", len([f for f in os.listdir(folder) if f.endswith(".pdf")]) == 8, os.listdir(folder))
+    deep = folder
+    while len(str(deep)) < 400:
+        deep = deep / ("w" * 60)
+    os.makedirs(long(deep))
+    inner = str(deep.relative_to(folder))
+    for place in (str(deep / "a.pdf"), inner + "\\b.pdf", inner.replace("\\", "/") + "/c.pdf"):
+        check("output with a long path", call([*turn, place], folder)[0] == 0, call([*turn, place], folder))
+    check("a new folder with a long path", call(["split", "in.pdf", "-o", inner + "\\parts"], folder)[0] == 0 and sorted(os.listdir(long(deep / "parts"))) == ["in-1.pdf", "in-2.pdf"], os.listdir(long(deep)))
+    check("they are whole", all(len(Pdf(pathlib.Path(long(deep / f)).read_bytes()).pages) == n for f, n in (("a.pdf", 2), ("b.pdf", 2), ("c.pdf", 2), ("parts/in-1.pdf".replace("/", "\\"), 1))) and not left(deep), os.listdir(long(deep)))
+    code, out, err = call(["merge", "in.pdf", inner + "\\?.pdf", "-o", "all.pdf"], folder)
+    check("merge takes a pattern", code == 0 and "8 pages" in out, (code, out, err))
+    code, _, err = call(["split", "o?.pdf", "-o", "x"], folder)
+    check("split takes no pattern for several", code == 2 and "several have a name like this" in err, (code, err))
+
+    # a file that another program has open
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    for share, may in ((0, False), (1, False), (3, False), (7, True)):
+        (folder / "held.pdf").write_bytes(b"mine")
+        handle = kernel32.CreateFileW(str(folder / "held.pdf"), ctypes.c_uint32(0x80000000), share, None, 3, 0, None)
+        code, _, err = call([*turn, "held.pdf", "--force"], folder)
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        now = (folder / "held.pdf").read_bytes()
+        check(f"output open elsewhere, shared {share}", (code == 0 and now[:5] == b"%PDF-") if may else (code == 1 and "another program has it open" in err and now == b"mine"), (code, err, now[:10]))
+        check("and nothing is left over", not left(folder), left(folder))
+    os.chmod(folder / "held.pdf", 0o444)
+    code, _, err = call([*turn, "held.pdf", "--force"], folder)
+    check("a file for reading only", (code == 0) == (len((folder / "held.pdf").read_bytes()) > 4) and code in (0, 1) and not left(folder), (code, err))
+    os.chmod(folder / "held.pdf", 0o666)
+
+    # several at once: without --force one of them makes the file, with it all do, or say why not
+    for more in ([], ["--force"]):
+        runs = [subprocess.Popen([BIN, *turn, "same.pdf", *more], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CLEAN) for _ in range(12)]
+        ended = [(p.communicate(timeout=60)[1].decode(), p.returncode) for p in runs]
+        good = [code for _, code in ended].count(0)
+        check(f"twelve at once {more}", good == 1 if not more else good >= 1, ended)
+        check(f"and what the others say {more}", all(code == 0 or (code == 1 and ("exists" in err or "another program" in err)) for err, code in ended), ended)
+        check(f"one whole file {more}", len(Pdf((folder / "same.pdf").read_bytes()).pages) == 2 and not left(folder), left(folder))
+        print(f"twelve runs onto one file {more}: {good} wrote it")
+
+    # whoever is ended, and however, the half-made file goes
+    heavy = cli_test.stream(os.urandom(30_000_000).replace(b"endstream", b""), b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray ")
+    (folder / "heavy.pdf").write_bytes(cli_test.pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", cli_test.stream(b"/I Do"), heavy]))
+    seen = 0
+    for who in ("first", "second", "second by a fault", "keyboard"):
+        for _ in range(4):
+            p = subprocess.Popen([BIN, "merge", *["heavy.pdf"] * 12, "-o", "ended.pdf", "--force"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CLEAN, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            until = time.time() + 10
+            while not left(folder) and p.poll() is None and time.time() < until:
+                time.sleep(0.001)
+            second = second_process(p.pid, 0)
+            if left(folder) and second:
+                seen += 1
+                interrupt(p) if who == "keyboard" else end(p.pid if who == "first" else second, by_fault="fault" in who)
+            err = p.communicate(timeout=30)[1].decode()
+            until = time.time() + 3
+            while (left(folder) or second in processes()) and time.time() < until:
+                time.sleep(0.01)
+            check(f"{who} ended: nothing is left", not left(folder) and second not in processes(), (left(folder), second))
+            check(f"{who} ended: the status", p.returncode == 0 or ("internal_error" in err and p.returncode == 7 if who.startswith("second") else p.returncode in (1, 0xC000013A)), (p.returncode, err))
+    print(f"ended while writing: {seen} of 16")
+    check("some were ended while writing", seen >= 8, seen)
+
+
 def memory(home: pathlib.Path) -> None:
     """The ceiling holds, counted by the system and with all that belongs to the program."""
     import zlib
@@ -282,7 +373,7 @@ def shells(home: pathlib.Path) -> None:
 
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "memory": memory, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()

@@ -7,16 +7,14 @@ import json
 import os
 import pathlib
 import shutil
-import signal
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Pdf, Ref  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, end, interrupt, may_link  # noqa: E402
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN = str(ROOT / "pdfblood")
 WORK = ROOT / "build" / "edit"
 failures = []
 
@@ -303,11 +301,13 @@ def test_resources():
 def test_refusals():
     book(2).write("in.pdf")
     before = (WORK / "in.pdf").read_bytes()
-    os.symlink("in.pdf", WORK / "link.pdf")
+    links = may_link(WORK)
+    if links:
+        os.symlink("in.pdf", WORK / "link.pdf")
+        os.symlink("nowhere.pdf", WORK / "dead.pdf")
     os.link(WORK / "in.pdf", WORK / "hard.pdf")
-    os.symlink("nowhere.pdf", WORK / "dead.pdf")
     (WORK / "sub").mkdir()
-    for place in ("in.pdf", "link.pdf", "hard.pdf", "sub/../in.pdf", WORK / "in.pdf"):
+    for place in ("in.pdf", *(["link.pdf"] if links else []), "hard.pdf", "sub/../in.pdf", WORK / "in.pdf"):
         r = run("rotate", "in.pdf", "--by", "90", "-o", place, "--force")
         check(f"output is the input: {place}", r.returncode == 2 and b"also an input" in r.stderr, r.stderr)
     check("the input stays", (WORK / "in.pdf").read_bytes() == before)
@@ -316,13 +316,14 @@ def test_refusals():
     check("an output that exists", r.returncode == 1 and b"output_exists" in r.stderr and b"--force" in r.stderr and (WORK / "there.pdf").read_bytes() == b"mine", r.stderr)
     good("--force", run("rotate", "in.pdf", "--by", "90", "-o", "there.pdf", "--force"))
     check("--force", (WORK / "there.pdf").read_bytes()[:5] == b"%PDF-")
-    os.chmod(WORK / "there.pdf", 0o600)
-    os.symlink("there.pdf", WORK / "to-there.pdf")
-    good("through a link", run("rotate", "in.pdf", "--by", "90", "-o", "to-there.pdf", "--force"))
-    check("a link stays a link, and permissions stay", os.path.islink(WORK / "to-there.pdf") and (WORK / "there.pdf").stat().st_mode & 0o777 == 0o600)
+    if links:
+        os.chmod(WORK / "there.pdf", 0o600)
+        os.symlink("there.pdf", WORK / "to-there.pdf")
+        good("through a link", run("rotate", "in.pdf", "--by", "90", "-o", "to-there.pdf", "--force"))
+        check("a link stays a link, and permissions stay", os.path.islink(WORK / "to-there.pdf") and (WINDOWS or (WORK / "there.pdf").stat().st_mode & 0o777 == 0o600))
     (WORK / "garbage.pdf").write_bytes(b"this is no PDF at all")
     cases = [
-        (["rotate", "in.pdf", "--by", "90", "-o", "dead.pdf"], 1, "leads nowhere"),
+        *([(["rotate", "in.pdf", "--by", "90", "-o", "dead.pdf"], 1, "leads nowhere")] if links else []),
         (["rotate", "in.pdf", "--by", "90", "-o", "sub"], 2, "is a directory"),
         (["rotate", "in.pdf", "--by", "90", "-o", "no/such/o.pdf"], 1, "no such directory"),
         (["rotate", "in.pdf", "--by", "45", "-o", "o.pdf"], 2, "90, 180 or 270"),
@@ -353,8 +354,9 @@ def test_refusals():
     check("standard input and output", len(Pdf(r.stdout).pages) == 2)
     j = json.loads(run("rotate", "in.pdf", "--by", "90", "-o", "j.pdf", "--json").stdout)
     check("--json", j == {"output": "j.pdf", "pages": 2, "bytes": (WORK / "j.pdf").stat().st_size, "notes": []}, j)
-    r = run("rotate", "in.pdf", "--by", "90", "-o", "/dev/full", "--force")
-    check("a full disk", r.returncode == 1 and b"disk is full" in r.stderr, (r.returncode, r.stderr))
+    if os.path.exists("/dev/full"):
+        r = run("rotate", "in.pdf", "--by", "90", "-o", "/dev/full", "--force")
+        check("a full disk", r.returncode == 1 and b"disk is full" in r.stderr, (r.returncode, r.stderr))
 
 
 def test_damage():
@@ -516,15 +518,20 @@ def test_killed():
     m = book(1)
     m.add("x1", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", os.urandom(30_000_000).replace(b"endstream", b""))
     m.write("heavy.pdf")
-    for sign in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
-        for wait in (0.004, 0.012):
-            p = subprocess.Popen([BIN, "merge", "heavy.pdf", *["heavy.pdf"] * 3, "-o", "killed.pdf", "--force"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for how, ends in (("ended", lambda p: p.terminate()), ("interrupted", interrupt), ("killed", lambda p: end(p.pid))):
+        # there a process takes longer to start
+        for wait in (0.015, 0.03, 0.06, 0.12) if WINDOWS else (0.004, 0.012):
+            p = subprocess.Popen([BIN, "merge", "heavy.pdf", *["heavy.pdf"] * 3, "-o", "killed.pdf", "--force"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
             time.sleep(wait)
-            p.send_signal(sign)
+            try:
+                ends(p)
+            except (ProcessLookupError, PermissionError):
+                pass  # it was done already
             p.wait()
-            time.sleep(0.1)
+            time.sleep(0.3 if WINDOWS else 0.1)
             left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
-            check(f"killed by {sign.name}", not left, left)
+            check(f"{how} after {wait} s", not left, left)
             if (WORK / "killed.pdf").exists():
                 out("killed.pdf")
                 os.remove(WORK / "killed.pdf")
