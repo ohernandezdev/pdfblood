@@ -25,6 +25,7 @@ pub struct Filler {
     given: Option<GivenFont> = Option.None
     /// By the object of a widget: what is drawn for it now, and the state it is in.
     drawn: Map<u32, Drawing> = []
+    drawn_off: Map<u32, Drawing> = []
     states: Map<u32, Vec<u8>> = []
     /// Fields whose value is longer than what their box shows; those that scripts would have formatted; new values.
     clipped: Vec<str> = []
@@ -181,8 +182,8 @@ priv fn Filler.set_switch(mut l: Filler, mut doc: Document, f: FormField, given:
         if own.num == 0 {
             continue
         }
-        if own.states.len() == 0 {
-            l.draw_switch(mut doc, f, own, if f.kind == FIELD_CHECKBOX { "Yes" } else { "$i" })
+        if own.undrawn {
+            l.draw_switch(mut doc, f, own, state_name(f, i))
         }
         let value: Vec<u8> = []
         put_name(mut value, state.view_of())
@@ -197,8 +198,17 @@ priv fn Filler.set_switch(mut l: Filler, mut doc: Document, f: FormField, given:
     .None
 }
 
+/// What the state that switches place `i` of a field on is called.
+priv fn state_name(f: FormField, i: u64) -> str {
+    let own = f.widgets[i]
+    if own.states.len() > 0 { name_text(own.states[0].view_of()) } else if f.kind == FIELD_CHECKBOX { "Yes" } else { "$i" }
+}
+
 /// Draws both states of a check box or radio button that has no appearance.
 priv fn Filler.draw_switch(mut l: Filler, mut doc: Document, f: FormField, own: Widget, name: str) {
+    if own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
+        return
+    }
     let d = read_dress(mut doc, own, f.look)
     let body: Vec<u8> = []
     put(mut body, "<</N<<")
@@ -211,6 +221,7 @@ priv fn Filler.draw_switch(mut l: Filler, mut doc: Document, f: FormField, own: 
             l.drawn.insert(own.num, Drawing { num, width: d.width, height: d.height, turn: d.turn })
         } else {
             put(mut entries, "/Resources<<>>")
+            l.drawn_off.insert(own.num, Drawing { num, width: d.width, height: d.height, turn: d.turn })
         }
         l.w.add_stream(num, entries.view_of(), draw_mark(d, on, f.kind == FIELD_RADIO).view_of())
         put_name(mut body, std.bytes.of_str(if on { name } else { "Off" }).view_of())
@@ -623,12 +634,26 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
     if form.anew || l.flatten {
         // viewers would draw these themselves, each in its own way
         for f in form.fields {
-            if f.kind != FIELD_TEXT && f.kind != FIELD_COMBO || f.values.len() == 0 || f.values[0].len() == 0 || l.touched.contains(f.name) {
+            if f.kind == FIELD_BUTTON || f.kind == FIELD_SIGNATURE || f.kind == FIELD_OTHER || l.touched.contains(f.name) {
                 continue
             }
-            let text = f.values[0].clone()
+            if f.kind == FIELD_CHECKBOX || f.kind == FIELD_RADIO {
+                l.draw_missing_switches(mut doc, f)
+                continue
+            }
+            let blank = f.values.len() == 0 || f.values[0].len() == 0
+            let bare = f.widgets.all { w => doc.objs.dict_len(doc.objs.lookup(w.dict, "MK")) == 0 && doc.objs.node(doc.objs.lookup(w.dict, "MK")).kind != .Ref }
+            if blank && bare {
+                // there is nothing to see of it
+                continue
+            }
+            if f.kind == FIELD_LIST {
+                left = l.draw_missing_list(mut doc, form, f) || left
+                continue
+            }
+            let text = if blank { "" } else { f.values[0].clone() }
             for o in f.options {
-                if f.kind == FIELD_COMBO && o.0 == f.values[0] {
+                if f.kind == FIELD_COMBO && !blank && o.0 == f.values[0] {
                     text = o.1.clone()
                     break
                 }
@@ -654,6 +679,50 @@ pub fn Filler.close(mut l: Filler, mut doc: Document, form: Form, tree: PageTree
         // rights that a program was given hang on the bytes of the file
         l.c.set(doc.catalog_number(), "Perms", [])
     }
+}
+
+/// Draws the places of a field that is on or off and shows neither.
+priv fn Filler.draw_missing_switches(mut l: Filler, mut doc: Document, f: FormField) {
+    let value = if f.values.len() > 0 { f.values[0].clone() } else { "Off" }
+    for i in 0..f.widgets.len() {
+        let own = f.widgets[i]
+        if !own.undrawn || own.num == 0 {
+            continue
+        }
+        let name = state_name(f, i)
+        l.draw_switch(mut doc, f, own, name)
+        let state: Vec<u8> = []
+        put_name(mut state, std.bytes.of_str(if name == value { name } else { "Off" }).view_of())
+        l.c.set(own.num, "AS", state.view_of())
+        l.states.insert(own.num, std.bytes.of_str(if name == value { name } else { "Off" }))
+    }
+}
+
+/// Draws the places of a list that show nothing. True when no font has all of its options.
+priv fn Filler.draw_missing_list(mut l: Filler, mut doc: Document, form: Form, f: FormField) -> bool {
+    let every: str = ""
+    let places: Vec<u64> = []
+    for i in 0..f.options.len() {
+        every.push(f.options[i].1)
+        if f.values.contains(f.options[i].0) {
+            places.push(i)
+        }
+    }
+    for own in f.widgets {
+        if own.num == 0 || appearance_of(mut doc, own.dict) != 0 || own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
+            continue
+        }
+        let d = read_dress(mut doc, own, f.look)
+        match l.font_for(mut doc, form, own, d, every) {
+            .Err(_) => return true
+            .Ok(k) => if l.fonts[k].1 is .Some(font) {
+                let made = draw_list(d, font, f.options, places, f.side)
+                let num = font.num
+                l.add_drawing(own, d, num, made.0)
+            }
+        }
+    }
+    false
 }
 
 /// The dictionary of the form without what no longer holds: the same values in XML, and the wish that viewers draw them.
@@ -695,11 +764,17 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
         let content: Vec<u8> = []
         let names: Vec<(str, u32)> = []
         let any = false
+        // what stays an annotation is shown over the page, so what lies on top of that has to be one too
+        let below: Vec<Box4> = []
         for i in 0..count {
             let h = doc.objs.item(list, i)
             let note = doc.resolve(h)
             if !doc.objs.is_name(doc.get(note, "Subtype"), "Widget") {
                 l.c.value(mut l.w, mut doc, h, mut kept)
+                let sides = doc.get(note, "Rect")
+                if doc.objs.lookup(note, "AP") != 0 && below.len() < 1000 && rectangle(mut doc, sides) is .Some(b) {
+                    below.push(b)
+                }
                 continue
             }
             any = true
@@ -715,6 +790,18 @@ priv fn Filler.flatten_pages(mut l: Filler, mut doc: Document, form: Form, tree:
                 continue
             }
             let .Some(found) = l.shown_now(mut doc, note, num, rect) else { continue }
+            let covered = below.any { b => b.x0 < rect.x1 && b.x1 > rect.x0 && b.y0 < rect.y1 && b.y1 > rect.y0 }
+            if covered {
+                // a stamp that cannot be moved
+                put(mut kept, "<</Type/Annot/Subtype/Stamp/F 196/Rect[")
+                for v in [rect.x0, rect.y0, rect.x1, rect.y1] {
+                    put_length(mut kept, v)
+                }
+                put(mut kept, "]/AP<</N")
+                put_ref(mut kept, found.0)
+                put(mut kept, ">>>>")
+                continue
+            }
             let name: str = "PbF${names.len()}"
             put(mut content, "q ")
             let m = found.1
@@ -800,10 +887,7 @@ priv fn Filler.add_names(mut l: Filler, mut doc: Document, page: PageRef, names:
 priv fn Filler.shown_now(mut l: Filler, mut doc: Document, note: u32, num: u32, rect: Box4) -> Option<(u32, Matrix)> {
     let state = l.states.lookup(num)
     let on = if state is .Some(s) { !same_bytes(s.view_of(), "Off") } else { true }
-    if l.drawn.lookup(num) is .Some(d) {
-        if !on {
-            return .None
-        }
+    if (if on { l.drawn.lookup(num) } else { l.drawn_off.lookup(num) }) is .Some(d) {
         let m = if d.turn == 90 {
             Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: d.height, f: 0.0 }
         } else if d.turn == 180 {
