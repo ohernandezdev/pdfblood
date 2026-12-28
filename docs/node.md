@@ -561,7 +561,51 @@ invoice.pdf 1001 characters
 On Linux (any distribution, x86-64 and arm64), macOS 15 on Apple silicon, and Windows on x86-64, wherever a program can be started. npm installs the
 program for the computer as a package of its own, `pdfblood-linux-x64` for instance. What packs your code for somewhere else has to take that along.
 
-WHERE
+**Next.js.** Nothing to set for `next dev` and `next start`. With `output: 'standalone'`, and on hosts that pack the server themselves such as Vercel,
+name the program in `next.config.mjs`:
+
+<!-- see: scripts/package_test_places.sh -->
+```js
+export default {
+  outputFileTracingIncludes: { '/**': ['./node_modules/pdfblood-*/**'] }
+}
+```
+
+With pnpm also `pnpm add --save-optional pdfblood-linux-x64`, so that the program stands there. Call pdfblood in route handlers, server actions and
+server components. A route with `runtime = 'edge'` cannot start programs, and pdfblood says so.
+
+**AWS Lambda.** Works on both processors and with the read-only disk. Install for the processor of the function, whatever computer you are on:
+
+```sh
+npm install --os linux --cpu arm64 pdfblood     # or x64
+```
+
+Pack `node_modules` with a tool that keeps the executable bit, such as `zip` on Linux and macOS, and give the function 512 MB or more. An API Gateway
+wants the PDF as `{ isBase64Encoded: true, body: pdf.toString('base64') }`. Lambda has no fonts: ship yours beside the page.
+
+**Docker.** Any image with Node.js, `node:22-alpine` too, as any user, also with `--read-only --tmpfs /tmp`. Run `npm ci` inside the image, or the
+program is that of your computer.
+
+**esbuild and other bundlers.** Leave the package out of the bundle (`--external:pdfblood`) and take `node_modules` along. Or bundle it and copy the program beside the
+bundle, where it is found:
+
+```sh
+esbuild server.mjs --bundle --platform=node --format=esm --outfile=dist/server.mjs
+cp node_modules/pdfblood-linux-x64/pdfblood dist/
+```
+
+**Electron.** In the main process. Programs cannot be started from inside the `app.asar`: with electron-builder, set `asarUnpack: '**/pdfblood-*/**'`.
+
+**Bun** works as Node.js does. **Deno** too, with `import { open } from 'npm:pdfblood'` and the permissions
+`--allow-run --allow-read --allow-env`, and `--allow-write` where a [temporary folder](#how-it-works) is needed.
+
+**Not in browsers, Cloudflare Workers and other edge runtimes**: they cannot start programs. The import works there, and every call is rejected with the code
+`cannot_start`.
+
+| `error.code` | |
+|---|---|
+| `missing_program` | the package with the program was not installed or not taken along; the message says what to do |
+| `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission |
 
 ## How it works
 

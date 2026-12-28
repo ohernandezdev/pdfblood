@@ -43,11 +43,13 @@ module.exports = (node) => {
     return known
   }
 
-  /** @param {unknown} cause */
-  function cannotStart (cause) {
+  /** @param {string} program @param {unknown} cause */
+  function cannotStart (program, cause) {
     const why = cause instanceof Error ? cause.message : String(cause)
     const code = /** @type {{ code?: unknown }} */ (cause)?.code
-    const hint = code === 'EACCES' ? ': it has to be executable (chmod +x), on a disk that allows programs' : ''
+    const hint = code === 'EACCES'
+      ? ': it has to be executable (chmod +x), on a disk that allows programs'
+      : code === 'ENOENT' && program.includes('.asar.unpacked') ? ": it is inside the archive of Electron, and has to stay outside (asarUnpack: '**/pdfblood-*/**')" : ''
     return new PdfbloodError(`the pdfblood program cannot be started${hint} (${why})`, 'cannot_start', null, { cause })
   }
 
@@ -90,7 +92,7 @@ module.exports = (node) => {
       try {
         this.child = childProcess.spawn(program, args, { stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
       } catch (cause) {
-        throw cannotStart(cause)
+        throw cannotStart(program, cause)
       }
       const { child } = this
       if (working.size === 0) process.on('exit', leave)
@@ -99,7 +101,7 @@ module.exports = (node) => {
       child.on('error', (cause) => {
         // also a signal that could not be sent; then it is running all the same
         if (child.pid !== undefined) return
-        this.failure = cannotStart(cause)
+        this.failure = cannotStart(program, cause)
         this.over()
       })
       child.on('close', (status, signal) => {
