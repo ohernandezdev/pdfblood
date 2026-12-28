@@ -1076,7 +1076,8 @@ def test_files():
         r = subprocess.run([BIN, "rotate", "a.pdf", "--by", "90", "-o", os.fsdecode(name), "--json"], cwd=WORK, capture_output=True)
         j = json.loads(r.stdout)
         check(f"--json gives the real name: {name!r}", os.path.exists(WORK / j["output"]) and "output_hex" not in j, r.stdout)
-    if not WINDOWS:
+    # macOS has no names that are not UTF-8: its file system refuses them
+    if sys.platform not in ("win32", "darwin"):
         r = subprocess.run([BIN, b"rotate", b"a.pdf", b"--by", b"90", b"-o", b"latin\xf1.pdf", b"--json"], cwd=WORK, capture_output=True)
         check("a name that is not UTF-8", bytes.fromhex(json.loads(r.stdout)["output_hex"]) == b"latin\xf1.pdf", r.stdout)
     for command, word in (("merge", b"--pages"), ("split", b"--every"), ("rotate", b"--by"), ("pages", b"--keep"), ("form", b"--set")):
