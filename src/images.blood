@@ -134,25 +134,25 @@ priv fn list_pictures(g: Gallery, stem: str, pages: u64) -> Vec<Listed> {
 /// What tells two pictures apart: the bytes of their data and all entries that say how to read them. Many files hold the
 /// same picture again for every page.
 priv fn fingerprint(r: Recipe) -> (u64, u64) {
-    let h = std.hash.Blake3.new()
+    let h: Vec<u8> = []
     mix_recipe(r, mut h)
-    let sum = h.finish()
+    let sum = std.crypto.sha256(h.view_of())
     (be(sum, 0, 8), be(sum, 8, 8))
 }
 
-priv fn mix_number(mut h: std.hash.Blake3, v: u64) {
-    h.update([(v & 255).to_u8(), (v >> 8 & 255).to_u8(), (v >> 16 & 255).to_u8(), (v >> 24 & 255).to_u8(), (v >> 32 & 255).to_u8(), (v >> 40 & 255).to_u8(), (v >> 48 & 255).to_u8(), (v >> 56).to_u8()])
+priv fn mix_number(mut h: Vec<u8>, v: u64) {
+    h.push_bytes([(v & 255).to_u8(), (v >> 8 & 255).to_u8(), (v >> 16 & 255).to_u8(), (v >> 24 & 255).to_u8(), (v >> 32 & 255).to_u8(), (v >> 40 & 255).to_u8(), (v >> 48 & 255).to_u8(), (v >> 56).to_u8()])
 }
 
-priv fn mix_space(s: Space, mut h: std.hash.Blake3) {
+priv fn mix_space(s: Space, mut h: Vec<u8>) {
     for v in [s.family.to_u64(), s.parts, s.table.len(), s.profile.len(), s.ink.len()] {
         mix_number(mut h, v)
     }
     for v in s.ranges {
         mix_number(mut h, v.to_bits())
     }
-    h.update(s.table.view_of())
-    h.update(s.profile.view_of())
+    h.push_bytes(std.crypto.sha256(s.table.view_of()))
+    h.push_bytes(std.crypto.sha256(s.profile.view_of()))
     for f in s.ink {
         mix_function(f, mut h)
     }
@@ -161,7 +161,7 @@ priv fn mix_space(s: Space, mut h: std.hash.Blake3) {
     }
 }
 
-priv fn mix_function(f: Function, mut h: std.hash.Blake3) {
+priv fn mix_function(f: Function, mut h: Vec<u8>) {
     for v in [f.kind.to_u64(), f.inputs, f.outputs, f.power.to_bits(), f.values.len(), f.code.len(), f.parts.len()] {
         mix_number(mut h, v)
     }
@@ -186,7 +186,7 @@ priv fn mix_function(f: Function, mut h: std.hash.Blake3) {
     }
 }
 
-priv fn mix_recipe(r: Recipe, mut h: std.hash.Blake3) {
+priv fn mix_recipe(r: Recipe, mut h: Vec<u8>) {
     let paint = r.paint[0].to_u64() << 16 | r.paint[1].to_u64() << 8 | r.paint[2].to_u64()
     let flags = (if r.stencil { 1 } else { 0 }) | (if r.fax.black_is_one { 2 } else { 0 }) | (if r.fax.byte_align { 4 } else { 0 }) | (if r.fax.marked { 8 } else { 0 }) | (if r.cut { 16 } else { 0 })
     for v in [r.width, r.height, r.bits, flags, paint, r.codec.to_u64(), r.fax.k.to_u64(), r.fax.columns, (r.transform ?? -1).to_u64(), r.decode.len(), r.keys.len(), r.matte.len(), r.mask.len(), r.steps.len(), r.data.len(), r.globals.len(), r.in_data.to_u64()] {
@@ -206,8 +206,8 @@ priv fn mix_recipe(r: Recipe, mut h: std.hash.Blake3) {
     for v in r.keys {
         mix_number(mut h, v)
     }
-    h.update(r.data.view_of())
-    h.update(r.globals.view_of())
+    h.push_bytes(std.crypto.sha256(r.data.view_of()))
+    h.push_bytes(std.crypto.sha256(r.globals.view_of()))
     if r.space is .Some(s) {
         mix_space(s, mut h)
     }

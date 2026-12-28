@@ -126,48 +126,54 @@ pub enum Given {
     Nothing,
 }
 
-priv fn given_of(v: std.json.Value) -> Option<Given> {
-    if v.is_null() {
-        return .Some(.Nothing)
-    }
-    if v.as_bool() is .Some(b) {
-        return .Some(.Switch(b))
-    }
-    if v.as_str() is .Some(s) {
-        return .Some(.Words(s))
-    }
-    if v.is_number() {
-        // as it is written
-        return .Some(.Words(v.encode()))
-    }
-    if v.is_array() {
-        let out: Vec<str> = []
-        for i in 0..v.len() {
-            let .Some(one) = v.at_view(i) else { return .None }
-            if one.as_str() is .Some(s) {
-                out.push(s)
-            } else if one.is_number() {
-                out.push(one.encode())
-            } else {
-                return .None
+priv fn given_of(v: Json) -> Option<Given> {
+    match v {
+        .Null => .Some(.Nothing)
+        .Flag(b) => .Some(.Switch(b))
+        .Text(s) => .Some(.Words(s.clone()))
+        .Number(s) => .Some(.Words(s.clone()))
+        .List(list) => {
+            let out: Vec<str> = []
+            for one in list {
+                match one {
+                    .Text(s) => out.push(s.clone())
+                    .Number(s) => out.push(s.clone())
+                    _ => return .None
+                }
             }
+            .Some(.Several(out))
         }
-        return .Some(.Several(out))
+        .Object(_) => .None
+    }
+}
+
+/// The last value of that name.
+priv fn json_entry(list: Vec<(str, Json)>, name: str) -> Option<Json> {
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        if list[i].0 == name {
+            return .Some(list[i].1.clone())
+        }
     }
     .None
+}
+
+priv fn no_value(name: str) -> PdfError {
+    form_error("the value of ${told(name)} is neither text, a number, true, false nor a list of these")
 }
 
 /// Values from JSON: an object of names and values, where an object inside stands for the names below one; or what
 /// `form --json` gives, with other values in it.
 priv fn read_values(text: [u8], form: Form, mut out: Vec<(str, Given)>) fails { PdfError } {
-    let parsed = try std.json.Value.parse_bytes(text)
-    let .Ok(root) = move parsed else { fail form_error("the file with values is not valid JSON") }
-    if root.get_view("fields") is .Some(list) && list.is_array() && !form.by_name.contains("fields") {
-        for i in 0..list.len() {
-            let .Some(one) = list.at_view(i) else { break }
-            let name = if one.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
-            let .Some(value) = one.get_view("value") else { continue }
-            let .Some(given) = given_of(value) else { fail form_error("the value of ${told(name)} is neither text, a number, true, false nor a list of these") }
+    let .Some(root) = read_json(text) else { fail form_error("the file with values is not valid JSON") }
+    let .Object(entries) = root else { fail form_error("the file with values is no JSON object of names and values") }
+    if !form.by_name.contains("fields") && json_entry(entries, "fields") is .Some(.List(list)) {
+        for one in list {
+            let .Object(field) = one else { continue }
+            let name: str = if json_entry(field, "name") is .Some(.Text(n)) { n } else { "" }
+            let .Some(value) = json_entry(field, "value") else { continue }
+            let .Some(given) = given_of(value) else { fail no_value(name) }
             // the listing holds all fields: only those that were changed count
             if form.find(name) is .Some(k) && is_same(form.fields[k], given) {
                 continue
@@ -176,24 +182,18 @@ priv fn read_values(text: [u8], form: Form, mut out: Vec<(str, Given)>) fails { 
         }
         return
     }
-    if !root.is_object() {
-        fail form_error("the file with values is no JSON object of names and values")
-    }
-    flatten_values(root, "", form, 0, mut out)?
+    flatten_values(entries, "", mut out)?
 }
 
-priv fn flatten_values(v: std.json.Value, before: str, form: Form, depth: u64, mut out: Vec<(str, Given)>) fails { PdfError } {
-    if v is .Object { keys, values } {
-        for i in 0..keys.len() {
-            let key = keys.get(i)
-            let name: str = if before.len() == 0 { key.clone() } else { "$before.$key" }
-            if values.get(i).is_object() && depth < 100 {
-                flatten_values(values.get(i), name, form, depth + 1, mut out)?
-                continue
-            }
-            let .Some(given) = given_of(values.get(i)) else { fail form_error("the value of ${told(name)} is neither text, a number, true, false nor a list of these") }
-            out.push((name, given))
+priv fn flatten_values(entries: Vec<(str, Json)>, before: str, mut out: Vec<(str, Given)>) fails { PdfError } {
+    for entry in entries {
+        let name: str = if before.len() == 0 { entry.0.clone() } else { "$before.${entry.0}" }
+        if entry.1 is .Object(inside) {
+            flatten_values(inside, name, mut out)?
+            continue
         }
+        let .Some(given) = given_of(entry.1) else { fail no_value(name) }
+        out.push((name, given))
     }
 }
 
