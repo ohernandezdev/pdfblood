@@ -79,6 +79,19 @@ pub fn Layout.inner_room(mut l: Layout, s: Styles, b: u32, room: f64) -> f64 {
     std.f64.max(l.block_width(s, b, Ask { room }, frame) - frame.across(), 0.0)
 }
 
+/// The margins of a block of the flow, without those that quirks mode drops.
+pub fn Layout.flow_margins(l: Layout, s: Styles, b: u32, room: f64) -> Sides {
+    let m = plain_margins(s, l.style(s, b), room)
+    let flags = l.boxes[b.to_u64()].flags
+    if flags & LAY_NO_TOP != 0 {
+        m.top = 0.0
+    }
+    if flags & LAY_NO_BOTTOM != 0 {
+        m.bottom = 0.0
+    }
+    m
+}
+
 /// The margins that meet at the top edge of `b`, its own included.
 pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bool) -> TopMargin {
     let i = b.to_u64()
@@ -87,7 +100,7 @@ pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bo
     }
     let box = l.boxes[i]
     let st = s.list[box.style.to_u64()]
-    let m = plain_margins(s, st, room)
+    let m = l.flow_margins(s, b, room)
     let out = TopMargin { margin: Margin {}.with(m.top), lead: Margin {}.with(m.top), through: false, room }
     if l.is_flow_block(b) {
         let frame = l.frame(s, b, room)
@@ -470,6 +483,13 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     }
     // what percentages of the children are of
     let tall = if is_set(asked) && (ask.firm || !is_set(ask.h)) { l.clamp_height(s, b, asked, ask.tall, frame) - frame.down() } else { UNSET }
+    if l.quirks && !is_set(tall) && !is_set(ask.h) && !root_part(box) {
+        // quirks mode: a percentage goes on to the box around, in the end to the page
+        tall = ask.tall
+        if is_set(tall) && l.is_body(b) {
+            tall = std.f64.max(tall - plain_margins(s, st, ask.room).down() - frame.down(), 0.0)
+        }
+    }
     if is_set(ask.h) && ask.firm {
         tall = std.f64.max(ask.h - frame.down(), 0.0)
     }
@@ -526,7 +546,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     }
     let out = BlockOut {}
     if !root {
-        let m = plain_margins(s, st, ask.room)
+        let m = l.flow_margins(s, b, ask.room)
         if open && h <= content + CLOSE {
             out.end = end.with(m.bottom)
             out.through = state.top && h <= CLOSE && frame.top() == 0.0 && box.para == 0 && box.extra == 0
@@ -552,6 +572,11 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         base_last: state.base_last.to_f32(),
     })
     out
+}
+
+/// A cell, a caption, a float and the like ask nobody for a height.
+priv fn root_part(box: LayBox) -> bool {
+    box.kind != .Block || box.flags & (LAY_FLOAT | LAY_OUT | LAY_INLINE) != 0
 }
 
 /// The children of a block container, one below the other. `strip` is where its border box begins on the strip.
@@ -795,7 +820,8 @@ pub fn Layout.beside_floats(mut l: Layout, s: Styles, c: u32, ask: Ask, within: 
             fits = l.push || l.wide(f) <= x1 - x0 + CLOSE
         } else {
             let w = l.clamp_width(s, c, std.f64.max(x1 - x0, 0.0), ask.room, frame)
-            fits = w <= x1 - x0 + CLOSE && l.content_widths(s, c).least <= x1 - x0 + CLOSE
+            // content that is too wide sticks out, as in browsers; it does not send the box below the float
+            fits = w <= x1 - x0 + CLOSE
             if fits {
                 f = l.lay(s, c, Ask { w, ..own })
             }

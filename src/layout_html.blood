@@ -29,7 +29,7 @@ pub fn lay_out(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut n
 }
 
 pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, options: LayoutOptions) -> Layout needs { std.sys.Fs } {
-    let l = Layout { out: Pages {}, quirks: doc.quirks, all: options.all, square: options.square, endless: options.screen_width > 0.0, names: styles.page_names.len() > 1 }
+    let l = Layout { out: Pages {}, quirks: doc.quirks, all: options.all, square: options.square, endless: options.screen_width > 0.0, names: names_pages(styles) }
     let p = PagePainter {}
     l.find_links(mut p, doc, styles)
     let root = l.build(doc, styles, images, mut fonts, mut notes)
@@ -51,7 +51,9 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     l.flows.push(move flow)
     let st = l.style(styles, root)
     let m = plain_margins(styles, st, sheet.width)
-    let ask = Ask { room: sheet.width, tall: sheet.height, paged: !l.endless, y: m.top, follows: true }
+    // a margin does not reach over the end of a page
+    let start = if !l.endless && m.top >= sheet.height { sheet.height } else { m.top }
+    let ask = Ask { room: sheet.width, tall: sheet.height, paged: !l.endless, y: start, follows: true }
     let f = l.lay(styles, root, ask)
     if l.push {
         // the first box of all stays where it is
@@ -62,8 +64,8 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     let tail = l.tail
     let x = place_across(styles, st, l.wide(f), sheet.width, styles.text(st).rtl, .Start)
     let mark = l.stack.len()
-    l.put(f, x, m.top)
-    let top = l.close(mark, Frag { kind: .Line, of: 0, w: sheet.width.to_f32(), h: m.top + l.high(f) + m.bottom })
+    l.put(f, x, start)
+    let top = l.close(mark, Frag { kind: .Line, of: 0, w: sheet.width.to_f32(), h: start + l.high(f) + m.bottom })
     l.root = top
     l.survey(styles, top, 0.0, 0.0)
     l.place_out(styles)
@@ -71,7 +73,11 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         return l
     }
     // a page that only holds the lower margin of the last box is not made
-    let end = m.top + l.high(f) - tail
+    let end = start + l.high(f) - tail
+    if l.frags[f.to_u64()].reach > l.high(f) + CLOSE {
+        end = start + l.frags[f.to_u64()].reach
+    }
+    end = std.f64.max(end, l.far)
     l.page_count = if l.endless { 1 } else { l.sheet_at(styles, std.f64.max(end - CLOSE * 4.0, 0.0)) + 1 }
     l.paint_all(mut p, styles, top)
     l.put_margins(mut p, styles, mut fonts, mut notes)
@@ -81,6 +87,16 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     }
     l.shape_again(styles, mut fonts)
     l
+}
+
+/// Some element asks for a page with a name; a change of name forces a break, with or without a rule for that name.
+priv fn names_pages(styles: Styles) -> bool {
+    for st in styles.list {
+        if st.page != 0 {
+            return true
+        }
+    }
+    false
 }
 
 /// The root element gives its background to the pages; without one, `<body>` does.
