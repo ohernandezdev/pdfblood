@@ -17,17 +17,14 @@ import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-LIMIT = 8_000_000_000
-
-
-def limits():
+def limits(most):
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
+    resource.setrlimit(resource.RLIMIT_AS, (most, most))
 
 
-def run(args, timeout=60, env=None):
+def run(args, timeout=60, env=None, most=8_000_000_000):
     try:
-        p = subprocess.run([a if isinstance(a, bytes) else str(a) for a in args], capture_output=True, timeout=timeout, preexec_fn=limits,
+        p = subprocess.run([a if isinstance(a, bytes) else str(a) for a in args], capture_output=True, timeout=timeout, preexec_fn=lambda: limits(most),
                            env={**os.environ, **(env or {})})
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -79,7 +76,8 @@ class Checker:
                 args += ['-f', first, '-l', last]
             if password:
                 args += self.unlock(path, password)
-            run([*args, path, f'{d}/p'], timeout=120)
+            # some files are made to take all the memory there is
+            run([*args, path, f'{d}/p'], timeout=30, most=1_500_000_000)
             pages = [hashlib.sha1(f.read_bytes()).hexdigest()[:16]
                      for f in sorted(Path(d).iterdir(), key=lambda f: int(re.findall(r'\d+', f.name)[-1]))]
         if key and pages:
