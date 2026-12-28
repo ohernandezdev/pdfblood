@@ -174,8 +174,9 @@ def differences(want: dict, got: dict) -> list[str]:
 def joined(pieces: list) -> list:
     out: list = []
     for x, y, w, h in pieces:
-        if out and abs(out[-1][1] - y) < 0.1 and abs(out[-1][0] + out[-1][2] - x) < 0.6:
-            out[-1] = [out[-1][0], y, x + w - out[-1][0], h]
+        if out and abs(out[-1][1] - y) < 0.1:
+            left = min(out[-1][0], x)
+            out[-1] = [left, y, max(out[-1][0] + out[-1][2], x + w) - left, h]
         else:
             out.append([x, y, w, h])
     return [[round(v, 3) for v in p] for p in out]

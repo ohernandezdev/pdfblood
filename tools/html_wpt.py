@@ -372,6 +372,23 @@ def ground(c: Canvas, g: dict, boxes: list) -> None:
     c.clip = old
 
 
+def draw_svg(c: Canvas, i: dict) -> None:
+    x, y, w, h = i["rect"]
+    view = [float(v) for v in re.findall(r"-?[\d.]+", i["view"])]
+    vx, vy, vw, vh = view if len(view) == 4 else (0, 0, w, h)
+    s = min(w / vw, h / vh) if vw and vh else 1
+    dx, dy = x + (w - vw * s) / 2, y + (h - vh * s) / 2
+    old = c.clip
+    c.clip = (max(old[0], edge(x)), max(old[1], edge(y)), min(old[2], edge(x + w)), min(old[3], edge(y + h)))
+    for *box, color in i["rects"]:
+        a = []
+        for v, base in zip(box, (vw, vh, vw, vh)):
+            m = re.match(r"\s*(-?[\d.]+)(%?)", v)
+            a.append(0.0 if not m else float(m[1]) * (base / 100 if m[2] else 1))
+        c.fill(dx + (a[0] - vx) * s, dy + (a[1] - vy) * s, dx + (a[0] + a[2] - vx) * s, dy + (a[1] + a[3] - vy) * s, color)
+    c.clip = old
+
+
 def part(v, base):
     return None if v is None else v[0] + v[1] * base
 
@@ -404,6 +421,8 @@ def draw(page: dict, pictures: dict) -> np.ndarray:
         elif k == "image":
             x, y, w, h = i["rect"]
             c.stamp(x, y, w, h, pictures[str(i["image"])][0])
+        elif k == "svg":
+            draw_svg(c, i)
         elif k == "line":
             h = i["width"] / 2
             if i["y0"] == i["y1"]:
