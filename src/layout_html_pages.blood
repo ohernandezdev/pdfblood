@@ -997,9 +997,13 @@ pub fn Layout.paper_area(l: Layout, s: Styles, page: u64, o: Origin) -> Rect {
 
 /// Takes the items over into `out`, but not text and pictures that lie outside the area of their page as a whole: a reader would find
 /// words that nobody sees. Links end where the area does.
-priv fn Layout.keep_inside(l: Layout, p: PagePainter, s: Styles, mut out: Vec<Put>) {
+priv fn Layout.keep_inside(l: Layout, p: PagePainter, s: Styles, mut out: Vec<Put>, mut notes: Notes) {
     // by page: how many layers and clips are open since one that turns or moves what is in it, whose places say nothing here
     let turned: Vec<u32> = Vec.filled(p.origins.len(), 0)
+    // by page: what shows inside of the clips that are open, beginning with the sheet itself
+    let views: Vec<Vec<Rect>> = Vec.filled(p.origins.len(), [])
+    // text that was put into the margins of a page, where it would be seen if browsers did not cut it off
+    let told = false
     for x in p.puts {
         let k = x.page.to_u64()
         if x.order != 2 || k >= p.origins.len() {
@@ -1014,27 +1018,56 @@ priv fn Layout.keep_inside(l: Layout, p: PagePainter, s: Styles, mut out: Vec<Pu
         let y1 = y0 + sheet.height.to_f32()
         let item = x.item
         let shown = true
+        if views[k].len() == 0 {
+            // in the measure of the content, which may be printed smaller
+            let own = s.page_style(sheet.name, k + 1, sheet.blank)
+            let z = l.zoom
+            views[k].push(Rect { x: (o.x - o.x * z).to_f32(), y: (o.y - o.y * z).to_f32(), w: (own.width.to_f64() * z).to_f32(), h: (own.height.to_f64() * z).to_f32() })
+        }
+        let view_now = views[k][views[k].len() - 1]
         match x.item {
             .Layer { rect, style } => {
+                views[k].push(if s.ground(s.list[style.to_u64()]).opacity <= 0.0 { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { view_now })
                 if turned[k] > 0 || s.ground(s.list[style.to_u64()]).transform_count > 0 {
                     turned[k] += 1
                 }
             }
-            .Clip { .. } => {
+            .Clip { rect, .. } => {
+                views[k].push(common(view_now, rect))
                 turned[k] += if turned[k] > 0 { 1 } else { 0 }
             }
             .End => {
+                if views[k].len() > 1 {
+                    views[k].truncate(views[k].len() - 1)
+                }
                 turned[k] -= if turned[k] > 0 { 1 } else { 0 }
             }
             .Text { x: tx, y: ty, run, from, to, node } => {
-                if turned[k] == 0 && (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) {
-                    let of = if run & RESHAPE != 0 { l.reshape[(run & 0x7fff_ffff).to_u64()].run } else { run }
-                    let size = l.out.runs[of.to_u64()].size
+                let of = if run & RESHAPE != 0 { l.reshape[(run & 0x7fff_ffff).to_u64()].run } else { run }
+                let size = l.out.runs[of.to_u64()].size
+                // hardly a letter is wider than this, so most text needs no measuring
+                let far = tx + (to - from).to_f32() * size * 1.5
+                if turned[k] == 0 && (tx < x0 || far > x1 || ty < y0 || ty >= y1) {
                     let w: f32 = 0.0
+                    // up to the last letter
+                    let ink: f32 = 0.0
                     for g in from.to_u64()..to.to_u64() {
                         w += l.out.glyphs[g].advance
+                        ink = if l.out.glyphs[g].flags & (GLYPH_SPACE | GLYPH_BLANK) == 0 { w } else { ink }
                     }
                     shown = tx < x1 && tx + w > x0 && ty - size < y1 && ty + size / 2.0 > y0
+                    // most of a letter or more is cut off, on the sheet and not inside of a clip
+                    let cut = ink > 0.0 && (ty <= y0 || ty - size / 2.0 >= y1 || x0 - tx > size / 2.0 || tx + ink - x1 > size / 2.0)
+                    let left = std.f32.max(tx, view_now.x)
+                    let right = std.f32.min(tx + ink, view_now.x + view_now.w)
+                    let beside = left < x0 - size / 2.0 || right > x1 + size / 2.0
+                    let seen = right > left && ty > view_now.y && ty - size / 2.0 < view_now.y + view_now.h && (beside || ty <= y0 || ty - size / 2.0 >= y1)
+                    if cut && seen && !told && s.texts[l.out.runs[of.to_u64()].text.to_u64()].color & 0xff != 0 {
+                        told = true
+                        let a = l.out.glyphs[from.to_u64()].at.to_u64()
+                        let z = if to < l.out.glyphs.len().to_u32() && to < l.out.runs[of.to_u64()].last { l.out.glyphs[to.to_u64()].at } else { l.out.runs[of.to_u64()].to }
+                        notes.add(.Unsupported, "text in the margins of a page is not shown, as in browsers; the first is ${pdfblood.quoted(std.text.from_utf8_lossy(l.out.text.view_of()[a..z.to_u64()]))} on page ${k + 1}", "", 0)
+                    }
                 }
             }
             .Image { rect, .. } => {
@@ -1060,12 +1093,19 @@ priv fn Layout.keep_inside(l: Layout, p: PagePainter, s: Styles, mut out: Vec<Pu
     }
 }
 
+/// What two rectangles have in common.
+priv fn common(a: Rect, b: Rect) -> Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    Rect { x, y, w: std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - x, 0.0), h: std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+
 priv fn meets(r: Rect, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
     r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0
 }
 
 /// Puts the items of each page together.
-pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
+pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles, mut notes: Notes) {
     // pages that only something placed far down has made count too, but not the empty ones after the last item
     let pages = l.page_count
     for x in p.puts {
@@ -1081,7 +1121,7 @@ pub fn Layout.gather_pages(mut l: Layout, mut p: PagePainter, s: Styles) {
                 content.push(Put { page: page.to_u32(), item: Item.Scale { x: o.x.to_f32(), y: o.y.to_f32(), by: (1.0 / l.zoom).to_f32() } })
             }
         }
-        l.keep_inside(p, s, mut content)
+        l.keep_inside(p, s, mut content, mut notes)
         for page in 0..pages {
             content.push(Put { page: page.to_u32(), item: Item.End })
             if l.zoom != 1.0 {
