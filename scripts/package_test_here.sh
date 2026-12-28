@@ -4,8 +4,8 @@
 #
 #   scripts/package_test_here.sh [--brew] [RELEASE]
 #
-# --brew tests the formula too, in your Homebrew: it adds a tap `ohernandezdev/tap`, and removes it and pdfblood afterwards.
-# It does nothing when one of the two is there already.
+# --brew tests the formula too, in your Homebrew: from a tap of its own, `pdfblood/test`, which goes away again with pdfblood.
+# Your taps are not touched, and nothing is done when you have a pdfblood from Homebrew already.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 brew=
@@ -22,8 +22,11 @@ tapped=
 cleanup() {
   kill "$server" 2>/dev/null || true
   if [ -n "$tapped" ]; then
-    brew uninstall --formula pdfblood > /dev/null 2>&1 || true
-    brew untap ohernandezdev/tap > /dev/null 2>&1 || true
+    brew uninstall --formula pdfblood/test/pdfblood > /dev/null 2>&1 || true
+    brew untap pdfblood/test > /dev/null 2>&1 || true
+    rm -f "$(brew --prefix)/var/homebrew/locks/pdfblood.formula.lock"
+    # commands for authors of formulae turn on a mode of Homebrew that stays
+    [ -n "$author" ] || git config --file "$settings" --unset-all homebrew.devcmdrun || true
   fi
   rm -rf "$work"
 }
@@ -79,17 +82,22 @@ if command -v npm > /dev/null; then
 else echo "--    npm is not here"; fi
 
 if [ -n "$brew" ]; then
-  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
-  if brew list --formula 2>/dev/null | grep -qx pdfblood || brew tap | grep -qx ohernandezdev/tap; then
-    echo "--    brew: pdfblood or the tap is here already; not tested"
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+  export HOMEBREW_CACHE=$work/brew-cache HOMEBREW_LOGS=$work/brew-logs
+  if [ -e "$(brew --prefix)/Cellar/pdfblood" ] || [ -e "$(brew --prefix)/bin/pdfblood" ]; then
+    echo "--    brew: there is a pdfblood in $(brew --prefix) already; not tested"
   else
+    settings=$(brew --repository)/.git/config
+    author=$(git config --file "$settings" --get homebrew.devcmdrun || true)
     tapped=1
-    brew tap-new --no-git ohernandezdev/tap > /dev/null
-    sed "s|https://github.com/ohernandezdev/pdfblood/releases|$at/releases|" "$release/homebrew/pdfblood.rb" > "$(brew --repository ohernandezdev/tap)/Formula/pdfblood.rb"
-    check "brew" brew install ohernandezdev/tap/pdfblood
+    brew tap-new --no-git pdfblood/test > /dev/null 2>&1
+    sed "s|https://github.com/ohernandezdev/pdfblood/releases|$at/releases|" "$release/homebrew/pdfblood.rb" > "$(brew --repository pdfblood/test)/Formula/pdfblood.rb"
+    check "brew" brew install pdfblood/test/pdfblood
     check "brew: reads a table" reads "$(brew --prefix)/bin/pdfblood"
-    check "brew: its test" brew test ohernandezdev/tap/pdfblood
-    check "brew: uninstalls" brew uninstall pdfblood
+    check "brew: its test" brew test pdfblood/test/pdfblood
+    check "brew: uninstalls" brew uninstall pdfblood/test/pdfblood
+    left=$(find "$(brew --prefix)/Cellar" "$(brew --prefix)/bin" "$(brew --prefix)/opt" -maxdepth 1 -name "*pdfblood*" 2>/dev/null || true)
+    check "brew: nothing is left" test -z "$left"
   fi
 fi
 exit $failed
