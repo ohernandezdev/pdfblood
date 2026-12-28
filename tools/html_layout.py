@@ -52,9 +52,9 @@ KNOWN = {
     "columns/ellipsis": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
     "paged/breaks/forced-right": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/break-left": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
-    "paged/breaks/end-pad-huge": "lower padding higher than what is left of the page: the browser starts it on the next one, we cut it",
-    "paged/breaks/end-pad-huge-top": "lower padding higher than what is left of the page: the browser starts it on the next one, we cut it",
-    "paged/breaks/end-pad-height": "lower padding higher than what is left of the page: the browser starts it on the next one, we cut it",
+    "paged/breaks/pulled-over-the-end-root": "pulled above the top of its page: we keep it on its page, where it is off the paper; the browser cuts it off",
+    "paged/breaks/pulled-over-the-end-no-over": "pulled above the top of its page: we keep it on its page, the browser paints it on the one before",
+    "paged/breaks/lower-edge-flex": "a row of a fixed height with its lower padding over the end of the page: the browser moves all of it, we only the padding",
 }
 
 
