@@ -170,14 +170,14 @@ page with what the program prints.
 | Pages with every table exact | **59 %** (`tables`: **58 %**) | 41 % | 37 % | 25 % (against `tables`) |
 <!-- end -->
 
-**New files**, in a test of ours too:
+**New files**, in a test of our own as well: [what counts as right](docs/benchmark.md#new-files).
 
 <!-- numbers: making -->
 | | pdfblood | Next best |
 |---|---|---|
-| Edits without any fault (??) | ?? % | ?? % (??) |
-| Forms filled right (??) | ?? % | ?? % (??) |
-| Pictures right to the pixel (??) | ?? % | ?? % (??) |
+| Edits that came out right | **268 of 268** | 240 (qpdf) |
+| Forms filled and flattened without a fault | **48 of 48** | 22 (pdf-lib) |
+| Kinds of picture with the right pixels | **55 of 55** | 48 (pdfimages) |
 <!-- end -->
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,

@@ -28,15 +28,57 @@ Measured on 27 December 2026, default settings, against pdfplumber 0.11.11; open
 
 pdfplumber has no Markdown output, so it is compared by its tables alone, with the `tables` command.
 
-New files, made by merging, splitting and turning, by filling forms, and by taking pictures out:
+### New files
 
-<!-- numbers: making -->
-| | pdfblood | Next best |
-|---|---|---|
-| Edits without any fault (??) | ?? % | ?? % (??) |
-| Forms filled right (??) | ?? % | ?? % (??) |
-| Pictures right to the pixel (??) | ?? % | ?? % (??) |
+Merging, splitting, turning and choosing pages:
+
+<!-- numbers: making-edits -->
+| | Of | pdfblood | qpdf | pypdf | pdf-lib |
+|---|---|---|---|---|---|
+| Edits that came out right | 268 | **268** | 240 | 230 | 166 |
+| Pages and text | 268 | **268** | 262 | 262 | 232 |
+| Links | 103 | **103** | 87 | 98 | 67 |
+| Bookmarks | 57 | **57** | 34 | **57** | 16 |
+| Page labels | 41 | **41** | **41** | 13 | 12 |
+| Form fields | 25 | **25** | 24 | 24 | 6 |
+| Damaged files: edits that came out right | 61 | **61** | 47 | 47 | 50 |
 <!-- end -->
+
+Forms:
+
+<!-- numbers: making-forms -->
+| | Of | pdfblood | pypdf | pdf-lib |
+|---|---|---|---|---|
+| Forms filled and flattened without a fault | 48 | **48** | 19 | 22 |
+| Values shown in their box | 1,512 | **1,512** | 96.4 % | 63.6 % |
+| Values still shown after flattening | 1,512 | **1,512** | 94.7 % | 57.6 % |
+<!-- end -->
+
+Pictures:
+
+<!-- numbers: making-pictures -->
+| | Of | pdfblood | pdfimages | PyMuPDF | pypdf |
+|---|---|---|---|---|---|
+| Kinds of picture with the right pixels | 55 | **55** | 48 | 47 | 41 |
+<!-- end -->
+
+<!-- numbers: making-source -->
+Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
+<!-- end -->
+
+- **Edits**: 93 PDF files. An edit counts when `qpdf --check` accepts the new file and all of this is right: the pages, to the pixel, their
+  text, and their links, bookmarks, page labels and form fields. An edit without an output counts as wrong in every row. The rows from
+  links down count only the edits whose pages have such a thing. qpdf merges with the first file as the base, the way that keeps most.
+- **Pages and text alone** are no reason to choose between these tools: there the difference to qpdf and pypdf is small.
+- **Damaged files**: 61 edits of 21 files. Right is a page that looks as before the damage, or as MuPDF shows the damaged file.
+  The others were refused or came out wrong. pdfblood said that it had repaired something in 47 of 47 outputs where it had to.
+- **Forms**: 48 public forms of 26 publishers, with 1,512 values. A form counts when each value is stored, shown in its box, and still
+  there when the fields are made part of the page. pdfblood found all 2,803 fields of these forms, and refused wrong data by the name of the field
+  in 101 of 101 trials.
+- **Pictures**: 55 ways to keep a picture in a PDF: depths, colours, masks and compressions. They were chosen to be hard, not drawn at
+  random. On 32 real files the tools are level: pdfblood and `pdfimages` 32 of 32, pypdf 31 of 32, PyMuPDF 29 of 30.
+- It is our own test, and its files are not published. The set was kept apart from development. The first run gave 266 of 268
+  edits; the fault behind the two was mended, and this is the run after it.
 
 ## Speed, memory and size
 

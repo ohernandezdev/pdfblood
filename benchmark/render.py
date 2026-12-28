@@ -158,11 +158,38 @@ def quality() -> str:
 def making() -> str:
     """How right the new files are: ours against the best of the others in the same test."""
     lines = ["| | pdfblood | Next best |", "|---|---|---|"]
-    for m in QUALITY["making"]:
-        count = WAITS if m["pages"] is None else m["pages"]
-        beside = f"{share(m['next'], '%')} ({m['tool'] or WAITS})"
-        lines.append(f"| {m['name']} ({count}) | {bold(share(m['ours'], '%'), m['ours'] is not None and m['ours'] >= (m['next'] or 0))} | {beside} |")
-    return "\n".join(lines).replace(" %", "\u00a0%")
+    for m in QUALITY["making"]["shown"]:
+        name, most = max(((n, v) for n, v in m["values"].items() if n != "pdfblood"), key=lambda pair: pair[1])
+        lines.append(f"| {m['name']} | **{m['values']['pdfblood']} of {m['of']}** | {most} ({name}) |")
+    return "\n".join(lines)
+
+
+def counted(measures: list[dict], names: list[str]) -> str:
+    """Counts of what came out right, with the best of each row bold."""
+    lines = ["| | Of | " + " | ".join(names) + " |", "|---|---|" + "---|" * len(names)]
+    for m in measures:
+        values = {n: m["of"] if v == "all" else v for n, v in m["values"].items()}
+        best = max(v for v in values.values() if isinstance(v, int))
+        lines.append(f"| {m['name']} | {m['of']:,} | " + " | ".join(bold(f"{values[n]:,}" if isinstance(values[n], int) else values[n], values[n] == best) if n in values else "–" for n in names) + " |")
+    return "\n".join(lines)
+
+
+def making_edits() -> str:
+    m = QUALITY["making"]
+    return counted([m["shown"][0], *m["edits"], m["damaged"]], ["pdfblood", "qpdf", "pypdf", "pdf-lib"])
+
+
+def making_forms() -> str:
+    return counted([QUALITY["making"]["shown"][1], *QUALITY["making"]["forms"]], ["pdfblood", "pypdf", "pdf-lib"])
+
+
+def making_pictures() -> str:
+    return counted([QUALITY["making"]["shown"][2]], ["pdfblood", "pdfimages", "PyMuPDF", "pypdf"])
+
+
+def making_source() -> str:
+    m = QUALITY["making"]
+    return f"Measured on {m['date']}, pdfblood at `{m['build']}`, against {', '.join(f'{n} {v}' for n, v in m['versions'].items())}; pictures also against pdfimages (`-png`) and PyMuPDF."
 
 
 def speed(full: bool) -> str:
@@ -236,6 +263,10 @@ BLOCKS = {
     "speed": lambda: speed(False),
     "speed-full": lambda: speed(True),
     "making": making,
+    "making-edits": making_edits,
+    "making-forms": making_forms,
+    "making-pictures": making_pictures,
+    "making-source": making_source,
     "edit": edit,
     "pictures": pictures,
     "written-full": written,
