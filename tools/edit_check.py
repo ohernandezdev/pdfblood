@@ -88,7 +88,7 @@ class Checker:
         return self.render(path, page, page, password)
 
     def text(self, path, password=None):
-        code, out, _ = run(['pdftotext', *self.unlock(path, password), path, '-'])
+        code, out, _ = run(['pdftotext', *self.unlock(path, password), path, '-'], timeout=20, most=1_500_000_000)
         ours = run([self.o.binary, 'text', path], env={'PDFBLOOD_PASSWORD': password or ''})
         return out, ours[1]
 
@@ -115,6 +115,10 @@ class Checker:
 
             def compare(name, wanted, got, out, source):
                 """`source` tells the file and the page that page i of `out` comes from."""
+                if not before:
+                    # Poppler cannot draw the original either
+                    return
+                got = got()
                 facts['compared'] += len(wanted)
                 bad = [i + 1 for i, (a, b) in enumerate(zip(wanted, got)) if a != b]
                 # Poppler can draw a page a little differently after others, by the fonts it still has in memory
@@ -148,23 +152,23 @@ class Checker:
             facts['pages'] = pages = json.loads(count)['page_count'] if count else 0
             before = self.render(path, password=password, keep=True)
             text = self.text(path, password)
+            facts['not_drawn'] = int(not before)
 
             sound('rotate', turned)
             theirs = d / 'theirs.pdf'
             run([self.o.qpdf, *([f'--password={password}'] if password else []), '--rotate=+90', path, theirs])
             if theirs.exists():
-                wanted = self.render(theirs)
+                wanted = self.render(theirs) if before else []
                 if len(wanted) == pages:
-                    compare('rotate against qpdf', wanted, self.render(turned), turned, lambda i: (theirs, i))
+                    compare('rotate against qpdf', wanted, lambda: self.render(turned), turned, lambda i: (theirs, i))
             back, _ = edit('back.pdf', 'rotate', turned, '--by', '270')
             if back:
-                compare('rotate and back', before, self.render(back), back, own_page)
+                compare('rotate and back', before, lambda: self.render(back), back, own_page)
 
             both, _ = edit('both.pdf', 'merge', path, self.partner, path)
             if both:
                 sound('merge', both)
-                got = self.render(both)
-                compare('merge', before + self.partner_pages + before, got, both, merged_page)
+                compare('merge', before + self.partner_pages + before, lambda: self.render(both), both, merged_page)
                 if len(before) == pages:
                     one, two = self.text(both)
                     for name, whole, own, other in (('pdftotext', one, text[0], self.partner_text[0]),
@@ -185,7 +189,7 @@ class Checker:
                 again, _ = edit('again.pdf', 'merge', *files) if len(files) <= 3000 else (None, None)
                 if again:
                     sound('split and merge', again)
-                    compare('split and merge', before, self.render(again), again, own_page)
+                    compare('split and merge', before, lambda: self.render(again), again, own_page)
                     one, two = self.text(again)
                     if one != text[0]:
                         faults.append('split and merge: pdftotext differs')
@@ -195,7 +199,7 @@ class Checker:
             reverse, _ = edit('reverse.pdf', 'pages', path, '--keep', 'z-1')
             if reverse:
                 sound('pages', reverse)
-                compare('pages', before[::-1], self.render(reverse), reverse, lambda i: own_page(len(before) + 1 - i))
+                compare('pages', before[::-1], lambda: self.render(reverse), reverse, lambda i: own_page(len(before) + 1 - i))
         if faults and damaged:
             facts['damaged_and_different'] = 1
             print(f'DAMAGED {path}: {"; ".join(faults)[:400]}')
