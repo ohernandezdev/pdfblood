@@ -48,6 +48,8 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/edges/beside-grid-empty-80": "an empty item in the middle of a high grid row: the browser moves the row to the next page for it",
+    "paged/edges/beside-grid-empty-100": "an empty item in the middle of a high grid row: the browser moves the row to the next page for it",
     "paged/beside/text-hidden": "text beside a float on the first page: the browser cuts off the last word of each line on the second",
     "paged/beside/right-hidden": "text beside a float on the first page: the browser cuts off the last word of each line on the second",
     "paged/columns/more-margins-inside": "columns that end with a margin near the end of the page: the browser moves what follows",
