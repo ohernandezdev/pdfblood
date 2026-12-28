@@ -1,27 +1,38 @@
 #!/usr/bin/env node
-// Starts the pdfblood binary for this computer. The binaries are in the package: nothing is
-// downloaded and no install script runs.
+// Starts the pdfblood program for this computer. It is in a package of its own, one for each kind of computer, of which npm
+// installs the one that fits: nothing else is downloaded and no install script runs.
 'use strict'
 const { spawn } = require('node:child_process')
-const { accessSync, chmodSync, constants, existsSync, readdirSync } = require('node:fs')
+const { accessSync, chmodSync, constants } = require('node:fs')
 const { constants: { signals } } = require('node:os')
 const path = require('node:path')
 
-const native = path.join(__dirname, '..', 'native')
-const platform = `${process.platform}-${process.arch}`
-const binary = path.join(native, platform, 'pdfblood')
+const kind = `${process.platform}-${process.arch}`
+const name = `pdfblood-${kind}`
+const kinds = Object.keys(require('../package.json').optionalDependencies || {}).map((n) => n.slice('pdfblood-'.length))
 
-if (!existsSync(binary)) {
-  const have = existsSync(native) ? readdirSync(native).sort().join(', ') : 'none'
-  console.error(`pdfblood: there is no binary for ${platform} in this package (it has: ${have})`)
-  console.error('next: use a computer or container of one of those kinds, or build pdfblood from source')
+let binary
+try {
+  binary = path.join(path.dirname(require.resolve(`${name}/package.json`)), process.platform === 'win32' ? 'pdfblood.exe' : 'pdfblood')
+} catch {
+  if (kinds.includes(kind)) {
+    console.error(`pdfblood: the package ${name}, which holds the program for this computer, is not installed`)
+    console.error('npm leaves it out with --omit=optional or --no-optional, and with a lock file or a node_modules folder made on another kind of computer')
+    console.error('next: npm install --include=optional pdfblood')
+  } else {
+    console.error(`pdfblood: there is no pdfblood for ${kind} (there is one for ${kinds.join(', ')})`)
+    if (kind === 'darwin-x64') console.error('on a Mac with Apple silicon, use a Node.js built for arm64: this one is built for Intel')
+    else console.error('next: use a computer or container of one of those kinds, or build pdfblood from source')
+  }
   process.exit(1)
 }
-try {
-  accessSync(binary, constants.X_OK)
-} catch {
-  // some unpackers drop the executable bit
-  try { chmodSync(binary, 0o755) } catch { /* starting it says what is wrong */ }
+if (process.platform !== 'win32') {
+  try {
+    accessSync(binary, constants.X_OK)
+  } catch {
+    // some unpackers drop the executable bit
+    try { chmodSync(binary, 0o755) } catch { /* starting it says what is wrong */ }
+  }
 }
 
 const env = { ...process.env }

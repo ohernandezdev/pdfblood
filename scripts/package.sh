@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Builds the npm package with its binaries: build/pdfblood-VERSION.tgz. Publishes nothing.
+# Makes everything that is published of one version, from one commit, in build/release: the files of the GitHub release with
+# their checksums and installers, the npm packages, the Python wheels, and what Homebrew, Scoop and winget need. Publishes
+# nothing; docs/releasing.md says what comes then.
 #
-# The Linux binaries are static (musl) and for any x86-64 or arm64 CPU, so they run on every
-# distribution. Needs, besides the pinned Blood: clang, lld, llvm-ar, curl, npm, and for arm64 the
-# libgcc of gcc-aarch64-linux-gnu. TARGETS="x64" leaves arm64 out. A macOS binary is built on a Mac
-# (BLOOD_CPU=generic scripts/build.sh) and named by PDFBLOOD_DARWIN_ARM64.
+# The Linux programs are built here. They are static (musl) and for any x86-64 or arm64 CPU, so they run on every
+# distribution. Needs, besides the pinned Blood: clang, lld, llvm-ar, curl, npm, python3, and for arm64 the libgcc of
+# gcc-aarch64-linux-gnu. The other two are built on their own systems and named here; without them the rest is made:
+#
+#   PDFBLOOD_DARWIN_ARM64   from scripts/package_mac.sh, on a Mac
+#   PDFBLOOD_WINDOWS_X64    pdfblood.exe
+#
+# Beside each may stand FILE.commit with the commit it was built from, which must be this one.
+# TARGETS="x64" leaves the Linux program for arm64 out. ALLOW_CHANGES=1 packs a tree with changes that are not committed.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$root"
@@ -15,10 +22,13 @@ musl_sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 cache=${PDFBLOOD_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdfblood-build}
 mkdir -p "$cache"
 
-version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/cli.blood)
-for file in package.blood npm/package.json; do
-  grep -Eq "\"?version\"?: \"$version\"" "$file" || { echo "$file does not have version $version" >&2; exit 1; }
-done
+version=$(python3 -I scripts/package_files.py versions)
+commit=$(git rev-parse HEAD)
+if [ -z "${ALLOW_CHANGES:-}" ] && [ -n "$(git status --porcelain)" ]; then
+  echo "there are changes that are not in a commit (ALLOW_CHANGES=1 packs them for a test):" >&2
+  git status --short >&2
+  exit 1
+fi
 
 # sysroot MACHINE NODE_ARCH: a static musl for one machine, as Blood looks for it
 sysroot() {
@@ -67,13 +77,25 @@ for target in ${TARGETS:-x64 arm64}; do
   running+=($!)
 done
 for job in "${running[@]}"; do wait "$job"; done
-if [ -n "${PDFBLOOD_DARWIN_ARM64:-}" ]; then
-  mkdir -p npm/native/darwin-arm64
-  install -m 755 "$PDFBLOOD_DARWIN_ARM64" npm/native/darwin-arm64/pdfblood
-fi
 
-cp LICENSE THIRD_PARTY.md README.md npm/
-mkdir -p build
-npm pack ./npm --pack-destination build --silent
-python3 -I tools/addresses.py "build/pdfblood-$version.tgz"
-ls -l "build/pdfblood-$version.tgz"
+# given KIND FILE NAME: a program that was built elsewhere
+given() {
+  [ -n "$2" ] || return 0
+  if [ -f "$2.commit" ] && [ "$(cat "$2.commit")" != "$commit" ]; then
+    echo "$2 was built from $(cat "$2.commit"), not from $commit" >&2
+    exit 1
+  fi
+  [ -f "$2.commit" ] || echo "note: nothing says from which commit $2 was built"
+  mkdir -p "npm/native/$1"
+  install -m 755 "$2" "npm/native/$1/$3"
+}
+given darwin-arm64 "${PDFBLOOD_DARWIN_ARM64:-}" pdfblood
+given win32-x64 "${PDFBLOOD_WINDOWS_X64:-}" pdfblood.exe
+
+# the one for this computer says itself what it is
+here=npm/native/linux-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')/pdfblood
+[ ! -x "$here" ] || [ "$("$here" --version)" = "pdfblood $version" ] || { echo "$here is not version $version" >&2; exit 1; }
+
+python3 -I scripts/package_files.py make npm/native build/release "$commit"
+python3 -I tools/addresses.py build/release/npm/* build/release/pypi/* build/release/github/pdfblood-*
+echo "version $version from $commit is in build/release"

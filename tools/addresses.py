@@ -1,10 +1,10 @@
-"""Every address of this project in the docs, the skill and the npm package must be its own repository.
+"""Every address of this project in the docs, the skill, the packages and the installers must be its own repository.
 
 A wrong owner is not a typo: `npx skills add OWNER/pdfblood` gives whoever holds that account a way to
 put instructions into our users' agents. So any repository address that is not listed here is an error.
 
 addresses.py            checks the files in the repository
-addresses.py FILE.tgz   checks what is inside a built npm package too
+addresses.py FILE...    checks what is inside built packages too: .tgz of npm, .whl, .tar.gz and .zip
 """
 
 import json
@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OWNER = "ohernandezdev"
@@ -20,7 +21,8 @@ REPOSITORY = f"{OWNER}/pdfblood"
 # other projects the docs may link to, each checked by hand: the language pdfblood is written in
 LINKED = {"anomalyco/blood"}
 # what stands before /pdfblood in paths of files
-DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "npm", "linux-x64", "linux-arm64", "darwin-arm64", "target", "$target"}
+KINDS = ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "macos-arm64", "windows-x64")
+DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "npm", "python", "Programs", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
 
 PACKAGE = {
     "author": {"name": "Omar Hernandez", "url": f"https://github.com/{OWNER}"},
@@ -30,6 +32,8 @@ PACKAGE = {
 }
 
 # the npm page of the package and its badge: npm has one pdfblood, so these name no owner
+# Homebrew's short name for the formula in the owner's tap
+TAP = f"{OWNER}/tap/pdfblood"
 PAGES = re.compile(r"https://(?:www\.npmjs\.com/package|img\.shields\.io/npm/v)/pdfblood(?![A-Za-z0-9_/-])")
 
 NAME = r"[A-Za-z0-9_.-]+"
@@ -41,7 +45,7 @@ OWNED = re.compile(r"([A-Za-z0-9_.$@-]*)/pdfblood(?![A-Za-z0-9_-])", re.I)
 
 def problems(text: str, notices: bool = False) -> list[str]:
     """The wrong addresses in `text`. `notices` holds other projects' licences, with their links."""
-    found, text = [], PAGES.sub("", text)
+    found, text = [], PAGES.sub("", text).replace(TAP, "")
     for match in [*HOSTED.finditer(text), *SHORT.finditer(text)]:
         owner, name = match[1], re.sub(r"(\.git)?\.?$", "", match[2] or "")
         if name.lower() == "pdfblood" or not notices:
@@ -65,12 +69,12 @@ def self_test() -> None:
     for good in (
         f"npx skills add {REPOSITORY}", f"`npx skills add {REPOSITORY}`.", f"https://github.com/{REPOSITORY}.git", f"git@github.com:{REPOSITORY}.git",
         "[Blood](https://github.com/anomalyco/blood);", "build/pdfblood-0.1.0.tgz ./pdfblood skills/pdfblood/SKILL.md", f"https://github.com/{REPOSITORY}/issues",
-        "https://www.npmjs.com/package/pdfblood", "https://img.shields.io/npm/v/pdfblood?color=8a0303",
+        TAP, "https://www.npmjs.com/package/pdfblood", "https://img.shields.io/npm/v/pdfblood?color=8a0303",
     ):
         assert not problems(good), (good, problems(good))
     for bad in (
         "npx skills add someone/pdfblood", "npx skills add pdfblood", "see someone/pdfblood", "https://github.com/someone/pdfblood", "git@github.com:someone/pdfblood.git",
-        "github:someone/pdfblood", "https://raw.githubusercontent.com/someone/pdfblood/main/x", "https://github.com/someone/else", f"https://github.com/{OWNER}/other",
+        "github:someone/pdfblood", "someone/tap/pdfblood", "https://raw.githubusercontent.com/someone/pdfblood/main/x", "https://github.com/someone/else", f"https://github.com/{OWNER}/other",
         f"https://github.com/{OWNER}s/pdfblood", f"npx skills add {REPOSITORY}s", "https://gitlab.com/someone/pdfblood",
         "https://www.npmjs.com/package/@someone/pdfblood", "https://www.npmjs.com/package/pdfblood-pro/pdfblood",
     ):
@@ -82,15 +86,21 @@ def self_test() -> None:
 def main() -> None:
     self_test()
     files: dict[str, bytes] = {}
-    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.md", "skills", "npm", "third_party"], cwd=ROOT, capture_output=True, check=True)
+    listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.md", "skills", "npm", "python", "packaging", "scripts/install.*", "scripts/package*", "third_party"], cwd=ROOT, capture_output=True, check=True)
     for name in listed.stdout.decode().split("\0"):
         if name and (ROOT / name).is_file():
             files[name] = (ROOT / name).read_bytes()
     assert {"README.md", "skills/pdfblood/SKILL.md", "npm/package.json"} <= files.keys(), sorted(files)
     for archive in sys.argv[1:]:
-        with tarfile.open(archive) as tar:
-            packed = {f"{archive}:{m.name}": tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
-        assert f"{archive}:package/package.json" in packed and f"{archive}:package/README.md" in packed, sorted(packed)
+        if archive.endswith((".whl", ".zip")):
+            with zipfile.ZipFile(archive) as held:
+                packed = {f"{archive}:{name}": held.read(name) for name in held.namelist()}
+        else:
+            with tarfile.open(archive) as tar:
+                packed = {f"{archive}:{m.name}": tar.extractfile(m).read() for m in tar.getmembers() if m.isfile()}
+        assert packed, archive
+        if archive.endswith(".tgz"):
+            assert f"{archive}:package/package.json" in packed and f"{archive}:package/README.md" in packed, sorted(packed)
         files |= packed
 
     wrong = []
