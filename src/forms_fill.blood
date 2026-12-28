@@ -22,6 +22,8 @@ pub struct Filler {
     /// Fonts by the dictionary in the document, or by a number of their own.
     fonts: Vec<(u64, Option<ValueFont>)> = []
     font_places: Map<u64, u64> = []
+    /// The fonts that the form lists, by name.
+    named_fonts: std.SecureMap<str, u64>
     /// The font the user gave, and its characters: glyph and width.
     given: Option<GivenFont> = Option.None
     /// By the object of a widget: what is drawn for it now, and the state it is in.
@@ -62,15 +64,20 @@ pub fn signed_fields(doc: Document, form: Form) -> Vec<u32> {
     out
 }
 
-pub fn Filler.new(doc: Document, form: Form, flatten: bool, move font: Vec<u8>, font_name: str) -> Filler fails { PdfError } {
+pub fn Filler.new(mut doc: Document, form: Form, flatten: bool, move font: Vec<u8>, font_name: str) -> Filler fails { PdfError } {
     let signed = signed_fields(doc, form)
     let touched: Vec<u8> = Vec.filled(form.fields.len(), UNTOUCHED)
+    let named_fonts = name_map()
+    let list = doc.get(doc.get(form.dict, "DR"), "Font")
+    for i in 0..doc.objs.dict_len(list) {
+        named_fonts.insert(name_text(doc.objs.dict_key(list, i)), doc.objs.dict_value(list, i).to_u64())
+    }
     let given: Option<GivenFont> = if font.len() > 0 { .Some(read_given_font(move font, font_name)?) } else { .None }
     if signed.len() > 0 && !flatten {
         // only an update leaves the bytes that were signed as they are
         let begun = try PdfWriter.update(doc)
         if begun is .Ok(_) {
-            return Filler { c: Copier.update(doc), w: PdfWriter.update(doc)?, updates: true, signed, flatten, given, touched }
+            return Filler { c: Copier.update(doc), w: PdfWriter.update(doc)?, updates: true, signed, flatten, given, touched, named_fonts }
         }
     }
     let w = PdfWriter.new(PdfWriterOptions {})
@@ -78,7 +85,7 @@ pub fn Filler.new(doc: Document, form: Form, flatten: bool, move font: Vec<u8>, 
     if std.bytes.starts_with(d, b"%PDF-2.") && d.len() > 8 && is_digit(d[7]) {
         w.set_version(2, d[7] - '0')
     }
-    Filler { c: Copier.new(doc), w, signed, flatten, given, touched }
+    Filler { c: Copier.new(doc), w, signed, flatten, given, touched, named_fonts }
 }
 
 /// Gives a field a value; or says why it does not take it.
@@ -241,7 +248,7 @@ priv fn Filler.draw_switch(mut l: Filler, mut doc: Document, f: FormField, own: 
     if own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
         return
     }
-    let d = read_dress(mut doc, own, f.look)
+    let d = read_dress(mut doc, own, f)
     let body: Vec<u8> = []
     put(mut body, "<</N<<")
     for on in [true, false] {
@@ -330,7 +337,7 @@ priv fn Filler.show_text(mut l: Filler, mut doc: Document, form: Form, f: FormFi
         }
         shown = hidden
     }
-    let how = Setting { several: f.kind == FIELD_TEXT && f.is(BIT_MULTILINE), side: f.side }
+    let how = Setting { several: f.kind == FIELD_TEXT && f.is(BIT_MULTILINE) }
     if f.is(BIT_COMB) && f.kind == FIELD_TEXT && !how.several && !f.is(BIT_PASSWORD) {
         how.cells = f.longest ?? 0
     }
@@ -339,7 +346,7 @@ priv fn Filler.show_text(mut l: Filler, mut doc: Document, form: Form, f: FormFi
     let dresses: Vec<Dress> = []
     let there: Vec<bool> = []
     for own in f.widgets {
-        let d = read_dress(mut doc, own, f.look)
+        let d = read_dress(mut doc, own, f)
         let done = own.num == 0 || missing && appearance_of(mut doc, own.dict) != 0
         there.push(done)
         if done {
@@ -444,11 +451,11 @@ priv fn Filler.set_choice(mut l: Filler, mut doc: Document, form: Form, f: FormF
         }
         let whole = true
         for own in f.widgets {
-            let d = read_dress(mut doc, own, f.look)
+            let d = read_dress(mut doc, own, f)
             match l.font_for(mut doc, form, own, d, every) {
                 .Err(c) => return .Some(lacking(label, c))
                 .Ok(k) => if own.num != 0 && l.fonts[k].1 is .Some(font) {
-                    let made = draw_list(d, font, f.options, places, f.side)
+                    let made = draw_list(d, font, f.options, places)
                     whole = whole && made.1
                     let num = font.num
                     l.add_drawing(own, d, num, made.0)
@@ -498,7 +505,7 @@ priv fn Filler.font_for(mut l: Filler, mut doc: Document, form: Form, own: Widge
     let broken = doc.broken_hits
     let entry: u32 = 0
     if d.font.len() > 0 {
-        entry = resource(mut doc, doc.get(form.dict, "DR"), "Font", d.font.view_of())
+        entry = (place_in(l.named_fonts, name_text(d.font.view_of())) ?? 0).to_u32()
         if entry == 0 {
             // some forms keep it only with what they have drawn
             let old = appearance_of(mut doc, own.dict)
@@ -744,7 +751,7 @@ priv fn Filler.draw_switches(mut l: Filler, mut doc: Document, f: FormField, ane
         }
         let name = state_name(f, i)
         if !own.undrawn {
-            if anew && read_dress(mut doc, own, f.look).sign != 0 {
+            if anew && read_dress(mut doc, own, f).sign != 0 {
                 l.draw_switch(mut doc, f, own, name)
                 if !l.states.contains(own.num) {
                     let now = doc.objs.bytes(doc.get(own.dict, "AS")).to_vec()
@@ -774,11 +781,11 @@ priv fn Filler.draw_missing_list(mut l: Filler, mut doc: Document, form: Form, f
         if own.num == 0 || missing && appearance_of(mut doc, own.dict) != 0 || own.rect.x1 <= own.rect.x0 || own.rect.y1 <= own.rect.y0 {
             continue
         }
-        let d = read_dress(mut doc, own, f.look)
+        let d = read_dress(mut doc, own, f)
         match l.font_for(mut doc, form, own, d, every) {
             .Err(_) => return true
             .Ok(k) => if l.fonts[k].1 is .Some(font) {
-                let made = draw_list(d, font, f.options, f.picked, f.side)
+                let made = draw_list(d, font, f.options, f.picked)
                 let num = font.num
                 l.add_drawing(own, d, num, made.0)
             }

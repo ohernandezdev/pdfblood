@@ -118,6 +118,10 @@ def combs() -> None:
     check("a border as thin as can be, and no value", (" 0 w " in drawn, len(re.findall(r" l ", drawn)) >= 9), (True, True))
     drawn, _ = filled("comb", simple([f"/T (a) {comb} /MK << /BC [0] >> /BS << /W 2 /S /U >>"]), "--set", "a=5")
     check("an underlined one has no cells to see", len(re.findall(r" m ", drawn)), 1)
+    kids = [f"<< /Type /Annot /Subtype /Widget /P 3 0 R /F 4 /Parent 6 0 R /Rect [20 {y} 220 {y + 20}] {side} >>".encode() for y, side in ((100, ""), (130, "/Q 2"))]
+    drawn, _ = filled("sides", simple(["/T (a) /FT /Tx /Kids [7 0 R 8 0 R]"], more=kids), "--set", "a=5")
+    x = [float(v) for v in re.findall(r"([\d.]+) [\d.]+ Td \(5\) Tj", drawn)]
+    check("each place has a side of its own", (len(x), min(x, default=99) < 5, max(x, default=0) > 185), (2, True, True))
     drawn, _ = filled("bevel", simple(["/T (a) /FT /Tx /Rect [20 100 220 120] /MK << /BC [0] /BG [0.8] >> /BS << /W 1 /S /B >>"]), "--set", "a=5")
     check("a bevelled border has a light and a dark side", (" 1 g" in " " + drawn, drawn.count(" f ") >= 3), (True, True))
 
@@ -171,6 +175,26 @@ def needed() -> None:
     check("a required field that is empty", "required" in err and '"e"' in err and not any(f'"{n}"' in err for n in "abcd"), True)
     _, err = filled("needed", simple(fields), "--set", "b=", "--set", "a=1", "--set", "e=1")
     check("one that was emptied", 'required field "b"' in err, True)
+
+
+def labels() -> None:
+    """Words belong to the field that they are nearest to; a guess is called one, and what is not clear is left out."""
+    box = "/FT /Tx /Rect [{} {} {} {}]"
+    fields = [
+        "/T (home) " + box.format(20, 700, 250, 720), "/T (income) " + box.format(300, 700, 500, 720), "/T (left) " + box.format(120, 650, 300, 665),
+        "/T (date) " + box.format(20, 600, 120, 620), "/T (alone) " + box.format(400, 300, 500, 320), "/T (told) /TU (By the file) " + box.format(120, 550, 300, 565),
+        "/T (sex) /FT /Btn /Ff 32768 /Kids [13 0 R 14 0 R]",
+    ]
+    fields[-1] = fields[-1].replace("13 0 R 14 0 R", f"{6 + len(fields)} 0 R {7 + len(fields)} 0 R")
+    kids = [f"<< /Type /Annot /Subtype /Widget /P 3 0 R /F 4 /Parent 12 0 R /Rect [{x} 500 {x + 10} 510] /AP << /N << /{n} 5 0 R >> >> >>".encode() for n, x in ((1, 40), (2, 120))]
+    words = [(20, 724, "9. Business address"), (300, 724, "10. Gross income"), (60, 653, "Your name"), (20, 624, "\\(dd/mm/yyyy\\)"), (60, 553, "Other words"), (20, 520, "4. Sex of the child"), (54, 501, "Boy"), (134, 501, "Girl")]
+    text = b"BT /Helv 10 Tf " + b" ".join(f"1 0 0 1 {x} {y} Tm ({t}) Tj".encode() for x, y, t in words) + b" ET"
+    path = WORK / "labels.pdf"
+    path.write_bytes(simple(fields, page="/Resources << /Font << /Helv 5 0 R >> >>", content=text, more=kids).replace(b"/Annots [", b"/Annots [13 0 R 14 0 R "))
+    f = listed(path)
+    check("labels", {n: x["label"] for n, x in f.items()}, {"home": "9. Business address", "income": "10. Gross income", "left": "Your name", "date": None, "alone": None, "told": "By the file", "sex": "4. Sex of the child"})
+    check("guesses", [n for n, x in f.items() if x.get("label_guessed")], ["home", "income", "left", "sex"])
+    check("the words of each button", [x.get("words") for x in f["sex"]["places"]], ["Boy", "Girl"])
 
 
 def fonts() -> None:
@@ -330,7 +354,7 @@ def main() -> int:
     r = call(str(xfa), "--set", "name=Ada", "-o", str(WORK / "no-xfa.pdf"))
     check("XFA is left out and that is said", ("XFA" in r.stderr, b"/XFA" in WORK.joinpath("no-xfa.pdf").read_bytes()), (True, False))
 
-    for part in (combs, groups, flattened, needed, fonts, many):
+    for part in (combs, groups, flattened, needed, labels, fonts, many):
         part()
     print("\n".join(failures) or f"form: {checks} checks, all as expected")
     return 1 if failures else 0

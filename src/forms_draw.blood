@@ -76,6 +76,8 @@ pub struct Dress {
     font: Vec<u8> = []
     /// The sign that a check box shows (`/CA`), a code of ZapfDingbats.
     sign: u8 = 0
+    /// 0 left, 1 middle, 2 right.
+    side: i64 = 0
 }
 
 /// Colour operators for the numbers of an `/MK` entry.
@@ -95,12 +97,12 @@ priv fn colour_of(mut doc: Document, h: u32, stroke: bool) -> Vec<u8> {
     out
 }
 
-pub fn read_dress(mut doc: Document, w: Widget, look: u32) -> Dress {
+pub fn read_dress(mut doc: Document, w: Widget, f: FormField) -> Dress {
     let across = w.rect.x1 - w.rect.x0
     let down = w.rect.y1 - w.rect.y0
     let looks = doc.get(w.dict, "MK")
     let turn = ((doc.get_int(looks, "R") ?? 0) % 360 + 360) % 360
-    let d = Dress { width: if turn % 180 == 90 { down } else { across }, height: if turn % 180 == 90 { across } else { down }, turn }
+    let d = Dress { width: if turn % 180 == 90 { down } else { across }, height: if turn % 180 == 90 { across } else { down }, turn, side: doc.get_int(w.dict, "Q") ?? f.side }
     let ground = doc.get(looks, "BG")
     d.ground = colour_of(mut doc, ground, false)
     let edge = doc.get(looks, "BC")
@@ -118,12 +120,36 @@ pub fn read_dress(mut doc: Document, w: Widget, look: u32) -> Dress {
             d.line = std.f64.clamp(doc.objs.number(doc.item(old, 2)) ?? 1.0, 0.0, 100.0)
         }
     }
+    if d.line == 0.0 && d.edge.len() > 0 {
+        d.line = drawn_line(mut doc, w.dict)
+    }
     let caption = doc.objs.bytes(doc.get(looks, "CA"))
     d.sign = if caption.len() == 1 { caption[0] } else { 0 }
     let own = doc.get(w.dict, "DA")
-    let text = doc.objs.bytes(if doc.objs.kind(own) == .Text { own } else { look }).to_vec()
+    let text = doc.objs.bytes(if doc.objs.kind(own) == .Text { own } else { f.look }).to_vec()
     d.read_look(text.view_of())
     d
+}
+
+/// The width of the first line that the file has drawn for a field. Some programs round what `/BS` says of thin borders to 0.
+priv fn drawn_line(mut doc: Document, note: u32) -> f64 {
+    let form = appearance_of(mut doc, note)
+    if doc.objs.kind(form) != .Stream {
+        return 0.0
+    }
+    let text = doc.decode_stream(form, 4096).data
+    let d: [u8] = text.view_of()
+    for i in 2..d.len() {
+        if d[i] == 'w' && is_space(d[i - 1]) && (i + 1 == d.len() || is_space(d[i + 1])) {
+            let from = i - 1
+            while from > 0 && (is_digit(d[from - 1]) || d[from - 1] == '.') {
+                from -= 1
+            }
+            let n = read_number(d, from)
+            return if n.ok { std.f64.clamp(n.value_of(), 0.0, 1.0) } else { 0.0 }
+        }
+    }
+    0.0
 }
 
 /// Takes a default appearance such as `0 0 0 rg /Helv 10 Tf` apart.
@@ -298,7 +324,6 @@ pub struct Setting {
     several: bool = false
     /// Letters in cells of one width.
     cells: u64 = 0
-    side: i64 = 0
 }
 
 /// Breaks a text into lines where it has line ends, and with `width` above 0 at blanks too.
@@ -398,7 +423,7 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
         let cell = d.width / how.cells.to_f64()
         // cells stay empty before a value that stands on the right or in the middle
         let free = how.cells - std.num.min(rows[0].len(), how.cells)
-        let first = if how.side == 1 { free / 2 } else if how.side == 2 { free } else { 0 }
+        let first = if d.side == 1 { free / 2 } else if d.side == 2 { free } else { 0 }
         for i in 0..rows[0].len() {
             let one: [u32; 1] = [rows[0][i]]
             put(mut out, "1 0 0 1")
@@ -419,7 +444,7 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
                 ends += 1
             }
             let seen = f.width(rows[i].view_of()[0..rows[i].len() - ends]) * size
-            let to = if how.side == 1 { (d.width - seen) * 0.5 } else if how.side == 2 { d.width - pad - seen } else { pad }
+            let to = if d.side == 1 { (d.width - seen) * 0.5 } else if d.side == 2 { d.width - pad - seen } else { pad }
             // what is too long begins where it can be read
             to = std.f64.max(to, pad)
             let down = base - i.to_f64() * LEADING * size
@@ -439,7 +464,7 @@ pub fn draw_text(d: Dress, f: ValueFont, text: str, how: Setting) -> (Vec<u8>, b
 
 /// The content of a list: its options from the top, those that are chosen on a coloured ground. It is scrolled to the first
 /// of them.
-pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u64>, side: i64) -> (Vec<u8>, bool, u64) {
+pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u64>) -> (Vec<u8>, bool, u64) {
     let marked: Vec<bool> = Vec.filled(options.len(), false)
     for c in chosen {
         marked[c] = true
@@ -481,7 +506,7 @@ pub fn draw_list(d: Dress, f: ValueFont, options: Vec<(str, str)>, chosen: Vec<u
         let wide = f.width(line.view_of()) * size
         let pad = border + 2.0
         put(mut out, "1 0 0 1")
-        put_length(mut out, std.f64.max(if side == 1 { (d.width - wide) * 0.5 } else if side == 2 { d.width - pad - wide } else { pad }, pad))
+        put_length(mut out, std.f64.max(if d.side == 1 { (d.width - wide) * 0.5 } else if d.side == 2 { d.width - pad - wide } else { pad }, pad))
         put_length(mut out, d.height - border - (i - first).to_f64() * step - f.rise * size - (step - (f.rise + f.fall) * size) * 0.5)
         put(mut out, " Tm ")
         f.put_line(line.view_of(), mut out)
