@@ -162,7 +162,9 @@ def main():
         plain = "Diese Straße heißt office und ist lang genug für viele Zeilen mit Wörtern und noch mehr davon"
         for look in ("text-transform:uppercase", "font-size:250%;background:red", "font-variant:small-caps;letter-spacing:3px", "font:bold 9px monospace;text-decoration:underline"):
             for block in ("width:90px", "width:300px;columns:2", "display:inline-block", "width:200px;text-align:justify;direction:rtl", "width:1px"):
-                sheet = f"<meta charset=utf-8><style>@page{{size:400px 90px;margin:9px}}div{{{block}}}div::first-line{{{look}}}p::first-letter{{color:red}}</style>"
+                # a box that is not broken shows a line on the edge of a page on both
+                high = 400 if "inline-block" in block else 90
+                sheet = f"<meta charset=utf-8><style>@page{{size:400px {high}px;margin:9px}}div{{{block}}}div::first-line{{{look}}}p::first-letter{{color:red}}</style>"
                 done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=sheet.encode() + b"<div>" + words + b"</div><div><p>" + words)
                 text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
                 letters = sorted(c for c in text.upper().replace("SS", "ß").replace("ß", "SS") if c.isalpha())
