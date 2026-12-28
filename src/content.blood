@@ -153,6 +153,33 @@ pub struct PageContent {
     changes: Changes = Changes {}
     /// What Markdown leaves out because nobody can see it.
     left_out: Vec<u8> = []
+    /// The dictionaries of marked content that hold strings, such as ActualText, as they are written.
+    spoken: Vec<Vec<u8>> = []
+    spoken_bytes: u64 = 0
+}
+
+/// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
+const MOST_SPOKEN: u64 = 16_777_216
+
+/// Keeps a dictionary of marked content for the search for personal data when it has a string in it.
+priv fn PageContent.keep_spoken(mut page: PageContent, raw: [u8]) {
+    // << /MCID 3 >> is nearly all there is
+    if raw.len() < 16 {
+        return
+    }
+    let strings = false
+    for i in 2..raw.len() - 2 {
+        strings = strings || raw[i] == '(' || raw[i] == '<'
+    }
+    if !strings {
+        return
+    }
+    if page.spoken_bytes + raw.len() > MOST_SPOKEN {
+        page.limit = true
+        return
+    }
+    page.spoken_bytes += raw.len()
+    page.spoken.push(raw.to_vec())
 }
 
 pub fn PageContent.empty(geometry: PageGeometry) -> PageContent {
@@ -1243,7 +1270,8 @@ priv fn Interpreter.operand(mut it: Interpreter, d: [u8], pos: u64, rules: Rules
     }
     if c == '<' {
         if at(d, pos + 1) == '<' {
-            return (.Some(Operand { kind: OPERAND_OTHER, at: 0, len: 0, value: 0.0 }), skip_balanced(d, pos + 2, true, mut it.garbled))
+            let end = skip_balanced(d, pos + 2, true, mut it.garbled)
+            return (.Some(Operand { kind: OPERAND_OTHER, at: pos.to_u32(), len: (end - pos).to_u32(), value: 0.0 }), end)
         }
         let at = it.bytes.len()
         let found = read_hex(d, pos + 1, rules.has(RULE_ODD_HEX), mut it.bytes)
@@ -2236,6 +2264,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.set_colour(stroke, kind)
                 it.clear_stack(floor)
             } else if c == 'B' && (second == 'M' || second == 'D') && third == 'C' {
+                if second == 'D' && have >= 1 {
+                    let last = it.operands[it.operands.len() - 1]
+                    page.keep_spoken(d[last.at.to_u64()..last.at.to_u64() + (if last.kind == OPERAND_OTHER { last.len.to_u64() } else { 0 })])
+                }
                 it.open_mark(second == 'D', floor, mut doc, resources)
             } else if c == 'E' && second == 'M' && third == 'C' {
                 it.close_mark()
