@@ -109,8 +109,119 @@ viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry fx fy fr points tran
 offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
 checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
-rightmargin bottommargin marginwidth marginheight compact span summary cite datetime"""
+rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
+
+# The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
+PROPERTIES = """color content fill stroke display position float clear visibility overflow overflow-x overflow-y box-sizing direction unicode-bidi writing-mode table-layout page
+opacity z-index break-before break-after break-inside page-break-before page-break-after page-break-inside vertical-align
+width height min-width min-height max-width max-height inline-size block-size min-inline-size min-block-size max-inline-size max-block-size
+margin margin-top margin-right margin-bottom margin-left margin-inline margin-block margin-inline-start margin-inline-end
+margin-block-start margin-block-end
+padding padding-top padding-right padding-bottom padding-left padding-inline padding-block padding-inline-start padding-inline-end
+padding-block-start padding-block-end
+inset top right bottom left inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end
+border border-top border-right border-bottom border-left border-width border-style border-color
+border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style border-bottom-style
+border-left-style border-top-color border-right-color border-bottom-color border-left-color
+border-inline border-block border-inline-start border-inline-end border-block-start border-block-end border-inline-width border-inline-style
+border-inline-color border-block-width border-block-style border-block-color
+border-inline-start-width border-inline-end-width border-block-start-width border-block-end-width
+border-inline-start-style border-inline-end-style border-block-start-style border-block-end-style
+border-inline-start-color border-inline-end-color border-block-start-color border-block-end-color
+border-radius border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius
+border-start-start-radius border-start-end-radius border-end-end-radius border-end-start-radius border-image border-image-source
+outline outline-width outline-style outline-color outline-offset
+font font-family font-size font-weight font-style font-stretch font-variant font-variant-caps font-variant-numeric font-variant-ligatures
+font-variant-position font-variant-east-asian font-variant-alternates font-feature-settings font-variation-settings font-kerning
+font-size-adjust font-optical-sizing font-synthesis line-height
+letter-spacing word-spacing text-align text-align-last text-indent white-space white-space-collapse text-wrap text-wrap-mode text-wrap-style
+text-transform word-break word-wrap overflow-wrap line-break hyphens tab-size widows orphans border-collapse border-spacing caption-side
+empty-cells list-style list-style-type list-style-position list-style-image quotes text-shadow text-rendering
+text-decoration text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness text-underline-offset
+text-underline-position text-decoration-skip-ink
+background-color background-image background-position background-position-x background-position-y background-size background-repeat
+background-attachment background-origin background-clip background-blend-mode box-shadow transform transform-origin rotate scale translate
+transform-style perspective object-fit object-position aspect-ratio box-decoration-break
+flex flex-grow flex-shrink flex-basis flex-direction flex-wrap flex-flow order justify-content justify-items justify-self align-content
+align-items align-self place-content place-items place-self gap row-gap column-gap grid-gap grid-row-gap grid-column-gap
+grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-auto-columns grid-auto-rows grid-auto-flow grid-area
+grid-column grid-row grid-column-start grid-column-end grid-row-start grid-row-end
+counter-reset counter-increment counter-set all columns column-count column-width column-rule column-fill column-span filter
+backdrop-filter clip-path mask mix-blend-mode isolation clip
+fill-opacity fill-rule stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset
+clip-rule text-anchor dominant-baseline stop-color stop-opacity marker-start marker-mid marker-end paint-order
+unicode-range font-display ascent-override descent-override line-gap-override size-adjust"""
+HARMLESS = """cursor transition transition-property transition-duration transition-timing-function transition-delay animation animation-name
+animation-duration animation-delay animation-iteration-count animation-fill-mode animation-direction animation-timing-function
+animation-play-state pointer-events user-select will-change scroll-behavior scroll-margin scroll-margin-top scroll-padding
+scroll-padding-top scroll-snap-type scroll-snap-align overscroll-behavior overscroll-behavior-x overscroll-behavior-y touch-action resize
+caret-color accent-color appearance color-scheme print-color-adjust color-adjust forced-color-adjust text-size-adjust tap-highlight-color
+overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-rendering shape-rendering color-interpolation
+interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
+scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing vector-effect enable-background
+high-contrast-adjust overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style"""
+WORDS = """inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
+inline-grid inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group
+table-caption static relative absolute fixed sticky both visible hidden collapse scroll avoid always avoid-page avoid-column
+recto verso baseline super text-top text-bottom middle top bottom embed isolate bidi-override isolate-override
+plaintext start end justify match-parent nowrap pre-wrap pre-line break-spaces wrap balance pretty stable preserve preserve-breaks
+uppercase lowercase capitalize break-all keep-all break-word anywhere manual italic oblique small-caps all-small-caps lining-nums
+oldstyle-nums tabular-nums proportional-nums diagonal-fractions stacked-fractions ordinal slashed-zero common-ligatures
+no-common-ligatures discretionary-ligatures no-discretionary-ligatures historical-ligatures no-historical-ligatures contextual
+no-contextual solid dashed dotted double groove ridge outset wavy row row-reverse column column-reverse wrap-reverse stretch
+flex-start flex-end self-start self-end space-between space-around space-evenly first last safe unsafe contain cover scale-down
+repeat repeat-x repeat-y no-repeat space round border-box padding-box content-box local underline overline line-through blink from-font
+under separate show hide inside outside medium thin thick bold bolder lighter xx-small x-small small-size large x-large xx-large
+xxx-large larger smaller ultra-condensed extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded
+currentcolor transparent min-content max-content fit-content to at closest-side closest-corner farthest-side farthest-corner
+dense subgrid auto-fill auto-fit minmax fr counter counters attr open-quote close-quote no-open-quote no-close-quote
+disc square decimal decimal-leading-zero lower-roman upper-roman lower-alpha upper-alpha lower-latin upper-latin lower-greek armenian
+georgian hebrew cjk-decimal hiragana katakana
+calc min max clamp var env rgb rgba hsl hsla hwb lab lch oklab oklch color-mix srgb srgb-linear light-dark
+linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient
+-webkit-linear-gradient -webkit-radial-gradient -webkit-gradient image-set -webkit-image-set url
+matrix translatex translatey scalex scaley skew skewx skewy rotatez rotatex rotatey translate3d translatez scale3d rotate3d matrix3d
+evenodd nonzero butt miter bevel central hanging text-before-edge text-after-edge mathematical alphabetic
+and or not only all-media print screen speech landscape portrait orientation resolution min-resolution max-resolution
+prefers-color-scheme prefers-reduced-motion prefers-contrast light dark reduce no-preference hover any-hover pointer any-pointer coarse fine
+min-aspect-ratio max-aspect-ratio device-width device-height min-device-width max-device-width monochrome color-gamut scripting update
+a4 a3 a5 b4 b5 jis-b4 jis-b5 letter legal ledger
+root first-child last-child only-child nth-child nth-last-child first-of-type last-of-type only-of-type nth-of-type
+nth-last-of-type empty is where has matches any lang any-link visited active focus focus-visible focus-within enabled
+read-only read-write scope optional defined before after first-line first-letter backdrop selection placeholder-shown indeterminate
+default valid invalid in-range out-of-range user-valid user-invalid host fullscreen of even odd n blank
+import media-rule supports layer font-face keyframes namespace counter-style container-rule property starting-style initial-value inherits syntax
+top-left-corner top-left top-center top-right top-right-corner right-top right-middle right-bottom bottom-right-corner bottom-right
+bottom-center bottom-left bottom-left-corner left-bottom left-middle left-top pages marks bleed crop cross page-orientation
+px pt pc in cm mm q em rem ex rex ch rch cap ic lh rlh vw vh vmin vmax vi vb svw svh lvw lvh dvw dvh cqw cqh cqi cqb cqmin cqmax deg
+grad rad turn dpi dpcm dppx ms hz khz important swap fallback woff2 woff truetype opentype embedded-opentype collection format tech
+canvastext graytext linktext buttonface buttontext highlight highlighttext mark-color marktext
+from auto-flow -webkit-any -webkit-any-link context-fill context-stroke flat horizontal-tb inline-start inline-end justify-all legacy ltr rtl masonry on off overlay slice
+-webkit-baseline-middle -webkit-box -webkit-inline-box -webkit-center -webkit-left -webkit-right -webkit-fill-available
+-webkit-fit-content -webkit-min-content -webkit-max-content -webkit-flex -webkit-inline-flex -webkit-isolate -webkit-sticky
+-webkit-xxx-large -webkit-match-parent hanging-punctuation each-line full-width manual-break strict loose use-script static-position center-word edge-only pi e infinity nan"""
+COLORS = """aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000
+blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00
+chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b
+darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f
+darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b
+darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff
+dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff
+gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080
+honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5
+lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2
+lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa
+lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00
+limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3
+mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc
+mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080
+oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98
+paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd
+powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513
+salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd
+slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8
+tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32"""
 
 
 def atoms() -> str:
@@ -120,6 +231,26 @@ def atoms() -> str:
             if word not in names:
                 names.append(word)
             constants.setdefault(prefix + re.sub("[^A-Z0-9]", "_", word.upper().replace("::", "")), names.index(word) + 1)
+    constants["TAG_SVG_MARKER"] = names.index("marker") + 1
+    for word in (PROPERTIES + " " + WORDS).split():
+        if word not in names:
+            names.append(word)
+        constants.setdefault("W_" + re.sub("[^A-Z0-9]", "_", word.upper().lstrip("-")), names.index(word) + 1)
+    # two runs of numbers: words with no effect on paper, and colours with their values
+    first = len(names) + 1
+    for word in HARMLESS.split():
+        if word in names:
+            sys.exit(f"{word} is there twice")
+        names.append(word)
+    constants["HARMLESS_FIRST"], constants["HARMLESS_LAST"] = first, len(names)
+    first = len(names) + 1
+    pairs = COLORS.split()
+    for word in pairs[::2]:
+        if word in names:
+            sys.exit(f"{word} is there twice")
+        names.append(word)
+    constants["COLOR_FIRST"], constants["COLOR_LAST"] = first, len(names)
+    values = ", ".join(f"0x{v}ff" for v in pairs[1::2])
     text = "// Generated by scripts/gen_html_data.py; do not edit. Names with a fixed atom, in the order of their numbers.\n"
     text += "namespace pdfblood.html\n\n"
     text += "".join(f"pub const {name}: u32 = {number}\n" for name, number in constants.items())
@@ -130,7 +261,8 @@ def atoms() -> str:
             text += line + "\n"
             line = "   "
         line += f' "{name}",'
-    return text + line + "\n]\n"
+    text += line + "\n]\n"
+    return text + f"\n/// Red, green, blue and alpha of the colours from COLOR_FIRST on.\npub const COLOR_VALUES: [u32; {len(pairs) // 2}] = [{values}]\n"
 
 
 
