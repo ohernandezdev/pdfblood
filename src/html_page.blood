@@ -69,34 +69,39 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     ReadyPage { doc, styles, images, loader, fonts, info }
 }
 
-/// The margin of 0.4 inches that browsers print with when nobody says another one.
-const USUAL_MARGIN: f32 = 38.4
-
-/// What media queries take for the width or the height of the page: browsers count in whole points, the paper rounded up and each
-/// margin down, so that A4 with the usual margins is 720 pixels wide.
-priv fn printed_length(paper: f32, before: f32, after: f32) -> f32 {
-    let points = std.f32.ceil(paper * 0.75 - 0.001) - std.f32.floor(before * 0.75 + 0.001) - std.f32.floor(after * 0.75 + 0.001)
-    std.f32.max(points / 0.75, 1.0)
+/// Browsers count the paper and the margins that are chosen for printing in whole points, the paper rounded up and each margin down.
+/// Lengths in `@page` stay as they are.
+priv fn whole_paper(length: f32) -> f32 {
+    std.f32.ceil(length * 0.75 - 0.001) / 0.75
 }
 
-test "the width that media queries see" {
-    assert printed_length(793.7008, 38.4, 38.4) == 720.0
-    assert printed_length(600.0, 40.0, 40.0) == 520.0
-    assert printed_length(793.7008, 75.59, 75.59) > 645.3 && printed_length(793.7008, 75.59, 75.59) < 645.4
+priv fn whole_margin(length: f32) -> f32 {
+    std.f32.floor(length * 0.75 + 0.001) / 0.75
+}
+
+test "paper and margins in whole points" {
+    // A4 with the usual margins is 720 pixels wide
+    assert std.f32.abs(whole_paper(793.7008) - 2.0 * whole_margin(DEFAULT_MARGIN) - 720.0) < 0.001
+    assert whole_paper(600.0) == 600.0 && whole_margin(40.0) == 40.0
+    assert std.f32.abs(whole_margin(38.4) - DEFAULT_MARGIN) < 0.0001
+    assert std.f32.abs(whole_margin(75.59) - 74.666664) < 0.0001
 }
 
 /// Reads the default sheet and those of the page.
 priv fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) -> Rules needs { std.sys.Fs } {
     let rules = Rules.new(doc.quirks)
-    rules.paper_width = options.width
-    rules.paper_height = options.height
+    rules.true_width = options.width
+    rules.true_height = options.height
+    rules.paper_width = whole_paper(options.width)
+    rules.paper_height = whole_paper(options.height)
     rules.paper_fixed = options.fixed_paper
-    rules.paper_margin = options.margin
+    for side in 0u64..4 {
+        rules.paper_margin[side] = whole_margin(options.margin[side])
+    }
     rules.margin_fixed = options.fixed_margin
     // Media queries see the paper that is chosen for printing, less the margins that are; what `@page` says comes too late, as in browsers.
-    let around = if options.fixed_margin { options.margin } else { [USUAL_MARGIN, USUAL_MARGIN, USUAL_MARGIN, USUAL_MARGIN] }
-    rules.media_width = printed_length(options.width, around[1], around[3])
-    rules.media_height = printed_length(options.height, around[0], around[2])
+    rules.media_width = std.f32.max(rules.paper_width - rules.paper_margin[RIGHT] - rules.paper_margin[LEFT], 1.0)
+    rules.media_height = std.f32.max(rules.paper_height - rules.paper_margin[TOP] - rules.paper_margin[BOTTOM], 1.0)
     rules.zoom = options.zoom
     rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
     if doc.quirks {
