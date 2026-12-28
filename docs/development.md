@@ -9,15 +9,25 @@ scripts/check.sh          # types, lints, tests, damaged input, parity with pdfp
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
 scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
+scripts/check_wasm.sh     # builds pdfblood as WebAssembly, and compares its library with that of the program; other places than Node.js are named as arguments. check.sh runs it too
 scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
 scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
-scripts/package_test_places.sh   # and the npm packages in Next.js, AWS Lambda, Alpine, Electron, Deno and bundles
+scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare Workers, browsers, AWS Lambda, Alpine, Electron, Deno and bundles
 ```
 
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
 limiter) in front of heavy commands.
 
 `scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+
+## WebAssembly
+
+`src/wasm.blood` is the entry: one function that takes the arguments and files of a command as bytes, and gives back its status, output, messages and new files. Files, output and
+environment are services in Blood, and have a form in memory. The second process, the watch on memory, threads and signals of the program are not in it.
+
+`scripts/wasm.sh` builds the module for size and writes `npm/wasm`. `scripts/wasm_files.py` gives it `env.memory` as its only import, so that the caller sets the limit, and
+puts `npm/lib` into one file for places without `require`. `npm/lib/wasm/run.js` stands where `npm/lib/run.js` starts programs; all else of the library is
+the same code. A fault is an exception of JavaScript: the instance is dropped, and the next call gets a new one.
 
 ## Windows
 

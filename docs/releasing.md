@@ -72,6 +72,8 @@ on npm or PyPI cannot be replaced or used again, only followed by another.
 The PyPI token is typed or pasted at twine's own prompt, which does not show it. It is in no file, argument, variable or log, and twine is
 told to look into no settings and no keyring. Do not put it into a command or an environment variable instead.
 
+`pdfblood-wasm.tar.gz` holds the WebAssembly module as it was built. The check makes that part of the package `pdfblood` from it, as it makes the others from the programs.
+
 ## Once
 
 | Place | What the owner has to do |

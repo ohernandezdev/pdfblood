@@ -641,12 +641,14 @@ What is different there:
   `split` and `extractImages` give the `data` of each part.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
-- **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 16 pages of `for await`, others get their turn; only there does a
+- **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. In a browser, put large files into a Web Worker, which you can also end.
 - **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
+  100 MB are enough to read files of 14 MB and to print 100 pages of HTML; to edit a file takes about seven times its size.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
   instance is thrown away, and a new one takes a millisecond or two.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
+- **Processor time in Workers:** the first request after a start compiles the module and takes more than the 10 ms that the free plan allows; see [speed](#speed).
 
 ## Speed
 
@@ -661,9 +663,12 @@ held.
 | 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
 
 Starting a program costs two or three milliseconds each time, which shows with many small files. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
-process: they are faster there, smaller to install (3 and 1 MB; pdfblood is 10 MB, Chromium 261 MB), and work in browsers and Cloudflare Workers, where
-pdfblood does not. pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 13 MB, 6 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
+
+[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
+HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
+start took 30 to 80 ms for an invoice from HTML and 15 ms for the tables of a page, and later ones 4 to 9 ms and 1 ms.
 
 The import takes 6 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
 
@@ -672,6 +677,6 @@ The import takes 6 ms, and the tables of a one-page file 3 ms after that (`npm/t
 The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
 stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe. Only `merge` with several of
 them, `fillForm` with bytes, and `split` and `extractImages` without a `directory` use a private folder for temporary files, which is gone when they
-return. When your process ends, the programs end too.
+return. When your process ends, the programs end too. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 
 `findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.

@@ -18,7 +18,7 @@ const LARGE = 64 << 20
 /** How long, in milliseconds, calls may follow one another before others in this thread get their turn: three pictures of a screen. */
 const BUSY = 50
 /** How many pages are read ahead at most. A run is over at once here, and what it gives is held until it is asked for. */
-const AHEAD = 16
+const AHEAD = 32
 
 /** The number with which Blood says that there was no more memory. */
 const OUT_OF_MEMORY = 7
