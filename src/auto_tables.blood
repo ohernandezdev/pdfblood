@@ -1452,6 +1452,69 @@ priv fn cut_line_of_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, 
     out
 }
 
+/// Headings wider than their columns, with no more than a space between them: the words of a line are shared out in order among
+/// the columns of figures it lies over, so that each group stands in the middle over its figures. Empty when they do not.
+priv fn share_headings(area: Region, cuts: Vec<f64>, figures: Vec<Strip>, s: Seg) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    if figures.len() == 0 || s.to - s.from > 40 {
+        return out
+    }
+    let height = s.bottom - s.top
+    let over: Vec<Strip> = []
+    for f in figures {
+        if f.x1 >= f.x0 && f.x1 > s.core && f.x0 < s.x1 {
+            over.push(f)
+        }
+    }
+    let n = s.to - s.from
+    let m = over.len()
+    if m < 2 || m > 20 || n < m {
+        return out
+    }
+    let slack = (if m == 2 { 0.2 } else { 0.5 }) * height
+    // the furthest that any group of the best sharing is from its column, for the first k columns and i words
+    let far = 1000000.0
+    let cost: Vec<f64> = Vec.filled((m + 1) * (n + 1), far)
+    let back: Vec<u64> = Vec.filled((m + 1) * (n + 1), 0u64)
+    cost[0] = 0.0
+    for k in 0..m {
+        for i in k..n {
+            if cost[k * (n + 1) + i] >= far {
+                continue
+            }
+            for j in i + 1..=n {
+                let middle = area.atoms[s.from + i].x0 + area.atoms[s.from + j - 1].x1
+                let off = std.f64.max(cost[k * (n + 1) + i], std.f64.abs(middle - over[k].x0 - over[k].x1) * 0.5)
+                if off <= slack && off < cost[(k + 1) * (n + 1) + j] {
+                    cost[(k + 1) * (n + 1) + j] = off
+                    back[(k + 1) * (n + 1) + j] = i
+                }
+            }
+        }
+    }
+    if cost[m * (n + 1) + n] >= far {
+        return out
+    }
+    let ends: Vec<u64> = Vec.filled(m, 0u64)
+    let i = n
+    let k = m
+    while k > 0 {
+        ends[k - 1] = i
+        i = back[k * (n + 1) + i]
+        k -= 1
+    }
+    let from: u64 = 0
+    for k in 0..m {
+        // its place is that of its column, however far the words reach over it
+        let c = interval_of(cuts, (over[k].x0 + over[k].x1) * 0.5) ?? 0
+        let x0 = std.f64.max(area.atoms[s.from + from].x0, cuts[c] + 0.5)
+        let x1 = std.f64.min(area.atoms[s.from + ends[k] - 1].x1, cuts[c + 1] - 0.5)
+        out.push(Seg { line: s.line, x0, x1, top: s.top, bottom: s.bottom, from: s.from + from, to: s.from + ends[k], value: false, core: x0 })
+        from = ends[k]
+    }
+    out
+}
+
 /// Gives a cell to the text that the rules around a table leave without one: the corner over the
 /// labels, or a heading at the end whose side is not drawn. Upright rules that cross it part it.
 priv fn fill_corners(area: Region, vertical: Vec<Edge>, mut members: Vec<Member>) {
@@ -1848,12 +1911,29 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
         }
     }
+    // the line right above the first figures names the columns
+    let names = area.lines.len()
+    if open {
+        for s in area.segs {
+            if s.value && s.line > 0 && !is_year(ink, area, s) {
+                names = s.line - 1
+                break
+            }
+        }
+    }
     for i in 0..segs {
         if owners[i] == 0xffffffffu32 {
             continue
         }
         let b = blocks[owners[i].to_u64()]
-        for s in cut_line_of_headings(area, cuts, figures, area.segs[i]) {
+        let pieces = cut_line_of_headings(area, cuts, figures, area.segs[i])
+        if pieces.len() == 1 && area.segs[i].line == names {
+            let shared = share_headings(area, cuts, figures, area.segs[i])
+            if shared.len() > 0 {
+                pieces = shared
+            }
+        }
+        for s in pieces {
             let at = i
             if s.to - s.from != area.segs[i].to - area.segs[i].from {
                 at = area.segs.len()
@@ -2793,7 +2873,7 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
                 continue
             }
             shared += 1
-            short = short && area.segs[below.seg].to - area.segs[below.seg].from == 1
+            short = short && (area.segs[below.seg].to - area.segs[below.seg].from == 1 || below.from == 0 && below.to == 0 && open)
             let over = spots[above]
             if over.from != over.to || below.from != below.to {
                 // a heading over several columns, or a title across them
@@ -3072,6 +3152,12 @@ priv fn completes(ink: Ink, area: Region, spots: Vec<Spot>, above: BandLine, bel
     true
 }
 
+/// Whether a text is one year: `2024`, `2023-24`.
+priv fn is_year(ink: Ink, area: Region, s: Seg) -> bool {
+    let a = area.atoms[s.from]
+    s.to - s.from == 1 && a.len >= 4 && a.len <= 7 && (ink.text[a.at] == '1' && ink.text[a.at + 1] == '9' || ink.text[a.at] == '2' && ink.text[a.at + 1] == '0') && is_digit(ink.text[a.at + 2]) && is_digit(ink.text[a.at + 3]) && (a.len == 4 || !is_digit(ink.text[a.at + 4]))
+}
+
 /// Whether all figures of a line are years: they head columns.
 priv fn all_years(ink: Ink, area: Region, spots: Vec<Spot>, l: BandLine) -> bool {
     let any = false
@@ -3080,9 +3166,7 @@ priv fn all_years(ink: Ink, area: Region, spots: Vec<Spot>, l: BandLine) -> bool
         if !s.value {
             continue
         }
-        let a = area.atoms[s.from]
-        let year = s.to - s.from == 1 && a.len >= 4 && a.len <= 7 && (ink.text[a.at] == '1' && ink.text[a.at + 1] == '9' || ink.text[a.at] == '2' && ink.text[a.at + 1] == '0') && is_digit(ink.text[a.at + 2]) && is_digit(ink.text[a.at + 3]) && (a.len == 4 || !is_digit(ink.text[a.at + 4]))
-        if !year {
+        if !is_year(ink, area, s) {
             return false
         }
         any = true
@@ -3484,7 +3568,7 @@ priv fn is_ruled_table(l: Looks, open: bool, shaded: bool) -> bool {
     }
     if open {
         // the numbers of rows are a column where the rows are drawn or the columns have names
-        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !l.headed && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
+        if l.cols - l.numbering < 2 && (shaded || !l.headed && l.bands * 2 <= l.rows) || l.tangled * 4 > l.lines || l.prose * 2 > l.segs && l.bands < 4 && !(l.headed && l.longest <= 600) && !(l.cols >= 3 && l.bands >= 3 && l.rows == l.bands && l.filled * 10 >= l.cells * 9) {
             return false
         }
         // a frame around several things, to be looked at one by one
@@ -3588,6 +3672,10 @@ priv fn figure_marks(page: PageContent, box: Box4) -> u64 {
 
 /// Whether a region found is part of a figure: three such marks where there are few filled cells.
 priv fn in_figure(page: PageContent, box: Box4, l: Looks) -> bool {
+    // names over the columns and hardly an empty cell: the curves are the corners of its frame
+    if l.headed && l.filled >= 12 && l.filled * 10 >= l.cells * 9 {
+        return false
+    }
     (l.filled < 24 || l.filled * 10 < l.cells * 6) && figure_marks(page, box) >= 3
 }
 
@@ -6091,6 +6179,10 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
             for s in parts {
                 sum = sum || s.value
             }
+            // the notes under a table begin with a mark or say what they are
+            if !up && opens_remark(ink, area.atoms[parts[0].from]) {
+                break
+            }
             if parts.len() >= 2 && sum && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_caption(ink, area.atoms[parts[0].from]) && !numbers_title(ink, area, parts) && !opens_note(ink, area.atoms[parts[0].from]) {
                 reach = if up { top - 0.5 } else { bottom + 0.5 }
                 waiting = 0
@@ -6253,7 +6345,124 @@ priv fn drop_captions(ink: Ink, area: Region, vertical: Vec<Edge>, members: [Mem
             out.truncate(out.len() - 1)
         }
     }
+    cut_captions(ink, area, left, right, mut out)
     out
+}
+
+/// The lines of a cell that reaches from side to side: `(first text, its last, how many texts)` of each.
+priv fn cell_lines(area: Region, m: Member) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    for l in area.lines {
+        let first = area.segs.len()
+        let last: u64 = 0
+        let n: u64 = 0
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            let x = (s.x0 + s.x1) * 0.5
+            if y >= m.top && y < m.bottom && x >= m.x0 && x < m.x1 {
+                first = std.num.min(first, k)
+                last = k
+                n += 1
+            }
+        }
+        if n > 0 {
+            out.push((first, last, n))
+        }
+    }
+    out
+}
+
+/// `*`, `**Significant`, `†`, `Note:`, `Source:`: what begins the notes under a table.
+priv fn opens_remark(ink: Ink, a: Atom) -> bool {
+    let t: [u8] = ink.text.view_of()[a.at..a.at + a.len]
+    if t[0] == '*' || t.len() >= 2 && t[0] == 0xc2 && t[1] == 0xa7 || t.len() >= 3 && t[0] == 0xe2 && t[1] == 0x80 && (t[2] == 0xa0 || t[2] == 0xa1) {
+        return true
+    }
+    let said: str = try { std.text.from_utf8_slice(t)? } catch { std.Malformed { .. } => "" }
+    for word in ["Note:", "Notes:", "Note.", "Notes.", "Source:", "Sources:", "Abbreviations:", "Abbreviation:", "Nota:", "Notas:", "Fuente:", "Quelle:"] {
+        if said == word {
+            return true
+        }
+    }
+    false
+}
+
+/// `Table 6-1` or `TABLE II`.
+priv fn opens_numbered(ink: Ink, area: Region, s: Seg) -> bool {
+    if !opens_caption(ink, area.atoms[s.from]) || s.from + 1 >= area.atoms.len() {
+        return false
+    }
+    let c = ink.text[area.atoms[s.from + 1].at]
+    is_digit(c) || c == 'I' || c == 'V' || c == 'X' || c == 'A' || c == 'B'
+}
+
+/// Takes the caption out of the first cell from side to side, and the sentences below the rows out of the last: they stand in
+/// the box or the coloured bar of a table, but are no row of it.
+priv fn cut_captions(ink: Ink, area: Region, left: f64, right: f64, mut members: Vec<Member>) {
+    let first: u64 = 0
+    let last: u64 = 0
+    for i in 1..members.len() {
+        if members[i].top < members[first].top {
+            first = i
+        }
+        if members[i].bottom > members[last].bottom {
+            last = i
+        }
+    }
+    let width = right - left
+    let m = members[first]
+    if m.x1 - m.x0 >= 0.95 * width {
+        let lines = cell_lines(area, m)
+        if lines.len() > 0 && opens_numbered(ink, area, area.segs[lines[0].0]) {
+            // the lines that go on: centred under the first, or after one that fills the width
+            let n: u64 = 1
+            while n < lines.len() && lines[n].2 == 1 {
+                let a = (area.segs[lines[n - 1].0].x0, area.segs[lines[n - 1].1].x1)
+                let b = area.segs[lines[n].0]
+                let height = b.bottom - b.top
+                let centred = std.f64.abs(a.0 + a.1 - b.x0 - b.x1) < 0.6 * height && b.x0 > left + 2.0 * height
+                if !centred && !(a.1 - a.0 > 0.8 * width && std.f64.abs(a.0 - b.x0) < height) {
+                    break
+                }
+                n += 1
+            }
+            if n < lines.len() {
+                members[first].top = (area.segs[lines[n - 1].0].bottom + area.segs[lines[n].0].top) * 0.5
+            } else if members.len() > 2 {
+                members[first] = members[members.len() - 1]
+                members.truncate(members.len() - 1)
+                return
+            }
+        }
+    }
+    let m = members[last]
+    if m.x1 - m.x0 >= 0.95 * width {
+        let lines = cell_lines(area, m)
+        let n = lines.len()
+        // a sentence fills most of the width from the left; its last line may be short
+        while n > 1 && lines[n - 1].2 == 1 {
+            let s = area.segs[lines[n - 1].0]
+            let long = s.x1 - s.x0 > 0.6 * width && s.to - s.from >= 7
+            let above = area.segs[lines[n - 2].0]
+            let ends = lines[n - 2].2 == 1 && above.x1 - above.x0 > 0.6 * width && above.to - above.from >= 7
+            // names and figures far apart are a row, however even the gaps
+            let parted = for i in s.from + 1..s.to {
+                if apart(ink, area.atoms[i - 1], area.atoms[i]) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if s.x0 > left + 2.0 * (s.bottom - s.top) || !long && !ends || parted {
+                break
+            }
+            n -= 1
+        }
+        if n < lines.len() {
+            members[last].bottom = (area.segs[lines[n - 1].0].bottom + area.segs[lines[n].0].top) * 0.5
+        }
+    }
 }
 
 /// Drops the bands from side to side above (or below) a drawn grid, from the one that holds four
