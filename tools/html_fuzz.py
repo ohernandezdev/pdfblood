@@ -143,7 +143,7 @@ def resources(r):
 
 def many(r):
     one = r.choice(["<div>", "<b>", "<table><tr><td>", "<ul><li>", "<span style='display:inline-block'>", "<div style='display:flex'>", "<div style='display:grid'>",
-                    "<div style='float:left'>", "<div style='position:absolute'>", "<p>x", "<a href=x><p>y", "<svg><g>", "<div style='columns:2'>", "<q>",
+                    "<div style='float:left'>", "<div style='position:absolute'>", "<p>x", "<a href=x><p>y", "<svg><g>", "<div style='columns:2'>", "<div style='position:fixed'>a", "<q>",
                     "<div style='padding:1px 1%'>", "<fieldset>", "<sup>", "<div style='page-break-after:always'>z</div>", "<br>", "<hr>"])
     return one * r.choice([10, 100, 600, 3000]) + "x"
 
