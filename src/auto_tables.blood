@@ -1820,7 +1820,7 @@ priv fn refine(ink: Ink, taken: Vec<bool>, vertical: Vec<Edge>, horizontal: Vec<
             }
         }
         // a label and figures line after line are rows even in a cell without rules
-        let loose = open || holds_rows(area, band_lines(area, blocks, spots, r), spots)
+        let loose = open || holds_rows(area, band_lines(area, blocks, spots, r), spots) || fills_columns(ink, area, blocks, spots, r, columns)
         let start = row_cuts.len()
         band_rows(ink, area, horizontal, blocks, spots, widest, rights, r, ys[r + 1], loose, skip, mut row_cuts)
         if !open && skip == 0 {
@@ -2476,6 +2476,35 @@ priv fn holds_rows(area: Region, lines: Vec<BandLine>, spots: Vec<Spot>) -> bool
     named >= 3 && bare * 4 <= named
 }
 
+/// Whether a band without rules inside holds rows of short cells: three lines or more, nearly all with a text in every column.
+/// Wrapped cells have as many lines as their text needs, and lines that go on in lower case.
+priv fn fills_columns(ink: Ink, area: Region, blocks: Vec<Block>, spots: Vec<Spot>, r: u64, columns: u64) -> bool {
+    let lines = band_lines(area, blocks, spots, r)
+    if lines.len() < 3 || columns < 3 {
+        return false
+    }
+    let full: u64 = 0
+    let texts: u64 = 0
+    let on: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].to - lines[i].from == columns {
+            full += 1
+        }
+        for p in lines[i].from..lines[i].to {
+            if blocks[spots[p].block].r0 != r || blocks[spots[p].block].r1 != r + 1 || spots[p].from != spots[p].to {
+                return false
+            }
+            if i > 0 {
+                texts += 1
+                if goes_on(ink, area.atoms[area.segs[spots[p].seg].from]) {
+                    on += 1
+                }
+            }
+        }
+    }
+    full * 10 >= lines.len() * 8 && on * 5 <= texts
+}
+
 /// Cuts one ruled band into rows, adding the cuts below its top to `cuts`. The first `skip` lines
 /// are a heading that has been dealt with.
 priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Block>, spots: Vec<Spot>, widest: Vec<f64>, rights: Vec<f64>, r: u64, floor: f64, open: bool, skip: u64, mut cuts: Vec<f64>) {
@@ -2608,6 +2637,9 @@ priv fn band_rows(ink: Ink, area: Region, horizontal: Vec<Edge>, blocks: Vec<Blo
             } else if shared == 0 {
                 // side by side at slightly different heights is one row
                 b.top - a.top > 0.6 * height
+            } else if blocks.len() > 1 && short && fresh == 0 && shared >= 3 && b.to - b.from == a.to - a.from {
+                // one word in each of three columns or more between rules: they would not all wrap at once
+                true
             } else if breaks > 0 {
                 breaks >= holds
             } else if holds > 0 || last[0] != none && spots[b.from].from > 0 && fresh == 0 && !b.values {
@@ -3811,7 +3843,7 @@ priv fn close_rules(ink: Ink, area: Region, prose: Vec<bool>, mut vertical: Vec<
                 if used[j] || std.f64.abs(off) > 4.0 || common < 0.5 * std.f64.max(order[j].end - order[j].start, last.end - last.start) {
                     continue
                 }
-                let now = is_closed(vertical, last, order[j])
+                let now = is_closed(vertical, last, order[j]) || is_parted(vertical, last, order[j])
                 // the space between two boxes is not part of either
                 if !now && !belong(ink, area, prose, last, order[j], closed) {
                     break
@@ -3950,6 +3982,23 @@ priv fn opens_title(ink: Ink, area: Region, s: Seg) -> bool {
     dots >= 1 && is_digit(ink.text[a.at + a.len - 1]) && a.len <= 5
 }
 
+/// Whether a line is a numbered title whose number stands apart: `3.1`, then its words in one piece.
+priv fn numbers_title(ink: Ink, area: Region, parts: Vec<Seg>) -> bool {
+    if parts.len() != 2 || parts[0].to - parts[0].from != 1 || parts[1].value {
+        return false
+    }
+    let a = area.atoms[parts[0].from]
+    let dots: u64 = 0
+    for i in a.at..a.at + a.len {
+        if ink.text[i] == '.' {
+            dots += 1
+        } else if !is_digit(ink.text[i]) {
+            return false
+        }
+    }
+    dots >= 1 && a.len <= 6
+}
+
 /// Whether vertical rules close a band at both ends.
 priv fn is_closed(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
     let left = false
@@ -3961,6 +4010,18 @@ priv fn is_closed(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
         }
     }
     left && right
+}
+
+/// Whether an upright rule well inside goes all the way from one rule to the next: it parts the columns of a table.
+priv fn is_parted(vertical: Vec<Edge>, above: Edge, below: Edge) -> bool {
+    let left = std.f64.max(above.start, below.start) + 20.0
+    let right = std.f64.min(above.end, below.end) - 20.0
+    for v in vertical {
+        if v.pos > left && v.pos < right && v.start <= above.pos + 3.0 && v.end >= below.pos - 3.0 {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether two rules one above the other enclose part of a table: no paragraph lies between them,
@@ -4952,6 +5013,32 @@ priv fn tables_among(page: PageContent, words: WordList, settings: TableSettings
     found
 }
 
+priv fn holds_figure(text: Vec<u8>, t: Table, r: u64) -> bool {
+    for c in 1..t.cols {
+        let x = t.cells[r * t.cols + c]
+        if x.len > 0 && is_value(text.view_of()[x.at..x.at + x.len]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a row holds nothing but years, two at least, and perhaps a text over the labels: `2023-24`, `2022-23`.
+priv fn names_years(text: Vec<u8>, t: Table, r: u64) -> bool {
+    let years: u64 = 0
+    for c in 1..t.cols {
+        let x = t.cells[r * t.cols + c]
+        if x.len == 0 {
+            continue
+        }
+        if x.len < 4 || x.len > 9 || !(text[x.at] == '1' && text[x.at + 1] == '9' || text[x.at] == '2' && text[x.at + 1] == '0') || !is_digit(text[x.at + 2]) || !is_digit(text[x.at + 3]) || x.len > 4 && (is_digit(text[x.at + 4]) || text[x.at + 4] == '.' || text[x.at + 4] == ',') {
+            return false
+        }
+        years += 1
+    }
+    years >= 2
+}
+
 /// Parts a table where the row of its headings comes again: another table with the same columns
 /// begins there. What stands alone in its row right above, a title, belongs to neither.
 priv fn part_at_repeats(mut found: Tables) {
@@ -4959,6 +5046,7 @@ priv fn part_at_repeats(mut found: Tables) {
     for t in found.tables {
         // the first row with three texts or more, nearly all of them words
         let head = t.rows
+        let years = false
         for r in 0..t.rows {
             let words: u64 = 0
             let other: u64 = 0
@@ -4974,7 +5062,8 @@ priv fn part_at_repeats(mut found: Tables) {
                     other += 1
                 }
             }
-            if words >= 3 && other * 3 <= words {
+            years = words + other >= 2 && names_years(found.text, t, r)
+            if words >= 3 && other * 3 <= words || years {
                 head = r
                 break
             }
@@ -5021,6 +5110,12 @@ priv fn part_at_repeats(mut found: Tables) {
             let to = starts[i + 1]
             while i + 2 < starts.len() && to > starts[i] + 1 && lone_row(t, to - 1) {
                 to -= 1
+            }
+            // a table under years ends with figures; what comes after them is the text before the next
+            if years && to < starts[i + 1] && i + 2 < starts.len() {
+                while to > starts[i] + 1 && !holds_figure(found.text, t, to - 1) {
+                    to -= 1
+                }
             }
             if to > starts[i] + 1 {
                 out.push(part_of_table(t, starts[i], to))
@@ -5731,7 +5826,7 @@ priv fn extend_rows(ink: Ink, area: Region, prose: Vec<bool>, others: Vec<Box4>,
             for s in parts {
                 sum = sum || s.value
             }
-            if parts.len() >= 2 && sum && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_caption(ink, area.atoms[parts[0].from]) && !opens_note(ink, area.atoms[parts[0].from]) {
+            if parts.len() >= 2 && sum && (keeps_columns(columns, parts) || up && drawn.len() > 0 && keeps_columns(drawn, parts)) && !opens_caption(ink, area.atoms[parts[0].from]) && !numbers_title(ink, area, parts) && !opens_note(ink, area.atoms[parts[0].from]) {
                 reach = if up { top - 0.5 } else { bottom + 0.5 }
                 waiting = 0
             } else {
@@ -5777,6 +5872,34 @@ priv fn keeps_columns(columns: Vec<Strip>, parts: Vec<Seg>) -> bool {
     used.len() >= 2 && used.len() * 2 >= columns.len() && good * 10 >= parts.len() * 6
 }
 
+/// Whether a band that nothing closes at its sides lies between two that are closed, and holds one line of one text in twice
+/// the room it needs: the title of the lower one of two tables of the same width.
+priv fn is_gap_with_title(area: Region, vertical: Vec<Edge>, members: [Member], m: Member) -> bool {
+    let above = false
+    let below = false
+    for o in members {
+        let closed = o.x1 > o.x0 && (std.f64.abs(o.bottom - m.top) < 1.0 || std.f64.abs(o.top - m.bottom) < 1.0) && is_closed(vertical, Edge { pos: o.top, start: m.x0, end: m.x1 }, Edge { pos: o.bottom, start: m.x0, end: m.x1 })
+        above = above || closed && o.top < m.top
+        below = below || closed && o.top > m.top
+    }
+    if !above || !below {
+        return false
+    }
+    let texts: u64 = 0
+    let height: f64 = 0.0
+    for l in area.lines {
+        for k in l.0..l.1 {
+            let s = area.segs[k]
+            let y = (s.top + s.bottom) * 0.5
+            if y >= m.top && y < m.bottom && s.x1 > m.x0 && s.x0 < m.x1 {
+                texts += 1
+                height = std.f64.max(height, s.bottom - s.top)
+            }
+        }
+    }
+    texts == 1 && m.bottom - m.top > 2.0 * height
+}
+
 /// The cells of each group, cut in two where a caption or a numbered title stands in a band that
 /// nothing closes at its sides: two tables whose rules came near.
 priv fn split_at_titles(ink: Ink, area: Region, vertical: Vec<Edge>, members: [Member], spans: Vec<Span>) -> Vec<Vec<Member>> {
@@ -5790,6 +5913,10 @@ priv fn split_at_titles(ink: Ink, area: Region, vertical: Vec<Edge>, members: [M
                 continue
             }
             if is_closed(vertical, Edge { pos: m.top, start: m.x0, end: m.x1 }, Edge { pos: m.bottom, start: m.x0, end: m.x1 }) {
+                continue
+            }
+            if is_gap_with_title(area, vertical, members[span.from..span.to], m) {
+                cuts.push(Box4 { x0: m.x0, y0: m.top, x1: m.x1, y1: m.bottom })
                 continue
             }
             for l in area.lines {
