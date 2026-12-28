@@ -48,6 +48,14 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/edges/empty-forced-grid-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-grid-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-own-grid-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-own-grid-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-column-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-column-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-own-column-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
+    "paged/edges/empty-forced-own-column-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
     "paged/columns/nested-low-two": "columns inside columns: the browser shares the last page between them in another way, with as many pages",
     "paged/columns/nested-text": "columns inside columns: the browser leaves a single line of a paragraph in a low column, against `orphans`",
     "paged/high/grid-row-top": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",

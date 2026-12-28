@@ -415,11 +415,14 @@ pub fn Layout.edge_break(l: Layout, s: Styles, b: u32, before: bool) -> Break {
             }
         } else if box.kind == .Row {
             // the same for the cells of a row
-            let c = if box.flags & LAY_FORCED != 0 { box.first } else { 0 }
+            let c = if box.flags & (LAY_FORCED | LAY_JOINS) != 0 { box.first } else { 0 }
             while c != 0 {
                 let asks = l.edge_break(s, c, before)
                 if asks is .Page | .Left | .Right {
                     return asks
+                }
+                if asks == .Avoid {
+                    out = .Avoid
                 }
                 c = l.boxes[c.to_u64()].next
             }
@@ -659,7 +662,27 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     if root {
         l.tail = if open_end { std.f64.max(end.sum(), 0.0) } else { 0.0 }
         let f = l.flows[within.flow]
-        y = std.f64.max(y, std.f64.max(f.deepest_left, f.deepest_right) - frame.top())
+        let floats = std.f64.max(f.deepest_left, f.deepest_right) - frame.top()
+        let bottom = ask.y + frame.top() + floats
+        if ask.paged && edge > 0.0 && floats > y + CLOSE && !is_set(asked) && !is_set(ask.h) && box.kind != .Cell && bottom + edge > l.page_end(s, bottom - CLOSE * 8.0, ask.inset) + CLOSE {
+            // the edge has no room below the floats at the end: the last of the content goes to the next page, and they with it
+            if y <= CLOSE {
+                if !l.is_held(s, ask.y, ask.inset) {
+                    l.stack.truncate(mark)
+                    l.push = true
+                    l.wish = UNSET
+                    return BlockOut {}
+                }
+            } else {
+                let short = l.shorten_page(s, ask.y + frame.top() + y, ask.inset)
+                if short != 0 {
+                    l.stack.truncate(mark)
+                    l.flows[within.flow].cut(0)
+                    return l.block_inside(s, b, Ask { inset: short, ..ask }, within)
+                }
+            }
+        }
+        y = std.f64.max(y, floats)
     }
     let content = y + frame.down()
     let h = l.clamp_height(s, b, if is_set(asked) && !(by_ratio && content > asked && s.box(st).min_height.kind == .Auto && st.overflow_y == .Visible) { asked } else { content }, ask.tall, frame)
