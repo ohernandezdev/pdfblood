@@ -156,6 +156,119 @@ priv fn probe_page(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
     if wrote.is_ok() { 0 } else { 1 }
 }
 
+@derive(Copy)
+priv struct Chance {
+    state: u64
+}
+
+priv fn Chance.below(mut c: Chance, n: u64) -> u64 {
+    c.state = std.hash.mix64(c.state ^ 0x9e3779b97f4a7c15)
+    c.state % std.num.max(n, 1)
+}
+
+priv fn as_base64(d: [u8]) -> str {
+    let signs = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < d.len() {
+        let v = (d[i].to_u64() << 16) | (pdfblood.fonts.u8_at(d, i + 1).to_u64() << 8) | pdfblood.fonts.u8_at(d, i + 2).to_u64()
+        for k in 0u32..4 {
+            out.push_byte(if i + k.to_u64() > d.len() { '=' } else { signs[(v >> (18 - 6 * k)) & 63] })
+        }
+        i += 3
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Changes some bytes, or takes some out or cuts the end off.
+priv fn damaged(d: [u8], mut c: Chance) -> Vec<u8> {
+    let out = d.to_vec()
+    let times = [1u64, 1, 2, 4, 16][c.below(5)]
+    for _ in 0..times {
+        if out.len() < 2 {
+            break
+        }
+        // the first part of a file holds its tables and sizes
+        let at = c.below(if c.below(3) == 0 { std.num.min(out.len(), 600) } else { out.len() })
+        let kind = c.below(16)
+        if kind < 5 {
+            out[at] = c.below(256).to_u8()
+        } else if kind < 11 {
+            out[at] = [0u8, 1, 2, 127, 128, 255][c.below(6)]
+        } else if kind < 13 {
+            // a large number of two bytes
+            out[at] = 255
+            if at + 1 < out.len() {
+                out[at + 1] = 255 - c.below(3).to_u8()
+            }
+        } else if kind < 15 {
+            // a piece from elsewhere
+            let from = c.below(out.len())
+            for k in 0..std.num.min(1 + c.below(12), out.len() - std.num.max(at, from)) {
+                out[at + k] = out[from + k]
+            }
+        } else if c.below(4) == 0 {
+            out.truncate(at)
+        }
+    }
+    out
+}
+
+/// fuzz FIRST COUNT FILE...: puts damaged fonts and pictures into pages, and prints how many had an effect and the slowest case.
+priv fn probe_fuzz(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let first = std.num.parse_u64(args[1]) ?? 0
+    let count = std.num.parse_u64(args[2]) ?? 0
+    let files: Vec<Vec<u8>> = []
+    for i in 3..args.len() {
+        files.push(std.sys.Fs.read(args[i]) ?? [])
+    }
+    let slowest: u64 = 0
+    let which: u64 = 0
+    let used: u64 = 0
+    let largest: u64 = 0
+    for n in first..first + count {
+        let c = Chance { state: std.hash.mix64(n + 1) }
+        let k = c.below(files.len())
+        let data = damaged(files[k], mut c)
+        let start = std.perf.now_ns()
+        let picture = args[3 + k].ends_with(".png") || args[3 + k].ends_with(".jpg") || args[3 + k].ends_with(".svg")
+        let html = if picture {
+            let kind: str = if args[3 + k].ends_with(".svg") { "image/svg+xml" } else { "image/png" }
+            let coded = as_base64(data)
+            "<img src='data:$kind;base64,$coded'><img width=30 src='data:$kind;base64,$coded'><div style='height:50px;background:url(data:$kind;base64,$coded) 3px 4px/20px'></div>"
+        } else {
+            "<style>@font-face{font-family:F;src:url('data:font/ttf;base64,${as_base64(data)}')}body{font:20px F}</style><p>Wort AV fi ffi 1/2 e&#x301; <b>AV</b><p dir=rtl>&#x644;&#x627; &#x645;&#x62d;&#x645;&#x651;&#x62f; &#x5e9;&#x5c1;&#x5b8;<p>&#x4e2d;&#x6587; &#x1f600;&#x1f468;&#x200d;&#x1f469; &#xe01;&#xe33;<p style='font-variation-settings:\"wght\" 650;letter-spacing:1px;text-align:justify'>To Wort"
+        }
+        let notes = pdfblood.html.Notes {}
+        let ready = pdfblood.html.prepare(std.bytes.of_str(html).view_of(), pdfblood.html.PageOptions { folder: "." }, mut notes)
+        ready.fonts.prepare(ready.doc, ready.styles)
+        let pages = pdfblood.html.lay_out(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes)
+        let (w, root, info) = pdfblood.html.paint(ready.doc, ready.styles, ready.images, ready.loader, mut ready.fonts, pages, ready.info, pdfblood.PdfWriter.new(pdfblood.PdfWriterOptions {}), mut notes) { _ => () }
+        w.finish(root, info, [])
+        let size = w.into_bytes([]).len()
+        // the font of the page wrote something, or the picture was painted
+        let effect = false
+        for g in pages.items {
+            if g is .Image { image, .. } {
+                effect = effect || image != 0
+            } else if g is .Text { run, .. } {
+                effect = effect || !picture && ready.fonts.set.open[pages.runs[run.to_u64()].font.to_u64()].path == ""
+            }
+        }
+        if effect {
+            used += 1
+        }
+        largest = std.num.max(largest, size)
+        let took = (std.perf.now_ns() - start) / 1000
+        if took > slowest {
+            slowest = took
+            which = n
+        }
+    }
+    let _ = try std.sys.Stdio.write_out("$count $used $slowest $which $largest\n")
+    0
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     if args.len() < 2 {
@@ -274,6 +387,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             std.sys.Stdio.eprintln(m.text)
         }
         return if wrote.is_ok() { 0 } else { 1 }
+    }
+    if args[0] == "fuzz" && args.len() > 3 {
+        return probe_fuzz(args)
     }
     if args[0] == "page" && args.len() >= 3 {
         return probe_page(args)
