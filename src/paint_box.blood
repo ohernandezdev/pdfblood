@@ -304,7 +304,7 @@ pub fn Painter.double_ring(mut p: Painter, outer: Rounded, widths: [f32; 4]) {
     let rest: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
     for i in 0u64..4 {
         // two whole lines at least a pixel apart
-        third[i] = std.f32.max(std.f32.min(1.0, widths[i]), std.f32.floor(widths[i] / 3.0))
+        third[i] = std.f32.max(std.f32.min(1.0, widths[i]), std.f32.round(widths[i] / 3.0))
         if widths[i] < 3.0 {
             third[i] = widths[i]
         }
@@ -506,7 +506,7 @@ pub fn Painter.line(mut p: Painter, x0: f32, y0: f32, x1: f32, y1: f32, width: f
         .Wavy => p.wave(r, width, color)
         .Double | .Groove | .Ridge => {
             // in a table, groove and ridge are drawn like ridge and groove would be on a box: a dark and a light half
-            let part = if style == .Double { if width < 3.0 { width } else { std.f32.floor(width / 3.0) } } else { width / 2.0 }
+            let part = if style == .Double { if width < 3.0 { width } else { std.f32.round(width / 3.0) } } else { width / 2.0 }
             let (dark, light) = if style == .Double { (color, color) } else { shades(color) }
             let near = if flat { Rect { h: part, ..r } } else { Rect { w: part, ..r } }
             let far = if flat { Rect { y: r.y + width - part, h: part, ..r } } else { Rect { x: r.x + width - part, w: part, ..r } }
@@ -1273,19 +1273,23 @@ pub fn Painter.conic(mut p: Painter, styles: Styles, layer: GroundLayer, r: Rect
     while i < steps {
         let color = conic_color(stops, (i.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating)
         let j = i + 1
-        // wedges of the same colour are one, up to a quarter of the turn
-        while j < steps && j - i < 90 && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating) == color {
+        // wedges of the same colour are one
+        while j < steps && conic_color(stops, (j.to_f32() + 0.5) / steps.to_f32(), low, span, layer.repeating) == color {
             j += 1
         }
         if color & 255 != 0 {
             let a = (layer.angle + i.to_f32()) * 3.1415927 / 180.0
             // a little over the next one, so that no line shows between them
-            let b = (layer.angle + j.to_f32() + if j < steps && color & 255 == 255 { 0.5 } else { 0.0 }) * 3.1415927 / 180.0
+            let b = (layer.angle + j.to_f32() + if j < steps && color & 255 == 255 { 1.5 } else { 0.0 }) * 3.1415927 / 180.0
             p.fill_color(color)
             p.ink.move_to(cx, cy)
             p.ink.line_to(cx + far * 1.5 * std.f32.sin(a), cy - far * 1.5 * std.f32.cos(a))
-            p.ink.line_to(cx + far * 1.5 * std.f32.sin((a + b) / 2.0), cy - far * 1.5 * std.f32.cos((a + b) / 2.0))
-            p.ink.line_to(cx + far * 1.5 * std.f32.sin(b), cy - far * 1.5 * std.f32.cos(b))
+            // corners an eighth of a turn apart at most, so that the box lies inside them
+            let corners = std.f32.floor((b - a) / 0.7853982) + 1.0
+            for k in 1u64..corners.to_u64() + 1 {
+                let t = a + (b - a) * k.to_f32() / corners
+                p.ink.line_to(cx + far * 1.5 * std.f32.sin(t), cy - far * 1.5 * std.f32.cos(t))
+            }
             p.ink.word("f")
         }
         i = j

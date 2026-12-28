@@ -110,6 +110,9 @@ def main() -> None:
         p.check("every letter and mark is there", all(w in p.text for w in ("Ẹ̀tọ́ ọmọ", "ที่นี่", "فريقًا", "نفّذت")))
         p.check("a glyph without text is marked so", not empty or bool(shown))
 
+        p = Page(binary, folder, "<u>gyp gyp</u> <u style='text-decoration:underline double'>one</u>", "underlines")
+        p.check("letters that reach through one make gaps", len(re.findall(rb" re", p.content)) >= 6)
+
         photo = (ROOT / "tests/paint/photo.jpg").read_bytes()
         tile = (ROOT / "tests/paint/tile.png").read_bytes()
         for name, data in (("jpg", photo), ("png", tile)):

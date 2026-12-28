@@ -420,6 +420,102 @@ priv fn is_mark(text: [u8]) -> bool {
     false
 }
 
+/// Paints item `k`, a line, if it is the underline of the text that comes next: with gaps where letters reach through it, and two
+/// lines for a double one. False when it is some other line.
+pub fn Painter.underline(mut p: Painter, mut fonts: Fonts, pages: Pages, k: u64) -> bool needs { std.sys.Fs } {
+    let .Line { x0, y0, x1, width, style, color, .. } = pages.items[k] else { return false }
+    let next = k + 1
+    while next < pages.items.len() && next < k + 8 && pages.items[next] is .Line { .. } {
+        next += 1
+    }
+    if next >= pages.items.len() {
+        return false
+    }
+    let .Text { x, y, run: number, from, to, .. } = pages.items[next] else { return false }
+    let run = pages.runs[number.to_u64()]
+    if x != x0 || y0 <= y || y0 > y + run.size * 2.0 || width <= 0.0 || run.size <= 0.0 || x1 <= x0 || color & 255 == 0 {
+        return false
+    }
+    // the middle of the line is given; the second one of a double line follows below
+    let top = y0 - width / 2.0
+    let thick = if width > 1.0 && (style == .Solid || style == .Double) { std.f32.floor(width) } else { width }
+    let lines: u64 = if style == .Double { 2 } else { 1 }
+    let gaps: Vec<(f32, f32)> = []
+    let open = fonts.set.open[run.font.to_u64()]
+    let scale = open.layout.face.units.to_f64() / run.size.to_f64()
+    for n in 0..lines {
+        let high = top + n.to_f32() * std.f32.round(width + 1.0)
+        let low = high + if style == .Wavy { 5.0 * width + 2.0 } else { thick }
+        gaps.clear()
+        let pen = x
+        for i in 0..to - from {
+            let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - i } else { from + i }).to_u64()]
+            let at = pen + g.dx
+            pen += g.advance
+            if g.flags & GLYPH_BLANK != 0 {
+                continue
+            }
+            let a = std.f64.round((y + g.dy - low).to_f64() * scale)
+            let b = std.f64.round((y + g.dy - high).to_f64() * scale)
+            if std.f64.abs(a) > 100000.0 || std.f64.abs(b) > 100000.0 {
+                continue
+            }
+            let key = std.hash.mix64((run.font.to_u64() << 16 | g.id.to_u64()) ^ std.hash.mix64(((a.to_i64() + 1000000).to_u64() << 32) | (b.to_i64() + 1000000).to_u64()))
+            // (2, 0) is not known yet, (1, 0) nowhere
+            let reach = p.crossings.get(key) ?? (2.0f64, 0.0f64)
+            if reach.0 == 2.0 && reach.1 == 0.0 {
+                reach = (1.0, 0.0)
+                if fonts.set.open[run.font.to_u64()].crossing(g.id.to_u32(), a, b) is .Some(r) {
+                    reach = r
+                }
+                p.crossings.insert(key, reach)
+            }
+            if reach.0 <= reach.1 {
+                // as much room beside a letter as the line is thick
+                let room = std.f32.min(width, 13.0)
+                gaps.push((at + (reach.0 / scale).to_f32() - room, at + (reach.1 / scale).to_f32() + room))
+            }
+        }
+        let shown = Rect { x: x0, y: high, w: x1 - x0, h: thick }
+        if gaps.len() == 0 && style != .Double {
+            return false
+        }
+        gaps.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+        gaps.push((x1, x1))
+        let plain = style == .Solid || style == .Double
+        if plain {
+            p.fill_color(color)
+        } else {
+            p.ink.save()
+        }
+        let pieces: u64 = 0
+        let start = x0
+        for g in gaps {
+            if g.0 > start {
+                let end = std.f32.min(g.0, x1)
+                p.ink.rectangle(if plain { Rect { x: start, w: end - start, ..shown } } else { Rect { x: start, y: high - width - 1.0, w: end - start, h: low - high + 2.0 * width + 2.0 } })
+                pieces += 1
+            }
+            start = std.f32.max(start, g.1)
+            if start >= x1 {
+                break
+            }
+        }
+        if plain {
+            if pieces > 0 {
+                p.ink.word("f")
+            }
+        } else {
+            if pieces > 0 {
+                p.ink.clip(false)
+                p.line(x0, y0, x1, y0, width, style, color)
+            }
+            p.ink.restore()
+        }
+    }
+    true
+}
+
 /// Appends a glyph that has no text of its own to the open string. Said in the page, for to some readers a glyph without text in the
 /// font is an unknown character.
 priv fn Painter.silent(mut p: Painter, cid: u32) {
