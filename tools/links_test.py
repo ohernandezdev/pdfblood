@@ -177,6 +177,7 @@ def test_kinds() -> None:
     check("plain form", all(len(r) == 5 for r in rows) and rows[0] == ["1", "link", "web", "https://example.com/a?b=c#d", "web"] and rows[-2] == ["-", "bookmark", "page", "#page=2", "One"], rows)
     records = [json.loads(line) for line in run(data, "links", "--jsonl")[0].splitlines()]
     check("records", [r["page"] for r in records] == [1, 2, None] and records[1]["result"] == [] and len(records[2]["result"]) == 2 and records[2]["error"] is None, records)
+    check("nothing to list", run(data, "links", "--pages", "2") == ("", "pdfblood: note: no links\n"))
     check("bookmarks are for the whole file", "bookmarks" not in listed(data, "--pages", "1"))
     out = run(data, "markdown", "--pages", "1")[0]
     targets = re.findall(r"\]\(([^)]*)\)", out)

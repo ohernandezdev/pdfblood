@@ -352,7 +352,7 @@ On 752 public files with such links they add 6 % to the tokens of the Markdown; 
 ```sh
 pdfblood links report.pdf                            # page, source, kind, target and text, with tabs between them
 pdfblood links report.pdf --json                     # the same with boxes and places
-pdfblood links report.pdf | grep -P '\tweb\t'        # only those to the web
+pdfblood links report.pdf --jsonl --pages 2-5      # one record for each of these pages
 ```
 
 Every link of the pages, with the text it covers and where it leads, and the bookmarks of the file. Nothing is opened, run or looked up.
