@@ -14,8 +14,12 @@ pub struct LayoutOptions {
     /// One page without an end, as wide as this and with a window as high: what a browser shows on a screen. 0 for pages.
     screen_width: f64 = 0.0
     screen_height: f64 = 0.0
+    /// On a screen: items too, for one page as high as the screen.
+    paint: bool = false
     /// Fragments for all inline elements.
     all: bool = false
+    /// Every character is a square of the font size, 0.8 of it above the baseline, as in the font Ahem.
+    square: bool = false
 }
 
 /// Lays out the whole document.
@@ -25,7 +29,7 @@ pub fn lay_out(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut n
 }
 
 pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, options: LayoutOptions) -> Layout needs { std.sys.Fs } {
-    let l = Layout { out: Pages {}, quirks: doc.quirks, all: options.all, endless: options.screen_width > 0.0, names: styles.page_names.len() > 1 }
+    let l = Layout { out: Pages {}, quirks: doc.quirks, all: options.all, square: options.square, endless: options.screen_width > 0.0, names: styles.page_names.len() > 1 }
     let p = PagePainter {}
     l.find_links(mut p, doc, styles)
     let root = l.build(doc, styles, images, mut fonts, mut notes)
@@ -37,6 +41,8 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     l.find_canvas(doc, styles, root)
     if l.endless {
         l.sheets.push(PageSheet { top: 0.0, height: options.screen_height, width: options.screen_width, name: 0, blank: false })
+        // boxes are never cut there
+        p.page = 0
     } else {
         l.first_sheet(styles, l.first_name(styles, root))
     }
@@ -53,7 +59,7 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         f = l.lay(styles, root, Ask { y: 0.0, ..ask })
         l.push = false
     }
-    l.root = f
+    let tail = l.tail
     let x = place_across(styles, st, l.wide(f), sheet.width, styles.text(st).rtl, .Start)
     let mark = l.stack.len()
     l.put(f, x, m.top)
@@ -61,12 +67,12 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     l.root = top
     l.survey(styles, top, 0.0, 0.0)
     l.place_out(styles)
-    if l.endless {
+    if l.endless && !options.paint {
         return l
     }
     // a page that only holds the lower margin of the last box is not made
-    let end = m.top + l.high(f)
-    l.page_count = l.sheet_at(styles, std.f64.max(end - CLOSE * 4.0, 0.0)) + 1
+    let end = m.top + l.high(f) - tail
+    l.page_count = if l.endless { 1 } else { l.sheet_at(styles, std.f64.max(end - CLOSE * 4.0, 0.0)) + 1 }
     l.paint_all(mut p, styles, top)
     l.put_margins(mut p, styles, mut fonts, mut notes)
     l.gather_pages(mut p, styles)

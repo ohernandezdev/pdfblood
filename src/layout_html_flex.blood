@@ -153,7 +153,7 @@ pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
     let frame = l.frame(s, b, ask.room)
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
-    let asked = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
+    let asked = l.own_height(s, b, ask, frame)
     let definite = is_set(asked) && (ask.firm || !is_set(ask.h))
     let inner_h = if is_set(asked) { (if is_set(ask.h) { std.f64.max(ask.h, frame.down()) } else { l.clamp_height(s, b, asked, ask.tall, frame) }) - frame.down() } else { UNSET }
     let least_h = l.clamp_height(s, b, 0.0, ask.tall, frame) - frame.down()
@@ -386,18 +386,18 @@ pub fn Layout.item_ask(mut l: Layout, s: Styles, x: FlexItem, column: bool, room
     }
     let w = x.cross
     if x.cross <= 0.0 {
-        w = l.column_item_width(s, x, room)
+        w = l.column_item_width(s, x, room, false)
     }
     Ask { room, tall, w, h: x.main }
 }
 
 /// The width of an item of a column.
-pub fn Layout.column_item_width(mut l: Layout, s: Styles, x: FlexItem, room: f64) -> f64 {
+pub fn Layout.column_item_width(mut l: Layout, s: Styles, x: FlexItem, room: f64, wraps: bool) -> f64 {
     let frame = l.frame(s, x.box, room)
     if l.boxes[x.box.to_u64()].kind == .Picture {
         return l.picture_size(s, x.box, Ask { room }, frame).w
     }
-    let stretch = x.place == .Stretch && x.free_cross && !x.auto_c0 && !x.auto_c1
+    let stretch = !wraps && x.place == .Stretch && x.free_cross && !x.auto_c0 && !x.auto_c1
     l.block_width(s, x.box, Ask { room, shrink: !stretch }, frame)
 }
 
@@ -477,15 +477,14 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
     } else {
         let basis = own.basis
         let v = if basis.kind == .Auto { l.asked_height(s, c, box.height, tall, frame) } else if basis.kind == .MaxContent { UNSET } else { l.asked_height(s, c, basis, tall, frame) }
-        let w = l.column_item_width(s, x, room)
+        let w = l.column_item_width(s, x, room, wraps)
         x.cross = w
         let most = l.asked_height(s, c, box.max_height, tall, frame)
         x.most = if is_set(most) { most } else { FARTHEST }
         let content = UNSET
         let least = l.asked_height(s, c, box.min_height, tall, frame)
         if !is_set(v) || !is_set(least) && !hides {
-            x.frag = l.lay(s, c, Ask { room, tall, w })
-            content = l.high(x.frag)
+            content = l.high(l.lay(s, c, Ask { room, tall, w, bare: true }))
         }
         x.base = std.f64.max(if is_set(v) { v } else { content }, frame.down())
         if is_set(least) {

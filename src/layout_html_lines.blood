@@ -118,6 +118,10 @@ pub fn Layout.lines(mut l: Layout, s: Styles, b: u32, para: u32, ask: Ask, withi
             l.stack.truncate(stack)
         }
         let h = l.high(f)
+        if ask.paged && ask.inset != 0 {
+            // the head of a table around stands at the top of the page
+            y = std.f64.max(y, l.page_start(s, ask.y + y, ask.inset) - ask.y)
+        }
         if ask.paged && h > 0.0 {
             let top = ask.y + y
             if top + h > l.page_end(s, top, ask.inset) + CLOSE && !l.starts_page(s, top, ask.inset) {
@@ -226,12 +230,15 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
     let (low, end) = l.flows[flow].slot(within.y + y, high, x0, x1)
     let floats = l.flows[flow].list.len()
     let stack = l.stack.len()
+    // where the line begins once the floats at its start have their place
+    let start = from
+    let start_x = indent
     let last_inline = p.last_inline.to_u64()
     let last_run = p.last_run.to_u64()
     loop {
         // once more from the start when the line has to go further down
-        let cur = from
-        let x = indent
+        let cur = start
+        let x = start_x
         let trail = 0.0
         let best = Cut { end: from, w: 0.0, low, high: end }
         let found = false
@@ -312,6 +319,12 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                         }
                     }
                     cur.inline += 1
+                    if i.kind == .Float && !content && later_count == 0 {
+                        start = cur
+                        start_x = x
+                        floats = l.flows[flow].list.len()
+                        stack = l.stack.len()
+                    }
                 }
                 if l.is_atom(glyph.at) {
                     cur.glyph += 1
@@ -333,23 +346,17 @@ pub fn Layout.find_end(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, fre
                     w = if stop > 0.0 { (std.f64.floor(x / stop + 0.0001) + 1.0) * stop - x } else { 0.0 }
                     blank = hangs
                 }
+                if anywhere && bits & BREAK_CHARACTER != 0 && content && !blank && c != '\n' {
+                    // the place before this glyph, which still fits
+                    spare = Cut { end: cur, w: x, low, high: end, later, later_count, joined: glyph.flags & GLYPH_JOINED != 0 }
+                    spare_found = true
+                }
                 if c != '\n' && !blank && x + w > end - low + CLOSE {
                     if found {
                         full = true
                         break
                     }
                     if anywhere && spare_found {
-                        best = spare
-                        found = true
-                        full = true
-                        break
-                    }
-                }
-                if anywhere && bits & BREAK_CHARACTER != 0 && content && !blank {
-                    // the place before this glyph, which still fits
-                    spare = Cut { end: cur, w: x, low, high: end, later, later_count, joined: glyph.flags & GLYPH_JOINED != 0 }
-                    spare_found = true
-                    if x + w > end - low + CLOSE {
                         best = spare
                         found = true
                         full = true
@@ -581,11 +588,11 @@ pub fn Layout.set_line(mut l: Layout, s: Styles, p: Paragraph, from: Cursor, cut
             }
         }
     }
-    l.trim_end(s, cut.hyphen)
+    let hang = l.trim_end(s, cut.hyphen)
     if p.mixed || p.rtl {
         l.reorder(p, base)
     }
-    l.place_line(s, p, cut, ask, within, indent)
+    l.place_line(s, p, cut, ask, within, indent, hang)
 }
 
 pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, blanks: u32, run: u64, order: u8, from: Cursor) {
@@ -596,27 +603,29 @@ pub fn Layout.push_text_seg(mut l: Layout, level: u32, a: u64, b: u64, w: f64, b
     l.segs.push(Seg { kind: .Text, level, of: 0, w, run: run.to_u32(), a: a.to_u32(), b: b.to_u32(), blanks, order, cut: a == from.glyph && l.out.glyphs[a].flags & GLYPH_JOINED != 0 })
 }
 
-/// Takes away the blanks at the end of the line that collapse or hang, and adds a hyphen.
-pub fn Layout.trim_end(mut l: Layout, s: Styles, hyphen: bool) {
+/// Takes away the blanks at the end of the line that collapse, and adds a hyphen. Returns the width of blanks that hang: they
+/// stay, but count for nothing.
+pub fn Layout.trim_end(mut l: Layout, s: Styles, hyphen: bool) -> f64 {
+    let hang = 0.0
     let i = l.segs.len()
     while i > 0 {
         i -= 1
         let g = l.segs[i]
         if g.kind == .Atom {
-            return
+            return hang
         }
         if g.kind != .Text {
             continue
         }
         if g.b == g.a {
             if g.w > 0.0 {
-                return
+                return hang
             }
             continue
         }
         let t = s.texts[l.out.runs[g.run.to_u64()].text.to_u64()]
         if t.space is .Pre | .BreakSpaces {
-            return
+            return hang
         }
         let b = g.b.to_u64()
         let w = g.w
@@ -626,6 +635,13 @@ pub fn Layout.trim_end(mut l: Layout, s: Styles, hyphen: bool) {
             w -= l.out.glyphs[b].advance.to_f64()
             blanks = if blanks > 0 { blanks - 1 } else { 0 }
         }
+        if t.space == .PreWrap {
+            hang += g.w - w
+            if b > g.a.to_u64() {
+                return hang
+            }
+            continue
+        }
         l.segs[i].b = b.to_u32()
         l.segs[i].w = if b == g.a.to_u64() { 0.0 } else { w }
         l.segs[i].blanks = blanks
@@ -634,9 +650,10 @@ pub fn Layout.trim_end(mut l: Layout, s: Styles, hyphen: bool) {
                 l.segs[i].w += l.faces[l.out.runs[g.run.to_u64()].text.to_u64()].hyphen
                 l.segs[i].frag = 1
             }
-            return
+            return hang
         }
     }
+    hang
 }
 
 /// Puts the pieces in the order in which they are seen.
@@ -714,7 +731,7 @@ pub fn Layout.enter_atom(mut l: Layout, s: Styles, i: Inline, f: u32, parent: u3
 }
 
 /// Heights, baselines and places; makes the fragment of the line.
-pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: Ask, within: Within, indent: f64) -> u32 {
+pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: Ask, within: Within, indent: f64, hang: f64) -> u32 {
     // from the inside out: each element hands its extent to the one around it
     let i = l.levels.len()
     let edges = false
@@ -746,14 +763,19 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
     let up = l.levels[0].up
     let down = l.levels[0].down
     if edges {
+        // the highest one decides; the others then fit
+        let highest: u64 = 0
         for j in 1..l.levels.len() {
             let v = l.levels[j]
-            let more = v.up + v.down - up - down
-            if more > 0.0 && v.align == .Top {
-                down += more
-            } else if more > 0.0 && v.align == .Bottom {
-                up += more
+            if v.align is .Top | .Bottom && (highest == 0 || v.up + v.down > l.levels[highest].up + l.levels[highest].down) {
+                highest = j
             }
+        }
+        let more = l.levels[highest].up + l.levels[highest].down - up - down
+        if more > 0.0 && l.levels[highest].align == .Top {
+            down += more
+        } else if more > 0.0 {
+            up += more
         }
     }
     let h = std.f64.max(up + down, 0.0)
@@ -788,7 +810,7 @@ pub fn Layout.place_line(mut l: Layout, s: Styles, p: Paragraph, cut: Cut, ask: 
     let t = s.texts[p.text.to_u64()]
     let align = if cut.last { t.align_last ?? (if t.align == .Justify { TextAlign.Start } else { t.align }) } else { t.align }
     let avail = cut.high - cut.low
-    let free = avail - w - indent
+    let free = avail - (w - hang) - indent
     let left = !p.rtl
     let x = cut.low - within.x + if left { indent } else { 0.0 }
     let more = 0.0

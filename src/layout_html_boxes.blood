@@ -37,7 +37,7 @@ pub fn Layout.add(mut l: Layout, box: LayBox) -> u32 {
     l.kept_first.push(0)
     l.least.push(UNSET)
     l.most.push(UNSET)
-    l.tops.push(TopMargin { margin: Margin {}, through: false, room: UNSET })
+    l.tops.push(TopMargin { margin: Margin {}, lead: Margin {}, through: false, room: UNSET })
     b
 }
 
@@ -698,6 +698,11 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
             l.boxes[g.box.to_u64()].para = p
         } else {
             let c = l.add(LayBox { kind: .Block, text: l.boxes[g.box.to_u64()].text, para: p })
+            for x in g.inlines {
+                if x.box != 0 {
+                    l.tell(c, x.box)
+                }
+            }
             l.join(g.box, c)
         }
     } else {
@@ -741,7 +746,11 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     let first_run = l.out.runs.len().to_u32()
     let found: Vec<u8> = []
     let base = if box.style != 0 && styles.list[box.style.to_u64()].bidi == .Plaintext { BaseDirection.Auto } else if styles.texts[box.text.to_u64()].rtl { BaseDirection.RightToLeft } else { BaseDirection.LeftToRight }
-    let rtl = fonts.shape(styles, mut l.out, from, to, spans, base, mut found, mut notes)
+    let found_rtl = fonts.shape(styles, mut l.out, from, to, spans, base, mut found, mut notes)
+    if l.square {
+        l.make_squares(styles, first_run)
+    }
+    let rtl = if base == .Auto { found_rtl } else { base == .RightToLeft }
     let level: u8 = if rtl { 1 } else { 0 }
     let mixed = false
     for i in first_run.to_u64()..l.out.runs.len() {
@@ -767,6 +776,38 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     (l.paras.len() - 1).to_u32()
 }
 
+/// Gives the runs from `first` on one square glyph for each character.
+pub fn Layout.make_squares(mut l: Layout, styles: Styles, first: u32) {
+    if first.to_u64() >= l.out.runs.len() {
+        return
+    }
+    l.out.glyphs.truncate(l.out.runs[first.to_u64()].first.to_u64())
+    for r in first.to_u64()..l.out.runs.len() {
+        let run = l.out.runs[r]
+        let t = styles.texts[run.text.to_u64()]
+        let from = l.out.glyphs.len().to_u32()
+        let i = run.from.to_u64()
+        while i < run.to.to_u64() {
+            // the first byte says how many follow, each with six bits
+            let lead = l.out.text[i].to_u32()
+            let c = if lead < 0x80 { lead } else if lead < 0xe0 { lead & 0x1f } else if lead < 0xf0 { lead & 0x0f } else { lead & 0x07 }
+            let j = i + 1
+            while j < run.to.to_u64() && l.out.text[j] & 0xc0 == 0x80 {
+                c = (c & 0x3ffff) << 6 | (l.out.text[j] & 0x3f).to_u32()
+                j += 1
+            }
+            let none = c < 32 || c == 0xad || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069 || c == 0xfeff
+            let blank = c == 32 || c == 160
+            let advance = if none { 0.0 } else { t.size + t.letter_spacing + if blank { t.word_spacing } else { 0.0 } }
+            l.out.glyphs.push(Glyph { id: c.to_u16(), flags: if blank { GLYPH_SPACE } else { 0 }, at: i.to_u32(), advance })
+            i = j
+        }
+        l.out.runs[r].first = from
+        l.out.runs[r].last = l.out.glyphs.len().to_u32()
+        l.out.runs[r].size = t.size
+    }
+}
+
 priv fn has_soft_hyphen(text: [u8]) -> bool {
     for i in 1..std.num.max(text.len(), 1) {
         if text[i] == 0xad && text[i - 1] == 0xc2 {
@@ -789,6 +830,9 @@ pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
     }
     let m = fonts.metrics(styles, text)
     let style = styles.texts[t]
+    if l.square {
+        m = FontMetrics { ascent: 0.8 * style.size, descent: 0.2 * style.size, line_gap: 0.0, x_height: 0.8 * style.size, ..m }
+    }
     // whole pixels, as browsers have them: a line of 16 px text is then as high here as there
     let ascent = std.f64.round(bounded(m.ascent.to_f64()))
     let descent = std.f64.round(bounded(m.descent.to_f64()))
@@ -827,6 +871,9 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
         let _ = fonts.shape(styles, mut l.out, at.to_u32(), at.to_u32() + 1, span, .LeftToRight, mut found, mut notes)
         for g in glyphs..l.out.glyphs.len() {
             widths[i] += l.out.glyphs[g].advance.to_f64()
+        }
+        if l.square {
+            widths[i] = (styles.texts[t].size + styles.texts[t].letter_spacing).to_f64()
         }
         l.out.text.truncate(at)
         l.out.runs.truncate(runs)

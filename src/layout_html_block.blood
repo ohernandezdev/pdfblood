@@ -88,7 +88,7 @@ pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bo
     let box = l.boxes[i]
     let st = s.list[box.style.to_u64()]
     let m = plain_margins(s, st, room)
-    let out = TopMargin { margin: Margin {}.with(m.top), through: false, room }
+    let out = TopMargin { margin: Margin {}.with(m.top), lead: Margin {}.with(m.top), through: false, room }
     if l.is_flow_block(b) {
         let frame = l.frame(s, b, room)
         if frame.top() == 0.0 {
@@ -119,6 +119,7 @@ pub fn Layout.top_margin(mut l: Layout, s: Styles, b: u32, room: f64, floats: bo
             }
             if empty && frame.down() == 0.0 && !l.has_height(s, b) && box.extra == 0 {
                 out.through = true
+                out.lead = out.margin
                 out.margin = out.margin.with(m.bottom)
             }
         }
@@ -450,7 +451,7 @@ pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) 
     }
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
-    let asked = if is_set(ask.h) { ask.h } else if st.box == 0 { UNSET } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
+    let asked = l.own_height(s, b, ask, frame)
     let by_ratio = false
     if !is_set(asked) && st.box != 0 && s.box(st).ratio > 0.0 {
         asked = l.down_ratio(s, st, w, frame)
@@ -486,10 +487,13 @@ pub fn Layout.block(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Within) 
     if state.top {
         y = 0.0
     }
+    // the margin at the end makes no page of its own
+    let open_end = !state.top && !is_set(asked) && frame.border.bottom + frame.padding.bottom == 0.0
     if !open && !state.top {
         y = std.f64.max(y + end.sum(), 0.0)
     }
     if root {
+        l.tail = if open_end { std.f64.max(end.sum(), 0.0) } else { 0.0 }
         let f = l.flows[within.flow]
         y = std.f64.max(y, std.f64.max(f.deepest_left, f.deepest_right) - frame.top())
     }
@@ -585,7 +589,7 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     place.child = 0
                 }
             }
-            y = if state.top { 0.0 } else { state.y + state.margin.and(if top.through { Margin {}.with(plain_margins(s, st, ask.room).top) } else { top.margin }).sum() }
+            y = if state.top { 0.0 } else { state.y + state.margin.and(if top.through { top.lead } else { top.margin }).sum() }
             if st.clear != .None {
                 let line = l.flows[flow].cleared(st.clear)
                 if is_set(line) && line - within.y > y + CLOSE {
@@ -593,6 +597,11 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     fresh = true
                     state.top = false
                 }
+            }
+            if ask.paged && ask.inset != 0 && ask.y + y < l.page_start(s, ask.y + y, ask.inset) - CLOSE {
+                // under the head of a table around, which stands at the top of the page
+                y = l.page_start(s, ask.y + y, ask.inset) - ask.y
+                fresh = true
             }
             if ask.paged && !state.top && !fresh && y > state.y + CLOSE {
                 // a margin does not reach over the end of a page
