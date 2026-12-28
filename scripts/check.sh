@@ -34,6 +34,7 @@ $CAP python3 -I tools/images_test.py
 $CAP python3 -I tools/forms_test.py
 $CAP python3 -I tools/readme_test.py
 scripts/check_python.sh
+scripts/check_node.sh
 $CAP python3 -I tools/hostile.py --mutants 2
 $CAP python3 -I tools/fuzz.py --cases 8000
 $CAP python3 -I tools/images_forms_fuzz.py --cases 2000

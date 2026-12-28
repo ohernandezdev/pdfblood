@@ -8,8 +8,10 @@ scripts/setup.sh          # Python packages for comparison and the public test f
 scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
+scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
 scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
 scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
+scripts/package_test_places.sh   # and the npm packages in Next.js, AWS Lambda, Alpine, Electron, Deno and bundles
 ```
 
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
