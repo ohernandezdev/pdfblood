@@ -405,6 +405,60 @@ def test_time():
         check(f"{name}: time", len(os.listdir(WORK / f"time-{name}")) == pages and took < 3, (r.returncode, took, r.stderr[-300:]))
 
 
+def test_standard_input():
+    """Standard input can be read once, and some files have to be gone through twice: each command gives what it gives for
+    the same file by its path. What goes to standard output is one file, whole, or nothing."""
+    late = book(4, tag="L")
+    for i in range(1, 5):
+        late.add(f"x{i}", "<</Type/XObject/Subtype/Image/Width 1000/Height 500/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode>>",
+                 hashlib.shake_128(b"late%d" % i).digest(400_000))
+    # an object that is met late has a wrong offset: by then much of the output is made
+    late.write("late.pdf")
+    data = (WORK / "late.pdf").read_bytes()
+    row = data.rindex(b"xref\n0") + len(f"xref\n0 {len(late.names) + 1}\n") + 20 * late.names["x4"]
+    (WORK / "late.pdf").write_bytes(data[:row] + b"%010d" % 12 + data[row + 10:])
+    m = book(2, "/AcroForm<</Fields[{w}]/DA(/Helv 9 Tf)/DR<</Font<</Helv{f1}>>>>>>", lambda i: "/Annots[{w}]" if i == 1 else "")
+    m.add("w", "<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[0 0 99 20]/P{p1}>>")
+    m.write("form.pdf")
+    data = (WORK / "form.pdf").read_bytes()
+    row = data.rindex(b"xref\n0") + len(f"xref\n0 {len(m.names) + 1}\n") + 20 * m.names["x2"]
+    (WORK / "form.pdf").write_bytes(data[:row] + b"%010d" % 12 + data[row + 10:])
+    shutil.copy(ROOT / "tests/cases/X1-rescan-shrinks.pdf", WORK / "shrinks.pdf")
+    book(2, tag="W").write("well.pdf")
+    clean = lambda r, name: (r.returncode, r.stderr.replace(name.encode(), b"-"))
+    for name in ("shrinks.pdf", "late.pdf", "form.pdf"):
+        data = (WORK / name).read_bytes()
+        for args in (["merge", "FILE", "well.pdf"], ["merge", "well.pdf", "FILE"], ["merge", "FILE", "late.pdf"], ["pages", "FILE", "--keep", "z-1"],
+                     ["pages", "FILE", "--keep", "1,1"], ["rotate", "FILE", "--by", "90"], ["form", "FILE", "--set", "name=x"]):
+            # one file named twice is opened once, which nobody can tell of standard input
+            if (args[0] == "form" and name != "form.pdf") or (name in args):
+                continue
+            what = f"{name}: {' '.join(args)}"
+            path = run(*[name if a == "FILE" else a for a in args], "-o", "path.pdf", "--force")
+            check(f"{what}: by path", path.returncode in (0, 6), (path.returncode, path.stderr))
+            want = (WORK / "path.pdf").read_bytes()
+            piped = run(*["-" if a == "FILE" else a for a in args], "-o", "piped.pdf", "--force", stdin=data)
+            check(f"{what}: standard input", clean(piped, "-") == clean(path, name) and (WORK / "piped.pdf").read_bytes() == want, (piped.returncode, piped.stderr, path.stderr))
+            for given, stdin in ((name, None), ("-", data)):
+                r = run(*[given if a == "FILE" else a for a in args], "-o", "-", stdin=stdin)
+                check(f"{what}: {given} to standard output", r.returncode == path.returncode and r.stdout == want, (r.returncode, len(r.stdout), len(want), r.stderr))
+        for args in (["split"], ["split", "--every", "2"], ["images"]):
+            for given, stdin, place in ((name, None, "by-path"), ("-", data, "by-pipe")):
+                shutil.rmtree(WORK / place, ignore_errors=True)
+                r = run(args[0], given, *args[1:], "-o", place, stdin=stdin)
+                got = [(WORK / place / f).read_bytes() for f in sorted(os.listdir(WORK / place))] if (WORK / place).is_dir() else None
+                if stdin is None:
+                    path, want = r, got
+            check(f"{name}: {' '.join(args)}: standard input", clean(r, "-") == clean(path, name) and got == want, (r.returncode, r.stderr, path.returncode, path.stderr))
+    # the values of a form come from standard input, and the form is read twice
+    r = run("form", "form.pdf", "--fill", "-", "-o", "filled.pdf", stdin=b'{"name": "piped"}')
+    check("values from standard input", r.returncode in (0, 6) and b"piped" in out("filled.pdf").everything(), (r.returncode, r.stderr))
+    r = run("merge", "well.pdf", "missing.pdf", "-o", "-")
+    check("nothing goes to standard output when there is no file", r.returncode == 3 and not r.stdout, (r.returncode, r.stdout[:50]))
+    r = run("merge", "late.pdf", "missing.pdf", "-o", "-")
+    check("nor a part of one", r.returncode == 3 and not r.stdout, (r.returncode, len(r.stdout)))
+
+
 def test_streams():
     import base64
     import zlib
