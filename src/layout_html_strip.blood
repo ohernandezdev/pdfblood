@@ -197,22 +197,13 @@ pub fn Layout.close(mut l: Layout, mark: u64, frag: Frag) -> u32 {
     let first = l.kids.len().to_u32()
     let count = (l.stack.len() - mark).to_u32()
     let reach = frag.h
-    // only strips of columns are cut later, and only long ones are worth the search
-    let rows = count > 16 && l.column_heights.len() > 0 && frag.flags & FRAG_BROKEN != 0
-    let row = 0.0 - FARTHEST * FARTHEST
-    let low = row
     for i in mark..l.stack.len() {
         let k = l.stack[i]
-        if rows {
-            rows = k.y >= row && (k.y == row || k.y >= low - CLOSE)
-            row = k.y
-            low = std.f64.max(low, k.y + l.frags[k.frag.to_u64()].h)
-        }
         reach = std.f64.max(reach, k.y + l.frags[k.frag.to_u64()].reach)
         l.kids.push(k)
     }
     l.stack.truncate(mark)
-    l.frags.push(Frag { first, count, reach, flags: frag.flags & ~FRAG_ROWS | if rows { FRAG_ROWS } else { 0 }, ..frag })
+    l.frags.push(Frag { first, count, reach, ..frag })
     (l.frags.len() - 1).to_u32()
 }
 
@@ -292,7 +283,25 @@ pub fn Layout.lay(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             return f
         }
     }
+    if box.kind is .Flex | .Grid && l.parts_from_edge(s, b, ask, l.frame(s, b, ask.room).top()) {
+        l.push = true
+        return 0
+    }
     l.lay_fresh(s, b, ask)
+}
+
+/// The page ends between the upper edge of a box and its content. It may not end there: the box goes to the next page, unless it is at
+/// the top of its page already.
+pub fn Layout.parts_from_edge(mut l: Layout, s: Styles, b: u32, ask: Ask, top: f64) -> bool {
+    if !ask.paged || top <= 0.0 || l.sheet_at(s, ask.y) >= l.sheet_at(s, ask.y + top) || l.is_held(s, ask.y, ask.inset) {
+        return false
+    }
+    let box = l.boxes[b.to_u64()]
+    let c = box.first
+    while c != 0 && l.boxes[c.to_u64()].flags & LAY_OUT != 0 {
+        c = l.boxes[c.to_u64()].next
+    }
+    box.para != 0 || c != 0
 }
 
 pub fn Layout.lay_fresh(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
