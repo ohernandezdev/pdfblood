@@ -119,6 +119,37 @@ def main():
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
+        # more rules for one page than fit in a number
+        kinds = ("", ":first", ":left", ":right", ":blank", " wide", " wide:first")
+        rules = "".join(f"@page{kinds[k % 7]}{{margin:{20 + k}mm}}" for k in range(70)) + "@page{size:300pt 200pt;margin:20pt}"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>{rules}</style><p>one<p style='page:wide;break-before:page'>two".encode())
+        check("many page rules", done.returncode == 0 and "300" in run(args.binary, "info", folder / "o.pdf").stdout.decode(), done.stderr.decode()[-300:])
+        # an import counts only before other rules
+        for name in ("a", "b", "c", "d"):
+            (inside / f"{name}.css").write_text(f".{name}::before{{content:'{name}'}}")
+        for sheet, shown in (("@charset 'utf-8';@layer x,y;@import 'a.css';@import 'b.css' layer(x);p{color:red}@import 'c.css';", "ab"), ("@import 'a.css';@media screen{}@import 'b.css';", "a"),
+                             ("@font-face{}@import 'a.css';", ""), ("@what x;@import 'a.css';", "a"), ("@layer x{}@import 'a.css';", ""), ("@import 'a.css';@layer x;@import 'd.css';", "ad")):
+            (inside / "index.html").write_text(f"<style>{sheet}</style><b class=a></b><b class=b></b><b class=c></b><b class=d></b>")
+            done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
+            text = run(args.binary, "text", folder / "o.pdf").stdout.decode().strip()
+            check(sheet, done.returncode == 0 and text == shown, (text, done.stderr.decode()))
+        # the output never takes the place of what the page uses, by whatever name
+        shutil.copy(ROOT / "tests" / "paint" / "tile.png", inside / "z.png")
+        (inside / "other.png").symlink_to("z.png")
+        for use in ("<img src=z.png>", "<style>p{background:url(z.png)}</style><p>x", "<style>@font-face{font-family:f;src:url(z.png)}p{font-family:f}</style><p>x"):
+            (inside / "index.html").write_text(use)
+            before = (inside / "z.png").read_bytes()
+            for name in ("z.png", "other.png"):
+                done = run(args.binary, "from-html", inside / "index.html", "-o", inside / name, "--force")
+                check(f"onto what it uses: {use}", done.returncode == 2 and (inside / "z.png").read_bytes() == before and "that the page uses" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # the line of a message, also for an address without quotes and a name with an escape
+        page = "<style>\np{color:red}\nb{background:url(no.png)}\ni{background:url(  'no2.png')}\nu{b\\61 ckground:url(no3.png)}\n\n\n</style><p>x<b>x</b><i>x</i><u>x</u>"
+        (inside / "index.html").write_text(page)
+        done = run(args.binary, "from-html", inside / "index.html", "-o", folder / "o.pdf", "--force")
+        told = done.stderr.decode()
+        check("lines", all(f"line {k})" in next((x for x in told.splitlines() if f"'{name}.png'" in x), "") for name, k in (("no", 3), ("no2", 4), ("no3", 5))), told)
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p style='hyphens:auto'>extra\xc2\xadordinary")
+        check("hyphens", done.returncode == 0 and "'hyphens'" in done.stderr.decode(), done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
