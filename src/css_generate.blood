@@ -235,6 +235,257 @@ pub fn Cascade.make_aspect(mut c: Cascade, mut doc: Doc, n: u32, style: u32, asp
     c.fill_content(mut doc, made, n, index, content, css, mut loader, mut images, mut notes)
 }
 
+/// Nodes in which the first line of a block is looked for; what comes after them keeps its style.
+const MOST_IN_LINE: u64 = 512
+
+/// `::first-line`: what the text in a block looks like as far as it stands on its first line.
+pub fn Cascade.make_line(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let own = c.styles.of_node[n.to_u64()]
+    let block = c.styles.list[own.to_u64()]
+    if !(block.display is .Block | .ListItem | .FlowRoot | .InlineBlock | .Cell | .Caption) {
+        return
+    }
+    let line = c.styles.list[c.style_of(mut doc, n, own, .FirstLine, mut css, mut loader, mut images, mut fonts, mut notes).to_u64()]
+    let head = Head { text: c.text_on_line(block.text, block.text, line.text), ground: 0, styles: [] }
+    for i in line.decorations.to_u64()..(line.decorations + line.decoration_count).to_u64() {
+        // its lines are measured by the font that the text on it has
+        if c.styles.decorations[i].text == line.text {
+            c.styles.decorations[i].text = head.text
+        }
+    }
+    let ground = c.styles.ground(line)
+    if ground.color & 0xff != 0 || ground.layer_count > 0 {
+        // only the ground counts, not the measures of a box
+        let plain = c.styles.grounds.len().to_u32()
+        c.styles.grounds.push(GroundStyle { color: ground.color, layers: ground.layers, layer_count: ground.layer_count })
+        head.ground = c.add_style(own, Style { text: head.text, ground: plain })
+    }
+    let texts: Vec<(u32, u32)> = [(block.text, head.text)]
+    let at = n
+    for _ in 0..MOST_IN_LINE {
+        if c.line_room == 0 {
+            break
+        }
+        c.line_room -= 1
+        let style = c.styles.of_node[at.to_u64()]
+        let s = c.styles.list[style.to_u64()]
+        if (at == n || s.display != .None) && head.style_for(style) == style {
+            let text: u32 = 0
+            for t in texts {
+                if t.0 == s.text {
+                    text = t.1
+                }
+            }
+            if text == 0 {
+                text = c.text_on_line(s.text, block.text, line.text)
+                texts.push((s.text, text))
+            }
+            let on = Style { text, ..s }
+            if s.decorations == block.decorations && s.decoration_count == block.decoration_count {
+                on.decorations = line.decorations
+                on.decoration_count = line.decoration_count
+            }
+            head.styles.push((style, c.add_style(style, on)))
+        }
+        let node = doc.nodes[at.to_u64()]
+        if node.kind == .Element && node.tag == TAG_LETTER && s.float != .None {
+            // a letter beside the lines has its style from the first one too
+            let on = head.style_for(style)
+            c.styles.of_node[at.to_u64()] = on
+            c.styles.of_node[node.first.to_u64()] = on
+        }
+        at = if at == n || node.kind == .Element && node.first != 0 && s.display != .None { node.first } else { doc.after(at, n) }
+        if at == 0 {
+            break
+        }
+    }
+    c.styles.heads.push(head)
+    c.styles.head_of.insert(n, c.styles.heads.len().to_u32() - 1)
+}
+
+/// Keeps a style that is like `old` but for what `s` says.
+priv fn Cascade.add_style(mut c: Cascade, old: u32, s: Style) -> u32 {
+    c.styles.list.push(s)
+    let more = c.extras[old.to_u64()]
+    c.extras.push(more)
+    c.styles.list.len().to_u32() - 1
+}
+
+/// The text style `own` inside a block with the style `block`, on a line that `line` says is different: it takes over what it had
+/// from the block.
+priv fn Cascade.text_on_line(mut c: Cascade, own: u32, block: u32, line: u32) -> u32 {
+    let t = c.styles.texts[own.to_u64()]
+    let b = c.styles.texts[block.to_u64()]
+    let f = c.styles.texts[line.to_u64()]
+    let scale = if b.size > 0.0 { f.size / b.size } else { 1.0 }
+    if t.family == b.family {
+        t.family = f.family
+        t.fixed = f.fixed
+    }
+    if t.weight == b.weight {
+        t.weight = f.weight
+    }
+    if t.slope == b.slope {
+        t.slope = f.slope
+    }
+    if t.stretch == b.stretch {
+        t.stretch = f.stretch
+    }
+    if t.caps == b.caps {
+        t.caps = f.caps
+    }
+    if t.features == b.features && t.feature_count == b.feature_count {
+        t.features = f.features
+        t.feature_count = f.feature_count
+    }
+    if t.kerning == b.kerning {
+        t.kerning = f.kerning
+    }
+    if t.color == b.color {
+        t.color = f.color
+    }
+    if t.letter_spacing == b.letter_spacing {
+        t.letter_spacing = f.letter_spacing
+    }
+    if t.word_spacing == b.word_spacing {
+        t.word_spacing = f.word_spacing
+    }
+    if t.transform == b.transform {
+        t.transform = f.transform
+    }
+    if t.shadows == b.shadows && t.shadow_count == b.shadow_count {
+        t.shadows = f.shadows
+        t.shadow_count = f.shadow_count
+    }
+    // sizes are mostly shares of the one around them
+    t.size *= scale
+    if t.line_factor == b.line_factor && (t.line_factor > 0.0 || t.line_height == b.line_height) {
+        t.line_factor = f.line_factor
+        t.line_height = f.line_height
+    }
+    if t.line_factor > 0.0 {
+        t.line_height = t.line_factor * t.size
+    }
+    c.styles.texts.push(t)
+    c.styles.texts.len().to_u32() - 1
+}
+
+/// Whether a page gives a bar a look of its own: then it is made of plain boxes that rules may paint, else it looks as usual.
+priv fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> bool {
+    let sets: Vec<Span> = []
+    for i in 0..c.matches.len() {
+        let m = c.matches[i]
+        if m.aspect == .Itself && c.rules.rules[m.rule.to_u64()].origin == ORIGIN_PAGE {
+            sets.push(c.rules.declarations(m.rule, mut css, mut doc.atoms))
+        }
+    }
+    if doc.has_attr(n, ATTR_STYLE) {
+        sets.push(c.inline_decls(mut doc, n, mut css))
+    }
+    let bare = false
+    let painted = false
+    for s in sets {
+        for i in s.from..s.to {
+            let d = c.rules.decls[i.to_u64()]
+            if d.prop == W_APPEARANCE {
+                bare = css.token(d.value.from).word == W_NONE
+            }
+            painted = painted || d.prop is ATTR_BORDER | ATTR_BACKGROUND || d.prop >= W_BORDER_TOP && d.prop <= W_BORDER_END_START_RADIUS || d.prop >= W_BACKGROUND_COLOR && d.prop <= W_BACKGROUND_CLIP
+        }
+    }
+    bare || painted
+}
+
+/// A number in an attribute, as HTML reads it; none for something else.
+priv fn number_attr(doc: Doc, n: u32, name: u32) -> Option<f32> {
+    let d = doc.attr(n, name)
+    let i: u64 = 0
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    let whole = false
+    let v: f32 = 0.0
+    if !begins_number(d, i) || read_number(d, i, mut whole, mut v) == i || v != v || std.f32.abs(v) > 1e30 { .None } else { .Some(v) }
+}
+
+/// How much of a `<progress>` is done, from 0 to 1; none when nobody knows.
+priv fn progress_share(doc: Doc, n: u32) -> Option<f32> {
+    if !doc.has_attr(n, ATTR_VALUE) {
+        return .None
+    }
+    let most = number_attr(doc, n, W_MAX) ?? 1.0
+    if most <= 0.0 {
+        most = 1.0
+    }
+    .Some(std.f32.clamp((number_attr(doc, n, ATTR_VALUE) ?? 0.0) / most, 0.0, 1.0))
+}
+
+/// How far a `<meter>` reaches, from 0 to 1, and how good that is.
+priv fn meter_share(doc: Doc, n: u32) -> (f32, Aspect) {
+    let least = number_attr(doc, n, W_MIN) ?? 0.0
+    let most = std.f32.max(number_attr(doc, n, W_MAX) ?? 1.0, least)
+    let value = std.f32.clamp(number_attr(doc, n, ATTR_VALUE) ?? 0.0, least, most)
+    let low = std.f32.clamp(number_attr(doc, n, ATTR_LOW) ?? least, least, most)
+    let high = std.f32.clamp(number_attr(doc, n, ATTR_HIGH) ?? most, low, most)
+    let best = std.f32.clamp(number_attr(doc, n, ATTR_OPTIMUM) ?? (least + (most - least) / 2.0), least, most)
+    let how = if best < low {
+        if value <= low { Aspect.MeterGood } else if value <= high { Aspect.MeterFair } else { Aspect.MeterPoor }
+    } else if best > high {
+        if value >= high { Aspect.MeterGood } else if value >= low { Aspect.MeterFair } else { Aspect.MeterPoor }
+    } else {
+        if value >= low && value <= high { Aspect.MeterGood } else { Aspect.MeterFair }
+    }
+    (if most > least { (value - least) / (most - least) } else { 0.0 }, how)
+}
+
+/// `<progress>` and `<meter>`: a track and a bar in it take the place of the words for browsers that know neither.
+pub fn Cascade.make_bar(mut c: Cascade, mut doc: Doc, n: u32, style: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) needs { std.sys.Fs } {
+    let line = doc.nodes[n.to_u64()].line
+    let meter = doc.nodes[n.to_u64()].tag == TAG_METER
+    let dressed = c.is_dressed(mut doc, n, mut css)
+    doc.nodes[n.to_u64()].first = 0
+    doc.nodes[n.to_u64()].last = 0
+    let share = progress_share(doc, n)
+    let how = Aspect.BarValue
+    if meter {
+        let m = meter_share(doc, n)
+        share = .Some(m.0)
+        how = m.1
+    }
+    let own: [str; 3] = ["", "", "width:${(share ?? 0.0) * 100.0}%"]
+    if !dressed {
+        // no rule reaches these boxes, whatever it says
+        c.matches.clear()
+        let accent = c.styles.text(c.styles.list[style.to_u64()]).accent
+        let color: str = if meter { if how == .MeterGood { "#107c10" } else if how == .MeterFair { "#ffb900" } else { "#d83b01" } } else if accent != 0 { "rgb(${accent >> 24} ${accent >> 16 & 255} ${accent >> 8 & 255} / ${(accent & 255).to_f32() / 255.0})" } else { "#0075ff" }
+        own[0] = "display:flex;align-items:center;width:100%;height:100%"
+        own[1] = "display:block;box-sizing:border-box;width:100%;height:50%;border-radius:9999px;overflow:hidden;background:#efefef;outline:1px solid rgb(118 118 118/.5);outline-offset:-1px"
+        // of what nobody knows a short piece is shown
+        own[2] = if share is .None { "display:block;width:20%;height:100%;margin-inline-start:2px;border-radius:9999px;background:$color" } else { "${own[2]};display:block;height:100%;background:$color" }
+    }
+    let parts: [Aspect; 3] = if meter { [.MeterInner, .MeterTrack, how] } else { [.BarInner, .BarTrack, how] }
+    let at = n
+    let above = style
+    for k in 0u64..if dressed && share is .None { 2 } else { 3 } {
+        c.own = if own[k].len() > 0 { c.own_style(own[k], line, mut css, mut doc.atoms) } else { Span {} }
+        above = c.style_of(mut doc, n, above, parts[k], mut css, mut loader, mut images, mut fonts, mut notes)
+        c.own = Span {}
+        at = c.make_node(mut doc, at, TAG_BEFORE, above)
+    }
+    c.matches.clear()
+}
+
+/// Declarations of ours for a box that is made; the same words are read once.
+priv fn Cascade.own_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms) -> Span {
+    let key: [u32; 1] = [atoms.add(text)]
+    if c.written.find(key) is .Some(s) {
+        return s
+    }
+    let s = c.read_style(text, line, mut css, mut atoms, true)
+    c.written.add(key, s)
+    s
+}
+
 /// Marks that go with a first letter, as far as text begins with them: quotes, brackets and other punctuation.
 priv fn goes_with_letter(c: u32) -> bool {
     c == '"' || c == '\'' || c == '(' || c == '[' || c == '.' || c == ',' || c == '!' || c == '?' || c == 0xab || c == 0xbb || c == 0xbf || c == 0xa1 || c >= 0x2018 && c <= 0x201f || c == 0x2039 || c == 0x203a
@@ -624,7 +875,7 @@ pub fn Cascade.fill(mut c: Cascade, mut doc: Doc, n: u32, style: u32, css: Css, 
             // the last two hold nothing without scripts
             notes.add(if node.tag == TAG_CANVAS || node.tag == TAG_AUDIO { .Unsupported } else { .Lost }, "the element $shown is not shown", "", node.line)
         }
-        TAG_INPUT | TAG_SELECT | TAG_TEXTAREA | TAG_METER | TAG_PROGRESS if name == 0 && !same_letters(doc.attr(n, ATTR_TYPE), "hidden") => {
+        TAG_INPUT | TAG_SELECT | TAG_TEXTAREA if name == 0 && !same_letters(doc.attr(n, ATTR_TYPE), "hidden") => {
             let button = same_letters(doc.attr(n, ATTR_TYPE), "checkbox") || same_letters(doc.attr(n, ATTR_TYPE), "radio")
             if node.tag == TAG_INPUT && doc.attr(n, ATTR_VALUE).len() > 0 && !button {
                 notes.add(.Lost, "the text in fields of forms is not shown", "", node.line)

@@ -150,6 +150,34 @@ def main():
         check("lines", all(f"line {k})" in next((x for x in told.splitlines() if f"'{name}.png'" in x), "") for name, k in (("no", 3), ("no2", 4), ("no3", 5))), told)
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p style='hyphens:auto'>extra\xc2\xadordinary")
         check("hyphens", done.returncode == 0 and "'hyphens'" in done.stderr.decode(), done.stderr.decode())
+        # bars take the place of the words for browsers that know none, whatever the numbers
+        numbers = ("", "value=.4", "value=x", "value=-1 max=0", "value='' max=''", "value=1e99", "value=3 min=5 max=2 low=9 high=1 optimum=-4", "value=5 max=10 low=6 optimum=9")
+        styles = ("", "appearance:none", "border:0", "height:40px;accent-color:green", "display:none")
+        bars = "".join(f"<{tag} {n} style='{s}'>words</{tag}>" for tag in ("progress", "meter") for n in numbers for s in styles)
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<style>progress::-webkit-progress-value{{background:red}}meter::-webkit-meter-bar{{height:3px}}</style><p>one {bars} two".encode())
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("bars", done.returncode == 0 and not done.stderr and text == ["one", "two"], (done.returncode, text, done.stderr.decode()))
+        # the first line has a look of its own: other letters, more of them, larger ones; nothing is lost or doubled where it ends
+        words = "Diese Straße heißt <i>office</i> und <b>ist <u>lang genug</u></b> für viele<br>Zeilen <img width=9 height=9> mit Wör&shy;tern und noch mehr davon".encode()
+        plain = "Diese Straße heißt office und ist lang genug für viele Zeilen mit Wörtern und noch mehr davon"
+        for look in ("text-transform:uppercase", "font-size:250%;background:red", "font-variant:small-caps;letter-spacing:3px", "font:bold 9px monospace;text-decoration:underline"):
+            for block in ("width:90px", "width:300px;columns:2", "display:inline-block", "width:200px;text-align:justify;direction:rtl", "width:1px"):
+                sheet = f"<meta charset=utf-8><style>@page{{size:400px 90px;margin:9px}}div{{{block}}}div::first-line{{{look}}}p::first-letter{{color:red}}</style>"
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=sheet.encode() + b"<div>" + words + b"</div><div><p>" + words)
+                text = run(args.binary, "text", folder / "o.pdf").stdout.decode()
+                letters = sorted(c for c in text.upper().replace("SS", "ß").replace("ß", "SS") if c.isalpha())
+                check(f"first line {look} {block}", done.returncode == 0 and not done.stderr and letters == sorted(c for c in (plain * 2).upper() if c.isalpha()), (done.returncode, text, done.stderr.decode()[-300:]))
+        # HTML inside a drawing, one of several alternatives, and geometry from a style sheet
+        label = '<foreignObject width="80" height="20"><div style="display:flex">%s</div></foreignObject>'
+        page = ("<style>rect{width:50px;height:9px;rx:4px;x:10%}circle{r:5px;cx:50%}</style><svg width=300 height=100 id=all><rect fill=red></rect><circle></circle>"
+                f"<g transform='translate(9,9) rotate(9)'>{label % 'turned'}</g><switch><g requiredExtensions='x'><text>never</text></g><text systemLanguage='xx'>other</text>{label % 'first'}<text y=20>second</text></switch>"
+                f"<foreignObject y=50 width=90 height=40>plain <svg width=40 height=20><text y=15>inner</text><use href='#all'></use></svg></foreignObject><foreignObject width=0 height=9>nothing</foreignObject></svg>")
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
+        check("HTML in a drawing", done.returncode == 0 and not done.stderr and sorted(text) == ["first", "inner", "plain", "turned"], (done.returncode, text, done.stderr.decode()))
+        deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
+        check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)

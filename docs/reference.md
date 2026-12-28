@@ -43,7 +43,8 @@ It runs on:
 
 - Linux, x86-64 and arm64: static binaries that need no particular distribution or C library.
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
-  it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser.
+  it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser, until
+  `xattr -d com.apple.quarantine pdfblood` takes off the mark that the browser left.
 - Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
   but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
 
@@ -518,7 +519,7 @@ place of a file that the page uses, not even with `--force`.
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG and SVG.
+transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
 
 - Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
   paper, margins included. `vw` and `vh` are parts of the area of the first page.
@@ -528,7 +529,8 @@ transforms; PNG, JPEG and SVG.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
-- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `::first-line`, `text-wrap: balance`. The readings of
+- `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
+- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `text-wrap: balance`. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds
@@ -540,8 +542,10 @@ the same on every computer.
 `monospace` the one that the rules of fontconfig name; on a Mac Times, Helvetica and Menlo.
 
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
-  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. A note says when a page has text in another script, such as Devanagari
-  or Khmer: its letters may stand wrongly.
+  Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
+  Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+- Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
+  drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.

@@ -440,16 +440,20 @@ priv fn put_code(mut out: Vec<u8>, c: u8) {
     }
 }
 
+/// Glyphs of a cluster that are told apart. In a longer one, which no language has, the first stands for all; else the way through
+/// it from each of its glyphs would take the square of their number.
+const MOST_IN_CLUSTER: u64 = 64
+
 /// Of the cluster of glyph `i`: its first glyph, and where its characters end. `from..to` are the glyphs that are painted together,
 /// which can be copies that layout has made; those of the run tell where the next cluster begins.
 priv fn cluster_of(pages: Pages, run: Run, i: u64, from: u64, to: u64) -> (u64, u64) {
     let at = pages.glyphs[i].at
     let first = i
-    while first > from && pages.glyphs[first - 1].at == at {
+    while first > from && i - first < MOST_IN_CLUSTER && pages.glyphs[first - 1].at == at {
         first -= 1
     }
     let last = i + 1
-    while last < to && pages.glyphs[last].at == at {
+    while last < to && last - first < MOST_IN_CLUSTER && pages.glyphs[last].at == at {
         last += 1
     }
     if last < to && pages.glyphs[last].at > at {
@@ -476,13 +480,13 @@ priv fn part_of(pages: Pages, run: Run, i: u64, from: u64, to: u64) -> (u64, u64
     let (first, end) = cluster_of(pages, run, i, from, to)
     let at = pages.glyphs[i].at.to_u64()
     let last = i + 1
-    while last < to && pages.glyphs[last].at.to_u64() == at {
+    while last < to && last - first < MOST_IN_CLUSTER && pages.glyphs[last].at.to_u64() == at {
         last += 1
     }
     if last - first < 2 {
         return (at, end)
     }
-    if run.level & 1 == 1 || !in_step(pages, first, last, if last == to { run.size * 0.02 } else { -0.001 }) {
+    if last - first >= MOST_IN_CLUSTER || run.level & 1 == 1 || !in_step(pages, first, last, if last == to { run.size * 0.02 } else { -0.001 }) {
         return (at, if i == first { end } else { at })
     }
     // where the marks begin, the last one first
@@ -566,7 +570,7 @@ pub fn Painter.underline(mut p: Painter, mut fonts: Fonts, pages: Pages, k: u64)
             let g = pages.glyphs[(if run.level & 1 == 1 { to - 1 - i } else { from + i }).to_u64()]
             let at = pen + g.dx
             pen += g.advance
-            if g.flags & GLYPH_BLANK != 0 {
+            if g.flags & (GLYPH_BLANK | GLYPH_OVER_LINE) != 0 {
                 continue
             }
             let a = std.f64.round((y + g.dy - low).to_f64() * scale)

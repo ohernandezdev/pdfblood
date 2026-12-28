@@ -14,15 +14,30 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    PDFBLOOD_DARWIN_ARM64=FILE PDFBLOOD_WINDOWS_X64=FILE scripts/package.sh
    scripts/package_test.sh                # clean Ubuntu, Debian, Alpine and Fedora; again with --arch arm64
    scripts/package_test_brew.sh           # Homebrew in its container
-   scripts/publish.sh --dry-run
-   scripts/publish.sh                     # asks once for the version, and later for the PyPI token
+   scripts/publish.sh --dry-run           # checks the release and the accounts, and says what would go out
+   scripts/publish.sh
    ```
 
 4. **winget:** `wingetcreate submit build/release/winget` on Windows, or a pull request to `microsoft/winget-pkgs` that puts the
    three files in `manifests/o/ohernandezdev/pdfblood/VERSION/`. Microsoft tests and merges it, usually within days.
 5. **Scoop:** put the file of `build/release/scoop` in `bucket/` of the bucket's repository.
 
-`publish.sh` can be run again after a failure. A version that is out on npm or PyPI cannot be replaced, only followed by another.
+### What `publish.sh` does
+
+| Step | What goes out | What it asks | When it stops there |
+|---|---|---|---|
+| Checks | nothing | the version, typed once | nothing has happened |
+| GitHub | the tag and the release, with all files; a draft until every checksum on GitHub is right | nothing | at most a draft, which nobody else sees |
+| npm | the four packages with the programs, then `pdfblood` | the second factor, up to five times; npm's page offers not to ask again for some minutes | `npm install pdfblood` still gives the last version |
+| PyPI | four wheels, then the source package | the API token | `pip` gives the new version where its wheel is out, and the last one elsewhere |
+| Homebrew | the formula, as a commit in the tap | nothing | `brew` still gives the last version |
+
+Run it again after a stop: it compares what is out with the files of the release, sends what is missing, and asks for no token when
+nothing is. It never replaces anything, and it stops when somebody else's file is out under one of our names. A version that is out
+on npm or PyPI cannot be replaced or used again, only followed by another.
+
+The PyPI token is typed or pasted at twine's own prompt, which does not show it. It is in no file, argument, variable or log, and twine is
+told to look into no settings and no keyring. Do not put it into a command or an environment variable instead.
 
 ## Once
 

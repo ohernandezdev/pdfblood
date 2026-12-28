@@ -137,6 +137,10 @@ pub struct Cascade {
     room: u64 = MOST_VAR_TOKENS
     /// The element with `display: none` that the walk is in, for the drawings below it; 0 for none.
     hidden: u32 = 0
+    /// Declarations that the box being made has beyond those of the rules.
+    own: Span = Span {}
+    /// How many more nodes may be looked at for first lines.
+    line_room: u64 = 2_000_000
     /// Per node, whether an `<svg>` is below it; empty until something is hidden.
     holds: Vec<bool> = []
 }
@@ -201,11 +205,27 @@ priv fn is_made(tag: u32) -> bool {
     tag == TAG_BEFORE || tag == TAG_AFTER || tag == TAG_MARKER || tag == TAG_LETTER || tag == TAG_TURNED
 }
 
+/// Whether an SVG element stands between a node and the hidden one above it: a symbol may hold HTML.
+priv fn in_drawing(doc: Doc, from: u32, hidden: u32) -> bool {
+    let at = from
+    while at != 0 {
+        let node = doc.nodes[at.to_u64()]
+        if node.space == .Svg {
+            return true
+        }
+        if at == hidden {
+            return false
+        }
+        at = node.parent
+    }
+    false
+}
+
 /// Gives one node its style, on the way down. True when its children are to be visited.
 pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loader: Loader, mut images: Images, mut fonts: Fonts, mut notes: Notes) -> bool needs { std.sys.Fs } {
     let node = doc.nodes[n.to_u64()]
     let parent = c.styles.of_node[node.parent.to_u64()]
-    if c.hidden != 0 && node.space != .Svg {
+    if c.hidden != 0 && node.space != .Svg && !in_drawing(doc, node.parent, c.hidden) {
         // only the way to the drawings, which inherit through it
         if node.kind != .Element || !c.holds[n.to_u64()] {
             return false
@@ -262,6 +282,9 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     c.tally(mut doc, n, node.parent, index, css)
     if node.space == .Html {
         c.fill(mut doc, n, index, css, mut loader, mut images, mut notes)
+        if node.tag == TAG_PROGRESS || node.tag == TAG_METER {
+            c.make_bar(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
+        }
     }
     // the boxes in front of the content
     let has_marker = style.display == .ListItem
@@ -310,6 +333,12 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         if c.has_aspect(.After) {
             let index = c.styles.of_node[n.to_u64()]
             c.make_aspect(mut doc, n, index, .After, mut css, mut loader, mut images, mut fonts, mut notes)
+        }
+    }
+    if node.space == .Html && !is_made(node.tag) && c.rules.any_line {
+        c.collect(doc, css, n)
+        if c.has_aspect(.FirstLine) {
+            c.make_line(mut doc, n, mut css, mut loader, mut images, mut fonts, mut notes)
         }
     }
     let i = c.counters.len()
@@ -485,7 +514,19 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
         .Before => 2
         .After => 3
         .FirstLetter => 5
+        .FirstLine => 14
+        .BarInner => 6
+        .BarTrack => 7
+        .BarValue => 8
+        .MeterInner => 9
+        .MeterTrack => 10
+        .MeterGood => 11
+        .MeterFair => 12
+        .MeterPoor => 13
         _ => 4
+    }
+    if !itself {
+        inline_ = c.own
     }
     let auto = if itself && node.b > 0 && same_letters(doc.attr(n, ATTR_DIR), "auto") { if runs_left(doc, n) { 2u32 } else { 1u32 } } else { 0u32 }
     for k in [kind + 8 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang] {
@@ -888,7 +929,7 @@ pub fn Cascade.compute(mut c: Cascade, mut doc: Doc, parent: u32, from_browser: 
     if svg {
         // of the paint of SVG all is inherited but these
         let first = SvgStyle {}
-        d.svg = SvgStyle { clip_path: 0, mask: 0, stop_color: first.stop_color, stop_opacity: 1.0, baseline: 0, ..c.styles.svgs[pstyle.svg.to_u64()] }
+        d.svg = SvgStyle { clip_path: 0, mask: 0, stop_color: first.stop_color, stop_opacity: 1.0, baseline: 0, place: first.place, ..c.styles.svgs[pstyle.svg.to_u64()] }
         d.touched = TOUCHED_SVG
     }
     if lang != 0 && lang != ptext.lang {
