@@ -113,6 +113,9 @@ pub struct Document {
     /// The information dictionary (unresolved).
     info: u32 = 0
     encrypt_num: u64 = 0
+    /// The object that stands in for a catalog that is not where the trailer says, once it has been looked for.
+    catalog_found: u32 = 0
+    catalog_sought: bool = false
     id0: Vec<u8> = []
     security: Option<Security> = Option.None
     string_cipher: u8 = 0
@@ -246,6 +249,8 @@ priv fn Document.find_endstream(mut doc: Document, from: u64) -> u64 {
 }
 
 priv fn Document.forget_loaded(mut doc: Document) {
+    doc.catalog_sought = false
+    doc.catalog_found = 0
     for i in 0..doc.state.len() {
         doc.state[i] = LOAD_NONE
         doc.cache[i] = 0
@@ -844,12 +849,8 @@ pub fn Document.catalog_number(mut doc: Document) -> u32 {
     if node.kind == .Ref && doc.resolve(doc.root) == wanted {
         return node.a
     }
-    for num in 0..doc.xref.len() {
-        if doc.cache[num] == wanted {
-            return num.to_u32()
-        }
-    }
-    0
+    // it was found by looking for it, or the trailer leads to it in a roundabout way
+    doc.catalog_found
 }
 
 /// Decodes a stream to at most `max_out` bytes.
@@ -1449,15 +1450,19 @@ priv fn Document.set_id(mut doc: Document, id: u32) {
     doc.id0 = doc.objs.bytes(first).to_vec()
 }
 
-/// The first object whose /Type is /Catalog.
+/// The first object whose /Type is /Catalog. All of them are gone through once.
 priv fn Document.find_catalog(mut doc: Document) -> u32 {
-    for num in 0..doc.xref.len() {
-        let h = doc.load(num)
-        if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Catalog") {
-            return h
+    if !doc.catalog_sought {
+        doc.catalog_sought = true
+        for num in 0..doc.xref.len() {
+            let h = doc.load(num)
+            if doc.objs.is_name(doc.objs.lookup(h, "Type"), "Catalog") {
+                doc.catalog_found = num.to_u32()
+                return h
+            }
         }
     }
-    0
+    if doc.catalog_found != 0 { doc.load(doc.catalog_found.to_u64()) } else { 0 }
 }
 
 /// The catalog dictionary, or null.
