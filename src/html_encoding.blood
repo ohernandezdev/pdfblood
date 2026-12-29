@@ -39,6 +39,8 @@ pub struct FileText {
     strange: str = ""
     /// It names no encoding and is not in UTF-8 either.
     guessed: bool = false
+    /// And it is most likely not in windows-1252.
+    doubtful: bool = false
 }
 
 /// The kind of encoding that a label names. None for a word that names no encoding.
@@ -342,12 +344,108 @@ pub fn read_text(d: [u8], what: FileKind, given: Option<u8>, around: Option<u8>)
         }
     }
     one_line_end(mut w.out)
-    FileText { text: std.mem.take(mut w.out), kind: k, bad: w.bad, line, guessed }
+    FileText { text: std.mem.take(mut w.out), kind: k, bad: w.bad, line, guessed, doubtful: guessed && is_hardly_latin(d[from..]) }
+}
+
+/// Whether text that names no encoding is most likely not in windows-1252: it has bytes that mean nothing there, or its bytes above
+/// ASCII stand together. In languages with Latin letters they stand alone among others, even in Turkish seldom three in a row; in
+/// Japanese, Chinese, Korean, Russian, Greek and the like whole words are made of them. What is never shown does not count.
+priv fn is_hardly_latin(d: [u8]) -> bool {
+    // all bytes above ASCII but signs such as quotes, dashes and firm blanks, and those of them beside another
+    let high: u64 = 0
+    let together: u64 = 0
+    // those in words without a letter of ASCII
+    let alone: u64 = 0
+    // letters of ASCII in words that have others too
+    let mixed: u64 = 0
+    // the first byte of most katakana in Shift_JIS, here the sign of the guilder, before a letter or the like
+    let kana: u64 = 0
+    let run: u64 = 0
+    let word: u64 = 0
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i <= d.len() {
+        let c: u8 = if i < d.len() { d[i] } else { ' ' }
+        if c == '<' {
+            let next = after_unseen(d, i)
+            i = std.num.max(next, i)
+        }
+        i += 1
+        if c == 0x81 || c == 0x8d || c == 0x8f || c == 0x90 || c == 0x9d {
+            return true
+        }
+        if c == 0x83 && i < d.len() && d[i] >= 0x40 && d[i] != 0x7f {
+            kana += 1
+        }
+        let sign = c == 0xa0 || c == 0xa1 || c == 0xab || c == 0xbb || c == 0xbf || c == 0x84 || c == 0x85 || c >= 0x91 && c <= 0x97
+        if c >= 0x80 && !sign {
+            high += 1
+            run += 1
+            word += 1
+            continue
+        }
+        together += if run > 1 { run } else { 0 }
+        run = 0
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+            plain += 1
+            continue
+        }
+        if plain == 0 {
+            alone += if word > 1 { word } else { 0 }
+        } else if word > 0 {
+            mixed += plain
+        }
+        word = 0
+        plain = 0
+    }
+    // the second bytes of Big5 and Shift_JIS may be letters of ASCII
+    kana >= 3 || alone >= 4 && alone * 2 >= high || together >= 20 && together * 10 >= high * 7 && mixed <= high
+}
+
+/// Where a comment, a script or a style sheet that begins at `from` ends; `from` itself for anything else.
+priv fn after_unseen(d: [u8], from: u64) -> u64 {
+    if std.bytes.starts_with(d[from..], "<!--") {
+        return end_of(d, from + 4, b"-->")
+    }
+    if begins_with(d, from + 1, b"script") {
+        return end_of(d, from + 7, b"</script")
+    }
+    if begins_with(d, from + 1, b"style") {
+        return end_of(d, from + 6, b"</style")
+    }
+    from
+}
+
+/// The first place from `from` on where `what`, in small letters, stands in any letters; the end of `d` when it stands nowhere.
+priv fn end_of(d: [u8], from: u64, what: [u8]) -> u64 {
+    let i = from
+    while i < d.len() {
+        if begins_with(d, i, what) {
+            return i
+        }
+        i += 1
+    }
+    d.len()
+}
+
+priv fn begins_with(d: [u8], from: u64, what: [u8]) -> bool {
+    if from + what.len() > d.len() {
+        return false
+    }
+    for k in 0..what.len() {
+        let c = d[from + k]
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != what[k] {
+            return false
+        }
+    }
+    true
 }
 
 /// Says what of a file could not be read, or not for certain. `lost` when it shows in the output.
 pub fn FileText.tell(t: FileText, what: str, file: str, lost: bool, mut notes: Notes) {
-    if t.guessed {
+    if t.guessed && t.doubtful {
+        notes.add(.Lost, "$what does not say which encoding it is in, and is not in UTF-8; it was read as windows-1252, as browsers do, but does not look like it, so the text may be wrong. A 'meta' element that names the encoding helps, such as 'charset=shift_jis' for Japanese", file, 0)
+    } else if t.guessed {
         notes.add(.Unsupported, "$what does not say which encoding it is in, and is not in UTF-8; it was read as windows-1252, as browsers do", file, 0)
     }
     if t.strange.len() > 0 {
@@ -895,6 +993,15 @@ test "how a page names its encoding" {
     assert read_as_page(b"<meta charset=x-klingon>\xe9") == "?x-klingon"
     assert read_as_page(b"<meta charset=iso-2022-kr>a") == "?iso-2022-kr"
     assert read_text(b"<meta charset=x-klingon>a", .Page, .None, .None).strange == "x-klingon"
+}
+
+test "text that is hardly windows-1252" {
+    // the first letters of the declaration of human rights and the like, as their encodings write them
+    assert is_hardly_latin(b"<p>\x92\xa9\x82\xcc\x8d\x60")
+    assert is_hardly_latin(b"\xc4\xab\xa4\xce\xb9\xc1") && is_hardly_latin(b"Hello, \xb7\xa2\xc6\xb1") && is_hardly_latin(b"\xc2\xf1\xe5 \xeb\xfe\xe4\xe8") && is_hardly_latin(b"\x83J\x83^\x83J\x83i")
+    // Latin letters, blanks and quotes, and letters where nobody sees them
+    assert !is_hardly_latin(b"caf\xe9 \xe0 \xab\xa0o\xf9\xa0\xbb\xa0\xa0\xa0\xa0") && !is_hardly_latin(b"d\xfc\xf0\xfcn g\xfcn\xfc \xe7\xfd\xf0l\xfdk") && !is_hardly_latin(b"\xc4 \xd6 \xdc")
+    assert !is_hardly_latin(b"<!-- \x81 --><script>\xc4\xab\xa4\xce</script><STYLE>/*\xc4\xab\xa4\xce*/</STYLE>caf\xe9") && !is_hardly_latin(b"") && !is_hardly_latin(b"caf\xe9<!--\x81")
 }
 
 test "the encoding of sheets and drawings" {
