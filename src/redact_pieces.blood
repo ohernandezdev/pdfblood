@@ -1,0 +1,189 @@
+// Pieces of texts: what a narrow cell, a column of a report or a row of stars leaves of a name or a number. `illon Vexmo` in a cell and `536-22-81**` are
+// enough to know the whole by.
+namespace pdfblood
+
+/// A piece has so many letters or figures, and this share of the text; less than that is told.
+const PIECE_LETTERS: u64 = 6
+const PIECE_SHARE: f64 = 0.4
+
+/// Where the fields of reports begin on a page: by the count of characters in a line that is one string, and by the place on the page.
+pub struct FieldEdges {
+    counts: Map<u32, u32> = []
+    /// In tenths of a point.
+    places: Map<i64, u32> = []
+}
+
+/// The places of characters in the strings that show them, and which other lines have a field begin there.
+@inline(never)
+pub fn field_edges(page: PageContent, mut within: Vec<u32>) -> FieldEdges {
+    let out = FieldEdges {}
+    within = Vec.with_capacity(page.chars.len())
+    let show: u32 = 0xffffffff
+    let count: u32 = 0
+    let blanks: u64 = 0
+    for i in 0..page.chars.len() {
+        let own = show_of(page, i)
+        if own != show {
+            show = own
+            count = 0
+            blanks = 0
+        }
+        within.push(count)
+        if is_blank(char_text(page, i)) {
+            blanks += 1
+        } else {
+            if blanks >= 2 {
+                out.counts.insert(count, (out.counts.lookup(count) ?? 0) + 1)
+                let x = std.f64.round(page.chars[i].x0 * 10.0).to_i64()
+                out.places.insert(x, (out.places.lookup(x) ?? 0) + 1)
+            }
+            blanks = 0
+        }
+        count += 1
+    }
+    out
+}
+
+/// Whether a field of a report begins with a character: so it does in other lines.
+priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u32>, i: u64) -> bool {
+    if within[i] > 0 && (f.counts.lookup(within[i]) ?? 0) >= 1 {
+        return true
+    }
+    let x = std.f64.round(page.chars[i].x0 * 10.0).to_i64()
+    for d in [-1i64, 0, 1] {
+        if (f.places.lookup(x + d) ?? 0) >= 2 {
+            return true
+        }
+    }
+    false
+}
+
+/// What a program puts for figures and letters that it does not show.
+priv fn is_mask(text: [u8]) -> bool {
+    same_bytes(text, "*") || same_bytes(text, "#") || same_bytes(text, "•") || same_bytes(text, "…") || same_bytes(text, "·") || same_bytes(text, "●") || same_bytes(text, "■") || same_bytes(text, "█") || same_bytes(text, "✱") || same_bytes(text, "＊") || same_bytes(text, "×")
+}
+
+/// Where wanted texts have each row of six letters: the text and the place in it.
+pub fn Wanted.piece_index(w: Wanted) -> Map<u64, Vec<(u32, u32)>> {
+    let out: Map<u64, Vec<(u32, u32)>> = []
+    for k in 0..w.texts.len() {
+        let t = w.texts[k]
+        let n = t.letters.len()
+        if n <= PIECE_LETTERS || n > 400 {
+            continue
+        }
+        for p in 0..n - PIECE_LETTERS + 1 {
+            let key = beginning(t.letters.view_of(), p, PIECE_LETTERS)
+            let list = out.remove(key) ?? []
+            list.push((k.to_u32(), p.to_u32()))
+            out.insert(key, list)
+        }
+    }
+    out
+}
+
+/// Calls `each` with every piece of a wanted text that is cut on one side or on both: from where to where in `l`, which text, and whether it is enough
+/// to go. Whole words of a text, and the text itself, are no pieces.
+@inline(never)
+pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: Letters, each: (u64, u64, u64, bool) -> ()) {
+    let n = l.codes.len()
+    if n < PIECE_LETTERS || w.texts.len() == 0 {
+        return
+    }
+    let index = w.piece_index()
+    if index.len() == 0 {
+        return
+    }
+    let within: Vec<u32> = []
+    let fields = field_edges(page, mut within)
+    // for each text where its last piece ended, so that each is seen once
+    let done: Map<u32, u64> = []
+    for i in 0..n - PIECE_LETTERS + 1 {
+        let .Some(list) = index.get_view(beginning(l.codes.view_of(), i, PIECE_LETTERS)) else { continue }
+        for one in list {
+            let t = w.texts[one.0.to_u64()]
+            let at = one.1.to_u64()
+            if (done.lookup(one.0) ?? 0) > i {
+                continue
+            }
+            let to = at
+            while to < t.letters.len() && i + to - at < n && l.codes[i + to - at] == t.letters[to] {
+                to += 1
+            }
+            let m = to - at
+            if m < PIECE_LETTERS || m == t.letters.len() || t.borders.len() != t.letters.len() {
+                continue
+            }
+            let first = l.owners[i].to_u64()
+            // what reads on as the text can be the beginning of the next field: `Vexmo` and `other` behind it
+            while m >= PIECE_LETTERS {
+                let last = l.owners[i + m - 1].to_u64()
+                let end = at + m
+                let whole_front = (at == 0 || t.borders[at]) && l.starts[i]
+                let whole_back = (end == t.letters.len() || t.borders[end]) && (i + m == n || l.starts[i + m])
+                let front = whole_front || is_cut_before(w, page, order, first, fields, within)
+                let back = whole_back || is_cut_behind(w, page, order, last, if i + m < n { l.owners[i + m].to_u64() } else { order.len() }, fields, within)
+                if front && back && !(whole_front && whole_back) {
+                    let figures = for k in at..end {
+                        if t.letters[k] < '0' || t.letters[k] > '9' {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    let words = for k in at + 1..end {
+                        if t.borders[k] {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    // `consult` at the end of a line is no `consultant`
+                    if !figures && !t.is_more_than_a_word(t.letters.len()) {
+                        break
+                    }
+                    each(i, i + m, one.0.to_u64(), (figures || words) && m.to_f64() >= PIECE_SHARE * t.letters.len().to_f64())
+                    done.insert(one.0, i + m)
+                    break
+                }
+                m -= 1
+            }
+        }
+    }
+}
+
+/// Whether something ends a field right before a character: the string and a gap, stars, or the beginning of a column of a report.
+priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fields: FieldEdges, within: Vec<u32>) -> bool {
+    let own = order[k].to_u64()
+    if k == 0 || order[k - 1] >= MARK_PIECE {
+        return !w.apart
+    }
+    let before = order[k - 1].to_u64()
+    if is_mask(char_text(page, before)) {
+        return true
+    }
+    if fields.begins(page, within, own) {
+        return true
+    }
+    if show_of(page, own) == show_of(page, before) {
+        return false
+    }
+    let c = page.chars[own]
+    let d = page.chars[before]
+    let gap = (c.x0 - d.x1) / em_of(c)
+    std.f64.abs(c.bottom - d.bottom) > 0.5 * em_of(c) || gap > (if w.apart { 0.8 } else { 0.1 }) || gap < -0.5
+}
+
+/// The same behind one; `next` is the place of the next letter.
+priv fn is_cut_behind(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, next: u64, fields: FieldEdges, within: Vec<u32>) -> bool {
+    if k + 1 < order.len() && order[k + 1] < MARK_PIECE {
+        let text = char_text(page, order[k + 1].to_u64())
+        if is_mask(text) || same_bytes(text, ".") && k + 2 < order.len() && order[k + 2] < MARK_PIECE && same_bytes(char_text(page, order[k + 2].to_u64()), ".") {
+            return true
+        }
+    }
+    if next < order.len() && order[next] < MARK_PIECE && next == k + 1 && fields.begins(page, within, order[next].to_u64()) {
+        return true
+    }
+    ends_string(page, order, k) && !(w.apart && has_letter_behind(page, order, k))
+}

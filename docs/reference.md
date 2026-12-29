@@ -677,7 +677,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 **What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
 a page, also with footnotes, letterheads or a figure between its halves, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
 whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
-Letters that look like others, such as a Cyrillic `а`, count as those. In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
+Letters that look like others, such as a Cyrillic `а`, count as those, and ideographs in their old, new and simplified forms are one (`高橋` and `髙橋`). In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
 `Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
 Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
 
@@ -730,7 +730,9 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 - Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
 - When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.
-- The beginning of a text that a narrow cell cuts off goes when it is most of it. Less than that is told, and stays.
+- A piece of a text that a narrow cell, a column of a report, stars or dots cut off goes when it has six letters or figures or more and is not a part of one word alone, such as `536-22-81**`. Less than that is told, and stays.
+- `Mueller` is not `Müller`, but for the lines of a passport (`MUELLER<<JOHANN`). Where such a spelling stands, that is told.
+- In Chinese, Japanese and Korean a name of one or two signs also goes from inside a longer one. How often that was is said.
 - Texts are not looked for in codes that a person has to undo: letters put in the place of others, base 64 beyond the usual, `&nbsp;` or `\u0041` printed on the page.
 - In Khmer and Burmese the signs that hang on letters do not count, as files give them in different ways: a name with other vowels and the same letters goes as well.
 - Initials, nicknames and descriptions of a removed person stay: `JR` in a circle beside the name, "the plaintiff's sister".

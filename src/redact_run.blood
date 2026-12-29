@@ -173,6 +173,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
     let turned: Vec<(u64, u64)> = []
+    let spelled = Wanted {}
     let given_texts = wanted.texts.len()
     for k in 0..given_texts {
         let l = listed[numbers[k]]
@@ -185,6 +186,26 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
         for t in l.turned {
             forms.push((t.clone(), true))
+        }
+        // the lines of a passport, and the same in other places, which is told
+        for t in l.turned {
+            let plain = plain_spelling(t)
+            if plain.len() == 0 {
+                continue
+            }
+            let (new, other) = (wanted.texts.len(), same.texts.len())
+            let _ = wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
+            let _ = same.add(std.bytes.of_str(plain).view_of(), word, 0)
+            if wanted.texts.len() > new && same.texts.len() > other {
+                wanted.texts[new].machine = true
+                same.texts[other].machine = true
+                turned.push((k, new))
+            }
+            let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
+        }
+        let plain = plain_spelling(if l.natural.len() > 0 { l.natural } else { query.texts[numbers[k]] })
+        if plain.len() > 0 {
+            let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
         for f in forms {
             let bytes = std.bytes.of_str(f.0)
@@ -373,6 +394,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             true
         }
         let looked_for = proof_texts(move same, removed)
+        looked_for.spelled = move spelled
         proof = prove(mut bytes, looked_for, count, maker.bare, maker.marked, what.under_boxes)?
         if proof.loose.len() > 0 && proof.found.len() == 0 {
             // a drawing under an area was made, and then nothing drew with it: once more without what nothing leads to
@@ -456,6 +478,9 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult) {
     if proof.halves > 0 {
         r.status = 6
         r.tell_count("error", code_name(.UnsupportedFeature), proof.halves, "removed text can still stand in two halves", "removed texts can still stand in two halves", ", at the end of one line and at the beginning of another, on ${page_words(proof.halves_on.view_of())} or the page before: a person has to look")
+    }
+    if proof.spelled > 0 {
+        r.tell_count("warning", "", proof.spelled, "removed name still stands", "removed names still stand", " in another spelling, such as ue for ü, on ${page_words(proof.spelled_on.view_of())}: give that spelling as a text too if it has to go")
     }
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
@@ -678,6 +703,9 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     }
     if proof.inside > 0 {
         r.tell_count("warning", "", proof.inside, "longer word holds", "longer words hold", " a removed text or a name of it, as a plural does, on ${page_words(proof.inside_on.view_of())}; --everywhere takes out those with the text or the surname")
+    }
+    if m.dense > 0 {
+        r.tell_count("note", "", m.dense, "place", "places", " of a name of one or two signs ${if m.dense == 1 { "was" } else { "were" }} inside a row of such signs, where it can be a part of a longer name or word, on ${page_words(m.dense_on.view_of())}")
     }
     if m.cut_on.len() > 0 {
         r.tell("warning", "", "the beginning of a removed text stands cut off, as in a cell that is too narrow, on ${page_words(m.cut_on.view_of())}: give what is left of it as a text too if it has to go")

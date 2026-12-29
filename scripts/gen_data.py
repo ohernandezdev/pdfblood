@@ -29,12 +29,15 @@ AGL = ("agl-aglfn", "4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6")
 CMAPS = ("cmap-resources", "f5cf3bca7fdfeaceb77aa82847e974f2306c20b4")
 AFM_URL = "https://download.macromedia.com/pub/developer/opentype/tech-notes/Core14_AFMs.zip"
 UCD = "https://www.unicode.org/Public/16.0.0/ucd/"
+# the first version that says which ideographs Japan writes in an old and in a new way
+UNIHAN = "https://www.unicode.org/Public/18.0.0/ucd/Unihan.zip"
 UNICODE_LICENSE = "https://www.unicode.org/license.txt"
 
 DIGESTS = {
     "afm.zip": "8c892c3c49553cfd2d2a27c4495b4bb12e2875115be7fd127ed3876df19d8654",
     "UnicodeData.txt": "ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f",
     "CompositionExclusions.txt": "89e83cf9cc8bef6c1f8bf77e42cf6f0341dfa42e66261f4dbe9b492e7a23c8ee",
+    "Unihan.zip": "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e",
     "unicode-license.txt": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
 }
 
@@ -680,6 +683,41 @@ def blood_string(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$").replace("\r", "").replace("\n", "\\n")
 
 
+# ---- Ideographs that are written in several ways ----
+
+SAME_IDEOGRAPH = (
+    "kZVariant", "kSemanticVariant", "kSimplifiedVariant", "kTraditionalVariant", "kJapaneseNewVariant", "kJapaneseOldVariant",
+    "kJinmeiyoKanji", "kJoyoKanji", "kCompatibilityVariant",
+)
+# in names of Japan, and not in the data
+MORE_IDEOGRAPHS = ("辺邉", "吉𠮷", "島嶌", "斎斉")
+
+
+def ideographs(unihan: zipfile.ZipFile) -> bytes:
+    """For each ideograph that has variants the one that stands for all of them: 3 bytes each, in the order of the first."""
+    first: dict[int, int] = {}
+
+    def of(c: int) -> int:
+        while first.setdefault(c, c) != c:
+            c = first[c]
+        return c
+
+    def join(a: int, b: int) -> None:
+        a, b = sorted((of(a), of(b)))
+        first[b] = a
+
+    for name in ("Unihan_Variants.txt", "Unihan_OtherMappings.txt", "Unihan_IRGSources.txt"):
+        for line in unihan.read(name).decode().splitlines():
+            if line.startswith("U+"):
+                code, field, value = line.split("\t")
+                if field in SAME_IDEOGRAPH:
+                    for other in re.findall(r"U\+([0-9A-F]+)", value):
+                        join(int(code[2:], 16), int(other, 16))
+    for pair in MORE_IDEOGRAPHS:
+        join(*map(ord, pair))
+    return b"".join(struct.pack(">I", c)[1:] + struct.pack(">I", of(c))[1:] for c in sorted(first) if of(c) != c)
+
+
 def licences(texts: list[tuple[str, str]]) -> None:
     out = HEADER + "namespace pdfblood\n\n/// Every licence and notice that travels with the binary.\n"
     out += "pub fn licence_text() -> str {\n    let out: str = \"\"\n"
@@ -737,6 +775,8 @@ def main() -> None:
     ucd = fetch(args.cache, "UnicodeData.txt", UCD + "UnicodeData.txt").decode()
     exclusions = fetch(args.cache, "CompositionExclusions.txt", UCD + "CompositionExclusions.txt").decode()
     single("nfkc.blood", "NFKC", "nfkc", normalisation(ucd, exclusions))
+    unihan = zipfile.ZipFile(io.BytesIO(fetch(args.cache, "Unihan.zip", UNIHAN)))
+    single("ideographs.blood", "IDEOGRAPHS", "ideographs", ideographs(unihan))
 
     # the data files carry the copyright line, the repository's licence file does not
     agl_copyright = sorted({
@@ -760,7 +800,7 @@ def main() -> None:
         ("Arimo and Noto Sans Symbols 2 (SIL Open Font License 1.1)", (ROOT / "third_party" / "fonts.txt").read_text()),
         ("Brotli: static dictionary and word transformations (RFC 7932, Simplified BSD License)", (ROOT / "third_party" / "brotli.txt").read_text()),
         ("WebP: probabilities and quantizer steps of VP8 (RFC 6386, 3-clause BSD License)", (ROOT / "third_party" / "webp.txt").read_text()),
-        ("Unicode data: normalisation tables, character properties, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
+        ("Unicode data: normalisation tables, character properties, variants of ideographs, radicals, and tables inside the Blood standard library (Unicode License V3)", unicode_license),
         ("WHATWG: named character references and character encodings (HTML and Encoding standards)", (ROOT / "third_party" / "whatwg.txt").read_text()),
         ("Names of people: United States Census Bureau and New York City", (ROOT / "third_party" / "census.txt").read_text()),
         ("Blood standard library", (ROOT / "third_party" / "blood.txt").read_text()),

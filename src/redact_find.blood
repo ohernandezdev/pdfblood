@@ -48,12 +48,15 @@ priv fn same_letter(c: u32) -> u32 {
         for letter in RADICALS.chars() {
             let v: u32 = letter
             if found {
-                return v
+                return one_ideograph(v)
             }
             found = radical && v == c
             radical = !radical
         }
         return c
+    }
+    if c >= 0x3400 {
+        return one_ideograph(c)
     }
     match c {
         0x17f => 's'
@@ -64,6 +67,28 @@ priv fn same_letter(c: u32) -> u32 {
         0x629 | 0x6be | 0x6c0 | 0x6c1 | 0x6c3 | 0x6d5 => 0x647
         _ => c
     }
+}
+
+/// The ideograph that stands for all ways to write one: old and new forms of Japan, traditional and simplified ones, and those of names. 高橋 and
+/// 髙橋 are one family.
+@inline(never)
+priv fn one_ideograph(c: u32) -> u32 {
+    let low: u64 = 0
+    let high = ideographs_len() / 6
+    while low < high {
+        let m = (low + high) / 2
+        let at = 6 * m
+        let k = ideographs_byte(at).to_u32() << 16 | ideographs_byte(at + 1).to_u32() << 8 | ideographs_byte(at + 2).to_u32()
+        if k == c {
+            return ideographs_byte(at + 3).to_u32() << 16 | ideographs_byte(at + 4).to_u32() << 8 | ideographs_byte(at + 5).to_u32()
+        }
+        if k < c {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    c
 }
 
 /// Signs of Khmer and Burmese that hang on a letter: some files give them together with it, some by themselves, and some not at all.
@@ -244,6 +269,8 @@ pub struct WantedText {
     tail: str = ""
     /// It is a name with the surname first, which nobody gave so.
     turned: bool = false
+    /// It is spelled as the lines for machines in passports have it: found only among their `<`.
+    machine: bool = false
     /// Where its words and the groups of a number begin.
     borders: Vec<bool> = []
 }
@@ -269,7 +296,7 @@ pub struct Wanted {
 const LONG_NUMBER: u64 = 6
 
 @inline(never)
-priv fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
+pub fn beginning(codes: [u32], from: u64, n: u64) -> u64 {
     let key: u64 = n
     for k in 0..n {
         key = (key << 20) ^ codes[from + k].to_u64()
@@ -547,7 +574,7 @@ pub fn Wanted.each_cut(w: Wanted, page: PageContent, order: Vec<u32>, l: Letters
 }
 
 /// Whether its first letters are more than the beginning of its first word: `consult` at the end of a line is not a `consultant` that was cut.
-priv fn WantedText.is_more_than_a_word(t: WantedText, n: u64) -> bool {
+pub fn WantedText.is_more_than_a_word(t: WantedText, n: u64) -> bool {
     let figures = true
     for i in 0..n {
         if i > 0 && t.borders[i] {
@@ -559,7 +586,7 @@ priv fn WantedText.is_more_than_a_word(t: WantedText, n: u64) -> bool {
 }
 
 /// Whether another letter stands behind it on the line, no farther than a wide blank.
-priv fn has_letter_behind(page: PageContent, order: Vec<u32>, k: u64) -> bool {
+pub fn has_letter_behind(page: PageContent, order: Vec<u32>, k: u64) -> bool {
     let c = page.chars[order[k].to_u64()]
     let next = k + 1
     while next < order.len() && order[next] < MARK_PIECE && is_blank(char_text(page, order[next].to_u64())) {
@@ -575,7 +602,7 @@ priv fn has_letter_behind(page: PageContent, order: Vec<u32>, k: u64) -> bool {
 
 /// Whether a character is the last one of the string that shows it, but for blanks and dots. After blanks alone a word has ended, and
 /// nothing was cut.
-priv fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
+pub fn ends_string(page: PageContent, order: Vec<u32>, k: u64) -> bool {
     let own = order[k]
     let next = k + 1
     let dots = false
@@ -1339,6 +1366,15 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
             // the signs between its letters go as well
             let order = if which < orders.lists.len() { orders.lists[which] } else { single }
             let (a, b) = w.texts[text].with_signs(page, order, l.owners[from].to_u64(), l.owners[to - w.texts[text].keep - 1].to_u64() + 1, l.codes[from] >= '0' && l.codes[from] <= '9')
+            if w.texts[text].machine && !(for k in a..b {
+                if order[k] < MARK_PIECE && same_bytes(char_text(page, order[k].to_u64()), "<") {
+                    break true
+                }
+            } else {
+                false
+            }) {
+                return
+            }
             if w.texts[text].turned && !is_on_one_line(page, order.view_of()[a..b]) {
                 parted.push((order.view_of()[a..b].to_vec(), text.to_u32() + 1))
                 return
@@ -1376,6 +1412,17 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                 for k in l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1 {
                     if orders.lists[1][k] < MARK_PIECE && out[orders.lists[1][k].to_u64()] == 0 {
                         out[orders.lists[1][k].to_u64()] = text.to_u32() + 1
+                    }
+                }
+            }
+        }
+        // as it was drawn too: a text that is too wide for its cell lies over the next one
+        for which in 0u64..2 {
+            order_letters(page, orders.lists[which], mut l)
+            w.each_piece(page, orders.lists[which], l) { from, to, text, most =>
+                for k in l.owners[from].to_u64()..(if most { l.owners[to - 1].to_u64() + 1 } else { 0 }) {
+                    if orders.lists[which][k] < MARK_PIECE && out[orders.lists[which][k].to_u64()] == 0 {
+                        out[orders.lists[which][k].to_u64()] = text.to_u32() + 1
                     }
                 }
             }
@@ -1448,6 +1495,7 @@ pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders) -> u6
         let l = Letters {}
         order_letters(page, orders.lists[1], mut l)
         w.each_cut(page, orders.lists[1], l) { _from, _to, text, most => n += if most || w.texts[text].turned { 0 } else { 1 } }
+        w.each_piece(page, orders.lists[1], l) { _from, _to, _text, most => n += if most { 0 } else { 1 } }
     }
     n
 }

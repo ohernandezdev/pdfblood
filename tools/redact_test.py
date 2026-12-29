@@ -23,7 +23,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Pdf, Ref  # noqa: E402
 from processes import BIN, ROOT  # noqa: E402
 
-WORK = ROOT / "build" / "redact"
+# groups that are named can run beside others
+WORK = ROOT / "build" / "-".join(["redact", *sys.argv[1:2]])
 failures = []
 A = ("Jane Roe", "123-45-6789")
 B = ("Maximilian Featherstonehaugh", "987-65-4321")
@@ -972,6 +973,48 @@ def test_halves():
     book(text + [(72, 400, 11, f"and so it was said by {first} Smith")] + foot, head + [(72, 690, 11, f"Anna {last} on the next day")])
     r = redact("halves: other names", "halves.pdf", "halves.out.pdf", "--text", A[0])
     check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))
+
+
+def test_pieces():
+    """What cells, reports and stars leave of a name or a number; and words that only begin alike."""
+    (one, two), number = B[0].split(), "536-22-8147"
+    cells = lambda *t: "".join(f"BT /H 11 Tf {72 + 110 * i} 700 Td ({x}) Tj ET " for i, x in enumerate(t))
+    middle, front, cap = f"{one[3:]} {two[:6]}", f"{one} {two[:6]}", f"{one} {two[:6]}".upper()
+    report = lambda *lines: "".join(f"BT /H 11 Tf 72 {700 - 12 * i} Td ({x}) Tj ET " for i, x in enumerate(lines))
+    width = len(front)
+    for name, content, gone, stays in (
+        ("cut on both sides", cells(middle, "male"), (middle, one[3:]), ("male",)), ("stars", cells("536-22-81**", "male"), ("536", "22-81"), ("male",)), ("crosses", cells("536-22-81##", "male"), ("536", "22-81"), ("male",)),
+        ("dots", cells("536-22-81...", "male"), ("536", "22-81"), ("male",)), ("stars in front", cells("***-22-8147", "**6-22-8147"), ("6-22",), ()), ("capitals", cells(cap, "male"), (cap, cap[-2:]), ("male",)),
+        ("too wide for its cell", f"BT /H 11 Tf 72 700 Td ({cap}) Tj ET BT /H 11 Tf {72 + helvetica(cap, 11) - 14:.0f} 700 Td (male) Tj ET", (cap, cap[-2:]), ("male",)),
+        ("a report", report(f"{'Name':{width}}Sex   SSN", f"{front}male  536-22-81", f"{'Anna Smith':{width}}female536-22-99"), (front, two[:6], "536-22-81"), ("male", "Anna Smith", "Sex")),
+        ("another name", report(f"{one} {two[:6]}orough was here", f"the {one[3:]} {two[:5]}ing"), (), (f"{one} {two[:6]}orough",)),
+    ):
+        page_doc(content).write("piece.pdf")
+        r = redact(f"pieces: {name}", "piece.pdf", "piece.out.pdf", "--text", B[0], "--text", number)
+        left = " ".join(run("text", "piece.out.pdf").stdout.decode().split())
+        check(f"pieces: {name}", not any(g in left for g in gone) and all(s in left for s in stays), (left, r.stderr))
+    page_doc(cells(f"Mr. {two[:7]}", "male")).write("piece.pdf")
+    r = redact("pieces: told", "piece.pdf", "piece.out.pdf", "--text", B[0])
+    check("pieces: told", b"cut off" in r.stderr and b"page 1" in r.stderr, r.stderr)
+
+
+def test_other_ways_to_write():
+    """Ideographs with old, new and simplified forms; names as passports spell them; short names inside rows of signs."""
+    def page(text, given, *args, status=0):
+        codes = sorted({c for c in text if c != "\n"})
+        m = page_doc("".join(f"BT /X 12 Tf 72 {700 - 20 * i} Td <{''.join(f'{codes.index(c) + 1:04x}' for c in line)}> Tj ET " for i, line in enumerate(text.split("\n"))), fonts="/X {x}")
+        m.add("x", "<</Type/Font/Subtype/Type0/BaseFont/Odd/Encoding/Identity-H/DescendantFonts[{d}]/ToUnicode {map}>>").add("d", "<</Type/Font/Subtype/CIDFontType0/BaseFont/Odd/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/FontDescriptor<</Type/FontDescriptor/FontName/Odd/Flags 4/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 800/Descent -200/CapHeight 700/StemV 80>>>>")
+        m.add("map", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(codes)], 4)).write("ways.pdf")
+        r = run("redact", "ways.pdf", "--text", given, "-o", "ways.out.pdf", "--force", *args)
+        return " ".join(run("text", "ways.out.pdf").stdout.decode().split()), r.stderr
+    for given, other in (("高橋一郎", "髙橋一郎"), ("斎藤花子", "齋藤花子"), ("渡辺桜", "渡邊櫻"), ("渡辺桜", "渡邉桜"), ("山崎国男", "山﨑國男"), ("张伟国", "張偉國"), ("吉田沢", "𠮷田澤")):
+        for a, b in ((given, other), (other, given)):
+            left, err = page(f"患者 {b} 来院", a)
+            check(f"other ways: {a} {b}", b not in left and "患者" in left and "来院" in left, (left, err))
+    left, err = page("MUELLER<<JOHANN<PETER<<<<<\nJohann Mueller went", "Johann Müller")
+    check("other ways: a passport", "MUELLER" not in left and "Johann Mueller went" in left and b"another spelling" in err and b"page 1" in err, (left, err))
+    left, err = page("李明 李明华 王李明", "李明")
+    check("other ways: a short name", "李明" not in left and b"2 places of a name of one or two signs" in err, (left, err))
 
 
 def scan_of(file):
