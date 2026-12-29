@@ -350,6 +350,8 @@ def main() -> None:
     old["results"] = [r for r in old["results"] if (r["engine"], r["task"]) not in new] + rows
     if any(job.engine == "pdfblood" for job in jobs):
         old["commit"], old["binary"] = build(binary, packed)
+        # the size noted for a program that came after the last measurement
+        old.pop("program", None)
     old |= {"machine": machine(), "files": len(pages), "pages": sum(pages.values())}
     RESULTS.write_text(json.dumps(old, indent=1) + "\n")
 
