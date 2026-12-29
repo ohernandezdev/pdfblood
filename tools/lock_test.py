@@ -776,6 +776,41 @@ def group_missing():
         check(f"{command}: content that is not there", r.returncode == 6 and re.search(rb"1 object (of the file )?could not be read and is missing", r.stderr), r)
 
 
+def group_many_signatures():
+    """The work grows with the number of signatures in one object and not with its square. The catalog is packed, so that a small file has them."""
+    if WINDOWS:
+        return
+    import resource
+
+    def work(command, source, out):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        r = run(command, source, "-o", out, "--break-signatures", PDFBLOOD_PASSWORD=STRONG)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        check(f"many signatures: {command}", r.returncode == 0, (r.returncode, r.stderr[:300]))
+        return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+
+    took = {}
+    for n in (80_000, 320_000):
+        catalog = b"<</Type/Catalog/Pages 2 0 R/X[" + b"<</ByteRange[0 1]/Contents<00>/R(a)>>" * n + b"]>>"
+        packed = zlib.compress(b"1 0 " + catalog, 9)
+        out = bytearray(b"%PDF-1.7\n")
+        places = {}
+        for num, body in ((2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>"), (3, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>>"), (4, stream(b"/Type/ObjStm/N 1/First 4/Filter/FlateDecode", packed))):
+            places[num] = len(out)
+            out += b"%d 0 obj\n%s\nendobj\n" % (num, body)
+        rows = b"\0\0\0\0\0\0" + b"\2" + (4).to_bytes(4, "big") + b"\0" + b"".join(b"\1" + places[k].to_bytes(4, "big") + b"\0" for k in (2, 3, 4)) + b"\1" + len(out).to_bytes(4, "big") + b"\0"
+        at = len(out)
+        out += b"5 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (stream(b"/Type/XRef/Size 6/W[1 4 1]/Root 1 0 R", rows), at)
+        (WORK / f"s{n}.pdf").write_bytes(out)
+        check("many signatures: a small file", n < 100_000 or len(out) < 40_000, len(out))
+        took[n] = [work(c, a, b) for c, a, b in (("encrypt", f"s{n}.pdf", f"e{n}.pdf"), ("decrypt", f"e{n}.pdf", f"d{n}.pdf"))]
+        data = (WORK / f"e{n}.pdf").read_bytes()
+        check("many signatures: all in the open", data.count(b"/Contents(\0)/R<") == n and b"/R(a)" not in data, (data.count(b"/Contents(\0)/R<"), data[data.index(b"ByteRange"):][:120]))
+    # four times as many take 3 times the work on a quick computer; with a search for each it was 10 to 16 times
+    for k, command in enumerate(("encrypt", "decrypt")):
+        check(f"many signatures: {command} does not take the square", took[320_000][k] < 7 * took[80_000][k], took)
+
+
 def raw_in_catalog(path):
     """What stands in the file itself as /Contents in the catalog."""
     data = path.read_bytes()

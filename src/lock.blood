@@ -139,8 +139,8 @@ priv struct Nest {
     contents: u64 = 0
 }
 
-/// Where the strings begin that are signatures: /Contents in a dictionary with /ByteRange. The standard leaves them out of encryption
-/// (ISO 32000-2, 7.6.2).
+/// Where the strings begin that are signatures, from the first to the last: /Contents in a dictionary with /ByteRange. The standard leaves
+/// them out of encryption (ISO 32000-2, 7.6.2).
 priv fn signatures_in(entries: [u8]) -> Vec<u64> {
     let found: Vec<u64> = []
     if std.bytes.find(entries, 0, entries.len(), b"/ByteRange") == entries.len() {
@@ -202,7 +202,9 @@ priv fn signatures_in(entries: [u8]) -> Vec<u64> {
     if last.ranged && last.contents > 0 {
         found.push(last.contents - 1)
     }
-    found
+    // a dictionary is done after those inside of it, though its own string may stand before theirs
+    let order = sorted_order(found.len()) { a, b => found[a] > found[b] }
+    order.map { k => found[k] }
 }
 
 /// The entries of the dictionary of a stream, or the catalog, as the `put_` functions write them, with their strings encrypted. All else
@@ -211,6 +213,7 @@ priv fn signatures_in(entries: [u8]) -> Vec<u64> {
 pub fn Lock.seal_strings(mut l: Lock, entries: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(entries.len())
     let open = signatures_in(entries)
+    let next: u64 = 0
     let i: u64 = 0
     while i < entries.len() {
         let hexed = entries[i] == '<' && i + 1 < entries.len() && entries[i + 1] != '<'
@@ -218,7 +221,8 @@ pub fn Lock.seal_strings(mut l: Lock, entries: [u8]) -> Vec<u8> {
             let plain: Vec<u8> = []
             let start = i
             i = if hexed { read_hex(entries, i + 1, true, mut plain).end } else { read_literal(entries, i + 1, StringRules { keep_escaped: true, normalise_eol: false }, mut plain).end }
-            if open.contains(start) {
+            if next < open.len() && open[next] == start {
+                next += 1
                 out.push_bytes(entries[start..i])
                 continue
             }
