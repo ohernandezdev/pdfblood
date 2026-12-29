@@ -119,6 +119,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let limited = false
     let open: [Vec<OpenColumn>; 2] = [[], []]
     let years = PiiYears {}
+    // whether the file has numbers of persons, and is no report
+    let persons = false
     // pages with something of a person on them
     let about: Map<u64, bool> = Map.new()
     for index in pages {
@@ -151,8 +153,12 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         years.read(x, sheet, hits)
         sheet.tell_minors(x, years, mut hits)
         carried.read_words(sheet.sheets[0])
-        carried.learn(x, sheet, hits, parts.len().to_u32())
+        persons = persons || is_of_persons(x, sheet, hits)
         kept += sheet.size()
+        // what is followed is chosen when all words of the file are known; only a page that is not kept has to say it now
+        if kept > KEPT_TEXTS {
+            carried.learn(x, sheet, hits, parts.len().to_u32())
+        }
         parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
     }
     let all = pages.len() >= tree.pages.len()
@@ -190,12 +196,19 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                 sheet.settle(mut hits)
             }
         }
-        carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
         if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
             continue
         }
         parts.push(PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
+    }
+    let report = !persons && pages.len() >= REPORT_PAGES
+    for i in 0..parts.len() {
+        if parts[i].sheet is .Some(s) {
+            let hits = parts[i].hits.clone()
+            carried.doubt(x, s, report, mut hits)
+            carried.learn(x, s, hits, i.to_u32())
+        }
     }
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
@@ -210,11 +223,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         let first = hits.clone()
         if parts[i].sheet is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
-            carried.doubt(x, s, mut hits)
+            carried.doubt(x, s, report, mut hits)
             parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
         } else if read is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
-            carried.doubt(x, s, mut hits)
+            carried.doubt(x, s, report, mut hits)
             parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
         }
         for h in hits {
@@ -242,6 +255,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     for f in follows {
         out.list[f.0].follows = numbers.lookup(f.1) ?? 0
     }
+    if report {
+        out.quiet_heads(q.least)
+    }
     if limited || carried.steps == 0 {
         out.problems.push(PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
     }
@@ -267,6 +283,61 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: 
     if !dates {
         carried.births_under_labels(x, s, mut hits)
     }
+}
+
+/// A file of so many pages without a number of a person is a report.
+const REPORT_PAGES: u64 = 20
+/// Pages on which a value has to stand at the same place to be a running head.
+const HEAD_PAGES: u32 = 5
+
+/// Whether a page has numbers or birth dates of persons, or names its patient.
+priv fn is_of_persons(x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) -> bool {
+    for h in hits {
+        let born = h.kind == PII_BIRTH && is_digit(page.sheets[h.sheet()].t.norm[h.from.to_u64()])
+        if h.sure == SURE_HIGH && (h.kind != PII_BIRTH || born) && tells_person(x, h) {
+            return true
+        }
+    }
+    false
+}
+
+/// In a report, what only repeats and stands at the same place of page after page is its running head: a guess, and not said again
+/// for each of them. In papers about persons the running head is the patient, and stays.
+priv fn Findings.quiet_heads(mut f: Findings, least: u8) {
+    let places: Map<u64, u32> = Map.new()
+    let keys: Vec<u64> = []
+    for one in f.list {
+        let key: u64 = 0
+        if one.repeats && one.place == IN_PAGE && one.boxes.len() > 0 {
+            let b = one.boxes[0]
+            // left and right pages have it on either side: only its height counts
+            key = std.hash.xxh64(std.bytes.of_str(std.text.lower(one.value)).view_of(), one.kind.to_u64() + 64 * std.f64.round(std.f64.max(std.f64.min(b.y0, 100000.0), 0.0) / 4.0).to_u64())
+            places.insert(key, (places.lookup(key) ?? 0) + 1)
+        }
+        keys.push(key)
+    }
+    // the new number of each find that stays
+    let number: Vec<u64> = [0]
+    let list: Vec<Finding> = []
+    let old: Vec<u64> = []
+    for i in 0..f.list.len() {
+        let one = f.list[i].clone()
+        if keys[i] != 0 && (places.lookup(keys[i]) ?? 0) >= HEAD_PAGES {
+            one.sure = SURE_LOW
+        }
+        if one.sure < least {
+            f.unsure += 1
+            number.push(0)
+            continue
+        }
+        old.push(one.follows)
+        list.push(one)
+        number.push(list.len())
+    }
+    for i in 0..list.len() {
+        list[i].follows = number[old[i]]
+    }
+    f.list = list
 }
 
 /// Where the part that stays begins and ends, from the start of the find: the last digits, or the year. Equal when nothing does.
