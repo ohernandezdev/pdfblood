@@ -85,13 +85,29 @@ const PLAIN_PHRASES: str = "omb no|isbn|issn|doi|catalog no|cat no|sku|part no|l
 const OTHERS_ALL: u8 = 0
 const OTHERS_PLAIN: u8 = 1
 const OTHERS_NAMED: u8 = 2
+const OTHERS_CASES: u8 = 3
+
+/// Labels that say what a number is: that of a case, a ticket or a member. On a page about persons it is one of theirs.
+const OWN_PHRASES: str = "docket no|case no|file no|ticket no|ticket ref|citation no|civil action no|cause no|report id|candidate no|bag tag no|family id|membership no|membership id"
+/// Labels for the six letters and figures by which an airline finds a journey.
+const JOURNEY_PHRASES: str = "record locator|booking ref|booking reference"
+
+/// Where the next label of a cell begins, one for something of a person, when the value of this one stands before it; the end of the cell for none.
+priv fn PiiSheet.next_label(s: PiiSheet, l: PiiLabel, end: u32) -> u32 {
+    for o in s.labels {
+        if o.from >= l.to && o.from < end {
+            return if o.kind != LABEL_OTHER && s.t.figures(l.to.to_u64(), o.from.to_u64()).len() > 0 { o.from } else { end }
+        }
+    }
+    end
+}
 
 /// Marks the letters of cells that a label says to be something else: beside it, or in the column under it.
 priv fn PiiSheet.mark_others(s: PiiSheet, x: PiiLexicon, which: u8, mut taken: Vec<u8>, mut said: Vec<u32>, mut known: Vec<KnownColumn>) {
     let labelled: Map<u32, u32> = Map.new()
     for l in s.labels {
         // the number of a case, a file or a request on a page about people leads to one of them
-        if l.kind != LABEL_OTHER || which == OTHERS_PLAIN && !phrase_is_one_of(x.said(l.phrase), PLAIN_PHRASES) || which == OTHERS_NAMED && phrase_is_one_of(x.said(l.phrase), CASE_PHRASES) {
+        if l.kind != LABEL_OTHER || which == OTHERS_PLAIN && !phrase_is_one_of(x.said(l.phrase), PLAIN_PHRASES) || which == OTHERS_NAMED && (phrase_is_one_of(x.said(l.phrase), CASE_PHRASES) || phrase_is_one_of(x.said(l.phrase), OWN_PHRASES) || phrase_is_one_of(x.said(l.phrase), JOURNEY_PHRASES)) || which == OTHERS_CASES && !phrase_is_one_of(x.said(l.phrase), OWN_PHRASES) && !phrase_is_one_of(x.said(l.phrase), JOURNEY_PHRASES) {
             continue
         }
         // "PRICE,GRANT" is somebody
@@ -104,7 +120,11 @@ priv fn PiiSheet.mark_others(s: PiiSheet, x: PiiLexicon, which: u8, mut taken: V
         let line = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), l.from.to_u64(), end.to_u64(), '\n'), end.to_u64())
         let first = s.cell(c).from == l.from || s.t.norm[l.from.to_u64() - 1] == '\n'
         let several = std.bytes.find_byte(s.t.norm.view_of(), s.cell(c).from.to_u64(), end.to_u64(), '\n') < end.to_u64()
-        if which != OTHERS_ALL && several && first && line > l.to.to_u64() + 2 {
+        // "Lot 0101 Owner: ROE, JANE" is no head of what stands below it
+        let next = if which != OTHERS_PLAIN || !first { end } else { s.next_label(l, end) }
+        if next < end {
+            s.mark(l.from.to_u64(), next.to_u64(), l.phrase, mut taken, mut said)
+        } else if which != OTHERS_ALL && several && first && line > l.to.to_u64() + 2 {
             s.mark(l.from.to_u64(), line, l.phrase, mut taken, mut said)
         } else if end - s.cell(c).from <= HEAD_LETTERS {
             labelled.insert(c.to_u32(), l.phrase)
@@ -239,6 +259,28 @@ priv fn PiiSheet.is_somebody(s: PiiSheet, x: PiiLexicon, k: u64, end: u64) -> bo
     given && families >= (if plain { 1 } else { 2 })
 }
 
+/// "K7RM2Q" beside "Record locator": six capitals and figures.
+priv fn PiiSheet.journeys(s: PiiSheet, x: PiiLexicon, named: Vec<u32>, mut taken: Vec<u8>) -> Vec<PiiHit> {
+    let out: Vec<PiiHit> = []
+    for w in s.tokens {
+        let from = w.from.to_u64()
+        if w.to - w.from != 6 || from >= named.len() || named[from] == NO_PHRASE || taken[from] != 0 || !phrase_is_one_of(x.said(named[from]), JOURNEY_PHRASES) || !s.t.clear_before(from) || !s.t.clear_after(w.to.to_u64()) {
+            continue
+        }
+        let code = w.form & TOKEN_DIGITS != 0 || !x.is_word(w.hash)
+        for i in from..w.to.to_u64() {
+            code = code && (is_digit(s.t.norm[i]) || s.t.norm[i] >= 'A' && s.t.norm[i] <= 'Z')
+        }
+        if code {
+            out.push(PiiHit { from: w.from, to: w.to, kind: PII_ID, sure: SURE_MEDIUM, how: HOW_NEAR, phrase: named[from] })
+            for i in from..w.to.to_u64() {
+                taken[i] = 1
+            }
+        }
+    }
+    out
+}
+
 /// Whether a page says so much of people that what is left on it is worth a look.
 pub fn is_about_people(hits: Vec<PiiHit>) -> bool {
     let n: u64 = 0
@@ -258,11 +300,20 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     let others: Vec<u8> = Vec.filled(taken.len(), 0u8)
     let said: Vec<u32> = Vec.filled(taken.len(), NO_PHRASE)
     let nothing: Vec<u32> = []
+    let cases: Vec<u8> = []
+    let named: Vec<u32> = []
+    let signs = if carried is .Some(_) { p.signs_of_persons(x, hits) } else { 0 }
     if p.sheets.len() > 1 {
         let people = carried is .Some(_)
         if people {
             // these are listed too, and said to be something else
             let before = known.clone()
+            if signs != 0 {
+                let columns = known.clone()
+                cases = Vec.filled(taken.len(), 0u8)
+                named = Vec.filled(taken.len(), NO_PHRASE)
+                p.sheets[1].mark_others(x, OTHERS_CASES, mut cases, mut named, mut columns)
+            }
             p.sheets[1].mark_others(x, OTHERS_NAMED, mut others, mut said, mut known)
             p.sheets[1].mark_others(x, OTHERS_PLAIN, mut taken, mut nothing, mut before)
         } else {
@@ -271,12 +322,27 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     }
     let s: PiiSheet = p.sheets[0]
     if carried is .Some(c) {
-        let open = p.open_values(x, c, p.signs_of_persons(x, hits) & 91 != 0, mut taken)
-        for i in 0..open.len() {
+        let open: Vec<PiiHit> = if named.len() > 0 { s.journeys(x, named, mut taken) } else { [] }
+        let first = open.len()
+        for h in p.open_values(x, c, signs & 91 != 0, mut taken) {
+            add_to(mut open, h)
+        }
+        for i in first..open.len() {
+            let at = open[i].from.to_u64()
+            // what its label says to be the number of a case is no guess
+            if signs & SIGNS_OF_PATIENTS != 0 && open[i].kind == PII_ID && named.len() > 0 && cases[at] != 0 && named[at] != NO_PHRASE && others[at] == 0 && s.t.figures(at, open[i].to.to_u64()).len() >= 4 {
+                open[i].sure = SURE_MEDIUM
+                open[i].how = HOW_NEAR
+                open[i].phrase = named[at]
+                continue
+            }
             open[i].other = others[open[i].from.to_u64()] != 0
             open[i].phrase = said[open[i].from.to_u64()]
         }
         for h in open {
+            if h.sure > SURE_LOW {
+                continue
+            }
             look.dates += if h.kind == PII_DATE { 1 } else { 0 }
             look.names += if h.kind == PII_NAME { 1 } else { 0 }
             look.numbers += if h.kind != PII_DATE && h.kind != PII_NAME { 1 } else { 0 }
