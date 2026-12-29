@@ -103,6 +103,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     let doc = Document.empty()
     open_document(move data, password, pii_rules(Rules.better()), mut doc)?
+    doc.says = true
     doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let tree = doc.page_tree()
     let count = tree.pages.len()
@@ -220,6 +221,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
     let maker = Redactor.new(wanted.clone(), look, removal.strings)
+    maker.tags = tag_texts(mut doc)
     let store = FontStore.new()
     let outcomes: Vec<PageOutcome> = []
     maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
@@ -234,6 +236,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
         }
         maker = Redactor.new(wanted.clone(), look, removal.strings)
+        maker.tags = tag_texts(mut doc)
         store = FontStore.new()
         outcomes.clear()
         maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
@@ -242,6 +245,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if maker.problem is .Some(e) {
         fail e.clone()
     }
+    let doubted = maker.looks.doubted()
+    maker.doubted = doubted.0
+    maker.doubted_on = doubted.1
     let bytes: Vec<u8> = []
     let proof = ProofResult {}
     if !what.dry_run {
@@ -413,9 +419,17 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
     }
-    if m.nameless > 0 {
+    if m.nameless + m.doubted > 0 {
         r.status = 6
-        r.tell_count("error", "unsupported_feature", m.nameless, "character", "characters", " cannot be told, because their fonts do not say what they are, on ${page_words(m.nameless_on.view_of())}: a person has to look at them")
+        let pages = m.nameless_on.clone()
+        for p in m.doubted_on {
+            if !pages.contains(p) {
+                pages.push(p)
+            }
+        }
+        let order = sorted_order(pages.len()) { a, b => pages[a] > pages[b] }
+        let on: Vec<u64> = order.map { i => pages[i] }
+        r.tell_count("error", "unsupported_feature", m.nameless + m.doubted, "character", "characters", " cannot be told, because their fonts do not say what they are, on ${page_words(on.view_of())}: a person has to look at them")
     }
     if m.unread > 0 {
         r.status = 6

@@ -65,6 +65,8 @@ pub struct Scene {
     drawn: Map<u64, u32> = []
     /// Marks over what a text beside the letters gave away.
     found: Vec<HideMark> = []
+    /// Marks that say something that goes, by visit and operator, and whether there are letters in them.
+    told: Map<u64, bool> = []
     /// What went from it, piece by piece as it was drawn, with the words that stand for it.
     pieces: Vec<TextPiece> = []
 }
@@ -1456,7 +1458,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         // BMC BDC EMC
         0x424d43 | 0x424443 => {
-            p.open_mark(mut r, mut doc, t, data, key == 0x424443)
+            p.open_mark(mut r, mut doc, s, t, data, key == 0x424443, op)
             t.clear_stack(0)
         }
         0x454d43 => if p.marks.len() > 0 {
@@ -1503,9 +1505,19 @@ priv fn Scribe.add_path(mut p: Scribe, line: Vec<u8>) {
 }
 
 /// Marked content: kept where it is on a layer, or where it says what its letters read. Tags do not come along.
-priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, t: Interpreter, data: [u8], listed: bool) {
+priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, t: Interpreter, data: [u8], listed: bool, op: u32) {
     let n = t.operands.len()
     let mark = OpenMark { kept: false }
+    let told = s.told.lookup(p.visit.to_u64() << 32 | op.to_u64())
+    if told is .Some(letters) {
+        if !letters && p.swallowed == 0 {
+            // it is said of a drawing alone, which shows it then
+            p.swallowed = p.marks.len() + 1
+            r.said_gone += 1
+        }
+        p.marks.push(mark)
+        return
+    }
     if listed && n >= 2 && t.operands[n - 2].kind == OPERAND_NAME {
         let tag = t.name_at(t.operands[n - 2]).to_vec()
         let value = t.operands[n - 1]

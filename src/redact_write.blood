@@ -63,12 +63,19 @@ pub struct Redactor {
     nameless: u64 = 0
     /// Pages with such characters, and pages with pictures that may show text.
     nameless_on: Vec<u64> = []
+    /// Letters of fonts whose own word about them cannot be right, and their pages.
+    doubted: u64 = 0
+    doubted_on: Vec<u64> = []
     pictures_on: Vec<u64> = []
     page: u64 = 0
     /// Scenes that were searched, and for each of the first pass whether nothing was found; the lines of the last one.
     searches: u64 = 0
     nothing_in: Vec<u32> = []
     last_lines: LineRuns = LineRuns {}
+    /// What the tags say of the letters, what letters look like, and other readings of the last scene.
+    tags: TagTexts = TagTexts {}
+    looks: GlyphLooks = GlyphLooks {}
+    last_readings: Vec<OtherReading> = []
     /// Boxes in which nothing may be read in the new file: areas on pages on which no line moved.
     bare: Vec<PageArea> = []
     /// All marks, by their pages.
@@ -895,8 +902,8 @@ priv fn Redactor.aside(mut r: Redactor, mut doc: Document, mut store: FontStore,
     r.unify_fonts(mut doc, store, mut s.page)
     let number: u32 = 0
     if s.visits.len() > 0 {
-        r.check_scene(s)
-        let gone = r.search(s.page)
+        r.check_scene(mut doc, store, s)
+        let gone = r.search(mut s, mut doc, store, 0)
         for g in gone {
             if g != 0 {
                 r.asides_gone += 1
@@ -930,28 +937,46 @@ pub fn Redactor.words_for_marks(r: Redactor) -> Vec<str> {
     out
 }
 
-/// For each character of a scene the text it belongs to, from 1, or 0.
+/// For each character of a scene the text it belongs to, from 1, or 0. The marks that say one are noted in the scene.
+/// `place` is the page, as the tags name it, or 0.
 @inline(never)
-pub fn Redactor.search(mut r: Redactor, page: PageContent) -> Vec<u32> {
+pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: FontStore, place: u32) -> Vec<u32> {
     // both passes read the same scenes in the same order: where nothing was found in the first, nothing is in the second
     let turn = r.searches
     r.searches += 1
-    if !r.dry && turn < r.nothing_in.len() && r.nothing_in[turn] == page.chars.len().to_u32() + 1 {
-        return Vec.filled(page.chars.len(), 0u32)
+    if !r.dry && turn < r.nothing_in.len() && r.nothing_in[turn] == s.page.chars.len().to_u32() + 1 {
+        return Vec.filled(s.page.chars.len(), 0u32)
     }
-    let lines = line_runs(page.chars.view_of())
-    let orders = page_orders(page.chars.view_of(), lines)
-    let out = r.wanted.on_page(page, orders)
-    if r.dry {
-        let any = for v in out {
-            if v != 0 {
-                break true
+    let lines = line_runs(s.page.chars.view_of())
+    let orders = page_orders(s.page.chars.view_of(), lines)
+    let spans = said_spans(s.page, r.tags, place)
+    let whole = true
+    let readings = readings_of(s.page, spans, mut r.looks, mut doc, store, mut whole)
+    if !whole && r.problem is .None {
+        r.problem = .Some(PdfError.new(.LimitExceeded, "the marks in this file say more than is read, so nobody can say what is in the rest"))
+    }
+    let told: Vec<bool> = []
+    let out = r.wanted.on_readings(s.page, orders, spans, readings, mut told)
+    let any = false
+    for k in 0..spans.len() {
+        if told[k] {
+            any = true
+            let letters = false
+            for range in spans[k].ranges {
+                letters = letters || range.1 > range.0
             }
-        } else {
-            false
+            for m in spans[k].marks {
+                s.told.insert(m.0.to_u64() << 32 | m.1.to_u64(), letters)
+            }
+        }
+    }
+    r.last_readings = readings
+    if r.dry {
+        for v in out {
+            any = any || v != 0
         }
         // how many letters it has, from 1, or 0 when something was found
-        r.nothing_in.push(if any { 0 } else { page.chars.len().to_u32() + 1 })
+        r.nothing_in.push(if any { 0 } else { s.page.chars.len().to_u32() + 1 })
         r.last_lines = move lines
     }
     for v in out {
@@ -972,7 +997,7 @@ priv fn Redactor.count_hit(mut r: Redactor, text: u64) {
 
 /// Notes what could not be read of a scene: nobody can say whether it is clean.
 @inline(never)
-pub fn Redactor.check_scene(mut r: Redactor, s: Scene) {
+pub fn Redactor.check_scene(mut r: Redactor, mut doc: Document, store: FontStore, s: Scene) {
     if r.problem is .None {
         if s.page.failed is .Some(e) {
             r.problem = .Some(e.clone())
@@ -983,13 +1008,14 @@ pub fn Redactor.check_scene(mut r: Redactor, s: Scene) {
     if s.page.damaged || s.page.unknown_cmap {
         r.unread += 1
     }
-    for c in s.page.chars {
-        // `(cid:12)` is what a character is called that its font does not name
-        if c.len > 6 && s.page.text[c.at.to_u64()] == '(' {
-            r.nameless += 1
-            if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page + 1 {
-                r.nameless_on.push(r.page + 1)
-            }
+    let unnamed = r.looks.unnamed(s.page, mut doc, store)
+    if r.dry {
+        r.looks.tally(s.page, store, r.page)
+    }
+    if unnamed > 0 {
+        r.nameless += unnamed
+        if r.nameless_on.len() == 0 || r.nameless_on[r.nameless_on.len() - 1] != r.page + 1 {
+            r.nameless_on.push(r.page + 1)
         }
     }
 }

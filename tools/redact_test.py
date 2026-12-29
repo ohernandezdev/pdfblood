@@ -79,8 +79,13 @@ def wide(text):
     return "<" + (b"\xfe\xff" + text.encode("utf-16-be")).hex() + ">"
 
 
+def letter_width(c):
+    """As in a face that everybody knows: redact does not believe a font whose widths do not go with its letters."""
+    return HELVETICA.get(c, 556)
+
+
 def widths(first, text):
-    return " ".join(str(300 + 37 * (ord(c) % 11)) for c in text)
+    return " ".join(str(letter_width(c)) for c in text)
 
 
 def truetype(glyphs, codes=None):
@@ -137,7 +142,7 @@ class Subset:
         return "<" + "".join(f"{self.letters.index(c) + 1:0{4 if self.composite else 2}x}" for c in text) + ">"
 
     def width(self, text, size):
-        return sum(300 + 37 * (ord(c) % 11) for c in text) * size / 1000
+        return sum(letter_width(c) for c in text) * size / 1000
 
     def finish(self):
         m, n, text = self.m, self.name, "".join(self.letters)
@@ -226,11 +231,11 @@ def drawn_font(name, number):
     shown = "".join(f"{codes.index(c) + 1:02x}" for c in text)
     m = page_doc(f"BT /D 1 Tf 12 0 0 12 72 700 Tm <{shown}> Tj ET", fonts="/D {drawn}")
     for i, c in enumerate(codes):
-        w = 300 + 37 * (ord(c) % 11)
-        m.add(f"g{i}", "<<>>", f"{w} 0 0 0 {w} 700 d1 {ord(c) % 90} 0 {w // 2} {ord(c) * 5} re f".encode())
+        w = letter_width(c)
+        m.add(f"g{i}", "<<>>", (f"{w} 0 0 0 {w} 700 d1 " + ("" if c == " " else f"{ord(c) % 90} 0 {w // 2} {ord(c) * 5} re f")).encode())
     names = " ".join(f"/a{i}" for i in range(len(codes)))
     m.add("drawnmap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(codes)], 2))
-    m.add("drawn", f"<</Type/Font/Subtype/Type3/FontBBox[0 0 700 {700 + len(codes)}]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar {len(codes)}/Widths[{' '.join(str(300 + 37 * (ord(c) % 11)) for c in codes)}]"
+    m.add("drawn", f"<</Type/Font/Subtype/Type3/FontBBox[0 0 700 {700 + len(codes)}]/FontMatrix[0.001 0 0 0.001 0 0]/FirstChar 1/LastChar {len(codes)}/Widths[{' '.join(str(letter_width(c)) for c in codes)}]"
           f"/Encoding<</Type/Encoding/Differences[1 {names}]>>/CharProcs<<{' '.join(f'/a{i} {{g{i}}}' for i in range(len(codes)))}>>/Resources<<>>/ToUnicode {{drawnmap}}>>")
     return m
 
@@ -536,20 +541,21 @@ def test_overlap():
     check("overlap", b"jane" not in data and b"blanco" in data, data[:600])
 
 
-def test_nameless_blank():
-    """A blank that its font does not name parts words like any other, and it is said that a letter has no name."""
-    m = page_doc("", fonts="/S {sub}")
-    f = Subset(m, "sub", True)
-    shown = f.show("Dear Jane Roe there")
-    m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
-    f.finish()
-    blank = f.letters.index(" ") + 1
-    m.add("submap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(f.letters) if i + 1 != blank], 4))
-    m.write("nameless.pdf")
-    r = redact("nameless", "nameless.pdf", "nameless.out.pdf", "--text", A[0], status=6)
-    text = run("text", "nameless.out.pdf").stdout.decode()
-    check("nameless", "Jane" not in text and "Roe" not in text and "Dear" in text and "there" in text, text)
-    check("nameless: it is said", b"cannot be told" in r.stderr, r.stderr)
+def test_nameless():
+    """A letter that its font does not name parts words like any other. When something is drawn for it that is said, and a blank is no letter."""
+    for lost, status in ((" ", 0), ("D", 6)):
+        m = page_doc("", fonts="/S {sub}")
+        f = Subset(m, "sub", True)
+        shown = f.show("Dear Jane Roe there")
+        m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
+        f.finish()
+        gap = f.letters.index(lost) + 1
+        m.add("submap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(f.letters) if i + 1 != gap], 4))
+        m.write("nameless.pdf")
+        r = redact("nameless", "nameless.pdf", "nameless.out.pdf", "--text", A[0], status=status)
+        text = run("text", "nameless.out.pdf").stdout.decode()
+        check("nameless", "Jane" not in text and "Roe" not in text and "ear" in text and "there" in text, text)
+        check("nameless: it is said", (b"cannot be told" in r.stderr) == (status == 6), r.stderr)
 
 
 def test_table():
@@ -792,17 +798,17 @@ def test_kerned():
 
 
 def test_lying():
-    """A font that says other letters than it shows: the name cannot be found by what the font says, and the proof does not let the file pass."""
+    """A font that says other letters than it shows: the name is found by what its letters look like."""
     rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))
-    for how, encoding, said in (("other letters", "/WinAnsiEncoding", lambda c: chr(33 + c * 7 % 90)), ("blanks", "/WinAnsiEncoding", lambda c: " "), ("other glyphs", "<</Type/Encoding/Differences[74/X 97/x 110/y 101/z]>>", None)):
+    for how, encoding, said, status in (("other letters", "/WinAnsiEncoding", lambda c: chr(33 + c * 7 % 90), 6), ("blanks", "/WinAnsiEncoding", lambda c: " ", 0), ("other glyphs", "<</Type/Encoding/Differences[74/X 97/x 110/y 101/z]>>", None, 4)):
         m = page_doc(f"BT /L 12 Tf 72 700 Td (Seen {A[0]} there) Tj ET\n{rest}", fonts="/L {lying}")
         m.add("lying", f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding{encoding}{'/ToUnicode {said}' if said else ''}>>")
         if said:
             m.add("said", "<<>>", to_unicode([(c, said(c)) for c in range(32, 127)], 2))
         m.write("lying.pdf")
         (WORK / "lying.out.pdf").unlink(missing_ok=True)
-        redact(f"a font that says {how}", "lying.pdf", "lying.out.pdf", "--text", A[0], status=4)
-        check(f"a font that says {how}: no file", not (WORK / "lying.out.pdf").exists())
+        redact(f"a font that says {how}", "lying.pdf", "lying.out.pdf", "--text", A[0], status=status)
+        check(f"a font that says {how}: the name goes", status == 4 or A[0].lower().encode() not in bytes_of("lying.out.pdf").lower())
 
 
 def test_kept():

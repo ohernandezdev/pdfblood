@@ -33,9 +33,9 @@ pub struct PageOutcome {
 
 /// Finds out what of a scene goes, and what becomes of the rest.
 @inline(never)
-pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, index: u64, what: Removal) {
-    r.check_scene(s)
-    let gone = r.search(s.page)
+pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, mut doc: Document, store: FontStore, place: u32, index: u64, what: Removal) {
+    r.check_scene(mut doc, store, s)
+    let gone = r.search(mut s, mut doc, store, place)
     let words = r.words_for_marks()
     for spot in what.spots {
         if spot.page != index {
@@ -121,14 +121,17 @@ priv fn Redactor.page_scene(mut r: Redactor, mut doc: Document, mut store: FontS
     let page = read_page_with(mut doc, mut store, info, true, mut trace, mut visits)
     r.unify_fonts(mut doc, store, mut page)
     let s = Scene { page, trace, visits }
-    r.plan_scene(mut s, index, what)
+    r.plan_scene(mut s, mut doc, store, info.dict, index, what)
     s
 }
 
-/// Looks for texts that began on the page before this one.
+/// GlyphLooks for texts that began on the page before this one.
 @inline(never)
 priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
     let new = page_ends(page, r.last_lines)
+    for one in r.last_readings {
+        new.add_reading(one)
+    }
     let old = std.mem.replace(mut r.ends, new)
     if index == 0 {
         return
@@ -136,10 +139,14 @@ priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
     let found: Vec<(u64, u64, Box4)> = []
     r.wanted.over_pages(old, r.ends) { which, first, second =>
         for i in first {
-            found.push((which, index - 1, old.boxes[i.to_u64()]))
+            if i != NO_CHAR {
+                found.push((which, index - 1, old.boxes[i.to_u64()]))
+            }
         }
         for i in second {
-            found.push((which, index, r.ends.boxes[i.to_u64()]))
+            if i != NO_CHAR {
+                found.push((which, index, r.ends.boxes[i.to_u64()]))
+            }
         }
     }
     for f in found {

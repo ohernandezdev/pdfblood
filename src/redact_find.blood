@@ -711,6 +711,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
     let have = false
     // the gap between the two characters before
     let usual = 0.0
+    let before: u64 = 0
     let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
     for k in 0..order.len() {
         let i = order[k]
@@ -737,6 +738,10 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
                 l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
+                // a string that does not begin where the last one ended is another text: that of the next column, where this
+                // one fills its own to the edge. Letters shown one by one never end just there.
+                let other = show_of(page, before) != show_of(page, i.to_u64()) && in_a_string(page, before) && in_a_string(page, i.to_u64())
+                l.apart = l.apart || other && (std.f64.abs(gap) > SAME_TEXT || ends_in_figure(page, before) && ends_in_figure(page, i.to_u64()))
                 usual = std.f64.max(gap, 0.0)
             }
         }
@@ -748,8 +753,23 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
             l.add(text, k.to_u32())
         }
         last = c
+        before = i.to_u64()
         have = true
     }
+}
+
+/// How far a string can begin from the end of the one before it, in sizes, and still go on with its word.
+const SAME_TEXT: f64 = 0.02
+
+priv fn ends_in_figure(page: PageContent, i: u64) -> bool {
+    let text = char_text(page, i)
+    text.len() == 1 && is_digit(text[0])
+}
+
+/// Whether a character was shown together with another.
+priv fn in_a_string(page: PageContent, i: u64) -> bool {
+    let own = show_of(page, i)
+    own != 0 && (i > 0 && show_of(page, i - 1) == own || show_of(page, i + 1) == own)
 }
 
 /// An order without the letters that are drawn a second time in nearly the same place. `copies` gets those that stand
@@ -901,6 +921,22 @@ pub struct PageEnds {
     tails: Vec<Letters> = []
     /// The boxes of the characters that the owners count.
     boxes: Vec<Box4> = []
+}
+
+priv fn Letters.again(l: Letters) -> Letters {
+    Letters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone() }
+}
+
+/// Adds another reading of the same page.
+@inline(never)
+pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
+    let own = page_ends(r.page, line_runs(r.page.chars.view_of()))
+    for i in 0..own.heads.len() {
+        own.heads[i].owners = own.heads[i].owners.map { k => r.owner[k.to_u64()] }
+        own.tails[i].owners = own.tails[i].owners.map { k => r.owner[k.to_u64()] }
+        e.heads.push(own.heads[i].again())
+        e.tails.push(own.tails[i].again())
+    }
 }
 
 /// Letters of an end that are looked at: more than a name or an address has.

@@ -724,6 +724,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     if opened is .Err(_) {
         fail PdfError.new(.Internal, "the new file cannot be read again")
     }
+    doc.says = true
+    let tags = tag_texts(mut doc)
+    let looks = GlyphLooks {}
     doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let tree = doc.page_tree()
     if doc.scanned || tree.pages.len() != pages {
@@ -751,7 +754,17 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         let lines = line_runs(page.chars.view_of())
         let orders = page_orders(page.chars.view_of(), lines)
-        let old = std.mem.replace(mut ends, page_ends(page, lines))
+        let spans = said_spans(page, tags, tree.pages[i].dict)
+        let whole = true
+        let readings = readings_of(page, spans, mut looks, mut doc, store, mut whole)
+        if !whole {
+            fail not_searched()
+        }
+        let new = page_ends(page, lines)
+        for one in readings {
+            new.add_reading(one)
+        }
+        let old = std.mem.replace(mut ends, new)
         let over = false
         texts.whole.over_pages(old, ends) { _which, _first, _second => over = true }
         if over {
@@ -765,8 +778,12 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         orders.part_at(page, marks.clone())
         let said = false
-        for v in texts.whole.on_page(page, orders) {
+        let told: Vec<bool> = []
+        for v in texts.whole.on_readings(page, orders, spans, readings, mut told) {
             said = said || v != 0
+        }
+        for t in told {
+            said = said || t
         }
         if marks.len() > 0 {
             said = said || texts.whole.is_among_marks(page, orders)

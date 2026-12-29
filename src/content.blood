@@ -156,10 +156,48 @@ pub struct PageContent {
     /// The dictionaries of marked content that hold strings, such as ActualText, as they are written.
     spoken: Vec<Vec<u8>> = []
     spoken_bytes: u64 = 0
+    /// With `Document.says`: the marks that say what their letters read, in the order in which they open, and the code of
+    /// each character in its font.
+    saids: Vec<SaidMark> = []
+    cids: Vec<u32> = []
+    /// For each character which string it was shown with, counted.
+    shows: Vec<u32> = []
 }
 
 /// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
 const MOST_SPOKEN: u64 = 16_777_216
+
+/// Marked content that says what is in it: by itself, or through the tags, which know it by a number.
+pub struct SaidMark {
+    /// `SAID_ACTUAL`, `SAID_ALT`, `SAID_LONG`, or `SAID_TAGGED` for the number alone.
+    kind: u8
+    text: str
+    number: u32 = 0
+    /// Its characters, shapes and pictures.
+    from: u32
+    to: u32 = OPEN_END
+    shapes: u32
+    shapes_to: u32 = OPEN_END
+    images: u32
+    images_to: u32 = OPEN_END
+    /// How many marks are open around it.
+    depth: u32
+    /// Where it was opened: the visit, where its operator ends, and the form it is in, 0 for the page.
+    visit: u32
+    op: u32
+    form: u32
+}
+
+/// `ActualText`: what the letters read. `Alt`: what is told instead of a drawing. `E`: what a short form stands for.
+pub const SAID_ACTUAL: u8 = 0
+pub const SAID_ALT: u8 = 1
+pub const SAID_LONG: u8 = 2
+pub const SAID_TAGGED: u8 = 3
+pub const OPEN_END: u32 = 0xffffffff
+/// A page with more of them is not read to its end.
+const MOST_SAIDS: u64 = 200_000
+/// In `PageContent.cids`: a character that no font showed.
+pub const NO_CID: u32 = 0xffffffff
 
 /// Keeps a dictionary of marked content for the search for personal data when it has a string in it.
 priv fn PageContent.keep_spoken(mut page: PageContent, raw: [u8]) {
@@ -349,6 +387,12 @@ pub struct Interpreter {
     /// Control points outside the box around the ends of their curve, with the place of that end in the path.
     bends: Vec<(u32, Point)> = []
     text_clips: bool = false
+    /// `Document.says`, the form at hand, and the marks that say something and are open: how many were open then, and which
+    /// of `PageContent.saids`.
+    says: bool = false
+    form: u32 = 0
+    shown: u32 = 0
+    said_open: Vec<(u64, u64)> = []
     text_from: u64 = 0
     /// The boxes around clips, in device space; the first stands for no clip.
     clips: Vec<Box4> = [Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: 1000000000.0, y1: 1000000000.0 }]
@@ -581,6 +625,14 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 direction: if font.vertical { 5 } else { direction },
                 font: s.font,
             })
+            if it.says {
+                while page.cids.len() + 1 < page.chars.len() {
+                    page.cids.push(NO_CID)
+                    page.shows.push(0)
+                }
+                page.cids.push(glyph.cid)
+                page.shows.push(it.shown)
+            }
             if it.traces {
                 let clip = it.clips[s.clip.to_u64()]
                 let cut = x_high <= clip.x0 || x_low >= clip.x1 || y_high <= clip.y0 || y_low >= clip.y1
@@ -702,6 +754,7 @@ priv fn Interpreter.show(mut it: Interpreter, store: FontStore, operand: Operand
     let vertical = store.fonts[index].vertical
     let need_spacing = false
     it.op_item = 0
+    it.shown += 1
     if operand.kind == OPERAND_STRING {
         let from = operand.at.to_u64()
         let bytes: [u8] = it.bytes.view_of()[from..from + operand.len.to_u64()]
@@ -1789,6 +1842,7 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
 }
 
 pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontStore, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
+    it.says = doc.says
     while frames.len() > 0 && !it.stop {
         let top = frames.len() - 1
         let index = frames[top].data
@@ -1796,6 +1850,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         let data = std.mem.replace(mut it.streams[index], [])
         it.as_written = it.checked[index]
         it.visit = frames[top].visit
+        it.form = frames[top].form
         let pos = it.execute(data.view_of(), frames[top].pos, frames[top].operands, frames[top].states, mut doc, mut store, frames[top].resources, mut page)
         let finished = pos.1 || pos.0 >= data.len()
         std.mem.replace(mut it.streams[index], move data)
@@ -1812,6 +1867,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
                 it.state = frame.saved
                 it.states.truncate(frame.states)
                 it.operands.truncate(frame.operands)
+                it.end_saids(frame.marks, mut page)
                 it.marks = frame.marks
                 it.off_marks.truncate(frame.off_marks)
                 it.off_forms = frame.off_forms
@@ -2358,8 +2414,14 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     let last = it.operands[it.operands.len() - 1]
                     page.keep_spoken(d[last.at.to_u64()..last.at.to_u64() + (if last.kind == OPERAND_OTHER { last.len.to_u64() } else { 0 })])
                 }
+                if it.says && second == 'D' && have >= 1 {
+                    it.keep_said(d, mut doc, resources, mut page)
+                }
                 it.open_mark(second == 'D', floor, mut doc, resources)
             } else if c == 'E' && second == 'M' && third == 'C' {
+                if it.marks > 0 {
+                    it.end_saids(it.marks - 1, mut page)
+                }
                 it.close_mark()
             }
             continue
@@ -2392,6 +2454,71 @@ priv fn Interpreter.state_font(mut it: Interpreter, mut doc: Document, mut store
     it.name = name.to_vec()
     it.take_font(mut doc, mut store, resources, font, key, mut page)
     it.state.size = doc.objs.number(size) ?? it.state.size
+}
+
+/// Keeps what the dictionary on top of the stack, or the one with the name there, says of the mark that opens now.
+@inline(never)
+priv fn Interpreter.keep_said(mut it: Interpreter, d: [u8], mut doc: Document, resources: u32, mut page: PageContent) {
+    let last = it.operands[it.operands.len() - 1]
+    let kinds: [str; 3] = ["ActualText", "Alt", "E"]
+    let texts: Vec<(u8, str)> = []
+    let number: Option<f64> = .None
+    if last.kind == OPERAND_OTHER && last.len > 0 {
+        let own = Objects.new()
+        let p = Parser.new(0)
+        let h = p.value(d[last.at.to_u64()..last.at.to_u64() + last.len.to_u64()], mut own)
+        for k in 0u64..3 {
+            let v = own.lookup(h, kinds[k])
+            if own.kind(v) == .Text {
+                texts.push((k.to_u8(), whole_text(own.bytes(v))))
+            } else if own.kind(v) == .Ref {
+                // the string is an object of its own
+                let far = doc.load(own.node(v).a.to_u64())
+                if doc.objs.kind(far) == .Text {
+                    texts.push((k.to_u8(), whole_text(doc.objs.bytes(far))))
+                }
+            }
+        }
+        number = own.number(own.lookup(h, "MCID"))
+    } else if last.kind == OPERAND_NAME {
+        let name = it.name_at(last).to_vec()
+        let broken = doc.broken_hits
+        let dict = doc.resolve(resource(mut doc, resources, "Properties", name.view_of()))
+        for k in 0u64..3 {
+            let v = doc.get(dict, kinds[k])
+            if doc.objs.kind(v) == .Text {
+                texts.push((k.to_u8(), whole_text(doc.objs.bytes(v))))
+            }
+        }
+        number = doc.get_number(dict, "MCID")
+        doc.broken_hits = broken
+    }
+    let mcid: u32 = 0
+    if number is .Some(n) {
+        if n >= 0.0 && n < 2147483647.0 {
+            mcid = n.to_i64().to_u32()
+            texts.push((SAID_TAGGED, ""))
+        }
+    }
+    if page.saids.len() + texts.len() > MOST_SAIDS {
+        page.limit = true
+        return
+    }
+    for t in texts {
+        it.said_open.push((it.marks, page.saids.len()))
+        page.saids.push(SaidMark { kind: t.0, text: t.1.clone(), number: mcid, from: page.chars.len().to_u32(), shapes: page.shapes.len().to_u32(), images: page.images.len().to_u32(), depth: it.marks.to_u32(), visit: it.visit, op: it.op, form: it.form })
+    }
+}
+
+/// Ends the marks that were opened when `marks` or more were open.
+priv fn Interpreter.end_saids(mut it: Interpreter, marks: u64, mut page: PageContent) {
+    while it.said_open.len() > 0 && it.said_open[it.said_open.len() - 1].0 >= marks {
+        let k = it.said_open[it.said_open.len() - 1].1
+        page.saids[k].to = page.chars.len().to_u32()
+        page.saids[k].shapes_to = page.shapes.len().to_u32()
+        page.saids[k].images_to = page.images.len().to_u32()
+        it.said_open.truncate(it.said_open.len() - 1)
+    }
 }
 
 /// `BMC` and `BDC`. What else lies on the stack is no operand of a lost operator: some writers name the tag twice.
