@@ -264,7 +264,9 @@ const RULE_LENGTH: u64 = 40
 
 /// Looks for the thin strokes of a picture in its brightness and in each of its colours.
 priv fn Letters.look_for_strokes(mut l: Letters, s: Samples, grey: Vec<u8>, lines: Vec<WritingLine>) {
-    let seen = [strokes_of(grey.view_of(), s.width, s.height, 1, lines), strokes_in_third(grey.view_of(), s, lines)]
+    let whole = cover_of(s.width, s.height, 1, lines)
+    let third = cover_of(s.width / 3, s.height / 3, 3, lines)
+    let seen = [strokes_of(grey.view_of(), s.width, s.height, 1, whole), strokes_in_third(grey.view_of(), s, third)]
     for one in seen {
         l.stroke = smaller_of(l.stroke, thinnest_of(one))
     }
@@ -285,11 +287,15 @@ priv fn Letters.look_for_strokes(mut l: Letters, s: Samples, grey: Vec<u8>, line
         return
     }
     for p in 0..s.parts {
+        if l.hued && l.stroke > 0.0 && l.stroke <= STROKE_PIXELS {
+            // it keeps all its pixels and its colours already
+            return
+        }
         let plane: Vec<u8> = Vec.with_capacity(s.width * s.height)
         for i in 0..s.width * s.height {
             plane.push(s.data[i * s.parts + p])
         }
-        let found = [strokes_of(plane.view_of(), s.width, s.height, 1, lines), strokes_in_third(plane.view_of(), s, lines)]
+        let found = [strokes_of(plane.view_of(), s.width, s.height, 1, whole), strokes_in_third(plane.view_of(), s, third)]
         for k in 0u64..2 {
             l.stroke = smaller_of(l.stroke, thinnest_of(found[k]))
             // red letters on a green ground can be as bright as it
@@ -303,13 +309,11 @@ priv fn Letters.look_for_strokes(mut l: Letters, s: Samples, grey: Vec<u8>, line
 }
 
 /// The strokes that are wider, in a third of the size.
-priv fn strokes_in_third(plane: [u8], s: Samples, lines: Vec<WritingLine>) -> Vec<u64> {
+priv fn strokes_in_third(plane: [u8], s: Samples, cover: Cover) -> Vec<u64> {
     if s.width < 96 || s.height < 96 {
         return []
     }
-    let w = s.width / 3
-    let h = s.height / 3
-    strokes_of(scale_down(s.width, s.height, 1, plane, w, h).view_of(), w, h, 3, lines)
+    strokes_of(in_third(plane, s.width, s.height).view_of(), s.width / 3, s.height / 3, 3, cover)
 }
 
 /// How wide the strokes are in the squares that have the thinnest, 0 when no more squares have any than by chance.
@@ -324,20 +328,42 @@ priv fn thinnest_of(widths: Vec<u64>) -> f64 {
 }
 
 /// A plane with each pixel mixed with its neighbours, one part of four on both sides.
+@overflow(wrap)
 priv fn softened(data: [u8], width: u64, height: u64) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(width * height)
+    let out: Vec<u8> = Vec.filled(width * height, 0u8)
+    // the sums of three rows, with the first and the last once more at the ends
+    let sums: Vec<u16> = Vec.filled(width + 2, 0u16)
     for y in 0..height {
         let row = data[y * width..(y + 1) * width]
-        let up = data[y.saturating_sub(1) * width..(y.saturating_sub(1) + 1) * width]
-        let low = std.num.min(y + 1, height - 1)
-        let down = data[low * width..(low + 1) * width]
-        let before = up[0].to_u32() + 2 * row[0].to_u32() + down[0].to_u32()
-        let here = before
+        let high = y.saturating_sub(1) * width
+        let up = data[high..high + width]
+        let low = std.num.min(y + 1, height - 1) * width
+        let down = data[low..low + width]
         for x in 0..width {
-            let next = if x + 1 < width { up[x + 1].to_u32() + 2 * row[x + 1].to_u32() + down[x + 1].to_u32() } else { here }
-            out.push(((before + 2 * here + next + 8) >> 4).to_u8())
-            before = here
-            here = next
+            sums[x + 1] = up[x].to_u16() + 2 * row[x].to_u16() + down[x].to_u16()
+        }
+        sums[0] = sums[1]
+        sums[width + 1] = sums[width]
+        for x in 0..width {
+            out[y * width + x] = ((sums[x] + 2 * sums[x + 1] + sums[x + 2] + 8) >> 4).to_u8()
+        }
+    }
+    out
+}
+
+/// A plane in a third of its size: each pixel is the mean of nine.
+@overflow(wrap)
+priv fn in_third(data: [u8], width: u64, height: u64) -> Vec<u8> {
+    let across = width / 3
+    let out: Vec<u8> = Vec.with_capacity(across * (height / 3))
+    for y in 0..height / 3 {
+        let one = data[3 * y * width..(3 * y + 1) * width]
+        let two = data[(3 * y + 1) * width..(3 * y + 2) * width]
+        let three = data[(3 * y + 2) * width..(3 * y + 3) * width]
+        for x in 0..across {
+            let k = 3 * x
+            let sum = one[k].to_u32() + one[k + 1].to_u32() + one[k + 2].to_u32() + two[k].to_u32() + two[k + 1].to_u32() + two[k + 2].to_u32() + three[k].to_u32() + three[k + 1].to_u32() + three[k + 2].to_u32()
+            out.push((sum / 9).to_u8())
         }
     }
     out
@@ -385,8 +411,46 @@ priv fn width_at(data: [u8], at: u64, step: u64, before: u64, after: u64, far: i
     if best > STROKE_REACH { 0 } else { best.to_u8() }
 }
 
+/// Where the lines are in a plane, at one of its sizes.
+priv struct Cover {
+    /// How wide a stroke has to be at each pixel to belong to the line there; 255 where there is no line.
+    least: Vec<u8>
+    /// The squares where a stroke can be thinner than that.
+    open: Vec<bool>
+}
+
+priv fn cover_of(width: u64, height: u64, scale: u64, lines: Vec<WritingLine>) -> Cover {
+    let covered: Vec<u8> = Vec.filled(width * height, 255u8)
+    for l in lines {
+        let least = (l.height.to_u64() / scale / HEIGHT_OF_STROKES).to_u8()
+        // with the points and tails that stick out
+        let more = l.height.to_u64() / 2
+        let x0 = l.x0.to_u64().saturating_sub(more) / scale
+        let x1 = std.num.min((l.x1.to_u64() + more) / scale + 1, width)
+        for y in l.y0.to_u64().saturating_sub(more) / scale..std.num.min((l.y1.to_u64() + more) / scale + 1, height) {
+            for x in x0..x1 {
+                covered[y * width + x] = std.num.min(covered[y * width + x], least)
+            }
+        }
+    }
+    let across = (width + PATCH - 1) / PATCH
+    let open: Vec<bool> = Vec.filled(across * ((height + PATCH - 1) / PATCH), false)
+    for y in 0..height {
+        for c in 0..across {
+            let most: u8 = 0
+            for v in covered[y * width + c * PATCH..y * width + std.num.min((c + 1) * PATCH, width)] {
+                most = std.num.max(most, v)
+            }
+            if most > THINNEST {
+                open[y / PATCH * across + c] = true
+            }
+        }
+    }
+    Cover { least: covered, open }
+}
+
 /// How wide the strokes usually are in each square of a plane, 0 in those without any.
-priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, lines: Vec<WritingLine>) -> Vec<u64> {
+priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, cover: Cover) -> Vec<u64> {
     let soft = softened(plane, width, height)
     let data: [u8] = soft.view_of()
     let across = (width + PATCH - 1) / PATCH
@@ -407,25 +471,16 @@ priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, lines: Vec<
             high[k] = most
         }
     }
-    // how wide a stroke has to be at each pixel to belong to the line there; 255 where there is no line
-    let covered: Vec<u8> = Vec.filled(width * height, 255u8)
-    for l in lines {
-        let least = (l.height.to_u64() / scale / HEIGHT_OF_STROKES).to_u8()
-        // with the points and tails that stick out
-        let more = l.height.to_u64() / 2
-        let x0 = l.x0.to_u64().saturating_sub(more) / scale
-        let x1 = std.num.min((l.x1.to_u64() + more) / scale + 1, width)
-        for y in l.y0.to_u64().saturating_sub(more) / scale..std.num.min((l.y1.to_u64() + more) / scale + 1, height) {
-            for x in x0..x1 {
-                covered[y * width + x] = std.num.min(covered[y * width + x], least)
-            }
-        }
-    }
     // the width of the stroke at each pixel, across for strokes that go down, in columns, and down for those that go across, in rows
     let upright: Vec<u8> = Vec.filled(width * height, 0u8)
     let level: Vec<u8> = Vec.filled(width * height, 0u8)
+    let in_column: Vec<bool> = Vec.filled(width, false)
+    let in_row: Vec<bool> = Vec.filled(height, false)
     for r in 0..rows {
         for c in 0..across {
+            if !cover.open[r * across + c] {
+                continue
+            }
             // strokes that lie on the border of two squares are seen from the next one too
             let least = 255u8
             let most = 0u8
@@ -444,9 +499,17 @@ priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, lines: Vec<
                 for x in c * PATCH..std.num.min((c + 1) * PATCH, width) {
                     let at = y * width + x
                     // where the line has thin letters nothing can be thinner
-                    if covered[at] > THINNEST {
-                        upright[x * height + y] = width_at(data, at, 1, x, width - 1 - x, far)
-                        level[at] = width_at(data, at, width, y, height - 1 - y, far)
+                    if cover.least[at] > THINNEST {
+                        let one = width_at(data, at, 1, x, width - 1 - x, far)
+                        if one != 0 {
+                            upright[x * height + y] = one
+                            in_column[x] = true
+                        }
+                        let two = width_at(data, at, width, y, height - 1 - y, far)
+                        if two != 0 {
+                            level[at] = two
+                            in_row[y] = true
+                        }
                     }
                 }
             }
@@ -456,10 +519,14 @@ priv fn strokes_of(plane: [u8], width: u64, height: u64, scale: u64, lines: Vec<
     let counts: Vec<u32> = Vec.filled(across * rows * SLOTS, 0u32)
     // a stroke goes on for some pixels, noise does not, and lines of tables go on for ever
     for x in 0..width {
-        count_strokes(upright.view_of()[x * height..(x + 1) * height], covered.view_of(), 0, x, width, width, across, mut counts)
+        if in_column[x] {
+            count_strokes(upright.view_of()[x * height..(x + 1) * height], cover.least.view_of(), 0, x, width, width, across, mut counts)
+        }
     }
     for y in 0..height {
-        count_strokes(level.view_of()[y * width..(y + 1) * width], covered.view_of(), WIDTHS, y * width, 1, width, across, mut counts)
+        if in_row[y] {
+            count_strokes(level.view_of()[y * width..(y + 1) * width], cover.least.view_of(), WIDTHS, y * width, 1, width, across, mut counts)
+        }
     }
     let widths: Vec<u64> = []
     for at in 0..across * rows {
