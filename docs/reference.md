@@ -631,8 +631,19 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 | driver's licences | 20 % | 97 %, most of them under another type |
 | all | 92 % | 97 % |
 
-Of 100 values fewer than one is given in part. On 48 further papers, made from 24 other public forms and layouts of exports that nobody who wrote the rules has seen, 86 % was found whole and under its type and 89 % at all, and in 27 of the 48
-nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. Not every find of type `id` is a licence, a plan or a passport: numbers of
+Of 100 values fewer than one is given in part. That is on kinds of papers for which the rules were made.
+
+**On papers of other kinds it finds less.** On 20 papers made last, each of a kind that was not used before (3,291 values), 72 % was found whole and under its type and 80 % at all, and in none of the 20 was everything found:
+
+| | found at all |
+|---|---|
+| visas, immigration and Medicare numbers, VIN, plates, telephones, e-mail | 100 % |
+| dates 95 %, passports 92 %, birth dates 85 %, driver's licences 85 % | 85 to 95 % |
+| minors 78 %, names 76 %, addresses 63 %, health plans 62 % | 62 to 78 % |
+| Social Security numbers | 58 % |
+| record numbers 31 %, accounts 26 %, NPI 5 % | 5 to 31 % |
+
+So on a paper of a kind that you have not tried, expect misses, also of Social Security numbers, and have a person read it. Not every find of type `id` is a licence, a plan or a passport: numbers of
 employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
 so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
