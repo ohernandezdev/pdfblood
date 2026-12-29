@@ -1058,6 +1058,18 @@ def test_rows_of_names():
         check(f"rows of names: {given}", f"{A[0].split()[0]} Theodore" in left and A[0] not in left, left)
 
 
+def test_sets_of_layers():
+    """Sets of layers that have themselves in them, by the list and by the rule, and one set in another two thousand deep."""
+    for name, sets in (("in itself", ["/OCGs {s0}"]), ("in its list", ["/OCGs[{l}{s0}]"]), ("in its rule", ["/OCGs {l}/VE[/Not {s0}]"]), ("in turns", ["/OCGs[{s1}]", "/OCGs[{s0}{l}]"]), ("deep", [f"/OCGs {{s{i + 1}}}" for i in range(2000)] + ["/OCGs {l}"])):
+        m = page_doc(f"/OC /L BDC BT /H 12 Tf 72 700 Td ({A[0]} came) Tj ET EMC", resources="/Properties<</L {s0}>>", catalog="/OCProperties<</OCGs[{l}]/D<<>>>>").add("l", "<</Type/OCG/Name(x)>>")
+        for i, body in enumerate(sets):
+            m.add(f"s{i}", f"<</Type/OCMD{body}>>")
+        m.write("sets.pdf")
+        redact(f"sets of layers: {name}", "sets.pdf", "sets.out.pdf", "--text", A[0])
+        left = run("text", "sets.out.pdf").stdout.decode()
+        check(f"sets of layers: {name}", A[0] not in left and "came" in left, left)
+
+
 def test_listed_twice():
     """A note that a page lists twice is written once, and entries without a value are not written."""
     m = page_doc(f"BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET q 72 500 99 99 re W n /S sh Q", more="/Annots[{n}{n}]", resources="/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/AntiAlias null/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1/Range null>>>>>>")
