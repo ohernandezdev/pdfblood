@@ -242,24 +242,28 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         if phrase_is_one_of(phrase, HEAD_PHRASES) && !s.is_all_heads(cell) {
             continue
         }
+        // "First" and "Last" are heads for names where both stand there; "Middle" alone is a size
+        if l.kind == PII_NAME && phrase_is_one_of(phrase, ["last", "first", "middle"]) && !s.has_other_part(x, i) {
+            continue
+        }
         // in the same cell
         if s.after(l.to.to_u64()) is .Some(way) {
             if way.at < end && (!way.line || !s.is_head(i)) {
                 let list: Vec<PiiHit> = []
-                found = if way.line || way.colon || s.says_number(l) && !way.cell { s.read_cell(x, l, c, way.at, HOW_AFTER, way.colon, mut list) } else { false }
+                found = if way.line || way.colon || s.says_number(l) && !way.cell { s.read_cell(x, l, c, way.at, if way.line { HOW_UNDER } else { HOW_AFTER }, way.colon, mut list) } else { false }
                 for h in list {
                     hits.push(h)
                 }
                 if !found && s.read(x, l, way, way.at) is .Some(h) {
                     if h.to.to_u64() <= end {
                         let to = s.whole_value(x, h, end)
-                        hits.push(PiiHit { from: h.from, to: to.to_u32(), kind: h.kind, sure: h.sure, how: h.how | HOW_AFTER, phrase: l.phrase })
+                        hits.push(PiiHit { from: h.from, to: to.to_u32(), kind: h.kind, sure: h.sure, how: h.how | (if way.line { HOW_UNDER } else { HOW_AFTER }), phrase: l.phrase })
                         found = true
                     }
                 }
             }
         }
-        if found || end - l.to.to_u64() > HEAD_LETTERS.to_u64() || s.steps == 0 {
+        if s.steps == 0 || end - l.to.to_u64() > HEAD_LETTERS.to_u64() || found && std.bytes.find_byte(s.t.norm.view_of(), l.to.to_u64(), end, '\n') >= end {
             continue
         }
         let ends = s.t.first_letter(l.to.to_u64(), end) is .None
@@ -267,7 +271,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         // to its right
         // "No Account" in a row is a reason, not the head of what stands to its right
         let reason = l.kind == PII_ACCOUNT && !s.is_first(l, cell) && s.t.byte_at(l.to.to_u64()) != ':' && s.t.byte_at(l.to.to_u64()) != '#' && beside.0
-        if ends && !reason && beside.1 is .Some(r) {
+        if ends && !found && !reason && beside.1 is .Some(r) {
             let right = s.t.cells[r]
             // "MI" beside "First name" is the next head
             let short = (l.kind == PII_NAME || l.kind == PII_MINOR) && right.to - right.from <= 2
@@ -293,6 +297,10 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let left = if ends && s.is_first(l, cell) { cell.u0 } else { u0 }
         let right = if ends && s.is_first(l, cell) { std.f32.max(cell.u1, u1) } else { u1 }
         if found {
+            // a head that shares its cell with the first value: the column goes on right under it
+            if !ends && beside.0 && s.is_first(l, cell) && s.cell_under(cell.way, cell.v1 - 0.3 * cell.height, left, right, 1.2 * cell.height) is .Some(_) {
+                let _ = s.follow_column(x, l, cell.way, cell.v1 - 0.3 * cell.height, left, right, cell.height, true, false, false, mut hits, mut columns)
+            }
             continue
         }
         found = s.follow_column(x, l, cell.way, cell.v1 - 0.3 * cell.height, left, right, cell.height, beside.0, false, s.label_from(end) > s.label_from(cell.from.to_u64()) + 1, mut hits, mut columns)
@@ -304,6 +312,23 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     for c in columns {
         open.push(c)
     }
+}
+
+/// Whether another part of a name is asked for on the line of a label.
+priv fn PiiSheet.has_other_part(s: PiiSheet, x: PiiLexicon, index: u64) -> bool {
+    let own = s.labels[index]
+    let c = s.t.cells[s.cell_at(own.from.to_u64())]
+    for k in (if index > 8 { index - 8 } else { 0 })..std.num.min(index + 9, s.labels.len()) {
+        let l = s.labels[k]
+        if l.kind != PII_NAME || l.phrase == own.phrase {
+            continue
+        }
+        let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
+        if phrase_is_one_of(phrase, ["last", "first", "surname", "last name", "first name", "family name", "given name"]) && std.f32.abs(s.t.cells[s.cell_at(l.from.to_u64())].v0 - c.v0) < 2.0 * c.height {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether a cell has labels and next to nothing else.

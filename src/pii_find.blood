@@ -58,6 +58,10 @@ pub struct PiiSheet {
     subjects: (bool, bool)
     /// It speaks of vehicles.
     vehicles: bool
+    /// It asks for a street or an address, so that a city by itself is a part of one.
+    streets: bool
+    /// It says "account" several times.
+    accounts: bool
 }
 
 /// For one page: far above what a form with a thousand cells needs, and some hundredths of a second.
@@ -88,26 +92,70 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     }
     let subjects = subjects_of(tokens)
     let vehicles = false
+    let streets = false
     let vins = false
     for l in labels {
         vins = vins || l.kind == PII_VIN
     }
+    let travels = says_one_of(tokens, ["passport", "nationality", "citizenship", "visa", "embarkation"])
+    let drives = says_one_of(tokens, ["driver", "drivers", "crash", "collision", "traffic", "citation", "motorist"]) && !says_one_of(tokens, ["physician", "contractor", "nurse", "attorney", "broker"])
+    let schools = says_one_of(tokens, ["guardian", "guardians", "kindergarten", "elementary", "daycare", "childcare", "camp", "pediatric", "pediatrics", "preschool", "grade"])
     for w in tokens {
         vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
     }
     for i in 0..labels.len() {
         let l = labels[i]
         vehicles = vehicles || l.kind == PII_VIN || l.kind == PII_DRIVER || l.kind == PII_PLATE && l.strength == LABEL_STRONG
+        if l.kind == PII_ADDRESS && l.strength == LABEL_STRONG {
+            let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
+            streets = streets || phrase.contains("address") || phrase.contains("street")
+        }
         // "License" in a list of vehicles is that of the vehicle
         if l.kind == PII_LICENSE && l.strength == LABEL_WEAK && vins {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // the document of a traveler, and the license of a driver
+        let text: str = x.phrases[l.phrase.to_u64()].text.clone()
+        if travels && l.kind == LABEL_OTHER && text == "document no" {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PASSPORT, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        if drives && !vins && l.kind == PII_LICENSE && phrase_is_one_of(text, ["license no", "licence no", "lic no", "license", "licence", "lic"]) {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_DRIVER, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        if schools && (l.kind == PII_NAME) && (text.contains("student") || text.contains("child") || text.contains("pupil") || text.contains("camper")) {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_MINOR, strength: l.strength, phrase: l.phrase }
         }
         // what a policy is depends on who speaks of it
         if l.kind == PII_ACCOUNT && subjects.1 && x.phrases[l.phrase.to_u64()].text.starts_with("policy") {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: l.strength, phrase: l.phrase }
         }
     }
-    PiiSheet { t, tokens, labels, rows, steps, personal, subjects, vehicles }
+    PiiSheet { t, tokens, labels, rows, steps, personal, subjects, vehicles, streets, accounts: count_word(tokens, "account") >= 3 }
+}
+
+priv fn count_word(tokens: Vec<PiiToken>, word: str) -> u64 {
+    let h = word_hash(word)
+    let n: u64 = 0
+    for t in tokens {
+        n += if t.hash == h { 1 } else { 0 }
+    }
+    n
+}
+
+/// Whether a page has one of these words.
+priv fn says_one_of(tokens: Vec<PiiToken>, words: [str]) -> bool {
+    let list: Vec<u64> = []
+    for w in words {
+        list.push(word_hash(w))
+    }
+    for t in tokens {
+        for h in list {
+            if t.hash == h {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// The first word that begins at a place or after it.
@@ -496,7 +544,8 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         if end == 0 {
             return .None
         }
-        if t.has_dots(at, end) {
+        // three figures of a table, "773 478 255", are no number of a person
+        if t.has_dots(at, end) || !is_letter(t.byte_at(end - 1)) && std.bytes.find_byte(t.norm.view_of(), at, end, ' ') < end {
             return .None
         }
         let p = t.packed(at, end)
@@ -511,6 +560,16 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         return .None
     }
     if kind == PII_VIN {
+        // by groups, "1HG CM826 33A00435"
+        let i = at
+        let count: u64 = 0
+        while count < 17 && (is_letter_or_digit(t.byte_at(i)) || t.byte_at(i) == ' ' || t.byte_at(i) == '-') && i < at + 24 {
+            count += if is_letter_or_digit(t.norm[i]) { 1 } else { 0 }
+            i += 1
+        }
+        if count == 17 && t.clear_after(i) && vin_check(t.packed(at, i).view_of()).1 {
+            return hit(at, i, kind, SURE_HIGH, HOW_CHECK)
+        }
         let end = t.id_end(at, IdForm { least: 11, most: 17, digits: 4 })
         if end == 0 {
             return .None
@@ -579,7 +638,15 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     // numbers of which each office has its own form
     let form = if kind == PII_ACCOUNT { IdForm { least: 5, most: 34, digits: 4 } } else if kind == PII_MEDICAID { IdForm { least: 6, most: 20, digits: 5 } } else if kind == PII_HEALTH_PLAN { IdForm { least: 5, most: 25, digits: 3 } } else if kind == PII_MRN { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_LICENSE { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_DRIVER { IdForm { least: 5, most: 20, digits: 3 } } else if kind == PII_PASSPORT { IdForm { least: 6, most: 9, digits: 6 } } else if kind == PII_VISA { IdForm { least: 8, most: 12, digits: 6 } } else if kind == PII_DEVICE { IdForm { least: 5, most: 60, digits: 3 } } else { return .None }
     let end = t.id_end(at, form)
+    // "License No. | NPI 1234567893" is a row of heads and values
+    if s.begins_label(s.token_at(at)) {
+        return .None
+    }
     if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) {
+        return .None
+    }
+    // SN 1997ck is a star
+    if kind == PII_DEVICE && l.strength == LABEL_WEAK && (end - at < 6 || t.norm[end - 1] >= 'a') {
         return .None
     }
     // "ID" says little where nobody speaks of health
@@ -636,7 +703,8 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
             return .None
         }
     } else if !(way.colon || way.cell || way.line) && !named {
-        if l.strength == LABEL_WEAK {
+        // "Borrower Jane Roe" at the start of a line
+        if l.strength == LABEL_WEAK || s.t.boxes.len() > 0 && s.t.runs[s.t.run_at(l.from.to_u64())].from != l.from {
             return .None
         }
     }
@@ -928,6 +996,10 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
             }
             if long == 10 && subjects.1 && t.clear_after(to) && first <= '2' && is_npi(t.figures(from, to).view_of()) {
                 s.shape(mut hits, from, to, PII_NPI, SURE_MEDIUM, HOW_CHECK)
+            }
+            // "# 17063482529" on a page of accounts
+            if long >= 9 && long <= 16 && s.accounts && t.clear_after(to) && from >= 2 && (before == '#' || before == ' ' && t.norm[from - 2] == '#') {
+                s.shape(mut hits, from, to, PII_ACCOUNT, SURE_MEDIUM, HOW_FORM)
             }
             if long <= 3 && long >= 2 {
                 let years: u64 = 0

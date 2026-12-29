@@ -45,8 +45,9 @@ pub struct Carried {
     heads: std.SecureMap<u64, u32> = carry_map()
     next_head: Vec<u32> = []
     known: std.SecureMap<u64, u32> = carry_map()
-    /// Words that the file writes in small letters somewhere: they are words of its language.
+    /// How often the file writes a word in small letters, and how often with a capital.
     lower: std.SecureMap<u64, u32> = carry_map()
+    upper: std.SecureMap<u64, u32> = carry_map()
     steps: u64 = CARRY_STEPS
 }
 
@@ -167,17 +168,30 @@ pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
         let before = if w.from > 0 { s.t.norm[w.from.to_u64() - 1] } else { ' ' }
         let after = s.t.byte_at(w.to.to_u64())
         let apart = (before <= ' ' || before == '(' || before == '"') && (after <= ' ' || after == ',' || after == ';' || after == ')' || (after == '.' || after == ':') && s.t.byte_at(w.to.to_u64() + 1) <= ' ')
-        if apart && w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && w.to - w.from > 2 && c.lower.len() < MOST_WORDS && !c.lower.contains(w.hash) {
-            c.lower.insert(w.hash, 1)
+        if !apart || w.form & TOKEN_DIGITS != 0 || w.to - w.from <= 2 || c.lower.len() + c.upper.len() >= MOST_WORDS {
+            continue
+        }
+        if w.form & TOKEN_CAPITAL == 0 {
+            let n = carried_at(c.lower, w.hash)
+            c.lower.insert(w.hash, n + 1)
+        } else {
+            let n = carried_at(c.upper, w.hash)
+            c.upper.insert(w.hash, n + 1)
         }
     }
+}
+
+/// Whether a word is one of the language of the file: it stands there in small letters, and not only for once among many capitals.
+priv fn Carried.is_common(c: Carried, h: u64) -> bool {
+    let small = carried_at(c.lower, h)
+    small > 0 && 3 * small.to_u64() >= carried_at(c.upper, h).to_u64()
 }
 
 /// Whether all long words of a name are words of the language of the file, so that it is a title or a thing.
 priv fn Carried.is_plain(c: Carried, x: PiiLexicon, s: PiiSheet, k: u64, last: u64) -> bool {
     for j in k..last + 1 {
         let w = s.tokens[j]
-        if w.to - w.from > 2 && !c.lower.contains(w.hash) && !x.particles.contains(w.hash) || x.first_name(w.hash) == 2 {
+        if w.to - w.from > 2 && !c.is_common(w.hash) && !x.particles.contains(w.hash) || x.first_name(w.hash) == 2 {
             return false
         }
     }
@@ -452,7 +466,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
     let relative = false
     if matched == 0 && capital && k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tokens[k - 1].to.to_u64()] == ' ' {
         let p = s.tokens[k - 1]
-        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || name.clear && !c.lower.contains(p.hash) && !c.lower.contains(name.surname.hash)) {
+        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || name.clear && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
             relative = true
             from = k - 1
         }
@@ -468,7 +482,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
         SURE_MEDIUM
     } else {
         let next = last + 1 < n && s.gap(last) == 0 && (x.streets.lookup(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
-        if next || !name.clear || c.lower.contains(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+        if next || !name.clear || c.is_common(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
     }
     .Some(PiiHit { from: s.tokens[from].from, to: s.tokens[to].to, kind: name.kind, sure, how: HOW_SAME, phrase: NO_PHRASE })
 }

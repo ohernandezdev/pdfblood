@@ -7,6 +7,7 @@ const STREET_NAME_WORDS: u64 = 5
 const CITY_WORDS: u64 = 4
 
 const UNIT_WORDS: [str; 14] = ["apt", "apartment", "suite", "ste", "unit", "no", "floor", "fl", "room", "rm", "bldg", "building", "lot", "trlr"]
+const CALLE_WORDS: [str; 8] = ["calle", "avenida", "camino", "paseo", "via", "calzada", "callejon", "vereda"]
 const COMPASS_WORDS: [str; 16] = ["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]
 const COURT_WORDS: [str; 11] = ["supreme", "circuit", "district", "superior", "municipal", "county", "high", "federal", "appeals", "probate", "juvenile"]
 /// Labels for a part of an address that is no street.
@@ -109,6 +110,24 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
         last += 1
     }
     .Some((s.unit(last), hit.1))
+}
+
+/// "9273 Calle Del Sol": the last word of a street whose kind stands first, in the Spanish way.
+priv fn PiiSheet.calle(s: PiiSheet, k: u64) -> Option<u64> {
+    let n = s.tokens.len()
+    let w = s.tokens[k]
+    if w.form & TOKEN_LETTERS != 0 || w.to - w.from > 6 || k + 2 >= n || s.gap(k) != 0 || !is_one_of(s.tokens[k + 1].hash, CALLE_WORDS) || s.tokens[k + 1].form & TOKEN_CAPITAL == 0 {
+        return .None
+    }
+    let j = k + 2
+    while j < n && j < k + 6 && s.gap(j - 1) == 0 && s.tokens[j].form & TOKEN_DIGITS == 0 && s.t.byte_at(s.tokens[j - 1].to.to_u64()) != ',' && !is_one_of(s.tokens[j].hash, UNIT_WORDS) {
+        // "de" and "la" are small in many of them
+        if s.tokens[j].form & TOKEN_CAPITAL == 0 && !is_one_of(s.tokens[j].hash, ["de", "del", "la", "las", "los", "el", "y"]) {
+            break
+        }
+        j += 1
+    }
+    if j > k + 2 { .Some(s.unit(j - 1)) } else { .None }
 }
 
 /// Past the flat, floor or suite after a street.
@@ -227,6 +246,8 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             if s.street(x, k) is .Some(street) {
                 end = .Some(street.0)
                 sure = if street.1 { SURE_MEDIUM } else { SURE_LOW }
+            } else if s.calle(k) is .Some(last) {
+                end = .Some(last)
             }
         } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tokens[k + 1].form & TOKEN_DIGITS != 0 && s.gap(k) <= 1 {
             // P.O. Box 12, Post Office Box 12
@@ -273,6 +294,20 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
 /// What stands after a label for an address, a city, a county or a ZIP code: the last word of it.
 pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -> Option<u64> {
     let part = phrase_is_one_of(phrase, PLACE_PHRASES)
+    // the number of a flat in a box of its own
+    if phrase.starts_with("apt") || phrase.starts_with("unit no") || phrase.starts_with("suite") {
+        let own = s.t.runs[s.t.run_at(s.tokens[k].from.to_u64())]
+        if !s.personal || own.to - s.tokens[k].from > 14 {
+            return .None
+        }
+        let j = k
+        let digits = s.tokens[k].form & TOKEN_DIGITS != 0
+        while j + 1 < s.tokens.len() && s.tokens[j + 1].to <= own.to {
+            j += 1
+            digits = digits || s.tokens[j].form & TOKEN_DIGITS != 0
+        }
+        return if digits { .Some(j) } else { .None }
+    }
     let n = s.tokens.len()
     let w = s.tokens[k]
     if w.form & TOKEN_DIGITS != 0 {
@@ -284,6 +319,8 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -
         }
         let last = if s.street(x, k) is .Some(street) {
             street.0
+        } else if s.calle(k) is .Some(own) {
+            own
         } else {
             // "2018 Toyota" under a ZIP code, "14c" the number of a box
             if part || w.form & TOKEN_LETTERS != 0 && s.t.norm[w.to.to_u64() - 1] >= 'a' {
@@ -321,11 +358,11 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str) -
     }
     // a city by itself, on a page that is about a person: all of its cell
     let codes = phrase.starts_with("zip") || phrase.starts_with("postal") || phrase == "county" || phrase == "precinct" || phrase == "state"
-    if phrase == "state" && s.personal && s.t.boxes.len() > 0 {
+    if phrase == "state" && s.personal && s.streets && s.t.boxes.len() > 0 {
         let own = s.t.runs[s.t.run_at(w.from.to_u64())]
         return if s.state(x, k) is .Some(last) && s.tokens[last].to == own.to && own.to - w.from <= 14 { .Some(last) } else { .None }
     }
-    if part && !codes && s.personal {
+    if part && !codes && s.personal && s.streets {
         let end = s.t.runs[s.t.run_at(w.from.to_u64())].to
         let j = k
         while j < n && s.tokens[j].to <= end {
