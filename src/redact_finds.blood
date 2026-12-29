@@ -41,9 +41,10 @@ priv fn text_by_path(mut doc: Document, object: u32, path: str) -> Option<str> {
     if doc.objs.kind(h) == .Text { .Some(whole_text(doc.objs.bytes(h))) } else if doc.objs.kind(h) == .Stream { .Some(written_value(mut doc, h)) } else { .None }
 }
 
-/// Numbers and addresses that mean one person wherever they stand, and names; a date or an age means nothing by itself.
+/// Numbers and addresses that mean one person wherever they stand, names, and birth dates; another date or an age means nothing
+/// by itself. Without `all`, for finds that the user chose, only numbers and names go where no find says it.
 @inline(never)
-priv fn goes_everywhere(kind: u8, value: str) -> bool {
+priv fn goes_everywhere(kind: u8, value: str, all: bool) -> bool {
     let known: u64 = 0
     let blanks = false
     for b in std.bytes.of_str(value) {
@@ -53,7 +54,7 @@ priv fn goes_everywhere(kind: u8, value: str) -> bool {
     if kind == PII_NAME || kind == PII_MINOR {
         return blanks && known >= 6
     }
-    known >= 6 && (kind <= PII_DEVICE || kind == PII_PHONE || kind == PII_FAX || kind == PII_EMAIL || kind == PII_MAC)
+    known >= 6 && (kind <= PII_DEVICE || kind == PII_PHONE || kind == PII_FAX || kind == PII_EMAIL || kind == PII_MAC || all && (kind == PII_BIRTH || kind == PII_ADDRESS || kind == PII_URL || kind == PII_IP))
 }
 
 @inline(never)
@@ -73,11 +74,28 @@ priv fn text_in_boxes(page: PageContent, boxes: Vec<Box4>) -> str {
     std.text.from_utf8_lossy(out.view_of()).trim().clone()
 }
 
+/// A number for the letters and figures of a text, whatever stands between them.
+priv fn letters_key(text: str) -> u64 {
+    let l = Letters {}
+    l.add(std.bytes.of_str(text).view_of(), 0)
+    let key: u64 = 17
+    for c in l.codes {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key
+}
+
 /// Adds the finds to what is removed. `word` stands in every mark, when the user gave one. `removed` gets the values that the
 /// proof looks for.
-pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut what: Removal) fails { PdfError } {
+/// `doubtful` are places that stay: a value that stands in one of them goes only where a find says. `all` is false for finds
+/// that the user chose.
+pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, doubtful: Vec<Finding>, all: bool, word: str, mut wanted: Wanted, mut removed: Vec<str>, mut what: Removal) fails { PdfError } {
     let store = FontStore.new()
     let read: Option<(u64, PageContent)> = .None
+    let stays: Map<u64, bool> = []
+    for d in doubtful {
+        stays.insert(letters_key(d.value), true)
+    }
     for f in list {
         let label: str = if word.len() > 0 { "[$word]" } else if f.kind == PII_TEXT { "[REDACTED]" } else { "[${kind_mark(f.kind)}]" }
         // of a child the initials stay, where the rule wants that
@@ -132,7 +150,7 @@ pub fn take_finds(mut doc: Document, tree: PageTree, list: Vec<Finding>, word: s
                 }
             }
         }
-        if value.len() > 0 && goes_everywhere(f.kind, value) {
+        if value.len() > 0 && goes_everywhere(f.kind, value, all) && !stays.contains(letters_key(value)) {
             let keep: u64 = 0
             if f.rest.len() > 0 && !initials && value.ends_with(f.rest) {
                 for b in std.bytes.of_str(f.rest) {

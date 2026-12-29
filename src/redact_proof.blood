@@ -113,9 +113,10 @@ priv fn is_syntax(d: [u8], from: u64, len: u64) -> bool {
     is_listed(d[at..end], "endobj stream endstream trailer startxref")
 }
 
-/// `syntax` says that names and words of PDF stand in the data, `drawn` that it is content whose letters are read with the pages.
+/// `syntax` says that names and words of PDF stand in the data, `drawn` that it is content whose letters are read with the pages,
+/// `raw` that it is no text: what stands beside the letters is no part of their word then.
 @inline(never)
-priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool) -> bool {
+priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool, raw: bool) -> bool {
     if s.patterns.len() == 0 || d.len() < 6 {
         return false
     }
@@ -150,7 +151,7 @@ priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool) -> b
             if s.counting[index.to_u64()] && goes_on_counting(d, from, p.len(), step.to_u64(), if unit == UNIT_WIDE { 1 } else { 0 }) {
                 continue
             }
-            if letter_at(p, 0, unit) && letter_at(d, from.to_i64() - step, unit) || letter_at(p, p.len().to_i64() - step, unit) && letter_at(d, (from + p.len()).to_i64(), unit) {
+            if !(raw && s.strong[index.to_u64()]) && (letter_at(p, 0, unit) && letter_at(d, from.to_i64() - step, unit) || letter_at(p, p.len().to_i64() - step, unit) && letter_at(d, (from + p.len()).to_i64(), unit)) {
                 continue
             }
             if !(syntax && is_syntax(d, from, p.len())) && !(is_digit(p[0]) && from > 0 && more_figures(d, from - 1)) && !(is_digit(p[p.len() - 1]) && more_figures(d, from + p.len())) {
@@ -211,7 +212,14 @@ priv fn ByteSearch.add_text(mut s: ByteSearch, text: str) {
             wide_back.push((v >> 8).to_u8())
         }
     }
-    let strong = plain.len() > 0 && (is_digit(plain[0]) || text.contains(" "))
+    let parted = for b in plain {
+        if b < 0x80 && !is_letter_or_digit(b) {
+            break true
+        }
+    } else {
+        false
+    }
+    let strong = plain.len() > 0 && (is_digit(plain[0]) || parted)
     let forms: Vec<(Vec<u8>, u8)> = [(plain.view_of().to_vec(), UNIT_BYTE), (wide, UNIT_WIDE), (wide_back, UNIT_WIDE_BACK)]
     if fits {
         forms.push((latin, UNIT_BYTE))
@@ -332,8 +340,10 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
             words.push(word)
         }
         p.bytes.add_text(letters)
-        if !counts_up(std.bytes.of_str(letters).view_of(), 0, 1) {
+        if !counts_up(std.bytes.of_str(text).view_of(), 0, 1) {
             p.uncounted.add_text(text)
+        }
+        if !counts_up(std.bytes.of_str(letters).view_of(), 0, 1) {
             p.uncounted.add_text(letters)
         }
         if words.len() > 1 {
@@ -414,7 +424,7 @@ priv fn ProofTexts.says(t: ProofTexts, bytes: [u8]) -> bool {
     if bytes.len() == 0 || bytes.len() < t.least {
         return false
     }
-    if t.bytes.finds(bytes, false, false) || t.whole.is_in(bytes) {
+    if t.bytes.finds(bytes, false, false, false) || t.whole.is_in(bytes) {
         return true
     }
     let text = whole_text(bytes)
@@ -507,7 +517,7 @@ priv fn SyntaxReader.let_go(mut s: SyntaxReader, t: ProofTexts) {
 
 /// A line of content ends. `singly` says that its letters are not read with a page, so that single words count too.
 priv fn SyntaxReader.end_line(mut s: SyntaxReader, t: ProofTexts, singly: bool) {
-    if s.line.len() > 0 && s.found.len() == 0 && (t.bytes.finds(s.line.view_of(), false, true) || singly && t.says(s.line.view_of())) {
+    if s.line.len() > 0 && s.found.len() == 0 && (t.bytes.finds(s.line.view_of(), false, true, false) || singly && t.says(s.line.view_of())) {
         s.found = "content"
     }
     s.line.clear()
@@ -589,7 +599,8 @@ priv fn ProofTexts.read_syntax(t: ProofTexts, d: [u8], singly: bool) -> str {
             i = std.num.max(end, i + 1)
         } else if is_delimiter(c) {
             s.let_go(t)
-            i += 1
+            // the second half of `<<` begins no string
+            i += if c == '<' { 2 } else { 1 }
         } else {
             let end = std.num.max(keyword_end(d, i), i + 1)
             let word: [u8] = d[i..end]
@@ -703,7 +714,7 @@ priv fn not_searched() -> PdfError {
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
-    if texts.bytes.finds(data.view_of(), true, false) {
+    if texts.bytes.finds(data.view_of(), true, false, false) {
         out.found.push("the bytes of the file")
     }
     let doc = Document.empty()
@@ -828,13 +839,13 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
 priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool) -> Option<str> {
     if !is_written(d) {
         let font = is_font_data(d)
-        return if (if font { t.uncounted.finds(d, false, false) } else { t.bytes.finds(d, false, false) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) { .Some("a stream of the file") } else { .None }
+        return if (if font { t.uncounted.finds(d, false, false, true) } else { t.bytes.finds(d, false, false, true) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) { .Some("a stream of the file") } else { .None }
     }
     let said = t.read_syntax(d, !read_there)
     if said.len() > 0 {
         return .Some(said)
     }
-    if t.bytes.finds(d, true, true) {
+    if t.bytes.finds(d, true, true, false) {
         return .Some("a stream of the file")
     }
     // content that brings its own fonts is read by itself, wherever it is used

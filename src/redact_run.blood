@@ -156,6 +156,11 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
     }
     let search = query.clone()
+    if !what.personal {
+        search.types = Vec.filled(PII_KINDS, false)
+    }
+    let least = search.least
+    search.least = SURE_LOW
     let finds: Vec<Finding> = []
     let kinds: Vec<u64> = Vec.filled(PII_KINDS, 0u64)
     let spread: Vec<bool> = Vec.filled(wanted.texts.len(), false)
@@ -168,14 +173,27 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if !what.personal && wanted.texts.len() > 0 {
         find_over_notes(mut doc, tree, wanted, mut removal, mut spread)
     }
-    if what.personal {
+    // places of what goes that are left, as they may mean something else
+    let doubtful: Vec<Finding> = []
+    if what.personal || what.everywhere {
         let every: Vec<u64> = []
         for i in 0..count {
             every.push(i)
         }
         let found = find_personal(mut doc, tree, every, search)
-        unsure = found.unsure
         for f in found.list {
+            if f.sure < least && !(what.everywhere && f.repeats) {
+                if f.repeats {
+                    doubtful.push(f.clone())
+                } else {
+                    unsure += 1
+                }
+                continue
+            }
+            if !what.personal && !f.repeats {
+                // the texts themselves are found without this
+                continue
+            }
             // a text can be spread over several fields, each of which is written by itself
             if f.kind == PII_TEXT {
                 let l = Letters {}
@@ -195,7 +213,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for f in finds {
         kinds[f.kind.to_u64()] += 1
     }
-    take_finds(mut doc, tree, finds, what.word, mut wanted, mut removed, mut removal)?
+    take_finds(mut doc, tree, finds, doubtful, given is .None, what.word, mut wanted, mut removed, mut removal)?
     for k in same.texts.len()..removed.len() {
         let _ = same.add(std.bytes.of_str(removed[k]).view_of(), "", 0)
     }
@@ -261,6 +279,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for k in 0..turned.len() {
         spread[turned[k]] = spread[turned[k]] || spread[given_texts + k] || given_texts + k < maker.hits.len() && maker.hits[given_texts + k] > 0
     }
+    r.tell_doubtful(doubtful)
     if doc.is_encrypted() {
         r.tell("note", "", "the file is encrypted; the output is not")
     }
@@ -327,6 +346,45 @@ priv fn RedactOutcome.tell_count(mut r: RedactOutcome, kind: str, code: str, n: 
     let text = counted(n, one, many)
     text.push(after)
     r.tell(kind, code, text)
+}
+
+/// Says where what was removed still stands, by kinds, and how it goes from there too.
+@inline(never)
+priv fn RedactOutcome.tell_doubtful(mut r: RedactOutcome, list: Vec<Finding>) {
+    if list.len() == 0 {
+        return
+    }
+    let words: str = ""
+    for k in 0..PII_KINDS + 1 {
+        let n: u64 = 0
+        for f in list {
+            n += if f.kind.to_u64() == k { 1 } else { 0 }
+        }
+        if n > 0 {
+            words.push(if words.len() > 0 { ", " } else { "" })
+            words.push("$n ")
+            words.push(kind_name(k.to_u8()))
+        }
+    }
+    let pages: Vec<u64> = []
+    for f in list {
+        if f.page != NO_PAGE && !pages.contains(f.page + 1) {
+            pages.push(f.page + 1)
+        }
+    }
+    let order = sorted_order(pages.len()) { a, b => pages[a] > pages[b] }
+    let sorted: Vec<u64> = []
+    for i in order {
+        sorted.push(pages[i])
+    }
+    let tail: str = " left with what was removed, as it may mean something else there: "
+    tail.push(words)
+    if sorted.len() > 0 {
+        tail.push(", on ")
+        tail.push(page_words(sorted.view_of()))
+    }
+    tail.push("; --everywhere removes it there too")
+    r.tell_count("warning", "", list.len(), "place is", "places are", tail)
 }
 
 @inline(never)

@@ -35,6 +35,9 @@ $CAP python3 -I tools/pii_make.py --documents 150 --least 0.94
 $CAP python3 -I tools/pii_fuzz.py --cases 1500
 $CAP python3 -I tools/redact_test.py
 $CAP python3 -I tools/redact_fuzz.py --cases 1500
+$CAP blood build pdfblood.redactprobe.main -o build/redact_proof
+$CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 4000
+$CAP python3 -I tools/redact_proof_test.py build/redact_proof --cases 1500 --redact ./pdfblood
 $CAP python3 -I tools/readme_test.py
 scripts/check_python.sh
 $CAP python3 -I tools/hostile.py --mutants 2

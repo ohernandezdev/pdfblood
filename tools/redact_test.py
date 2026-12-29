@@ -260,12 +260,16 @@ def everywhere(name, number):
         f"BT /H 12 Tf 72 380 Td ({number[:6]}) Tj 0 -14 Td ({number[6:]} too) Tj ET\n"
         f"BT /H 12 Tf 72 340 Td ({' '.join(number)} apart) Tj ET\n"
         f"BT /H 12 Tf 72 320 Td ({name.upper()} IN CAPITALS) Tj ET\n"
-        f"BT /H 12 Tf 72 300 Td (Twice {name} there) Tj ET BT /H 12 Tf 72.3 300 Td (Twice {name} there) Tj ET\n",
+        f"BT /H 12 Tf 72 300 Td (Twice {name} there) Tj ET BT /H 12 Tf 72.3 300 Td (Twice {name} there) Tj ET\n"
+        f"BT /{under} 12 Tf 72 280 Td (In a hand) Tj ET\n",
+        fonts="/" + under + " {hand}",
         more=f"/Annots[{{note}}{{pop}}{{link}}{{jump}}{{field1}}{{field2}}{{file}}{{mark}}{{sign}}]/PieceInfo<</App<</Private({name})>>>>/Metadata {{xmp}}/Thumb {{thumb}}/AA<</O<</S/JavaScript/JS(alert\\('{name}'\\))>>>>/Tabs/S/StructParents 0/{under} 1",
         catalog=f"/Outlines {{marks}}/Names<</Dests<</Names[({name}) [{{page}}/Fit]]>>/EmbeddedFiles<</Names[({name}.txt) {{spec}}]>>/JavaScript<</Names[(x) <</S/JavaScript/JS(var who='{name}')>>]>>>>/AcroForm {{form}}/Metadata {{xmp}}"
                 f"/StructTreeRoot {{tags}}/MarkInfo<</Marked true>>/PageLabels<</Nums[0 <</P({name} )/S/D>>]>>/OCProperties<</OCGs[{{layer}}]/D<</OFF[{{layer}}]/Order[({name}) {{layer}}]>>>>"
                 f"/OutputIntents[<</Type/OutputIntent/S/GTS_PDFA1/OutputConditionIdentifier({name})/Info({name})/DestOutputProfile {{icc}}>>]/Lang(en-US)/URI<</Base(http://x.org/{under})>>",
         resources="/XObject<</Fm {fm}/Im {im}>>/Pattern<</Pt {pt}>>/ExtGState<</Gs {gs}>>/Properties<</L {layer}>>/ColorSpace<</Cs [/Separation/Ink#20" + under + "/DeviceGray {fn}]>>")
+    m.add("hand", f"<</Type/Font/Subtype/TrueType/BaseFont/{name.replace(' ', '')}-Bold/Encoding/WinAnsiEncoding/FontDescriptor {{handdesc}}/FirstChar 32/LastChar 122/Widths[{'500 ' * 91}]>>")
+    m.add("handdesc", f"<</Type/FontDescriptor/FontName/{name.replace(' ', '')}-Bold/FontFamily({name})/Flags 32/FontBBox[0 -200 900 800]/Ascent 800/Descent -200/CapHeight 700/StemV 80/ItalicAngle 0>>")
     m.add("fn", "<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>")
     m.add("layer", f"<</Type/OCG/Name({name} layer)/Usage<</CreatorInfo<</Creator({name})>>>>>>")
     m.add("fm", f"<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<</Font<</H {{helv}}>>>>/LastModified(D:20200101)/PieceInfo<</X<</Private({number})>>>>>>", f"BT /H 12 Tf 72 600 Td (Form {name} there) Tj ET".encode())
@@ -577,6 +581,50 @@ def test_table():
         redact("table, right", "right.pdf", "right.out.pdf", "--text", amounts[0], "--text", amounts[1])
         made.append((WORK / "right.out.pdf").read_bytes())
     check("table: twins at the right edge", made[0] == made[1])
+
+
+def test_signs():
+    """Signs that touch a value go with it: they would tell its form. Those around a word that has none of them stay."""
+    for value, shown, left in (("(212) 555-0147", "(212) 555-0147", ""), ("212-555-0147", "(212) 555-0147", ""), ("+1 212 555 0147", "+1 212 555 0147", ""), ("$1,250.00", "$1,250.00", ""),
+                               ("Roe, Jane Q.", "Roe, Jane Q.", ""), ("Jane Roe (deceased)", "Jane Roe (deceased)", ""), ("Jane Roe", "(Jane Roe)", "()"), ("Jane Roe", "Jane Roe.", "."), ("#A-4471", "#A-4471", "")):
+        m = page_doc(f"BT /H 12 Tf 72 700 Td (Call: ) Tj ({shown.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}) Tj ( today) Tj ET", catalog="/Outlines {marks}")
+        m.add("marks", "<</Type/Outlines/First {mark}/Last {mark}/Count 1>>").add("mark", f"<</Title({'Call ' + shown.replace('(', chr(92) + '(').replace(')', chr(92) + ')')} now)/Parent {{marks}}/Dest[{{page}}/Fit]>>")
+        m.write("signs.pdf")
+        redact(f"signs {value}", "signs.pdf", "signs.out.pdf", "--text", value)
+        text = "".join(run("text", "signs.out.pdf").stdout.decode().split())
+        check(f"signs {value} in {shown}", text == f"Call:{left}today", text)
+        check(f"signs {value} in a bookmark", f"(call {left[:1]}[redacted]{left[1:] if len(left) > 1 else left if left == '.' else ''} now)".replace(".[", "[").encode() in bytes_of("signs.out.pdf").replace(b"\\", b""), bytes_of("signs.out.pdf")[:1200])
+    page_doc("BT /H 12 Tf 72 700 Td (Soc. Sec. #) Tj 0 -20 Td (123-45-6789) Tj ET").write("label.pdf")
+    redact("signs: a label", "label.pdf", "label.out.pdf", "--text", A[1])
+    check("signs: that of a label stays", "Soc. Sec. #" in run("text", "label.out.pdf").stdout.decode())
+
+
+def test_dates():
+    """What was judged personal once goes from everywhere, in any spelling; where it may be something else that is said, and an option takes it."""
+    lines = ["Date of birth: 04/07/1981", "The card says 04/07/1981.", "It was on April 7, 1981 then", "Statement date: 04/07/1981", "Account number: 63462151699", "Paid from 63462151699 in March"]
+    page_doc("\n".join(f"BT /H 12 Tf 72 {740 - 20 * i} Td ({x}) Tj ET" for i, x in enumerate(lines))).write("dates.pdf")
+    r = redact("dates", "dates.pdf", "dates.out.pdf", "--types", "birth_date,account")
+    text = run("text", "dates.out.pdf").stdout.decode()
+    check("dates", text.count("1981") == 1 and "Statement date: 04/07/1981" in text and "63462151699" not in text, text)
+    check("dates: what is left is said", b"1 birth_date, on page 1; --everywhere" in r.stderr, r.stderr)
+    r = redact("dates everywhere", "dates.pdf", "dates.out.pdf", "--types", "birth_date", "--everywhere")
+    check("dates everywhere", "1981" not in run("text", "dates.out.pdf").stdout.decode() and b"--everywhere" not in r.stderr, r.stderr)
+    page_doc("BT /H 12 Tf 72 700 Td (Patient: Jane Roethlow) Tj 0 -20 Td (Roethlow came late) Tj ET").write("alone.pdf")
+    redact("a surname alone", "alone.pdf", "alone.out.pdf", "--text", "Jane Roethlow", "--everywhere")
+    check("a surname alone", "Roethlow" not in run("text", "alone.out.pdf").stdout.decode())
+    r = run("redact", "alone.pdf", "--area", "1:1,1,9,9", "--everywhere", "-o", "x.pdf")
+    check("everywhere without a value", r.returncode == 2, r.stderr)
+
+
+def test_long():
+    """A text of any length comes along whole, and what stands far in it goes."""
+    long = "Lorem ipsum dolor sit. " * 700
+    m = page_doc("", more="/Annots[{a}]", catalog="/AcroForm<</Fields[{a}]/DA(/H 0 Tf)/DR<</Font<</H {helv}>>>>>>")
+    m.add("a", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/F 2/V({long}{A[0]} at the end)/Rect[72 200 272 220]>>")
+    m.write("long.pdf")
+    redact("long", "long.pdf", "long.out.pdf", "--text", A[0])
+    data = bytes_of("long.out.pdf")
+    check("long", data.count(b"lorem ipsum") >= 700 and b"at the end" in data and b"jane" not in data, len(data))
 
 
 def test_mirrored():
