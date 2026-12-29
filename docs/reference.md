@@ -575,7 +575,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
 | `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
-| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
+| `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
 | `--under-boxes` | all that lies under filled boxes that somebody drew over text or pictures: for files that were blacked out by drawing |
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |

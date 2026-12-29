@@ -601,6 +601,14 @@ def test_numbered_lines():
     check("numbered lines", not re.search("Jane|Roe|123|6789", left) and all(re.search(rf"(?m)^\s*{n}\b", left) for n in (7, 8, 9, 10)), left)
 
 
+def test_no_finds():
+    """Notes without a drawing: nothing is said of finds when no list of them was given."""
+    m = page_doc("BT /H 12 Tf 72 700 Td (seen) Tj ET", more="/Annots[{n}]")
+    m.add("n", f"<</Type/Annot/Subtype/FreeText/Rect[72 500 300 520]/DA(/Helv 12 Tf)/Contents({A[0]})>>").write("nofinds.pdf")
+    r = redact("no finds", "nofinds.pdf", "nofinds.out.pdf", "--text", A[0])
+    check("no finds", b"finds" not in r.stderr and b"jane" not in bytes_of("nofinds.out.pdf"), r.stderr)
+
+
 def test_running_text():
     """That lines of a paragraph still end where they did is said; in a list it is not."""
     words = "was seen on Monday by the doctor on duty who wrote a long letter about it"
