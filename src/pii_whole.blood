@@ -14,7 +14,7 @@ const BESIDE_PART: u8 = 2
 priv struct FoundName {
     first: u64
     last: u64
-    /// It has a first name, and it has two words that are no initials.
+    /// It has a first name, and it has two words, of which one can be an initial.
     given: bool
     full: bool
 }
@@ -22,14 +22,16 @@ priv struct FoundName {
 priv fn PiiSheet.found_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> FoundName {
     let given = false
     let long: u64 = 0
+    let short = false
     for k in first..last + 1 {
         let w = s.tok(k)
         if w.to - w.from > 1 && !x.has(T_PARTICLE, w.hash) && !x.has(T_ENDING, w.hash) {
             long += if k > first && s.is_hyphen(k - 1) { 0 } else { 1 }
             given = given || is_given(w.hash)
         }
+        short = short || w.to - w.from == 1
     }
-    FoundName { first, last, given, full: long >= 2 }
+    FoundName { first, last, given, full: long >= 2 || long == 1 && short }
 }
 
 /// Whether word `k` is one of a label or of a head.
@@ -60,7 +62,7 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     }
     let long = w.to - w.from
     // "de la Cruz Ramon", but not "the son of Maria Roe" in Spanish
-    if left && !comma && x.has(T_PARTICLE, w.hash) && s.is_particle(x, k) && x.first_name(s.tok(n.first).hash) != 2 {
+    if left && !comma && x.has(T_PARTICLE, w.hash) && s.is_particle(x, k) && x.first_name(s.tok(n.first).hash) != 2 && s.tok(n.first).to - s.tok(n.first).from > 1 {
         return if w.form & TOKEN_CAPITAL != 0 || k == 0 || !(s.gap(k - 1) == 0) || s.tok(k - 1).form & TOKEN_CAPITAL != 0 || s.tok(k - 1).to - s.tok(k - 1).from <= 2 { BESIDE_PART } else { BESIDE_MAYBE }
     }
     if w.form & TOKEN_CAPITAL == 0 {
@@ -73,6 +75,10 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
         return BESIDE_NOTHING
     }
     if long == 1 {
+        // "S. M. Lucas, A. Roe" are two
+        if comma && (left || n.full) {
+            return BESIDE_NOTHING
+        }
         // "Roe J.", "J. Roe", and an initial that ends its cell
         let dot = s.t.byte_at(w.to.to_u64()) == '.'
         return if dot || !left && !comma && s.t.byte_at(w.to.to_u64()) < ' ' && !s.t.is_wide(from) { BESIDE_PART } else { BESIDE_NOTHING }
