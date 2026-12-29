@@ -21,6 +21,8 @@ pub struct TextLetters {
     alike: bool = false
     /// The last one is of a script that puts no blanks between words.
     dense: bool = false
+    /// They follow the text and not the page: behind the last line of a column comes the first one of the next.
+    flows: bool = false
 }
 
 /// A capital, or a letter of a script that has none.
@@ -954,6 +956,8 @@ pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
 pub struct PageOrders {
     /// Characters, with `NEXT_PIECE` where the reading starts anew.
     lists: Vec<Vec<u32>> = []
+    /// From this one on the lists follow the text: without notes, heads of another size and numbers, and from column to column.
+    flows: u64 = 0xffffffff
     /// The letters of each, once they are read.
     letters: Vec<TextLetters> = []
 }
@@ -969,8 +973,9 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
         // a page that was made to be large: they are read anew for each search, and not all kept at once
         return
     }
-    for list in o.lists {
-        let l = TextLetters {}
+    for k in 0..o.lists.len() {
+        let list = o.lists[k]
+        let l = TextLetters { flows: k >= o.flows }
         order_letters(page, list, mut l)
         o.letters.push(l)
     }
@@ -982,7 +987,9 @@ pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l
     if which < o.letters.len() && !l.alike {
         l = o.letters[which].clone()
     } else {
+        l.flows = which >= o.flows
         order_letters(page, o.lists[which], mut l)
+        l.flows = false
     }
 }
 
@@ -1260,6 +1267,8 @@ pub fn page_orders(page: PageContent, lines: LineRuns) -> PageOrders {
     if slanted.len() > 0 {
         out.lists.push(slanted)
     }
+    out.flows = out.lists.len()
+    flowing_orders(page, lines, mut out.lists)
     out
 }
 
@@ -1509,8 +1518,13 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
     let usual = 0.0
     let before: u64 = 0
     let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
+    // where the line at hand begins
+    let begins = 0.0
     for k in 0..order.len() {
         let i = order[k]
+        if l.flows && i == NEXT_PIECE && have && line_place(last).1 - begins > LONG_LINE * em_of(last) {
+            l.signs |= SIGN_TURN
+        }
         if i >= MARK_PIECE {
             if i == MARK_PIECE {
                 // a letter that is in no text
@@ -1543,7 +1557,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
                 let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
-                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && a.1 - b.0 > LONG_LINE * em_of(c) { SIGN_TURN } else { 0 }
+                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && a.1 - begins > LONG_LINE * em_of(c) { SIGN_TURN } else { 0 }
+                begins = if far && std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) { b.0 } else { begins }
             } else {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
@@ -1564,11 +1579,59 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
         } else {
             l.add(text, k.to_u32())
         }
+        begins = if have { begins } else { line_place(c).0 }
         last = c
         before = i.to_u64()
         have = true
     }
 }
+
+/// The lines of a page as its text goes on, for each of the sizes in which most of it is set: without notes at the foot, heads and captions of another size,
+/// and without lines that have no letters.
+@inline(never)
+priv fn flowing_orders(page: PageContent, lines: LineRuns, mut out: Vec<Vec<u32>>) {
+    let sizes: Vec<(f64, u64)> = []
+    let letters: Vec<u64> = []
+    for r in lines.runs {
+        let n: u64 = 0
+        for k in r.from.to_u64()..r.to.to_u64() {
+            let text = char_text(page, lines.members[k].to_u64())
+            n += if is_blank(text) || text.len() == 1 && !is_letter(text[0]) { 0 } else { 1 }
+        }
+        letters.push(n)
+        let known = for s in 0..sizes.len() {
+            if std.f64.abs(sizes[s].0 - r.size) < 0.06 * r.size {
+                sizes[s].1 += n
+                break true
+            }
+        } else {
+            false
+        }
+        if !known && sizes.len() < 100 {
+            sizes.push((r.size, n))
+        }
+    }
+    let order = sorted_order(sizes.len()) { a, b => sizes[a].1 < sizes[b].1 }
+    for k in 0..std.num.min(order.len(), MOST_FLOWS) {
+        let size = sizes[order[k]].0
+        let part = LineRuns { members: lines.members.clone() }
+        for i in 0..lines.runs.len() {
+            if letters[i] > 0 && std.f64.abs(lines.runs[i].size - size) < 0.06 * lines.runs[i].size {
+                part.runs.push(lines.runs[i])
+            }
+        }
+        if part.runs.len() < 2 {
+            continue
+        }
+        let list = down_columns(part)
+        if part.runs.len() < lines.runs.len() || list.contains(NEXT_PIECE) {
+            out.push(list)
+        }
+    }
+}
+
+/// Sizes of text on one page that are followed by themselves: that of the text and that of its notes.
+const MOST_FLOWS: u64 = 2
 
 priv fn ends_in_figure(page: PageContent, i: u64) -> bool {
     let text = char_text(page, i)
@@ -1960,15 +2023,21 @@ priv fn follows_on(a: Char, b: Char) -> bool {
     std.f64.abs(p.2 - q.2) < SAME_LINE * em_of(b) && std.f64.abs(q.0 - p.1) < 0.3 * em_of(b)
 }
 
-/// The letters at an end of a page, for texts that go on over it. Page numbers, headers and footers stand between them,
-/// so there are three of each: with all lines, without the outermost one and without two.
+/// The lines at both ends of a page, for texts that go on over it.
 pub struct PageEnds {
     lines: PageLines = PageLines {}
-    heads: Vec<TextLetters> = []
-    tails: Vec<TextLetters> = []
     /// The boxes of the characters that the owners count.
     boxes: Vec<Box4> = []
+    /// The first and the last lines of the page, each by itself with its place among `lines`.
+    first: Vec<(u32, TextLetters)> = []
+    last: Vec<(u32, TextLetters)> = []
+    /// The same as other marks or fonts of the page have it.
+    readings: Vec<PageEnds> = []
 }
+
+/// Lines at an end of a page that are looked at, and those that can stand between the text and the edge: a foot, a number, a letterhead.
+const END_LINES: u64 = 9
+const MOST_SKIPPED: u64 = 3
 
 priv fn TextLetters.again(l: TextLetters) -> TextLetters {
     TextLetters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone() }
@@ -1978,16 +2047,14 @@ priv fn TextLetters.again(l: TextLetters) -> TextLetters {
 @inline(never)
 pub fn PageEnds.add_reading(mut e: PageEnds, r: OtherReading) {
     let own = page_ends(r.page, line_runs(r.page.chars.view_of()))
-    for i in 0..own.heads.len() {
-        own.heads[i].owners = own.heads[i].owners.map { k => r.owner[k.to_u64()] }
-        own.tails[i].owners = own.tails[i].owners.map { k => r.owner[k.to_u64()] }
-        e.heads.push(own.heads[i].again())
-        e.tails.push(own.tails[i].again())
+    for k in 0..own.first.len() {
+        own.first[k].1.owners = own.first[k].1.owners.map { i => r.owner[i.to_u64()] }
     }
+    for k in 0..own.last.len() {
+        own.last[k].1.owners = own.last[k].1.owners.map { i => r.owner[i.to_u64()] }
+    }
+    e.readings.push(own)
 }
-
-/// Letters of an end that are looked at: more than a name or an address has.
-const END_LETTERS: u64 = 240
 
 @inline(never)
 pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
@@ -2000,36 +2067,63 @@ pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
         let h = 0.2 * (c.bottom - c.top)
         ends.boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
     }
-    let count: u32 = 0
-    for r in lines.runs {
-        count = std.num.max(count, r.line + 1)
-    }
-    for skip in 0u32..3 {
-        let head = TextLetters {}
-        let from: Vec<u32> = []
-        let to: Vec<u32> = []
-        for r in lines.runs {
-            for k in r.from.to_u64()..r.to.to_u64() {
-                if r.line >= skip && from.len() < END_LETTERS {
-                    from.push(lines.members[k])
-                }
-                if r.line + skip < count {
-                    to.push(lines.members[k])
-                }
-            }
-        }
-        let tail = TextLetters {}
-        if to.len() > END_LETTERS {
-            to = to.view_of()[to.len() - END_LETTERS..].to_vec()
-        }
-        order_letters(page, from, mut head)
-        order_letters(page, to, mut tail)
-        head.name_owners(from)
-        tail.name_owners(to)
-        ends.heads.push(head)
-        ends.tails.push(tail)
-    }
+    ends.first = ends.end_lines(page, lines, false)
+    ends.last = ends.end_lines(page, lines, true)
     ends
+}
+
+/// The runs at the head or the foot of a page, the outermost first.
+@inline(never)
+priv fn PageEnds.end_lines(e: PageEnds, page: PageContent, lines: LineRuns, foot: bool) -> Vec<(u32, TextLetters)> {
+    let out: Vec<(u32, TextLetters)> = []
+    let n = lines.runs.len()
+    // in the order of the text: the foot is that of the last column
+    let order = sorted_order(n) { a, b =>
+        let (p, q) = (lines.runs[a], lines.runs[b])
+        if foot { p.base < q.base - 0.5 || std.f64.abs(p.base - q.base) <= 0.5 && p.start < q.start } else { p.base > q.base + 0.5 || std.f64.abs(p.base - q.base) <= 0.5 && p.start > q.start }
+    }
+    for k in 0..std.num.min(n, END_LINES * 2) {
+        let r = lines.runs[order[k]]
+        if r.direction != 0 && lines.runs[order[0]].direction == 0 {
+            continue
+        }
+        let members = lines.members.view_of()[r.from.to_u64()..r.to.to_u64()].to_vec()
+        let l = TextLetters {}
+        order_letters(page, members, mut l)
+        l.name_owners(members)
+        if l.codes.len() > 0 {
+            out.push((r.line, l))
+        }
+    }
+    let _ = e
+    out
+}
+
+/// Whether nothing but figures, or only some letters, stands in a line: the number of a page.
+priv fn TextLetters.is_number(l: TextLetters) -> bool {
+    let n: u64 = 0
+    for c in l.codes {
+        n += if is_figure(c) { 0 } else { 1 }
+    }
+    n <= 2
+}
+
+/// The lines of an end that can be the last or the first ones of the text: what repeats on the other page is left out, and so are numbers. `beside` is the
+/// next one inward for each.
+@inline(never)
+priv fn PageEnds.text_ends(e: PageEnds, foot: bool, other: PageEnds) -> Vec<u64> {
+    let list = if foot { e.last } else { e.first }
+    let out: Vec<u64> = []
+    let sizes: Vec<f64> = []
+    for k in 0..list.len() {
+        let line = list[k].0.to_u64()
+        if out.len() >= END_LINES || line >= e.lines.lines.len() || list[k].1.is_number() || e.lines.is_repeated(line, other.lines) {
+            continue
+        }
+        out.push(k)
+        sizes.push(e.lines.lines[line].size)
+    }
+    out
 }
 
 /// Owners as characters of the page, not as places in an order.
@@ -2046,22 +2140,67 @@ pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
     if w.texts.len() == 0 {
         return
     }
-    for tail in a.tails {
-        for head in b.heads {
-            let l = TextLetters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone(), marks: tail.marks.clone() }
+    for i in 0..a.readings.len() + 1 {
+        for j in 0..b.readings.len() + 1 {
+            w.over_ends(if i == 0 { a } else { a.readings[i - 1] }, if j == 0 { b } else { b.readings[j - 1] }, each)
+        }
+    }
+}
+
+@inline(never)
+priv fn Wanted.over_ends(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32], [u32]) -> ()) {
+    let feet = a.text_ends(true, b)
+    let heads = b.text_ends(false, a)
+    for i in 0..std.num.min(feet.len(), MOST_SKIPPED + 1) {
+        let last = a.last[feet[i]]
+        // what is left out below has to be a foot: of another size, or parted from the text
+        if i > 0 && !a.lines.is_apart(last.0, a.last[feet[i - 1]].0) {
+            break
+        }
+        for j in 0..std.num.min(heads.len(), MOST_SKIPPED + 1) {
+            let first = b.first[heads[j]]
+            if j > 0 && !b.lines.is_apart(first.0, b.first[heads[j - 1]].0) {
+                break
+            }
+            // the line before belongs to it, where a name goes over two ends
+            let l = TextLetters {}
+            for k in [i + 1, i] {
+                if k < feet.len() && (k == i || !a.lines.is_apart(a.last[feet[k]].0, last.0)) {
+                    l.append(a.last[feet[k]].1)
+                }
+            }
             let n = l.codes.len()
-            for k in 0..head.codes.len() {
-                l.signs = if k < head.marks.len() { head.marks[k] | (if k == 0 { SIGN_APART | SIGN_WIDE | SIGN_TURN } else { 0 }) } else { 0 }
-                l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)
+            l.append(first.1)
+            if j + 1 < heads.len() && !b.lines.is_apart(b.first[heads[j + 1]].0, first.0) {
+                l.append(b.first[heads[j + 1]].1)
             }
             w.each(l) { from, to, which =>
                 let end = to - w.texts[which].keep
-                if from < n && to > n && !a.lines.repeats(l.owners[n - 1], b.lines) && !b.lines.repeats(l.owners[n], a.lines) {
+                if from < n && to > n {
                     each(which, l.owners.view_of()[from..std.num.min(n, end)], l.owners.view_of()[n..std.num.max(n, end)])
                 }
             }
         }
     }
+}
+
+/// Adds a line behind those that are there.
+priv fn TextLetters.append(mut l: TextLetters, line: TextLetters) {
+    for k in 0..line.codes.len() {
+        let own: u16 = if k < line.marks.len() { line.marks[k] } else { 0 }
+        l.signs = own | (if k == 0 && l.codes.len() > 0 { SIGN_APART | SIGN_WIDE | SIGN_TURN } else { 0 })
+        l.push(line.codes[k], line.owners[k], line.starts[k] || k == 0)
+    }
+}
+
+/// Whether two lines are of different sizes, or further from each other than the lines of one text.
+priv fn PageLines.is_apart(p: PageLines, a: u32, b: u32) -> bool {
+    if a == b {
+        // two columns, or two parts of one line
+        return true
+    }
+    let (x, y) = (p.lines[a.to_u64()], p.lines[b.to_u64()])
+    std.f64.abs(x.size - y.size) > 0.06 * y.size || std.f64.abs(x.base - y.base) > NEXT_LINE * std.f64.max(x.size, y.size)
 }
 
 /// The lines of a page, to know heads and feet by: those that the next page has too.
