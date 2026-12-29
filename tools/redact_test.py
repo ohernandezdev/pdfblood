@@ -798,6 +798,75 @@ def test_unseen_pixels():
     check("unseen: a range", len({after[y * 612 + x] for y in range(84, 140) for x in range(62, 458)}) == 1)
 
 
+def test_other_spellings():
+    """The same name as other programs and other countries write it, and a number with letters of another alphabet."""
+    for given, stands in (
+        ("Αλέξης Νικολάου", "ΑΛΕΞΗΣ ΝΙΚΟΛΑΟΥ"), ("長谷川太郎", "⻑谷川太郎"), ("محمد علي", "محمد على"), ("محمد علي", "محمد علی"), ("محمد علي", "مـحـمـد علي"), ("AB-12345", "АВ-12345"), ("សុខ វិបុល", "សខ វិបល"), ("Jane Roe", "Jane Roe😀"), ("Jane Roe", "Jane Roeª"), ("Jane Roe", "📞Jane Roe"),
+    ):
+        m = page_doc("", fonts="/S {sub}")
+        f = Subset(m, "sub", True)
+        m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {f.show('x ' + stands + ' y')} Tj ET".encode())
+        f.finish()
+        m.write("spell.pdf")
+        (WORK / "spell.txt").write_text(given, encoding="utf-8")
+        r = redact(f"spelling: {stands}", "spell.pdf", "spell.out.pdf", "--text-file", "spell.txt")
+        left = run("text", "spell.out.pdf").stdout.decode()
+        kept = [c for c in stands if c.isalnum() and c != "ª" and c in left]
+        check(f"spelling: {stands}", not kept and b"nowhere" not in r.stderr and "x" in left and "y" in left, (left, r.stderr))
+
+
+def test_touching_cells():
+    """What stands right behind a name in a string of its own is another text; a word that is shown in two pieces is one."""
+    w = helvetica("Jane Roe", 11)
+    page_doc(f"BT /H 11 Tf 72 700 Td (Jane Roe) Tj ET BT /H 11 Tf {72 + w:.3f} 700 Td (male) Tj ET BT /H 11 Tf 72 680 Td (Jane ) Tj {helvetica('Jane ', 11):.3f} 0 Td (R) Tj {helvetica('R', 11):.3f} 0 Td (oe) Tj {helvetica('oe', 11):.3f} 0 Td (new) Tj ET").write("touch.pdf")
+    redact("touching cells", "touch.pdf", "touch.out.pdf", "--text", A[0])
+    left = run("text", "touch.out.pdf").stdout.decode().split()
+    check("touching cells", left == ["male", "new"], left)
+
+
+def test_cut_cells():
+    """A cell that is too narrow shows the beginning of a text: most of one goes, little of one is told, and a shorter name that stands by itself stays."""
+    def page(*texts):
+        page_doc("".join(f"BT /H 11 Tf {x} 700 Td ({t}) Tj ET " for x, t in texts)).write("cut.pdf")
+    page((72, "Maximilian Feather"), (180, "male"), (300, "987-65-43"), (400, "Dayton"))
+    r = redact("cut cells", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston", "--text", B[1])
+    left = run("text", "cut.out.pdf").stdout.decode().split()
+    check("cut cells", left == ["male", "Dayton"], (left, r.stderr))
+    page((72, "Maximil"), (180, "male"))
+    r = redact("cut cells, short", "cut.pdf", "cut.out.pdf", "--text", B[0])
+    check("cut cells: told", b"stands cut off" in r.stderr and b"on page 1" in r.stderr, r.stderr)
+    page((72, "Maximilian"), (180, "male"), (300, "Maximilian Hollow"))
+    r = redact("cut cells, a name", "cut.pdf", "cut.out.pdf", "--text", B[0])
+    left = run("text", "cut.out.pdf").stdout.decode().split()
+    check("cut cells: a whole word is none", left == ["Maximilian", "male", "Maximilian", "Hollow"] and b"cut off" not in r.stderr, (left, r.stderr))
+
+
+def test_hanging_signs():
+    """A sign that its font does not name goes with the letter it hangs on, in the scripts of India; one behind a Latin letter stays."""
+    for name, gone in (("\u0915\u0930\u0923", True), ("Roe", False)):
+        m = page_doc("", fonts="/S {sub}")
+        f = Subset(m, "sub", True)
+        shown = f.show("x " + name + "\u093e" + " y")
+        m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
+        f.finish()
+        gap = f.letters.index("\u093e") + 1
+        m.add("submap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(f.letters) if i + 1 != gap], 4)).write("hang.pdf")
+        (WORK / "hang.txt").write_text(name, encoding="utf-8")
+        run("redact", "hang.pdf", "--text-file", "hang.txt", "-o", "hang.out.pdf", "--force")
+        n = len(json.loads(run("chars", "hang.out.pdf", "--json").stdout)["pages"][0]["chars"])
+        check(f"hanging signs: {name}", (n == len("x  y")) == gone, n)
+
+
+def test_shadow():
+    """A soft mask with a picture of the name, as browsers draw a blurred shadow."""
+    m = page_doc(f"q /G gs 0 g 60 690 200 30 re f Q BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET", resources="/ExtGState<</G<</SMask<</S/Luminosity/G {group}>>>>>>")
+    m.add("group", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im {im}>>>>>>", SCAN.encode())
+    m.add("im", "<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray>>", NOISE).write("shadow.pdf")
+    redact("shadow", "shadow.pdf", "shadow.out.pdf", "--text", A[0])
+    after = scan_of("shadow.out.pdf")
+    check("shadow", sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(80, 96) for x in range(70, 122)) < 40)
+
+
 def test_ink_of_a_scan():
     """The text layer of a scan stands lower than its letters, or higher, and is not as high: all the ink of a removed text goes, and that of the lines around it stays."""
     wide, high, dark = 612, 792, random.Random(4)
