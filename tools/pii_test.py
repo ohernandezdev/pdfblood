@@ -470,6 +470,8 @@ def rows_and_boxes() -> None:
     check("telephones without a head", [r[4] for r in pupils if f"phone:{r[4]}" not in got], [])
     got = page("codes-in-rows", *(x for i, r in enumerate(pupils) for x in ((30, 700 - 30 * i, f"{r[1]} {r[0].upper()} F {2026 - 1940 - i}"), (30, 688 - 30 * i, f"3/24/{1940 + i} SO-29{292 + 7 * i} (559) 555-01{10 + i}"))), (30, 740, "Case list 12/29/2026"))
     check("numbers of one form in rows", [i for i in range(6) if f"id:SO-29{292 + 7 * i}" not in got], [])
+    got = page("apostrophes", *((x, 700 - 14 * i, t) for i, r in enumerate(pupils) for x, t in ((30, f"{r[1]} {r[0]}"), (200, "5595'50183"), (300, "1'2 M 03/04/2014"), (430, "0' 1' 26"))))
+    check("apostrophes among figures", [v for v in got if v.startswith("phone")], [])
     flat = save("no-height.pdf", pages(b"BT /F1 10 Tf 1 0 0 0 30 700 Tm (12) Tj 1 0 0 0 60 700 Tm (345) Tj 1 0 0 0 90 700 Tm (6789) Tj ET " + lines((30, 650, "SSN: 219-09-9998"))))
     check("letters without a height", has(brief(finds(flat)), "ssn:219-09-9998"), [])
     check("the last figures of an account", has(page("ending", (30, 700, "against your checking account ending in 5794. Orders ending in 2026 are late.")), "account:5794"), [])
