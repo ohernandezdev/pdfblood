@@ -72,11 +72,16 @@ priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut w
 /// When the work that a file may take is used up, lookups give up in many places, and nobody can say what is missing.
 priv fn Redactor.check_work(mut r: Redactor, doc: Document) {
     if r.problem is .None && doc.work_left == 0 {
-        r.problem = .Some(PdfError.new(.LimitExceeded, "this file takes more work than is spent on it, so nobody can say what is in the rest"))
+        r.problem = .Some(too_much_work())
     }
     if r.problem is .None && r.covering.cut && r.under_boxes {
         r.problem = .Some(PdfError.new(.LimitExceeded, "so many things lie over each other in this file that nobody can say what is under them"))
     }
+}
+
+@inline(never)
+priv fn too_much_work() -> PdfError {
+    PdfError.new(.LimitExceeded, "this file takes more work than is spent on it, so nobody can say what is in the rest")
 }
 
 @inline(never)
@@ -221,6 +226,13 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             every.push(i)
         }
         let found = find_personal(mut doc, tree, every, search)
+        if doc.work_left == 0 {
+            fail too_much_work()
+        }
+        if found.short {
+            r.status = 6
+            message_line(mut r.err, nobody(), "error", code_name(.LimitExceeded), "the file has more text or cells on a page, more names, or more text outside its pages than are compared; some places may be missing: a person has to look")
+        }
         if what.personal {
             notes = look_notes(found)
         }
@@ -264,6 +276,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     same.complete(removed)
     // what finding took is not missing here, and what it left does not add up
     doc.work_left = work
+    doc.searched = 0
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
     let maker = Redactor.new(wanted.clone(), look, removal.strings)
     maker.under_boxes = what.under_boxes

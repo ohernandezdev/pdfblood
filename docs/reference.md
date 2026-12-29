@@ -509,7 +509,7 @@ take that person's place: it misses things, and takes some for what they are not
 | | |
 |---|---|
 | `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
-| `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted |
 | `--show` | values whole |
@@ -520,15 +520,20 @@ take that person's place: it misses things, and takes some for what they are not
 - *A check digit*: cards (known networks, Luhn), routing numbers, NPI, DEA, VIN, IBAN, and the lines at the foot of passports, visas and identity cards. A wrong
   check digit after a clear label is still listed, and said.
 - *The form and the words beside it*: a label before it, over it, at the left of its row, at the head of its column (also when the table goes on on the next page), or that of a form
-  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found only by their label.
+  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found by their label.
   The formats of the driver's licences of each state are not checked.
 - Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
 - *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
+- *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
+  from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing. A head for something else (order, invoice, lot, room, case and the like)
+  keeps its column out. Such columns are named among the places where a person has to look. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
 - Dates count when a label says whose they are (birth, admission, discharge, death, service and the like), and all full dates on a page that has a number, a birth date or the like of a person; with `hipaa`
   every other full date is listed as `low`. Ages count from 90.
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
   `"repeats": true`.
 - A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
+- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), and
+  records whose fields have fixed places and touch.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
@@ -536,6 +541,9 @@ take that person's place: it misses things, and takes some for what they are not
 address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
 A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`; but in a file with numbers or birth
 dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` asks for it.
+
+Where a table has a column for surnames and one for first names, both are taken in every row, whatever words they are. The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
+(`may be a part of a longer name`).
 
 A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
 
@@ -560,7 +568,13 @@ dictionary and XMP; alternate text and ActualText; links and scripts; attached f
 page 3	look			14 numbers, 2 names that no rule knows, 3 guesses left out; a person has to look
 ```
 
-It counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
+A column of numbers of type `id` is named by its head, so that a person can tell what it is:
+
+```
+page 1	look			24 numbers of persons under "Oper. Cred."; a person has to look
+```
+
+The line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
 what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
 what it leaves, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
 
@@ -590,27 +604,34 @@ what it leaves, and names the pages. A page without such a line can still have a
 | `keeps` | what the profile lets stand, such as the last four digits |
 | `same_as` | the find whose name this repeats |
 | `repeats` | nothing at this place speaks for it but that the same was found elsewhere |
+| `incomplete` | a name beside a word that may be a part of it, which nothing decides; `redact` names the page |
 | `unseen` | nobody sees it on the page |
 
-An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most.
+An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most; and where there are such, `columns`: the `head` of each column of type `id`, empty where it has none, and how many `values` it has.
 
 The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`,
 `unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
 
 **How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
-who wrote the rules has seen them; only their totals were looked at while the rules were made. Found whole and under their type:
+who wrote the rules has seen them; only their totals were looked at while the rules were made.
 
-| | |
-|---|---|
-| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
-| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
-| birth dates 97 %, dates 95 %, licences 95 %, names 95 %, addresses 95 %, devices 94 %, VIN 93 %, e-mail 90 % | |
-| visa numbers 83 %, ages over 89: 75 %, passport numbers 65 %, minors 62 % (most of the others with a word more, or as a name), numbers of health plans 51 %, driver's licences 20 % | weak: whether they are found depends on the paper |
-| all | 92 % |
+| | whole and under their type | found at all, also as `id` or another type |
+|---|---|---|
+| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % | 100 % |
+| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % | 98 to 100 % |
+| birth dates, dates, licences, names, addresses, devices, VIN, e-mail | 90 to 97 % | 93 to 100 % |
+| visa numbers | 83 % | 92 % |
+| ages over 89 | 75 % | 75 % |
+| passport numbers | 65 % | 87 % |
+| minors | 62 % | 95 %, with a word more or as a name |
+| numbers of health plans | 51 % | 93 % |
+| driver's licences | 20 % | 97 %, most of them under another type |
+| all | 92 % | 97 % |
 
-Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 91 % was found, and in 17 of the 40
-nothing was missed. So expect a miss in more than half of such papers. The lines of type `look` help: of 114 made papers with a miss 79 had one, and seven in ten of the missed values were on a page with one; of 161 papers without a miss 35 had one too,
-and 22 of 4,756 public pages. In 4,756 pages of public documents no number with
+Of 100 values fewer than one is given in part. On 48 further papers, made from 24 other public forms and layouts of exports that nobody who wrote the rules has seen, 86 % was found whole and under its type and 89 % at all, and in 27 of the 48
+nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. Not every find of type `id` is a licence, a plan or a passport: numbers of
+employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
+so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact

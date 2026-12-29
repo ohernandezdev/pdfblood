@@ -43,6 +43,8 @@ pub struct PiiHit {
     phrase: u32
     /// Found in the text by cells.
     cells: bool = false
+    /// The word beside it may be a part of it as well.
+    partly: bool = false
 }
 
 /// A text with its words and labels.
@@ -81,6 +83,10 @@ pub struct PiiSheet {
 @inline(never)
 pub fn PiiSheet.tok(s: PiiSheet, k: u64) -> PiiToken {
     s.tokens[k]
+}
+
+pub fn PiiSheet.token_of(s: PiiSheet, at: u32) -> PiiToken {
+    s.tok(s.token_at(at.to_u64()))
 }
 
 @inline(never)
@@ -440,7 +446,7 @@ priv fn PiiText.phone(t: PiiText, at: u64, labelled: bool) -> Option<(u64, u8)> 
         let signs = d.sep[1] == SEP_PAREN || d.sep[1] == SEP_BLANK && same_sign(d.sep[2], SEP_DASH) || d.sep[1] >= SEP_DASH && d.sep[1] <= SEP_DOT && same_sign(d.sep[1], d.sep[2])
         signs = signs || d.sep[1] == SEP_SLASH && same_sign(d.sep[2], SEP_DASH)
         sure = if open || first == 1 && signs || plus { SURE_HIGH } else if signs { SURE_MEDIUM } else { SURE_LOW }
-    } else if plus && g.n >= 2 {
+    } else if plus && (g.n >= 2 || g.len(0) >= 10) {
         // another country: 8 to 15 digits
         let count: u64 = 0
         for k in 0..g.n {
@@ -825,6 +831,10 @@ priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabe
             return .None
         }
         let end = s.with_state(x, t.plate(at))
+        // "RU0317766" and "00060427" are the tags of things: a plate has seven letters and figures at most
+        if end > 0 && x.said(l.phrase) == "tag no" && t.packed(at, t.plate(at)).len() > 7 {
+            return .None
+        }
         return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
     }
     if kind == PII_IBAN {
@@ -1652,6 +1662,7 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.names_in_prose(x, mut hits)
     s.born_names(x, mut hits)
     s.passports_of_countries(x, mut hits)
+    s.airline_lines(x, mut hits)
     s.addressees(x, mut hits)
     s.callers(x, mut hits)
     s.owners_of_mail(x, mut hits)
@@ -1661,6 +1672,8 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
 /// A page by its lines and then by its cells, or a string alone.
 pub struct PiiPage {
     sheets: Vec<PiiSheet>
+    /// Columns of numbers of persons in lines with signs between the fields.
+    columns: Vec<IdColumn> = []
 }
 
 pub fn PiiPage.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiPage {
@@ -1837,9 +1850,15 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     if h.how & HOW_MAILED != 0 {
         add_to(mut parts, "like an e-mail address of the page")
     }
+    if h.how & HOW_NEAR != 0 && h.phrase == NO_PHRASE {
+        add_to(mut parts, "beside another number in its cell")
+    }
     if h.phrase != NO_PHRASE {
         let words = x.said(h.phrase)
         add_to(mut parts, if h.how & HOW_UNDER != 0 { "under \"$words\"" } else if h.how & HOW_BEFORE != 0 { "before \"$words\"" } else if h.how & HOW_NEAR != 0 { "near \"$words\"" } else { "after \"$words\"" })
+    }
+    if h.partly {
+        add_to(mut parts, "may be a part of a longer name")
     }
     std.text.join(parts, ", ")
 }

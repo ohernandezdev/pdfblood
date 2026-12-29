@@ -222,6 +222,64 @@ def looks() -> None:
     check("the line of plain output", "page 1\tlook\t\t\t3 numbers that no rule knows; a person has to look" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
 
 
+def columns() -> None:
+    """Columns whose head no rule knows: what stands in them beside people says what it is."""
+    people = ["Vandermeer, Marisol", "Okonkwo, Theodore", "Brinkley, Ayodele", "Haverford, Greta"]
+
+    def table(head: str, values: list[str], other: str = "Name", beside: list[str] = people, third: str = "Born", days: list[str] = ["03/14/1962", "11/02/1975", "07/30/1988", "01/19/1951"]):
+        rows = [(40, 740, "Register of applicants"), (40, 700, other), (220, 700, head), (400, 700, third)]
+        for i, value in enumerate(values):
+            rows += [(40, 684 - 14 * i, beside[i]), (220, 684 - 14 * i, value), (400, 684 - 14 * i, days[i])]
+        found = finds(save("columns.pdf", pages(lines(*rows))))
+        return [f["value"] for f in found["findings"] if f["type"] == "id"], [entry.get("columns") for entry in found["look"]], found
+
+    codes = ["K4417093", "R8820561", "B3095718", "T6641207"]
+    for head in ("Oper. Cred.", "Kenteken", "Zzyx"):
+        got = table(head, codes)
+        check(f"codes under {head}", got[:2], (codes, [[{"head": head, "values": 4}]]))
+    check("codes of several forms", table("Zzyx", ["K4417093", "TX 88205617", "309-57-1812B", "T664-1207-331"])[0], ["K4417093", "88205617", "309-57-1812B", "T664-1207-331"])
+    check("figures under a head for a number", table("Holder no", ["441709382", "882056174", "309571824", "664120733"])[0], ["441709382", "882056174", "309571824", "664120733"])
+    for head, values in (("Order", codes), ("Invoice no.", codes), ("Lot", codes), ("Case", ["26-18192", "26-19204", "26-15463", "26-17083"]), ("Paid", ["1,204.50", "88.20", "3,095.71", "664.12"]), ("Seq", ["1000201", "1000202", "1000203", "1000204"])):
+        check(f"nothing of persons under {head}", table(head, values)[0], [])
+    check("codes that say what they are", table("Zzyx", ["ICN 6845103416196", "ICN 3375331143627", "ICN 2883098907736", "ICN 8388070013722"])[0], [])
+    check("codes beside nobody", table("Zzyx", codes, "Item", ["steel bolt", "copper pipe", "brass ring", "oak plank"], "Weight", ["12 kg", "40 kg", "7 kg", "31 kg"])[0], [])
+    children = ["Marisol", "Theodore", "Kwabena", "Greta"]
+    young = ["03/14/2015", "11/02/2017", "07/30/2014", "01/19/2019"]
+    for head in ("Child 1", "Kids", "First"):
+        found = table(head, children, "Last name", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "DOB", young)[2]["findings"]
+        check(f"first names of children under {head}", sorted(f["value"] for f in found if f["type"] == "minor" and f["value"] in children), sorted(children))
+    # an export: heads without blanks, days of eight figures, and a table without any head
+    got = table("DRVLICNBR", codes, "LNAME", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "BIRTHDT", ["03141962", "11021975", "07301988", "01191951"])[2]
+    check("heads without blanks", [v for v in brief(got) if v[:4] in ("driv", "birt")], [f"{k}:{v}" for pair in zip(codes, ("03141962", "11021975", "07301988", "01191951")) for k, v in zip(("driver_license", "birth_date"), pair)])
+    check("packed days under no known head", [v for v in brief(table("Zzyx", ["03141962", "11021975", "07301988", "01191951"], third="Qorl", days=["open"] * 4)[2]) if v.startswith(("birth", "id"))], ["birth_date:03141962", "birth_date:11021975", "birth_date:07301988", "birth_date:01191951"])
+    bare = [("Imogen", "Thornhill", "ithornhill@mail.example", "+12085550142", "UH796896U"), ("Khalil", "Bishop", "kbishop@mail.example", "+12085550117", "BY503923N"), ("Greta", "Underhill", "gunderhill@mail.example", "+17025550188", "X0581055"), ("Theodore", "Halloran", "thalloran@mail.example", "+17025550163", "K3871877")]
+    found = brief(finds(save("bare.pdf", pages(lines(*[(x, 700 - 14 * i, v) for i, row in enumerate(bare) for x, v in zip((40, 120, 200, 340, 450), row)])))))
+    check("a table without heads", sorted(found), sorted(f"{k}:{v}" for row in bare for k, v in zip(("name", "name", "email", "phone", "id"), row)))
+    # narrow cells break their values, and the rows stand as close as the lines
+    broken = [r for i, (n, d, c) in enumerate(zip(("Vandermeer,|Marisol", "Okonkwo,|Theodore", "Brinkley,|Ayodele", "Haverford,|Greta", "Saltzman,|Bram"), ("03/14/|1962", "11/02/|1975", "07/30/|1988", "01/19/|1951", "08/23/|1969"), ("XQW8821|90456", "XQW3107|74285", "XQW6450|12983", "XQW9074|31162", "XQW1188|30274"))) for x, v in ((40, n), (130, d), (220, c)) for r in ((x, 680 - 20 * i, v.split("|")[0]), (x, 670 - 20 * i, v.split("|")[1]))]
+    got = brief(finds(save("broken.pdf", pages(lines((40, 700, "Zzyx"), (130, 700, "Qorl"), (220, 700, "Blat"), *broken, size=8)))))
+    check("values broken in narrow cells", sorted(v.replace(" ", "") for v in got), sorted(["name:Vandermeer,Marisol", "name:Okonkwo,Theodore", "name:Brinkley,Ayodele", "name:Haverford,Greta", "name:Saltzman,Bram", "birth_date:03/14/1962", "birth_date:11/02/1975", "birth_date:07/30/1988", "birth_date:01/19/1951", "birth_date:08/23/1969", "id:XQW882190456", "id:XQW310774285", "id:XQW645012983", "id:XQW907431162", "id:XQW118830274"]))
+    # exports as text: signs between the fields, the segments of insurers and of hospitals, JSON
+    people2 = [("VANDERMEER", "MARISOL", "19620314", "XQW882190456"), ("OKONKWO", "THEODORE", "19751102", "XQW310774285"), ("BRINKLEY", "AYODELE", "19880730", "XQW645012983")]
+    want = sorted(f"{k}:{v}" for row in people2 for k, v in zip(("name", "name", "birth_date", "health_plan"), row))
+    down = lambda rows: brief(finds(save("signs.pdf", pages(lines(*[(40, 740 - 11 * i, v) for i, v in enumerate(rows)])))))
+    for sign in ",|;":
+        # "VANDERMEER,MARISOL" is one name as well as two
+        got = ",".join(down([sign.join(row) for row in [("LNAME", "FNAME", "DOB", "MBRID"), *people2]])).replace("name:", "").split(",")
+        check(f"fields with {sign} between them", sorted(got), sorted(v.replace("name:", "") for v in want))
+    check("segments of X12", sorted(down([t for l, f, d, k in people2 for t in (f"NM1*IL*1*{l}*{f}****MI*{k}~", f"DMG*D8*{d}*F~")])), want)
+    check("segments of HL7", sorted(down([t for l, f, d, k in people2 for t in (f"PID|1||||{l}^{f}^Q||{d}|F", "IN1|1|PPO" + "|" * 34 + k)])), want)
+    # records whose fields have places and touch, in a typewriter face
+    people3 = [*people2, ("HAVERFORD", "GRETA", "19510119", "XQW907431162"), ("SALTZMAN", "BRAM", "19690823", "XQW118830274")]
+    data = pages(lines(*[(40, 740 - 10 * i, f"{k}{l:<16}{f:<12}{d}IL") for i, (l, f, d, k) in enumerate(people3)], size=8)).replace(b"/BaseFont /Helvetica", b"/BaseFont /Courier  ")
+    check("records of fixed places", sorted(brief(finds(save("record.pdf", data)))), sorted(f"{k}:{v}" for row in people3 for k, v in zip(("name", "name", "birth_date", "id"), row)))
+    check("JSON", sorted(down([t for l, f, d, k in people2 for t in ("{", f'  "lastName": "{l}",', f'  "firstName": "{f}",', f'  "birthDate": "{d}",', f'  "memberId": "{k}"', "},")])), want)
+    found = brief(finds(save("docs.pdf", pages(lines((40, 720, "1.VANDERMEER/BRAM MR"), (40, 710, "2.VANDERMEER/GRETA MISS(CHD/16MAR19)"), (40, 700, "23 SSR DOCS DL HK1/P/PHL/P7944144R/PHL/13APR87/M/11APR30/VANDERMEER/BRAM/P1"), (40, 684, "24 SSR DOCO DL HK1//V/49574265/MANILA/10MAY22/USA/P1"))))))
+    check("travel papers as airlines print them", found, ["name:VANDERMEER/BRAM", "minor:VANDERMEER/GRETA", "birth_date:16MAR19", "passport:P7944144R", "birth_date:13APR87", "name:VANDERMEER/BRAM", "visa:49574265"])
+    found = finds(save("second.pdf", pages(lines((40, 700, "Patient"), (220, 700, "Subscriber ID / Grp"), (40, 684, "Vandermeer, Marisol"), (220, 684, "8274-27640-7 / 0069331")))))["findings"]
+    check("the group beside the member", [f["value"] for f in found if f["type"] == "health_plan"], ["8274-27640-7", "0069331"])
+
+
 def halves() -> None:
     """Names and addresses of which only one half had a label."""
     def page(*rows):
@@ -231,6 +289,16 @@ def halves() -> None:
     check("a head is no surname", page((40, 700, "QORL"), (160, 700, "FIRST NAME"), (40, 686, "88213"), (160, 686, "PATRICK")), ["name:PATRICK"])
     check("a street of an unknown kind", page((40, 700, "Lives 3272 Copperfield Trace,"), (40, 686, "Kenosha, WI 53159")), ["address:3272 Copperfield Trace, Kenosha, WI 53159"])
     check("a firm before its city", page((40, 700, "Invoice 12345 Acme Partners, Topeka, KS 66679"),), ["address:Topeka, KS 66679"])
+    row = lambda y, *cells: [(x, y, t) for x, t in zip((40, 230), cells)]
+    column = [r for i, n in enumerate(("Garcia Marquez, Maria Fernanda", "van der Berg Pieter", "Di Marco, Peggy A", "RAMON DE LA CRUZ", "Oppenheimer-Vandermeer, Theodore James", "Nikolai El-Amin MD")) for r in row(684 - 14 * i, n, "03/14/1962")]
+    check("whole names in a column", [v for v in page(*row(700, "Name", "DOB"), *column) if v.startswith("name")], ["name:Garcia Marquez, Maria Fernanda", "name:van der Berg Pieter", "name:Di Marco, Peggy A", "name:RAMON DE LA CRUZ", "name:Oppenheimer-Vandermeer, Theodore James", "name:Nikolai El-Amin MD"])
+    check("a surname with its particle later", page((40, 700, "Patient name: Pieter Van Houten"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Today Mr. Van Houten and the nurse talked.")), ["name:Pieter Van Houten", "birth_date:03/14/1962", "name:Van Houten"])
+    check("people in a list", page((40, 700, "Present: Theodore Halloran, Marisol Vandermeer, Mei Ng and Bram Saltzman"),), ["name:Theodore Halloran", "name:Marisol Vandermeer", "name:Mei Ng", "name:Bram Saltzman"])
+    def beside(line):
+        found = finds(save("loose.pdf", pages(lines((40, 700, "Patient name: Theodore Halloran"), (40, 680, "DOB: 03/14/1962"), (40, 640, line)))))["findings"]
+        return [(f["value"], f.get("incomplete", False)) for f in found if f["type"] == "name"][1:]
+    check("an unknown word beside a surname in a short line", beside("Seen: Halloran Qendrimi today"), [("Halloran Qendrimi", False)])
+    check("the same in running text", beside("The clerk of the county wrote down that the nurse had told Halloran Qendrimi about all of the results of last week, and that nobody else was there."), [("Halloran", True)])
     check("a double surname", page((40, 700, "Patient name: NOURA HARBI"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen with ABDULAZIZ AL-HARBI today")), ["name:NOURA HARBI", "birth_date:03/14/1962", "name:ABDULAZIZ AL-HARBI"])
 
 
@@ -310,7 +378,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, halves, sentences, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

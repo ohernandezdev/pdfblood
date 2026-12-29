@@ -80,7 +80,7 @@ pub fn PiiSheet.pass_number(s: PiiSheet, k: u64, end: u64) -> u64 {
         let w = s.tok(k)
         let sign = s.t.byte_at(w.to.to_u64())
         let next = s.tok(k + 1)
-        let number = w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && w.to - w.from <= 4 && (sign == '.' || sign == ')' || sign == ' ' && next.form & TOKEN_CAPITAL != 0)
+        let number = w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && (w.to - w.from <= 4 || w.to - w.from <= 10 && sign == ' ' && s.t.home.len() > 0 && (w.to - w.from >= 6 || s.t.byte_at(next.to.to_u64()) == ',')) && (sign == '.' || sign == ')' || sign == ' ' && next.form & TOKEN_CAPITAL != 0)
         let lead = w.form & TOKEN_LETTERS != 0 && w.form & TOKEN_CAPITAL != 0 && next.form & TOKEN_CAPITAL != 0 && next.from - w.to <= 2 && is_one_of(w.hash, LEAD_WORDS)
         if !number && !lead {
             break
@@ -116,14 +116,16 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 while k + 1 < s.tokens.len() && x.has(T_TITLE, s.tok(k).hash) && s.tok(k).to.to_u64() < to {
                     k += 1
                 }
-                if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
+                if (s.tok(k).form & TOKEN_CAPITAL != 0 || x.has(T_PARTICLE, s.tok(k).hash)) && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
                     let stop = s.tok(last).to.to_u64()
                     let rest = s.t.first_letter(stop, to)
                     let after = s.t.byte_at(stop)
                     let next = if after == ' ' || after == '.' { s.t.byte_at(stop + 1) } else { after }
                     let tail = last + 1 < s.tokens.len() && is_one_of(s.tok(last + 1).hash, TAIL_WORDS)
                     let alone = rest is .None || tail || next == ',' || next == '(' || next == '-' || next == '&' || next == '|' || next == ';' || next == '/' || next == OTHER_SIGN
-                    if stop <= to && alone && (s.person(x, k, last) >= (if own { 5 } else { 3 }) && s.holds_first_name(x, k, last) || (led || s.personal && s.holds_surname(k, last)) && rest is .None && last > k && !s.holds_word(x, k, last)) {
+                    // "KAVITA K VASQUEZ MD": whoever has a degree is a person
+                    let degree = last > k + 1 && rest is .None && is_one_of(s.tok(last).hash, "md do phd rn np pa dds dmd dvm od dpm lpn lcsw esq cpa") && !s.holds_word(x, k, last - 1)
+                    if stop <= to && alone && (degree || s.person(x, k, last) >= (if own { 5 } else { 3 }) && s.holds_first_name(x, k, last) || (led || s.personal && s.holds_surname(k, last)) && rest is .None && last > k && !s.holds_word(x, k, last)) {
                         add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
                         listed += if s.turns(k, last) { 1 } else { 0 }
                         s.partner(x, last, to, mut hits)
@@ -139,6 +141,47 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         for h in others {
             add_hit(mut hits, h)
         }
+    }
+}
+
+/// People that a list names after the first: "Present: Jane Roe, John Doe and Ana Ruiz". Only full names, first name first.
+pub fn PiiSheet.others_in_list(s: PiiSheet, x: PiiLexicon, last: u64, end: u64, one: PiiHit, mut hits: Vec<PiiHit>) {
+    let at = last
+    let found: Vec<PiiHit> = []
+    for _ in 0u64..200 {
+        let k = at + 1
+        let from = s.tok(at).to.to_u64()
+        // "Ava Roe (5), Liam Doe (age 7)"
+        if s.t.byte_at(from) == ' ' && s.t.byte_at(from + 1) == '(' {
+            let close = std.bytes.find_byte(s.t.norm.view_of(), from, std.num.min(from + 14, s.t.norm.len()), ')')
+            if s.t.byte_at(close) == ')' {
+                from = close + 1
+                while k < s.tokens.len() && s.tok(k).from.to_u64() < from {
+                    k += 1
+                }
+            }
+        }
+        let sign = s.t.byte_at(from)
+        let joined = sign == ',' || sign == ';'
+        if k < s.tokens.len() && s.tok(k).hash == word_hash("and") && s.tok(k).form & TOKEN_CAPITAL == 0 {
+            joined = true
+            k += 1
+        }
+        if !joined || k >= s.tokens.len() || s.tok(k).to.to_u64() > end || s.tok(k).from.to_u64() - from > 6 || s.tok(k).form & TOKEN_CAPITAL == 0 {
+            break
+        }
+        while k + 1 < s.tokens.len() && x.has(T_TITLE, s.tok(k).hash) {
+            k += 1
+        }
+        let .Some(to) = s.name(x, k, NameForm { strict: false, single: false, comma: false }) else { break }
+        if s.tok(to).to.to_u64() > end {
+            break
+        }
+        add_to(mut found, PiiHit { from: s.tok(k).from, to: s.tok(to).to, kind: one.kind, sure: one.sure, how: one.how, phrase: one.phrase })
+        at = to
+    }
+    for h in found {
+        add_hit(mut hits, h)
     }
 }
 
@@ -336,7 +379,7 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
                     plain += if sort == 2 { 1 } else { 0 }
                 }
             }
-            if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, form) is .Some(last) {
+            if (s.tok(k).form & TOKEN_CAPITAL != 0 || x.has(T_PARTICLE, s.tok(k).hash)) && s.name(x, k, form) is .Some(last) {
                 let stop = s.tok(last).to.to_u64()
                 let rest = s.t.first_letter(stop, end) is .Some(p) && s.t.byte_at(stop) != ',' && s.t.byte_at(stop) != ' '
                 if stop <= end && !rest && s.person(x, k, last) >= 0 {

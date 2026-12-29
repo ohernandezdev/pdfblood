@@ -24,6 +24,26 @@ pub fn is_about_person(x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
     false
 }
 
+/// Days that a narrow cell breaks: "03/14/" over "1962". They stand in the text by cells alone.
+priv fn PiiPage.broken_days(p: PiiPage, x: PiiLexicon) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    if p.sheets.len() < 2 {
+        return out
+    }
+    let s: PiiSheet = p.sheets[1]
+    for r in s.rows {
+        let c = s.cell(r.to_u64())
+        let from = c.from.to_u64()
+        if c.to - c.from < 6 || c.to - c.from > 14 || c.made || std.bytes.find_byte(s.t.norm.view_of(), from, c.to.to_u64(), '\n') >= c.to.to_u64() {
+            continue
+        }
+        if (is_digit(s.t.norm[from]) || x.has(T_MONTH, s.tok(s.token_at(from)).hash)) && x.date(s.t, from, true) is .Some(d) && d.to == c.to.to_u64() {
+            add_to(mut out, (c.from, c.to))
+        }
+    }
+    out
+}
+
 /// Adds every full date of a page about a person.
 pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let s: PiiSheet = p.sheets[0]
@@ -42,6 +62,10 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
         }
+    }
+    for d in p.broken_days(x) {
+        add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE, cells: true })
+        found = true
     }
     if found {
         p.settle(mut hits)
@@ -87,8 +111,10 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     if named.len() < FEW_DATES {
         return
     }
-    let dates: Vec<(u32, u32, u64)> = []
+    let dates: Vec<(u32, u32, u64, bool)> = []
     let keys: Vec<u64> = []
+    let packed: Vec<(u32, u32)> = []
+    let sides: Vec<u64> = []
     let k: u64 = 0
     while k < s.own && dates.len() < MOST_DATES {
         let w = s.tok(k)
@@ -97,14 +123,55 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         if taken[from] || !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             continue
         }
+        if w.to - w.from == 8 && w.form & TOKEN_LETTERS == 0 && s.t.clear_after(w.to.to_u64()) {
+            add_to(mut packed, (w.from, w.to))
+            add_to(mut sides, float_key(s.t.boxes[from].x0))
+            continue
+        }
         let .Some(d) = x.date(s.t, from, false) else { continue }
         let year = s.year_of(x, from, d.to)
         if year > 0 {
-            add_to(mut dates, (w.from, d.to.to_u32(), year))
+            add_to(mut dates, (w.from, d.to.to_u32(), year, false))
             add_to(mut keys, float_key(s.t.boxes[from].x0))
         }
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
+        }
+    }
+    // days of eight figures: which way they are written is told by all of the column
+    let line = places_by(sides)
+    let at: u64 = 0
+    while at < line.len() {
+        let side = s.t.boxes[packed[line[at].to_u64()].0.to_u64()].x0
+        let first = at
+        while at < line.len() && s.t.boxes[packed[line[at].to_u64()].0.to_u64()].x0 - side <= 3.0 {
+            at += 1
+        }
+        for way in 0..3 {
+            let own: Vec<(u32, u32, u64)> = []
+            for k in first..at {
+                let d = packed[line[k].to_u64()]
+                let year = s.t.packed_year(d.0.to_u64(), d.1.to_u64(), way)
+                if year > 0 {
+                    add_to(mut own, (d.0, d.1, year))
+                }
+            }
+            if own.len() >= FEW_DATES && own.len() * 10 >= (at - first) * 9 {
+                for d in own {
+                    add_to(mut dates, (d.0, d.1, d.2, false))
+                    add_to(mut keys, float_key(s.t.boxes[d.0.to_u64()].x0))
+                }
+                break
+            }
+        }
+    }
+    for d in p.broken_days(x) {
+        let c: PiiSheet = p.sheets[1]
+        let home = c.t.home[d.0.to_u64()].to_u64()
+        let year = c.year_of(x, d.0.to_u64(), d.1.to_u64())
+        if year > 0 && home < taken.len() && !taken[home] {
+            add_to(mut dates, (d.0, d.1, year, true))
+            add_to(mut keys, float_key(c.t.boxes[d.0.to_u64()].x0))
         }
     }
     let now = years.now()
@@ -113,7 +180,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     let added = false
     while i < order.len() {
         // those that begin at the same side
-        let side = s.t.boxes[dates[order[i].to_u64()].0.to_u64()].x0
+        let side = p.day_box(dates[order[i].to_u64()]).x0
         let first = i
         let low: u64 = 9999
         let high: u64 = 0
@@ -122,13 +189,13 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         let seen: Map<u64, bool> = Map.new()
         while i < order.len() {
             let d = dates[order[i].to_u64()]
-            let b = s.t.boxes[d.0.to_u64()]
+            let b = p.day_box(d)
             if b.x0 - side > 3.0 {
                 break
             }
             low = std.num.min(low, d.2)
             high = std.num.max(high, d.2)
-            let day = x.day_of(s.t, d.0.to_u64(), d.1.to_u64())
+            let day = if d.3 { p.sheets[1].token_of(d.0).hash ^ d.2 } else if d.1 - d.0 == 8 && is_digit(s.t.norm[d.0.to_u64() + 2]) && is_digit(s.t.norm[d.0.to_u64() + 4]) && is_digit(s.t.norm[d.0.to_u64() + 5]) { s.token_of(d.0).hash } else { x.day_of(s.t, d.0.to_u64(), d.1.to_u64()) }
             alike += if seen.contains(day) { 1 } else { 0 }
             seen.insert(day, true)
             for o in named {
@@ -140,10 +207,13 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
             i += 1
         }
         let n = i - first
-        if n >= FEW_DATES && high < now && low + OLD_LIST <= now && high - low >= LIST_YEARS && !s.is_event_over(dates[order[first].to_u64()].0, dates[order[i - 1].to_u64()].0) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
+        // or on a page about children the days of the last eighteen years
+        let grown = high < now && low + OLD_LIST <= now && high - low >= LIST_YEARS
+        let young = (s.schools || s.children) && high < now && low + 19 > now && high - low >= 2
+        if n >= FEW_DATES && (grown || young) && !s.is_event_over(p.day_box(dates[order[first].to_u64()]), p.day_box(dates[order[i - 1].to_u64()])) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
             for j in first..i {
                 let d = dates[order[j].to_u64()]
-                add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+                add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE, cells: d.3 })
             }
             added = true
         }
@@ -153,10 +223,31 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     }
 }
 
+priv fn PiiPage.day_box(p: PiiPage, d: (u32, u32, u64, bool)) -> SmallBox {
+    p.sheets[if d.3 { 1 } else { 0 }].t.boxes[d.0.to_u64()]
+}
+
+/// The year of eight figures read as month, day and year, as year, month and day, or as day, month and year; 0 when they are no day.
+pub fn PiiText.packed_year(t: PiiText, from: u64, to: u64, way: u64) -> u64 {
+    if to != from + 8 {
+        return 0
+    }
+    let part = [0u64, 0, 0, 0]
+    for i in 0u64..8 {
+        let b = t.norm[from + i]
+        if !is_digit(b) {
+            return 0
+        }
+        part[i / 2] = part[i / 2] * 10 + (b - '0').to_u64()
+    }
+    let month = if way == 0 { part[0] } else if way == 1 { part[2] } else { part[1] }
+    let day = if way == 0 { part[1] } else if way == 1 { part[3] } else { part[0] }
+    let year = if way == 1 { part[0] * 100 + part[1] } else { part[2] * 100 + part[3] }
+    if month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1900 && year < 2040 { year } else { 0 }
+}
+
 /// Whether a word over the highest of the dates of a column says that they are of other events. They are given by any two of them.
-priv fn PiiSheet.is_event_over(s: PiiSheet, one: u32, two: u32) -> bool {
-    let a = s.t.boxes[one.to_u64()]
-    let b = s.t.boxes[two.to_u64()]
+priv fn PiiSheet.is_event_over(s: PiiSheet, a: SmallBox, b: SmallBox) -> bool {
     let x0 = std.f32.min(a.x0, b.x0)
     let high = a.bottom - a.top
     let top = std.f32.min(a.top, b.top)
@@ -173,6 +264,8 @@ priv fn PiiSheet.is_event_over(s: PiiSheet, one: u32, two: u32) -> bool {
 /// Counts of the years of full dates in a file: the year in which most of it was written is told by them.
 pub struct PiiYears {
     counts: Vec<u32> = Vec.filled(250, 0u32)
+    /// Years in which somebody was born: what else has such a year is most likely one more birth date.
+    born: Vec<bool> = Vec.filled(250, false)
     /// The year in which the file says it was made; 0 for none.
     made: u64 = 0
 }
@@ -193,8 +286,9 @@ pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<Pi
     for h in hits {
         if h.kind == PII_BIRTH {
             let year = page.sheets[h.sheet()].year_of(x, h.from.to_u64(), h.to.to_u64())
-            if year >= 1850 && year < 2100 && y.counts[year - 1850] > 0 {
-                y.counts[year - 1850] -= 1
+            if year >= 1850 && year < 2100 {
+                y.born[year - 1850] = true
+                y.counts[year - 1850] -= if y.counts[year - 1850] > 0 { 1 } else { 0 }
             }
         }
     }
@@ -217,14 +311,14 @@ pub fn PiiSheet.year_of(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u64 {
     for j in from..to {
         signs += if is_letter_or_digit(s.t.norm[j]) { 0 } else { 1 }
     }
-    if to - i == 4 { year } else if to - i == 2 && signs >= 2 && i > from && !is_letter_or_digit(s.t.norm[i - 1]) { if year < 45 { 2000 + year } else { 1900 + year } } else { 0 }
+    if to - i == 4 { year } else if to - i == 2 && (signs >= 2 && i > from && !is_letter_or_digit(s.t.norm[i - 1]) || to == from + 7 && s.t.is_short_day(x, from)) { if year < 45 { 2000 + year } else { 1900 + year } } else { 0 }
 }
 
 /// The year that most dates have, and of as many the later one; 0 when there are none.
 priv fn PiiYears.usual(y: PiiYears) -> u64 {
     let best: u64 = 0
     for i in 0..y.counts.len() {
-        if y.counts[i] > 0 && (best == 0 || y.counts[i] >= y.counts[best - 1850]) {
+        if y.counts[i] > 0 && !y.born[i] && (best == 0 || y.counts[i] >= y.counts[best - 1850]) {
             best = 1850 + i
         }
     }
@@ -232,7 +326,7 @@ priv fn PiiYears.usual(y: PiiYears) -> u64 {
     if best > 0 {
         let most = y.counts[best - 1850]
         for i in best - 1850..y.counts.len() {
-            if y.counts[i] * 3 >= most {
+            if y.counts[i] * 3 >= most && !y.born[i] {
                 best = 1850 + i
             }
         }
@@ -248,6 +342,54 @@ pub fn PiiYears.now(y: PiiYears) -> u64 {
 
 /// Makes minors of the names that stand beside the birth date of one: on its line, the nearest before it.
 pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
+    p.tell_by_dates(x, years, mut hits)
+    p.join_halves(x, mut hits)
+}
+
+pub fn PiiPage.is_one_word(p: PiiPage, h: PiiHit) -> bool {
+    let t: PiiText = p.sheets[h.sheet()].t
+    std.bytes.find_byte(t.norm.view_of(), h.from.to_u64(), h.to.to_u64(), ' ') >= h.to.to_u64()
+}
+
+/// The surname and the first name of a child in two columns of one row are both those of a child.
+priv fn PiiPage.join_halves(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    for i in 0..hits.len() {
+        let h = hits[i]
+        let half = is_part_of_name(x, h)
+        if h.kind != PII_MINOR || !half && h.phrase != NO_PHRASE {
+            continue
+        }
+        let b = p.box_of(h, h.from.to_u64())
+        let high = b.bottom - b.top
+        // the nearest halves on both sides; behind them another person can stand
+        for left in [true, false] {
+            let best: Option<u64> = .None
+            let near = 45.0 * high
+            for j in (if i > 12 { i - 12 } else { 0 })..std.num.min(i + 13, hits.len()) {
+                let o = hits[j]
+                if j == i || o.kind != PII_NAME && o.kind != PII_MINOR {
+                    continue
+                }
+                let c = p.box_of(o, o.from.to_u64())
+                let off = if left { b.x0 - c.x0 } else { c.x0 - b.x0 }
+                if std.f32.abs(c.top - b.top) < 0.5 * high && off > 0.0 && off < near {
+                    near = off
+                    best = .Some(j)
+                }
+            }
+            if best is .Some(j) {
+                let o = hits[j]
+                // one of the two has its head, and the other one too, or it was found because it stands elsewhere
+                let other = is_part_of_name(x, o)
+                if o.kind == PII_NAME && (half && other && o.phrase != h.phrase || half != other && (o.phrase == NO_PHRASE || h.phrase == NO_PHRASE) && p.is_one_word(if other { h } else { o })) && !is_of_grown(x, o) {
+                    hits[j].kind = PII_MINOR
+                }
+            }
+        }
+    }
+}
+
+priv fn PiiPage.tell_by_dates(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
     p.tell_young(x, mut hits)
     // a list of nothing but birth dates is as old as its file
     let now = years.now()
@@ -347,7 +489,8 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     for w in s.tokens {
         if (w.hash == word_hash("grade") || w.hash == word_hash("gr")) && heads.len() < 20 {
             let c = s.cell(s.cell_at(w.from.to_u64()))
-            if c.to - c.from <= 12 {
+            // "Current Position or Youth Grade"
+            if c.to - c.from <= 48 {
                 add_to(mut heads, c)
             }
         }
@@ -404,7 +547,10 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
             if head.v1 <= c.v0 + 0.3 * high && c.u0 < head.u1 && c.u1 > head.u0 {
                 let d = s.t.only_figures(c)
                 let own = s.t.norm[c.from.to_u64()]
-                if d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
+                // "5th", "11th"
+                let first = s.tok(s.token_at(c.from.to_u64()))
+                let grade = if first.form & TOKEN_LETTERS != 0 && first.form & TOKEN_DIGITS != 0 && first.to == c.to && c.to - c.from <= 4 { s.t.figures(first.from.to_u64(), first.to.to_u64()).len().to_u32() + 2 == c.to - c.from } else { false }
+                if grade || d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
                     return .Some(s.rows[k - 1])
                 }
             }
@@ -445,12 +591,109 @@ priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
     false
 }
 
-priv fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
+pub fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
     p.sheets[h.sheet()].t.boxes[k]
 }
 
 /// Three-letter codes of ICAO for the countries that most travelers of the United States come from, and names of countries.
 const COUNTRY_WORDS: str = "usa gbr can mex fra deu ita esp prt nld bel che aut irl swe nor dnk fin pol cze svk hun rou bgr grc tur ukr rus blr ltu lva est hrv srb svn bih alb mda geo arm aze kaz uzb chn twn hkg jpn kor prk ind pak bgd lka npl phl vnm tha mys sgp idn khm lao mmr aus nzl bra arg chl col per ven ecu bol pry ury gtm hnd slv nic cri pan cub dom hti jam tto bhs brb guy sur egy mar dza tun lby sdn eth eri som ken uga tza rwa cmr nga gha civ sen mli bfa ner tgo ben lbr sle gin gmb cod cog ago moz zmb zwe mwi zaf nam bwa isr jor lbn syr irq irn sau are kwt qat bhr omn yem afg mexico canada france germany italy spain portugal netherlands belgium switzerland austria ireland sweden norway denmark finland poland czechia hungary romania bulgaria greece turkey ukraine russia china taiwan japan korea india pakistan bangladesh nepal philippines vietnam thailand malaysia singapore indonesia cambodia australia brazil argentina chile colombia peru venezuela ecuador bolivia paraguay uruguay guatemala honduras salvador nicaragua panama cuba haiti jamaica egypt morocco algeria tunisia ethiopia eritrea somalia kenya uganda tanzania rwanda cameroon nigeria ghana senegal liberia angola mozambique zambia zimbabwe israel jordan lebanon syria iraq iran british canadian mexican french german italian spanish brazilian indian chinese japanese korean"
+
+/// The parts of a line of travel papers as airlines print them, with strokes between them: a passport with who gave it, the birth
+/// date, whether man or woman, the last day and the name, "P/PHL/P7944144R/PHL/13APR87/M/11APR30/BAUTISTA/RODEL"; and a visa,
+/// "//V/49574265/MANILA/10MAY22/USA".
+pub fn PiiSheet.airline_lines(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let n = s.t.norm.len()
+    let from: u64 = 0
+    while from < n {
+        let to = from
+        let parts: Vec<(u64, u64)> = []
+        let start = from
+        while to < n && s.t.norm[to] > ' ' {
+            if s.t.norm[to] == '/' {
+                add_to(mut parts, (start, to))
+                start = to + 1
+            }
+            to += 1
+        }
+        add_to(mut parts, (start, to))
+        from = to + 1
+        if parts.len() == 2 {
+            s.passenger(x, parts[0], parts[1], mut hits)
+        }
+        if parts.len() < 5 {
+            continue
+        }
+        for k in 1..parts.len() {
+            let own = parts[k]
+            let last = parts[k - 1]
+            if own.1 - own.0 < 6 || own.1 - own.0 > 14 || s.t.figures(own.0, own.1).len() < 5 || !s.t.is_code(own.0, own.1) {
+                continue
+            }
+            if last.1 - last.0 == 1 && s.t.norm[last.0] == 'V' {
+                add_hit(mut hits, PiiHit { from: own.0.to_u32(), to: own.1.to_u32(), kind: PII_VISA, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+                continue
+            }
+            if last.1 - last.0 < 2 || last.1 - last.0 > 3 || k + 3 >= parts.len() || parts[k + 3].1 - parts[k + 3].0 > 2 {
+                continue
+            }
+            let day = parts[k + 2]
+            if day.1 != day.0 + 7 || !s.t.is_short_day(x, day.0) {
+                continue
+            }
+            add_hit(mut hits, PiiHit { from: own.0.to_u32(), to: own.1.to_u32(), kind: PII_PASSPORT, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            add_hit(mut hits, PiiHit { from: day.0.to_u32(), to: day.1.to_u32(), kind: PII_BIRTH, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            if k + 6 < parts.len() && s.t.is_name_part(parts[k + 5]) && s.t.is_name_part(parts[k + 6]) {
+                add_hit(mut hits, PiiHit { from: parts[k + 5].0.to_u32(), to: parts[k + 6].1.to_u32(), kind: PII_NAME, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+            }
+        }
+    }
+}
+
+/// "1.BAUTISTA/RODEL MR" in a list of passengers, and "(CHD/16MAR19)" behind a child.
+priv fn PiiSheet.passenger(s: PiiSheet, x: PiiLexicon, one: (u64, u64), two: (u64, u64), mut hits: Vec<PiiHit>) {
+    let first = one.0
+    if two.0 + 7 <= two.1 && one.1 - one.0 >= 3 && s.t.is_short_day(x, two.0) {
+        let k = s.token_at(one.1 - 3)
+        if s.tok(k).from.to_u64() == one.1 - 3 && is_one_of(s.tok(k).hash, "chd inf") {
+            add_hit(mut hits, PiiHit { from: two.0.to_u32(), to: two.0.to_u32() + 7, kind: PII_BIRTH, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+        }
+        return
+    }
+    for i in one.0..one.1 {
+        if s.t.norm[i] == '.' || is_digit(s.t.norm[i]) {
+            first = i + 1
+        }
+    }
+    let k = s.token_at(two.1)
+    if s.t.is_name_part((first, one.1)) && s.t.is_name_part(two) && s.t.is_code(first, one.1) && s.t.is_code(two.0, two.1) && k < s.tokens.len() && s.tok(k).from.to_u64() == two.1 + 1 && is_one_of(s.tok(k).hash, "mr ms mrs miss mstr chd inf") {
+        add_hit(mut hits, PiiHit { from: first.to_u32(), to: two.1.to_u32(), kind: PII_NAME, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
+    }
+}
+
+/// Whether a day such as 13APR87 stands at a place.
+priv fn PiiText.is_short_day(t: PiiText, x: PiiLexicon, at: u64) -> bool {
+    at + 7 <= t.norm.len() && is_digit(t.norm[at]) && is_digit(t.norm[at + 1]) && is_digit(t.norm[at + 5]) && is_digit(t.norm[at + 6]) && x.has(T_MONTH, word_hash(std.text.lower(t.value(at + 2, at + 5))))
+}
+
+/// Whether there are only capitals and figures between two places.
+priv fn PiiText.is_code(t: PiiText, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !is_letter_or_digit(t.norm[i]) || t.norm[i] >= 'a' {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a part of such a line is all letters.
+priv fn PiiText.is_name_part(t: PiiText, part: (u64, u64)) -> bool {
+    for i in part.0..part.1 {
+        if !is_letter_or_digit(t.norm[i]) || is_digit(t.norm[i]) {
+            return false
+        }
+    }
+    part.1 > part.0 + 1
+}
 
 /// Numbers in the form of a passport right after a country, where the page speaks of travel papers: "JPN - TA1697273", "U.S. 712833340".
 pub fn PiiSheet.passports_of_countries(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {

@@ -114,7 +114,8 @@ priv fn Carried.add_value(mut c: Carried, t: PiiText, from: u64, to: u64, kind: 
 /// Keeps a name of at least one long word.
 priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, to: u64, kind: u8, clear: bool, origin: Option<(u32, u32)>) {
     let words: Vec<CarriedWord> = []
-    let swapped = false
+    // how many words stand before a comma: "López Ruiz, María Fernanda"
+    let swapped: u64 = 0
     let k = s.token_at(from)
     while k < s.tokens.len() && s.tok(k).to.to_u64() <= to {
         let w = s.tok(k)
@@ -123,15 +124,25 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
             continue
         }
         let head = s.t.norm[w.from.to_u64()]
+        // "Mr. Roe's": the name is Roe
+        if w.to - w.from > 3 && (s.t.norm[w.to.to_u64() - 1] | 32) == 's' && s.t.norm[w.to.to_u64() - 2] == '\'' {
+            let h = HASH_START
+            for i in w.from.to_u64()..w.to.to_u64() - 2 {
+                let b = s.t.norm[i]
+                h = if b == '\'' { h } else { mix(h, if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+            }
+            w.hash = h
+            w.to -= 2
+        }
         add_to(mut words, CarriedWord { hash: w.hash, first: if head >= 'A' && head <= 'Z' { head + 32 } else { head }, long: w.to - w.from })
-        if words.len() == 1 && s.t.byte_at(w.to.to_u64()) == ',' && w.to.to_u64() < to {
-            swapped = true
+        if swapped == 0 && words.len() <= 3 && s.t.byte_at(w.to.to_u64()) == ',' && w.to.to_u64() < to && k < s.tokens.len() && !x.has(T_ENDING, s.tok(k).hash) {
+            swapped = words.len()
         }
     }
     if words.len() == 0 || words.len() > 6 || c.names.len() >= MOST_CARRIED {
         return
     }
-    let at = if swapped { 0 } else { words.len() - 1 }
+    let at = if swapped > 0 && swapped < words.len() { swapped - 1 } else { words.len() - 1 }
     let surname = words[at].clone()
     let given: Vec<CarriedWord> = []
     let mark = surname.hash
@@ -193,7 +204,7 @@ pub fn Carried.read_words(mut c: Carried, s: PiiSheet) {
 }
 
 /// Whether a word is one of the language of the file: it stands there in small letters, and not only for once among many capitals.
-priv fn Carried.is_common(c: Carried, h: u64) -> bool {
+pub fn Carried.is_common(c: Carried, h: u64) -> bool {
     let small = carried_at(c.lower, h)
     // a word that no census has for a name needs less
     small > 0 && 3 * small.to_u64() >= carried_at(c.upper, h).to_u64() || small > 1 && !is_given(h) && !is_surname(h)
@@ -497,7 +508,7 @@ priv fn PiiSheet.value_end(s: PiiSheet, k: u64, v: CarriedValue) -> Option<u64> 
 }
 
 /// Whether word `k` is the first of a sentence or a line, where every word has a capital.
-priv fn PiiSheet.begins_sentence(s: PiiSheet, k: u64) -> bool {
+pub fn PiiSheet.begins_sentence(s: PiiSheet, k: u64) -> bool {
     let from = s.tok(k).from.to_u64()
     if from < 2 {
         return true
@@ -529,8 +540,16 @@ priv fn CarriedName.holds(n: CarriedName, h: u64) -> bool {
     false
 }
 
+/// Whether a word is the particle of a surname here: "de la", or "Van" and "St." with a capital, and no "the" or "and" of
+/// another language in a sentence.
+pub fn PiiSheet.is_particle(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
+    let w = s.tok(k)
+    let sign = s.t.byte_at(w.to.to_u64())
+    w.to - w.from > 1 && (sign == ' ' || sign == '-' || sign == '.') && !is_one_of(w.hash, "y e op el al san") || w.form & TOKEN_CAPITAL != 0 && w.to - w.from > 1 && sign != ','
+}
+
 /// Whether a dash and nothing else joins a word with the next, both with capitals.
-priv fn PiiSheet.is_hyphen(s: PiiSheet, k: u64) -> bool {
+pub fn PiiSheet.is_hyphen(s: PiiSheet, k: u64) -> bool {
     let a = s.tok(k)
     let b = s.tok(k + 1)
     b.from == a.to + 1 && s.t.byte_at(a.to.to_u64()) == '-' && a.form & b.form & TOKEN_CAPITAL != 0 && (a.form | b.form) & TOKEN_DIGITS == 0
@@ -571,10 +590,15 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end:
             matched += 1
             written += if p.to - p.from > 1 { 1 } else { 0 }
             from = j - 1
-        } else if !initial && !(x.has(T_PARTICLE, p.hash) && p.form & TOKEN_CAPITAL == 0) {
+        } else if !initial && !x.has(T_PARTICLE, p.hash) {
             break
         }
         j -= 1
+    }
+    // the "Van" of "Van Houten" is a part of the surname, whether a first name stands before it or not
+    while from == k && k > 0 && s.gap(k - 1) == 0 && w.form & TOKEN_CAPITAL != 0 && x.has(T_PARTICLE, s.tok(k - 1).hash) && s.is_particle(x, k - 1) {
+        k -= 1
+        from = k
     }
     if matched == 0 {
         // "Roe, Jane M."

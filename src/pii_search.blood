@@ -27,6 +27,7 @@ priv struct PiiPart {
 priv fn read_sheet(mut doc: Document, mut store: FontStore, x: PiiLexicon, info: PageRef) -> PiiPage {
     let page = read_page(mut doc, mut store, info)
     weigh_page(mut doc, mut page)
+    charge_crowd(mut doc, page)
     PiiPage.new(x, page_pii_text(page, doc.rules), 0)
 }
 
@@ -170,6 +171,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         doc.work_left = own_left
         limited = limited || !whole
         weigh_page(mut doc, mut page)
+        charge_crowd(mut doc, page)
         spoken_texts(page, tree.pages[index], index, mut spoken)
         look_for_unread(mut doc, page, tree.pages[index], index, mut out)
         // it is searched like the rest
@@ -185,6 +187,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         let steps = std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK)
         let sheet = PiiPage.new(x, page_pii_text(page, doc.rules), steps)
         let hits = sheet.search(x, dates, mut open)
+        sheet.signed(x, dates, years, steps, mut hits)
         for s in sheet.sheets {
             let _ = doc.spend(STEP_WORK * (steps - s.steps))
             limited = limited || s.steps == 0 && steps > 0 || s.t.cut
@@ -262,12 +265,21 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     }
     let report = !persons && pages.len() >= REPORT_PAGES
     carried.persons = persons && !report
+    let wholes: Vec<Vec<PiiHit>> = []
     for i in 0..parts.len() {
         if parts[i].sheet is .Some(s) {
             let hits = parts[i].hits.clone()
+            let none: Map<u64, u64> = Map.new()
+            s.whole_names(x, carried, mut hits, mut none)
+            wholes.push(hits.clone())
             carried.doubt(x, s, report, mut hits)
             carried.learn(x, s, hits, i.to_u32())
+        } else {
+            wholes.push(parts[i].hits.clone())
         }
+    }
+    for i in 0..parts.len() {
+        parts[i].hits = wholes[i].clone()
     }
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
@@ -282,22 +294,27 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         let origins: Map<u64, u64> = Map.new()
         let hits = parts[i].hits.clone()
         let first = hits.clone()
+        let ids: Vec<IdColumn> = []
         if parts[i].sheet is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
+            s.whole_names(x, carried, mut hits, mut origins)
             carried.doubt(x, s, report, mut hits)
-            parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
+            ids = parts[i].complete(x, carried, years, s, wants_dates, report, mut hits, mut about)
+
         } else if read is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
+            s.whole_names(x, carried, mut hits, mut origins)
             carried.doubt(x, s, report, mut hits)
-            parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
+            ids = parts[i].complete(x, carried, years, s, wants_dates, report, mut hits, mut about)
+
         }
         if !report && parts[i].place == IN_PAGE && !parts[i].again {
             let sure = persons || is_about_people(hits)
             let least = std.num.max(q.least, q.kept)
             if parts[i].sheet is .Some(s) {
-                s.look(x, years, hits, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
+                s.look(x, years, hits, ids, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
             } else if read is .Some(s) {
-                s.look(x, years, hits, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
+                s.look(x, years, hits, ids, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
             }
         }
         for h in hits {
@@ -331,6 +348,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     if report {
         out.quiet_heads(q.least)
     }
+    out.short = limited || carried.steps == 0 || texts.limited || doc.work_left == 0
     if limited || carried.steps == 0 {
         add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
     }
@@ -392,10 +410,14 @@ priv fn holds_letters(all: Vec<u32>, part: Vec<u32>) -> bool {
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
-priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) -> Vec<IdColumn> {
+    let ids: Vec<IdColumn> = []
     if part.place == IN_PAGE {
         // names that were found only now, by what other pages say
         s.tell_minors(x, years, mut hits)
+        if !report && !part.again {
+            ids = s.id_columns(x, years, mut hits)
+        }
     }
     if part.place == IN_PAGE && is_about_person(x, hits) {
         about.insert(part.page, true)
@@ -406,6 +428,7 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: 
     if !dates {
         carried.births_under_labels(x, s, mut hits)
     }
+    ids
 }
 
 /// A file of so many pages without a number of a person is a report.
@@ -505,7 +528,7 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
     let t: PiiText = s.t
     let from = h.from.to_u64()
     let to = h.to.to_u64()
-    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone(), repeats: h.repeats() }
+    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone(), repeats: h.repeats(), partly: h.partly }
     let stays = kept_part(t, h, q)
     if stays.0 < stays.1 {
         f.rest = t.value(stays.0, stays.1)
