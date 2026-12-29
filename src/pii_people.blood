@@ -177,6 +177,36 @@ priv fn PiiSheet.holds_first_name(s: PiiSheet, x: PiiLexicon, k: u64, last: u64)
     false
 }
 
+/// Whether words in a sentence are a first name and a surname that the censuses know and that mean nothing else, and what stands
+/// beside them makes no street, firm or place of them.
+priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> bool {
+    let end = last
+    while end > first && x.endings.contains(s.tokens[end].hash) {
+        end -= 1
+    }
+    let long = s.tokens[end].to - s.tokens[end].from
+    if end == first || !is_surname(s.tokens[end].hash) || x.is_word(s.tokens[end].hash) || long < 3 {
+        return false
+    }
+    for j in first..end + 1 {
+        if is_one_of(s.tokens[j].hash, PLACE_WORDS) || is_one_of(s.tokens[j].hash, WATER_WORDS) {
+            return false
+        }
+    }
+    // "Martin Luther King Boulevard", "the Jane Roe Foundation"
+    if last + 1 < s.tokens.len() && s.gap(last) <= 1 && s.t.byte_at(s.tokens[last].to.to_u64()) == ' ' && s.tokens[last + 1].form & TOKEN_CAPITAL != 0 && !s.begins_label(last + 1) {
+        return false
+    }
+    if first > 0 && s.gap(first - 1) == 0 && s.t.byte_at(s.tokens[first - 1].to.to_u64()) == ' ' {
+        let p = s.tokens[first - 1]
+        // the number of a house, or one more word of a longer title
+        if p.form & TOKEN_DIGITS != 0 && p.form & TOKEN_LETTERS == 0 || p.form & TOKEN_CAPITAL != 0 && p.to - p.from > 3 && !x.titles.contains(p.hash) && !x.is_word(p.hash) {
+            return false
+        }
+    }
+    true
+}
+
 /// Names in sentences: a first name of the census and a capitalised word after it. A guess, as it can be a street or a ship.
 pub fn PiiSheet.names_in_prose(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let k: u64 = 0
@@ -188,7 +218,7 @@ pub fn PiiSheet.names_in_prose(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         }
         if s.name(x, first, NameForm { strict: true, single: false, comma: false }) is .Some(last) {
             if s.person(x, first, last) >= 3 {
-                hits.push(PiiHit { from: s.tokens[first].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_LOW, how: HOW_KNOWN, phrase: NO_PHRASE })
+                hits.push(PiiHit { from: s.tokens[first].from, to: s.tokens[last].to, kind: PII_NAME, sure: if s.is_full_name(x, first, last) { SURE_MEDIUM } else { SURE_LOW }, how: HOW_KNOWN, phrase: NO_PHRASE })
             }
             k = last + 1
         }
