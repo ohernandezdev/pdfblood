@@ -273,9 +273,10 @@ priv fn plain_font_name(name: [u8]) -> [u8] from { name } {
 priv fn FontUse.cut_composite(mut u: FontUse, mut doc: Document, f: Font, data: [u8]) {
     let (holder, _) = font_parts(mut doc, f.dict)
     let glyphs: Vec<u32> = [0]
+    // it counts for OpenType files with curves of the other kind too
+    let map = doc.get(holder, "CIDToGIDMap")
+    let table: Vec<u8> = if doc.objs.kind(map) == .Stream && doc.objs.is_name(doc.get(holder, "Subtype"), "CIDFontType2") { doc.decode_stream(map, 200_000).data } else { [] }
     if is_truetype(data) {
-        let map = doc.get(holder, "CIDToGIDMap")
-        let table: Vec<u8> = if doc.objs.kind(map) == .Stream { doc.decode_stream(map, 200_000).data } else { [] }
         for g in u.used {
             let at = 2 * g.cid.to_u64()
             glyphs.push(if table.len() == 0 { g.cid } else if at + 1 < table.len() { (table[at].to_u32() << 8) | table[at + 1].to_u32() } else { 0 })
@@ -296,7 +297,8 @@ priv fn FontUse.cut_composite(mut u: FontUse, mut doc: Document, f: Font, data: 
             }
         }
         for g in u.used {
-            glyphs.push(if names.numbered { by_cid.lookup(g.cid) ?? 0 } else { g.cid })
+            let at = 2 * g.cid.to_u64()
+            glyphs.push(if table.len() > 0 { if at + 1 < table.len() { (table[at].to_u32() << 8) | table[at + 1].to_u32() } else { 0 } } else if names.numbered { by_cid.lookup(g.cid) ?? 0 } else { g.cid })
         }
         let whole: Vec<u8> = if u.lost { c.with_box_of(data, glyphs.view_of()) } else { data.to_vec() }
         if c.subset(whole.view_of(), glyphs.view_of(), "Font") is .Some(new) {
@@ -537,6 +539,25 @@ priv fn without_segments(d: [u8]) -> Vec<u8> {
     out
 }
 
+/// The number in a name such as `g5167` or `glyph12`: viewers take it for that of the glyph when nothing else has the name.
+priv fn glyph_number(name: [u8]) -> u32 {
+    let i: u64 = 0
+    while i < name.len() && is_letter(name[i]) {
+        i += 1
+    }
+    let n: u32 = 0
+    if i == 0 || i == name.len() || name.len() - i > 5 {
+        return 0
+    }
+    for b in name[i..] {
+        if !is_digit(b) {
+            return 0
+        }
+        n = 10 * n + (b - '0').to_u32()
+    }
+    n
+}
+
 /// The ways in which programs come from a code to a glyph of a TrueType font (ISO 32000-2, §9.6.5.4) are many, so all that
 /// this font offers are kept for the codes in use.
 priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u8>>, encoded: bool) {
@@ -561,8 +582,23 @@ priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u
         new.push(pdfblood.fonts.NewMap { platform: m.platform, encoding: m.encoding })
     }
     let given: Vec<Vec<u8>> = []
-    for g in u.used {
+    let count = pdfblood.fonts.glyph_count(data)
+    let by_characters = for m in maps {
+        if m.platform == 3 && m.encoding == 1 {
+            break true
+        }
+    } else {
+        false
+    }
+    for i in 0..u.used.len() {
+        let g = u.used[i]
         let code = g.cid
+        // what it reads: where the name says nothing, viewers look for that in the table of characters
+        let read: u32 = 0
+        for c in std.text.from_utf8_lossy(u.texts[i].view_of()).chars() {
+            let v: u32 = c
+            read = if read == 0 && v != 0xfffd { v } else { 0xffffffff }
+        }
         let name = names[code.to_u64()].clone()
         let chars: Vec<u8> = []
         let unicode: u32 = 0
@@ -575,16 +611,47 @@ priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u
         }
         given.push(if name.len() > 0 { safe_name(name.view_of(), g.new, false) } else { [] })
         let found = false
+        let shown: u32 = 0
+        let mac: u32 = 0
+        for c in 32u32..256 {
+            if mac == 0 && name.len() > 0 && roman[c.to_u64()] == name {
+                mac = c
+            }
+        }
+        let listed = if name.len() > 0 { pdfblood.fonts.glyph_by_name(data, post, name.view_of(), mac) } else { 0 }
+        // a name that is nothing but a number, in a font for characters: viewers go by it before they look at the code
+        let numbered = if name.len() > 0 && unicode == 0 && listed == 0 && by_characters { glyph_number(name.view_of()) } else { 0 }
+        if numbered > 0 && numbered < count {
+            let number = put_glyph_number(numbered, mut numbers, mut glyphs)
+            for k in 0..maps.len() {
+                new[k].codes.push((g.new, number))
+                let own = if maps[k].platform != 1 && read > 0 && read < 0xffffffff { maps[k].glyph(data, read) } else { 0 }
+                if own > 0 {
+                    new[k].codes.push((read, put_glyph_number(own, mut numbers, mut glyphs)))
+                }
+            }
+            let new_name: Vec<u8> = []
+            put(mut new_name, "g$number")
+            given[given.len() - 1] = new_name
+            continue
+        }
         for k in 0..maps.len() {
             let m = maps[k]
             // the code in the table, and the one it gets
-            let keys: Vec<(u32, u32)> = [(code, g.new)]
+            let keys: Vec<(u32, u32)> = []
+            if by_characters && unicode > 0 && m.platform != 1 {
+                // the name goes before the code, which can be that of another letter
+                keys.push((unicode, unicode))
+            }
+            keys.push((code, g.new))
             if m.platform == 3 || m.platform == 0 {
                 for high in [0xf000u32, 0xf100, 0xf200] {
                     keys.push((high + code, high + g.new))
                 }
                 if unicode > 0 {
                     keys.push((unicode, unicode))
+                } else if read > 0 && read < 0xffffffff {
+                    keys.push((read, read))
                 }
             } else if name.len() > 0 {
                 for c in 0u32..256 {
@@ -593,13 +660,16 @@ priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u
                     }
                 }
             }
+            // where the table for the Mac does not have a letter, some viewers go by its name and by no other table
+            let named = m.platform == 1 && listed > 0 && keys.len() > 1 && m.glyph(data, keys[keys.len() - 1].0) == 0
             for key in keys {
-                let glyph = m.glyph(data, key.0)
+                let glyph = if named && key.0 == keys[keys.len() - 1].0 { listed } else { m.glyph(data, key.0) }
                 if glyph == 0 {
                     continue
                 }
                 found = true
                 let number = put_glyph_number(glyph, mut numbers, mut glyphs)
+                shown = number
                 let known = for c in new[k].codes {
                     if c.0 == key.1 {
                         break true
@@ -614,17 +684,32 @@ priv fn FontUse.cut_simple_truetype(mut u: FontUse, data: [u8], names: Vec<Vec<u
         }
         if !found && name.len() > 0 {
             // only the list of names has it: a table for characters says the same
-            let glyph = pdfblood.fonts.glyph_by_name(data, post, name.view_of())
-            if glyph > 0 {
+            let glyph = if listed > 0 { listed } else { glyph_number(name.view_of()) }
+            if glyph > 0 && glyph < count {
                 let number = put_glyph_number(glyph, mut numbers, mut glyphs)
+                shown = number
                 for k in 0..maps.len() {
                     new[k].codes.push((if maps[k].platform != 1 && unicode > 0 { unicode } else { g.new }, number))
                 }
             }
         }
+        let last = given.len() - 1
+        if shown > 0 && given[last].len() > 0 && given[last] != name {
+            // some viewers read the number in such a name as that of the glyph
+            let new_name: Vec<u8> = []
+            put(mut new_name, "g$shown")
+            given[last] = new_name
+        }
     }
-    new.retain { m => m.codes.len() > 0 }
-    if new.len() == 0 {
+    // an empty table stays beside others: which of them there are decides how a viewer goes on
+    let any = for m in new {
+        if m.codes.len() > 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !any {
         // nothing that is in use has a glyph by these: whoever shows them finds it in another way
         return
     }

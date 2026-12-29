@@ -604,6 +604,14 @@ def test_kept():
     check("kept: both layers", data.count(b" bdc") >= 2 and data.count(b" bdc") == data.count(b"emc"), re.findall(rb"/oc.{0,20}|emc", data))
 
 
+def test_text_goes_on():
+    """A line drawn inside a text object, which programs do though they may not, does not move the letters behind it."""
+    page_doc("BT 1 0 0 1 72 700 Tm /H 20 Tf (Abc ) Tj 72 695 m 300 695 l S (goes on) Tj 0 0 1 rg ( and on) Tj ET").write("on.pdf")
+    redact("goes on", "on.pdf", "on.out.pdf", "--text", A[0])
+    a, b = (json.loads(run("words", f, "--json").stdout)["pages"][0]["words"] for f in ("on.pdf", "on.out.pdf"))
+    check("goes on", len(a) == len(b) and all(abs(x["x0"] - y["x0"]) < 0.01 and abs(x["top"] - y["top"]) < 0.01 for x, y in zip(a, b)), (a, b))
+
+
 def test_options():
     plain_lines(*A).write("o.pdf")
     redact("keep-last", "o.pdf", "o1.pdf", "--text", A[1], "--keep-last", "4")
