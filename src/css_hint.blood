@@ -51,6 +51,16 @@ priv fn collect_hints(mut doc: Doc, n: u32, mut out: Vec<Hint>) {
         }
     }
     match node.tag {
+        TAG_THEAD | TAG_TBODY | TAG_TFOOT | TAG_COLGROUP => {
+            // the lines of `<table rules=groups>`
+            let up = doc.nodes[node.parent.to_u64()]
+            for i in up.a.to_u64()..if up.tag == TAG_TABLE && up.space == .Html { (up.a + up.b).to_u64() } else { 0 } {
+                let a = doc.attrs[i]
+                if a.name == ATTR_RULES {
+                    out.push(Hint { whose: 1, name: a.name, value: atom_of_value(mut doc, a) })
+                }
+            }
+        }
         TAG_TD | TAG_TH => {
             let at = node.parent
             let steps: u64 = 0
@@ -239,6 +249,10 @@ priv fn hint_sheet(doc: Doc, tag: u32, svg: bool, hints: [Hint]) -> str {
     let rules: str = ""
     let wide: str = ""
     let high: str = ""
+    let framed = false
+    for h in hints {
+        framed = framed || h.whose == 0 && (h.name == ATTR_BORDER || h.name == ATTR_FRAME)
+    }
     for h in hints {
         let v = doc.atoms.name(h.value)
         if svg {
@@ -264,6 +278,11 @@ priv fn hint_sheet(doc: Doc, tag: u32, svg: bool, hints: [Hint]) -> str {
                     let c = old_color(v, doc.atoms)
                     if c.len() > 0 {
                         css.push("border-color:$c;")
+                    }
+                }
+                ATTR_RULES if tag != TAG_TD && tag != TAG_TH => {
+                    if same_letters(v, "groups") {
+                        css.push(if tag == TAG_COLGROUP { "border-width:0 1px;border-style:solid;" } else { "border-width:1px 0;border-style:solid;" })
                     }
                 }
                 _ => {
@@ -332,8 +351,8 @@ priv fn hint_sheet(doc: Doc, tag: u32, svg: bool, hints: [Hint]) -> str {
                 }
             }
             ATTR_WIDTH => {
-                let s = dimension(v, picture || tag == TAG_HR)
-                if s.len() > 0 && (block && tag != TAG_DIV && tag != TAG_TR || picture || tag == TAG_TABLE || tag == TAG_HR) {
+                let s = dimension(v, picture || tag == TAG_HR || tag == TAG_COL || tag == TAG_COLGROUP)
+                if s.len() > 0 && s != "0%" && (block && tag != TAG_DIV && tag != TAG_TR || picture || tag == TAG_TABLE || tag == TAG_HR) {
                     css.push("width:$s;")
                     if s.ends_with("px") {
                         wide = s.replace("px", "")
@@ -372,8 +391,12 @@ priv fn hint_sheet(doc: Doc, tag: u32, svg: bool, hints: [Hint]) -> str {
                 css.push("border-width:1px;border-style:$f;")
             }
             ATTR_RULES => {
-                if !same_letters(v, "none") {
+                if same_letters(v, "none") || same_letters(v, "groups") || same_letters(v, "rows") || same_letters(v, "cols") || same_letters(v, "all") {
                     css.push("border-collapse:collapse;")
+                    if !framed {
+                        // no line around the table
+                        css.push("border-style:hidden;")
+                    }
                 }
             }
             ATTR_CELLSPACING => {

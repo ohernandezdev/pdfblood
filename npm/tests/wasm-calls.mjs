@@ -1,0 +1,178 @@
+// The calls that the tests of WebAssembly make, for every place that runs JavaScript: nothing here belongs to one of them. What they give is
+// compared with what the program gives for the same calls.
+
+/** Bytes as something short that can be compared. */
+export function digest (bytes) {
+  let a = 0x811c9dc5
+  let b = 0x9e3779b9
+  for (const byte of bytes) {
+    a = Math.imul(a ^ byte, 0x01000193)
+    b = Math.imul(b + byte, 0x85ebca6b) ^ (b >>> 13)
+  }
+  return `${bytes.length}:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`
+}
+
+const plain = (value) => value instanceof Uint8Array ? digest(value) : Array.isArray(value) ? value.map(plain)
+  : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)])) : value
+
+const SHEET = '<!doctype html><title>t</title><link rel="stylesheet" href="css/a.css"><h1>Zoë €</h1><img src="logo.png"><table border=1><tr><td>17<td>Ωμέγα</table><p class="own">Weight'
+
+// the same small picture without loss and with, some of it transparent
+const LOSSLESS = 'UklGRlQAAABXRUJQVlA4TEcAAAAvF8ADELkyRPQ/dlH/6H+ASNumDu7f8eDhKChuG0nNbfaYv3wK2rZhsUtpdwKQSElJScmLEDEA8QtIIhzA11AwAZAw8AAAAAA='
+const LOSSY = 'UklGRsQAAABXRUJQVlA4WAoAAAAQAAAAFwAADwAAQUxQSB8AAAABL6AgbQMWVtNuRASSdJAFgyjEEkvzN+qO6H+kA/AZAFZQOCB+AAAAMAQAnQEqGAAQAD6dSpxJpaSioTAIALATiWwAnTKEcDeAAS4FxqDZwJoAAP7+kWlp7+KswBNx6bSH6VKwiNmj5XnWxo/Z78LdBNJTREIHvjOfc678pf/aS77hhkuu+zywO0UBDVQbwe3/zKNkprTzdd+5pj/sixjf9RU3gogA'
+const TAGS = `<!doctype html><html lang="en"><title>t</title><h1>One</h1><h3>Two</h3><ul><li>a<li>b</ul><table><tr><th>h<tr><td>d</table><a href="https://example.com">x</a><img alt="words" src="data:image/webp;base64,${LOSSLESS}"><img alt="" src="b.webp">`
+
+/** Pages with boxes of two kinds inside one another, twice so many. @param {number} times */
+function nested (times) {
+  const kinds = ['<div style="display:flex">', '<div style="display:grid">', '<table><td>', '<div style="columns:2">', '<span style="display:inline-block">', '<fieldset>', '<ul><li>']
+  return kinds.flatMap((a) => kinds.map((b) => (a + b).repeat(times) + 'x'))
+}
+
+/** Every call gets the library, the files by name, and a list for the warnings. */
+export const CALLS = {
+  async reading (lib, files, said) {
+    const out = {}
+    for (const [name, data] of Object.entries(files).filter(([name]) => name.endsWith('.pdf'))) {
+      const options = { onWarning: (m) => { said.push([name, m.partial, m.code, m.text]) } }
+      try {
+        const pdf = await lib.open(data, options)
+        const pages = []
+        for await (const page of pdf) {
+          pages.push([await page.extractText(), await page.extractText({ layout: true }), await page.extractWords(), await page.extractTables(), await page.extractMarkdown(), await page.links(), await page.size(), await page.inspect(), await page.continuesPage()])
+        }
+        out[name] = [pdf.pageCount, pdf.encrypted, pages, await pdf.info(), await pdf.inspect(), await pdf.extractMarkdown({ links: 'all' }), await pdf.links(), (await pdf.page(1).extractChars()).length]
+        await pdf.close()
+      } catch (error) {
+        out[name] = [error.name, error.code, error.message]
+      }
+    }
+    return out
+  },
+  async settings (lib, files) {
+    const pdf = await lib.open(files['A3-invoice.pdf'], { compat: 'pdfplumber' })
+    const page = pdf.page(1)
+    const { width } = await page.size()
+    const out = [await page.crop([0, 0, width / 2, 300]).extractText(), await page.extractTables({ verticalStrategy: 'lines' }), await page.extractWords({ xTolerance: 1 }), await page.extractTable()]
+    await pdf.close()
+    // words that are options of the command elsewhere
+    const words = []
+    for (const find of ['Cable', '-o', '--max-memory', '--force', '-']) words.push(await lib.read(files['A3-invoice.pdf'], { find, maxBytes: 4000 }))
+    return [...out, ...words]
+  },
+  async editing (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
+    const a = files['A3-invoice.pdf']
+    const b = files['Y9-tables.pdf']
+    const both = await lib.merge([a, { source: b, pages: '1' }, a], options)
+    return [both, await lib.rotate(both, 90, { pages: [1, 3], ...options }), await lib.selectPages(both, { keep: 'z-1', ...options }), await lib.split(both, { ranges: ['1-2', [2, 3]], ...options }),
+      await lib.extractImages(await lib.fromHtml('<img src="logo.png">', { files: { 'logo.png': files['logo.png'] }, fonts: [] }))]
+  },
+  async forms (lib, files) {
+    const form = files['N1-filled-form.pdf']
+    const filled = await lib.fillForm(form, { t: 'Grace' })
+    return [await lib.readForm(form), filled, (await lib.readForm(filled)).fields, await lib.fillForm(form, { t: 'Zoë' }, { flatten: true, font: files['font.ttf'] })]
+  },
+  async html (lib, files, said) {
+    const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
+    const given = { 'css/a.css': '.own { font-family: "Pdfblood Test"; background: url(../logo.png) } h1::after { content: " 17" }', 'logo.png': files['logo.png'] }
+    return [await lib.fromHtml(SHEET, { files: given, fonts: [files['font.ttf']], ...options }), await lib.fromHtml(SHEET, { fonts: [], paper: 'A5', landscape: true, margin: '10mm 20mm', ...options }),
+      await lib.fromHtml(files['page.html'], { fonts: [], ...options }),
+      await Promise.all([{}, { tagged: true }, { pdfUa: true }].map((one) => lib.fromHtml(TAGS, { files: { 'b.webp': Uint8Array.from(atob(LOSSY), (c) => c.charCodeAt(0)) }, fonts: [], ...one, ...options }))),
+      await lib.fromHtml(SHEET, { fonts: [], pdfUa: true, ...options }).catch((error) => [error.name, error.code, error.message])]
+  },
+  async nesting (lib) {
+    const out = []
+    for (const page of nested(128)) out.push(await lib.fromHtml(page, { fonts: [], onWarning () {} }).catch((error) => [error.name, error.message]))
+    return out
+  },
+  async errors (lib, files) {
+    const a = files['A3-invoice.pdf']
+    const calls = [() => lib.open(new Uint8Array(30)), () => lib.open(a, { pages: [7] }), () => lib.selectPages(a, { keep: 9 }), () => lib.rotate(a, 45), () => lib.fillForm(files['N1-filled-form.pdf'], { nobody: 1 }), () => lib.fromHtml('no tag'),
+      () => lib.fromHtml('<p>', { files: { '../a.css': '' } }), () => lib.fromHtml('<p>', { paper: 'huge' }), () => lib.open(files['locked.pdf']), () => lib.open(files['locked.pdf'], { password: 'wrong' }), () => lib.fromHtml('<img src=a.png>', { strict: true, fonts: [] }),
+      () => lib.open(a, { maxMemory: '1M' }), () => lib.open(a, { signal: AbortSignal.abort(new Error('enough')) })]
+    const out = []
+    for (const call of calls) out.push(await call().then(() => 'no error', (error) => [error.name, error.code, error.message]))
+    const pdf = await lib.open(files['locked.pdf'], { password: 'pass€' })
+    return [...out, await pdf.page(1).extractText()]
+  }
+}
+
+/** Makes all calls. @returns {Promise<Record<string, string>>} */
+export async function answers (lib, files) {
+  const out = {}
+  for (const [name, call] of Object.entries(CALLS)) {
+    const said = []
+    let value
+    try {
+      value = plain(await call(lib, files, said))
+    } catch (error) {
+      value = `${error?.name}: ${error?.message}`
+    }
+    out[name] = JSON.stringify([value, said])
+  }
+  return out
+}
+
+/** What only an engine inside this process has to do: a file that takes too much ends that call alone. */
+export async function faults (lib, files) {
+  const problems = []
+  const a = files['A3-invoice.pdf']
+  const text = async () => { const pdf = await lib.open(a); const got = await pdf.page(1).extractText(); await pdf.close(); return got }
+  const want = await text()
+  const error = await (async () => { const pdf = await lib.open(files['bomb'], { maxMemory: '64M', onWarning () {} }); for await (const page of pdf) await page.extractText() })().then(() => null, (e) => e)
+  if (error?.code !== 'limit_exceeded' || !(error instanceof lib.PdfbloodError)) problems.push(`a file that takes too much memory: ${error?.code} ${error?.message}`)
+  if (await text() !== want) problems.push('the next file is not read as before')
+  // the calls follow the nesting, and every place has its own idea of how deep they may go
+  for (const page of nested(400)) {
+    const deep = await lib.fromHtml(page, { fonts: [], onWarning () {} }).then(() => null, (e) => e)
+    if (deep !== null && !(deep.code === 'limit_exceeded' && deep.message.includes('nested too deeply'))) problems.push(`${page.slice(0, 60)}: ${deep.code} ${deep.message}`)
+  }
+  if (await text() !== want) problems.push('the file after a page that is too deep is not read as before')
+  // what is given up gives nothing, not even what is there already
+  for (const what of ['extractMarkdown', 'info', 'inspect', 'links']) {
+    for (const way of ['abort', 'close']) {
+      const control = new AbortController()
+      const pdf = await lib.open(a, { signal: control.signal })
+      const got = pdf[what]().then(() => 'a result', (e) => way === 'abort' ? e.message : e.code)
+      for (let i = 0; i < 3; i++) await null
+      if (way === 'abort') control.abort(new Error('closed'))
+      else pdf.close()
+      if (await got !== 'closed') problems.push(`${what} after ${way}: ${await got}`)
+    }
+  }
+  // memory that the caller uses again
+  const pool = new Uint8Array(files['long.pdf'])
+  const opening = lib.open(pool)
+  // in the very next statement, before the call has given anything
+  pool.fill(32)
+  const pdf = await opening.catch((e) => { problems.push(`the bytes of the caller are read after the call: ${e}`); return lib.open(files['long.pdf']) })
+  const second = await pdf.page(2).extractText()
+  if (await pdf.page(3).extractText().catch(String) !== second) problems.push('the bytes of the caller are used after `open`')
+  await pdf.close()
+  const rules = await lib.open(files['rules'], { strict: true })
+  const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
+  if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
+  await rules.close()
+  const many = await Promise.all(Array.from({ length: 50 }, text))
+  if (many.some((one) => one !== want)) problems.push('many at once')
+  // the clock of workerd stands still while a request computes, so nothing can come in between there
+  if (globalThis.navigator?.userAgent !== 'Cloudflare-Workers') {
+    // work without an end, and a time limit
+    const late = await (async () => {
+      const signal = AbortSignal.timeout(300)
+      for (let i = 0; i < 100000; i++) await lib.rotate(files['long.pdf'], 90, { signal })
+    })().then(() => null, (e) => e)
+    if (late?.name !== 'TimeoutError') problems.push(`a time limit between two calls: ${late}`)
+    // and within one file: its pages are read some at a time
+    const pages = await (async () => {
+      const pdf = await lib.open(files['long.pdf'], { signal: AbortSignal.timeout(300) })
+      for (let i = 0; i < 100000; i++) for await (const page of pdf) await page.extractChars()
+    })().then(() => null, (e) => e)
+    if (pages?.name !== 'TimeoutError') problems.push(`a time limit between two pages: ${pages}`)
+  }
+  for (const [name, call] of Object.entries({ path: () => lib.open('a.pdf'), output: () => lib.fromHtml('<p>x', { output: 'a.pdf' }), file: () => lib.fromHtml({ file: 'a.html' }) })) {
+    const said = await call().then(() => null, (e) => e)
+    if (said?.code !== 'usage' || !said.message.includes('there are no files here')) problems.push(`${name}: ${said?.message}`)
+  }
+  return problems
+}

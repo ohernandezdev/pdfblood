@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)
 [![830 pages a second to Markdown](https://img.shields.io/badge/speed-830_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
-[![One 7.7 MB binary](https://img.shields.io/badge/binary-7.7_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
+[![One 7.8 MB binary](https://img.shields.io/badge/binary-7.8_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-444?style=for-the-badge&labelColor=1a1a1a)](#limits)
 [![Agent skill](https://img.shields.io/badge/AI_agents-skill_included-444?style=for-the-badge&labelColor=1a1a1a)](skills/pdfblood/SKILL.md)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-444?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
@@ -18,7 +18,7 @@ AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code,
 <!-- numbers: top -->
 - **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
 - **Faster.** 364 pages to Markdown in 0.44 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
-- **Lighter.** One binary of 7.7 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
+- **Lighter.** One binary of 7.8 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
 <!-- end -->
 
 ## Install
@@ -60,10 +60,11 @@ To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.
 | `pdfblood` ... | What it gives |
 |---|---|
 | `read` | Markdown within a size limit, for agents: start here. `--find WORDS` searches |
-| `markdown` | headings, paragraphs, lists and tables, in reading order |
+| `markdown` | headings, paragraphs, lists, tables and links to the web, in reading order |
 | `tables` | tables, with lines or without; `--csv`, `--json` |
 | `text` | text, page by page; `--layout` keeps the places |
 | `words`, `chars` | words or characters with their boxes |
+| `links` | where every link, button and bookmark leads, with the text it stands on; nothing is opened |
 | `inspect` | which pages are text, a scan or empty, and what needs OCR |
 | `info` | encryption, page count and sizes |
 
@@ -92,6 +93,14 @@ $ pdfblood read warn-report.pdf --find 'Motorola|NetApp'
 | 03/01/2016 | 04/30/2016 | 03/03/2016 | NetApp, Inc. | Sunnyvale | 376 | Layoff Permanent |
 
 <!-- next: pdfblood read warn-report.pdf --pages 3,14 -->
+```
+
+**Where the links behind the words lead**
+
+```console
+$ pdfblood links attention-paper.pdf --pages 10 | grep arXiv
+10	link	web	http://arxiv.org/abs/1607.06450	arXiv:1607.06450
+10	link	web	http://arxiv.org/abs/1601.06733	arXiv:1601.06733
 ```
 
 ## Edit
@@ -178,6 +187,7 @@ page with what the program prints.
 | Edits that came out right | **268 of 268** | 240 (qpdf) |
 | Forms filled and flattened without a fault | **48 of 48** | 22 (pdf-lib) |
 | Kinds of picture with the right pixels | **55 of 55** | 48 (pdfimages) |
+| Pages of HTML printed without a visible difference from Chromium | **36 of 44** | 18 (blood-pdf) |
 <!-- end -->
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,
@@ -190,13 +200,13 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 <!-- numbers: speed -->
 | | | 364 pages | Peak memory | On disk |
 |---|---|---|---|---|
-| Plain text | pdfblood | **0.25 s** | **16 MB** | **7.7 MB** |
+| Plain text | pdfblood | **0.25 s** | **16 MB** | **7.8 MB** |
 |  | PyMuPDF | 0.61 s | 64 MB | 257 MB |
 |  | pdftotext | 0.78 s | 22 MB | part of Poppler |
 |  | pdfplumber | 13 s | 124 MB | 56 MB |
-| Tables | pdfblood | **0.31 s** | **17 MB** | **7.7 MB** |
+| Tables | pdfblood | **0.31 s** | **17 MB** | **7.8 MB** |
 |  | pdfplumber | 14 s | 140 MB | 56 MB |
-| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.7 MB** |
+| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.8 MB** |
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
 |  | MarkItDown | 15 s | 192 MB | 192 MB |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
@@ -258,6 +268,12 @@ The build takes some seconds and writes one file, `./pdfblood`. To have the comm
 `PATH`: `mkdir -p ~/.local/bin && cp pdfblood ~/.local/bin/`.
 
 Tests, benchmark and packaging: [development](docs/development.md).
+
+## Contributing
+
+A PDF that comes out wrong is the best thing you can send: [open an issue](https://github.com/ohernandezdev/pdfblood/issues/new/choose),
+but never with personal data in the file. For a change, `scripts/test.sh` builds and tests in a minute or two: [how it goes](CONTRIBUTING.md).
+[What is planned](https://github.com/ohernandezdev/pdfblood/issues/10), and [good first issues](https://github.com/ohernandezdev/pdfblood/labels/good%20first%20issue).
 
 ## Licence
 

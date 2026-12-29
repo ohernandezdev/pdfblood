@@ -11,10 +11,11 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import weakref
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
-from ._messages import Message, UsageError, error_of_all, parse, warn
+from ._messages import Message, UsageError, error_of_all, json_of, parse, warn
 from ._program import Running
 from ._types import Form, ImageData, ImageFile, PartData, PartFile
 
@@ -42,18 +43,24 @@ class _Run:
         self.password = password
         self.input: Optional[bytes] = None
         self.folder: Optional[str] = None
+        self._remover: Optional[Any] = None
+        # whether the warnings of a run that gave nothing are its reasons
+        self.reasons = False
 
     def __enter__(self) -> "_Run":
         return self
 
     def __exit__(self, *_: object) -> None:
-        if self.folder is not None:
+        if self.folder is not None and self._remover is not None:
             shutil.rmtree(self.folder, ignore_errors=True)
+            self._remover.detach()
 
     def place(self, name: str) -> str:
         """A path in the folder, which nobody else can look into."""
         if self.folder is None:
             self.folder = tempfile.mkdtemp(prefix="pdfblood-")
+            # when the removal is interrupted, it is done again later
+            self._remover = weakref.finalize(self, shutil.rmtree, self.folder, True)
         return os.path.join(self.folder, name)
 
     def hold(self, data: bytes, name: str) -> str:
@@ -63,7 +70,7 @@ class _Run:
         return path
 
     def source(self, source: Source, number: int = 1) -> str:
-        path, data = read_source(source)
+        path, data, _ = read_source(source)
         if path is not None:
             return path
         assert data is not None
@@ -73,21 +80,30 @@ class _Run:
             return "-"
         return self.hold(data, f"bytes-{number}.pdf")
 
-    def __call__(self, *arguments: str) -> Tuple[bytes, List[Message]]:
+    def __call__(self, *arguments: str, lost: str = "error") -> Tuple[bytes, List[Message]]:
+        """`lost` is the kind of message with which the program says that something is missing."""
         running = Running(arguments, self.input, self.password)
         try:
             out, errors, status = running.finish()
         except BaseException:
             _end(running)
             raise
-        messages = parse(errors)
+        messages = parse(errors, status, lost)
         if self.folder is not None:
             inside = self.folder + os.sep
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
         # 6: something is missing, and the messages say what
-        if status not in (0, 6) or (status == 6 and not out):
-            raise error_of_all(messages, status)
+        if status not in (0, 6) or not out:
+            raise error_of_all(_with_reasons(messages) if self.reasons else messages, status)
         return out, messages
+
+
+def _with_reasons(messages: List[Message]) -> List[Message]:
+    """Why a page was refused, inside the error and not beside it."""
+    reasons = "; ".join(m.text for m in messages if m.kind == "warning")
+    if not reasons:
+        return messages
+    return [m._replace(text=m.text.replace("; nothing was written", f": {reasons}; nothing was written").replace("'--tagged'", "'tagged'")) if m.kind == "error" else m for m in messages]
 
 
 def _end(running: Running) -> None:
@@ -108,11 +124,11 @@ def _tell(messages: Iterable[Message], lost: str = "error") -> None:
 def _write(run: _Run, arguments: Sequence[str], output: Optional[StrPath], overwrite: bool, lost: str = "error") -> Union[bytes, pathlib.Path]:
     """Runs a command that makes one PDF. `lost` is the kind of message with which it says that something is missing."""
     if output is None:
-        out, messages = run(*arguments, "-o", "-")
+        out, messages = run(*arguments, "-o", "-", lost=lost)
         _tell(messages, lost)
         return out
     path = os.path.abspath(output)
-    _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []))
+    _, messages = run(*arguments, "-o", path, "--json", *(["--force"] if overwrite else []), lost=lost)
     _tell(messages, lost)
     return pathlib.Path(output)
 
@@ -219,7 +235,7 @@ def split(
     with _Run(password) as run:
         into = run.place("parts") if directory is None else _folder(directory)
         out, messages = run("split", run.source(source), *arguments, "-o", into, "--json", *(["--force"] if overwrite else []))
-        parts = cast(List[Dict[str, Any]], json.loads(out)["files"])
+        parts = cast(List[Dict[str, Any]], json_of(out)["files"])
         _results(parts, "output", into, directory)
     _tell(messages)
     return cast(Union[List[PartData], List[PartFile]], parts)
@@ -252,7 +268,7 @@ def extract_images(
     with _Run(password) as run:
         into = run.place("images") if directory is None else _folder(directory)
         out, messages = run("images", run.source(source), *arguments, "-o", into, "--json", *(["--force"] if overwrite else []))
-        images = cast(List[Dict[str, Any]], json.loads(out)["images"])
+        images = cast(List[Dict[str, Any]], json_of(out)["images"])
         _results(images, "path", into, directory)
     _tell(messages)
     return cast(Union[List[ImageData], List[ImageFile]], images)
@@ -276,7 +292,7 @@ def read_form(source: Source, *, password: Optional[str] = None) -> Form:
     with _Run(password) as run:
         out, messages = run("form", run.source(source), "--json")
     _tell(messages)
-    return cast(Form, json.loads(out))
+    return cast(Form, json_of(out))
 
 
 @overload
@@ -327,14 +343,14 @@ def fill_form(
 @overload
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> bytes: ...  # fmt: skip
 
 
 @overload
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> pathlib.Path: ...  # fmt: skip
 
 
@@ -345,6 +361,8 @@ def from_html(
     paper: Optional[str] = None,
     landscape: bool = False,
     margin: Optional[str] = None,
+    tagged: bool = False,
+    pdf_ua: bool = False,
     base: Optional[StrPath] = None,
     allow: Union[StrPath, Iterable[StrPath]] = (),
     overwrite: bool = False,
@@ -354,7 +372,10 @@ def from_html(
     `paper` is `"A4"`, `"letter"` or `"210mmx297mm"`, and `margin` one to four lengths as in CSS, `"20mm 15mm"`; both win over the
     `@page` rules of the page. Pictures, fonts and style sheets are read from the folder of the page and below it, or from `base`
     for a page given as bytes (without it, the current directory), and from the folders of `allow`. Nothing comes from the
-    network, and scripts do not run."""
+    network, and scripts do not run.
+
+    `tagged` writes the structure of the page into the PDF, for screen readers. `pdf_ua` does the same and keeps to the standard
+    PDF/UA-1: a page that lacks what this needs, such as a title, is refused, and the exception says why."""
     if isinstance(source, str) and source.lstrip("\ufeff \t\r\n").startswith("<"):
         raise TypeError("from_html takes the path of a page; give the page itself as bytes: page.encode()")
     arguments: List[str] = []
@@ -364,9 +385,14 @@ def from_html(
         arguments.append("--landscape")
     if margin is not None:
         arguments += ["--margin", margin]
+    if tagged:
+        arguments.append("--tagged")
+    if pdf_ua:
+        arguments.append("--pdf-ua")
     if base is not None:
         arguments += ["--base", os.path.abspath(base)]
     for folder in [allow] if isinstance(allow, (str, os.PathLike)) else allow:
         arguments += ["--allow", os.path.abspath(folder)]
     with _Run(None) as run:
+        run.reasons = pdf_ua
         return _write(run, ["from-html", run.source(source), *arguments], output, overwrite, lost="warning")

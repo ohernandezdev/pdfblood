@@ -22,6 +22,7 @@ with pdfblood.open("warn-report.pdf") as pdf:
 - [Text, words and characters](#text-words-and-characters)
 - [Tables](#tables)
 - [Markdown](#markdown)
+- [Links](#links)
 - [What needs OCR](#what-needs-ocr)
 - [New files: merge, split, rotate, select pages](#new-files)
 - [Images](#images)
@@ -127,7 +128,8 @@ Table 88 108 116 119
 `page.extract_tables()` gives the tables of a page, each a list of rows, each a list of cells. A cell is a string, or `None` where
 there is none, such as under a heading that spans several columns. `page.extract_table()` gives the largest one, or `None`.
 
-`page.continues_page` says that the first table of a page goes on from the last one of the page before. Nothing is joined for you:
+`page.continues_page` says that the first table of a page goes on from the last one of the page before. It raises when the tables of
+the page cannot be read, and warns when those of the page before cannot. Nothing is joined for you:
 
 ```python
 import csv
@@ -187,6 +189,29 @@ with pdfblood.open("server-energy.pdf") as pdf:
 | Volume servers in: | 2007 | 2008 | 2009 | 2010 | 2011 |
 | Server closets | 1,505 | 1,580 | 1,643 | 1,673 | 1,689 |
 ```
+
+Links to the web, mail addresses and telephones are in it; `links="all"` adds those to pages of the file, `links="none"` leaves all out.
+
+## Links
+
+`page.links` lists where the links and buttons of a page lead, with the text under them and their boxes; `pdf.links()` has all
+pages and the bookmarks. Nothing is opened, and a target is what somebody wrote into the file: look at it before you use it.
+
+```python
+import pdfblood
+
+with pdfblood.open("bert-paper.pdf") as pdf:
+    for link in pdf.pages[4].links + pdf.pages[5].links:
+        if link["kind"] == "web":
+            print(link["text"], "->", link["target"])
+```
+
+```text
+https://gluebenchmark.com/faq -> https://gluebenchmark.com/faq
+https://gluebenchmark.com/leaderboard -> https://gluebenchmark.com/leaderboard
+```
+
+The fields and kinds are in the [reference](reference.md#links).
 
 ## What needs OCR
 
@@ -342,6 +367,8 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
 
 - A string is the path of a page; the page itself is given as bytes. Escape what you put into it: `html.escape(name)`.
 - `paper="letter"`, `landscape=True` and `margin="20mm"` win over the `@page` rules of the page.
+- `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
+  accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
   bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
 - Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a
@@ -386,6 +413,9 @@ with pdfblood.open("warn-report.pdf") as pdf:
 invalid_pdf - not a PDF: it has no objects
 56674 characters, 0 messages
 ```
+
+A call gives its whole result or an exception, never a part as if that were all. A path is read again when more is asked for; when there is another file by
+then, that is a `PdfbloodError` with the code `io_error`, and never a mixture of both.
 
 What is wrong with a page is said when the page is read. What is good to know about the pages read in one run comes with the last
 of them, so it can be missed by who stops halfway.

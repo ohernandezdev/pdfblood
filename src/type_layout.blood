@@ -449,6 +449,8 @@ pub struct Plan {
     has_marks: bool
     uses_gpos: bool
     uses_kern: bool
+    /// Whether a rule reaches over the blank: 0 not looked at, 1 no, 2 yes.
+    past: u8 = 0
 }
 
 /// A feature that a style asks for or switches off.
@@ -756,5 +758,155 @@ priv fn LookupTable.add_steps(t: LookupTable, d: [u8], feature: u64, step: Step,
         if lookup.to_u64() < t.lookups.len() {
             steps.push(Step { lookup, ..step })
         }
+    }
+}
+
+// ---------------------------------------------------------------- rules that look over a glyph
+
+/// Whether some rule of a plan could need what stands on both sides of a glyph, such as the blank: then text cannot be cut there and
+/// shaped in pieces. Pairs with the glyph itself do not count. Yes also when finding out would take long.
+pub fn Layout.looks_past(mut y: Layout, d: [u8], plan: u64, glyph: u32) -> bool {
+    if y.plans[plan].past != 0 {
+        return y.plans[plan].past == 2
+    }
+    let left: u64 = 200_000
+    let past = false
+    for side in 0u64..2 {
+        let steps = if side == 0 { y.plans[plan].sub.clone() } else { y.plans[plan].pos.clone() }
+        for step in steps {
+            if past {
+                break
+            }
+            let l = if side == 0 { y.sub.load(d, step.lookup, y.mark_sets) } else { y.pos.load(d, step.lookup, y.mark_sets) }
+            for i in l.first.to_u64()..(l.first + l.count).to_u64() {
+                let at = if side == 0 { y.sub.parts[i].to_u64() } else { y.pos.parts[i].to_u64() }
+                past = past || part_looks_past(d, side == 0, l.kind.to_u32(), at, glyph, mut left)
+            }
+        }
+    }
+    past = past || left == 0
+    y.plans[plan].past = if past { 2 } else { 1 }
+    past
+}
+
+priv fn part_looks_past(d: [u8], sub: bool, kind: u32, at: u64, glyph: u32, mut left: u64) -> bool {
+    let format = u16_at(d, at)
+    if sub && kind == 4 {
+        // ligatures with the glyph in them
+        if covered(d, at + u16_at(d, at + 2).to_u64(), glyph) != NOT_COVERED {
+            return true
+        }
+        for i in 0..u16_at(d, at + 4).to_u64() {
+            let set = at + u16_at(d, at + 6 + 2 * i).to_u64()
+            for k in 0..u16_at(d, set).to_u64() {
+                let ligature = set + u16_at(d, set + 2 + 2 * k).to_u64()
+                for c in 1..std.num.max(u16_at(d, ligature + 2), 1).to_u64() {
+                    if left == 0 || u16_at(d, ligature + 2 + 2 * c) == glyph {
+                        return true
+                    }
+                    left -= 1
+                }
+            }
+        }
+        return false
+    }
+    if sub && kind == 8 {
+        let backs = u16_at(d, at + 4).to_u64()
+        let aheads_at = at + 6 + 2 * backs
+        return row_looks_past(d, glyph, .Covered, at, at + 6, backs, at, 0, 0, at + u16_at(d, at + 2).to_u64(), at, aheads_at + 2, u16_at(d, aheads_at).to_u64(), mut left)
+    }
+    let context = kind == (if sub { 5u32 } else { 7 })
+    let chained = kind == (if sub { 6u32 } else { 8 })
+    if !context && !chained {
+        return false
+    }
+    if format == 3 {
+        if context {
+            let count = u16_at(d, at + 2).to_u64()
+            return count > 0 && row_looks_past(d, glyph, .Covered, at, 0, 0, at, at + 8, count - 1, at + u16_at(d, at + 6).to_u64(), at, 0, 0, mut left)
+        }
+        let backs = u16_at(d, at + 2).to_u64()
+        let inputs_at = at + 4 + 2 * backs
+        let inputs = u16_at(d, inputs_at).to_u64()
+        let aheads_at = inputs_at + 2 + 2 * inputs
+        return inputs > 0 && row_looks_past(d, glyph, .Covered, at, at + 4, backs, at, inputs_at + 4, inputs - 1, at + u16_at(d, inputs_at + 2).to_u64(), at, aheads_at + 2, u16_at(d, aheads_at).to_u64(), mut left)
+    }
+    let first = at + u16_at(d, at + 2).to_u64()
+    let kind = if format == 1 { Sought.Glyph } else { Sought.Class }
+    let sets = if format == 1 { at + 4 } else if context { at + 6 } else { at + 10 }
+    let back_classes = at + u16_at(d, at + 4).to_u64()
+    let classes = if context { back_classes } else { at + u16_at(d, at + 6).to_u64() }
+    let ahead_classes = if context { back_classes } else { at + u16_at(d, at + 8).to_u64() }
+    for i in 0..u16_at(d, sets).to_u64() {
+        let set = u16_at(d, sets + 2 + 2 * i).to_u64()
+        if set == 0 {
+            continue
+        }
+        set += at
+        for k in 0..u16_at(d, set).to_u64() {
+            if left == 0 {
+                return true
+            }
+            left -= 1
+            let rule = set + u16_at(d, set + 2 + 2 * k).to_u64()
+            let backs: u64 = 0
+            let inputs_at = rule
+            if chained {
+                backs = u16_at(d, rule).to_u64()
+                inputs_at = rule + 2 + 2 * backs
+            }
+            let inputs = u16_at(d, inputs_at).to_u64()
+            if inputs == 0 {
+                continue
+            }
+            // after the count come, without chaining, the number of records
+            let row = inputs_at + if chained { 2 } else { 4 }
+            let aheads_at = row + 2 * (inputs - 1)
+            let aheads = if chained { u16_at(d, aheads_at).to_u64() } else { 0 }
+            if row_looks_past(d, glyph, kind, back_classes, rule + 2, backs, classes, row, inputs - 1, first, ahead_classes, aheads_at + 2, aheads, mut left) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether the glyph can be in a rule with something on both sides of it. The rule is a row of `backs` (nearest first), one glyph
+/// covered by `first`, `inputs` more, and `aheads`.
+priv fn row_looks_past(d: [u8], glyph: u32, kind: Sought, back_base: u64, backs_at: u64, backs: u64, base: u64, inputs_at: u64, inputs: u64, first: u64, ahead_base: u64, aheads_at: u64, aheads: u64, mut left: u64) -> bool {
+    let after = inputs + aheads
+    if left < backs + after {
+        left = 0
+        return true
+    }
+    left -= backs + after
+    for i in 0..backs {
+        // the last of them has nothing further away
+        if i + 1 < backs && could_be(d, glyph, kind, back_base, u16_at(d, backs_at + 2 * i)) {
+            return true
+        }
+    }
+    if backs > 0 && after > 0 && covered(d, first, glyph) != NOT_COVERED {
+        return true
+    }
+    for i in 0..inputs {
+        if i + 1 < after && could_be(d, glyph, kind, base, u16_at(d, inputs_at + 2 * i)) {
+            return true
+        }
+    }
+    for i in 0..aheads {
+        if i + 1 < aheads && could_be(d, glyph, kind, ahead_base, u16_at(d, aheads_at + 2 * i)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn could_be(d: [u8], glyph: u32, kind: Sought, base: u64, value: u32) -> bool {
+    match kind {
+        .Any => true
+        .Glyph => value == glyph
+        .Class => class_of(d, base, glyph) == value
+        .Covered => covered(d, base + value.to_u64(), glyph) != NOT_COVERED
     }
 }

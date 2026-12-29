@@ -1,0 +1,78 @@
+// A development tool, not part of the command: what every character map gives for every code, as a digest for each map.
+// `tools/cmap_test.py` compares it with tests/cmaps.txt. `blood build pdfblood.cmapdump.main`.
+namespace pdfblood.cmapdump
+
+/// Mixes one answer into a digest.
+priv fn mix_in(mut h: u64, a: u64, b: u64) {
+    h = std.hash.mix64(h ^ (a << 24) ^ b)
+}
+
+/// Every code of one to four bytes. One of three is tried whatever its first two bytes are; of four, when the map says that a code
+/// can begin so, and that answer is in the digest too.
+priv fn digest_of(m: pdfblood.CMap) -> (u64, u64) {
+    let h: u64 = 0
+    let mapped: u64 = 0
+    for length in 1u8..4 {
+        for code in 0u32..(1u32 << (8 * length.to_u32())) {
+            if m.lookup(length, code) is .Some(cid) {
+                mapped += 1
+                mix_in(mut h, code.to_u64(), cid.to_u64())
+            }
+            if m.is_prefix(length, code) {
+                mix_in(mut h, code.to_u64(), 0xffff00 + length.to_u64())
+            }
+        }
+    }
+    for first in 0u32..65536 {
+        if m.is_prefix(2, first) {
+            for second in 0u32..65536 {
+                if m.lookup(4, (first << 16) | second) is .Some(cid) {
+                    mapped += 1
+                    mix_in(mut h, ((first << 16) | second).to_u64(), cid.to_u64())
+                }
+            }
+        }
+    }
+    (mapped, h)
+}
+
+/// `K N`: the maps K, K+N, K+2N, ... and, for K 0, the maps from CIDs to characters.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args_bytes()
+    let part = pdfblood.parse_count(std.text.from_utf8_lossy(args[0].view_of())) ?? 0
+    let parts = pdfblood.parse_count(std.text.from_utf8_lossy(args[1].view_of())) ?? 1
+    let out = std.bytes.Bytes.new()
+    for i in 0..pdfblood.index_u32(0) {
+        if i % parts != part {
+            continue
+        }
+        let at = pdfblood.index_u32(4 + 4 * i)
+        let name: Vec<u8> = []
+        for k in 0..pdfblood.cmap_index_byte(at).to_u64() {
+            name.push(pdfblood.cmap_index_byte(at + 1 + k))
+        }
+        let map = pdfblood.CMap {}
+        let _ = pdfblood.load_predefined(name.view_of(), mut map)
+        let d = digest_of(map)
+        out.push_str("${std.text.from_utf8_lossy(name.view_of())} ${d.0} ${d.1}\n")
+    }
+    if part == 0 {
+        for table in 0u64..8 {
+            for fallbacks in [false, true] {
+                let h: u64 = 0
+                let count: u64 = 0
+                let place = pdfblood.cid_map_place(table)
+                for cid in 0u32..70_000 {
+                    let text: Vec<u8> = []
+                    if pdfblood.push_collection([place.0, place.1, place.2], cid, fallbacks, mut text) {
+                        count += 1
+                        mix_in(mut h, cid.to_u64(), std.hash.xxh64(text.view_of(), 0))
+                    }
+                }
+                out.push_str("cid-$table-$fallbacks $count $h\n")
+            }
+        }
+    }
+    let _ = pdfblood.write_bytes(out.view_of())
+    0
+}

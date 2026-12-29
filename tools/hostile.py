@@ -299,9 +299,11 @@ def repeated_work() -> dict[str, bytes]:
         ("tounicode", type0, blank),
         ("font-program", b"<< /Type /Font /Subtype /Type1 /BaseFont /X /FontDescriptor << /FontFile 5 0 R >> >>", blank),
         ("long-text", type0, long),
+        # a capital that its map has small: the program is asked whether the encoding chooses its glyphs
+        ("truetype-program", b"<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /ToUnicode %d 0 R /FontDescriptor << /Flags 32 /FontFile2 5 0 R >> >>" % (6 + count), blank),
     ]:
         page = b"<< /Type /Page /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << %s >> >> >>" % names
-        out[f"fonts-share-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, content, stream(shared), *[font] * count])
+        out[f"fonts-share-{name}"] = pdf([catalog, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page, content, stream(shared), *[font] * count, stream(b"1 beginbfchar <41> <0061> endbfchar")])
     out["one-string-of-long-texts"] = one_page(b"BT /F1 9 Tf <" + b"0001" * 200_000 + b"> Tj ET", b"<< /Font << /F1 6 0 R >> >>", [type0.replace(b"5 0 R", b"7 0 R"), stream(long)])
     # each page has a font of its own with a name of 20,000 letters, and each page looks at all the fonts so far
     count = 2000

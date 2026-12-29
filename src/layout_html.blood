@@ -22,9 +22,18 @@ pub struct LayoutOptions {
     square: bool = false
     /// The area of the pages is larger than on paper by this: for the second time, when the content was too wide.
     zoom: f64 = 1.0
+    /// When the content is too wide, ends at once and leaves the zoom that it needs in `Layout.wanted_zoom`.
+    stops: bool = false
     /// Only this element, in a box as large as the screen: HTML inside a drawing.
     part: u32 = 0
+    /// All text that is not seen is looked for in a layout without pages, not only what is in doubt.
+    strict: bool = false
+    /// Makes `Pages.tags` and `Pages.marks`.
+    tags: bool = false
 }
+
+/// Glyphs for which there is room from the start; memory that is not used costs nothing.
+priv const MOST_ROOM: u64 = 4_000_000
 
 /// Lays out one element in a box of its own. Returns its items, on one page that begins at its corner, and how many boxes it took.
 pub fn lay_out_part(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, node: u32, width: f32, height: f32) -> (Pages, u64) needs { std.sys.Fs } {
@@ -41,8 +50,14 @@ pub fn lay_out(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut n
 
 pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, mut notes: Notes, options: LayoutOptions) -> Layout needs { std.sys.Fs } {
     let l = Layout { out: Pages {}, quirks: doc.quirks, loose: doc.quirks || doc.limited_quirks, all: options.all, square: options.square, zoom: options.zoom, endless: options.screen_width > 0.0 || options.part != 0, part: options.part != 0, names: names_pages(styles) }
+    l.tagging = options.tags && !l.endless
     let p = PagePainter {}
     if options.part == 0 {
+        // most glyphs stand for one byte: room for all at once, so that a long text is not copied again and again as it grows
+        let room = std.num.min(doc.text.len(), MOST_ROOM)
+        l.out.glyphs = Vec.with_capacity(room)
+        l.out.text = Vec.with_capacity(room)
+        l.breaks = Vec.with_capacity(room)
         l.find_links(mut p, doc, styles)
     }
     // what there is to say about the text was said the first time
@@ -54,6 +69,9 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         return l
     }
     l.built_at = std.perf.now_ns()
+    if options.part == 0 && (!l.endless || options.paint) {
+        l.begin_fates()
+    }
     l.find_canvas(doc, styles, root)
     l.mark_cuts(styles)
     if l.endless {
@@ -70,7 +88,7 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
     let m = plain_margins(styles, st, sheet.width)
     // a margin does not reach over the end of a page
     let start = if !l.endless && m.top >= sheet.height { sheet.height } else { m.top }
-    let ask = Ask { room: sheet.width, tall: sheet.tall, paged: !l.endless, y: start, follows: true }
+    let ask = Ask { room: sheet.width, tall: sheet.height, paged: !l.endless, y: start, follows: true }
     if options.part != 0 {
         // its size is that of the box, whatever its style says
         m = Sides {}
@@ -108,7 +126,12 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         }
         let wide = l.widest(styles, false)
         if l.zoom == 1.0 && wide > first + CLOSE * 4.0 {
-            return lay_out_with(doc, styles, images, mut fonts, mut notes, LayoutOptions { zoom: std.f64.min(wide / first, MOST_SHRINK), ..options })
+            let zoom = std.f64.min(wide / first, MOST_SHRINK)
+            if options.stops {
+                l.wanted_zoom = zoom
+                return l
+            }
+            return lay_out_with(doc, styles, images, mut fonts, mut notes, LayoutOptions { zoom, ..options })
         }
         if l.zoom > 1.0 && l.widest(styles, true) > first + 1.5 {
             notes.add(.Lost, "the content is wider than the page even at two thirds of its size; what lies beside the page is not shown", "", 0)
@@ -127,7 +150,18 @@ pub fn lay_out_with(doc: Doc, styles: Styles, images: Images, mut fonts: Fonts, 
         return l
     }
     l.put_margins(mut p, doc.atoms, styles, mut fonts, mut notes)
+    if options.tags && !l.endless {
+        l.maker = make_tags(doc, styles)
+    }
     l.gather_pages(mut p, styles, mut notes)
+    l.tell_beyond(doc, p, mut notes)
+    if !l.endless && l.has_doubts(options.strict) {
+        // what is not seen without pages either is as the author wants it
+        let quiet = Notes {}
+        let sheet = l.sheets[0]
+        let other = lay_out_with(doc, styles, images, mut fonts, mut quiet, LayoutOptions { screen_width: sheet.width, screen_height: sheet.tall, paint: true, ..options })
+        l.tell_missing(doc, other, options.strict, mut notes)
+    }
     if p.full {
         notes.add(.Lost, "the document has too many pieces; the rest is left out", "", 0)
     }

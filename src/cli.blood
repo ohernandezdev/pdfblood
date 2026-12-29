@@ -12,7 +12,8 @@ pub const COMMAND_INSPECT: u8 = 5
 pub const COMMAND_MARKDOWN: u8 = 6
 pub const COMMAND_READ: u8 = 7
 pub const COMMAND_IMAGES: u8 = 8
-pub const COMMAND_PII: u8 = 9
+pub const COMMAND_PII: u8 = 10
+pub const COMMAND_LINKS: u8 = 9
 
 pub const FORMAT_PLAIN: u8 = 0
 pub const FORMAT_JSON: u8 = 1
@@ -47,6 +48,8 @@ pub struct Options {
     find: str = ""
     /// `inspect` decodes the pictures and looks for writing in them.
     look: bool = false
+    /// `markdown` and `read`: which links they have.
+    links: u8 = LINKS_WEB
     /// Where the output goes, a file or a directory; empty when not said.
     output: std.path.OsPath = std.path.OsPath.new()
     /// Files that are there may be replaced.
@@ -69,6 +72,7 @@ pub const USAGE: str = """
       tables     tables
       chars      characters with their boxes
       markdown   headings, paragraphs, lists and tables as Markdown
+      links      where links, buttons and bookmarks lead, and the text they stand on
       inspect    what each page holds: text, scan, mixed or empty; whether it needs OCR
       info       encryption, page count and page sizes, as JSON
       images     writes the pictures of the pages into a directory: images FILE -o DIR
@@ -100,6 +104,8 @@ pub const USAGE: str = """
       --pages SPEC           only these pages
       --find WORDS           only the lines with these words, and their pages; "a|b" finds either
       --max-bytes N          another limit, from 1000; 0 for none
+      --links web|all|none   links to the web, mail and telephones (the default), to pages of the file too, or none;
+                             also for markdown
 
     options:
       --pages SPEC           pages to read: 1,3-5,8- (z or end is the last page)
@@ -164,7 +170,7 @@ priv fn parse_size(t: str) -> Option<u64> {
     if unit > 1 && bytes.len() == 1 || n > 1_000_000_000_000_000 / unit { .None } else { .Some(n * unit) }
 }
 
-priv fn parse_count(s: str) -> Option<u64> {
+pub fn parse_count(s: str) -> Option<u64> {
     if s.len() == 0 || s.len() > 9 {
         return .None
     }
@@ -517,8 +523,8 @@ priv fn parse_compat(value: str) -> Rules fails { PdfError } {
 }
 
 priv fn command_of(name: str) -> Option<u8> {
-    let names: [str; 10] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images", "pii"]
-    for i in 0u64..10 {
+    let names: [str; 11] = ["text", "words", "tables", "chars", "info", "inspect", "markdown", "read", "images", "links", "pii"]
+    for i in 0u64..11 {
         if names[i] == name {
             return .Some(i.to_u8())
         }
@@ -642,10 +648,10 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             o.force = true
             continue
         }
-        let valued: [str; 10] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find", "--max-memory", "--min-size"]
+        let valued: [str; 11] = ["--pages", "--crop", "--set", "--strategy", "--compat", "--jobs", "--max-bytes", "--find", "--max-memory", "--min-size", "--links"]
         let which: Option<u64> = .None
         let value: str = ""
-        for k in 0u64..10 {
+        for k in 0u64..11 {
             if arg == valued[k] {
                 if i >= args.len() {
                     fail usage_error("$arg needs a value")
@@ -713,6 +719,14 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
                     }
                     o.least_width = across
                     o.least_height = down
+                } else if k == 10 {
+                    if o.command != COMMAND_MARKDOWN && o.command != COMMAND_READ {
+                        fail usage_error("--links is for markdown and read; the command links lists them")
+                    }
+                    if value != "web" && value != "all" && value != "none" {
+                        fail usage_error("--links takes web, all or none")
+                    }
+                    o.links = if value == "web" { LINKS_WEB } else if value == "all" { LINKS_ALL } else { LINKS_NONE }
                 } else {
                     let n = parse_count(value) ?? 0
                     if n == 0 || n > 256 {
@@ -743,7 +757,7 @@ pub fn parse_options(args: Vec<std.bytes.Bytes>) -> Options fails { PdfError } {
             fail usage_hint("read has no --layout", step_with("text --layout", file))
         }
         if strategy.len() > 0 || set_names.len() > 0 || o.crop is .Some(_) || o.recursive || o.jobs > 0 {
-            fail usage_hint("read takes only --pages, --find, --max-bytes and --compat", step_with("read", file))
+            fail usage_hint("read takes only --pages, --find, --max-bytes, --links and --compat", step_with("read", file))
         }
     } else if for_read {
         fail usage_error("--find and --max-bytes are for read")

@@ -12,6 +12,7 @@ import collections
 import concurrent.futures
 import pathlib
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -32,12 +33,12 @@ flex flex-direction flex-wrap flex-basis flex-grow flex-shrink justify-content a
 grid-template grid-template-columns grid-template-rows grid-template-areas grid-column grid-row grid-auto-flow grid-auto-rows content
 counter-reset counter-increment counter-set quotes list-style list-style-type break-before break-after break-inside page widows orphans
 box-sizing object-fit aspect-ratio direction unicode-bidi writing-mode table-layout caption-side empty-cells tab-size word-break
-overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mask rotate scale translate appearance accent-color paint-order vector-effect transform-box x y cx cy r rx ry""".split()
+overflow-wrap hyphens visibility columns column-span column-fill column-gap column-rule text-align-last min-inline-size grid-column-start all --a --b fill stroke stroke-dasharray stroke-width clip-path mix-blend-mode isolation box-decoration-break mask rotate scale translate appearance accent-color paint-order vector-effect transform-box x y cx cy r rx ry""".split()
 VALUES = """0 1 -1 auto none normal inherit initial unset revert 1px -5px 1e9px 1e38px -1e38px 0.001px 100% -50% 1000% 1e9% 2em 1e6em 50vw 3ch 1fr
 0fr 1e9fr block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-row-group table-caption
 table-column list-item contents flow-root absolute relative fixed sticky left right both center justify hidden scroll page avoid always
 nowrap pre pre-wrap break-all anywhere red transparent currentColor #123 #12345678 rgb(1,2,3) hsl(1e9,50%,50%) oklch(.5_.2_1e9)
-url(x.png) url(data:image/png;base64,iVBORw0KGgo=) linear-gradient(red,blue) radial-gradient(circle_at_1e9px_0,red,blue_0%)
+url(x.png) url(data:image/png;base64,iVBORw0KGgo=) circle(40%) inset(1px_2px_round_3px) polygon(0_0,1e9px_0,50%_90%) ellipse(closest-side_9px_at_top) path("M0_0L9_9") multiply luminosity isolate clone slice linear-gradient(red,blue) radial-gradient(circle_at_1e9px_0,red,blue_0%)
 conic-gradient(red,blue) repeating-linear-gradient(red_0,blue_0.0001px) var(--a) var(--b) var(--a,var(--b)) calc(1px_+_1e30%) calc(1/0)
 min(1px,50%) clamp(1px,50%,3px) max(1e30px,1%) repeat(9999,1px) repeat(auto-fill,1px) repeat(auto-fill,minmax(0,1fr)) minmax(1px,1fr)
 minmax(100px,auto) span_9999 1/-1 -9999 9999999 "a_b"_"c_a" "a_a"_"b_c" counter(c) counters(c,".") "q" "q" open-quote close-quote attr(class) "x"
@@ -104,6 +105,16 @@ def files():
 
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(grey)) + chunk(b"IEND", b"")
     out["png"] = [png]
+    # a frame with a clear colour that is a part of the whole, its rows in four passes: codes of four bits, begun anew before they grow
+    codes = [c for y in range(12) for x in range(0, 12, 4) for c in (8, *((x + y + i) % 8 for i in range(4)))] + [9]
+    bits = sum(c << 4 * i for i, c in enumerate(codes)).to_bytes(len(codes) // 2 + 1, "little")
+    blocks = b"".join(bytes([len(bits[i:i + 50])]) + bits[i:i + 50] for i in range(0, len(bits), 50))
+    out["gif"] = [b"GIF89a" + struct.pack("<HHBBB", 16, 16, 0xa2, 0, 0) + bytes(range(0, 240, 10)) + b"!\xf9\4\1\0\0\3\0" + b"," + struct.pack("<HHHHB", 2, 3, 12, 12, 0x40)
+                  + b"\3" + blocks + b"\0;"]
+    # 18 by 17 places with opacity, lossy and lossless
+    out["webp"] = [base64.b64decode("UklGRqoAAABXRUJQVlA4WAoAAAAQAAAAEQAAEAAAQUxQSBsAAAABD/Ct/4iIQJBts+QA87c8xRgi+h+ewDoLTyAAVlA4IGgAAACQBACdASoSABEAPu1kq02pr6SiMBgMAfAdi"
+                                    "WoAsR7jfjDgGAN/JCkCMvMEgNAA/vERAZvBX58Oc5i6WYaFZOrpeVk+5KzQxqubRhKa8IHQsjpNelrRZjt2WsF4KSFKoosoL0IRujcAAA=="),
+                   base64.b64decode("UklGRmIAAABXRUJQVlA4TFYAAAAvEQAEELkyRPQ/BmLBZP7Q3SHUP/ofwYOCtm0kMyh/vtvuBTAOE0CQbVPP8Z3zatu2YeQpvZyBzMyzKldqI1rrDnENRkT8jnGTRQURe+aO9Yph3Df/JA==")]
     # the first picture inside a PDF of the tests
     for pdf in sorted((root / "tests").rglob("*jpeg.pdf")):
         data = pdf.read_bytes()
@@ -138,7 +149,7 @@ def broken(r, kind):
 
 
 def resources(r):
-    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
+    text = "".join(f"<img src='{broken(r, r.choice(['png', 'jpeg', 'gif', 'webp', 'svg+xml']))}' style='{declarations(r, 2)}'>" for _ in range(r.randrange(1, 4)))
     if r.random() < .6:
         text += f"<style>@font-face{{font-family:F;src:url({broken(r, 'font')})}}</style><p style='font:20px F'>Wort AV fi 123 {element(r, 1)}</p>"
     return text + f"<div style=\"width:50px;height:50px;background:url({broken(r, 'png')}) {value(r)}\">x</div>"
@@ -152,12 +163,27 @@ def many(r):
     return one * r.choice([10, 100, 600, 3000]) + "x"
 
 
+OLD = [("shift_jis", 0x3041, 0x30ff), ("euc-jp", 0x4e00, 0x5fff), ("iso-2022-jp", 0x3041, 0x30ff), ("gbk", 0x4e00, 0x9fa5), ("gb18030", 0x3400, 0xffff), ("big5", 0x4e00, 0x9fa5),
+       ("euc-kr", 0xac00, 0xd7a3), ("koi8-r", 0x410, 0x44f), ("windows-1256", 0x621, 0x64a), ("utf-16", 0x20, 0xd7ff)]
+
+
 def page(number):
     r = random.Random(number)
     css = "\n".join(rule(r) for _ in range(r.randrange(12)))
     body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r), lambda: resources(r)])() for _ in range(r.randrange(1, 5)))
     text = f"{r.choice(['<!doctype html>', '', '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">'])}<style>{css}</style>{body}"
     data = bytearray(text.encode("utf-8", "surrogatepass"))
+    if number % 6 == 0:
+        # an old encoding, with letters that it has, and here and there with bytes that it has not
+        codec, first, last = r.choice(OLD)
+        words = ["".join(chr(r.randrange(first, last)) for _ in range(r.randrange(1, 9))) for _ in range(20)]
+        text = re.sub("x+|word", lambda m: r.choice(words) if r.random() < .3 else m[0], text)
+        name = r.choice([codec] * 8 + ["x-unknown", "iso-2022-kr", "utf-16", ""])
+        head = r.choice([f"<meta charset={name}>", f"<meta http-equiv=content-type content='text/html; charset={name}'>", f"<?xml version='1.0' encoding='{name}'?>"])
+        data = bytearray((head + text).encode(codec, "ignore"))
+        for _ in range(r.choice([0, 0, 1, 20])):
+            k = r.randrange(len(data))
+            data[k:k] = r.randbytes(r.randrange(1, 4))
     if r.random() < .4:
         for _ in range(r.randrange(1, 30)):
             k = r.randrange(len(data))
@@ -195,8 +221,8 @@ def one(args, number):
         return number, "hang", ""
     seconds = time.monotonic() - start
     problem = ""
-    if done.returncode == 4 and b"limit_exceeded" in done.stderr:
-        # refused in good order: a page that asks for more than there is
+    if done.returncode == 4 and (b"limit_exceeded" in done.stderr or b"the page is in the encoding" in done.stderr):
+        # refused in good order: a page that asks for more than there is, or in an encoding that nobody knows
         return number, "", f"-{seconds:.2f}"
     if done.returncode not in (0, 6):
         problem = f"exit {done.returncode}"
@@ -233,7 +259,7 @@ def main():
                 slowest = max(slowest, (abs(float(text)), number))
     for (problem, text), numbers in sorted(problems.items(), key=lambda p: -len(p[1])):
         print(f"{problem}: {len(numbers)} cases, such as {numbers[:6]}: {text}")
-    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, {refused} refused for their size, slowest {slowest[0]:.2f} s (case {slowest[1]})")
+    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, {refused} refused for their size or encoding, slowest {slowest[0]:.2f} s (case {slowest[1]})")
     return 1 if problems else 0
 
 

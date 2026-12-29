@@ -520,7 +520,23 @@ def found_table_cases() -> None:
     found("A15-repeated", [["Markets", "Last year", "This year"], ["Friday", "50.00", "52.00"], ["Saturday", "57.00", "59.00"]],
         [["Gardens", "Last year", "This year"], ["Key", "23.30", "24.50"], ["Water", "17.00", "17.90"]])
     found("A16-order-form", [["Item", "Quantity", "Price"]])
-    # prose and lists in frames, and a title that runs down beside lines
+    found("A24-plain",
+        [["Group", "Cases", "Ratio"], ["Never", "76 (48.5)", "2.01 [1.28, 3.15]"], ["Once", "28 (16.1)", "1.13 [0.62, 2.07]"], ["Often", "34 (14.0)", "3.63 [1.82, 7.24]"]],
+        [["Country", "Kinds"], ["India", "Bombai"], [None, "Early large red, early Bedana,\nlate large red, rose scented,\nGulabi and Dehra Dun"], [None, "Local ones"], ["Nepal", "Raja Saheb"]],
+        [["No", "Item"], ["1", "Tie rod"], ["2", "Flywheel"], ["3", "Liner"], ["4", "Plans of the engine:\n• Fuel"], ["5", "• Oil"], ["6", "• Water"], ["7", "Pump"], ["8", "Valve"]],
+        [["Age", "Number"], ["27 years", "145"], ["28 years", "72"], ["29 years", "828"]],
+        [["Effect", "Many", "One"], ["Training", "6.98\ndf = 1", "23.11\ndf = 1"], ["Family", "5.82\ndf = 1", "18.74\ndf = 1"], ["Both", "16.33\ndf = 2", "13.70\ndf = 2"]])
+    found("A26-accounts",
+        [["Account", "In", "By"], ["Water", "8 986,00", "4 368,01"], ["Heating", "200,00", "907,89"], ["Paper", "1 604,00", "1 353,47"], ["Power", "2 115,40", "3 720,15"], ["Rent", "6 310,25", "5 418,60"], ["Total", "790,00", "628,37"]],
+        [["Kind", "Band", "Loss"], ["Housing", "Low", "845 million"], ["Grants", "Middle", "1.4 billion"], ["Tax", "High", "14 billion"]],
+        [["Cause", "Men", "Women"], ["Falls", "11.1", "17.3"], ["Fires", "19.9", "19.0"], ["Floods", "15.1", "14.7"]],
+        [["Cause", "Men", "Women"], ["Falls", "11.1", "17.3"], ["Fires", "19.9", "19.0"], ["Floods", "15.1", "14.7"]])
+    bill = [["Item", "Number", "Price", "Amount"], ["Oak shelf", "2", "129.50", "259.00"], ["Brackets", "4", "12.00", "48.00"], ["Total", "", "", "307.00"]]
+    longer = [*bill[:3], ["Fitting", "3", "65.00", "195.00"], ["Total", "", "", "502.00"]]
+    found("A27-bills", bill, bill, [["", "Stock", "Net", "Gross"], *bill],
+        [["Question", "Included\nPeople", "Place", "Left out\nStudy"], ["Is it safe", "adults", "clinic", "trial"], ["Is it used", "all", "home", "survey"], ["Does it last", "all", "clinic", "cohort"]], longer, longer)
+    # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
+    found("A25-no-tables")
     found("A17-side-bar")
     found("A18-framed-list")
     found("M17-beside-lines")
@@ -662,6 +678,13 @@ def engine_cases() -> None:
     text("E44-scrolled", "Remarks\nshown", "Remarks")
     said("E44-scrolled", "10 characters of form fields or notes lie outside their box")
     text("E45-odd-range", "XYZ", "aYc")
+    text("E46-set-in-capitals", "NAÇÃO ŠN Net X", "nAçÃO šn net X")
+    text("E47-capitals-symbolic", "nAçÃO šn net X", "nAçÃO šn net X")
+    text("E48-codes-in-order", "xbroken", "xbroken")
+    text("E49-type3-labels", "abba", "abba")
+    text("E50-no-base-encoding", "aBBa", "abba")
+    text("E51-glyphs-by-code", "abba", "abba")
+    text("E52-glyphs-by-name", "ABBA", "abba")
     sizes = {c["size"] for c in page("E16-state-font-there", "chars").get("chars", [])}
     check("E16 size", {round(s, 3) for s in sizes} == {12}, sizes)
     text("E32-same-below", "42\n42", "42")

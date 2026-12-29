@@ -14,6 +14,8 @@ over them.
 With `--drawn` every case is a page full of rules, shaded areas, curves and words set in columns, paragraphs, lists and
 lines that run down, all a little out of place, for the searches for tables and for the order of reading.
 
+With `--links` every case is a file with links, buttons and bookmarks, and the commands are those that have them.
+
 With `--numbers` every case is a crowded page or a real one in which numbers of the content, the matrices, the boxes and the
 fonts are replaced by others of any size, for what they do to places and to conversions.
 
@@ -27,6 +29,7 @@ that fails is run again file by file. A case is found again from its seed: `--se
   fuzz.py --pictures --cases 60000           pictures only
   fuzz.py --drawn --cases 30000              crowded pages only
   fuzz.py --numbers --cases 30000            numbers of any size only
+  fuzz.py --links --cases 20000              links only
   fuzz.py --seconds 50                       stop starting batches after that long
 """
 
@@ -47,6 +50,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from links_test import samples as link_files
 from processes import BIN, ROOT, WINDOWS, measured
 
 if not WINDOWS:
@@ -75,6 +79,7 @@ COMMANDS = [
     ["markdown"],
     ["inspect"],
     ["info"],
+    ["links"],
     ["read"],
     ["read", "--find", "word|line 3"],
     ["pii", "--profile", "hipaa", "--sure", "low", "--text", "word line"],
@@ -92,6 +97,7 @@ DRAWN_COMMANDS = [
     ["tables", "--compat", "pdfplumber"],
     ["read"],
 ]
+LINK_COMMANDS = [["links"], ["links"], ["links", "--crop", "50,60,400,500"], ["markdown"], ["markdown", "--links", "all"], ["read"], ["read", "--links", "all", "--find", "report|here"]]
 # what `read` may give: its own limit
 READ_BYTES = 25_000
 
@@ -592,7 +598,8 @@ def load_real(data: bytes) -> Doc | None:
 INTS = [0, 1, -1, 2, 3, 7, 8, 9, 15, 16, 17, 32, 63, 64, 65, 127, 128, 255, 256, 257, 1000, 4095, 4096, 4097, 32767, 32768, 65535, 65536, 0x10FFFF, 0x110000, 16777216, 2**31 - 1, 2**31, 2**32 - 1, 2**32, 2**53, 2**63 - 1, 2**63, 2**64 - 1, 2**64, 10**18, 10**18 + 1, 10**30]
 INTS += [-x for x in INTS]
 ODD = [b"9" * 60 + b".", b"-" + b"9" * 60 + b".0", b"9" * 300 + b".5", b"9" * 500 + b".", b"." + b"0" * 400 + b"1", b"1e400", b"--5", b"+-1", b"-", b".", b"0x10", b"1.2.3", b"99999999999999999999 0 R", b"0 0 R", b"1 99999999999 R", b"nul", b"()", b"<", b"(", b"]", b">>", b"endobj", b"[[[[[[[[[[" * 7 + b"]", b"<<" * 70, b"/", b"/#00", b"/#", b"%\n", b"\0" * 9, b"\xff"]
-KEYS = [b"Type", b"Subtype", b"Kids", b"Count", b"Parent", b"Contents", b"Resources", b"MediaBox", b"CropBox", b"Rotate", b"Font", b"XObject", b"Filter", b"DecodeParms", b"F", b"DP", b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange", b"FirstChar", b"Widths", b"W", b"W2", b"DW", b"DW2", b"FontMatrix", b"FontBBox", b"Encoding", b"Differences", b"BaseEncoding", b"ToUnicode", b"DescendantFonts", b"FontDescriptor", b"MissingWidth", b"Descent", b"FontFile", b"FontFile2", b"Length1", b"CIDSystemInfo", b"Ordering", b"BaseFont", b"BBox", b"Matrix", b"N", b"First", b"Size", b"Index", b"Prev", b"XRefStm", b"Length", b"UseCMap", b"WMode", b"CMapName", b"ColorSpace", b"ExtGState", b"Annots", b"AP", b"AS", b"V", b"FT", b"Ff", b"DA", b"DR", b"Q", b"MK", b"R", b"Opt", b"Rect", b"AcroForm"]
+KEYS = [b"Type", b"Subtype", b"Kids", b"Count", b"Parent", b"Contents", b"Resources", b"MediaBox", b"CropBox", b"Rotate", b"Font", b"XObject", b"Filter", b"DecodeParms", b"F", b"DP", b"Predictor", b"Colors", b"Columns", b"BitsPerComponent", b"EarlyChange", b"FirstChar", b"Widths", b"W", b"W2", b"DW", b"DW2", b"FontMatrix", b"FontBBox", b"Encoding", b"Differences", b"BaseEncoding", b"ToUnicode", b"DescendantFonts", b"FontDescriptor", b"MissingWidth", b"Descent", b"FontFile", b"FontFile2", b"Length1", b"CIDSystemInfo", b"Ordering", b"BaseFont", b"BBox", b"Matrix", b"N", b"First", b"Size", b"Index", b"Prev", b"XRefStm", b"Length", b"UseCMap", b"WMode", b"CMapName", b"ColorSpace", b"ExtGState", b"Annots", b"AP", b"AS", b"V", b"FT", b"Ff", b"DA", b"DR", b"Q", b"MK", b"R", b"Opt", b"Rect", b"AcroForm",
+        b"A", b"AA", b"S", b"URI", b"Base", b"D", b"Dest", b"Dests", b"Names", b"Next", b"QuadPoints", b"Outlines", b"Title", b"Win", b"JS", b"U", b"UF"]
 NAMES = [b"Widget", b"FreeText", b"Stamp", b"Popup", b"Tx", b"Btn", b"Ch", b"Off", b"Page", b"Pages", b"Catalog", b"Form", b"Image", b"PS", b"Type0", b"Type1", b"Type3", b"TrueType", b"CIDFontType0", b"CIDFontType2", b"Helvetica", b"Symbol", b"ZapfDingbats", b"Courier", b"Identity-H", b"Identity-V", b"UniGB-UTF16-V", b"UniJIS-UTF8-H", b"GBK-EUC-H", b"90ms-RKSJ-H", b"UniKS-UTF32-H", b"OneByteIdentityH", b"WinAnsiEncoding", b"MacRomanEncoding", b"MacExpertEncoding", b"FlateDecode", b"LZWDecode", b"ASCII85Decode", b"DCTDecode", b"Crypt", b"ObjStm", b"XRef", b"CMap", b"", b"\0", b"a" * 5000]
 OPERATORS = b"b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1 Do DP EI EMC ET EX f F f* G g gs h i ID j J K k l m M MP n q Q re RG rg ri s S SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y ' \"".split()
 
@@ -920,6 +927,7 @@ def picture_doc(rng: random.Random) -> Doc:
 
 UPRIGHT = b"1 0 0 1 "
 DRAWN = False
+LINKS = False
 NUMBERS = False
 WORDS = b"the of page rate and total next to amount from Lee March bridge (2) 1. 2. a) - $ % 12 1,200 3.5 (40) 2024 -- .... see 7.1.2".split()
 ODD = [b"0", b"-1", b"0.0001", b"1" + b"0" * 9, b"-" + b"9" * 12, b"1" + b"0" * 40, b"-1" + b"0" * 160, b"9" * 300, b"0." + b"0" * 60 + b"1", b"32768", b"14400"]
@@ -1210,7 +1218,8 @@ def make_case(docs: list[Doc], seed: int, number: int) -> bytes:
     if NUMBERS:
         return write_doc(number_doc(docs, rng), rng)
     # half from the built documents, which hold every feature
-    doc = docs[rng.randrange(2)] if rng.random() < 0.5 or len(docs) == 2 else rng.choice(docs)
+    first = 2 if LINKS else 0
+    doc = docs[first + rng.randrange(2)] if rng.random() < 0.5 or len(docs) == 2 else rng.choice(docs[first:])
     doc = Doc(clone(doc.objects), doc.root)
     for _ in range(rng.choice([0, 1, 1, 2, 3, 6, 15])):
         rng.choice([damage_value, damage_value, damage_stream, damage_stream, damage_objects])(doc, rng)
@@ -1309,7 +1318,7 @@ def worker(arguments) -> tuple[int, list, float, int, collections.Counter]:
         return 0, [], 0.0, 0, collections.Counter()
     docs = DOCS
     rng = random.Random(f"{seed}:command:{start}")
-    command = rng.choice(PICTURE_COMMANDS if PICTURES else DRAWN_COMMANDS if DRAWN or NUMBERS else COMMANDS)
+    command = rng.choice(PICTURE_COMMANDS if PICTURES else LINK_COMMANDS if LINKS else DRAWN_COMMANDS if DRAWN or NUMBERS else COMMANDS)
     home = pathlib.Path("/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()) / f"pdfblood-fuzz-{os.getpid()}"
     home.mkdir(exist_ok=True)
     files = []
@@ -1364,9 +1373,10 @@ DOCS: list[Doc] = []
 
 def prepare(args: argparse.Namespace) -> None:
     """The documents to start from, in this process."""
-    global DRAWN, NUMBERS
-    DRAWN, NUMBERS = args.drawn, args.numbers
+    global DRAWN, NUMBERS, LINKS
+    DRAWN, NUMBERS, LINKS = args.drawn, args.numbers, args.links
     DOCS.extend(feature_docs(random.Random(0)))
+    DOCS.extend(doc for data in link_files() if (doc := load_real(data)))
     # small files for inline images, maps, layers, annotations and fields
     for p in sorted([*(ROOT / "tests" / "cases").glob("E*.pdf"), *(ROOT / "tests" / "cases").glob("N*.pdf")]):
         doc = load_real(p.read_bytes())
@@ -1377,7 +1387,7 @@ def prepare(args: argparse.Namespace) -> None:
         found = sorted(corpus.rglob("*.pdf"))
         random.Random(args.seed).shuffle(found)
         for p in found:
-            if p.stat().st_size < 60_000 and len(DOCS) < 500:
+            if p.stat().st_size < 60_000 and len(DOCS) < 500 and (not args.links or b"/URI" in p.read_bytes()):
                 doc = load_real(p.read_bytes())
                 if doc:
                     DOCS.append(doc)
@@ -1404,6 +1414,7 @@ def main() -> None:
     parser.add_argument("--pictures", action="store_true", help="damaged pictures, looked at")
     parser.add_argument("--drawn", action="store_true", help="crowded pages")
     parser.add_argument("--numbers", action="store_true", help="numbers of any size")
+    parser.add_argument("--links", action="store_true", help="links, buttons and bookmarks")
     parser.add_argument("--keep", default=str(ROOT / "build" / "fuzz"))
     parser.add_argument("--only", type=int, help="write this case to --keep and stop")
     args = parser.parse_args()

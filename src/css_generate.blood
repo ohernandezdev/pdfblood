@@ -304,7 +304,7 @@ pub fn Cascade.make_line(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut
 }
 
 /// Keeps a style that is like `old` but for what `s` says.
-priv fn Cascade.add_style(mut c: Cascade, old: u32, s: Style) -> u32 {
+pub fn Cascade.add_style(mut c: Cascade, old: u32, s: Style) -> u32 {
     c.styles.list.push(s)
     let more = c.extras[old.to_u64()]
     c.extras.push(more)
@@ -371,7 +371,13 @@ priv fn Cascade.text_on_line(mut c: Cascade, own: u32, block: u32, line: u32) ->
 }
 
 /// Whether a page gives a bar a look of its own: then it is made of plain boxes that rules may paint, else it looks as usual.
-priv fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> bool {
+pub fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> bool {
+    let dress = c.dress_of(mut doc, n, mut css)
+    dress.0 || dress.1
+}
+
+/// Whether a page says `appearance: none` of an element, and whether it gives it a border or a ground.
+pub fn Cascade.dress_of(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -> (bool, bool) {
     let sets: Vec<Span> = []
     for i in 0..c.matches.len() {
         let m = c.matches[i]
@@ -393,7 +399,7 @@ priv fn Cascade.is_dressed(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css) -
             painted = painted || d.prop is ATTR_BORDER | ATTR_BACKGROUND || d.prop >= W_BORDER_TOP && d.prop <= W_BORDER_END_START_RADIUS || d.prop >= W_BACKGROUND_COLOR && d.prop <= W_BACKGROUND_CLIP
         }
     }
-    bare || painted
+    (bare, painted)
 }
 
 /// A number in an attribute, as HTML reads it; none for something else.
@@ -461,7 +467,7 @@ pub fn Cascade.make_bar(mut c: Cascade, mut doc: Doc, n: u32, style: u32, mut cs
         own[0] = "display:flex;align-items:center;width:100%;height:100%"
         own[1] = "display:block;box-sizing:border-box;width:100%;height:50%;border-radius:9999px;overflow:hidden;background:#efefef;outline:1px solid rgb(118 118 118/.5);outline-offset:-1px"
         // of what nobody knows a short piece is shown
-        own[2] = if share is .None { "display:block;width:20%;height:100%;margin-inline-start:2px;border-radius:9999px;background:$color" } else { "${own[2]};display:block;height:100%;background:$color" }
+        own[2] = if share is .None { "display:block;width:20%;height:100%;margin-inline:2px -2px;border-radius:9999px;background:$color" } else { "${own[2]};display:block;height:100%;background:$color" }
     }
     let parts: [Aspect; 3] = if meter { [.MeterInner, .MeterTrack, how] } else { [.BarInner, .BarTrack, how] }
     let at = n
@@ -476,7 +482,7 @@ pub fn Cascade.make_bar(mut c: Cascade, mut doc: Doc, n: u32, style: u32, mut cs
 }
 
 /// Declarations of ours for a box that is made; the same words are read once.
-priv fn Cascade.own_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms) -> Span {
+pub fn Cascade.own_style(mut c: Cascade, text: str, line: u32, mut css: Css, mut atoms: Atoms) -> Span {
     let key: [u32; 1] = [atoms.add(text)]
     if c.written.find(key) is .Some(s) {
         return s
@@ -914,14 +920,6 @@ pub fn Cascade.fill(mut c: Cascade, mut doc: Doc, n: u32, style: u32, css: Css, 
             // the last two hold nothing without scripts
             notes.add(if node.tag == TAG_CANVAS || node.tag == TAG_AUDIO { .Unsupported } else { .Lost }, "the element $shown is not shown", "", node.line)
         }
-        TAG_INPUT | TAG_SELECT | TAG_TEXTAREA if name == 0 && !same_letters(doc.attr(n, ATTR_TYPE), "hidden") => {
-            let button = same_letters(doc.attr(n, ATTR_TYPE), "checkbox") || same_letters(doc.attr(n, ATTR_TYPE), "radio")
-            if node.tag == TAG_INPUT && doc.attr(n, ATTR_VALUE).len() > 0 && !button {
-                notes.add(.Lost, "the text in fields of forms is not shown", "", node.line)
-            } else {
-                notes.add(.Unsupported, "fields of forms are not drawn", "", node.line)
-            }
-        }
         _ => {}
     }
     if name == 0 {
@@ -959,9 +957,68 @@ pub fn Cascade.fill(mut c: Cascade, mut doc: Doc, n: u32, style: u32, css: Css, 
     if image == 0 && node.tag == TAG_IMG {
         // the words that stand for it
         let words = doc.attr(n, ATTR_ALT).to_vec()
-        c.make_text(mut doc, n, words, style)
+        if words.len() == 0 && !doc.has_attr(n, ATTR_ALT) {
+            words = doc.attr(n, ATTR_TITLE).to_vec()
+        }
+        c.missing_picture(mut doc, n, style, words)
     }
 }
+
+/// Browsers show a sign of 16 pixels where a picture is missing, and the words after it in a box of their own. With a DOCTYPE no `width` or
+/// `height` of the picture changes that box; without one it is as large as they say, with a thin frame, and a square when only one is there.
+/// We draw no sign and keep its place, so that all else stands where it does there.
+priv fn Cascade.missing_picture(mut c: Cascade, mut doc: Doc, n: u32, style: u32, words: [u8]) {
+    let own = c.styles.list[style.to_u64()]
+    let box = c.styles.boxes[own.box.to_u64()]
+    let sign = Size.px(16.0)
+    let sized = box.width.kind != .Auto || box.height.kind != .Auto
+    if words.len() == 0 {
+        if doc.has_attr(n, ATTR_ALT) || doc.attr(n, ATTR_SRC).len() == 0 || sized {
+            return
+        }
+        box.width = sign
+        box.height = sign
+    } else {
+        let text = c.styles.texts[own.text.to_u64()]
+        text.indent = sign
+        if own.display == .Inline {
+            own.display = .InlineBlock
+            if doc.quirks && sized {
+                if box.width.kind == .Auto {
+                    box.width = box.height
+                } else if box.height.kind == .Auto {
+                    box.height = box.width
+                }
+                box.border_box = true
+                box.padding = [Size.px(1.0), Size.px(1.0), Size.px(1.0), Size.px(1.0)]
+                own.overflow_x = .Hidden
+                own.overflow_y = .Hidden
+                if own.edge == 0 {
+                    own.edge = c.styles.edges.len().to_u32()
+                    c.styles.edges.push(EdgeStyle { width: [1.0f32, 1.0, 1.0, 1.0], style: [LineStyle.Solid, LineStyle.Solid, LineStyle.Solid, LineStyle.Solid], color: [FRAME, FRAME, FRAME, FRAME] })
+                }
+                if box.height.kind == .Fixed && box.height.px < 20.0 || box.width.kind == .Fixed && box.width.px < 20.0 {
+                    // too low for the sign
+                    text.indent = ZERO
+                }
+            } else {
+                box.width = AUTO
+                box.height = AUTO
+                box.ratio = 0.0
+            }
+        }
+        own.text = c.styles.texts.len().to_u32()
+        c.styles.texts.push(text)
+    }
+    own.box = c.styles.boxes.len().to_u32()
+    c.styles.boxes.push(box)
+    let index = c.add_style(style, own)
+    c.styles.of_node[n.to_u64()] = index
+    c.make_text(mut doc, n, words, index)
+}
+
+/// Light grey, around the place of a missing picture.
+const FRAME: u32 = 0xc0c0c0ff
 
 /// The picture that an `<image>` of a drawing names.
 pub fn Cascade.picture_in_svg(mut c: Cascade, mut doc: Doc, n: u32, mut loader: Loader, mut images: Images, mut notes: Notes) needs { std.sys.Fs } {

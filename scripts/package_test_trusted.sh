@@ -17,7 +17,7 @@ same() { # HAVE WANT WHAT
 # ---- A repository of its own with that version, its tag and its release ----
 repo=$work/repo
 mkdir -p "$repo" "$work/bin"
-git ls-files -co --exclude-standard -z -- scripts npm python packaging src/cli.blood package.blood README.md LICENSE THIRD_PARTY.md | xargs -0 cp --parents -t "$repo"
+git ls-files -co --exclude-standard -z -- scripts npm python packaging src/cli.blood package.blood .blood-version README.md LICENSE THIRD_PARTY.md | xargs -0 cp --parents -t "$repo"
 now=$(python3 -I scripts/package_files.py versions)
 (cd "$repo" && sed -i "s/${now//./\\.}/9.9.9/" src/cli.blood package.blood npm/package.json python/pdfblood/__init__.py README.md)
 git() { command git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
@@ -35,6 +35,11 @@ for name, data in {"linux-x64/pdfblood": elf(62), "linux-arm64/pdfblood": elf(18
     path = pathlib.Path(sys.argv[1], name)
     path.parent.mkdir(parents=True)
     path.write_bytes(data + b"\0 pdfblood 9.9.9 " + name.encode())
+# no functions, one page of memory, where the stack begins, and the version in a section of its own
+module = b"\0asm\1\0\0\0" + b"\1\1\0" + b"\5\3\1\0\1" + b"\6\x09\1\x7f\1\x41\x80\x80\x80\2\x0b" + b"\x0b\x0c\1\1\x09 9.9.9  \0"
+path = pathlib.Path(sys.argv[1], "wasm", "pdfblood.wasm")
+path.parent.mkdir()
+path.write_bytes(module)
 PY
 python3 -I "$repo/scripts/package_files.py" make "$work/programs" "$work/release" HEAD > /dev/null
 cp -r "$work/release" "$work/served"

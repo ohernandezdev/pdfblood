@@ -151,6 +151,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let about: Map<u64, bool> = Map.new()
     let tags = tag_texts(mut doc)
     let looks = GlyphLooks {}
+    // the other readings have as much work as the first one, and take none from it: a page is never left out for them
+    let others_left = doc.work_left
     for index in pages {
         doc.says = true
         let page = read_page(mut doc, mut store, tree.pages[index])
@@ -161,7 +163,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         }
         // what other programs copy from it, where that is not what its fonts say
         let whole = true
+        let own_left = doc.work_left
+        doc.work_left = others_left
         let others = readings_of(page, said_spans(page, tags, tree.pages[index].dict), mut looks, mut doc, store, mut whole)
+        others_left = doc.work_left
+        doc.work_left = own_left
         limited = limited || !whole
         weigh_page(mut doc, mut page)
         spoken_texts(page, tree.pages[index], index, mut spoken)
@@ -200,7 +206,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         }
         add_to(mut parts, PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
         for r in others {
-            let other = PiiPage.new(x, page_pii_text(r.page, doc.rules), std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK))
+            let other = PiiPage.new(x, page_pii_text(r.page, doc.rules), std.num.min(SHEET_STEPS, others_left / STEP_WORK))
             let nothing: [Vec<OpenColumn>; 2] = [[], []]
             let more = other.search(x, dates, mut nothing)
             more.retain { h => !known.contains(other.key_of_hit(h)) }
@@ -335,13 +341,50 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     out
 }
 
-/// Whether a find of a page is in the list, by its text and its place.
+/// Whether a find of a page is in the list, by its text and its place, or is a part of one there.
 priv fn Findings.has_on_page(f: Findings, one: Finding) -> bool {
     let k = f.list.len()
+    if one.boxes.len() == 0 {
+        return false
+    }
+    let letters = folded_letters(std.bytes.of_str(one.value).view_of())
+    let b = one.boxes[0]
     while k > 0 && f.list[k - 1].page == one.page {
         k -= 1
         let old = f.list[k]
-        if old.kind == one.kind && old.place == IN_PAGE && old.boxes.len() > 0 && one.boxes.len() > 0 && std.f64.abs(old.boxes[0].x0 - one.boxes[0].x0) < 1.0 && std.f64.abs(old.boxes[0].y0 - one.boxes[0].y0) < 1.0 && folded_letters(std.bytes.of_str(old.value).view_of()) == folded_letters(std.bytes.of_str(one.value).view_of()) {
+        let names = (old.kind == PII_NAME || old.kind == PII_MINOR) && (one.kind == PII_NAME || one.kind == PII_MINOR)
+        if old.kind != one.kind && !names || old.place != IN_PAGE {
+            continue
+        }
+        for o in old.boxes {
+            // on the same line, and at least half of it over the other
+            let both = std.f64.min(o.x1, b.x1) - std.f64.max(o.x0, b.x0)
+            if std.f64.abs(o.y0 - b.y0) < 0.5 * (o.y1 - o.y0) && both > 0.5 * (b.x1 - b.x0) && holds_letters(folded_letters(std.bytes.of_str(old.value).view_of()), letters) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether a text is a part of another, or the same but for a letter in four that looks like another one.
+priv fn holds_letters(all: Vec<u32>, part: Vec<u32>) -> bool {
+    if part.len() > all.len() {
+        return false
+    }
+    if part.len() == all.len() {
+        let same: u64 = 0
+        for i in 0..all.len() {
+            same += if all[i] == part[i] { 1 } else { 0 }
+        }
+        return 4 * same >= 3 * all.len()
+    }
+    for i in 0..all.len() - part.len() + 1 {
+        let k: u64 = 0
+        while k < part.len() && all[i + k] == part[k] {
+            k += 1
+        }
+        if k == part.len() {
             return true
         }
     }

@@ -77,6 +77,24 @@ pub fn Doc.node(d: Doc, n: u32) -> Node {
     d.nodes[n.to_u64()]
 }
 
+/// Whether U+FFFD stands in a text of the page that may show.
+pub fn Doc.shows_replacement(d: Doc) -> bool {
+    for n in d.nodes {
+        if n.kind != .Text || n.b < 3 {
+            continue
+        }
+        let above = d.nodes[n.parent.to_u64()].tag
+        if above == TAG_SCRIPT || above == TAG_STYLE {
+            continue
+        }
+        let text = d.text.view_of()[n.a.to_u64()..n.a.to_u64() + n.b.to_u64()]
+        if std.bytes.find(text, 0, text.len(), "\u{fffd}") < text.len() {
+            return true
+        }
+    }
+    false
+}
+
 /// The bytes of a text node; UTF-8.
 pub fn Doc.text_of(d: Doc, n: u32) -> [u8] from { d } {
     let node = d.nodes[n.to_u64()]
@@ -338,7 +356,8 @@ pub enum Item {
     /// What follows, up to the matching `End`, shows only inside the padding box `rect` with the radii of `style`.
     Clip { rect: Rect, style: u32 }
     /// What follows, up to the matching `End`, is painted as one with the opacity and the transform of `style`; `rect` is the border box.
-    Layer { rect: Rect, style: u32 }
+    /// With `words` it is an inline element: its opacity is in its colours already, and it cannot be transformed.
+    Layer { rect: Rect, style: u32, words: bool }
     /// What follows, up to the matching `End`, is painted smaller, by the factor `by`, towards the point (x, y): the content of a
     /// page that is wider than its paper.
     Scale { x: f32, y: f32, by: f32 }
@@ -415,7 +434,7 @@ pub struct Page {
 pub struct Target {
     /// Empty for a place inside.
     url: str = ""
-    /// The element it leads to, for a place inside.
+    /// The element it leads to, for a place inside; 0 for the top of the document.
     node: u32 = 0
 }
 
@@ -428,6 +447,85 @@ pub struct Spot {
     y: f32
     /// 1 to 6 for a heading, 0 for another target.
     level: u8 = 0
+}
+
+// ---------------------------------------------------------------- the structure of a tagged PDF
+
+/// What a tag is, after the standard structure types of PDF 1.7. `Content` is no element of the PDF: it stands for what is painted of
+/// one text or picture, at its place among the children of its parent.
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Content,
+    Document, Article, Section, Block, Quotation, Caption, Paragraph,
+    /// `TagNode.level` says which one, 1 to 6.
+    Heading,
+    List, Item, Label, Body,
+    Table, Row, HeadCell, Cell,
+    Span, Quote, Note, Code, Link, Figure, Formula,
+    /// A field of a form as it is printed: `TagNode.field` and `on` say what it is.
+    Field,
+}
+
+/// Whether a head cell is for its column or its row.
+@derive(Copy, Eq, Show)
+pub enum HeadScope { None, Column, Row, Both }
+
+/// One element of the structure. The list is in reading order: a parent stands before its children. Entry 0 stands for none, entry 1 is
+/// the document.
+@derive(Copy)
+pub struct TagNode {
+    role: Role
+    parent: u32
+    /// The first and last child, and the next one of the same parent; 0 for none.
+    first: u32 = 0
+    last: u32 = 0
+    next: u32 = 0
+    /// The element or text it was made for; 0 for none.
+    node: u32 = 0
+    level: u8 = 0
+    scope: HeadScope = HeadScope.None
+    /// The style of the numbers of a list.
+    bullet: Bullet = Bullet.None
+    ordered: bool = false
+    columns: u32 = 1
+    rows: u32 = 1
+    field: Field = Field.None
+    /// It is ticked.
+    on: bool = false
+    /// In `Tags.words`, from 1: what to read in its place, and its language where that is another than around it. 0 for none.
+    alt: u32 = 0
+    lang: u32 = 0
+}
+
+pub struct Tags {
+    /// Empty when the PDF is not to be tagged.
+    list: Vec<TagNode> = []
+    words: Vec<str> = []
+    /// The file says that it keeps to PDF/UA-1.
+    accessible: bool = false
+    /// Some table is too large to make its rows equally long.
+    uneven: bool = false
+}
+
+/// `Pages.marks` of what is only decoration: backgrounds, borders, lines, heads of tables that come again.
+pub const MARK_DECORATION: u32 = 0
+/// Of what belongs to the page and not to the document: margin boxes, and fixed boxes after their first page.
+pub const MARK_PAGE: u32 = 0xffff_ffff
+
+/// Painting tells what it made of the marks. A run of items on a page with the same `Content` tag is one marked piece.
+@derive(Copy)
+pub struct TagPiece {
+    /// Of `Tags.list`: a `Content`, or for a link annotation its `Link`.
+    tag: u32
+    page: u32
+    /// The number of the marked content (MCID) in its stream; for an annotation its object number.
+    id: u32
+    /// What its page, form or annotation has as `/StructParents` or `/StructParent`: the page number, or for the others numbers from
+    /// that of pages on, each used once.
+    key: u32
+    /// The form XObject that holds the content, when the page itself does not; 0 else.
+    stream: u32 = 0
+    annotation: bool = false
 }
 
 /// What the document says about itself.
@@ -449,6 +547,12 @@ pub struct Pages {
     text: Vec<u8> = []
     targets: Vec<Target> = []
     spots: Vec<Spot> = []
+    tags: Tags = Tags {}
+    /// By item, when there are tags: the `Content` tag that it shows (for `Item.Link` the `Link` tag), or one of MARK_... Clips, layers,
+    /// scales and their ends have none: 0.
+    marks: Vec<u32> = []
     /// The document is longer than layout goes; the pages are not all of it.
     too_long: bool = false
+    /// By node: the text of it is on some page, where it can be seen or at least marked.
+    seen: Vec<bool> = []
 }

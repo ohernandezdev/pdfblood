@@ -357,6 +357,8 @@ pub struct FontSet {
     recent: Vec<(u32, FontUse)> = []
     /// Characters that no font has.
     missing: Vec<u32> = []
+    /// Scripts of which letters stand unjoined, for want of a font that joins them.
+    unjoined: Vec<u8> = []
     /// Fonts of the page that could not be opened: why, and the line of the rule.
     failures: Vec<(str, u32)> = []
     /// For each face, the blocks of 256 characters in which it has any; made when all else fails.
@@ -632,6 +634,20 @@ pub fn FontSet.glyph(s: FontSet, font: u32, char: u32) -> u32 {
     f.layout.face.glyph(f.data, char)
 }
 
+/// Whether a font has a character and, where the letters of its script join, the forms for that. Some fonts of macOS have only tables of
+/// Apple for them, which we do not read: unjoined letters are wrong to a reader, so another font is better.
+priv fn FontSet.can_set(s: FontSet, font: u32, char: u32, script: u8) -> bool {
+    if s.glyph(font, char) == 0 {
+        return false
+    }
+    if manner_of(script) != .Arabic || pdfblood.char_info(char).script != script {
+        return true
+    }
+    let f = s.open[font.to_u64()]
+    // init, medi, fina
+    f.layout.has_feature(f.data, script, 0x696e6974) || f.layout.has_feature(f.data, script, 0x6d656469) || f.layout.has_feature(f.data, script, 0x66696e61)
+}
+
 /// The font for a character: of the choice when one has it, else any that does.
 pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoji: bool) -> FontUse needs { std.sys.Fs } {
     let c = choice.to_u64()
@@ -640,7 +656,7 @@ pub fn FontSet.font_for(mut s: FontSet, choice: u32, char: u32, script: u8, emoj
         while true {
             while i < s.choices[c].fonts.len() {
                 let use = s.choices[c].fonts[i]
-                if s.glyph(use.font, char) != 0 && s.serves(c, i, char) {
+                if s.can_set(use.font, char, script) && s.serves(c, i, char) {
                     return use
                 }
                 i += 1
@@ -664,8 +680,15 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
     // the font that had the last one often has this one too, and a word looks better in one font
     let group = (c.to_u32() << 9) | (if emoji { 256u32 } else { 0 }) | script.to_u32()
     for (g, use) in s.recent {
-        if g == group && s.glyph(use.font, char) != 0 {
+        if g == group && s.can_set(use.font, char, script) {
             return use
+        }
+    }
+    // one that has the letters but does not join them, for when there is no better one
+    let plain: Option<FontUse> = .None
+    for i in 0..s.choices[c].fonts.len() {
+        if plain is .None && s.glyph(s.choices[c].fonts[i].font, char) != 0 && s.serves(c, i, char) {
+            plain = .Some(s.choices[c].fonts[i])
         }
     }
     let one: Vec<str> = []
@@ -674,7 +697,7 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         for n in names {
             one.clear()
             one.push(n.clone())
-            if s.of_names(one, wish, false) is .Some(use) && s.glyph(use.font, char) != 0 {
+            if s.of_names(one, wish, false) is .Some(use) && s.can_set(use.font, char, script) {
                 s.recent.push((group, use))
                 return use
             }
@@ -700,8 +723,13 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
         if s.open_known(i) is .Some(font) && s.glyph(font, char) != 0 {
             let font = s.at_place(font, wish)
             let use = FontUse { font, slant: false, embolden: wish.weight >= 600 && s.store.faces[i.to_u64()].weight_high < 600 }
-            s.recent.push((group, use))
-            return use
+            if s.can_set(font, char, script) {
+                s.recent.push((group, use))
+                return use
+            }
+            if plain is .None {
+                plain = .Some(use)
+            }
         }
         near.retain { v => v != i }
         tries += 1
@@ -709,6 +737,12 @@ priv fn FontSet.search(mut s: FontSet, c: u64, char: u32, script: u8, emoji: boo
     if emoji {
         // without colours it is a character like any other
         return s.font_for(c.to_u32(), char, script, false)
+    }
+    if plain is .Some(use) {
+        if !s.unjoined.contains(script) {
+            s.unjoined.push(script)
+        }
+        return use
     }
     s.need_built_in()
     if s.glyph(0, char) != 0 {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks subset fonts with fontTools: they load, and every glyph has the outline and the width it has in the full font.
+"""Checks subset fonts with fontTools: they load, and every glyph has the outline and the width it has in the full font. Glyphs that
+are none of the font, only so and so wide, are empty and have that width.
 
   .venv/bin/python tools/subset_test.py --fonts FILE[#INDEX]... [--glyphs N]
 """
@@ -15,6 +16,10 @@ import tempfile
 from fontTools.cffLib import CFFFontSet
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.ttLib import TTFont
+
+
+# an entry of the list with this bit is empty and as wide as the other bits say, in units of the font
+BLANK = 0x80000000
 
 
 def cff_font(data: bytes):
@@ -43,6 +48,9 @@ def main() -> None:
             font = TTFont(path, fontNumber=int(index or 0), lazy=True)
             count = font["maxp"].numGlyphs
             chosen = [0] + chance.sample(range(1, count), min(a.glyphs, count - 1))
+            # a number in CFF ends at 32,767
+            for width in (0, 333, 1500, 30000):
+                chosen.insert(chance.randrange(1, len(chosen) + 1), BLANK | width)
             out = f"{folder}/{i}"
             jobs.append((path, font, chosen, out))
             lines.append(f"{path}\t{int(index or 0)}\t{out}\t{' '.join(f'{g:x}' for g in chosen)}")
@@ -65,6 +73,10 @@ def main() -> None:
                 own = small.getGlyphSet()
                 names = small.getGlyphOrder()
                 for new, old in enumerate(chosen):
+                    if old & BLANK:
+                        if outline(own, names[new]) or small["hmtx"][names[new]] != (old ^ BLANK, 0):
+                            problem = f"blank {old ^ BLANK}"
+                        continue
                     strokes += len(outline(full, order[old]))
                     if outline(full, order[old]) != outline(own, names[new]) or small["hmtx"][names[new]][0] != font["hmtx"][order[old]][0]:
                         problem = f"glyph {old}"
@@ -75,6 +87,10 @@ def main() -> None:
                     name = ".notdef" if new == 0 else f"cid{new:05d}"
                     top.CharStrings[name].draw(pen)
                     strokes += len(pen.value)
+                    if old & BLANK:
+                        if pen.value or top.CharStrings[name].width != (old ^ BLANK):
+                            problem = f"blank {old ^ BLANK}"
+                        continue
                     if pen.value != outline(full, order[old]):
                         problem = f"glyph {old}"
             elif "glyf" in font or "CFF " in font:

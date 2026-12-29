@@ -1,0 +1,228 @@
+// Tests of the library as WebAssembly: the same calls as with the program, in every place that is here.
+//
+//   scripts/wasm.sh && PDFBLOOD_BINARY=./pdfblood node npm/tests/wasm.mjs [PLACE]...
+//
+// PLACE is node, bun=PATH, deno=PATH, workerd=PATH, chromium=PATH or firefox=PATH; node alone without any. The browsers are started
+// without a window and with a profile of their own.
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import zlib from 'node:zlib'
+import { links, tooManyRules } from './files.mjs'
+import { answers } from './wasm-calls.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const root = path.join(here, '..', '..')
+const wasm = path.join(root, 'npm', 'wasm')
+const cases = (name) => fs.readFileSync(path.join(root, 'tests', 'cases', name))
+
+/** A small file with a page of three hundred megabytes. */
+function bomb () {
+  const page = zlib.deflateSync(Buffer.alloc(300_000_000, 'BT (a) Tj ET '), { level: 9 })
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]/Contents 4 0 R>>']
+  const parts = [Buffer.from('%PDF-1.7\n'), ...objects.map((o, i) => Buffer.from(`${i + 1} 0 obj\n${o}\nendobj\n`)), Buffer.from(`4 0 obj\n<</Filter/FlateDecode/Length ${page.length}>>stream\n`), page, Buffer.from('\nendstream\nendobj\ntrailer\n<</Size 5/Root 1 0 R>>\n%%EOF\n')]
+  return Buffer.concat(parts)
+}
+
+/** Pages of text whose first letter stands for a byte order mark. */
+function long (count) {
+  const map = '/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 2 beginbfchar <41> <feff> <42> <0042> endbfchar endcmap end'
+  const text = `BT /F 9 Tf 20 700 Td 10 TL (ABBB) Tj ${'T* (BBB BBB BBBBB BB) Tj '.repeat(50)} ET`
+  const stream = (s) => `<</Length ${s.length}>>stream\n${s}\nendstream`
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${count}/Kids[${Array.from({ length: count }, (_, i) => `${i + 6} 0 R`).join(' ')}]>>`,
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 5 0 R>>', stream(text), stream(map), ...Array.from({ length: count }, () => '<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F 3 0 R>>>>/Contents 4 0 R>>')]
+  return Buffer.from(`%PDF-1.7\n${objects.map((o, i) => `${i + 1} 0 obj\n${o}\nendobj\n`).join('')}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\n%%EOF\n`)
+}
+
+const files = {
+  'long.pdf': long(40),
+  'links.pdf': links(),
+  ...Object.fromEntries(fs.readdirSync(path.join(root, 'tests', 'cases')).filter((n) => /^[A-Z][0-9]+-.*\.pdf$/.test(n)).filter((n, i) => i % 6 === 0 || /^(A3-invoice|Y9-tables|N1-filled-form)\.pdf$/.test(n)).map((n) => [n, cases(n)])),
+  'logo.png': fs.readFileSync(path.join(root, 'tests', 'paint', 'tile.png')),
+  'font.ttf': fs.readFileSync(path.join(root, 'tests', 'fonts', 'axis.ttf')),
+  'page.html': fs.readFileSync(path.join(root, 'tests', 'html', 'shop-invoice.html')),
+  'locked.pdf': cases('D7-password-pdfdoc.pdf')
+}
+// a view of memory of its own each: some places look at the whole of it
+const own = Object.fromEntries(Object.entries(files).map(([name, data]) => [name, new Uint8Array(data)]))
+const want = await answers(await import('../lib/index.mjs'), own)
+const packed = JSON.stringify({ files: Object.fromEntries(Object.entries({ ...files, bomb: bomb(), rules: tooManyRules(2) }).map(([name, data]) => [name, Buffer.from(data).toString('base64')])) })
+
+const RUN = `
+import { answers, faults } from './wasm-calls.mjs'
+export async function run (lib, packed) {
+  const files = Object.fromEntries(Object.entries(packed.files).map(([name, text]) => [name, Uint8Array.from(atob(text), (c) => c.charCodeAt(0))]))
+  const start = performance.now()
+  const got = await answers(lib, files)
+  return { got, problems: await faults(lib, files), took: Math.round(performance.now() - start) }
+}
+`
+// `require` takes another file, from the package as it is
+const { createRequire } = await import('node:module')
+const required = createRequire(import.meta.url)(path.join(wasm, 'index.js'))
+if (Buffer.compare(await required.fromHtml('<h1>Invoice 17'), await (await import(path.join(wasm, 'node.mjs'))).fromHtml('<h1>Invoice 17')) !== 0) throw new Error('`require` gives something else')
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-wasm-'))
+fs.cpSync(wasm, path.join(work, 'wasm'), { recursive: true })
+fs.cpSync(path.join(here, 'wasm-calls.mjs'), path.join(work, 'wasm-calls.mjs'))
+fs.writeFileSync(path.join(work, 'run.mjs'), RUN)
+fs.writeFileSync(path.join(work, 'files.json'), packed)
+
+/** What a program prints; it is ended after two minutes. */
+const output = (program, args, options = {}) => new Promise((resolve, reject) => {
+  const child = spawn(program, args, { cwd: work, stdio: ['ignore', 'pipe', 'inherit'], timeout: 120_000, ...options })
+  const parts = []
+  child.stdout.on('data', (part) => parts.push(part))
+  child.on('error', reject)
+  child.on('close', (status) => status === 0 ? resolve(Buffer.concat(parts).toString()) : reject(new Error(`${program} ended with ${status}`)))
+})
+
+fs.writeFileSync(path.join(work, 'file.mjs'), `
+import { readFileSync } from 'node:fs'
+import { run } from './run.mjs'
+import * as lib from './wasm/node.mjs'
+console.log(JSON.stringify(await run(lib, JSON.parse(readFileSync(new URL('files.json', import.meta.url), 'utf8')))))
+`)
+
+async function workerd (program) {
+  fs.writeFileSync(path.join(work, 'worker.mjs'), `
+import { run } from './run.mjs'
+import * as lib from './wasm/workerd.mjs'
+export default { async fetch (request) { return Response.json(await run(lib, await request.json())) } }
+`)
+  const modules = ['worker.mjs', 'run.mjs', 'wasm-calls.mjs', 'wasm/workerd.mjs', 'wasm/core.mjs'].map((name) => `(name = "${name}", esModule = embed "${name}")`)
+  const port = await free()
+  // as it is without any flag of compatibility with Node.js
+  fs.writeFileSync(path.join(work, 'config.capnp'), `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (services = [(name = "main", worker = (modules = [${modules.join(', ')}, (name = "wasm/pdfblood.wasm", wasm = embed "wasm/pdfblood.wasm")], compatibilityDate = "2026-11-01"))],
+  sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")]);`)
+  const child = spawn(program, ['serve', 'config.capnp'], { cwd: work, stdio: 'inherit' })
+  try {
+    for (let i = 0; ; i++) {
+      try {
+        return await (await fetch(`http://127.0.0.1:${port}`, { method: 'POST', body: packed })).text()
+      } catch (error) {
+        if (i === 100 || error.cause?.code !== 'ECONNREFUSED') throw error
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+  } finally {
+    child.kill()
+  }
+}
+
+const free = () => new Promise((resolve) => {
+  const server = http.createServer().listen(0, '127.0.0.1', () => {
+    const { port } = server.address()
+    server.close(() => resolve(port))
+  })
+})
+
+/** A page that makes the calls and sends what it got. */
+async function browser (program, argsFor) {
+  const types = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' }
+  fs.writeFileSync(path.join(work, 'index.html'), `<!doctype html><script type="module">
+import { run } from './run.mjs'
+import * as lib from './wasm/browser.mjs'
+let got
+try { got = await run(lib, await (await fetch('files.json')).json()) } catch (error) { got = { problems: [String(error?.stack ?? error)], got: {} } }
+await fetch('/done', { method: 'POST', body: JSON.stringify(got) })
+</script>`)
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-browser-'))
+  let child
+  try {
+    return await new Promise((resolve, reject) => {
+      const server = http.createServer((request, response) => {
+        if (request.url === '/done') {
+          const parts = []
+          request.on('data', (part) => parts.push(part)).on('end', () => {
+            response.end()
+            server.close()
+            server.closeAllConnections()
+            clearTimeout(late)
+            resolve(Buffer.concat(parts).toString())
+          })
+          return
+        }
+        const file = path.join(work, path.normalize(request.url === '/' ? 'index.html' : request.url))
+        if (!file.startsWith(work + path.sep) || !fs.existsSync(file)) return response.writeHead(404).end()
+        response.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' })
+        response.end(fs.readFileSync(file))
+      })
+      const late = setTimeout(() => { server.close(); server.closeAllConnections(); reject(new Error('the browser took too long')) }, 120_000)
+      server.listen(0, '127.0.0.1', () => {
+        child = spawn(program, argsFor(profile, `http://127.0.0.1:${server.address().port}/`), { stdio: 'ignore', detached: true })
+        child.on('error', reject)
+      })
+    })
+  } finally {
+    // with all that it has started
+    if (child?.pid) {
+      try { process.kill(-child.pid, 'SIGKILL') } catch { /* it is gone */ }
+      await new Promise((resolve) => child.exitCode === null && child.signalCode === null ? child.on('exit', resolve) : resolve())
+    }
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+  }
+}
+
+const PLACES = {
+  node: (program) => output(program ?? process.execPath, ['file.mjs']),
+  bun: (program) => output(program ?? 'bun', ['file.mjs']),
+  deno: (program) => output(program ?? 'deno', ['run', '--allow-read', '--no-lock', 'file.mjs']),
+  workerd: (program) => workerd(program ?? 'workerd'),
+  chromium: (program) => browser(program ?? 'chromium', (profile, url) => ['--headless', '--no-first-run', '--disable-gpu', '--no-sandbox', `--user-data-dir=${profile}`, url]),
+  firefox: (program) => browser(program ?? 'firefox', (profile, url) => ['--headless', '--no-remote', '--profile', profile, url])
+}
+
+let failed = 0
+{
+  // the first calls, all at once, make one module; one that could not be had is asked for again
+  const { default: make } = await import('../wasm/core.mjs')
+  let compiled = 0
+  const compile = async () => {
+    if (++compiled === 1) throw new Error('no network')
+    return await WebAssembly.compile(fs.readFileSync(path.join(wasm, 'pdfblood.wasm')))
+  }
+  const lib = make({ pages: 100, most: 1 << 30, compile })
+  const invoice = own['A3-invoice.pdf']
+  const first = await lib.open(invoice).then(() => 'no error', (error) => `${error.code}: ${error.message}`)
+  const counts = await Promise.all(Array.from({ length: 9 }, async () => (await lib.open(invoice)).pageCount))
+  const names = (one) => Object.keys(one).filter((name) => name !== 'default' && name !== 'module.exports').sort().join()
+  const same = names(lib) === names(await import('../lib/index.mjs')) && names(lib) === names(await import('../wasm/node.mjs'))
+  // a place that has no memory to give
+  const { Memory } = WebAssembly
+  WebAssembly.Memory = function () { throw new RangeError('could not allocate memory') }
+  const none = await make({ pages: 100, most: 1 << 30, compile }).open(invoice).then(() => null, (error) => error)
+  WebAssembly.Memory = Memory
+  for (const [what, right] of Object.entries({ 'the names of the library': same, 'a module that cannot be had': first === 'missing_program: pdfblood.wasm cannot be loaded: no network', 'one module for all': compiled === 3 && counts.every((n) => n === 1), 'no memory at all': none?.code === 'limit_exceeded' })) {
+    if (!right) { failed++; console.log(`FAIL ${what}: ${first}, ${compiled}, ${counts}, ${none}`) }
+  }
+}
+try {
+  for (const one of process.argv.length > 2 ? process.argv.slice(2) : ['node']) {
+    const [place, program] = one.split(/=(.*)/s)
+    let result
+    try {
+      result = JSON.parse(await PLACES[place](program))
+    } catch (error) {
+      result = { got: {}, problems: [String(error)] }
+    }
+    const { got, problems, took } = result
+    for (const [name, text] of Object.entries(want)) {
+      if (got[name] === text) continue
+      let i = 0
+      while (got[name] !== undefined && got[name][i] === text[i]) i++
+      problems.push(`${name}: ${got[name]?.slice(Math.max(0, i - 60), i + 100)}\n     not ${text.slice(Math.max(0, i - 60), i + 100)}`)
+    }
+    for (const problem of problems) console.log(`FAIL ${place}: ${problem}`)
+    failed += problems.length
+    console.log(`${problems.length === 0 ? 'ok  ' : 'FAIL'} ${place}: ${Object.keys(want).length} groups of calls on ${Object.keys(files).length} files, ${problems.length} problems, ${took} ms`)
+  }
+} finally {
+  fs.rmSync(work, { recursive: true, force: true })
+}
+process.exit(failed ? 1 : 0)

@@ -17,7 +17,10 @@ pub fn Face.place(f: Face, d: [u8], weight: u32, stretch: u32, italic: bool, siz
         let low = fixed(d, axis + 4)
         let usual = fixed(d, axis + 8)
         let high = fixed(d, axis + 12)
-        let want = if name == 0x77676874 {
+        // the first variable fonts, as Skia of macOS, count weight and width in multiples of the usual one, and not as CSS does
+        let want = if (name == 0x77676874 || name == 0x77647468) && high < 10.0 {
+            usual
+        } else if name == 0x77676874 {
             weight.to_f32()
         } else if name == 0x77647468 {
             stretch.to_f32()
@@ -581,21 +584,31 @@ priv fn packed_steps(d: [u8], mut at: u64, count: u64, mut out: Vec<f32>) {
     }
 }
 
-/// Applies the changes of the glyph variations table.
-priv fn Layout.move_points(y: Layout, d: [u8], glyph: u32, mut s: VariedShape) {
-    let g = y.face.gvar
-    let axes = u16_at(d, g.at + 4).to_u64()
-    if g.len < 20 || glyph >= u16_at(d, g.at + 12) || axes == 0 {
-        return
+/// Where the glyph variations table has the changes of a glyph; empty when it has none.
+pub fn Face.changes_of(f: Face, d: [u8], glyph: u32) -> Table {
+    let g = f.gvar
+    if g.len < 20 || glyph >= u16_at(d, g.at + 12) {
+        return Table {}
     }
     let long = u16_at(d, g.at + 14) & 1 != 0
     let k = glyph.to_u64()
     let from = if long { u32_at(d, g.at + 20 + 4 * k).to_u64() } else { 2 * u16_at(d, g.at + 20 + 2 * k).to_u64() }
     let to = if long { u32_at(d, g.at + 24 + 4 * k).to_u64() } else { 2 * u16_at(d, g.at + 22 + 2 * k).to_u64() }
     if to <= from {
+        return Table {}
+    }
+    Table { at: g.at + u32_at(d, g.at + 16).to_u64() + from, len: to - from }
+}
+
+/// Applies the changes of the glyph variations table.
+priv fn Layout.move_points(y: Layout, d: [u8], glyph: u32, mut s: VariedShape) {
+    let g = y.face.gvar
+    let axes = u16_at(d, g.at + 4).to_u64()
+    let changes = y.face.changes_of(d, glyph)
+    if changes.len == 0 || axes == 0 {
         return
     }
-    let start = g.at + u32_at(d, g.at + 16).to_u64() + from
+    let start = changes.at
     let shared_peaks = g.at + u32_at(d, g.at + 8).to_u64()
     let count = u16_at(d, start)
     let at = start + u16_at(d, start + 2).to_u64()

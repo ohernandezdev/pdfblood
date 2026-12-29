@@ -1,5 +1,5 @@
 class Pdfblood < Formula
-  desc "Read PDFs: Markdown with tables, text, words and tables"
+  desc "Read, edit and make PDFs: text, tables, Markdown, forms, HTML to PDF"
   homepage "https://github.com/ohernandezdev/pdfblood"
   version "@VERSION@"
   license "MIT"
