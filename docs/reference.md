@@ -547,9 +547,9 @@ whole: `Roe` does not touch `Monroe`. A number of six figures or more goes also 
 **What goes besides**
 
 - *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text;
-  `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture, its mask and thumbnail; the others stay as they were, in a JPEG too.
+  `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture and its mask; the others stay as they were, in a JPEG too.
 - *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box over a field takes its value, and one over a tick the tick.
-- *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, links to other files, older versions of the file, and objects that nothing
+- *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, boxes that only propose a redaction, links to other files, older versions of the file, and objects that nothing
   uses. All that was there is named on standard error. Encryption goes as well.
 - *In bookmarks, page labels and names of layers*: only the text; the rest of them stays.
 
@@ -565,11 +565,15 @@ Three things still tell something, and pdfblood says so when they occur: with `-
 - Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6.
 - A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
 - The new file has no tags, so screen readers have less to go by.
+- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. Removing the texts in two runs, one after the other, helps.
 
 **Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. Standard error and `notes` in `--json` say why. `--json` gives
 `output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind) and `notes`. Neither has a value in it.
 
-**How it was tested.** @@TESTED@@
+**How it was tested.** In 2,023 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects and streams
+unpacked with qpdf's library): 1,261 made documents from three programs with 47,481 invented values, and 762 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
+What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format. Of 368 public files that were written anew with nothing to remove, 361 look the same to the
+pixel in PDFium and in MuPDF; most of the others are damaged, or held attachments or signatures. A document of 100 pages takes 0.3 to 0.45 seconds. `tools/redact_test.py` holds the cases that were found on the way.
 
 ## merge, split, rotate, pages
 
