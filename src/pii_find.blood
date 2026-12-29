@@ -128,7 +128,11 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         if drives && !vins && l.kind == PII_LICENSE && phrase_is_one_of(text, ["license no", "licence no", "lic no", "license", "licence", "lic"]) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_DRIVER, strength: LABEL_STRONG, phrase: l.phrase }
         }
-        if schools && (l.kind == PII_NAME) && (text.contains("student") || text.contains("child") || text.contains("pupil") || text.contains("camper")) {
+        // "Visa" is a card to a shop, and a stamp in a passport to an officer
+        if travels && l.kind == PII_CARD && text == "visa" {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_VISA, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        if schools && (l.kind == PII_NAME) && (text.contains("student") || text.contains("child") || text.contains("pupil") || text.contains("camper") || text == "athlete") {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_MINOR, strength: l.strength, phrase: l.phrase }
         }
         // what a policy is depends on who speaks of it
@@ -643,6 +647,13 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         return .None
     }
     if kind == PII_NAME || kind == PII_MINOR {
+        // "Subscriber: W123456789" is the number of the person
+        if is_letter_or_digit(t.byte_at(at)) && clear && phrase_is_one_of(x.phrases[l.phrase.to_u64()].text, ["member", "subscriber", "insured", "beneficiary", "enrollee"]) {
+            let end = t.id_end(at, IdForm { least: 6, most: 25, digits: 5 })
+            if end > 0 && x.date(t, at, true) is .None && t.phone(at, false) is .None {
+                return hit(at, end, PII_HEALTH_PLAN, SURE_MEDIUM, 0)
+            }
+        }
         return s.read_name(x, l, way, at)
     }
     // numbers of which each office has its own form
@@ -692,6 +703,9 @@ priv fn PiiSheet.with_state(s: PiiSheet, x: PiiLexicon, end: u64) -> u64 {
 
 /// Whether a label is all of its cell.
 priv fn PiiSheet.is_whole_head(s: PiiSheet, l: PiiLabel) -> bool {
+    if l.to == std.u32.MAX {
+        return true
+    }
     if s.t.cells.len() == 0 {
         return false
     }
@@ -731,7 +745,8 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
             return .None
         }
     }
-    if !way.colon && phrase_is_one_of(phrase, PROSE_PHRASES) {
+    let head = (way.cell || way.line) && phrase.len() > 4 && s.is_whole_head(l)
+    if !way.colon && !head && phrase_is_one_of(phrase, PROSE_PHRASES) {
         return .None
     }
     // further words of the title: "Dear Dr. Roe", "Attorney: Mr. John Doe"
@@ -791,7 +806,7 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
     for c in open {
         if c.cut {
             let way = AfterLabel { at: 0, colon: true, cell: false, line: true }
-            if s.read(x, c.label, way, 0) is .Some(h) {
+            if s.read(x, c.label.of_page_before(), way, 0) is .Some(h) {
                 hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | HOW_AFTER, phrase: c.label.phrase })
             }
         }
