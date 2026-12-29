@@ -1,4 +1,4 @@
-import { open, extractImages, PasswordError } from './engine/browser.mjs'
+import { open, extractImages, PasswordError, fromHtml } from './engine/browser.mjs'
 
 // Load the sample once, before the engine. Switching documents then works offline.
 const sample = fetch('./print.pdf')
@@ -76,14 +76,25 @@ async function convert(file) {
 
 self.onmessage = async ({ data }) => {
   try {
-    const result = await convert(data)
+    if (data.html !== undefined) {
+      const start = performance.now()
+      const warnings = new Set()
+      const bytes = await fromHtml(data.html, {
+        maxMemory: '256M',
+        onWarning: ({ text }) => { if (warnings.size < 3) warnings.add(text.slice(0,200)) }
+      })
+      const ms = (performance.now() - start).toFixed(1)
+      self.postMessage({ bytes, ms, warning: [...warnings].join(' ') }, [bytes.buffer])
+      return
+    }
+    const result = await convert(data.file)
     self.postMessage(result, result.preview ? [result.preview] : [])
   } catch (error) {
-    let message = 'Couldn’t read this PDF. Try saving a fresh copy.'
+    let message = data.html !== undefined ? 'Couldn’t print this page. Check the HTML or reset the invoice.' : 'Couldn’t read this PDF. Try saving a fresh copy.'
     if (error instanceof PasswordError) message = 'Unlock this PDF first, then try again.'
-    else if (error.code === 'limit_exceeded') message = 'This PDF needs too much memory. Try a smaller file.'
+    else if (error.code === 'limit_exceeded') message = 'This document needs too much memory. Try a smaller one.'
     else if (error instanceof TypeError || error instanceof WebAssembly.CompileError || / gives |module has/.test(error.message)) {
-      message = 'Couldn’t load the reader. Check your connection and try again.'
+      message = 'Couldn’t load pdfblood. Check your connection and try again.'
     }
     self.postMessage({ error: message })
   }

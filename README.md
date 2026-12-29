@@ -4,20 +4,20 @@ From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --di
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
 application/wasm. No build step or custom response headers are needed.
 
-Engine files come from pdfblood-0.3 at 1f7135cf6a9ed08f1f2c42ca56665c55791caa9f.
-Run scripts/wasm.sh there with the pinned Blood compiler and wasm-ld.
-Copy npm/wasm/{browser.mjs,core.mjs,pdfblood.wasm}, LICENSE and THIRD_PARTY.md
-into engine/. Keep these five files together.
+The engine is the browser export of pdfblood/wasm from pdfblood@0.3.0.
+From the npm tarball copy wasm/{browser.mjs,core.mjs,pdfblood.wasm},
+LICENSE and THIRD_PARTY.md into engine/. Keep these five files together.
 
 To check the reader, start with an empty browser cache and watch Network.
-No worker, sample or engine should load until a PDF is selected or dropped,
-or the sample button is pressed. After the first result, go offline.
+No worker, sample, viewer or engine should load until a PDF is selected
+or dropped, the sample button is pressed or HTML to PDF is selected.
+After the first result, go offline.
 Switch formats, drop a non-PDF, then drop a PDF and try the sample again.
 Expect a readable error for the non-PDF and local results for both PDFs.
 
 The browser demo limits the input to 64 MiB and the engine to 256 MiB.
 Results stay in the page as text. The command examples use the native
-pdfblood 0.2.2 executable. The sample print order is the same PDF used
+pdfblood 0.3.0 executable. The sample print order is the same PDF used
 for the Read, Tables, Links and Pictures examples.
 
 The canonical and social URLs use https://ohernandezdev.github.io/pdfblood/.
@@ -51,3 +51,32 @@ original mark. mark.svg removes only the background and extra space.
 Check both motion preferences and the WebGL fallback. In still mode
 the race is already complete and the time table is open. The copy,
 file, command and format controls work in either mode.
+
+## Printing
+
+The editor passes plain text to fromHtml in the same worker as the
+reader. It never inserts that HTML into the DOM. Only the fonts supplied
+by the module and the input are available. The demo accepts 500,000
+UTF-16 code units and stops the worker after 30 seconds per request.
+
+The preview renders the bytes of the download. It uses Mozilla PDF.js
+under Apache-2.0, solely as a viewer for the newly generated PDF.
+Copy build/pdf.min.mjs, build/pdf.worker.min.mjs and LICENSE unmodified
+from pdfjs-dist@6.5.438 into viewer/. Load it with the first demo request
+to keep both directions available offline. No external fonts or services.
+
+Change the invoice, try a document with a page break, visit both pages
+and download. Read that file in the other direction and compare the text.
+An empty input should clear the download. Reset should restore the invoice.
+
+## The press
+
+The animated sheet slows down the layout for the eye. The source lines come
+from the same invoice as the editor, and the print is docs/invoice.png.
+Keep the row boundaries in press.js in sync when replacing that image.
+
+The replay uses the cold starts in docs/benchmark.md. The invoice clocks
+stop at 8, 69 and 280 ms. Ledger page counts interpolate linearly over
+118, 3500 and 18200 ms, with final times rounded as in the README.
+Peak memory is for the ledger alone. The comparison below the piles is
+a separate test of 44 HTML documents against Chromium.

@@ -41,7 +41,7 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force)(?![\w-])/g
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))
+const inOurWords = (text) => text.replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets').replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))
 
 /** @param {string} name */
 const camel = (name) => name.replace(/[-_]([a-z])/g, (_, letter) => letter.toUpperCase())
@@ -58,7 +58,7 @@ function parse (errors) {
   return found
 }
 
-/** @param {Said} said */
+/** @param {{ text: string }} said */
 const isAboutPages = (said) => ABOUT_PAGES.test(said.text)
 
 /** @param {ErrorCode} code @param {string} text @param {number | null} [page] */
@@ -82,15 +82,53 @@ function errorOfAll (said, status, signal) {
   return new PdfbloodError(`pdfblood ended with ${signal ? `signal ${signal}` : `status ${status}`} and did not say why`)
 }
 
-/** `has_text` is `hasText` here. All keys come from the program, none from a file.
- * @param {string} text */
-function fromJson (text) {
-  return JSON.parse(text, (_, value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), one]))
-    : value)
+/** What is not whole, or no JSON at all, is a fault of the program and never a result. @param {string} text @returns {any} */
+function jsonOf (text) {
+  try {
+    return JSON.parse(text)
+  } catch (cause) {
+    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error', null, { cause })
+  }
 }
 
-module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, fromJson }
+/** `has_text` is `hasText` here. All keys come from the program, none from a file.
+ * @param {any} value @returns {any} */
+function camelled (value) {
+  if (Array.isArray(value)) return value.map(camelled)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), camelled(one)]))
+}
+
+/** @param {string} text */
+const fromJson = (text) => camelled(jsonOf(text))
+
+/** `512M` as a number of bytes; null for what the command refuses, or takes for no limit. @param {string | number | undefined} text */
+function sizeOf (text) {
+  const match = /^([0-9]{1,13})([kKmMgG]?)$/.exec(String(text ?? ''))
+  if (match === null) return null
+  const size = Number(match[1]) * ({ k: 1024, m: 1 << 20, g: 1 << 30 }[(match[2] ?? '').toLowerCase()] ?? 1)
+  return size === 0 ? null : size
+}
+
+/** Each thing once. `lost` is the kind of line that says that something is missing; and when the status says so and no line does, that is said.
+ * @param {Said[]} said @param {number | null} status @param {string} [lost] @returns {import('./index').Message[]} */
+function messagesOf (said, status, lost = 'error') {
+  const seen = new Map()
+  for (const { kind, code, text } of said) seen.set(`${kind} ${text}`, { partial: kind === 'error' || kind === lost, code, text })
+  const all = [...seen.values()]
+  if (status === 6 && !all.some((m) => m.partial)) all.push({ partial: true, code: null, text: 'something is missing, and pdfblood did not say what' })
+  return all
+}
+
+/** Bytes that a caller gives, where they are; null for anything else. Also those of another realm, as in tests that run in a sandbox.
+ * @param {unknown} source @returns {Uint8Array | null} */
+function viewOf (source) {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+  if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (source))
+  return null
+}
+
+module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }
 
   },
   'scripts.js' (module, require) {
@@ -156,7 +194,7 @@ module.exports = { waitsForScripts }
   'document.js' (module, require) {
 // An open PDF and its pages.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, fromJson } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf } = require('./messages.js')
 
 /** @typedef {import('./index').Message} Message */
 /** @typedef {import('./index').Box} Box */
@@ -177,10 +215,10 @@ const MOST_RANGES = 1500
 const asyncDispose = Symbol.asyncDispose ?? Symbol.for('nodejs.asyncDispose')
 
 /** What the program gave for one page. `afterPrevious`: the page before was read in the same run, so that a table that goes on
- * from there was noticed.
- * @typedef {{ number: number, line: string, value: Line | null, afterPrevious: boolean, problems: Message[] }} Entry */
+ * from there was noticed; `trouble`: what was missing from that page.
+ * @typedef {{ number: number, line: string, value: Line | null, afterPrevious: boolean, problems: Message[], trouble: Message[] }} Entry */
 
-/** The program going through pages in order. @typedef {{ run: Run, pending: number[], at: number, before: number }} Stream */
+/** The program going through pages in order. @typedef {{ run: Run, pending: number[], at: number, before: number, trouble: Message[] }} Stream */
 
 /** The last page asked for with one command and its options, and the program that reads on from there.
  * @typedef {{ last: number, entry: Entry | null, stream: Stream | null, asked: number, turn: Promise<unknown> }} Slot */
@@ -230,11 +268,11 @@ function markdownOf ({ links, ...settings } = {}) {
 
 /** @param {ReturnType<typeof import('./run.js')>} runs */
 module.exports = (runs) => {
-  const { Run, onAbort, turn, readSource, memory, tell, messagesOf, errorOfAll, textOf, ahead } = runs
+  const { Run, onAbort, take, readSource, sameFile, memory, tell, textOf, atOnce } = runs
 
   /** Runs the program on one file, and keeps what is needed to do that seldom. */
   class File {
-    /** @param {{ path: string | null, data: Uint8Array | null }} source @param {import('./index').OpenOptions} options */
+    /** @param {import('./core').Read} source @param {import('./index').OpenOptions} options */
     constructor (source, options) {
       this.source = source
       this.options = options
@@ -252,6 +290,8 @@ module.exports = (runs) => {
       this.slots = new Map()
       /** @type {Set<Run>} */
       this.live = new Set()
+      /** @type {import('./core').Owner} */
+      this.owner = { waiting: new Set() }
       const { live } = this
       // these must not know this object: it could never be forgotten
       const stop = () => { for (const run of live) run.stop() }
@@ -264,27 +304,26 @@ module.exports = (runs) => {
       if (this.closed) throw new PdfbloodError('the PDF is closed', 'closed')
     }
 
-    /** What to throw when something went wrong: that the caller gave up explains the rest. @param {unknown} error */
-    why (error) {
+    /** What to throw when something went wrong: that the caller gave up explains the rest, or that there is another file now. @param {unknown} error */
+    async why (error) {
       if (this.options.signal?.aborted) return this.options.signal.reason
-      return this.closed ? new PdfbloodError('the PDF was closed', 'closed') : error
+      if (this.closed) return new PdfbloodError('the PDF was closed', 'closed')
+      return await sameFile(this.source).then(() => error, (changed) => changed)
     }
 
     /** @param {string[]} command */
-    start (command) {
+    async start (command) {
       this.check()
-      const run = new Run([...command, ...this.args, '--', this.source.path ?? '-'], { input: this.source.data, password: this.options.password })
-      this.live.add(run)
-      return run
-    }
-
-    /** @param {Run} run */
-    async end (run) {
+      const release = await take(this.options.signal, this.owner)
       try {
-        return await run.finish()
-      } finally {
-        this.live.delete(run)
+        this.check()
+      } catch (error) {
+        release()
+        throw error
       }
+      return new Run([...command, ...this.args, '--', this.source.path ?? '-'], {
+        input: this.source.data, password: this.options.password, most: this.options.maxMemory, release, owner: this.owner, among: this.live
+      })
     }
 
     /** Passes on what is new; but with `strict` nobody gets what is not whole, however often it is asked for.
@@ -302,18 +341,20 @@ module.exports = (runs) => {
 
     /** The output for the pages of this file in one piece. @param {string[]} command */
     async whole (command) {
-      const { out, said } = await turn(this.options.signal, async () => {
-        try {
-          const done = await this.end(this.start(command))
-          // 6: something is missing, and the messages say what
-          if ((done.status !== 0 && done.status !== 6) || (done.out.length === 0 && done.said.some((m) => m.kind === 'error'))) throw errorOfAll(done.said, done.status, done.signal)
-          return done
-        } catch (error) {
-          throw this.why(error)
-        }
-      })
-      this.tell(messagesOf(said))
-      return textOf(out)
+      try {
+        const run = await this.start(command)
+        const { out, said, status, signal } = await run.finish()
+        // 6: something is missing, and the messages say what. Every command writes something, if only a line end
+        if ((status !== 0 && status !== 6) || out.length === 0) throw errorOfAll(said, status, signal)
+        await sameFile(this.source)
+        const text = textOf(out)
+        // who has given up meanwhile gets the same answer as a moment earlier
+        this.check()
+        this.tell(messagesOf(said, status))
+        return text
+      } catch (error) {
+        throw await this.why(error)
+      }
     }
 
     /** What the program gave for one page. With `afterPrevious`, by one that knows how the page before ended.
@@ -326,24 +367,25 @@ module.exports = (runs) => {
       this.slots.set(key, slot)
       slot.asked++
       // one after another, in the order they were asked for
-      const mine = slot.turn.then(() => turn(this.options.signal, async () => {
+      const mine = slot.turn.then(async () => {
         const { entry } = slot
         if (entry !== null && entry.number === number && (entry.afterPrevious || !afterPrevious)) return entry
         try {
           slot.entry = await this.read(slot, command, number, afterPrevious)
           slot.last = number
+          this.check()
           return slot.entry
         } catch (error) {
           await this.drop(slot)
-          throw this.why(error)
+          throw await this.why(error)
         }
-      })).finally(() => {
+      }).finally(() => {
         slot.asked--
         this.trim()
       })
       slot.turn = mine.catch(() => {})
       const entry = await mine
-      this.tell(entry.problems)
+      this.tell(afterPrevious ? [...entry.trouble, ...entry.problems] : entry.problems)
       // a new one each time: callers may change what they get
       const value = entry.value ?? JSON.parse(entry.line)
       entry.value = null
@@ -352,20 +394,41 @@ module.exports = (runs) => {
 
     /** @param {Slot} slot @param {string[]} command @param {number} number @param {boolean} afterPrevious @returns {Promise<Entry>} */
     async read (slot, command, number, afterPrevious) {
-      this.check()
-      const { stream } = slot
-      if (stream !== null && stream.pending[stream.at] === number && (!afterPrevious || stream.before === number - 1)) return await this.next(slot, stream)
-      await this.drop(slot)
-      // One page is read by itself. Whoever asks for the next one too gets a program that reads on; so does everyone
-      // for Markdown, which looks over the whole file for its headings before the first page.
-      const on = command[0] === 'markdown' || this.going > 0 || slot.asked > 1 || (slot.last > 0 && this.follows(slot.last, number))
-      // a table that goes on from the page before is only noticed by who has read that one
-      const back = number > 1 && (afterPrevious || (command[0] === 'tables' && on && this.follows(number - 1, number)))
+      // again when the program has given way to others: each time it gives at least the page that it was asked for
+      for (;;) {
+        this.check()
+        let { stream } = slot
+        let back = false
+        if (stream === null || stream.pending[stream.at] !== number || (afterPrevious && stream.before !== number - 1)) {
+          await this.drop(slot)
+          // One page is read by itself. Whoever asks for the next one too gets a program that reads on; so does everyone
+          // for Markdown, which looks over the whole file for its headings before the first page.
+          const on = command[0] === 'markdown' || this.going > 0 || slot.asked > 1 || (slot.last > 0 && this.follows(slot.last, number))
+          // a table that goes on from the page before is only noticed by who has read that one
+          back = number > 1 && (afterPrevious || (command[0] === 'tables' && on && this.follows(number - 1, number)))
+          stream = slot.stream = await this.stream(command, number, on, back)
+        }
+        const { run } = stream
+        run.ask(true)
+        try {
+          // what is wrong with that page was said when it was asked for, or will be
+          if (back) await this.next(slot, stream)
+          const entry = await this.next(slot, stream)
+          if (entry !== null) return entry
+        } finally {
+          run.ask(false)
+        }
+      }
+    }
+
+    /** Starts the program on a page and, with `on`, those after it; with `back` also on the one before.
+     * @param {string[]} command @param {number} number @param {boolean} on @param {boolean} back @returns {Promise<Stream>} */
+    async stream (command, number, on, back) {
       /** @type {number[]} */
       const wanted = back ? [number - 1] : []
       if (on) {
         // Markdown looks over the whole file each time, so it is not asked for in parts
-        const most = command[0] === 'markdown' ? Infinity : wanted.length + ahead
+        const most = command[0] === 'markdown' ? Infinity : wanted.length + atOnce
         for (const n of this.from(number)) {
           if (wanted.length === most) break
           wanted.push(n)
@@ -374,37 +437,44 @@ module.exports = (runs) => {
       const { spec, count } = specOf(wanted)
       wanted.length = count
       const [name, ...options] = /** @type {[string, ...string[]]} */ (command)
-      const fresh = { run: this.start([name, '--jsonl', ...options, '--pages', spec]), pending: wanted, at: 0, before: 0 }
-      slot.stream = fresh
-      // what is wrong with that page was said when it was asked for, or will be
-      if (back) await this.next(slot, fresh)
-      return await this.next(slot, fresh)
+      return { run: await this.start([name, '--jsonl', ...options, '--pages', spec]), pending: wanted, at: 0, before: 0, trouble: [] }
     }
 
-    /** @param {Slot} slot @param {Stream} stream @returns {Promise<Entry>} */
+    /** The next page of a program; null when it had to give way before that. @param {Slot} slot @param {Stream} stream @returns {Promise<Entry | null>} */
     async next (slot, stream) {
-      const number = /** @type {number} */ (stream.pending[stream.at++])
-      stream.run.hold(true)
-      const line = await stream.run.line()
+      const { run } = stream
+      const number = /** @type {number} */ (stream.pending[stream.at])
+      const last = stream.at === stream.pending.length - 1
+      const line = await run.line()
+      // with the last page comes what there is to say about the file, and that was not said
+      if (run.gaveWay && (line === null || last)) {
+        slot.stream = null
+        return null
+      }
       /** @type {Line | null} */
-      const value = line === null ? null : JSON.parse(line)
+      const value = line === null ? null : jsonOf(line)
       if (line === null || value === null || value.page !== number) {
         slot.stream = null
-        const { said, status, signal } = await this.end(stream.run)
+        const { said, status, signal } = await run.finish()
         throw value?.error ? errorOf(value.error.code, value.error.message) : errorOfAll(said, status, signal)
       }
+      if (stream.at === 0) await sameFile(this.source)
       /** @type {Message[]} */
       const problems = []
+      const problem = value.error && { partial: true, code: value.error.code, text: `page ${number}: ${value.error.message}` }
       // without a result there is an error to say it
-      if (value.error && value.result !== null) problems.push({ partial: true, code: value.error.code, text: `page ${number}: ${value.error.message}` })
-      const entry = { number, line, value, afterPrevious: number === 1 || stream.before === number - 1, problems }
+      if (problem && value.result !== null) problems.push(problem)
+      const entry = { number, line, value, afterPrevious: number === 1 || stream.before === number - 1, problems, trouble: stream.trouble }
       stream.before = number
-      if (stream.at === stream.pending.length) {
+      stream.trouble = problem ? [problem] : []
+      stream.at++
+      if (last) {
         slot.stream = null
-        const { said } = await this.end(stream.run)
+        const { said, status, signal } = await run.finish()
+        if (status !== 0 && status !== 6 && value.result !== null) throw errorOfAll(said, status, signal)
         // the troubles of single pages came with their lines
-        problems.push(...messagesOf(said.filter((m) => m.kind !== 'error' || !isAboutPages(m))))
-      } else stream.run.hold(false)
+        problems.push(...messagesOf(said, status).filter((m) => !m.partial || !isAboutPages(m)))
+      }
       return entry
     }
 
@@ -448,7 +518,6 @@ module.exports = (runs) => {
       const { run } = slot.stream
       slot.stream = null
       await run.stop()
-      this.live.delete(run)
     }
 
     /** Lets go of what is not in use. */
@@ -475,10 +544,10 @@ module.exports = (runs) => {
       this.closed = true
       forgotten.unregister(this)
       this.forget()
+      for (const one of [...this.owner.waiting]) one.fail(new PdfbloodError('the PDF was closed', 'closed'))
       await Promise.all([...this.live].map((run) => run.stop()))
-      this.live.clear()
       this.slots.clear()
-      this.source = { path: null, data: null }
+      this.source = { path: null, data: new Uint8Array(0), mark: null }
     }
   }
 
@@ -516,6 +585,7 @@ module.exports = (runs) => {
     /** @param {Box} box */
     crop (box) {
       const [x0, top, x1, bottom] = box
+      if (![x0, top, x1, bottom].every(Number.isFinite) || x0 >= x1 || top >= bottom) throw new UsageError('a box is [x0, top, x1, bottom], from its left upper corner to its right lower one', 'bad_crop')
       return new Page(this.#file, this.pageNumber, [x0, top, x1, bottom])
     }
 
@@ -556,7 +626,10 @@ module.exports = (runs) => {
     }
 
     async continuesPage () {
-      return (await this.#file.page(['tables'], this.pageNumber, true)).continues_page ?? null
+      const line = await this.#file.page(['tables'], this.pageNumber, true)
+      // when its tables cannot be read, nobody knows
+      this.#result(line)
+      return line.continues_page ?? null
     }
 
     /** @param {import('./index').MarkdownOptions} [options] */
@@ -566,13 +639,13 @@ module.exports = (runs) => {
 
     /** @returns {Promise<import('./index').Link[]>} */
     async links () {
-      return fromJson(JSON.stringify(await this.#get('links')))
+      return camelled(await this.#get('links'))
     }
 
     /** @param {{ look?: boolean | undefined }} [options] */
     async inspect ({ look = false } = {}) {
       const line = await this.#file.page(look ? ['inspect', '--look'] : ['inspect'], this.pageNumber)
-      return fromJson(JSON.stringify({ page: this.pageNumber, ...this.#result(line), ...(line.error ? { error: line.error } : {}) }))
+      return camelled({ page: this.pageNumber, ...this.#result(line), ...(line.error ? { error: line.error } : {}) })
     }
   }
 
@@ -661,17 +734,22 @@ module.exports = (runs) => {
 
   /** @param {import('./index').Source} source @param {import('./index').OpenOptions} [options] */
   async function open (source, options = {}) {
+    options = { ...options }
     options.signal?.throwIfAborted()
+    // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory: as soon as
+    // the call returns, so nothing may wait before this
+    const view = viewOf(source)
+    if (view !== null) source = new Uint8Array(view)
     /** @type {number[] | null} */
     let wanted = null
     if (options.pages !== undefined) {
       wanted = [...new Set(options.pages)].sort((a, b) => a - b)
       if (wanted.length === 0 || !wanted.every((n) => Number.isInteger(n) && n > 0)) throw new UsageError('pages takes the numbers of one or more pages, from 1', 'bad_page_range')
     }
-    const file = new File(await readSource(source), { ...options })
+    const file = new File(await readSource(source, options), options)
     try {
       const first = wanted?.[0] ?? 1
-      const info = JSON.parse(await file.whole(['info', '--json', '--pages', String(first)]))
+      const info = jsonOf(await file.whole(['info', '--json', '--pages', String(first)]))
       if (info.page_count === null) {
         // `info` only says that it is encrypted; the others say why they cannot open it
         await file.page(['text'], first)
@@ -685,7 +763,7 @@ module.exports = (runs) => {
       // the first page is known now
       const { page, error = null, ...result } = info.pages[0]
       const line = JSON.stringify({ page, result: Object.keys(result).length > 0 ? result : null, error })
-      file.slots.set('info', { last: first, entry: { number: first, line, value: null, afterPrevious: false, problems: [] }, stream: null, asked: 0, turn: Promise.resolve() })
+      file.slots.set('info', { last: first, entry: { number: first, line, value: null, afterPrevious: false, problems: [], trouble: [] }, stream: null, asked: 0, turn: Promise.resolve() })
       return new PDF(file, info.encrypted)
     } catch (error) {
       await file.close()
@@ -701,7 +779,7 @@ module.exports = (runs) => {
 // New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { UsageError, fromJson } = require('./messages.js')
+const { UsageError, errorOfAll, messagesOf, fromJson } = require('./messages.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -717,19 +795,18 @@ const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts 
  * @param {ReturnType<typeof import('./run.js')>} runs
  * @param {(pages: PageSpec) => string} pagesOf
  */
-module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf, nowhere }, pagesOf) => {
-  const encoder = new TextEncoder()
-
+module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere }, pagesOf) => {
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
   class Call {
-    /** @param {RunOptions} options */
-    constructor (options) {
+    /** @param {RunOptions} options @param {import('./core').Read[]} sources @param {() => void} release gives back its place among the programs */
+    constructor (options, sources, release) {
       this.options = options
+      this.sources = sources
+      this.release = release
       /** @type {Uint8Array | null} */
       this.input = null
       /** @type {string | null} */
       this.folder = null
-      this.held = 0
       /** @type {string | null} the folder with the fonts that the caller gave */
       this.fonts = null
       /** @type {((text: string) => string) | null} puts a message into the words of this library */
@@ -740,8 +817,18 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
 
     /** A path in the folder, which nobody else can look into. @param {string} name */
     async place (name) {
-      this.folder ??= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pdfblood-'))
+      if (this.folder === null) {
+        this.folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pdfblood-'))
+        keep(folders, this.folder)
+      }
       return path.join(this.folder, name)
+    }
+
+    async over () {
+      this.release()
+      if (this.folder === null) return
+      await fs.promises.rm(this.folder, { recursive: true, force: true, maxRetries: 3 })
+      letGo(folders, this.folder)
     }
 
     /** @param {Uint8Array} data @param {string} name */
@@ -760,34 +847,43 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
         if (name.includes('\0') || name.includes('\\') || parts.some((part) => part === '' || part === '.' || part === '..' || part.includes(':'))) {
           throw new UsageError(`${what}: '${name}' is no name inside a folder, such as 'images/logo.png'`, 'usage')
         }
-        await this.hold(bytesOf(data, `${what}: '${name}'`), path.join(folder, ...parts))
+        try {
+          await this.hold(bytesOf(data, `${what}: '${name}'`), path.join(folder, ...parts))
+        } catch (error) {
+          const { code } = /** @type {{ code?: string }} */ (error)
+          if (!['ENAMETOOLONG', 'EEXIST', 'ENOTDIR', 'EISDIR', 'EINVAL', 'ENOENT'].includes(code ?? '')) throw error
+          // such as `a` beside `a/b`; the error of the system names a folder that the caller does not know
+          throw new UsageError(`${what}: '${name.length > 100 ? `${name.slice(0, 100)}...` : name}' cannot be a file here, beside the others (${code})`, 'usage')
+        }
       }
       return await this.place(folder)
     }
 
-    /** @param {unknown} source */
-    async source (source) {
-      const { path: file, data } = await readSource(source)
-      this.held++
+    /** A source as an argument. @param {number} [number] */
+    async source (number = 0) {
+      const { path: file, data } = /** @type {import('./core').Read} */ (this.sources[number])
       if (data === null) return file
       // standard input can be named once; what comes after goes through a file
       if (this.input === null) {
         this.input = data
         return '-'
       }
-      return await this.hold(data, `bytes-${this.held}.pdf`)
+      return await this.hold(data, `bytes-${number + 1}.pdf`)
     }
 
-    /** Runs it once. `lost` is the kind of line with which the program says that something is missing.
-     * @param {string[]} args @param {string} [lost] */
-    async run (args, lost) {
-      const { signal, password } = this.options
+    /** Runs it once. `lost` is the kind of line with which the program says that something is missing; `into`: the folder for what it makes.
+     * @param {string[]} args @param {{ lost?: string | undefined, writes?: boolean, into?: string }} [how] */
+    async run (args, { lost, writes = false, into } = {}) {
+      const { signal, password, maxMemory } = this.options
       signal?.throwIfAborted()
-      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes: true, fonts: this.fonts })
+      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release })
       const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
         done = await run.finish()
+      } catch (error) {
+        signal?.throwIfAborted()
+        throw error
       } finally {
         forget()
       }
@@ -798,8 +894,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
-      if ((done.status !== 0 && done.status !== 6) || (done.status === 6 && done.out.length === 0)) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
-      return { out: done.out, messages: messagesOf(done.said, lost) }
+      if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
+      return { out: done.out, messages: messagesOf(done.said, done.status, lost) }
     }
   }
 
@@ -811,7 +907,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
 
   /** What a file holds, given as bytes or as text. @param {unknown} data @param {string} what @returns {Uint8Array} */
   function bytesOf (data, what) {
-    if (typeof data === 'string') return encoder.encode(data)
+    if (typeof data === 'string') return bytesFrom(data)
     if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
     if (Object.prototype.toString.call(data) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (data))
     throw new TypeError(`${what} is given as bytes, or as text`)
@@ -820,29 +916,34 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   /** @param {unknown} value */
   const isPath = (value) => typeof value === 'string' || value instanceof URL
 
-  /** @template T @param {RunOptions} options @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[] }>} work */
-  async function calling (options, work) {
-    const { value, messages } = await turn(options.signal, async () => {
-      const call = new Call(options)
-      try {
-        return await work(call)
-      } finally {
-        if (call.folder !== null) await fs.promises.rm(call.folder, { recursive: true, force: true, maxRetries: 3 })
-      }
-    })
-    tell(messages, messages, options)
-    return value
+  /** @template T @param {RunOptions} options @param {unknown[]} sources @param {(call: Call) => Promise<{ value: T, messages: import('./index').Message[] }>} work */
+  async function calling (options, sources, work) {
+    const { signal } = options
+    signal?.throwIfAborted()
+    // before it has a place: a pipe may keep it waiting for another call
+    const read = []
+    for (const source of sources) read.push(await readSource(source, options))
+    const call = new Call(options, read, await take(signal))
+    let done
+    try {
+      done = await work(call)
+    } finally {
+      await call.over()
+    }
+    signal?.throwIfAborted()
+    tell(done.messages, done.messages, options)
+    return done.value
   }
 
   /** A command that makes one PDF: as bytes, or as a file whose path comes back.
-   * @param {RunOptions & Output} options @param {(call: Call) => Promise<string[]>} args @param {string} [lost]
+   * @param {RunOptions & Output} options @param {unknown[]} sources @param {(call: Call) => Promise<string[]>} args @param {string} [lost]
    * @param {import('./index').Message[]} [more] what this library has to say itself @returns {Promise<any>} */
-  async function write (options, args, lost, more = []) {
+  async function write (options, sources, args, lost, more = []) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const to = file === null ? ['-o', '-'] : ['-o', path.resolve(file), '--json', ...(overwrite ? ['--force'] : [])]
-    return await calling(options, async (call) => {
-      const { out, messages } = await call.run([...await args(call), ...to], lost)
+    return await calling(options, sources, async (call) => {
+      const { out, messages } = await call.run([...await args(call), ...to], { lost, writes: file !== null })
       return { value: file ?? out, messages: [...more, ...messages] }
     })
   }
@@ -853,10 +954,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     const { directory, overwrite } = options
     const folder = directory === undefined ? null : pathOf(directory, 'directory')
     const full = folder === null ? null : path.resolve(folder)
-    return await calling(options, async (call) => {
-      const file = await call.source(source)
+    return await calling(options, [source], async (call) => {
+      const file = await call.source()
       const into = full ?? await call.place('new')
-      const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])])
+      const { out, messages } = await call.run([command, file, ...args, '-o', into, '--json', ...(overwrite ? ['--force'] : [])], { writes: full !== null, into })
       const value = fromJson(textOf(out))[list]
       for (const one of value) {
         // in the JSON, odd characters of the caller's own folder are written as escapes; the name of a file has none
@@ -872,12 +973,11 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   /** @param {Iterable<Source | { source: Source, pages?: PageSpec }>} sources @param {RunOptions & Output} [options] */
   async function merge (sources, options = {}) {
     if (typeof sources === 'string' || sources instanceof Uint8Array || typeof sources?.[Symbol.iterator] !== 'function') throw new TypeError('merge takes a list of files')
-    const list = [...sources]
-    return await write(options, async (call) => {
+    const list = [...sources].map((one) => typeof one === 'object' && one !== null && 'source' in one ? one : { source: one, pages: undefined })
+    return await write(options, list.map(({ source }) => source), async (call) => {
       const args = ['merge']
-      for (const one of list) {
-        const { source, pages } = typeof one === 'object' && one !== null && 'source' in one ? one : { source: one, pages: undefined }
-        args.push(await call.source(source))
+      for (const [i, { pages }] of list.entries()) {
+        args.push(await call.source(i))
         if (pages !== undefined) args.push('--pages', pagesOf(pages))
       }
       return args
@@ -887,7 +987,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   /** @param {Source} source @param {number} by @param {RunOptions & Output & { pages?: PageSpec }} [options] */
   async function rotate (source, by, options = {}) {
     const chosen = options.pages === undefined ? [] : ['--pages', pagesOf(options.pages)]
-    return await write(options, async (call) => ['rotate', await call.source(source), '--by', String(by), ...chosen])
+    return await write(options, [source], async (call) => ['rotate', await call.source(), '--by', String(by), ...chosen])
   }
 
   /** @param {Source} source @param {RunOptions & Output & { keep?: PageSpec, drop?: PageSpec }} options */
@@ -895,7 +995,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     const { keep, drop } = options ?? {}
     if ((keep === undefined) === (drop === undefined)) throw new UsageError('selectPages takes one of keep and drop', 'usage')
     const chosen = keep !== undefined ? ['--keep', pagesOf(keep)] : ['--drop', pagesOf(/** @type {PageSpec} */ (drop))]
-    return await write(options, async (call) => ['pages', await call.source(source), ...chosen])
+    return await write(options, [source], async (call) => ['pages', await call.source(), ...chosen])
   }
 
   /** @param {Source} source @param {any} [options] */
@@ -925,8 +1025,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
 
   /** @param {Source} source @param {RunOptions} [options] */
   async function readForm (source, options = {}) {
-    return await calling(options, async (call) => {
-      const { out, messages } = await call.run(['form', await call.source(source), '--json'])
+    return await calling(options, [source], async (call) => {
+      const { out, messages } = await call.run(['form', await call.source(), '--json'])
       return { value: fromJson(textOf(out)), messages }
     })
   }
@@ -937,9 +1037,9 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     const { font } = options
     if (isPath(font)) args.push('--font', path.resolve(pathOf(font, 'font')))
     // not as arguments, which every user of the computer can read
-    const data = values === undefined || values === null ? null : encoder.encode(JSON.stringify(values))
-    return await write(options, async (call) => {
-      const file = await call.source(source)
+    const data = values === undefined || values === null ? null : bytesFrom(JSON.stringify(values))
+    return await write(options, [source], async (call) => {
+      const file = await call.source()
       if (font !== undefined && !isPath(font)) args.push('--font', await call.hold(bytesOf(font, 'font'), 'font.ttf'))
       if (data === null) return ['form', file, ...args]
       if (call.input === null) {
@@ -960,7 +1060,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
     const { paper, landscape, margin, tagged, pdfUa, base, allow, files, fonts } = options
     /** @type {Source} */
-    const source = typeof page === 'string' ? encoder.encode(page) : 'file' in page ? page.file : page
+    const source = typeof page === 'string' ? bytesFrom(page) : 'file' in page ? page.file : page
     if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
     /** @type {string[]} */
     const args = []
@@ -977,8 +1077,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     for (const folder of allow === undefined ? [] : typeof allow === 'string' || allow instanceof URL ? [allow] : allow) args.push('--allow', path.resolve(pathOf(folder, 'allow')))
     /** @type {import('./index').Message[]} */
     const more = []
-    return await write(options, async (call) => {
-      const file = await call.source(source)
+    return await write(options, [source], async (call) => {
+      const file = await call.source()
       call.reasons = Boolean(pdfUa)
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
@@ -999,8 +1099,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     if (find !== undefined) args.push('--find', find)
     if (maxBytes !== undefined) args.push('--max-bytes', String(maxBytes))
     if (links !== undefined) args.push('--links', links)
-    return await calling(options, async (call) => {
-      const { out, messages } = await call.run(['read', await call.source(source), ...args])
+    return await calling(options, [source], async (call) => {
+      const { out, messages } = await call.run(['read', await call.source(), ...args])
       return { value: textOf(out), messages }
     })
   }
@@ -1013,7 +1113,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
 // Runs pdfblood inside this process, as WebAssembly: where no program can be started, such as in a browser or an edge runtime. It takes
 // the place of `../run.js`; a run is a call of one function here, over at once, and there are no files but those in memory.
 'use strict'
-const { PdfbloodError, UsageError, PartialError, parse, errorOf, errorOfAll } = require('../messages.js')
+const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf } = require('../messages.js')
 
 /** @typedef {import('../messages').Said} Said */
 /** @typedef {import('../index').Message} Message */
@@ -1099,13 +1199,8 @@ class Writer {
   }
 }
 
-/** `512M` as a number of bytes; null for what the command refuses, or takes for no limit. @param {string | undefined} text */
-function sizeOf (text) {
-  const match = /^([0-9]{1,13})([kKmMgG]?)$/.exec(text ?? '')
-  if (match === null) return null
-  const size = Number(match[1]) * ({ k: 1024, m: 1048576, g: 1073741824 }[/** @type {string} */ (match[2]).toLowerCase()] ?? 1)
-  return size >= 64 << 20 ? size : null
-}
+/** The command refuses less. */
+const LEAST = 64 << 20
 
 /** @param {Place} place */
 module.exports = (place) => {
@@ -1147,10 +1242,10 @@ module.exports = (place) => {
   }
 
   /** One command over files in memory.
-   * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given */
-  function command (module, args, password, given) {
-    const at = args.indexOf('--max-memory')
-    const limit = (at < 0 ? null : sizeOf(args[at + 1])) ?? place.most
+   * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given @param {string | number | undefined} most */
+  function command (module, args, password, given, most) {
+    const wanted = sizeOf(most)
+    const limit = wanted === null || wanted < LEAST ? place.most : wanted
     const request = new Writer()
     request.number(args.length)
     for (const arg of args) request.bytes(arg)
@@ -1207,29 +1302,36 @@ module.exports = (place) => {
   }
 
   class Run {
-    /** @param {string[]} args @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null }} [options] */
-    constructor (args, { input = null, password = '', fonts = null } = {}) {
+    /** `into`: the folder for new files, which stands behind the last `-o`; `most`: the most memory that the caller allows.
+     * @param {string[]} args @param {{ input?: Uint8Array | null, password?: string | undefined, writes?: boolean, fonts?: string | null, release?: () => void, owner?: any,
+     *   among?: Set<any>, into?: string | null, most?: string | number | undefined }} [options] */
+    constructor (args, { input = null, password = '', fonts = null, among = new Set(), into = null, most } = {}) {
       if (password.includes('\0')) throw errorOf('encrypted', 'the password does not open the document')
       if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       this.args = args
       this.password = password
       this.input = input
       this.fonts = fonts
-      this.ended = false
+      this.into = into
+      this.most = most
+      this.among = among
+      among.add(this)
+      this.gaveWay = false
+      this.stopped = false
       /** @type {{ out: Uint8Array, said: Said[], status: number } | null} */
       this.done = null
       this.at = 0
     }
 
     async work () {
+      if (this.stopped) throw new PdfbloodError('stopped', 'closed')
       if (this.done !== null) return this.done
       const module = await compiled()
-      if (this.ended) throw new PdfbloodError('stopped', 'closed')
+      if (this.stopped) throw new PdfbloodError('stopped', 'closed')
       // the folder for new files has one name inside
       const args = [...this.args]
-      const to = args.indexOf('-o') + 1
-      const folder = to > 0 && args[to] !== '-' ? args[to] : undefined
-      if (folder !== undefined) args[to] = '/out'
+      const folder = this.into
+      if (folder !== null) args[args.lastIndexOf('-o') + 1] = '/out'
       const given = files.of(args)
       if (this.input !== null) given.push(['-', this.input])
       if (this.fonts !== null) {
@@ -1239,7 +1341,7 @@ module.exports = (place) => {
       const start = performance.now()
       let answers
       try {
-        answers = command(module, args, this.password, given)
+        answers = command(module, args, this.password, given, this.most)
       } finally {
         busy += performance.now() - start
       }
@@ -1262,14 +1364,15 @@ module.exports = (place) => {
     /** The rest of the output. */
     async finish () {
       const { out, said, status } = await this.work()
-      this.ended = true
+      this.among.delete(this)
       return { out: this.at === 0 ? out : out.slice(this.at), said, status, signal: null }
     }
 
-    hold () {}
+    ask () {}
 
     async stop () {
-      this.ended = true
+      this.stopped = true
+      this.among.delete(this)
       this.done = null
       this.input = null
     }
@@ -1282,14 +1385,14 @@ module.exports = (place) => {
   }
 
   /** One after another, for each has the whole of this thread. Others get their turn when that has lasted, such as the timer of a signal.
-   * @template T @param {AbortSignal | undefined} signal @param {() => Promise<T>} work @returns {Promise<T>} */
-  async function turn (signal, work) {
+   * @param {AbortSignal | undefined} signal */
+  async function take (signal) {
     if (busy > BUSY) {
       busy = 0
       await new Promise((resolve) => { setTimeout(resolve, 0) })
     }
     signal?.throwIfAborted()
-    return await work()
+    return () => {}
   }
 
   /** @param {number} count */
@@ -1307,10 +1410,10 @@ module.exports = (place) => {
     throw new UsageError(`${what} is a path, and there are no files here: give bytes, and take the bytes that come back`, 'usage')
   }
 
-  /** @param {unknown} source @returns {Promise<{ path: string, data: null } | { path: null, data: Uint8Array }>} */
+  /** @param {unknown} source @returns {Promise<{ path: null, data: Uint8Array, mark: null }>} */
   async function readSource (source) {
-    if (ArrayBuffer.isView(source)) return { path: null, data: new Uint8Array(source.buffer, source.byteOffset, source.byteLength) }
-    if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return { path: null, data: new Uint8Array(/** @type {ArrayBuffer} */ (source)) }
+    const data = viewOf(source)
+    if (data !== null) return { path: null, data, mark: null }
     if (typeof source === 'string' || source instanceof URL) return pathOf(source, 'the source')
     throw new TypeError('a PDF is given as a Uint8Array or an ArrayBuffer')
   }
@@ -1329,14 +1432,7 @@ module.exports = (place) => {
     if (strict && missing.length > 0) throw new PartialError(missing)
   }
 
-  /** @param {Said[]} said @param {string} [lost] the kind of line that says that something is missing @returns {Message[]} each once */
-  function messagesOf (said, lost = 'error') {
-    const seen = new Map()
-    for (const { kind, code, text } of said) seen.set(`${kind} ${text}`, { partial: kind === 'error' || kind === lost, code, text })
-    return [...seen.values()]
-  }
-
-  const runs = { Run, findProgram, setConcurrency, onAbort, turn, pathOf, readSource, memory, tell, messagesOf, errorOfAll, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), nowhere: '/none', ahead: AHEAD }
+  const runs = { Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
   return { runs, node: { fs: files, os: { tmpdir: () => '' }, path } }
 }
 
