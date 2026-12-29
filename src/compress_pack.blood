@@ -1,0 +1,67 @@
+// Packing the data of streams again, each by itself and many at a time. Nothing here knows of the document: a `Parcel` has all
+// that it takes, so that every processor can work on one.
+namespace pdfblood
+
+/// The data of one stream, on its way to be smaller.
+pub struct Parcel {
+    item: u32
+    /// As it is in the file, without encryption, and how to get at what is in it. `ends_in_codec`: the last filter is one for pictures,
+    /// which stays.
+    raw: Vec<u8>
+    steps: Vec<FilterStep>
+    codec: u8 = STAYS_NONE
+    /// The entry about the last filter, when it stays.
+    codec_entries: Vec<u8> = []
+    /// The size of a picture, and the bits of a sample; 0 for anything else.
+    width: u64 = 0
+    height: u64 = 0
+    bits: u64 = 0
+    /// How long the entries about filters are now.
+    entries_len: u64 = 0
+    /// It has to stay readable without filters, as PDF/A wants it of metadata.
+    open: bool = false
+}
+
+pub const STAYS_NONE: u8 = 0
+pub const STAYS_JPEG: u8 = 1
+pub const STAYS_CODED: u8 = 2
+
+/// What came of a parcel; none when the stream is best left as it is.
+pub struct Repacked {
+    data: Vec<u8>
+    entries: Vec<u8>
+}
+
+/// A digest and new data, if there is better.
+pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
+    let status: u32 = 0
+    let coded = if p.codec == STAYS_NONE { p.steps.len() } else { p.steps.len() - 1 }
+    let plain: Vec<u8> = if coded == 0 { p.raw.clone() } else { decode_chain(p.raw, p.steps.view_of()[0..coded], MAX_STREAM, mut status) }
+    // what is damaged stays as it is: a reader may make more of it than we do
+    if status & ~DECODE_CHECKED != 0 {
+        return .None
+    }
+    let best = p.raw.len() + p.entries_len
+    if p.open {
+        return .None
+    }
+    if p.codec != STAYS_NONE {
+        // a codec for pictures leaves nothing for another filter
+        return if coded > 0 && plain.len() + p.codec_entries.len() < best { .Some(Repacked { data: plain, entries: p.codec_entries.clone() }) } else { .None }
+    }
+    let found: Option<Repacked> = .None
+    if plain.len() < best {
+        best = plain.len()
+        found = .Some(Repacked { data: plain.clone(), entries: [] })
+    }
+    let scratch = std.compress.deflate.CompressScratch.new()
+    let packed: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(plain, 9, mut scratch, mut packed)
+    if packed.len() + FLATE_ENTRY.len() < best {
+        best = packed.len() + FLATE_ENTRY.len()
+        found = .Some(Repacked { data: packed, entries: std.bytes.of_str(FLATE_ENTRY).view_of().to_vec() })
+    }
+    found
+}
+
+const FLATE_ENTRY: str = "/Filter/FlateDecode"

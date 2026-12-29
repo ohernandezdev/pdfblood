@@ -16,6 +16,11 @@ pub struct Pointer {
     to: u32
 }
 
+pub const KIND_OTHER: u8 = 0
+pub const KIND_PICTURE: u8 = 1
+pub const KIND_FONT: u8 = 2
+pub const KIND_CONTENT: u8 = 3
+
 /// One object of the document.
 pub struct Item {
     /// Its number in the document.
@@ -25,12 +30,20 @@ pub struct Item {
     to: u64
     first_pointer: u64
     last_pointer: u64
+    /// Where the entries about filters begin, which are the last ones of a stream, and their references.
+    filters_from: u64 = 0
+    filters_pointer: u64 = 0
     is_stream: bool = false
+    /// What it is, for telling where the bytes are.
+    kind: u8 = KIND_OTHER
     /// It may be one with others that are equal.
     merges: bool = false
-    /// The new data of a stream, once there is any, with the filters that belong to it; else it stays as it is in the document.
+    /// The new data of a stream, once there is any, with the entries about its filters; else it stays as it is in the document.
     packed: Option<Vec<u8>> = Option.None
     filters: Vec<u8> = []
+    /// How many bytes its data had, and has now.
+    before: u64 = 0
+    after: u64 = 0
     /// What the data is, for telling streams apart.
     digest: u64 = 0
 }
@@ -49,6 +62,21 @@ pub struct Graph {
     thumbnails: u64 = 0
     private_data: u64 = 0
     lost: u64 = 0
+    /// What the value that is written next leads to.
+    next_kind: u8 = KIND_OTHER
+}
+
+/// The entries of a stream that say how its data is packed.
+const ABOUT_FILTERS: str = "Filter DecodeParms DP"
+
+priv fn kind_under(key: [u8]) -> u8 {
+    if same_bytes(key, "FontFile") || same_bytes(key, "FontFile2") || same_bytes(key, "FontFile3") {
+        KIND_FONT
+    } else if same_bytes(key, "Contents") {
+        KIND_CONTENT
+    } else {
+        KIND_OTHER
+    }
 }
 
 /// Whether what stands under `key` is only a value when what is around it is: layers, tags and the way back to a page or to a
@@ -104,6 +132,9 @@ priv fn Graph.put(mut g: Graph, mut doc: Document, h: u32, value: bool) {
                 return
             }
             let to = g.item_for(node.a, value)
+            if g.next_kind != KIND_OTHER {
+                g.items[to.to_u64()].kind = g.next_kind
+            }
             g.pointers.push(Pointer { at: g.text.len(), to })
         }
     }
@@ -136,13 +167,57 @@ priv fn Graph.put_entries(mut g: Graph, mut doc: Document, h: u32, value: bool, 
         let below = if has_identity(key) { false } else { value || same_bytes(key, "Resources") || same_bytes(key, "DR") }
         let start = g.text.len()
         let pointers = g.pointers.len()
+        g.next_kind = kind_under(key)
         g.put(mut doc, one, below)
+        g.next_kind = KIND_OTHER
         // a reference that leads nowhere
         if g.pointers.len() == pointers && ends_in_null(g.text.view_of()[start..]) {
             g.text.truncate(start)
             put_null(mut g.text)
         }
     }
+}
+
+/// Writes the entries of a stream that say how its data is packed.
+priv fn Graph.put_about_filters(mut g: Graph, mut doc: Document, h: u32) {
+    let counts = last_ones(doc.objs, h)
+    for i in 0..counts.len() {
+        let one = doc.objs.dict_value(h, i)
+        if counts[i] && !doc.objs.is_null(one) && is_listed(doc.objs.dict_key(h, i), ABOUT_FILTERS) {
+            put_name(mut g.text, doc.objs.dict_key(h, i))
+            g.put(mut doc, one, true)
+        }
+    }
+}
+
+/// Gives a stream new data, with the entries that say how it is packed.
+pub fn Graph.repack(mut g: Graph, i: u64, move data: Vec<u8>, filters: [u8]) {
+    g.items[i].to = g.items[i].filters_from
+    g.items[i].last_pointer = g.items[i].filters_pointer
+    g.items[i].filters = filters.to_vec()
+    g.items[i].after = data.len()
+    g.items[i].packed = .Some(data)
+}
+
+/// The items that are written: those that something leads to, the first of each kind that is the same, in the order in which
+/// they were met.
+pub fn Graph.needed(g: Graph) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(g.items.len(), false)
+    let stack: Vec<u32> = [g.root]
+    if g.info != 0 {
+        stack.push(g.info - 1)
+    }
+    while (try stack.pop()).ok() is .Some(one) {
+        let i = g.same_as[one.to_u64()].to_u64()
+        if out[i] {
+            continue
+        }
+        out[i] = true
+        for k in g.items[i].first_pointer..g.items[i].last_pointer {
+            stack.push(g.pointers[k].to)
+        }
+    }
+    out
 }
 
 /// Reads all that the catalog and the information of the document lead to.
@@ -168,7 +243,16 @@ pub fn read_graph(mut doc: Document) -> Graph {
         let value = g.items[next].merges
         let is_stream = doc.objs.kind(h) == .Stream
         if is_stream {
-            g.put_entries(mut doc, h, value, "Length")
+            g.put_entries(mut doc, h, value, "Length Filter DecodeParms DP")
+            g.items[next].filters_from = g.text.len()
+            g.items[next].filters_pointer = g.pointers.len()
+            g.put_about_filters(mut doc, h)
+            let subtype = doc.get(h, "Subtype")
+            if doc.objs.is_name(subtype, "Image") {
+                g.items[next].kind = KIND_PICTURE
+            } else if doc.objs.is_name(subtype, "Form") {
+                g.items[next].kind = KIND_CONTENT
+            }
         } else {
             g.put(mut doc, h, value)
         }
@@ -186,7 +270,7 @@ pub fn read_graph(mut doc: Document) -> Graph {
 /// A digest of an item by itself: its value, where the references stand in it, and the data.
 priv fn Graph.own_digest(g: Graph, i: u64) -> u64 {
     let item = g.items[i]
-    let d = std.hash.xxh64(g.text.view_of()[item.from..item.to], if item.is_stream { item.digest } else { 1 })
+    let d = std.hash.xxh64(g.text.view_of()[item.from..item.to], if item.is_stream { std.hash.xxh64(item.filters, item.digest) } else { 1 })
     for k in item.first_pointer..item.last_pointer {
         d = mixed(d, g.pointers[k].at - item.from)
     }
@@ -198,9 +282,10 @@ priv fn mixed(a: u64, b: u64) -> u64 {
     v ^ (v >> 32)
 }
 
-/// Finds the items that are the same as others. `digest` of every stream has to be known. `is_same_data` compares the data of two
-/// streams byte by byte: a digest is a hint, and somebody can make files whose digests fall together.
-pub fn Graph.merge(mut g: Graph, is_same_data: (u32, u32) -> bool) {
+/// Finds the items that are the same as others. `digest` of every stream has to be known. A digest is a hint, and
+/// somebody can make files whose digests fall together: the caller compares the data of streams that are taken for the same,
+/// and calls `part` when it is not.
+pub fn Graph.merge(mut g: Graph) {
     let n = g.items.len()
     let own: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n {
@@ -239,12 +324,17 @@ pub fn Graph.merge(mut g: Graph, is_same_data: (u32, u32) -> bool) {
     // now without digests; when one has lied nothing is merged
     for i in 0..n {
         let k = g.same_as[i].to_u64()
-        if k != i && !(g.is_equal(k, i) && (!g.items[i].is_stream || is_same_data(k.to_u32(), i.to_u32()))) {
-            for m in 0..n {
-                g.same_as[m] = m.to_u32()
-            }
+        if k != i && !g.is_equal(k, i) {
+            g.part()
             return
         }
+    }
+}
+
+/// Takes no two items for the same.
+pub fn Graph.part(mut g: Graph) {
+    for m in 0..g.same_as.len() {
+        g.same_as[m] = m.to_u32()
     }
 }
 
@@ -263,7 +353,7 @@ priv fn different(list: Vec<u64>) -> u64 {
 priv fn Graph.is_equal(g: Graph, a: u64, b: u64) -> bool {
     let x = g.items[a]
     let y = g.items[b]
-    if x.is_stream != y.is_stream || x.last_pointer - x.first_pointer != y.last_pointer - y.first_pointer || !std.bytes.eq(g.text.view_of()[x.from..x.to], g.text.view_of()[y.from..y.to]) {
+    if x.is_stream != y.is_stream || !std.bytes.eq(x.filters, y.filters) || x.last_pointer - x.first_pointer != y.last_pointer - y.first_pointer || !std.bytes.eq(g.text.view_of()[x.from..x.to], g.text.view_of()[y.from..y.to]) {
         return false
     }
     for k in 0..x.last_pointer - x.first_pointer {
@@ -289,4 +379,5 @@ pub fn Graph.write_value(g: Graph, i: u64, numbers: Vec<u32>, mut out: Vec<u8>) 
     }
     // a number or a word right behind a reference needs a blank, which `put_value` adds
     put_value(mut out, text[at..item.to])
+    out.push_bytes(item.filters)
 }

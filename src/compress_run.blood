@@ -1,0 +1,174 @@
+// A run of `compress` over one document: reads what it holds, packs every stream anew, takes together what is the same, and
+// writes the result.
+namespace pdfblood
+
+/// Data that is worked on at the same time, in bytes as they are in the file. Unpacked it can be many times that.
+const PACKED_TOGETHER: u64 = 33_554_432
+
+/// How the last filter of a chain is one for pictures.
+priv fn codec_of(mut doc: Document, h: u32, steps: Vec<FilterStep>) -> u8 {
+    if steps.len() == 0 || steps[steps.len() - 1].filter != FILTER_IMAGE {
+        return STAYS_NONE
+    }
+    let filter = doc.get(h, "Filter")
+    if doc.objs.kind(filter) == .Array {
+        filter = doc.item(filter, doc.objs.array_len(filter) - 1)
+    }
+    if doc.objs.is_name(filter, "DCTDecode") || doc.objs.is_name(filter, "DCT") { STAYS_JPEG } else { STAYS_CODED }
+}
+
+/// What it takes to pack a stream anew; none when nothing can be made of it.
+priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool) -> Option<Parcel> {
+    let num = g.items[i].num
+    let h = doc.resolve(doc.load(num.to_u64()))
+    let held: Vec<u8> = []
+    let place = doc.encoded_stream(h, mut held)
+    let raw: Vec<u8> = if place is .Some(p) { doc.data.view_of()[p.0..p.0 + p.1].to_vec() } else { held }
+    g.items[i].before = raw.len()
+    g.items[i].after = raw.len()
+    g.items[i].digest = std.hash.xxh64(raw, 0)
+    let status: u32 = 0
+    let steps = doc.filter_steps(h, mut status)
+    let filter = doc.get(h, "Filter")
+    let named = if doc.objs.kind(filter) == .Array { doc.objs.array_len(filter) } else if doc.objs.is_null(filter) { 0 } else { 1 }
+    let cut = doc.objs.stream_data(h) is .Some(info) && info.cut
+    if status != 0 || cut || named != steps.len() || doc.objs.lookup(h, "F") != 0 || raw.len() > MAX_STREAM {
+        return .None
+    }
+    for k in 0..steps.len() {
+        if steps[k].filter == FILTER_UNKNOWN || (steps[k].filter == FILTER_IMAGE && k + 1 < steps.len()) {
+            return .None
+        }
+    }
+    let p = Parcel { item: i.to_u32(), raw, steps, codec: codec_of(mut doc, h, steps) }
+    p.entries_len = g.items[i].to - g.items[i].filters_from
+    p.open = archival && doc.objs.is_name(doc.get(h, "Type"), "Metadata")
+    if p.codec != STAYS_NONE && p.steps.len() > 1 {
+        // its parameters can hold references, which only the text of the item has: a codec with some stays as it is
+        let parms = doc.get(h, "DecodeParms")
+        if doc.objs.kind(parms) == .Array && !doc.objs.is_null(doc.item(parms, p.steps.len() - 1)) {
+            return .None
+        }
+        put(mut p.codec_entries, "/Filter")
+        put_name(mut p.codec_entries, doc.objs.bytes(doc.item(filter, p.steps.len() - 1)))
+    }
+    if g.items[i].kind == KIND_PICTURE {
+        p.width = (doc.get_int(h, "Width") ?? 0).to_u64()
+        p.height = (doc.get_int(h, "Height") ?? 0).to_u64()
+        p.bits = if doc.objs.boolean(doc.get(h, "ImageMask")) ?? false { 1 } else { (doc.get_int(h, "BitsPerComponent") ?? 0).to_u64() }
+    }
+    .Some(p)
+}
+
+/// Packs all streams, many at a time.
+priv fn Graph.pack_all(mut g: Graph, mut doc: Document, archival: bool) needs { std.tasks.Tasks } {
+    let next: u64 = 0
+    // the same data is packed once
+    let met: Map<u64, u32> = []
+    while next < g.items.len() {
+        let parcels: Vec<Parcel> = []
+        let size: u64 = 0
+        while next < g.items.len() && size < PACKED_TOGETHER {
+            if g.items[next].is_stream {
+                let scanned = doc.scanned
+                let mark = doc.pass_by()
+                if g.parcel(mut doc, next, archival) is .Some(p) {
+                    size += p.raw.len()
+                    parcels.push(p)
+                }
+                doc.let_go(mark, scanned)
+            }
+            next += 1
+        }
+        let made = std.tasks.par_map_dynamic(parcels, 1) { p => p.pack() }
+        for k in 0..parcels.len() {
+            if made[k] is .Some(r) {
+                let i = parcels[k].item.to_u64()
+                g.items[i].digest = std.hash.xxh64(r.data, 1)
+                g.repack(i, r.data.clone(), r.entries)
+            }
+        }
+    }
+}
+
+/// The data of an item as it goes into the new file, for comparing.
+priv fn Graph.data_of(g: Graph, mut doc: Document, i: u32, mut held: Vec<u8>) {
+    if g.items[i.to_u64()].packed is .Some(data) {
+        held = data.clone()
+        return
+    }
+    let scanned = doc.scanned
+    let mark = doc.pass_by()
+    let h = doc.resolve(doc.load(g.items[i.to_u64()].num.to_u64()))
+    let place = doc.encoded_stream(h, mut held)
+    if place is .Some(p) {
+        held = doc.data.view_of()[p.0..p.0 + p.1].to_vec()
+    }
+    doc.let_go(mark, scanned)
+}
+
+/// Writes the document smaller.
+pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destination, job: Job, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { PdfError } {
+    let archival = s.archive_part > 0
+    let version = s.version(if s.archive_part == 1 { 4 } else { 5 })
+    let g = read_graph(mut s.doc)
+    if s.wants() is .Some(_) {
+        return Renewed {}
+    }
+    g.pack_all(mut s.doc, archival)
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    g.merge()
+    for i in 0..g.items.len() {
+        if g.items[i].is_stream && g.same_as[i] != i.to_u32() {
+            g.data_of(mut s.doc, g.same_as[i], mut a)
+            g.data_of(mut s.doc, i.to_u32(), mut b)
+            if !std.bytes.eq(a, b) {
+                g.part()
+                break
+            }
+        }
+    }
+    let w = PdfWriter.new(PdfWriterOptions { packed: s.archive_part != 1, major: version.0, minor: version.1 })
+    let needed = g.needed()
+    let numbers: Vec<u32> = Vec.filled(g.items.len(), 0u32)
+    for i in 0..g.items.len() {
+        if needed[i] {
+            numbers[i] = w.reserve()
+        }
+    }
+    let file = p.begin_file(place)?
+    let body: Vec<u8> = []
+    for i in 0..g.items.len() {
+        if !needed[i] {
+            continue
+        }
+        body.clear()
+        g.write_value(i, numbers, mut body)
+        if !g.items[i].is_stream {
+            w.add(numbers[i], body)
+            continue
+        }
+        if g.items[i].packed is .Some(data) {
+            w.add_encoded(numbers[i], body, data)
+        } else {
+            g.data_of(mut s.doc, i.to_u32(), mut a)
+            w.add_encoded(numbers[i], body, a)
+        }
+        if !file.take(mut w, s.doc.data.view_of()) {
+            break
+        }
+    }
+    if s.wants() is .Some(_) {
+        file.abandon()
+        return Renewed {}
+    }
+    let first = g.same_as[g.root.to_u64()].to_u64()
+    w.finish(numbers[first], if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
+    let bytes = file.commit(mut w, s.doc.data.view_of())?
+    if g.lost > 0 {
+        r.status = 6
+        message_line(mut r.err, job, "error", "damaged_file", if g.lost == 1 { "1 object of the file could not be read and is missing" } else { "${g.lost} objects of the file could not be read and are missing" })
+    }
+    Renewed { bytes }
+}
