@@ -84,6 +84,176 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
     }
 }
 
+/// Names with a day right after them that make a list of people and their birth dates.
+const FEW_BORN: u64 = 3
+/// Words of lists that say since when somebody is there.
+const SERVICE_WORDS: str = "seniority hire hired rehire hiring anniversary tenure joined appointed service start started since"
+
+/// Birth dates that no label tells: "ROE, JANE 03/14/1962" in line after line, years apart and mostly those of grown people, or of
+/// children where a label says so; and a day long past right beside a Social Security number.
+pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let some = false
+    for h in hits {
+        some = some || (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_SSN) && h.sure >= SURE_MEDIUM
+    }
+    if !some {
+        return false
+    }
+    // of each letter what lies on it: a name, that of a child, a Social Security number, or something else
+    let marks: Vec<u8> = Vec.filled(s.t.norm.len(), 0u8)
+    for h in hits {
+        let mark: u8 = 4
+        if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM {
+            mark = if h.kind == PII_MINOR || h.phrase != NO_PHRASE && x.said(h.phrase).contains("child") { 2 } else { 1 }
+        } else if h.kind == PII_SSN && h.sure >= SURE_MEDIUM {
+            mark = 3
+        } else if h.kind == PII_DATE && h.phrase == NO_PHRASE && (h.how == HOW_PERSON || h.sure == SURE_LOW) {
+            continue
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < marks.len() {
+                marks[at] = mark
+            }
+        }
+    }
+    let now = years.now()
+    let days: Vec<(u32, u32, u64)> = []
+    let alone: Vec<(u32, u32, u64)> = []
+    let grown: u64 = 0
+    let late: u64 = 0
+    // the day of the child before, after which the next child of a list can stand
+    let child: u64 = 0
+    let children: Vec<(u32, u32, u64)> = []
+    let first: u64 = 3000
+    let last: u64 = 0
+    let k: u64 = 0
+    while k < s.own && days.len() < MOST_DATES {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        k += 1
+        if marks[from] != 0 || !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 10 || x.has(T_MONTH, w.hash)) {
+            continue
+        }
+        let .Some(d) = x.date(s.t, from, false) else { continue }
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
+            k += 1
+        }
+        let year = s.year_of(x, from, d.to)
+        if year == 0 || year > now || year + 100 < now || s.is_other_date(from) {
+            continue
+        }
+        let before = s.mark_before(marks, from)
+        if before.0 == 1 && child > 0 && s.t.are_signs(child, s.start_of(marks, before.1)) {
+            before.0 = 2
+        }
+        let named = before.0 == 1 || before.0 == 2
+        if before.0 == 3 || s.mark_after(marks, d.to) == 3 {
+            named = named || s.is_named_before(marks, before.1)
+            if year + 12 <= now {
+                add_to(mut alone, (w.from, d.to.to_u32(), year))
+            }
+        }
+        if !named {
+            continue
+        }
+        if before.0 == 2 {
+            add_to(mut children, (w.from, d.to.to_u32(), year))
+            child = d.to
+        }
+        add_to(mut days, (w.from, d.to.to_u32(), year))
+        grown += if year + 18 <= now { 1 } else { 0 }
+        late += if year + 1 >= now { 1 } else { 0 }
+        first = std.num.min(first, year)
+        last = std.num.max(last, year)
+    }
+    // the days on which people were hired are of the last years
+    if days.len() >= FEW_BORN && late * 5 <= days.len() && last >= first + LIST_YEARS && grown * 2 >= days.len() && !says_one_of(s.tokens, SERVICE_WORDS) {
+        alone = days
+    } else if children.len() >= 2 {
+        for d in children {
+            add_to(mut alone, d)
+        }
+    }
+    for d in alone {
+        hits.retain { h => !(h.kind == PII_DATE && p.place(h, h.from.to_u64()) >= d.0.to_u64() && p.place(h, h.from.to_u64()) < d.1.to_u64()) }
+        add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+    }
+    alone.len() > 0
+}
+
+/// Where a run of the same mark begins that ends at `i`.
+priv fn PiiSheet.start_of(s: PiiSheet, marks: Vec<u8>, i: u64) -> u64 {
+    let at = i
+    while at > 0 && marks[at - 1] == marks[i] && s.t.norm[at - 1] != '\n' {
+        at -= 1
+    }
+    at
+}
+
+/// Whether nothing but blanks and signs stands between two places, and not much.
+priv fn PiiText.are_signs(t: PiiText, from: u64, to: u64) -> bool {
+    if to < from || to > from + 8 {
+        return false
+    }
+    for i in from..to {
+        if is_letter_or_digit(t.norm[i]) || t.norm[i] == OTHER_LETTER {
+            return false
+        }
+    }
+    true
+}
+
+/// The mark of what stands before a place on its line, with nothing between them but blanks, signs and one initial, and the
+/// place of its last letter; 0 for nothing.
+priv fn PiiSheet.mark_before(s: PiiSheet, marks: Vec<u8>, from: u64) -> (u8, u64) {
+    let i = from
+    let initials: u64 = 0
+    while i > 0 && from - i < 40 {
+        i -= 1
+        let b = s.t.norm[i]
+        if marks[i] != 0 {
+            return (marks[i], i)
+        }
+        if b == '\n' {
+            return (0, 0)
+        }
+        if is_letter(b) && initials == 0 && (i == 0 || !is_letter_or_digit(s.t.norm[i - 1])) {
+            initials = 1
+        } else if is_letter_or_digit(b) || b == OTHER_LETTER || b == ':' || b == ';' {
+            return (0, 0)
+        }
+    }
+    (0, 0)
+}
+
+/// Whether a name stands before the number that ends at a place.
+priv fn PiiSheet.is_named_before(s: PiiSheet, marks: Vec<u8>, i: u64) -> bool {
+    let mark = s.mark_before(marks, s.start_of(marks, i)).0
+    mark == 1 || mark == 2
+}
+
+/// The same for what stands after it.
+priv fn PiiSheet.mark_after(s: PiiSheet, marks: Vec<u8>, to: u64) -> u8 {
+    for i in to..std.num.min(to + 40, marks.len()) {
+        if marks[i] != 0 {
+            return marks[i]
+        }
+        // "***-**-5827"
+        if s.t.norm[i] == '*' && s.t.byte_at(i + 1) == '*' && s.t.byte_at(i + 3) == '-' && s.t.byte_at(i + 6) == '-' {
+            return 3
+        }
+        if is_letter_or_digit(s.t.norm[i]) || s.t.norm[i] == OTHER_LETTER || s.t.norm[i] == '\n' {
+            return 0
+        }
+    }
+    0
+}
+
 /// The year of a file that has no date but birth dates: whoever is a child by it was one when the file was made, unless the
 /// file is younger than this program.
 const LEAST_YEAR: u64 = 2026
@@ -495,7 +665,7 @@ priv fn is_of_grown(x: PiiLexicon, h: PiiHit) -> bool {
         return false
     }
     let phrase: str = x.said(h.phrase)
-    phrase.contains("guardian") || phrase.contains("parent") || phrase.contains("mother") || phrase.contains("father") || phrase.contains("coach") || phrase.contains("contact")
+    phrase.contains("guardian") || phrase.contains("parent") || phrase.contains("mother") || phrase.contains("father") || phrase.contains("coach") || phrase.contains("contact") || phrase.contains("mom") || phrase.contains("dad")
 }
 
 priv fn is_part_of_name(x: PiiLexicon, h: PiiHit) -> bool {
@@ -698,9 +868,129 @@ priv fn PiiSheet.passenger(s: PiiSheet, x: PiiLexicon, one: (u64, u64), two: (u6
         }
     }
     let k = s.token_at(two.1)
-    if s.t.is_name_part((first, one.1)) && s.t.is_name_part(two) && s.t.is_code(first, one.1) && s.t.is_code(two.0, two.1) && k < s.tokens.len() && s.tok(k).from.to_u64() == two.1 + 1 && is_one_of(s.tok(k).hash, "mr ms mrs miss mstr chd inf") {
+    if s.t.is_name_part((first, one.1)) && s.t.is_name_part(two) && s.t.is_code(first, one.1) && s.t.is_code(two.0, two.1) && (k < s.tokens.len() && s.tok(k).from.to_u64() == two.1 + 1 && is_one_of(s.tok(k).hash, "mr ms mrs miss mstr chd inf") || s.is_flyer(x, (first, one.1), two)) {
         add_hit(mut hits, PiiHit { from: first.to_u32(), to: two.1.to_u32(), kind: PII_NAME, sure: SURE_HIGH, how: HOW_FORM, phrase: NO_PHRASE })
     }
+}
+
+/// "ROE/JANE" on a paper about flights, where the first is a surname and the other a first name.
+priv fn PiiSheet.is_flyer(s: PiiSheet, x: PiiLexicon, one: (u64, u64), two: (u64, u64)) -> bool {
+    let a = s.tok(s.token_at(one.0))
+    let b = s.tok(s.token_at(two.0))
+    a.from.to_u64() == one.0 && b.from.to_u64() == two.0 && (is_surname(a.hash) || x.first_name(b.hash) > 0) && !x.is_word(a.hash) && !x.is_word(b.hash) && says_one_of(s.tokens, "passenger passengers pax pnr airline airlines flight flights miles boarding")
+}
+
+/// Words before a name that somebody had.
+const FORMER_WORDS: str = "fmly formerly nee fka aka"
+
+/// "Jane Roe (Doe)" and "Roe, Jane (fmly Doe)" are two names of one person.
+pub fn PiiPage.names_in_brackets(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let more: Vec<PiiHit> = []
+    let changed = false
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let s: PiiSheet = p.sheets[h.sheet()]
+        let from = h.from.to_u64()
+        let to = h.to.to_u64()
+        let open = std.bytes.find_byte(s.t.norm.view_of(), from, to, '(')
+        if open < to {
+            // the bracket closes right after it: the second name begins inside
+            let second = s.tok(s.token_at(open + 1))
+            let words = std.bytes.find_byte(s.t.norm.view_of(), from, open, ' ') + 1 < open
+            if !words || s.t.byte_at(to) != ')' || second.from.to_u64() != open + 1 || second.to.to_u64() != to || second.form & TOKEN_WORD == 0 || second.to - second.from < 4 || x.is_word(second.hash) {
+                continue
+            }
+            let end = open
+            while end > from && s.t.norm[end - 1] <= ' ' {
+                end -= 1
+            }
+            hits[i].to = end.to_u32()
+            changed = true
+            more.push(PiiHit { from: second.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells: h.cells })
+            continue
+        }
+        let k = s.token_at(to)
+        // "(Nguyen)" behind it
+        if k < s.own && s.tok(k).from.to_u64() == to + 2 && s.t.norm[to + 1] == '(' && s.t.byte_at(s.tok(k).to.to_u64()) == ')' && s.tok(k).form & TOKEN_WORD != 0 && is_surname(s.tok(k).hash) && !x.is_word(s.tok(k).hash) && !is_one_of(s.tok(k).hash, FORMER_WORDS) {
+            more.push(PiiHit { from: s.tok(k).from, to: s.tok(k).to, kind: h.kind, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE, cells: h.cells })
+            continue
+        }
+        if k + 1 >= s.own || s.tok(k).from.to_u64() > to + 3 || s.t.byte_at(s.tok(k).from.to_u64() - 1) != '(' && s.tok(k).from.to_u64() != to + 1 || !is_one_of(s.tok(k).hash, FORMER_WORDS) {
+            continue
+        }
+        let w = s.tok(k + 1)
+        if w.form & TOKEN_CAPITAL != 0 && w.form & TOKEN_DIGITS == 0 && w.to - w.from > 1 && w.from <= s.tok(k).to + 2 && s.t.byte_at(s.tok(k).to.to_u64()) != ')' {
+            let end = w.to
+            if k + 2 < s.own && s.tok(k + 2).from == w.to + 1 && s.tok(k + 2).form & TOKEN_CAPITAL != 0 && s.tok(k + 2).form & TOKEN_DIGITS == 0 && s.t.byte_at(s.tok(k + 2).to.to_u64()) == ')' {
+                end = s.tok(k + 2).to
+            }
+            more.push(PiiHit { from: w.from, to: end, kind: h.kind, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE, cells: h.cells })
+        }
+    }
+    for h in more {
+        add_hit(mut hits, h)
+        changed = true
+    }
+    changed
+}
+
+/// "Roe, Jane, Ann" is one name where a head asks for the last, the first and the middle one, or the third is a first name or an
+/// initial: the last part goes with the two before it.
+pub fn PiiPage.third_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let asked: Option<bool> = .None
+    let added = false
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR {
+            continue
+        }
+        let s: PiiSheet = p.sheets[h.sheet()]
+        let to = h.to.to_u64()
+        // one comma in it at most, and one after it
+        let commas: u64 = 0
+        for k in h.from.to_u64()..to {
+            commas += if s.t.norm[k] == ',' { 1 } else { 0 }
+        }
+        if commas > 1 || s.t.byte_at(to) != ',' {
+            continue
+        }
+        let at = if s.t.byte_at(to + 1) == ' ' || s.t.byte_at(to + 1) == '\n' { to + 2 } else { to + 1 }
+        let k = s.token_at(at)
+        if k >= s.tokens.len() || s.tok(k).from.to_u64() != at {
+            continue
+        }
+        let w = s.tok(k)
+        let after = s.t.byte_at(w.to.to_u64())
+        // "ROE,BOY" is a child that has no name yet
+        if commas == 0 && w.form & TOKEN_CAPITAL != 0 && is_one_of(w.hash, "boy girl baby babyboy babygirl") {
+            hits[i].to = w.to
+            hits[i].kind = PII_MINOR
+            hits[i].sure = std.num.max(h.sure, SURE_MEDIUM)
+            added = true
+            continue
+        }
+        if h.sure < SURE_MEDIUM || commas != 1 || x.is_word(w.hash) && !is_given(w.hash) || w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || w.to - w.from > 16 || after == ',' || after == ':' || is_letter_or_digit(after) || after == '@' {
+            continue
+        }
+        // "Lee, Jane, Mark Roe" are two people, and so are "Anna Roe, Jane Lee, Mark"
+        if after == ' ' && k + 1 < s.tokens.len() && s.tok(k + 1).from == w.to + 1 && s.tok(k + 1).form & TOKEN_CAPITAL != 0 && s.tok(k + 1).form & TOKEN_LETTERS != 0 {
+            continue
+        }
+        let asks = if asked is .Some(told) { told } else { says_pair(p.sheets[0].tokens, "first middle|first mi|f m|f mi") }
+        asked = .Some(asks)
+        let comma = std.bytes.find_byte(s.t.norm.view_of(), h.from.to_u64(), to, ',')
+        if !asks && (comma < h.from.to_u64() + 3 || std.bytes.find_byte(s.t.norm.view_of(), h.from.to_u64(), comma, ' ') < comma || std.bytes.find_byte(s.t.norm.view_of(), std.num.min(comma + 2, to), to, ' ') < to) {
+            continue
+        }
+        if asks || is_given(w.hash) && !x.is_word(w.hash) || w.to - w.from == 1 {
+            hits[i].to = w.to
+            added = true
+        }
+    }
+    added
 }
 
 /// Whether a day such as 13APR87 stands at a place.

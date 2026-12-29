@@ -520,6 +520,69 @@ def exports_and_heads() -> None:
     check("authors in a list of literature", [f["value"] for f in got["findings"] if f["why"].startswith("no rule")], [])
 
 
+def types() -> None:
+    """What kind a number, a day or a name is, where the label or the page tells it, and `id` where they do not."""
+    def page(name: str, *rows, low: bool = False):
+        return brief(finds(save(f"{name}.pdf", pages(lines(*rows))), *(("--sure", "low") if low else ())))
+    def missing(got: list[str], *want: str) -> list[str]:
+        return [w for w in want if w not in got]
+    person = ((30, 740, "Name: Jane Roe"), (30, 726, "Date of birth: 03/14/1962"), (30, 712, "SSN: 219-09-9998"))
+    got = page("own-numbers", *person, (30, 690, "Employee ID: 4471209"), (30, 676, "Student No. 88120455"), (30, 662, "Claim No. 77120934"), (30, 648, "Badge No. 5512098"), (30, 634, "Customer No. 33120987"))
+    check("numbers of work, school and claims", missing(got, "id:4471209", "id:88120455", "id:77120934", "id:5512098", "account:33120987"), [])
+    check("a CIN without Medicaid", missing(page("cin", (30, 740, "Name: Jane Roe"), (30, 726, "Date of birth: 03/14/1962"), (30, 712, "CIN: G7018842")), "id:G7018842"), [])
+    check("a CIN of Medicaid", missing(page("cin2", (30, 740, "Medicaid recipient: Jane Roe"), (30, 726, "Date of birth: 03/14/1962"), (30, 712, "CIN: AB12345C")), "medicaid:AB12345C"), [])
+    heads = ((30, 700, "Name"), (200, 700, "Lic #"), (330, 700, "DOB"))
+    people = [("Roe, Jane", "M-45805", "03/14/1962"), ("Doe, John", "M-51277", "11/02/1975"), ("Lane, Ruth", "M-60913", "07/30/1988")]
+    rows = [(x, 686 - 14 * i, v) for i, r in enumerate(people) for x, v in zip((30, 200, 330), r)]
+    got = page("board", (30, 740, "State Board of Barbers: licensees due for renewal"), *heads, *rows)
+    check("licences to work", missing(got, "license:M-45805", "license:M-51277", "license:M-60913"), [])
+    got = page("drivers", (30, 740, "Drivers of the fleet"), *heads, *rows)
+    check("licences to drive", missing(got, "driver_license:M-45805", "driver_license:M-51277", "driver_license:M-60913"), [])
+    got = page("kits", *person, (30, 690, "Kit A98045319 was used"))
+    check("a letter and figures on a kit", [v for v in got if "A98045319" in v], ["id:A98045319"])
+    got = page("aliens", *person, (30, 690, "USCIS has A98045319 for this resident"))
+    check("the same to an officer", [v for v in got if "A98045319" in v], ["green_card:A98045319"])
+    got = page("same-number", *person, (30, 690, "Subscriber ID: 219099998"), (30, 676, "Group No. 7718204"))
+    check("a member number that is a Social Security number", missing(got, "ssn:219099998", "health_plan:7718204"), [])
+    # births
+    born = [("SMITH, JANE", "03/14/62"), ("JOHNSON, MARY", "11/02/1975"), ("GARCIA, MARIA", "07/30/1988"), ("MILLER, ROBERT", "01/19/1951")]
+    got = page("after-names", (30, 740, "Export of 01/15/2027, SSN 219-09-9998"), (30, 714, "Client Name"), *((30, 700 - 14 * i, f"{n} {d} {i + 3},120.00") for i, (n, d) in enumerate(born)))
+    check("births right after names", missing(got, *(f"birth_date:{d}" for _, d in born)), [])
+    hired = [("SMITH, JANE", "03/14/2025"), ("JOHNSON, MARY", "11/02/2026"), ("GARCIA, MARIA", "07/30/2026"), ("MILLER, ROBERT", "01/19/2024")]
+    got = page("late-days", (30, 740, "Export of 01/15/2027, SSN 219-09-9998"), (30, 714, "Client Name"), *((30, 700 - 14 * i, f"{n} {d} {i + 3},120.00") for i, (n, d) in enumerate(hired)))
+    check("days of the last years after names", [v for v in got if v.startswith("birth_date")], [])
+    got = page("line-of-one", (30, 740, "Printed 01/15/2027"), (30, 700, "ROE, JANE 219-09-9998 03/12/1979 unit 07-214"))
+    check("a birth in one line with name and number", missing(got, "birth_date:03/12/1979"), [])
+    got = page("children-list", *person, (30, 690, "Printed 01/15/2027"), (30, 676, "Child(ren): Roe, Peter 02/21/15; Roe, Anna 03/10/14"))
+    check("children in a row", missing(got, "minor:Roe, Peter", "minor:Roe, Anna", "birth_date:02/21/15", "birth_date:03/10/14"), [])
+    served = [("SMITH, JANE", "03/14/1981"), ("JOHNSON, MARY", "11/02/1990"), ("GARCIA, MARIA", "07/30/2004"), ("MILLER, ROBERT", "01/19/1999")]
+    got = page("seniority", (30, 740, "Seniority list of 01/15/2027, SSN 219-09-9998"), (30, 714, "Client Name"), *((30, 700 - 14 * i, f"{n} {d} {i + 3},120.00") for i, (n, d) in enumerate(served)))
+    check("days since when people are there", [v for v in got if v.startswith("birth_date")], [])
+    # names
+    got = page("newborns", (30, 740, "Nursery, 12/28/2026"), (30, 700, "NB NAME"), (150, 700, "MRN"), (250, 700, "MOM NAME"), *((x, 686 - 14 * i, v) for i, r in enumerate([("ROE,BOY", "CR227811", "ROE,JANE"), ("LANE,GIRL", "CR041236", "LANE,RUTH")]) for x, v in zip((30, 150, 250), r)))
+    check("children without a name yet, and their mothers", missing(got, "minor:ROE,BOY", "minor:LANE,GIRL", "name:ROE,JANE", "name:LANE,RUTH"), [])
+    got = page("third", (30, 740, "Legal Name (Last, First, Middle)"), (300, 740, "Roe, Jane, Ann"), (30, 726, "SSN"), (300, 726, "219-09-9998"))
+    check("a middle name after a second comma", missing(got, "name:Roe, Jane, Ann"), [])
+    check("names in a list", [v for v in page("listed", *person, (30, 690, "Patient: Smith, Jane, Mark Johnson")) if "Jane, Mark" in v], [])
+    got = page("former", (30, 740, "Client: Roe, Jane (fmly Ostrander)"), (30, 726, "SSN: 219-09-9998"), (30, 712, "Client: Emerson A. Doe (Nguyen)"))
+    check("two names of one person", missing(got, "name:Roe, Jane", "name:Ostrander", "name:Emerson A. Doe", "name:Nguyen"), [])
+    got = page("flyer", (30, 740, "Miles of the year"), (30, 726, "09/02/2026 flight 318 3315299860247 ROE/JANE 1,204"), (30, 712, "Record locator: K7RM2Q"), (30, 698, "Date of birth: 03/14/1962"), (30, 684, "Passport No. 123456789"))
+    check("a paper of an airline", missing(got, "name:ROE/JANE", "id:K7RM2Q"), [])
+    check("two words with a stroke elsewhere", [v for v in page("strokes", *person, (30, 690, "Dept ROSE/GRANT")) if "ROSE" in v], [])
+    # numbers that their label names, on a page about a person
+    got = page("cases", *person, (30, 690, "Case No. 26-CR-0519"), (30, 676, "Membership No. 542 047 396"))
+    check("the number of a case", missing(got, "id:26-CR-0519"), [])
+    # what a label hides
+    ledger = [(30, 686 - 14 * i, v) for i, v in enumerate(("07/01/26", "08/01/26", "09/01/26"))]
+    got = page("ledger", *person, (30, 700, "Lot 0101 Owner: ROE, JANE"), *ledger, low=True)
+    check("a number of a lot before an owner is no head", missing(got, "date:07/01/26", "date:08/01/26", "date:09/01/26"), [])
+    got = page("strokes-in-boxes", (30, 740, "Social Security Number"), (30, 726, "219-09-9998"), (30, 700, "04/08/25"), (90, 700, "105"))
+    check("a day and an amount are no Social Security number", [v for v in got if v.startswith("ssn")], ["ssn:219-09-9998"])
+    x12 = ["ISA*00* *00* *30*1234*30*5678*261030*0214*^*00501*1*0*P*:~", "ST*834*0001~", "N1*P5*ACME COOP*FI*741165209~", "INS*Y*18*030*XN*A***FT~", "REF*0F*219099998~", "NM1*IL*1*ROE*JANE*L***34*219099998~", "N3*4100 ORCHARD PARK RD~", "N4*SPRINGFIELD*IL*62704~", "DMG*D8*19620314*F~"]
+    got = page("x12", *((30, 740 - 14 * i, v) for i, v in enumerate(x12)))
+    check("the town of a member and the number", ("ssn:219099998" in got, any("SPRINGFIELD" in v for v in got), [v for v in got if v == "health_plan:219099998"]), (True, True, []))
+
+
 def documents() -> None:
     """Pages as people have them, and text that does not run level."""
     def page(name: str, *rows, **kw):
@@ -553,7 +616,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
