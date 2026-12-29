@@ -589,9 +589,171 @@ def window(home: pathlib.Path) -> None:
         check(f"{what}: {'waits' if waits else 'ends'}", (status is None) == waits and (waits or status == (0 if "--version" in command else 2)), status)
 
 
+def anew(home: pathlib.Path) -> None:
+    """compress, encrypt and decrypt onto files that others have open, and ended on the way: a new file is there exactly when it was told."""
+    folder = home / "anew"
+    folder.mkdir()
+    word = {**CLEAN, "PDFBLOOD_PASSWORD": "correct horse battery"}
+    (folder / "in.pdf").write_bytes(document([text_page(b"line %d" % n) for n in range(300)]))
+
+    def run(*args: str) -> tuple[int, str, str]:
+        p = subprocess.run([BIN, *args], capture_output=True, timeout=30, cwd=folder, env=word)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    check("a locked file", run("encrypt", "in.pdf", "-o", "locked.pdf")[0] == 0, "encrypt")
+    before = ["in.pdf", "locked.pdf"]
+    commands = (("compress", "in.pdf"), ("encrypt", "in.pdf"), ("decrypt", "locked.pdf"), ("compress", "locked.pdf"))
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    for command, source in commands:
+        for share, may in ((0, False), (1, False), (3, False), (7, True)):
+            (folder / "held.pdf").write_bytes(b"mine")
+            handle = kernel32.CreateFileW(str(folder / "held.pdf"), ctypes.c_uint32(0x80000000), share, None, 3, 0, None)
+            code, out, err = run(command, source, "-o", "held.pdf", "--force")
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            now = (folder / "held.pdf").read_bytes()
+            check(f"{command} {source} onto a file open elsewhere, shared {share}", (code == 0 and now[:5] == b"%PDF-") if may else (code == 1 and "another program has it open" in err and now == b"mine" and not out), (code, out, err, now[:10]))
+        handle = kernel32.CreateFileW(str(folder / "held.pdf"), ctypes.c_uint32(0x80000000), 3, None, 3, 0, None)
+        letting_go = threading.Timer(0.3, kernel32.CloseHandle, (ctypes.c_void_p(handle),))
+        letting_go.start()
+        code, _, err = run(command, source, "-o", "held.pdf", "--force")
+        letting_go.join()
+        check(f"{command} {source} onto one that is held for a moment", code == 0, (code, err))
+        # its own input is open to the program that reads it
+        handle = kernel32.CreateFileW(str(folder / source), ctypes.c_uint32(0x80000000), 0, None, 3, 0, None)
+        code, _, err = run(command, source, "-o", "none.pdf")
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        check(f"{command} {source} that another program keeps for itself", code == 3 and "another program keeps it open" in err, (code, err))
+        (folder / "held.pdf").unlink()
+        code, _, err = run(command, source, "-o", "con.pdf")
+        check(f"{command} onto a device", code == 2 and "on Windows" in err, (code, err))
+        code, out, _ = run(command, source, "-o", "marked.pdf", "--json")
+        mark = (folder / "marked.pdf").stat()
+        check(f"{command} says by what its file is known", code == 0 and json.loads(out)["output_mark"] == f"{mark.st_ino}-{mark.st_mtime_ns}", (out, mark.st_ino, mark.st_mtime_ns))
+        (folder / "marked.pdf").unlink()
+        check(f"{command} leaves nothing else", sorted(os.listdir(folder)) == before, os.listdir(folder))
+
+    # as long as one takes, so that some are ended on the way and some are not
+    began = time.time()
+    run("encrypt", "in.pdf", "-o", "time.pdf")
+    whole_run = time.time() - began
+    (folder / "time.pdf").unlink()
+    ended = 0
+    for n in range(240):
+        command, source = commands[n % 4]
+        old = n % 8 > 3
+        out = folder / "out.pdf"
+        if old:
+            out.write_bytes(b"old")
+        p = subprocess.Popen([BIN, command, source, "-o", "out.pdf", "--json", *(["--force"] if old else [])], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=word, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        time.sleep(n * 7919 % 240 / 240 * whole_run)
+        who = ("first", "second", "keyboard")[n % 3]
+        second = second_process(p.pid, 0)
+        if p.poll() is None and (second or who != "second"):
+            interrupt(p) if who == "keyboard" else end(p.pid if who == "first" else second)
+        told, err = p.communicate(timeout=30)
+        until = time.time() + 5
+        while (left(folder) or second in processes()) and time.time() < until:
+            time.sleep(0.01)
+        ended += not told
+        there = out.read_bytes() if out.exists() else b""
+        whole = there[:5] == b"%PDF-" and there.rstrip().endswith(b"%%EOF")
+        check(f"{command} ended, {who}, {'an older file' if old else 'none there'}", (whole if told else whole or there == b"old" if old else not there) and not left(folder), (p.returncode, told, err, there[:10], left(folder)))
+        out.unlink(missing_ok=True)
+    print(f"compress, encrypt and decrypt: {ended} of 240 ended before they told of a file")
+    check("some were ended and some were not", 10 < ended < 230, ended)
+
+
+# Runs in a console of its own, which nobody sees: starts the program there, types what is asked for, and says what stood on the screen.
+TYPIST = r"""
+import ctypes, json, subprocess, sys, time
+from ctypes import wintypes
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+k.CreateFileW.restype = wintypes.HANDLE
+keys, screen = (wintypes.HANDLE(k.CreateFileW(name, 0xC0000000, 3, None, 3, 0, None)) for name in ("CONIN$", "CONOUT$"))
+class Key(ctypes.Structure):
+    _fields_ = [("type", wintypes.WORD), ("down", wintypes.BOOL), ("times", wintypes.WORD), ("key", wintypes.WORD), ("scan", wintypes.WORD), ("letter", wintypes.WCHAR), ("control", wintypes.DWORD)]
+def shown():
+    text, got = ctypes.create_unicode_buffer(8001), wintypes.DWORD()
+    k.ReadConsoleOutputCharacterW(screen, text, 8000, wintypes.DWORD(0), ctypes.byref(got))
+    return text.value
+def mode():
+    m = wintypes.DWORD()
+    k.GetConsoleMode(keys, ctypes.byref(m))
+    return m.value
+def type_(text):
+    raw = text.encode("utf-16-le")
+    for i in range(0, len(raw), 2):
+        letter = raw[i:i + 2].decode("utf-16-le", "surrogatepass")
+        for down in (1, 0):
+            code, control = {"\r": (13, 0), "\b": (8, 0), "\x03": (0x43, 8)}.get(letter, (0, 0))
+            k.WriteConsoleInputW(keys, ctypes.byref(Key(1, down, 1, code, 0, letter, control)), 1, ctypes.byref(wintypes.DWORD()))
+job = json.loads(sys.argv[1])
+before = mode()
+p = subprocess.Popen(job["command"])
+quiet = []
+for n, answer in enumerate(job["answers"]):
+    end = time.time() + 20
+    while shown().count(": ") <= n and p.poll() is None and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    quiet.append(not mode() & 4)
+    if answer == "end":
+        p.terminate()
+    else:
+        type_(answer)
+try:
+    status = p.wait(30)
+except subprocess.TimeoutExpired:
+    p.kill()
+    status = None
+time.sleep(0.2)
+open(job["to"], "w", encoding="utf-8").write(json.dumps({"status": status, "shown": shown(), "quiet": quiet, "before": before, "after": mode()}))
+"""
+
+
+def prompt(home: pathlib.Path) -> None:
+    """Passwords that are typed into a console: they are not shown, all letters count, and the console is afterwards as it was."""
+    folder = home / "prompt"
+    folder.mkdir()
+    (folder / "in.pdf").write_bytes(ONE)
+    (folder / "typist.py").write_text(TYPIST, encoding="utf-8")
+    hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
+
+    def typed(args: list[str], *answers: str) -> dict:
+        to = folder / "seen.json"
+        to.unlink(missing_ok=True)
+        job = json.dumps({"command": [BIN, *args], "answers": answers, "to": str(to)})
+        subprocess.run([sys.executable, "-X", "utf8", "typist.py", job], cwd=folder, env=CLEAN, timeout=90, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=hidden)
+        seen = json.loads(to.read_text(encoding="utf-8"))
+        check(f"typing for {args[0]}: nothing is shown, and the console is as before", all(seen["quiet"]) and seen["after"] == seen["before"] and not any(a.strip() in seen["shown"] for a in answers if len(a) > 5), seen)
+        return seen
+
+    def opens(name: str, word: str) -> bool:
+        (folder / "word.txt").write_text(word, encoding="utf-8")
+        code, _, _ = call(["decrypt", name, "-o", "open.pdf", "--force", "--password-file", "word.txt"], folder)
+        return code == 0 and call(["text", "open.pdf"], folder)[1] == "the text of one page\n"
+
+    for n, word in enumerate(("correct horse battery", "contrase\u00f1a con \u00e9 \u00fc \u00df \u20ac", "\u043f\u0430\u0440\u043e\u043b\u044c \u6587\u66f8 \u05e9\u05dc\u05d5\u05dd", "a key \U0001f511 and words", "x" * 127)):
+        seen = typed(["encrypt", "in.pdf", "-o", f"e{n}.pdf"], word + "\r", word + "\r")
+        check(f"typed twice {word[:12]!a}", seen["status"] == 0 and opens(f"e{n}.pdf", word) and not opens(f"e{n}.pdf", word[:-1]), seen)
+        seen = typed(["decrypt", f"e{n}.pdf", "-o", f"d{n}.pdf"], word + "\r")
+        check(f"typed to open {word[:12]!a}", seen["status"] == 0 and call(["text", f"d{n}.pdf"], folder)[1] == "the text of one page\n", seen)
+    seen = typed(["encrypt", "in.pdf", "-o", "mended.pdf"], "correct horsy\be\r", "correct horse\r")
+    check("a letter taken back", seen["status"] == 0 and opens("mended.pdf", "correct horse"), seen)
+    seen = typed(["encrypt", "in.pdf", "-o", "again.pdf"], "one of them\r", "another one\r", "correct horse\r", "correct horse\r")
+    check("not the same", seen["status"] == 0 and "not the same" in seen["shown"] and opens("again.pdf", "correct horse"), seen)
+    seen = typed(["decrypt", "again.pdf", "-o", "third.pdf"], "wrong words\r", "correct horse\r")
+    check("asked again", seen["status"] == 0 and "does not open" in seen["shown"] and (folder / "third.pdf").is_file(), seen)
+    for what, args, answers in (("at the first question", ["encrypt", "in.pdf"], ["\x03"]), ("in the middle of a word", ["encrypt", "in.pdf"], ["half a\x03"]), ("at the second question", ["encrypt", "in.pdf"], ["correct horse\r", "\x03"]), ("while a file is opened", ["decrypt", "again.pdf"], ["\x03"]),
+                                ("by its end", ["encrypt", "in.pdf"], ["end"])):
+        seen = typed([*args, "-o", "none.pdf"], *answers)
+        check(f"given up {what}", seen["status"] not in (0, None) and not (folder / "none.pdf").exists() and not left(folder), seen)
+        print(f"given up {what}: status {seen['status']:#x}")
+
+
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "window": window, "pages": pages, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "anew": anew, "memory": memory, "values": values, "window": window, "prompt": prompt, "pages": pages, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()
