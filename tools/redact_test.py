@@ -548,6 +548,37 @@ def test_nameless_blank():
     check("nameless: it is said", b"cannot be told" in r.stderr, r.stderr)
 
 
+def test_table():
+    """A table with narrow gaps: a mark for each cell, and what stays stands where it stood, under its own head."""
+    heads, places = ("Driver", "Born", "License", "State"), (40, 122, 178, 232)
+    rows = (("Ann Bellweather", "05/11/1975", "M98495148", "MO"), ("Carl Ostrowick", "04/18/2001", "N82962714", "AL"))
+    for n in (2, 1):
+        used = rows[:n]
+        content = "".join(f"BT /H 10 Tf {x} {700 - 20 * i} Td ({t}) Tj ET\n" for i, row in enumerate((heads, *used)) for x, t in zip(places, row))
+        page_doc(content).write("table.pdf")
+        for gone in ((0, 1, 2), (1, 2), (0,), (1,)):
+            values = [row[i] for row in used for i in gone]
+            (WORK / "values.txt").write_text("\n".join(values))
+            redact("table", "table.pdf", "table.out.pdf", "--text-file", "values.txt")
+            words = {w["text"]: w["x0"] for w in json.loads(run("words", "table.out.pdf", "--json").stdout)["pages"][0]["words"]}
+            for row in (heads, *used):
+                for i, t in enumerate(row):
+                    if t not in values and " " not in t:
+                        check(f"table {n} {gone}: {t} stays under its head", abs(words.get(t, 0) - places[i]) < 0.3, words)
+            marks = {tuple(map(float, m)) for m in re.findall(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("table.out.pdf"))}
+            check(f"table {n} {gone}: a mark for each", len(marks) == len(values) and all(any(abs(m[0] - places[i]) < 0.3 for m in marks) for i in gone), marks)
+    # amounts at the right edge of their column: their marks end there and do not say how long they were
+    made = []
+    for amounts in (("7.50", "12,450.00"), ("981,250.75", "3.10")):
+        content = "BT /H 10 Tf 40 700 Td (Paid to) Tj ET\nBT /H 10 Tf %.3f 700 Td (Amount) Tj ET\n" % (300 - helvetica("Amount", 10))
+        for i, a in enumerate(amounts):
+            content += f"BT /H 10 Tf 40 {680 - 20 * i} Td (Grocer number {i} of the town of here) Tj ET\nBT /H 10 Tf {300 - helvetica(a, 10):.3f} {680 - 20 * i} Td ({a}) Tj ET\n"
+        page_doc(content).write("right.pdf")
+        redact("table, right", "right.pdf", "right.out.pdf", "--text", amounts[0], "--text", amounts[1])
+        made.append((WORK / "right.out.pdf").read_bytes())
+    check("table: twins at the right edge", made[0] == made[1])
+
+
 def test_mirrored():
     """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
     for a, d in ((-12, 12), (12, -12), (-12, -12)):
