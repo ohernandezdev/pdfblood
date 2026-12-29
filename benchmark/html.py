@@ -1,6 +1,6 @@
 """Time and memory of making PDFs from HTML, beside Chromium and WeasyPrint: a new process for each PDF, its start included.
 
-  python3 benchmark/html.py [--chromium PATH] [--weasyprint PATH] [--rounds 9] [--only invoice,text]
+  python3 benchmark/html.py [--chromium PATH] [--weasyprint PATH] [--rounds 9] [--quiet 3] [--only invoice,text]
 
 The four pages are made here, from invented words and figures: an invoice, a report with headings, tables and lists, a ledger of 9,000
 rows, and text. The tools take turns. The time is the median of all rounds; the memory is the most that the process and those it started
@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from run import Others
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORDS = """the of a to in is that for on with as by at from it an be this are or which was were not have has its their more between under over after before
@@ -70,6 +72,7 @@ def main() -> None:
     parser.add_argument("--chromium")
     parser.add_argument("--weasyprint")
     parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--quiet", type=float, default=3, help="a round is taken again when other programs keep more threads busy than this")
     parser.add_argument("--only", default="invoice,report,ledger,text")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as place:
@@ -90,7 +93,9 @@ def main() -> None:
             source = home / f"{name}.html"
             source.write_text(text, encoding="utf-8")
             times: dict[str, list[float]] = {tool: [] for tool in tools}
-            for k in range(args.rounds):
+            k, again = 0, 0
+            while k < args.rounds:
+                others, taken = Others(), {}
                 for tool in tools:
                     # what takes longest is not asked so often
                     if times[tool] and times[tool][0] > 3 and k >= 3:
@@ -98,9 +103,20 @@ def main() -> None:
                     out = home / f"{name}-{tool}.pdf"
                     began = time.perf_counter()
                     done = subprocess.run(command(tool, source, out), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
-                    times[tool].append(time.perf_counter() - began)
+                    taken[tool] = time.perf_counter() - began
                     if done.returncode not in (0, 6) or not out.is_file():
                         sys.exit(f"{tool} makes no PDF of {name}: {done.stderr.decode(errors='replace')[-500:]}")
+                # when other programs kept the computer busy the round does not count
+                if (threads := others.threads()) > args.quiet:
+                    again += 1
+                    if again > 60:
+                        sys.exit(f"other programs keep {threads:.1f} threads busy")
+                    time.sleep(2)
+                    continue
+                k += 1
+                for tool, seconds in taken.items():
+                    times[tool].append(seconds)
+            print(f"{name}: {again} rounds taken again")
             for tool in tools:
                 out = home / f"{name}-{tool}.pdf"
                 run, most = subprocess.Popen(command(tool, source, out), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), 0

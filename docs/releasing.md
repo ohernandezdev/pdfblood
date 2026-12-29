@@ -6,7 +6,8 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
 
 1. **Set the version** in `src/cli.blood`, `package.blood`, `npm/package.json`, `python/pdfblood/__init__.py` and the README. The scripts
    stop when they do not agree. Merge to `main` and push.
-2. **On a Mac** with Apple silicon, from that commit: `scripts/package_mac.sh`. It builds the program, and installs and tries it in every
+2. **On a Mac** with Apple silicon, from that commit: `PDFBLOOD_WASM=FILE scripts/package_mac.sh`, where FILE is the `build/pdfblood.wasm` that
+   `scripts/wasm.sh` makes on Linux. It builds the program, and installs and tries it in every
    way. On Windows: build `pdfblood.exe` from that commit. Bring both here, each with its `.commit` file.
 3. **On Linux:**
 
