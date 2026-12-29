@@ -29,6 +29,7 @@ Every way gives the same program, and none has to be run as administrator.
 | Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | the line that the installer prints; it takes the folder out of `PATH` too |
 | Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
 | Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
+| Scoop | `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood` | `scoop uninstall pdfblood` |
 | npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
 
 - **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put

@@ -16,7 +16,7 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    scripts/package_test.sh                # clean Ubuntu, Debian, Alpine and Fedora; again with --arch arm64
    scripts/package_test_brew.sh           # Homebrew in its container
    scripts/publish.sh --dry-run --trusted # checks the release and the accounts, and says what would go out
-   scripts/publish.sh --trusted           # GitHub and Homebrew; it ends with a link and checksums
+   scripts/publish.sh --trusted           # GitHub, Homebrew and Scoop; it ends with a link and checksums
    ```
 
 4. **npm and PyPI, in the browser:** open the [release workflow](https://github.com/ohernandezdev/pdfblood/actions/workflows/release.yml)
@@ -27,9 +27,11 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
    - npm has the five packages staged, which nobody can install yet. On npmjs.com open *Staged Packages* in your account.
      Approve only what has the SHASUM that `publish.sh` printed: the four with the programs first, then `pdfblood`. Reject anything else. Each approval, or each batch where npm offers batches, asks for the second factor.
    - `scripts/publish.sh --dry-run` now has to say `0 of 5` for both: it compares what is out with the files here.
-5. **winget:** `wingetcreate submit build/release/winget` on Windows, or a pull request to `microsoft/winget-pkgs` that puts the
-   three files in `manifests/o/ohernandezdev/pdfblood/VERSION/`. Microsoft tests and merges it, usually within days.
-6. **Scoop:** put the file of `build/release/scoop` in `bucket/` of the bucket's repository.
+5. **winget:** a pull request to `microsoft/winget-pkgs` that puts the three files of `build/release/winget` in
+   `manifests/o/ohernandezdev/pdfblood/VERSION/`, with the title `Update: ohernandezdev.pdfblood to VERSION`; or `wingetcreate submit
+   build/release/winget` on Windows. Microsoft tests and merges it, usually within days. Look at their
+   [template](https://github.com/microsoft/winget-pkgs/blob/master/.github/PULL_REQUEST_TEMPLATE.md) first: when it asks for a newer schema, change the number in `packaging/winget`.
+6. **The notes:** `publish.sh` has GitHub write them; `gh release edit vVERSION --notes-file FILE` puts others in their place.
 
 ### What the workflow does
 
@@ -82,7 +84,7 @@ told to look into no settings and no keyring. Do not put it into a command or an
 | GitHub | `gh` logged in, and the settings below |
 | npm and PyPI | the trust in the workflow, below. The package for Windows is in the owner's scope, because npm refused `pdfblood-win32-x64` as spam |
 | Homebrew | nothing: the tap `ohernandezdev/homebrew-tap` exists |
-| Scoop | a public repository `ohernandezdev/scoop-bucket` with a folder `bucket/` |
+| Scoop | nothing: the bucket `ohernandezdev/scoop-bucket` exists |
 | winget | a GitHub account, and Microsoft's contributor agreement, which a bot asks for in the first pull request |
 
 ### The trust in the workflow
@@ -155,12 +157,15 @@ or 11 without administrator rights:
 1. `scripts/package_test_inside.ps1` against `scripts/package_server.py` (its first lines say how), in Windows PowerShell 5.1 and
    in PowerShell 7: installs, updates, refuses changed archives, removes. Then once more while a `pdfblood` is running: the
    update has to fail with a message and leave the old one.
-2. The line that `install.ps1` prints for PATH, and `pdfblood --version` in a new terminal.
+2. `pdfblood --version` in a new terminal after `install.ps1`, and the line that it prints to remove pdfblood.
 3. `pip install pdfblood` from the same server, then `python python\tests\test_pdfblood.py`, `python -m pdfblood --version`, and
    `pip uninstall`; `uvx pdfblood --version`.
 4. `npm install -g pdfblood` from the same server, in cmd and in PowerShell: a file name with blanks and accents, the exit
    status of a file that does not exist (3), Ctrl+C during a long run, and `npm uninstall -g pdfblood`.
    Then in a project, `npm install pdfblood`, with `npm\tests\test.mjs` and `files.mjs` beside its `package.json`:
    `$env:PDFBLOOD_MODULE = "pdfblood"; $env:PDFBLOOD_CASES = "...\tests\cases"; node test.mjs`. The same on a Mac.
-5. `scoop install .\pdfblood.json`, `winget validate` and `winget install --manifest build\release\winget`, once the release is out.
-6. What SmartScreen and Defender say of a program that is not signed, downloaded with a browser and with `install.ps1`.
+5. Once the release is out, `scoop install .\pdfblood.json`, `winget validate` and `winget install --manifest build\release\winget`, then `winget uninstall pdfblood`. On the
+   desktop, not over ssh, where Windows does not follow the links of Scoop. An administrator has to allow manifests from files first: `winget settings --enable LocalManifestFiles`,
+   or for another user the policy `EnableLocalManifestFiles`.
+6. What SmartScreen and Defender say of a program that is not signed, downloaded with a browser and with `install.ps1`; and a double click on it: the help stays until Enter.
+7. All of it on Windows 10 too.

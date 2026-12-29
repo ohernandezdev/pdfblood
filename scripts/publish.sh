@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Publishes a finished release, made by scripts/package.sh: on GitHub, npm, PyPI and in the Homebrew tap, in this order.
+# Publishes a finished release, made by scripts/package.sh: on GitHub, npm, PyPI, in the Homebrew tap and the Scoop bucket, in this order.
 #
-#   scripts/publish.sh --trusted [RELEASE]     GitHub and the tap only; .github/workflows/release.yml does npm and PyPI after that
+#   scripts/publish.sh --trusted [RELEASE]     GitHub, the tap and the bucket only; .github/workflows/release.yml does npm and PyPI after that
 #   scripts/publish.sh [RELEASE]               all of it from here. RELEASE is build/release when it is not given
 #
 # With --dry-run before the others it checks everything, says what it would do, and changes nothing.
@@ -57,8 +57,8 @@ npm_files=$(python3 -I scripts/package_files.py npm "$release")
 echo "npm: $(grep -c . <<< "$npm_files" || true) of $(find "$release/npm" -type f | wc -l) packages are to go out"
 pypi_files=$(python3 -I scripts/package_files.py pypi "$release")
 echo "PyPI: $(grep -c . <<< "$pypi_files" || true) of $(find "$release/pypi" -type f | wc -l) files are to go out"
-where="on GitHub, npm, PyPI and in the Homebrew tap"
-[ -z "$trusted" ] || where="on GitHub and in the Homebrew tap"
+where="on GitHub, npm, PyPI, in the Homebrew tap and the Scoop bucket"
+[ -z "$trusted" ] || where="on GitHub, in the Homebrew tap and the Scoop bucket"
 
 if [ -z "$dry" ]; then
   printf '\nThis publishes version %s %s. A version cannot be taken back.\nType the version to go on: ' "$version" "$where"
@@ -109,23 +109,27 @@ if [ -z "$trusted" ]; then
   fi
 fi
 
-# ---- The Homebrew tap ----
-step "Homebrew"
-if [ -n "$dry" ]; then
-  echo "would put $release/homebrew/pdfblood.rb in Formula/ of ohernandezdev/homebrew-tap and push it"
-else
-  tap=$(mktemp -d)
-  trap 'rm -rf "$tap"' EXIT
-  gh repo clone ohernandezdev/homebrew-tap "$tap" -- --quiet --depth 1
-  cp "$release/homebrew/pdfblood.rb" "$tap/Formula/"
-  git -C "$tap" add Formula/pdfblood.rb
-  if git -C "$tap" diff --cached --quiet; then echo "the tap has this formula already"; else
+# ---- The Homebrew tap and the Scoop bucket ----
+# put_in REPOSITORY FOLDER FILE: a commit with the file, when it is not there already
+put_in() {
+  local name=${3##*/} place
+  if [ -n "$dry" ]; then echo "would put $3 in $2/ of $1 and push it"; return; fi
+  place=$(mktemp -d)
+  gh repo clone "$1" "$place" -- --quiet --depth 1
+  cp "$3" "$place/$2/"
+  git -C "$place" add "$2/$name"
+  if git -C "$place" diff --cached --quiet; then echo "$1 has this file already"; else
     GIT_AUTHOR_NAME=$name_of_owner GIT_AUTHOR_EMAIL=$address GIT_COMMITTER_NAME=$name_of_owner GIT_COMMITTER_EMAIL=$address \
-      git -C "$tap" commit --quiet -m "pdfblood $version"
-    git -C "$tap" push --quiet
-    echo "the tap has the formula of $version"
+      git -C "$place" commit --quiet -m "pdfblood $version"
+    git -C "$place" push --quiet
+    echo "$1 has $name of $version"
   fi
-fi
+  rm -rf "$place"
+}
+step "Homebrew"
+put_in ohernandezdev/homebrew-tap Formula "$release/homebrew/pdfblood.rb"
+step "Scoop"
+put_in ohernandezdev/scoop-bucket bucket "$release/scoop/pdfblood.json"
 
 if [ -n "$trusted" ]; then
   step "npm and PyPI: now in the browser"
@@ -136,6 +140,5 @@ if [ -n "$trusted" ]; then
   (cd "$release/npm" && sha1sum -- *.tgz)
 fi
 
-step "By hand, when you like"
-echo "Scoop: put $release/scoop/pdfblood.json in bucket/ of ohernandezdev/scoop-bucket"
-echo "winget: a pull request to microsoft/winget-pkgs with the files of $release/winget"
+step "winget, by hand"
+echo "a pull request to microsoft/winget-pkgs with the files of $release/winget in manifests/o/ohernandezdev/pdfblood/$version/"
