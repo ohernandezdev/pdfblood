@@ -609,6 +609,25 @@ def test_no_finds():
     check("no finds", b"finds" not in r.stderr and b"jane" not in bytes_of("nofinds.out.pdf"), r.stderr)
 
 
+def test_one_letter_beside():
+    """The next column is a single letter that begins where the name ends; and a name whose first letter was placed by itself."""
+    for gap in (0.3, -0.4):
+        page_doc(f"BT /H 11 Tf 72 700 Td (Dear Jane Roe) Tj ET BT /H 11 Tf {72 + helvetica('Dear Jane Roe', 11) + gap:.2f} 700 Td (x) Tj ET").write("beside.pdf")
+        redact("one letter beside", "beside.pdf", "beside.out.pdf", "--text", A[0])
+        left = run("text", "beside.out.pdf").stdout.decode()
+        check(f"one letter beside, {gap}", "Roe" not in left and "x" in left, left)
+        page_doc(f"BT /H 11 Tf 72 700 Td (R) Tj ET BT /H 11 Tf {72 + helvetica('R', 11) + gap:.2f} 700 Td (oethlow here) Tj ET").write("beside.pdf")
+        redact("one letter beside", "beside.pdf", "beside.out.pdf", "--text", "Roethlow")
+        left = run("text", "beside.out.pdf").stdout.decode()
+        check(f"a first letter by itself, {gap}", left.split() == ["here"], left)
+
+
+def test_wrong_type():
+    """A value that stands behind --types by mistake is not said again."""
+    r = run("redact", "x.pdf", "--types", f"ssn,{A[1]}", "-o", "y.pdf")
+    check("wrong type", r.returncode == 2 and A[1].encode() not in r.stderr and b"number 2" in r.stderr, (r.returncode, r.stderr))
+
+
 def test_running_text():
     """That lines of a paragraph still end where they did is said; in a list it is not."""
     words = "was seen on Monday by the doctor on duty who wrote a long letter about it"
