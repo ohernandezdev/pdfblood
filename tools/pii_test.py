@@ -191,6 +191,13 @@ def tables() -> None:
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
+    # a column of birth dates under a head that nobody knows, and one of days of this year
+    people = ("Vandermeer, Marisol", "Okonkwo, Theodore", "Brinkley, Ayodele", "Haverford, Greta", "Saltzman, Bram")
+    def listed(days):
+        return brief(finds(save("column.pdf", pages(lines((40, 700, "Name"), (200, 700, "Qorl"), *(r for i, (n, d) in enumerate(zip(people, days)) for r in ((40, 684 - 14 * i, n), (200, 684 - 14 * i, d))))))))
+    born = ("03/14/1962", "11/02/1975", "07/30/1948", "01/09/1990", "06/21/1983")
+    check("birth dates without a known head", listed(born), [v for n, d in zip(people, born) for v in (f"name:{n}", f"birth_date:{d}")])
+    check("days of this year", listed(("03/14/2026", "03/15/2026", "04/02/2026", "04/09/2026", "04/21/2026")), [f"name:{n}" for n in people])
     # what is nobody's
     check("sizes, sums and places", page([(40, 700, "Lowest"), (120, 700, "Middle"), (200, 700, "Highest"), (40, 686, "Fourth"), (120, 686, "Second"), (200, 686, "Third"), (40, 650, "Patient ID"), (120, 650, "Fee"), (40, 636, "158.00"), (120, 636, "88.40"),
           (40, 600, "Glucose 95.8 mg/dL 70-99"), (40, 580, "Figure 6P-13. Temporary Road"), (40, 560, "Hurricane Idalia hit Puerto Rico and Sebastian Inlet, FL")]), [])

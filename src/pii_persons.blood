@@ -52,6 +52,100 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
 /// file is younger than this program.
 const LEAST_YEAR: u64 = 2026
 
+/// Dates that stand under one another, and how many of them make a column.
+const FEW_DATES: u64 = 4
+const MOST_DATES: u64 = 2000
+
+/// Birth dates under a head that nobody knows: a column of dates of the past, no two alike and years apart, each on the line of
+/// a name.
+pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 {
+        return
+    }
+    // of each letter whether a find that counts more lies on it
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    let named: Vec<SmallBox> = []
+    for h in hits {
+        if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM {
+            add_to(mut named, p.box_of(h, h.from.to_u64()))
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    if named.len() < FEW_DATES {
+        return
+    }
+    let dates: Vec<(u32, u32, u64)> = []
+    let keys: Vec<u64> = []
+    let k: u64 = 0
+    while k < s.own && dates.len() < MOST_DATES {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        k += 1
+        if taken[from] || !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
+            continue
+        }
+        let .Some(d) = x.date(s.t, from, false) else { continue }
+        let year = s.year_of(x, from, d.to)
+        if year > 0 {
+            add_to(mut dates, (w.from, d.to.to_u32(), year))
+            add_to(mut keys, float_key(s.t.boxes[from].x0))
+        }
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
+            k += 1
+        }
+    }
+    let now = years.now()
+    let order = places_by(keys)
+    let i: u64 = 0
+    let added = false
+    while i < order.len() {
+        // those that begin at the same side
+        let side = s.t.boxes[dates[order[i].to_u64()].0.to_u64()].x0
+        let first = i
+        let low: u64 = 9999
+        let high: u64 = 0
+        let alike: u64 = 0
+        let beside: u64 = 0
+        let seen: Map<u64, bool> = Map.new()
+        while i < order.len() {
+            let d = dates[order[i].to_u64()]
+            let b = s.t.boxes[d.0.to_u64()]
+            if b.x0 - side > 3.0 {
+                break
+            }
+            low = std.num.min(low, d.2)
+            high = std.num.max(high, d.2)
+            let day = x.day_of(s.t, d.0.to_u64(), d.1.to_u64())
+            alike += if seen.contains(day) { 1 } else { 0 }
+            seen.insert(day, true)
+            for o in named {
+                if std.f32.abs(o.top - b.top) < 0.6 * (b.bottom - b.top) {
+                    beside += 1
+                    break
+                }
+            }
+            i += 1
+        }
+        let n = i - first
+        if n >= FEW_DATES && high < now && high - low >= 4 && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
+            for j in first..i {
+                let d = dates[order[j].to_u64()]
+                add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+            }
+            added = true
+        }
+    }
+    if added {
+        p.settle(mut hits)
+    }
+}
+
 /// Counts of the years of full dates in a file: the year in which most of it was written is told by them.
 pub struct PiiYears {
     counts: Vec<u32> = Vec.filled(250, 0u32)
