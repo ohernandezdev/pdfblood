@@ -1,0 +1,285 @@
+// Pixels that nobody sees though their picture is seen: those under something opaque, and those that a mask makes transparent. They get the shade
+// of what is seen beside them, so that a viewer which mixes neighbours shows no edge, and nothing is left of what they were.
+namespace pdfblood
+
+/// For each pixel of a picture of this size whether it is one of them; none when no pixel is.
+@inline(never)
+pub fn veil_of(holes: Vec<Hole>, alpha: Option<Alpha>, width: u64, height: u64) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > MAX_MADE / height {
+        return .None
+    }
+    let any = false
+    let veil: Vec<u8> = []
+    for hole in holes {
+        if !hole.tight {
+            continue
+        }
+        if veil.len() == 0 {
+            veil = Vec.zeroed_u8(width * height)
+        }
+        let low = 1000000000.0f64
+        let high = -1000000000.0f64
+        for p in hole.corners {
+            low = std.f64.min(low, (1.0 - p.y) * height.to_f64())
+            high = std.f64.max(high, (1.0 - p.y) * height.to_f64())
+        }
+        let y = std.f64.max(std.f64.ceil(low - 0.5), 0.0)
+        while y + 0.5 <= high && y < height.to_f64() {
+            // the columns whose middle lies inside at the middle of this row
+            let from = 1000000000.0f64
+            let to = -1000000000.0f64
+            for k in 0u64..4 {
+                let a = hole.corners[k]
+                let b = hole.corners[(k + 1) % 4]
+                let (ax, ay) = (a.x * width.to_f64(), (1.0 - a.y) * height.to_f64())
+                let (bx, by) = (b.x * width.to_f64(), (1.0 - b.y) * height.to_f64())
+                let at = y + 0.5
+                if ay <= at && by >= at || by <= at && ay >= at {
+                    let x = if std.f64.abs(by - ay) < 1e-9 { ax } else { ax + (at - ay) * (bx - ax) / (by - ay) }
+                    from = std.f64.min(from, x)
+                    to = std.f64.max(to, x)
+                    if std.f64.abs(by - ay) < 1e-9 {
+                        from = std.f64.min(from, bx)
+                        to = std.f64.max(to, bx)
+                    }
+                }
+            }
+            let x = std.f64.max(std.f64.ceil(from - 0.5), 0.0)
+            while x + 0.5 <= to && x < width.to_f64() {
+                veil[y.to_u64() * width + x.to_u64()] = 1
+                any = true
+                x += 1.0
+            }
+            y += 1.0
+        }
+    }
+    if alpha is .Some(a) {
+        if veil.len() == 0 {
+            veil = Vec.zeroed_u8(width * height)
+        }
+        for y in 0..height {
+            // all that a viewer mixes for this pixel has to be transparent
+            let top = y * a.height / height
+            let end = std.num.min((y + 1) * a.height / height + 1, a.height)
+            top = if top > 0 { top - 1 } else { 0 }
+            for x in 0..width {
+                let left = x * a.width / width
+                let right = std.num.min((x + 1) * a.width / width + 1, a.width)
+                left = if left > 0 { left - 1 } else { 0 }
+                let clear = true
+                for j in top..end {
+                    for i in left..right {
+                        clear = clear && a.data[j * a.width + i] == 0
+                    }
+                    if !clear {
+                        break
+                    }
+                }
+                if clear {
+                    veil[y * width + x] = 1
+                    any = true
+                }
+            }
+        }
+    }
+    if any { .Some(veil) } else { .None }
+}
+
+/// Whether a mask makes some of a picture transparent whose samples there are not all the same.
+@inline(never)
+pub fn hides_samples(mut doc: Document, object: u32, alpha: Option<Alpha>) -> bool {
+    let .Some(a) = alpha else { return false }
+    let clear = for v in a.data {
+        if v == 0 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !clear {
+        return false
+    }
+    let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
+    let made = try recipe_of(mut doc, object, raw, 0, 1)
+    let .Ok(recipe) = move made else { return false }
+    let noisy = recipe.codec == CODEC_JPEG || recipe.codec == CODEC_JPEG2000
+    let left = MAX_MADE * 2
+    let read = try samples_of(recipe, mut left)
+    let .Ok(s) = move read else { return false }
+    let .Some(veil) = veil_of([], alpha, s.width, s.height) else { return false }
+    let first: Vec<u32> = []
+    for i in 0..veil.len() {
+        if veil[i] == 0 {
+            continue
+        }
+        for k in 0..s.parts {
+            let v = s.sample(i % s.width, i / s.width, k)
+            if first.len() < s.parts {
+                first.push(v)
+            } else if std.num.max(v, first[k]) - std.num.min(v, first[k]) > (if noisy { 12 } else { 0 }) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// A sample as a number; of two bytes the first.
+@inline
+pub fn Samples.sample(s: Samples, x: u64, y: u64, part: u64) -> u32 {
+    let bit = (x * s.parts + part) * s.bits
+    let at = y * ((s.width * s.parts * s.bits + 7) / 8) + bit / 8
+    if at >= s.data.len() {
+        return 0
+    }
+    if s.bits >= 8 { s.data[at].to_u32() } else { ((s.data[at] >> (8 - s.bits - bit % 8).to_u8()) & ((1u8 << s.bits.to_u8()) - 1)).to_u32() }
+}
+
+@inline
+pub fn Samples.set_sample(mut s: Samples, x: u64, y: u64, part: u64, v: u32) {
+    let bit = (x * s.parts + part) * s.bits
+    let at = y * ((s.width * s.parts * s.bits + 7) / 8) + bit / 8
+    if at >= s.data.len() {
+        return
+    }
+    if s.bits >= 8 {
+        s.data[at] = v.to_u8()
+        if s.bits == 16 && at + 1 < s.data.len() {
+            s.data[at + 1] = v.to_u8()
+        }
+    } else {
+        let shift = (8 - s.bits - bit % 8).to_u8()
+        s.data[at] = s.data[at] & ~(((1u8 << s.bits.to_u8()) - 1) << shift) | v.to_u8() << shift
+    }
+}
+
+/// Gives the veiled pixels one shade: the one in the middle of those that are seen right beside them.
+@inline(never)
+pub fn Samples.fill_veiled(mut s: Samples, veil: Vec<u8>) {
+    let fill: Vec<u32> = []
+    for k in 0..s.parts {
+        let counts: [u64; 256] = [0u64; 256]
+        let n: u64 = 0
+        for y in 0..s.height {
+            for x in 0..s.width {
+                let at = y * s.width + x
+                if veil[at] == 0 && (x > 0 && veil[at - 1] != 0 || x + 1 < s.width && veil[at + 1] != 0 || y > 0 && veil[at - s.width] != 0 || y + 1 < s.height && veil[at + s.width] != 0) {
+                    counts[s.sample(x, y, k).to_u64()] += 1
+                    n += 1
+                }
+            }
+        }
+        let half = n / 2
+        let v: u64 = 0
+        while v < 255 && half >= counts[v] {
+            half -= counts[v]
+            v += 1
+        }
+        fill.push(if n == 0 { 0 } else { v.to_u32() })
+    }
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if veil[y * s.width + x] != 0 {
+                for k in 0..s.parts {
+                    s.set_sample(x, y, k, fill[k])
+                }
+            }
+        }
+    }
+}
+
+/// The waves of a block: `[8 * x + u]` is the share of wave `u` at place `x`.
+priv fn block_waves() -> [f64; 64] {
+    let out: [f64; 64] = [0.0f64; 64]
+    for x in 0u64..8 {
+        for u in 0u64..8 {
+            out[8 * x + u] = (if u == 0 { 0.3535533905932738 } else { 0.5 }) * std.f64.cos((2 * x + 1).to_f64() * u.to_f64() * 0.19634954084936207)
+        }
+    }
+    out
+}
+
+/// The same for the coefficients of one part of a JPEG. A block of which nothing is seen gets one shade; one of which something is seen is taken apart, its
+/// veiled places get that shade, and it is put together again.
+@inline(never)
+pub fn Jpeg.fill_veiled(j: Jpeg, k: u64, veil: Vec<u8>, mut store: Vec<i16>) {
+    let c = j.parts[k]
+    let table = j.tables[c.table]
+    let wave = block_waves()
+    let sx = j.unit_h / c.h
+    let sy = j.unit_v / c.v
+    // the blocks with something under the veil: whether all of it is, and the shades of what is seen in the others
+    let mixed: Vec<(u64, [f64; 64], [bool; 64])> = []
+    let whole: Vec<u64> = []
+    let sum = 0.0
+    let n: u64 = 0
+    for row in 0..c.stored_down {
+        for column in 0..c.stored_across {
+            let under: [bool; 64] = [false; 64]
+            let count: u64 = 0
+            for y in 0u64..8 {
+                for x in 0u64..8 {
+                    // beyond the picture its last pixel goes on
+                    let px = std.num.min((column * 8 + x) * sx + sx / 2, j.width - 1)
+                    let py = std.num.min((row * 8 + y) * sy + sy / 2, j.height - 1)
+                    if veil[py * j.width + px] != 0 {
+                        under[8 * y + x] = true
+                        count += 1
+                    }
+                }
+            }
+            if count == 0 {
+                continue
+            }
+            let at = (row * c.stored_across + column) * 64
+            if count == 64 {
+                whole.push(at)
+                continue
+            }
+            let shades: [f64; 64] = [0.0f64; 64]
+            let block: [f64; 64] = [0.0f64; 64]
+            for i in 0u64..64 {
+                block[ZIGZAG[i].to_u64()] = store[at + i].to_f64() * table[i].to_f64()
+            }
+            for y in 0u64..8 {
+                for x in 0u64..8 {
+                    let v = 0.0
+                    for a in 0u64..8 {
+                        for b in 0u64..8 {
+                            v += block[8 * a + b] * wave[8 * y + a] * wave[8 * x + b]
+                        }
+                    }
+                    shades[8 * y + x] = v
+                    if !under[8 * y + x] {
+                        sum += v
+                        n += 1
+                    }
+                }
+            }
+            mixed.push((at, shades, under))
+        }
+    }
+    let fill = if n > 0 { std.f64.clamp(sum / n.to_f64(), -128.0, 127.0) } else { 0.0 }
+    for at in whole {
+        for i in 0u64..64 {
+            store[at + i] = 0
+        }
+        store[at] = std.f64.round(fill * 8.0 / std.f64.max(table[0].to_f64(), 1.0)).to_i64().to_i16()
+    }
+    for m in mixed {
+        let shades = m.1
+        for i in 0u64..64 {
+            shades[i] = if m.2[i] { fill } else { shades[i] }
+        }
+        for i in 0u64..64 {
+            let z = ZIGZAG[i].to_u64()
+            let v = 0.0
+            for y in 0u64..8 {
+                for x in 0u64..8 {
+                    v += shades[8 * y + x] * wave[8 * y + z / 8] * wave[8 * x + z % 8]
+                }
+            }
+            store[m.0 + i] = std.f64.clamp(std.f64.round(v / std.f64.max(table[i].to_f64(), 1.0)), -2047.0, 2047.0).to_i64().to_i16()
+        }
+    }
+}

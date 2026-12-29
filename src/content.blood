@@ -174,6 +174,9 @@ pub struct PageContent {
     /// Its pictures, those that nobody sees too, and for each of `shapes` what it is painted over.
     drawn: Vec<ShownPicture> = []
     painted: Vec<Painted> = []
+    /// What is painted so that nothing under it is seen, and the outlines that clip: each with the one around it.
+    coverings: Vec<Covering> = []
+    clip_paths: Vec<ClipPath> = []
 }
 
 /// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
@@ -187,6 +190,38 @@ pub struct AsideUse {
     resources: u32
     matrix: Matrix
     pattern: bool
+    /// The box around all that is painted through a mask.
+    seen: Option<Box4> = Option.None
+}
+
+/// An outline: its corners in output coordinates, curves as short lines, and where each part begins.
+pub struct DrawnPath {
+    points: Vec<Point> = []
+    starts: Vec<u32> = []
+    /// By the rule of odd and even; else by that of the winding number.
+    even: bool = false
+}
+
+/// Something opaque, as `Document.says` keeps it: what it is painted over, as counts of the characters, shapes and pictures before it.
+pub struct Covering {
+    outline: DrawnPath
+    /// The width of a stroke, or 0 for a fill.
+    wide: f64 = 0.0
+    /// It is all that clipping leaves.
+    all: bool = false
+    /// It is painted with a pattern or in dashes, so there can be gaps in it.
+    gaps: bool = false
+    clip: u32
+    after: u32
+    over: u32
+    drawn: u32
+}
+
+pub struct ClipPath {
+    parent: u32
+    outline: DrawnPath
+    /// It clips to letters: only the box around them is known.
+    letters: bool = false
 }
 
 /// Marked content that says what is in it: by itself, or through the tags, which know it by a number.
@@ -256,6 +291,23 @@ pub fn FontStore.new() -> FontStore {
     FontStore {}
 }
 
+/// A fill or a stroke that is not wholly opaque, a mask, a way of mixing that shows both, and one that only darkens.
+const THROUGH_FILL: u8 = 1
+const THROUGH_STROKE: u8 = 2
+const THROUGH_MASK: u8 = 4
+const THROUGH_MIX: u8 = 8
+const THROUGH_DARKER: u8 = 16
+
+/// Whether nothing is seen any more of what lies under a fill or a stroke.
+priv fn State.hides(s: State, stroke: bool) -> bool {
+    let own = s.through & (THROUGH_MASK | THROUGH_MIX | (if stroke { THROUGH_STROKE } else { THROUGH_FILL }))
+    if own != 0 || s.around & (THROUGH_FILL | THROUGH_MASK | THROUGH_MIX) != 0 {
+        return false
+    }
+    // black over anything is black in such a mixture too
+    (s.through | s.around) & THROUGH_DARKER == 0 || (if stroke { s.stroke_dark } else { s.dark })
+}
+
 /// Everything `q` saves: the CTM, the text parameters and the text position, and what paint looks
 /// like.
 @derive(Copy)
@@ -281,6 +333,15 @@ pub struct State {
     patterned: bool
     /// Paints the difference to what is there, so that white on paper is black.
     inverts: bool
+    /// What lets through what lies under it (`THROUGH_FILL` and the like): what is set here, and what the forms around are drawn with.
+    through: u8
+    around: u8
+    /// Fills, and strokes, in black or nearly so; strokes in dashes.
+    dark: bool
+    stroke_dark: bool
+    dashed: bool
+    /// The mask in force: its place in `PageContent.asides`, from 1.
+    mask: u32
     line_width: f64
     fill_space: u8
     stroke_space: u8
@@ -306,6 +367,12 @@ priv fn initial_state(ctm: Matrix) -> State {
         paint: 0,
         tinted: false,
         patterned: false,
+        through: 0,
+        around: 0,
+        dark: true,
+        stroke_dark: true,
+        dashed: false,
+        mask: 0,
         inverts: false,
         line_width: 1.0,
         fill_space: 1,
@@ -416,12 +483,19 @@ pub struct Interpreter {
     /// `W` was read: the path in hand clips what comes after it.
     clip_next: bool = false
     /// Letters shown since `BT` clip what comes after `ET` (render modes 4 to 7); where they start.
+    /// With `says`: the control points of each curve, with the place of its end in the path; the clips as outlines, in the order of `clips`;
+    /// and whether the path in hand counts by odd and even, as a fill or as a clip.
+    curves: Vec<(u32, Point, Point)> = []
+    clip_paths: Vec<ClipPath> = [ClipPath { parent: 0, outline: DrawnPath {} }]
+    even: bool = false
+    clip_even: bool = false
     /// Control points outside the box around the ends of their curve, with the place of that end in the path.
     bends: Vec<(u32, Point)> = []
     text_clips: bool = false
     /// `Document.says`, the form at hand, and the marks that say something and are open: how many were open then, and which
     /// of `PageContent.saids`.
     says: bool = false
+    geometry: PageGeometry = page_geometry(Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 0, Rules.better())
     base: Matrix = Matrix.identity()
     form: u32 = 0
     shown: u32 = 0
@@ -692,6 +766,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 page.cids.push(glyph.cid)
                 page.shows.push(it.shown)
             }
+            if it.says && s.mask != 0 {
+                page.see_through(s.mask, box)
+            }
             if it.traces {
                 let clip = it.clips[s.clip.to_u64()]
                 let cut = x_high <= clip.x0 || x_low >= clip.x1 || y_high <= clip.y0 || y_low >= clip.y1
@@ -906,6 +983,20 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
             }
             start = end
         }
+        if it.says && page.shapes.len() > first {
+            if it.state.mask != 0 {
+                let clip = it.clips[it.state.clip.to_u64()]
+                let seen = page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1)
+                for i in first..page.shapes.len() {
+                    let s = page.shapes[i]
+                    let half = s.width.to_f64()
+                    // curves reach out of the box around their ends
+                    let more = if it.bends.len() > 0 { std.f64.max(s.x1 - s.x0, s.bottom - s.top) } else { half }
+                    page.see_through(it.state.mask, Box4 { x0: std.f64.max(s.x0 - more, seen.x0), y0: std.f64.max(s.top - more, seen.y0), x1: std.f64.min(s.x1 + more, seen.x1), y1: std.f64.min(s.bottom + more, seen.y1) })
+                }
+            }
+            it.note_covering(mode, first, mut page)
+        }
         // curves reach further than their ends
         let seen = paint & PAINT_FILL != 0 && paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) == 0 || paint & PAINT_STROKE != 0 && paint & (PAINT_STROKE_WHITE | PAINT_STROKE_CLEAR) == 0
         if seen && it.bends.len() > 0 {
@@ -919,6 +1010,65 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
         }
     }
     it.clear_path()
+}
+
+/// A place of the content in output coordinates.
+pub fn on_paper(m: Matrix, g: PageGeometry, x: f64, y: f64) -> Point {
+    Point { x: m.a * x + m.c * y + m.e + g.x_shift, y: g.height - (m.b * x + m.d * y + m.f) + g.y_shift }
+}
+
+/// The path in hand as an outline in output coordinates.
+@inline(never)
+priv fn Interpreter.outline(it: Interpreter, g: PageGeometry, even: bool) -> DrawnPath {
+    let out = DrawnPath { even }
+    let m = it.state.ctm
+    let start = Point { x: 0.0, y: 0.0 }
+    let last = start
+    let k: u64 = 0
+    for i in 0..it.path.len() {
+        let s = it.path[i]
+        while k < it.curves.len() && it.curves[k].0.to_u64() < i {
+            k += 1
+        }
+        if s.op == 'm' {
+            out.starts.push(out.points.len().to_u32())
+            start = Point { x: s.x, y: s.y }
+        }
+        let end = if s.op == 'h' { start } else { Point { x: s.x, y: s.y } }
+        if s.op == 'c' && k < it.curves.len() && it.curves[k].0.to_u64() == i {
+            let p = it.curves[k].1
+            let q = it.curves[k].2
+            for n in 1u64..8 {
+                let t = n.to_f64() / 8.0
+                let u = 1.0 - t
+                out.points.push(on_paper(m, g, u * u * u * last.x + 3.0 * u * u * t * p.x + 3.0 * u * t * t * q.x + t * t * t * end.x, u * u * u * last.y + 3.0 * u * u * t * p.y + 3.0 * u * t * t * q.y + t * t * t * end.y))
+            }
+        }
+        out.points.push(on_paper(m, g, end.x, end.y))
+        last = end
+    }
+    out
+}
+
+/// Something narrower or lower than this, in points, hides no letter.
+const LEAST_COVER: f64 = 4.0
+
+/// Notes the path in hand when nothing is seen of what lies under it. `first` is the first of its shapes.
+@inline(never)
+priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut page: PageContent) {
+    let box = Box4 { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+    for i in first..page.shapes.len() {
+        let s = page.shapes[i]
+        box = union_of(box, Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
+    }
+    let wide = page.shapes[first].width.to_f64()
+    let large = box.x1 - box.x0 >= LEAST_COVER && box.y1 - box.y0 >= LEAST_COVER || it.bends.len() > 0
+    for stroke in [false, true] {
+        let painted = mode & (if stroke { PAINT_STROKE } else { PAINT_FILL }) != 0
+        if painted && it.state.hides(stroke) && (if stroke { wide >= LEAST_COVER } else { large }) {
+            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32() })
+        }
+    }
 }
 
 /// Adds the box around each curve of the path in hand that leaves the box around its ends.
@@ -967,17 +1117,27 @@ pub fn PageContent.wash(mut page: PageContent, area: Box4) {
 }
 
 /// Notes a mask or pattern, unless it was among the last ones.
-priv fn PageContent.note_aside(mut page: PageContent, one: AsideUse) {
+priv fn PageContent.note_aside(mut page: PageContent, one: AsideUse) -> u32 {
     let n = page.asides.len()
     for k in (if n > 16 { n - 16 } else { 0 })..n {
         let a = page.asides[k]
         let m = a.matrix
         let w = one.matrix
         if a.object == one.object && a.pattern == one.pattern && a.resources == one.resources && m.a == w.a && m.b == w.b && m.c == w.c && m.d == w.d && m.e == w.e && m.f == w.f {
-            return
+            return k.to_u32() + 1
         }
     }
     page.asides.push(one)
+    page.asides.len().to_u32()
+}
+
+/// Notes that something is painted in a box through the mask in force.
+@inline(never)
+priv fn PageContent.see_through(mut page: PageContent, mask: u32, box: Box4) {
+    let k = mask.to_u64() - 1
+    if k < page.asides.len() && box.x1 >= box.x0 && box.y1 >= box.y0 {
+        page.asides[k].seen = .Some(if page.asides[k].seen is .Some(b) { union_of(b, box) } else { box })
+    }
 }
 
 /// Notes the pattern whose name is on the stack, when it is a drawing.
@@ -992,7 +1152,7 @@ priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resourc
     let object = doc.resolve(it.resource(mut doc, resources, "Pattern", bytes.view_of()))
     doc.broken_hits = broken
     if doc.objs.kind(object) == .Stream {
-        page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
+        let _ = page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
     }
 }
 
@@ -1007,8 +1167,19 @@ priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
         page.wash(box)
         if it.says {
             page.sheens.push((it.visit, it.op, box))
+            if it.state.mask != 0 {
+                page.see_through(it.state.mask, box)
+            }
+            if it.state.hides(false) {
+                page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32() })
+            }
         }
     }
+}
+
+/// A box as an outline.
+pub fn path_of_box(b: Box4) -> DrawnPath {
+    DrawnPath { points: [Point { x: b.x0, y: b.y0 }, Point { x: b.x1, y: b.y0 }, Point { x: b.x1, y: b.y1 }, Point { x: b.x0, y: b.y1 }], starts: [0u32] }
 }
 
 /// Narrows the clip to the box around the path in hand. The path's own outline is not kept: what is
@@ -1044,6 +1215,9 @@ priv fn Interpreter.narrow_clip(mut it: Interpreter) {
         y1 = std.f64.max(y1, y)
     }
     let box = Box4 { x0: std.f64.max(x0, old.x0), y0: std.f64.max(y0, old.y0), x1: std.f64.min(x1, old.x1), y1: std.f64.min(y1, old.y1) }
+    if it.says {
+        it.clip_paths.push(ClipPath { parent: it.state.clip, outline: it.outline(it.geometry, it.clip_even) })
+    }
     it.state.clip = it.clips.len().to_u32()
     it.clips.push(box)
 }
@@ -1064,6 +1238,9 @@ priv fn Interpreter.narrow_to_text(mut it: Interpreter, page: PageContent) {
     }
     // back from output coordinates, which go down the page
     let up = g.height + g.y_shift
+    if it.says {
+        it.clip_paths.push(ClipPath { parent: it.state.clip, outline: path_of_box(box), letters: true })
+    }
     it.state.clip = it.clips.len().to_u32()
     it.clips.push(Box4 {
         x0: std.f64.max(old.x0, box.x0 - g.x_shift),
@@ -1079,6 +1256,9 @@ pub fn Interpreter.clear_path(mut it: Interpreter) {
     }
     it.path.clear()
     it.bends.clear()
+    it.curves.clear()
+    it.even = false
+    it.clip_even = false
     it.path_broken = false
     it.segments = 0
 }
@@ -1168,7 +1348,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     let width = (it.state.line_width * std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))).to_f32()
     page.shapes.push(Shape { kind, paint, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
     if it.says {
-        page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted })
+        page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted, visit: it.visit, op: it.op })
     }
 }
 
@@ -1176,7 +1356,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
         if it.says {
-            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0 })
+            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer })
         }
         return
     }
@@ -1197,7 +1377,10 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32() })
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && it.state.hides(false), sheer })
+    }
+    if it.says && it.state.mask != 0 {
+        page.see_through(it.state.mask, g.output(left, low, right, high))
     }
     page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32() })
 }
@@ -1242,7 +1425,10 @@ priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
     if it.white(kind) {
         it.state.paint |= bit
     }
-    if !stroke {
+    if stroke {
+        it.state.stroke_dark = it.is_dark(kind)
+    } else {
+        it.state.dark = it.is_dark(kind)
         it.state.tinted = it.is_tinted(kind)
         let n = it.operands.len()
         it.state.patterned = n > 0 && it.operands[n - 1].kind == OPERAND_NAME
@@ -1268,6 +1454,26 @@ priv fn Interpreter.is_tinted(it: Interpreter, kind: u8) -> bool {
     }
     let black = if n == 4 { it.operands[it.operands.len() - 1].value } else { 0.0 }
     (high - low) * (1.0 - black) > 0.2
+}
+
+/// Whether the numbers on the stack name black, or nearly, in a space of `kind`.
+priv fn Interpreter.is_dark(it: Interpreter, kind: u8) -> bool {
+    let n = kind.to_u64()
+    if n == 0 || it.operands.len() < n {
+        return false
+    }
+    let most: f64 = 0.0
+    for k in 0..n {
+        let v = it.operands[it.operands.len() - n + k]
+        if v.kind != OPERAND_NUMBER {
+            return false
+        }
+        if n == 4 && k == 3 {
+            return v.value > 0.9
+        }
+        most = std.f64.max(most, v.value)
+    }
+    most < 0.1
 }
 
 /// Whether the numbers on the stack name white in a space of `kind`.
@@ -1756,6 +1962,15 @@ priv fn Interpreter.clip_to_box(mut it: Interpreter, mut doc: Document, form: u3
     let old = it.clips[it.state.clip.to_u64()]
     let (ax, bx, cx, dx) = (m.a * b.x0 + m.c * b.y0 + m.e, m.a * b.x1 + m.c * b.y0 + m.e, m.a * b.x0 + m.c * b.y1 + m.e, m.a * b.x1 + m.c * b.y1 + m.e)
     let (ay, by, cy, dy) = (m.b * b.x0 + m.d * b.y0 + m.f, m.b * b.x1 + m.d * b.y0 + m.f, m.b * b.x0 + m.d * b.y1 + m.f, m.b * b.x1 + m.d * b.y1 + m.f)
+    if it.says {
+        let g = it.geometry
+        let corners = [Point { x: ax, y: ay }, Point { x: bx, y: by }, Point { x: dx, y: dy }, Point { x: cx, y: cy }]
+        let outline = DrawnPath { starts: [0u32] }
+        for p in corners {
+            outline.points.push(Point { x: p.x + g.x_shift, y: g.height - p.y + g.y_shift })
+        }
+        it.clip_paths.push(ClipPath { parent: it.state.clip, outline })
+    }
     it.state.clip = it.clips.len().to_u32()
     it.clips.push(Box4 { x0: std.f64.max(min4(ax, bx, cx, dx), old.x0), y0: std.f64.max(min4(ay, by, cy, dy), old.y0), x1: std.f64.min(max4(ax, bx, cx, dx), old.x1), y1: std.f64.min(max4(ay, by, cy, dy), old.y1) })
 }
@@ -1800,6 +2015,9 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         it.state = initial_state(saved.ctm)
     }
     it.state.ctm = matrix.then(saved.ctm)
+    it.state.around = saved.around | saved.through & ~THROUGH_STROKE
+    it.state.through = 0
+    it.state.mask = saved.mask
     let visit = it.visits.len().to_u32()
     if it.traces {
         it.clip_to_box(mut doc, object)
@@ -1947,6 +2165,7 @@ priv fn count_outside_crop(mut page: PageContent, info: PageRef) {
 
 pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontStore, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     it.says = doc.says
+    it.geometry = page.geometry
     while frames.len() > 0 && !it.stop {
         let top = frames.len() - 1
         let index = frames[top].data
@@ -1960,6 +2179,11 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         let finished = pos.1 || pos.0 >= data.len()
         std.mem.replace(mut it.streams[index], move data)
         frames[top].pos = pos.0
+        if it.says {
+            while page.clip_paths.len() < it.clip_paths.len() {
+                page.clip_paths.push(it.clip_paths[page.clip_paths.len()].clone())
+            }
+        }
         if it.stop {
             break
         }
@@ -2158,6 +2382,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     continue
                 }
                 if it.numbers(6, mut v) {
+                    if it.says {
+                        it.curves.push((it.path.len().to_u32(), Point { x: v[0], y: v[1] }, Point { x: v[2], y: v[3] }))
+                    }
                     it.bend(v[0], v[1], v[4], v[5])
                     it.bend(v[2], v[3], v[4], v[5])
                     it.segment('c', v[4], v[5])
@@ -2170,6 +2397,11 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     continue
                 }
                 if it.numbers(4, mut v) {
+                    if it.says && it.path.len() > 0 {
+                        let p = it.path[it.path.len() - 1]
+                        let given = Point { x: v[0], y: v[1] }
+                        it.curves.push((it.path.len().to_u32(), if c == 'v' { Point { x: p.x, y: p.y } } else { given }, if c == 'v' { given } else { Point { x: v[2], y: v[3] } }))
+                    }
                     it.bend(v[0], v[1], v[2], v[3])
                     it.segment('c', v[2], v[3])
                 }
@@ -2260,6 +2492,8 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
             } else if c == 'w' && have >= 1 && it.operands[it.operands.len() - 1].kind == OPERAND_NUMBER {
                 it.state.line_width = std.f64.abs(it.operands[it.operands.len() - 1].value)
                 it.drop_operands(1, floor)
+            } else if c == 'd' && have >= 2 && it.operands[it.operands.len() - 2].kind == OPERAND_ARRAY {
+                it.state.dashed = it.operands[it.operands.len() - 2].len > 0
             } else if c == 'w' || c == 'J' || c == 'j' || c == 'M' || c == 'i' {
                 if have >= 1 && it.operands[it.operands.len() - 1].kind != OPERAND_NUMBER {
                     it.garbled = true
@@ -2382,16 +2616,20 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 }
                 it.drop_operands(4, floor)
             } else if c == 'f' && second == '*' {
+                it.even = true
                 it.paint(PAINT_FILL, mut page, doc.limits.shapes)
             } else if c == 'B' && second == '*' {
+                it.even = true
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'b' && second == '*' {
+                it.even = true
                 if it.path.len() > 0 {
                     it.segment('h', 0.0, 0.0)
                 }
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'W' && second == '*' {
                 it.clip_next = true
+                it.clip_even = true
             } else if c == 'E' && second == 'T' {
                 it.in_text = false
                 if it.text_clips {
@@ -2670,6 +2908,8 @@ pub fn Interpreter.is_off(it: Interpreter) -> bool {
     it.off_marks.len() > 0 || it.off_forms > 0
 }
 
+const NEARLY_OPAQUE: f64 = 0.97
+
 /// The opacity entries of an `/ExtGState`.
 priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8], mut page: PageContent) {
     let entry = it.resource(mut doc, resources, "ExtGState", name)
@@ -2680,7 +2920,9 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
     if it.says {
         let group = doc.get(doc.get(dict, "SMask"), "G")
         if doc.objs.kind(group) == .Stream {
-            page.note_aside(AsideUse { object: group, resources, matrix: it.state.ctm, pattern: false })
+            it.state.mask = page.note_aside(AsideUse { object: group, resources, matrix: it.state.ctm, pattern: false })
+        } else if doc.objs.kind(doc.get(dict, "SMask")) == .Name {
+            it.state.mask = 0
         }
     }
     let blend = doc.get(dict, "BM")
@@ -2688,6 +2930,9 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
         blend = doc.item(blend, 0)
     }
     if !doc.objs.is_null(blend) {
+        let normal = doc.objs.is_name(blend, "Normal") || doc.objs.is_name(blend, "Compatible")
+        let darker = doc.objs.is_name(blend, "Multiply") || doc.objs.is_name(blend, "Darken") || doc.objs.is_name(blend, "ColorBurn")
+        it.state.through = it.state.through & ~(THROUGH_MIX | THROUGH_DARKER) | (if normal { 0 } else if darker { THROUGH_DARKER } else { THROUGH_MIX })
         it.state.inverts = doc.objs.is_name(blend, "Difference") || doc.objs.is_name(blend, "Exclusion")
     }
     // how inks mix matters only where the pictures are looked at
@@ -2703,7 +2948,13 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
             it.state.paint &= ~PAINT_DARKEN
         }
     }
+    let mask = doc.get(dict, "SMask")
+    if !doc.objs.is_null(mask) {
+        it.state.through = it.state.through & ~THROUGH_MASK | (if doc.objs.kind(mask) == .Dict { THROUGH_MASK } else { 0 })
+    }
     if doc.get_number(dict, "ca") is .Some(fill) {
+        // what is as good as opaque hides as well
+        it.state.through = it.state.through & ~THROUGH_FILL | (if fill < NEARLY_OPAQUE { THROUGH_FILL } else { 0 })
         if fill <= 0.0 {
             it.state.paint |= PAINT_FILL_CLEAR
         } else {
@@ -2711,6 +2962,7 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
         }
     }
     if doc.get_number(dict, "CA") is .Some(stroke) {
+        it.state.through = it.state.through & ~THROUGH_STROKE | (if stroke < NEARLY_OPAQUE { THROUGH_STROKE } else { 0 })
         if stroke <= 0.0 {
             it.state.paint |= PAINT_STROKE_CLEAR
         } else {

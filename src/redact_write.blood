@@ -77,12 +77,19 @@ pub struct Redactor {
     tiny_on: Vec<u64> = []
     /// What is seen of each picture, in its unit square, by all its drawings.
     shown: Map<u32, Vec<Box4>> = []
-    /// The letters of the page at hand, and boxes that somebody drew over letters or pictures: how many letters, and on which pages.
-    letters: Vec<Box4> = []
-    old_boxes: Vec<PageArea> = []
-    under_boxes: u64 = 0
-    under_on: Vec<u64> = []
-    covered_on: Vec<u64> = []
+    /// What was painted so far on the page at hand, what somebody drew over it, and how much of the page the scenes before this one are.
+    so_far: PaintedSoFar = PaintedSoFar {}
+    covers: Vec<Cover> = []
+    before: SceneCounts = SceneCounts {}
+    /// Where the masks of pictures are opaque.
+    opaque: Map<u32, Vec<Box4>> = []
+    /// Pages on which a drawing reaches out from under a cover and stays whole.
+    reaching_on: Vec<u64> = []
+    /// Of a mask: the box in which something is painted through it.
+    window: Option<Box4> = Option.None
+    /// Pictures that lost pixels, and that are written with all that is seen of them: each with a page.
+    cut_pictures: Map<u32, u64> = []
+    kept_pictures: Map<u32, u64> = []
     /// Pictures of which nobody sees anything, that lost what nobody sees, and that could not lose it.
     pictures_unseen: u64 = 0
     pictures_trimmed: u64 = 0
@@ -518,7 +525,7 @@ const MOST_TILES: f64 = 4.0
 
 /// A pattern: a shading, or a drawing that repeats, on content that begins with the matrix `base`. `drawn` tells that what an area covers
 /// of it could not be taken out: then what is painted with it goes.
-pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, base: Matrix, s: Scene, mut names: NewNames, mut line: Vec<u8>, mut drawn: bool) -> bool {
+pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, base: Matrix, s: Scene, given: Vec<Box4>, mut names: NewNames, mut line: Vec<u8>, mut drawn: bool) -> bool {
     let entry = r.resource_of(mut doc, resources, "Pattern", name.view_of())
     let object = doc.resolve(entry)
     if doc.objs.dict_of(object) == 0 {
@@ -529,11 +536,11 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
     let own = doc.get(object, "Matrix")
     let place = (doc.matrix(own) ?? Matrix.identity()).then(base)
     let areas: Vec<Box4> = []
-    if s.plan.areas.len() > 0 {
+    if given.len() > 0 {
         if !tiling {
             let shading = doc.get(object, "Shading")
             drawn = shading_draws(mut doc, shading)
-        } else if areas_in_cell(mut doc, object, place, s.page.geometry, s.plan.areas) is .Some(list) {
+        } else if areas_in_cell(mut doc, object, place, s.page.geometry, given) is .Some(list) {
             areas = list
         } else {
             drawn = true
@@ -656,7 +663,7 @@ pub fn Redactor.group_entry(mut r: Redactor, mut doc: Document, dict: u32, mut o
 /// The entries of a graphics state that say how to draw, but for its font and mask.
 const STATE_KEYS: str = "LW LC LJ ML D RI OP op OPM BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM CA ca AIS TK UseBlackPtComp"
 
-pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, ctm: Matrix, scene: Scene, mut names: NewNames, mut line: Vec<u8>, mut size: Option<f64>, mut masks: bool) -> bool {
+pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontStore, resources: u32, name: Vec<u8>, ctm: Matrix, scene: Scene, areas: Vec<Box4>, mut names: NewNames, mut line: Vec<u8>, mut size: Option<f64>, mut masks: bool) -> bool {
     let entry = r.resource_of(mut doc, resources, "ExtGState", name.view_of())
     let dict = doc.resolve(entry)
     if doc.objs.kind(dict) != .Dict {
@@ -673,8 +680,14 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
         for v in [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f, g.width, g.height, g.x_shift, g.y_shift] {
             put_number(mut parts, fine(v))
         }
-        for a in scene.plan.areas {
+        for a in areas {
             for v in [a.x0, a.y0, a.x1, a.y1] {
+                put_number(mut parts, fine(v))
+            }
+        }
+        if seen_through(scene.page, doc.get(doc.get(dict, "SMask"), "G"), ctm) is .Some(w) {
+            put(mut parts, "/W")
+            for v in [w.x0, w.y0, w.x1, w.y1] {
                 put_number(mut parts, fine(v))
             }
         }
@@ -701,7 +714,7 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
             put(mut value, "/SMask/None")
         } else if doc.objs.kind(mask) == .Dict {
             let group = doc.get(mask, "G")
-            let number = if doc.objs.kind(group) == .Stream { r.mask_group(mut doc, mut store, group, resources, ctm, scene) } else { 0 }
+            let number = if doc.objs.kind(group) == .Stream { r.mask_group(mut doc, mut store, group, resources, ctm, scene, areas) } else { 0 }
             if number != 0 {
                 s.masks = true
                 put(mut value, "/SMask<</S")
@@ -735,10 +748,28 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
     false
 }
 
+/// The box in which a page paints through a mask that it chooses at `ctm`; none when that is not known.
+@inline(never)
+priv fn seen_through(page: PageContent, group: u32, ctm: Matrix) -> Option<Box4> {
+    let out: Option<Box4> = .None
+    let known = false
+    for a in page.asides {
+        let m = a.matrix
+        if a.object == group && !a.pattern && std.f64.abs(m.a - ctm.a) + std.f64.abs(m.b - ctm.b) + std.f64.abs(m.c - ctm.c) + std.f64.abs(m.d - ctm.d) + std.f64.abs(m.e - ctm.e) + std.f64.abs(m.f - ctm.f) < 0.001 {
+            known = true
+            if a.seen is .Some(b) {
+                out = .Some(if out is .Some(old) { union_of(old, b) } else { b })
+            }
+        }
+    }
+    if known { .Some(out ?? Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }) } else { .None }
+}
+
 /// The group of a mask. It is read where it lies on the page, so that the same goes from it as from the page.
-priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontStore, group: u32, resources: u32, ctm: Matrix, scene: Scene) -> u32 {
+priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontStore, group: u32, resources: u32, ctm: Matrix, scene: Scene, areas: Vec<Box4>) -> u32 {
     // "clean" says that nothing goes from it on a page without areas: with them it is looked at where it lies
-    if scene.plan.areas.len() == 0 && r.clean_masks.lookup(group) is .Some(known) {
+    let seen = seen_through(scene.page, group, ctm)
+    if areas.len() == 0 && !r.dry && r.clean_masks.lookup(group) is .Some(known) {
         return known
     }
     let body: Vec<u8> = []
@@ -747,7 +778,10 @@ priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontS
     r.numbers_entry(mut doc, group, "Matrix", 6, mut body)
     r.group_entry(mut doc, group, mut body)
     let clean = false
-    let number = r.aside(mut doc, mut store, group, resources, .Some((ctm, scene.page.geometry, scene.plan.areas.clone())), mut body, mut clean)
+    let window = r.window
+    r.window = seen
+    let number = r.aside(mut doc, mut store, group, resources, .Some((ctm, scene.page.geometry, areas.clone())), mut body, mut clean)
+    r.window = window
     if clean {
         r.clean_masks.insert(group, number)
     }

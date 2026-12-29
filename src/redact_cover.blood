@@ -1,0 +1,722 @@
+// What lies under something opaque: a box that somebody drew over a line, a stroke of a pen, a picture, an annotation. Nobody sees it on the
+// page, and everybody can take it out of the file.
+//
+// A cover hides what was painted before it, and nothing of what stands on it. So its place in the order of painting counts as much as its
+// outline, and with `--under-boxes` what is under it goes while the cover stays as it was drawn.
+namespace pdfblood
+
+/// Part of the page that something opaque hides, with counts of what was painted before it: characters, shapes and pictures of the page and, behind
+/// them, of its annotations.
+pub struct Cover {
+    page: u64
+    /// Its outline, as boxes that lie one under the other.
+    boxes: Vec<Box4>
+    around: Box4
+    after: u32
+    over: u32
+    drawn: u32
+    /// Its pattern or its dashes can have gaps, in which something is seen.
+    gaps: bool = false
+    /// How many letters lie under it, whether pictures or outlines do, and whether nothing marks its place in the new file.
+    letters: u64 = 0
+    pictures: bool = false
+    outlines: bool = false
+    unmarked: bool = false
+}
+
+/// How many characters, shapes and pictures there were before something.
+@derive(Copy)
+pub struct SceneCounts {
+    letters: u32 = 0
+    shapes: u32 = 0
+    pictures: u32 = 0
+}
+
+/// What was painted so far on a page, for telling what a cover hides.
+pub struct PaintedSoFar {
+    letters: Vec<Box4> = []
+    pictures: Vec<Box4> = []
+    /// Outlines that are more than a box or a line.
+    outlines: Vec<Box4> = []
+    /// The number of each of these shapes.
+    numbers: Vec<u32> = []
+    shapes: u32 = 0
+}
+
+/// Rows in which an outline is looked at: no higher than this, in points, and no more than so many.
+const COVER_ROW: f64 = 1.0
+const MOST_ROWS: f64 = 400.0
+
+// ---- Outlines as boxes ----
+
+/// Adds where a level line meets an outline, as ranges across that are inside.
+@inline(never)
+priv fn DrawnPath.spans(d: DrawnPath, y: f64) -> Vec<(f64, f64)> {
+    let hits: Vec<(f64, i64)> = []
+    for k in 0..d.starts.len() {
+        let from = d.starts[k].to_u64()
+        let to = if k + 1 < d.starts.len() { d.starts[k + 1].to_u64() } else { d.points.len() }
+        for i in from..to {
+            let a = d.points[i]
+            let b = d.points[if i + 1 < to { i + 1 } else { from }]
+            if a.y <= y && b.y > y || b.y <= y && a.y > y {
+                hits.push((a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y), if a.y < b.y { 1 } else { -1 }))
+            }
+        }
+    }
+    let out: Vec<(f64, f64)> = []
+    let wound: i64 = 0
+    let start = 0.0
+    for i in sorted_order(hits.len(), { a, b => hits[a].0 > hits[b].0 }) {
+        let before = if d.even { wound % 2 != 0 } else { wound != 0 }
+        wound += if d.even { 1 } else { hits[i].1 }
+        let now = if d.even { wound % 2 != 0 } else { wound != 0 }
+        if now && !before {
+            start = hits[i].0
+        } else if before && !now && hits[i].0 > start {
+            out.push((start, hits[i].0))
+        }
+    }
+    out
+}
+
+/// What two lists of ranges have in common.
+priv fn both_spans(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for p in a {
+        for q in b {
+            let from = std.f64.max(p.0, q.0)
+            let to = std.f64.min(p.1, q.1)
+            if to > from {
+                out.push((from, to))
+            }
+        }
+    }
+    out
+}
+
+/// Ranges in their order, those that touch in one.
+@inline(never)
+priv fn joined_spans(list: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for i in sorted_order(list.len(), { a, b => list[a].0 > list[b].0 }) {
+        let n = out.len()
+        if n > 0 && list[i].0 <= out[n - 1].1 + 0.001 {
+            out[n - 1] = (out[n - 1].0, std.f64.max(out[n - 1].1, list[i].1))
+        } else {
+            out.push(list[i])
+        }
+    }
+    out
+}
+
+/// What lies inside all of the outlines, as boxes one under the other. A row is as wide as the outline is anywhere in it: a little more than there is.
+@inline(never)
+pub fn boxes_within(parts: Vec<DrawnPath>, row: f64, most: f64) -> Vec<Box4> {
+    let out: Vec<Box4> = []
+    let top = -1000000000.0f64
+    let bottom = 1000000000.0f64
+    let edges: Vec<f64> = []
+    let level = true
+    for d in parts {
+        let low = 1000000000.0f64
+        let high = -1000000000.0f64
+        for i in 0..d.points.len() {
+            let p = d.points[i]
+            low = std.f64.min(low, p.y)
+            high = std.f64.max(high, p.y)
+            if d.points.len() <= 64 {
+                edges.push(p.y)
+            }
+            let q = d.points[if i + 1 < d.points.len() { i + 1 } else { 0 }]
+            level = level && (std.f64.abs(p.x - q.x) < 0.0001 || std.f64.abs(p.y - q.y) < 0.0001)
+        }
+        top = std.f64.max(top, low)
+        bottom = std.f64.min(bottom, high)
+    }
+    if parts.len() == 0 || bottom - top <= 0.0 || !std.f64.is_finite(bottom - top) {
+        return out
+    }
+    edges.push(top)
+    edges.push(bottom)
+    if !level {
+        let step = std.f64.max(row, (bottom - top) / most)
+        let y = top + step
+        while y < bottom {
+            edges.push(y)
+            y += step
+        }
+    }
+    let ys = edges_in_order(edges)
+    // the boxes that the row above ended with, to be made longer
+    let open: Vec<u64> = []
+    for k in 0..ys.len() - 1 {
+        let (from, to) = (ys[k], ys[k + 1])
+        if to <= top || from >= bottom || to - from < 0.0001 {
+            continue
+        }
+        let all: Vec<(f64, f64)> = []
+        for share in (if level { [0.5f64, 0.5, 0.5] } else { [0.02f64, 0.5, 0.98] }) {
+            let now = parts[0].spans(from + share * (to - from))
+            for i in 1..parts.len() {
+                now = both_spans(now, parts[i].spans(from + share * (to - from)))
+            }
+            for s in now {
+                all.push(s)
+            }
+        }
+        let next: Vec<u64> = []
+        for s in joined_spans(all) {
+            let same = out.len()
+            for i in open {
+                if std.f64.abs(out[i].x0 - s.0) < 0.01 && std.f64.abs(out[i].x1 - s.1) < 0.01 {
+                    same = i
+                }
+            }
+            if same < out.len() {
+                out[same].y1 = to
+                next.push(same)
+            } else {
+                next.push(out.len())
+                out.push(Box4 { x0: s.0, y0: from, x1: s.1, y1: to })
+            }
+        }
+        open = next
+    }
+    out
+}
+
+/// A stroke as an outline: a box along each of its lines, all turned the same way.
+@inline(never)
+pub fn stroke_outline(d: DrawnPath, wide: f64) -> DrawnPath {
+    let out = DrawnPath {}
+    let half = wide * 0.5
+    for k in 0..d.starts.len() {
+        let from = d.starts[k].to_u64()
+        let to = if k + 1 < d.starts.len() { d.starts[k + 1].to_u64() } else { d.points.len() }
+        for i in from + 1..to {
+            let a = d.points[i - 1]
+            let b = d.points[i]
+            let long = std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+            if long < 0.0001 {
+                continue
+            }
+            let ux = (b.x - a.x) / long
+            let uy = (b.y - a.y) / long
+            // where two lines meet both reach a little further, so that no wedge stays open
+            let before = if i > from + 1 { half * 0.5 } else { 0.0 }
+            let behind = if i + 1 < to { half * 0.5 } else { 0.0 }
+            out.starts.push(out.points.len().to_u32())
+            out.points.push(Point { x: a.x - ux * before - uy * half, y: a.y - uy * before + ux * half })
+            out.points.push(Point { x: b.x + ux * behind - uy * half, y: b.y + uy * behind + ux * half })
+            out.points.push(Point { x: b.x + ux * behind + uy * half, y: b.y + uy * behind - ux * half })
+            out.points.push(Point { x: a.x - ux * before + uy * half, y: a.y - uy * before - ux * half })
+        }
+    }
+    out
+}
+
+/// The outlines of a clip and of all around it; none when it clips to letters, whose outlines are not known.
+@inline(never)
+pub fn clips_of(page: PageContent, clip: u32) -> Option<Vec<DrawnPath>> {
+    let out: Vec<DrawnPath> = []
+    let k = clip.to_u64()
+    while k > 0 && k < page.clip_paths.len() {
+        let c = page.clip_paths[k]
+        if c.letters {
+            return .None
+        }
+        out.push(c.outline.clone())
+        if c.parent.to_u64() >= k {
+            break
+        }
+        k = c.parent.to_u64()
+    }
+    .Some(out)
+}
+
+/// The corners of a box in the unit square of a picture, on the page.
+pub fn unit_outline(m: Matrix, g: PageGeometry, b: Box4) -> [Point; 4] {
+    let p = [on_paper(m, g, b.x0, b.y0), on_paper(m, g, b.x1, b.y0), on_paper(m, g, b.x1, b.y1), on_paper(m, g, b.x0, b.y1)]
+    // all the same way around, so that parts which touch are one
+    let turn = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x)
+    if turn < 0.0 { [p[0], p[3], p[2], p[1]] } else { p }
+}
+
+// ---- Finding them ----
+
+/// Cells across and down in which a mask is looked at, and how much of one has to be opaque.
+const MASK_CELLS: u64 = 128
+const MASK_SHARE: f64 = 0.75
+
+/// Where a picture with a mask is opaque, as boxes in its unit square; all of it when it has none.
+@inline(never)
+priv fn Redactor.opaque_parts(mut r: Redactor, mut doc: Document, object: u32) -> Vec<Box4> {
+    let whole: Vec<Box4> = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+    if r.opaque.get_view(object) is .Some(known) {
+        return known.map { b => b }
+    }
+    let out = whole
+    if alpha_of_picture(mut doc, object) is .Some(a) {
+        out = []
+        let across = std.num.min(a.width, MASK_CELLS)
+        let down = std.num.min(a.height, MASK_CELLS)
+        for j in 0..down {
+            let (top, end) = (j * a.height / down, (j + 1) * a.height / down)
+            let from: Option<u64> = .None
+            for i in 0..across + 1 {
+                let full = false
+                if i < across {
+                    let (left, right) = (i * a.width / across, (i + 1) * a.width / across)
+                    let n: u64 = 0
+                    for y in top..end {
+                        for x in left..right {
+                            n += if a.data[y * a.width + x] >= 247 { 1 } else { 0 }
+                        }
+                    }
+                    full = n.to_f64() >= MASK_SHARE * ((right - left) * (end - top)).to_f64()
+                }
+                if full {
+                    from = .Some(from ?? i)
+                } else if from is .Some(k) {
+                    from = .None
+                    let one = Box4 { x0: k.to_f64() / across.to_f64(), y0: 1.0 - (j + 1).to_f64() / down.to_f64(), x1: i.to_f64() / across.to_f64(), y1: 1.0 - j.to_f64() / down.to_f64() }
+                    let n = out.len()
+                    // the row above ended so as well
+                    if n > 0 && out[n - 1].x0 == one.x0 && out[n - 1].x1 == one.x1 && std.f64.abs(out[n - 1].y0 - one.y1) < 0.000001 {
+                        out[n - 1].y0 = one.y0
+                    } else {
+                        out.push(one)
+                    }
+                }
+            }
+        }
+    }
+    r.opaque.insert(object, out.clone())
+    out
+}
+
+/// How opaque each pixel of a picture is: by its mask, or by what a stencil paints. None for one without either, or when that cannot be read.
+@inline(never)
+pub fn alpha_of_picture(mut doc: Document, object: u32) -> Option<Alpha> {
+    let stencil = doc.objs.boolean(doc.get(object, "ImageMask")) ?? false
+    let mask = if stencil { object } else { doc.get(object, "SMask") }
+    if doc.objs.kind(mask) != .Stream {
+        mask = doc.get(object, "Mask")
+    }
+    if doc.objs.kind(mask) != .Stream {
+        return .None
+    }
+    let raw: Vec<u8> = if doc.objs.stream_data(mask) is .Some(info) { doc.raw_stream(mask, info) } else { [] }
+    let made = try recipe_of(mut doc, mask, raw, 0, 1)
+    let .Ok(recipe) = move made else { return .None }
+    let left = MAX_MADE * 2
+    let trouble = Made {}
+    let read = try alpha_of(recipe, mut trouble, mut left)
+    match move read {
+        .Ok(a) => a
+        .Err(_) => .None
+    }
+}
+
+/// Notes what a scene hides of what was painted before it.
+@inline(never)
+pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageContent) {
+    let g = page.geometry
+    let first = (r.so_far.letters.len().to_u32(), r.so_far.shapes, r.so_far.pictures.len().to_u32())
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        r.so_far.letters.push(if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom } })
+    }
+    for k in 0..page.shapes.len() {
+        let s = page.shapes[k]
+        if s.kind == SHAPE_CURVE && s.count > 4 {
+            r.so_far.outlines.push(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
+            r.so_far.numbers.push(first.1 + k.to_u32())
+        }
+    }
+    r.so_far.shapes += page.shapes.len().to_u32()
+    for d in page.drawn {
+        r.so_far.pictures.push(d.seen)
+    }
+    for c in page.coverings {
+        let parts: Vec<DrawnPath> = []
+        if !c.all {
+            parts.push(if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() })
+        }
+        r.add_cover(mut doc, page, parts, c.clip, c.gaps, (first.0 + c.after, first.1 + c.over, first.2 + c.drawn))
+    }
+    for k in 0..page.drawn.len() {
+        let d = page.drawn[k]
+        if !d.hides || d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER {
+            continue
+        }
+        let order = (first.0 + d.after, first.1 + d.over, first.2 + k.to_u32())
+        if !r.hides_any(mut doc, d.seen, order) {
+            continue
+        }
+        let outline = DrawnPath {}
+        let opaque: Vec<Box4> = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+        if d.object != 0 && d.sheer {
+            opaque = r.opaque_parts(mut doc, d.object)
+        }
+        for b in opaque {
+            outline.starts.push(outline.points.len().to_u32())
+            for p in unit_outline(d.matrix, g, b) {
+                outline.points.push(p)
+            }
+        }
+        if outline.starts.len() > 0 {
+            r.add_cover(mut doc, page, [outline], d.clip, false, order)
+        }
+    }
+    // a letter that is a block of ink
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        let text = char_text(page, i)
+        if c.shade & CHAR_UNSEEN == 0 && (same_bytes(text, "█") || same_bytes(text, "■")) {
+            r.add_cover(mut doc, page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, (first.0 + i.to_u32(), first.1, first.2))
+        }
+    }
+}
+
+/// Whether anything that was painted before lies in a box: a quick look, before its outline is worked out.
+@inline(never)
+priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: (u32, u32, u32)) -> bool {
+    let n = std.num.min(order.0.to_u64(), r.so_far.letters.len())
+    if !doc.spend(n / 16 + 1) {
+        return true
+    }
+    for i in 0..n {
+        let c = r.so_far.letters[i]
+        if c.x1 > c.x0 && c.x0 < box.x1 && c.x1 > box.x0 && c.y0 < box.y1 && c.y1 > box.y0 {
+            return true
+        }
+    }
+    for i in 0..std.num.min(order.2.to_u64(), r.so_far.pictures.len()) {
+        if overlaps(r.so_far.pictures[i], box) {
+            return true
+        }
+    }
+    for i in 0..r.so_far.outlines.len() {
+        if r.so_far.numbers[i] < order.1 && overlaps(r.so_far.outlines[i], box) {
+            return true
+        }
+    }
+    false
+}
+
+/// Adds one cover, when something lies under it.
+@inline(never)
+pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, gaps: bool, order: (u32, u32, u32)) {
+    let quick: Option<Box4> = .None
+    for d in parts {
+        let one: Option<Box4> = .None
+        for p in d.points {
+            let at = Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+            one = .Some(if one is .Some(b) { union_of(b, at) } else { at })
+        }
+        quick = one
+    }
+    if parts.len() > 0 && !(quick is .Some(b) && r.hides_any(mut doc, b, order)) {
+        return
+    }
+    let .Some(around) = clips_of(page, clip) else { return }
+    for c in around {
+        parts.push(c.clone())
+    }
+    if parts.len() == 0 {
+        parts.push(path_of_box(page.geometry.box))
+    }
+    let points: u64 = 0
+    for d in parts {
+        points += d.points.len()
+    }
+    if !doc.spend(points * 8) {
+        return
+    }
+    let boxes = boxes_within(parts, COVER_ROW, MOST_ROWS)
+    if boxes.len() == 0 {
+        return
+    }
+    let all = boxes[0]
+    for b in boxes {
+        all = union_of(all, b)
+    }
+    let cover = Cover { page: r.page, boxes, around: all, after: order.0, over: order.1, drawn: order.2, gaps }
+    for i in 0..std.num.min(order.0.to_u64(), r.so_far.letters.len()) {
+        cover.letters += if cover.hides(r.so_far.letters[i]) { 1 } else { 0 }
+    }
+    for i in 0..std.num.min(order.2.to_u64(), r.so_far.pictures.len()) {
+        cover.pictures = cover.pictures || cover.lies_on(r.so_far.pictures[i])
+    }
+    for i in 0..r.so_far.outlines.len() {
+        cover.outlines = cover.outlines || r.so_far.numbers[i] < order.1 && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE
+    }
+    if cover.letters > 0 || cover.pictures || cover.outlines {
+        r.covers.push(cover)
+    }
+}
+
+/// An outline of which a cover hides this much goes; one of which it hides less stays whole, and is told.
+pub const COVERED_SHARE: f64 = 0.5
+
+/// Whether a letter lies under it: its middle does.
+pub fn Cover.hides(c: Cover, b: Box4) -> bool {
+    let x = (b.x0 + b.x1) * 0.5
+    let y = (b.y0 + b.y1) * 0.5
+    if b.x1 <= b.x0 || x < c.around.x0 || x > c.around.x1 || y < c.around.y0 || y > c.around.y1 {
+        return false
+    }
+    for one in c.boxes {
+        if x >= one.x0 && x <= one.x1 && y >= one.y0 && y <= one.y1 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether it hides enough of a picture to hold a word.
+priv fn Cover.lies_on(c: Cover, b: Box4) -> bool {
+    let w = std.f64.min(c.around.x1, b.x1) - std.f64.max(c.around.x0, b.x0)
+    let h = std.f64.min(c.around.y1, b.y1) - std.f64.max(c.around.y0, b.y0)
+    if w < LEAST_COVER || h < LEAST_COVER {
+        return false
+    }
+    let area = 0.0
+    for one in c.boxes {
+        area += std.f64.max(std.f64.min(one.x1, b.x1) - std.f64.max(one.x0, b.x0), 0.0) * std.f64.max(std.f64.min(one.y1, b.y1) - std.f64.max(one.y0, b.y0), 0.0)
+    }
+    area >= 24.0
+}
+
+/// How much of a box it hides, from 0 to 1. A line without width counts by its length.
+pub fn Cover.share_of(c: Cover, given: Box4) -> f64 {
+    let b = Box4 { x0: given.x0, y0: given.y0, x1: std.f64.max(given.x1, given.x0 + 0.02), y1: std.f64.max(given.y1, given.y0 + 0.02) }
+    if !overlaps(c.around, b) {
+        return 0.0
+    }
+    let area = 0.0
+    for one in c.boxes {
+        area += std.f64.max(std.f64.min(one.x1, b.x1) - std.f64.max(one.x0, b.x0), 0.0) * std.f64.max(std.f64.min(one.y1, b.y1) - std.f64.max(one.y0, b.y0), 0.0)
+    }
+    area / ((b.x1 - b.x0) * (b.y1 - b.y0))
+}
+
+// ---- Taking out what they hide ----
+
+/// Lays the covers of a page over a scene, whose own things follow on so many characters, shapes and pictures: letters under them go.
+@inline(never)
+pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
+    for c in covers {
+        let own = c.clone()
+        own.after = c.after - std.num.min(before.letters, c.after)
+        own.over = c.over - std.num.min(before.shapes, c.over)
+        own.drawn = c.drawn - std.num.min(before.pictures, c.drawn)
+        if own.after + own.over + own.drawn == 0 {
+            continue
+        }
+        if s.plan.deeds.len() == 0 {
+            s.plan.deeds = Vec.filled(s.page.chars.len(), DEED_KEEP)
+            s.plan.places = Vec.filled(s.page.chars.len(), Point { x: 0.0, y: 0.0 })
+            s.plan.loosened = Vec.filled(s.page.chars.len(), false)
+        }
+        for i in 0..std.num.min(own.after.to_u64(), s.page.chars.len()) {
+            let c = s.page.chars[i]
+            if own.hides(Box4 { x0: c.x0, y0: c.top, x1: std.f64.max(c.x1, c.x0 + 0.01), y1: std.f64.max(c.bottom, c.top + 0.01) }) {
+                s.plan.deeds[i] = DEED_DROP
+            }
+        }
+        if own.unmarked {
+            // what only proposed to redact is not in the new file: a mark says that something was there
+            for b in own.boxes {
+                s.plan.marks.push(HideMark { box: b, label: "" })
+            }
+        }
+        s.plan.covers.push(own)
+    }
+}
+
+/// The shape, counted on the page, that an operator of a visit paints first, or the next one that this visit paints; 0 when there is none.
+@inline(never)
+pub fn Scene.shape_from(s: Scene, visit: u32, op: u32) -> u32 {
+    let v = visit.to_u64()
+    if v >= s.paints.len() {
+        return 0
+    }
+    let list = s.paints[v]
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let m = (low + high) / 2
+        if list[m].0 < op {
+            low = m + 1
+        } else {
+            high = m
+        }
+    }
+    if low < list.len() { list[low].1 } else { 0 }
+}
+
+/// The boxes of what an area or a later cover takes from a pattern or a mask that is chosen here.
+@inline(never)
+pub fn Scene.areas_from(s: Scene, visit: u32, op: u32) -> Vec<Box4> {
+    let out = s.plan.areas.clone()
+    if s.plan.covers.len() > 0 {
+        let order = s.shape_from(visit, op)
+        for c in s.plan.covers {
+            if c.over > order {
+                for b in c.boxes {
+                    out.push(b)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How much of a box later covers hide: the most that one of them does.
+@inline(never)
+pub fn Scene.hidden_share(s: Scene, visit: u32, op: u32, box: Box4) -> f64 {
+    let most: f64 = 0.0
+    if s.plan.covers.len() == 0 {
+        return most
+    }
+    let order = s.shape_from(visit, op)
+    for c in s.plan.covers {
+        if c.over > order {
+            most = std.f64.max(most, c.share_of(box))
+        }
+    }
+    most
+}
+
+/// The parts of a picture that later covers hide.
+@inline(never)
+pub fn Scene.hidden_holes(s: Scene, visit: u32, op: u32, m: Matrix) -> Vec<Hole> {
+    let out: Vec<Hole> = []
+    if s.plan.covers.len() == 0 {
+        return out
+    }
+    let order = for k in 0..s.page.drawn.len() {
+        if s.page.drawn[k].visit == visit && s.page.drawn[k].op == op {
+            break k.to_u32()
+        }
+    } else {
+        return out
+    }
+    for c in s.plan.covers {
+        if c.drawn > order {
+            for h in holes_under(c.boxes, s.page.geometry, m) {
+                out.push(Hole { corners: h.corners, tight: true })
+            }
+        }
+    }
+    out
+}
+
+/// Whether a later cover hides most of an annotation. `before` is how much was painted before it.
+@inline(never)
+pub fn is_under_cover(covers: Vec<Cover>, page: u64, before: u32, box: Box4) -> bool {
+    for c in covers {
+        if c.page == page && c.after > before && c.share_of(box) >= COVERED_SHARE {
+            return true
+        }
+    }
+    false
+}
+
+// ---- Annotations ----
+
+/// An annotation that is painted by its viewer, as it has no drawing: a filled box, ellipse or polygon, a stroke of a pen, a marker in black. And one that
+/// only proposes to redact: what it names is meant to go.
+@inline(never)
+pub fn Redactor.cover_of_note(mut r: Redactor, mut doc: Document, note: u32, kind: [u8], rect: Box4, g: PageGeometry) {
+    let flags = doc.get_int(note, "F") ?? 0
+    // hidden, or not for the screen
+    if flags & 2 != 0 || flags & 32 != 0 {
+        return
+    }
+    let order = (r.so_far.letters.len().to_u32(), r.so_far.shapes, r.so_far.pictures.len().to_u32())
+    let none = PageContent.empty(g)
+    let proposes = same_bytes(kind, "Redact")
+    let normal = doc.get(doc.get(note, "AP"), "N")
+    if !proposes && (doc.objs.kind(normal) == .Stream || doc.objs.dict_len(normal) > 0) {
+        return
+    }
+    if (doc.get_number(note, "CA") ?? 1.0) < 0.97 && !proposes {
+        return
+    }
+    let outline = DrawnPath {}
+    let filled = doc.objs.array_len(doc.get(note, "IC")) > 0
+    let wide = doc.get_number(doc.get(note, "BS"), "W") ?? 1.0
+    if proposes || same_bytes(kind, "Highlight") {
+        // a marker in black hides, in any other colour it does not
+        let colour = doc.get(note, "C")
+        let dark = doc.objs.array_len(colour) > 0
+        for i in 0..doc.objs.array_len(colour) {
+            dark = dark && (doc.objs.number(doc.item(colour, i)) ?? 1.0) < 0.1
+        }
+        if !proposes && !dark {
+            return
+        }
+        let quads = doc.get(note, "QuadPoints")
+        for k in 0..std.num.min(doc.objs.array_len(quads) / 8, 10_000) {
+            let box: Option<Box4> = .None
+            for i in 0u64..4 {
+                let p = on_paper(g.matrix, g, doc.objs.number(doc.item(quads, 8 * k + 2 * i)) ?? 0.0, doc.objs.number(doc.item(quads, 8 * k + 2 * i + 1)) ?? 0.0)
+                let at = Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+                box = .Some(if box is .Some(b) { union_of(b, at) } else { at })
+            }
+            if box is .Some(b) {
+                outline.add_box(b)
+            }
+        }
+        if outline.points.len() == 0 {
+            outline.add_box(shown_box(g, rect))
+        }
+    } else if (same_bytes(kind, "Square") || same_bytes(kind, "FreeText") && doc.objs.array_len(doc.get(note, "C")) > 0) && (filled || same_bytes(kind, "FreeText")) {
+        outline.add_box(shown_box(g, rect))
+    } else if same_bytes(kind, "Circle") && filled {
+        let b = shown_box(g, rect)
+        outline.starts.push(0)
+        for k in 0u64..48 {
+            let t = k.to_f64() * 0.1308996938995747
+            outline.points.push(Point { x: (b.x0 + b.x1) * 0.5 + (b.x1 - b.x0) * 0.5 * std.f64.cos(t), y: (b.y0 + b.y1) * 0.5 + (b.y1 - b.y0) * 0.5 * std.f64.sin(t) })
+        }
+    } else if same_bytes(kind, "Polygon") && filled || (same_bytes(kind, "Line") || same_bytes(kind, "PolyLine") || same_bytes(kind, "Ink")) && wide >= LEAST_COVER {
+        let lists: Vec<u32> = []
+        if same_bytes(kind, "Ink") {
+            let ink = doc.get(note, "InkList")
+            for i in 0..std.num.min(doc.objs.array_len(ink), 10_000) {
+                lists.push(doc.item(ink, i))
+            }
+        } else {
+            lists.push(doc.get(note, if same_bytes(kind, "Line") { "L" } else { "Vertices" }))
+        }
+        for list in lists {
+            outline.starts.push(outline.points.len().to_u32())
+            for i in 0..std.num.min(doc.objs.array_len(list) / 2, 100_000) {
+                outline.points.push(on_paper(g.matrix, g, doc.objs.number(doc.item(list, 2 * i)) ?? 0.0, doc.objs.number(doc.item(list, 2 * i + 1)) ?? 0.0))
+            }
+        }
+        if !same_bytes(kind, "Polygon") {
+            outline = stroke_outline(outline, wide)
+        }
+    }
+    if outline.points.len() == 0 {
+        return
+    }
+    let before = r.covers.len()
+    r.add_cover(mut doc, none, [outline], 0, false, order)
+    for k in before..r.covers.len() {
+        r.covers[k].unmarked = proposes
+    }
+}
+
+priv fn DrawnPath.add_box(mut d: DrawnPath, b: Box4) {
+    d.starts.push(d.points.len().to_u32())
+    for p in path_of_box(b).points {
+        d.points.push(p)
+    }
+}

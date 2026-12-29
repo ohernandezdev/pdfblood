@@ -42,6 +42,8 @@ pub struct ScenePlan {
     places: Vec<Point> = []
     marks: Vec<HideMark> = []
     bands: Vec<LineBand> = []
+    /// What is opaque and stays, over what goes.
+    covers: Vec<Cover> = []
     /// Boxes that the user drew: all in them goes.
     areas: Vec<Box4> = []
     /// Where pictures lose their pixels.
@@ -63,7 +65,7 @@ pub struct ScenePlan {
 }
 
 pub fn ScenePlan.is_empty(p: ScenePlan) -> bool {
-    p.deeds.len() == 0 && p.bands.len() == 0 && p.areas.len() == 0 && p.blanks.len() == 0
+    p.deeds.len() == 0 && p.bands.len() == 0 && p.areas.len() == 0 && p.blanks.len() == 0 && p.covers.len() == 0
 }
 
 /// A scene as it was read.
@@ -77,6 +79,8 @@ pub struct Scene {
     cursors: Vec<u64> = []
     /// By visit: characters of it change.
     touched: Vec<bool> = []
+    /// By visit: its operators that paint, each with its first shape on the page.
+    paints: Vec<Vec<(u32, u32)>> = []
     /// Visits by the one that drew them and its operator.
     drawn: Map<u64, u32> = []
     /// Marks over what a text beside the letters gave away.
@@ -102,6 +106,19 @@ priv fn Scene.under_area(s: Scene, visit: u32, op: u32) -> bool {
     false
 }
 
+/// Whether all that a shading paints lies under a later cover.
+@inline(never)
+priv fn Scene.sheen_hidden(s: Scene, visit: u32, op: u32) -> bool {
+    if s.plan.covers.len() > 0 {
+        for one in s.page.sheens {
+            if one.0 == visit && one.1 == op {
+                return s.hidden_share(visit, op, one.2) > 0.99
+            }
+        }
+    }
+    false
+}
+
 /// Prepares what the writing looks up.
 @inline(never)
 pub fn Scene.index(mut s: Scene) {
@@ -111,6 +128,18 @@ pub fn Scene.index(mut s: Scene) {
         s.touched.push(false)
         if v > 0 {
             s.drawn.insert(s.visits[v].parent.to_u64() << 32 | s.visits[v].op.to_u64(), v.to_u32())
+        }
+    }
+    if s.plan.covers.len() > 0 {
+        for _ in 0..s.visits.len() {
+            s.paints.push([])
+        }
+        for k in 0..s.page.painted.len() {
+            let one = s.page.painted[k]
+            let n = s.paints[one.visit.to_u64()].len()
+            if n == 0 || s.paints[one.visit.to_u64()][n - 1].0 != one.op {
+                s.paints[one.visit.to_u64()].push((one.op, k.to_u32()))
+            }
         }
     }
     let last: (u32, u32) = (0xffffffff, 0)
@@ -631,7 +660,7 @@ priv fn path_deed(page: PageContent, plan: ScenePlan, s: SubPath, patterned: boo
 
 /// Ends the path in hand with a painting operator, or `n`.
 @inline(never)
-priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
+priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u32) {
     let t = p.top()
     let path = std.mem.take(mut p.path)
     let subs = std.mem.take(mut p.subs)
@@ -644,7 +673,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
     if clip != 0 {
         // the outline of what is clipped may stay: it is not seen, but it could be the outline of what is gone
         let spoiled = for sub in subs {
-            if !sub.simple && !(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) {
+            if !sub.simple && (!(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) || s.hidden_share(p.visit, op, sub.box) > 0.99) {
                 break true
             }
             // many small ones are a drawing as well, such as a code for machines
@@ -684,7 +713,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
         }
     }
     let kept: Vec<u8> = []
-    if s.plan.areas.len() == 0 && s.plan.bands.len() == 0 {
+    if s.plan.areas.len() == 0 && s.plan.bands.len() == 0 && s.plan.covers.len() == 0 {
         kept = path
     } else {
         let fills = name != "S" && name != "s"
@@ -700,7 +729,16 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
                 kept.push_bytes(moved.view_of())
                 continue
             }
-            match path_deed(s.page, s.plan, sub, fills && p.levels[t].pattern_drawn, mut r.reached) {
+            // under something opaque that is painted later
+            let hidden = s.hidden_share(p.visit, op, sub.box)
+            if hidden > 0.99 || hidden >= COVERED_SHARE && !sub.simple || hidden > 0.0 && fills && p.levels[t].pattern_drawn {
+                r.shapes_gone += 1
+                continue
+            }
+            if hidden > 0.02 && !sub.simple {
+                note_page(mut r.reaching_on, r.page)
+            }
+            match path_deed(s.page, s.plan, sub, fills && p.levels[t].pattern_drawn && s.plan.areas.len() > 0, mut r.reached) {
                 .Stays => kept.push_bytes(path.view_of()[sub.from..sub.to])
                 .Goes => r.shapes_gone += 1
                 .Moves(box) => {
@@ -1232,7 +1270,7 @@ pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut
         pos = end
         if same_bytes(word, "BI") {
             let (dict, from, to, next) = inline_parts(mut doc, data, end, info.resources)
-            p.inline_image(mut r, mut doc, s, dict, data[from..to])
+            p.inline_image(mut r, mut doc, s, dict, data[from..to], end.to_u32())
             t.clear_stack(0)
             pos = std.num.max(next, end)
             continue
@@ -1352,15 +1390,15 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
             }
             if have < 4 { t.clear_stack(0) } else { t.drop_operands(4, 0) }
         }
-        0x53 => p.paint(mut r, s, "S")
-        0x73 => p.paint(mut r, s, "s")
-        0x66 | 0x46 => p.paint(mut r, s, "f")
-        0x662a => p.paint(mut r, s, "f*")
-        0x42 => p.paint(mut r, s, "B")
-        0x422a => p.paint(mut r, s, "B*")
-        0x62 => p.paint(mut r, s, "b")
-        0x622a => p.paint(mut r, s, "b*")
-        0x6e => p.paint(mut r, s, "n")
+        0x53 => p.paint(mut r, s, "S", op)
+        0x73 => p.paint(mut r, s, "s", op)
+        0x66 | 0x46 => p.paint(mut r, s, "f", op)
+        0x662a => p.paint(mut r, s, "f*", op)
+        0x42 => p.paint(mut r, s, "B", op)
+        0x422a => p.paint(mut r, s, "B*", op)
+        0x62 => p.paint(mut r, s, "b", op)
+        0x622a => p.paint(mut r, s, "b*", op)
+        0x6e => p.paint(mut r, s, "n", op)
         0x57 => p.clip = 1
         0x572a => p.clip = 2
         // q
@@ -1450,7 +1488,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 if o.kind == OPERAND_NUMBER {
                     put_as_written(o, data, mut line)
                 } else if o.kind == OPERAND_NAME && i + 1 == have {
-                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.base, s, mut p.names, mut line, mut drawn)
+                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.base, s, s.areas_from(p.visit, op), mut p.names, mut line, mut drawn)
                 } else {
                     good = false
                 }
@@ -1466,7 +1504,9 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // sh
         0x7368 => {
             if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME && p.swallowed == 0 {
-                if s.under_area(p.visit, op) && r.is_drawn_shading(mut doc, p.resources, t.name_at_top().to_vec()) {
+                if s.sheen_hidden(p.visit, op) {
+                    r.shapes_gone += 1
+                } else if s.under_area(p.visit, op) && r.is_drawn_shading(mut doc, p.resources, t.name_at_top().to_vec()) {
                     // it cannot be cut
                     r.reached += 1
                     r.shapes_gone += 1
@@ -1485,7 +1525,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
             if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME {
                 let size: Option<f64> = .None
                 let masks = false
-                if r.state_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.levels[top].want, s, mut p.names, mut line, mut size, mut masks) {
+                if r.state_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.levels[top].want, s, s.areas_from(p.visit, op), mut p.names, mut line, mut size, mut masks) {
                     if masks {
                         p.settle()
                         p.levels[top].heavy = true
@@ -1746,6 +1786,9 @@ priv fn Scribe.draw(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store
     let kind = doc.get(object, "Subtype")
     if doc.objs.is_name(kind, "Image") {
         let holes = holes_in(s, p.levels[level].want)
+        for h in s.hidden_holes(p.visit, op, p.levels[level].want) {
+            holes.push(h)
+        }
         number = r.picture(mut doc, object, p.resources, holes)
     } else if s.drawn.lookup(p.visit.to_u64() << 32 | op.to_u64()) is .Some(inner) {
         number = r.form(mut doc, mut store, mut s, inner, entry, object, p.levels[level].want)
@@ -1782,11 +1825,14 @@ pub fn holes_under(blanks: Vec<Box4>, g: PageGeometry, m: Matrix) -> Vec<Hole> {
 }
 
 /// A picture written inside the content becomes an object like the others.
-priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, dict: u32, data: [u8]) {
+priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, dict: u32, data: [u8], op: u32) {
     if p.swallowed > 0 || dict == 0 {
         return
     }
     let holes = holes_in(s, p.levels[p.top()].want)
+    for h in s.hidden_holes(p.visit, op, p.levels[p.top()].want) {
+        holes.push(h)
+    }
     p.put_drawing(s, r.make_picture_object(mut doc, dict, data.to_vec(), p.resources, holes))
 }
 

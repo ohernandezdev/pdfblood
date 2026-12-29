@@ -695,6 +695,109 @@ def test_shared_mask():
             check(f"shared mask {areas}, page {k + 1}", (b"Shown" in drawn) != large and (b" c\n" in drawn) != large, drawn[:300])
 
 
+SCAN = "q 612 0 0 792 0 0 cm /Im Do Q "
+
+
+def scan_page(content, more="", resources="", extra=(), noise=None):
+    """A page with a scan of 612 by 792 pixels, all of them different from their neighbours."""
+    m = page_doc(content, more=more, resources="/XObject<</Im {im}/One {one}/Clear {clear}/Stencil {stencil}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>/Off<</ca 1/BM/Normal>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>" + resources)
+    m.add("im", "<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray>>", noise or NOISE)
+    m.add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0")
+    m.add("clear", "<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/SMask {soft}>>", b"\0\0")
+    m.add("soft", "<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\xff\0")
+    m.add("stencil", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0")
+    for name, body, data in extra:
+        m.add(name, body, data)
+    return m
+
+
+NOISE = (lambda r: bytes(r.randrange(40, 256) for _ in range(612 * 792)))(random.Random(9))
+
+
+def test_covers():
+    """What lies under something opaque, whatever that is: without the option it is said, with the page and the place; with it that goes, and all else stays."""
+    # (what is drawn over the box 60,650 to 460,710, whether it hides)
+    over = {
+        "a black box": ("0 g 60 650 400 60 re f", 1), "a white box": ("1 g 60 650 400 60 re f", 1), "a yellow box": ("1 1 0 rg 60 650 400 60 re f", 1), "a high box": ("0 g 60 600 400 120 re f", 1),
+        "round corners": ("0 g 64 650 m 456 650 l 460 650 460 654 460 654 c 460 706 l 460 710 456 710 456 710 c 64 710 l 60 710 60 706 60 706 c 60 654 l 60 650 64 650 64 650 c f", 1),
+        "sides that are off by a point": ("0 g 60 650 m 460 651 l 461 710 l 59 709 l h f", 1), "a box that is not closed": ("0 g 60 650 m 460 650 l 460 710 l 60 710 l f", 1),
+        "an ellipse": ("0 g 20 680 m 20 760 500 760 500 680 c 500 600 20 600 20 680 c f", 1), "a stroke of a pen": ("0 G 60 w 60 680 m 460 680 l S", 1), "a bent stroke": ("0 G 50 w 1 J 50 670 m 200 690 l 470 675 l S", 1),
+        "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
+        "two halves": ("0 g 60 650 200 60 re 260 650 200 60 re f", 1), "a form": ("/Box Do", 1), "blocks of ink": ("0 g BT /H 12 Tf 72 672 Td (x) Tj ET 60 650 400 60 re f", 1),
+        "half clear": ("q /Half gs 0 g 60 650 400 60 re f Q", 0), "yellow that multiplies": ("q /Dark gs 1 1 0 rg 60 650 400 60 re f Q", 0), "a frame": ("0 g 60 650 400 60 re 62 652 396 56 re f*", 0), "a frame by its turns": ("0 g 60 650 400 60 re 62 652 m 62 708 l 458 708 l 458 652 l h f", 0),
+        "clipped away": ("q 0 0 40 40 re W n 0 g 60 650 400 60 re f Q", 0), "beside it": ("0 g 60 500 400 60 re f", 0), "a thin line": ("60 676 400 2 re f", 0),
+    }
+    box = ("Box", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]>>", b"0 g 60 650 400 60 re f")
+    for name, (drawn, hides) in over.items():
+        text = f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET BT /H 12 Tf 72 300 Td (Witness here) Tj ET {drawn} 1 g BT /H 9 Tf 80 690 Td (On top) Tj ET"
+        page_doc(text, resources="/XObject<</Box {Box}/One {one}/Stencil {st}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").add(*box).add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").add("st", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0").write("cover.pdf")
+        r = redact(f"covers: {name}", "cover.pdf", "cover.out.pdf", "--under-boxes")
+        left = run("text", "cover.out.pdf").stdout.decode()
+        check(f"covers: {name}, text", ("Jane" not in left) == bool(hides) and "Witness here" in left and "On top" in left, (left, r.stderr))
+        r = redact(f"covers: {name}, said", "cover.pdf", "cover.out.pdf", "--text", "Witness")
+        check(f"covers: {name}, said", (b"under something opaque" in r.stderr and b"page 1 at " in r.stderr) == bool(hides), r.stderr)
+        m = scan_page(SCAN + drawn, extra=[box])
+        m.bodies["page"] = (m.bodies["page"][0].replace("/XObject<<", "/XObject<</Box {Box}"), None)
+        m.write("cover.pdf")
+        r = redact(f"covers: {name}, scan", "cover.pdf", "cover.out.pdf", "--under-boxes")
+        after = scan_of("cover.out.pdf")
+        inside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(108, 128) for x in range(72, 240)) / (20 * 168)
+        outside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(400, 420) for x in range(72, 240)) / (20 * 168)
+        check(f"covers: {name}, pixels", (inside < .05) == bool(hides) and outside == 1, (inside, outside, r.stderr))
+    # a dry run and the list for programs name the place
+    page_doc(f"BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET 60 650 400 60 re f").write("cover.pdf")
+    r = run("redact", "cover.pdf", "--under-boxes", "--dry-run", "--json")
+    got = json.loads(r.stdout)["covers"]
+    check("covers: list", got == [{"page": 1, "box": [60, 82, 460, 142], "letters": 7, "picture": False}], got)
+
+
+def scan_of(file):
+    return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
+
+
+def test_cover_notes():
+    """Annotations that hide: with a drawing or without one; one that is hidden itself, one in part clear; a note under a later one; and proposed redactions."""
+    look = "<</Type/XObject/Subtype/Form/BBox[60 650 460 710]>>"
+    for name, note, hides in (
+        ("a square with its drawing", "/Subtype/Square/IC[0 0 0]/AP<</N {look}>>", 1), ("a square without", "/Subtype/Square/IC[1 1 1]", 1), ("a square without a ground", "/Subtype/Square/C[0 0 0]", 0), ("a hidden square", "/Subtype/Square/IC[0 0 0]/F 2", 0),
+        ("a clear square", "/Subtype/Square/IC[0 0 0]/CA .4", 0), ("a circle", "/Subtype/Circle/IC[0 0 0]", 1), ("a stroke", "/Subtype/Ink/C[0 0 0]/BS<</W 58>>/InkList[[60 680 200 681 460 680]]", 1), ("a black marker", "/Subtype/Highlight/C[0 0 0]/QuadPoints[60 710 460 710 60 650 460 650]", 1),
+        ("a yellow marker", "/Subtype/Highlight/C[1 1 0]/QuadPoints[60 710 460 710 60 650 460 650]", 0), ("a proposed redaction", "/Subtype/Redact/QuadPoints[60 710 460 710 60 650 460 650]", 1),
+    ):
+        m = scan_page(SCAN + f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET", more="/Annots[{under}{over}{beside}]", extra=[("look", look, b"0 g 60 650 400 60 re f")])
+        m.add("under", f"<</Type/Annot/Subtype/FreeText/Rect[80 655 300 668]/Contents({A[1]})/DA(/H 9 Tf 0 g)/AP<</N {{written}}>>>>").add("written", "<</Type/XObject/Subtype/Form/BBox[0 0 220 13]/Resources<</Font<</H {helv}>>>>>>", f"BT /H 9 Tf 2 3 Td ({A[1]}) Tj ET".encode())
+        m.add("over", f"<</Type/Annot/Rect[60 650 460 710]{note}>>").add("beside", "<</Type/Annot/Subtype/Square/Rect[60 100 160 160]/Contents(stays)>>").write("notes.pdf")
+        r = redact(f"cover notes: {name}", "notes.pdf", "notes.out.pdf", "--under-boxes")
+        data, after = bytes_of("notes.out.pdf"), scan_of("notes.out.pdf")
+        inside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(108, 128) for x in range(230, 290)) / 1200
+        check(f"cover notes: {name}", (b"jane" not in data) == bool(hides) and (A[1].encode() not in data) == bool(hides) and (inside < .05) == bool(hides) and b"stays" in data, (inside, b"jane" in data, A[1].encode() in data, r.stderr))
+        r = redact(f"cover notes: {name}, said", "notes.pdf", "notes.out.pdf", "--text", "nowhere")
+        check(f"cover notes: {name}, said", (b"--under-boxes" in r.stderr) == bool(hides), r.stderr)
+
+
+def test_unseen_pixels():
+    """A frame that is no rectangle, a part that a mask erases, and one that a range of colours leaves out."""
+    scan_page("q 60 400 m 300 400 l 60 720 l h W n " + SCAN + "Q").write("slant.pdf")
+    redact("unseen: slant", "slant.pdf", "slant.out.pdf", "--text", A[0])
+    after = scan_of("slant.out.pdf")
+    same = lambda x, y: after[y * 612 + x] == NOISE[y * 612 + x]
+    check("unseen: slant, what is seen", all(same(x, y) for y in range(100, 390, 7) for x in range(62, 60 + int((y - 72) * .75) - 2, 3)))
+    check("unseen: slant, what is not", sum(same(x, y) for y in range(80, 390, 5) for x in range(60 + int((y - 72) * .75) + 8, 300, 3)) < 60)
+    soft = bytes(0 if 60 <= x < 460 and 82 <= y < 142 else 255 for y in range(792) for x in range(612))
+    for name, more in (("a mask", "/SMask {alpha}"), ("a stencil", "/Mask {alpha}")):
+        m = page_doc(SCAN, resources="/XObject<</Im {im}>>")
+        m.add("im", f"<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray{more}>>", NOISE)
+        bits = bytes(sum((soft[y * 612 + x + k] == 0) << (7 - k) for k in range(8) if x + k < 612) for y in range(792) for x in range(0, 612, 8))
+        m.add("alpha", *(("<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray>>", soft) if "SMask" in more else ("<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 1/ImageMask true>>", bits))).write("erased.pdf")
+        redact(f"unseen: {name}", "erased.pdf", "erased.out.pdf", "--text", A[0])
+        after = max((samples_of(v) for _, v in objects(Pdf((WORK / "erased.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Width") == 612 and v.get("BitsPerComponent") == 8), key=lambda d: sum(a == b for a, b in zip(d, NOISE)))
+        check(f"unseen: {name}", sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(84, 140) for x in range(62, 458)) < 400 and all(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(200, 700, 9) for x in range(612)))
+    two = bytes(255 if 60 <= x < 460 and 82 <= y < 142 and (x // 7 + y // 9) % 2 else 252 if 60 <= x < 460 and 82 <= y < 142 else min(v, 200) for y in range(792) for x, v in enumerate(NOISE[y * 612:y * 612 + 612]))
+    page_doc(SCAN, resources="/XObject<</Im {im}>>").add("im", "<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray/Mask[250 255]>>", two).write("keyed.pdf")
+    redact("unseen: a range", "keyed.pdf", "keyed.out.pdf", "--text", A[0])
+    after = scan_of("keyed.out.pdf")
+    check("unseen: a range", len({after[y * 612 + x] for y in range(84, 140) for x in range(62, 458)}) == 1)
+
+
 def test_ink_of_a_scan():
     """The text layer of a scan stands lower than its letters, or higher, and is not as high: all the ink of a removed text goes, and that of the lines around it stays."""
     wide, high, dark = 612, 792, random.Random(4)

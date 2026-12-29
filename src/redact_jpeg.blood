@@ -8,6 +8,8 @@ namespace pdfblood
 @derive(Copy)
 pub struct Hole {
     corners: [Point; 4]
+    /// It lies under something opaque that stays: only pixels whose middle is in it go, and they get the shade of what is beside them.
+    tight: bool = false
 }
 
 /// The columns that a hole covers between two rows of a picture of `width` by `height`, a pixel more on every side; none
@@ -416,7 +418,7 @@ priv fn Jpeg.code_scan(j: Jpeg, stores: Vec<Vec<i16>>, used: Vec<u64>, mut dc: V
 }
 
 /// The file with nothing in the blocks that a hole reaches. None when it cannot be read whole.
-pub fn blank_jpeg(d: [u8], holes: Vec<Hole>, mut left: u64) -> Option<Vec<u8>> {
+pub fn blank_jpeg(d: [u8], holes: Vec<Hole>, alpha: Option<Alpha>, mut left: u64) -> Option<Vec<u8>> {
     let j = Jpeg { full: true }
     let read = j.read_coefficients(d, mut left)
     let .Some(stores) = move read else { return .None }
@@ -427,6 +429,9 @@ pub fn blank_jpeg(d: [u8], holes: Vec<Hole>, mut left: u64) -> Option<Vec<u8>> {
         let h = 8 * j.unit_v / c.v
         for row in 0..c.stored_down {
             for hole in holes {
+                if hole.tight {
+                    continue
+                }
                 let .Some((x0, x1)) = hole_span(hole, j.width, j.height, (row * h).to_f64(), ((row + 1) * h).to_f64()) else { continue }
                 let from = std.f64.max(x0, 0.0).to_u64() / w
                 let to = std.num.min(std.f64.max(x1, 0.0).to_u64() / w + 1, c.stored_across)
@@ -437,6 +442,11 @@ pub fn blank_jpeg(d: [u8], holes: Vec<Hole>, mut left: u64) -> Option<Vec<u8>> {
                     }
                 }
             }
+        }
+    }
+    if veil_of(holes, alpha, j.width, j.height) is .Some(veil) {
+        for k in 0..j.parts.len() {
+            j.fill_veiled(k, veil, mut stores[k])
         }
     }
     let out: Vec<u8> = [0xffu8, 0xd8]

@@ -95,7 +95,14 @@ pub fn plain_jpeg2000(d: [u8]) -> Vec<u8> {
 /// A picture of the file as one drawing of it leaves it; 0 when nothing is left. `holes` lose their pixels.
 pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resources: u32, holes: Vec<Hole>) -> u32 {
     if holes.len() == 0 && r.pictures.lookup(object) is .Some(known) {
+        r.kept_pictures.insert(object, r.page)
         return known
+    }
+    // one that loses something in one place and keeps it in another is told
+    if holes.len() > 0 {
+        r.cut_pictures.insert(object, r.page)
+    } else {
+        r.kept_pictures.insert(object, r.page)
     }
     let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
     let number: u32 = 0
@@ -114,7 +121,7 @@ pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resourc
     } else if unseen.len() > 0 {
         let all = holes.clone()
         for u in unseen {
-            all.push(Hole { corners: u.corners })
+            all.push(u)
         }
         let (gone, changed) = (r.pictures_gone, r.pictures_changed)
         number = r.make_picture_object(mut doc, object, raw, resources, all)
@@ -181,7 +188,13 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
     if coded && name.len() == 0 {
         return false
     }
-    let whole = holes.len() == 0
+    // what a mask makes transparent is seen by nobody
+    let alpha: Option<Alpha> = if depth == 0 { alpha_of_picture(mut doc, dict) } else { .None }
+    if alpha is .Some(_) && ((doc.objs.boolean(doc.get(dict, "ImageMask")) ?? false) || !hides_samples(mut doc, dict, alpha)) {
+        alpha = .None
+    }
+    let keyed = depth == 0 && name != "DCTDecode" && doc.objs.kind(doc.get(dict, "Mask")) == .Array
+    let whole = holes.len() == 0 && alpha is .None && !keyed && !(name == "JPXDecode" && (doc.get_int(dict, "SMaskInData") ?? 0) > 0)
     let shared = doc.get(parms, "JBIG2Globals")
     let has_table = name == "JBIG2Decode" && doc.objs.kind(shared) == .Stream
     if has_table && !whole {
@@ -198,7 +211,7 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                 data = plain_jpeg(data.view_of())
             } else {
                 let left = MAX_MADE * 4
-                let made = blank_jpeg(data.view_of(), holes, mut left)
+                let made = blank_jpeg(data.view_of(), holes, alpha, mut left)
                 good = made is .Some(_)
                 if made is .Some(new) {
                     data = new.clone()
@@ -223,6 +236,7 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
         .Ok(found) => {
             let recipe = found
             recipe.data = raw.clone()
+            let keys = recipe.keys.clone()
             let left = MAX_MADE * 4
             let read = try samples_of(recipe, mut left)
             match move read {
@@ -232,6 +246,15 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
                         return false
                     }
                     samples.blank(holes)
+                    if samples.alpha.len() == samples.width * samples.height && samples.alpha.len() > 0 && alpha is .None {
+                        alpha = .Some(Alpha { width: samples.width, height: samples.height, data: samples.alpha.clone() })
+                    }
+                    if veil_of(holes, alpha, samples.width, samples.height) is .Some(veil) {
+                        samples.fill_veiled(veil)
+                    }
+                    if keys.len() == 2 * samples.parts && samples.bits <= 8 {
+                        samples.one_key(keys)
+                    }
                     let bits = samples.bits
                     let parts = samples.parts
                     if !r.picture_entries(mut doc, dict, resources, holes, depth, .Some((samples.width, samples.height, parts, bits)), mut entries) {
@@ -295,6 +318,9 @@ priv fn Samples.blank(mut s: Samples, holes: Vec<Hole>) {
     let stride = (s.width * wide + 7) / 8
     for y in 0..s.height {
         for hole in holes {
+            if hole.tight {
+                continue
+            }
             let .Some((x0, x1)) = hole_span(hole, s.width, s.height, y.to_f64(), (y + 1).to_f64()) else { continue }
             let from = std.num.min(std.f64.max(x0, 0.0).to_u64(), s.width) * wide
             let to = std.num.min(std.f64.max(std.f64.ceil(x1), 0.0).to_u64(), s.width) * wide
@@ -310,6 +336,28 @@ priv fn Samples.blank(mut s: Samples, holes: Vec<Hole>) {
                 } else {
                     s.data[at] = s.data[at] & ~(0x80u8 >> (bit % 8).to_u8())
                     bit += 1
+                }
+            }
+        }
+    }
+}
+
+/// Gives all pixels that a range of colours leaves out one and the same of them: two shades of it can be a drawing that nobody sees.
+@inline(never)
+priv fn Samples.one_key(mut s: Samples, keys: Vec<u64>) {
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let out = for k in 0..s.parts {
+                let v = s.sample(x, y, k).to_u64()
+                if v < keys[2 * k] || v > keys[2 * k + 1] {
+                    break false
+                }
+            } else {
+                true
+            }
+            if out {
+                for k in 0..s.parts {
+                    s.set_sample(x, y, k, keys[2 * k].to_u32())
                 }
             }
         }
