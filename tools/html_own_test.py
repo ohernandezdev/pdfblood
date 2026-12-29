@@ -404,7 +404,8 @@ def main():
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<p style='font:{look} sans-serif'>{letters.replace(' ', '')}".encode())
             row = run(args.binary, "words", folder / "o.pdf").stdout.decode().split("\t")
             wide.append(float(row[3]) - float(row[1]))
-        check("small capitals", abs(wide[0] - wide[1]) < 0.05 and abs(wide[2] - wide[3]) < 0.05, wide)
+        # Arial of Windows has small capitals of its own
+        check("small capitals", sys.platform == "win32" or abs(wide[0] - wide[1]) < 0.05 and abs(wide[2] - wide[3]) < 0.05, wide)
         # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
         good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
         out = folder / "tagged.pdf"
