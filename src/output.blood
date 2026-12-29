@@ -259,18 +259,22 @@ priv fn real_path(path: std.path.OsPath, shown: str) -> std.path.OsPath needs { 
 }
 
 /// Removes what is left of a file that was never completed.
-pub fn Destination.sweep(d: Destination) needs { std.sys.Fs } {
+pub fn Destination.sweep(d: Destination) needs { Processes, std.sys.Fs } {
     if !d.direct {
         sweep_file(d.temporary)
     }
 }
 
 /// The same by its name, if there is one.
-pub fn sweep_file(temporary: std.path.OsPath) needs { std.sys.Fs } {
+pub fn sweep_file(temporary: std.path.OsPath) needs { Processes, std.sys.Fs } {
     if temporary.len() > 0 {
-        let removed = try std.sys.Fs.remove_os(reachable(temporary))
-        if removed is .Err(_) {
-            // it was completed, or never begun
+        loop (k: u32 = 0) {
+            let removed = try std.sys.Fs.remove_os(reachable(temporary))
+            // when there is none it was completed, or never begun
+            if removed is .Err(e) && may_pass(e.kind, reachable(temporary), k) {
+                continue(k + 1)
+            }
+            break
         }
     }
 }
@@ -407,7 +411,7 @@ priv fn FarFile.pass_on(f: FarFile, start: u64, len: u64, put_out: ([u8]) -> boo
 }
 
 /// Writes the rest and gives the file its name; the number of bytes in it.
-pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+pub fn OutputFile.commit(move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let none: Vec<(u64, u64)> = []
     file.write(mut w, source, none, .None)
     if file.problem is .None && file.put_out(file.held.view_of()) is .Some(kind) {
@@ -453,7 +457,7 @@ priv fn Destination.settle(d: Destination, fd: std.os.Fd) -> Option<std.sys.IoKi
 }
 
 /// Gives the complete file its name.
-priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> needs { std.sys.Fs } {
+priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> needs { Processes, std.sys.Fs } {
     if !d.replace {
         // unlike a rename, a link never takes the place of a file that somebody else made in the meantime
         let linked = try std.sys.Fs.link_os(reachable(d.temporary), reachable(d.target))
@@ -471,15 +475,20 @@ priv fn Destination.publish(d: Destination, shown: str) -> Option<PdfError> need
             return .Some(PdfError.new(.OutputExists, "$shown exists; --force replaces it"))
         }
     }
-    let renamed = try std.sys.Fs.rename_os(reachable(d.temporary), reachable(d.target))
-    match renamed {
-        .Ok(_) => .None
-        .Err(e) => .Some(write_problem(shown, e.kind))
+    loop (k: u32 = 0) {
+        let renamed = try std.sys.Fs.rename_os(reachable(d.temporary), reachable(d.target))
+        if renamed is .Err(e) {
+            if may_pass(e.kind, reachable(d.target), k) {
+                continue(k + 1)
+            }
+            break .Some(write_problem(shown, e.kind))
+        }
+        break .None
     }
 }
 
 /// Gives up: nothing is left of the file, and what stood in its place stays.
-pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
+pub fn OutputFile.abandon(move file: OutputFile) needs { Processes, std.sys.Fs } {
     let OutputFile { fd, place, problem: _, written: _, held: _ } = move file
     match move fd {
         .Some(open) => {
@@ -494,7 +503,7 @@ pub fn OutputFile.abandon(move file: OutputFile) needs { std.sys.Fs } {
 }
 
 /// Writes a whole file that is in memory already.
-pub fn save_bytes(place: Destination, bytes: [u8]) needs { std.sys.Fs } fails { PdfError } {
+pub fn save_bytes(place: Destination, bytes: [u8]) needs { Processes, std.sys.Fs } fails { PdfError } {
     let shown = shown_path(place.target)
     let opened = try std.sys.Fs.open_mode_os(reachable(place.temporary), std.sys.OpenHow.CreateNew, place.mode & ~place.masked)
     match move opened {

@@ -52,6 +52,9 @@ curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/in
 irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 | iex
 ```
 
+By hand, from the [releases](https://github.com/ohernandezdev/pdfblood/releases): the program for Windows is not signed yet, so a double click on it stops at "Windows protected your PC".
+*More info* and *Run anyway* start it.
+
 **Or with what you have:** `pip install pdfblood`, `brew install ohernandezdev/tap/pdfblood` or `npm install -g pdfblood`.
 To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.pdf`.
 

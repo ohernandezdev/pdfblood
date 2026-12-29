@@ -26,7 +26,7 @@ Every way gives the same program, and none has to be run as administrator.
 | | Install | Remove |
 |---|---|---|
 | Linux, macOS | `curl -fsSL https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.sh \| sh` | `rm ~/.local/bin/pdfblood` |
-| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\pdfblood` |
+| Windows | `irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.ps1 \| iex` | the line that the installer prints; it takes the folder out of `PATH` too |
 | Python | `pip install pdfblood` or `uv tool install pdfblood`; without installing, `uvx pdfblood read report.pdf` | `pip uninstall pdfblood`, `uv tool uninstall pdfblood` |
 | Homebrew | `brew install ohernandezdev/tap/pdfblood` | `brew uninstall pdfblood` |
 | npm | `npm install -g pdfblood`; without installing, `npx -y pdfblood read report.pdf` | `npm uninstall -g pdfblood` |
@@ -41,7 +41,8 @@ Every way gives the same program, and none has to be run as administrator.
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
 - **pip on Windows:** with a Python for all users, pip puts `pdfblood.exe` in a folder that is not in `PATH`, and may not say so; `python -m pdfblood` runs it all the same.
 - **npm on Windows:** where PowerShell says that running scripts is disabled, which stops `npm` as well, write `npm.cmd`, `npx.cmd` and `pdfblood.cmd`, or use `cmd`.
-- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases).
+- **By hand:** the archives are on the [releases page](https://github.com/ohernandezdev/pdfblood/releases). The program for Windows is not signed yet, so Windows warns when it is opened
+  with a double click.
 
 It runs on:
 
@@ -49,8 +50,9 @@ It runs on:
 - macOS 15 or later on Apple silicon: the binary uses nothing but the system library. It is not notarized. All the ways above install
   it so that it runs, but Gatekeeper stops a copy that was downloaded with a browser, until
   `xattr -d com.apple.quarantine pdfblood` takes off the mark that the browser left.
-- Windows 10 or later, x86-64, tested on Windows 11: the program needs nothing installed. It is not signed. All the ways above install it so that it runs,
-  but SmartScreen stops a copy that was downloaded with a browser when it is opened with a double click; from a terminal it runs.
+- Windows 10 or later, x86-64, tested on Windows 10 and 11: the program needs nothing installed, but a Windows, a Python and a Node.js of 64 bits. It is not signed.
+  All the ways above install it so that it runs. A copy that was downloaded with a browser and is opened with a double click stops at "Windows protected your PC":
+  *More info*, then *Run anyway*. A window then says how to use it from a terminal, where it runs without that.
 
 ## Commands
 
