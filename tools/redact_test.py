@@ -774,6 +774,20 @@ def test_covers():
     check("covers: list", got == [{"page": 1, "box": [60, 82, 460, 142], "letters": 7, "picture": False}], got)
 
 
+def test_clips_and_covers():
+    """A clip in the shape of letters: what is painted through it is no cover of it, nor is what lies under it; a box that is painted later is one."""
+    sign = "100 100 m 100 160 l 110 160 l 130 120 l 150 160 l 160 160 l 160 100 l 150 100 l 150 140 l 130 105 l 110 140 l 110 100 l h"
+    picture, shading, box = "q 100 0 0 100 80 80 cm /One Do Q", "/S sh", "0 g 60 60 200 140 re f"
+    for name, drawn, stays in (("a picture", f"q {sign} W n {picture} Q", 1), ("two pictures", f"q {sign} W n {picture} {picture} Q", 1), ("a shading", f"q {sign} W n {shading} Q", 1), ("on a box", f"1 g 60 60 200 140 re f q {sign} W n {picture} Q", 1),
+                               ("a shading on a box", f"1 g 60 60 200 140 re f q {sign} W n {shading} Q", 1), ("a picture under a box", f"q {sign} W n {picture} Q {box}", 0), ("a shading under a box", f"q {sign} W n {shading} Q {box}", 0), ("a mark over a mask", f"{box} q /Soft gs {picture} Q", 2)):
+        for form in (False, True):
+            text = f"0 g BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET 60 650 400 60 re f " + ("/Sign Do" if form else drawn)
+            things = "/XObject<</One {one}/Sign {sign}>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>/ExtGState<</Soft<</SMask<</S/Luminosity/G {soft}>>>>>>"
+            page_doc(text, resources=things).add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\x40").add("soft", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>>>", f"1 g {sign} f".encode()).add("sign", f"<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources<<{things.replace('/Sign {sign}', '')}>>>>", drawn.encode()).write("clip.pdf")
+            r = redact(f"clips: {name}", "clip.pdf", "clip.out.pdf", "--under-boxes")
+            check(f"clips: {name}, {form}", (b"130 120 l" in bytes_of("clip.out.pdf")) == bool(stays) and "Jane" not in run("text", "clip.out.pdf").stdout.decode(), r.stderr)
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 

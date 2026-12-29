@@ -81,6 +81,8 @@ pub struct Scene {
     touched: Vec<bool> = []
     /// By visit: its operators that paint, each with its first shape on the page.
     paints: Vec<Vec<(u32, u32)>> = []
+    /// The moments of the page by visit and operator.
+    moments: Map<u64, Moment> = []
     /// Where a shadow of a text that goes can be.
     shadows: Vec<Box4> = []
     /// Visits by the one that drew them and its operator.
@@ -97,9 +99,9 @@ pub struct Scene {
 @inline(never)
 priv fn Scene.under_area(s: Scene, visit: u32, op: u32) -> bool {
     for one in s.page.sheens {
-        if one.0 == visit && one.1 == op {
+        if one.visit == visit && one.op == op {
             for a in s.plan.areas {
-                if overlaps(a, one.2) {
+                if overlaps(a, one.box) {
                     return true
                 }
             }
@@ -113,8 +115,8 @@ priv fn Scene.under_area(s: Scene, visit: u32, op: u32) -> bool {
 priv fn Scene.sheen_hidden(s: Scene, visit: u32, op: u32) -> bool {
     if s.plan.covers.len() > 0 {
         for one in s.page.sheens {
-            if one.0 == visit && one.1 == op {
-                return s.hidden_share(visit, op, one.2) > 0.99
+            if one.visit == visit && one.op == op {
+                return s.share_since(Moment { visit, op, time: one.time + 1 }, one.box) > 0.99
             }
         }
     }
@@ -167,6 +169,13 @@ pub fn Scene.index(mut s: Scene) {
     if s.plan.covers.len() + s.plan.bands.len() > 0 {
         for _ in 0..s.visits.len() {
             s.paints.push([])
+        }
+        for one in s.page.moments {
+            s.moments.insert(one.visit.to_u64() << 32 | one.op.to_u64(), one)
+        }
+        for k in 1..s.page.clip_paths.len() {
+            let c = s.page.clip_paths[k]
+            s.moments.insert(c.visit.to_u64() << 32 | c.op.to_u64(), Moment { visit: c.visit, op: c.op, time: c.time, clip: k.to_u32() })
         }
         for k in 0..s.page.painted.len() {
             let one = s.page.painted[k]
@@ -707,7 +716,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
     if clip != 0 {
         // the outline of what is clipped may stay: it is not seen, but it could be the outline of what is gone
         let spoiled = for sub in subs {
-            if !sub.simple && (!(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) || s.hidden_share(p.visit, op, sub.box) > 0.99) {
+            if !sub.simple && (!(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) || s.clip_hidden(p.visit, op, sub.box)) {
                 break true
             }
             // many small ones are a drawing as well, such as a code for machines
@@ -1532,7 +1541,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 if o.kind == OPERAND_NUMBER {
                     put_as_written(o, data, mut line)
                 } else if o.kind == OPERAND_NAME && i + 1 == have {
-                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.base, s, s.areas_from(p.visit, op), mut p.names, mut line, mut drawn)
+                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.base, s, s.areas_from(p.visit, op, true), mut p.names, mut line, mut drawn)
                 } else {
                     good = false
                 }

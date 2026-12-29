@@ -15,6 +15,11 @@ pub struct Cover {
     after: u32
     over: u32
     drawn: u32
+    /// All that was painted before it, shadings too, and when its scene began.
+    time: u32
+    since: u32
+    /// The clips through which it is painted, by their place in `PageContent.clip_paths` of that scene.
+    clips: Vec<u32> = []
     /// Its pattern or its dashes can have gaps, in which something is seen.
     gaps: bool = false
     /// How many letters lie under it, whether pictures or outlines do, and whether nothing marks its place in the new file.
@@ -32,6 +37,8 @@ pub struct SceneCounts {
     letters: u32 = 0
     shapes: u32 = 0
     pictures: u32 = 0
+    /// All of them, and shadings.
+    time: u32 = 0
 }
 
 /// What was painted so far on a page, for telling what a cover hides.
@@ -40,9 +47,10 @@ pub struct PaintedSoFar {
     pictures: Vec<Box4> = []
     /// Outlines that are more than a box or a line.
     outlines: Vec<Box4> = []
-    /// The number of each of these shapes.
-    numbers: Vec<u32> = []
+    /// What was painted before each of these.
+    times: Vec<u32> = []
     shapes: u32 = 0
+    time: u32 = 0
 }
 
 /// Rows in which an outline is looked at: no higher than this, in points, and no more than so many.
@@ -254,6 +262,32 @@ pub fn stroke_outline(d: DrawnPath, wide: f64) -> DrawnPath {
     out
 }
 
+/// The box around an outline.
+@inline(never)
+priv fn box_of_path(d: DrawnPath) -> Option<Box4> {
+    let one: Option<Box4> = .None
+    for p in d.points {
+        let at = Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+        one = .Some(if one is .Some(b) { union_of(b, at) } else { at })
+    }
+    one
+}
+
+/// A clip and all around it, by their places.
+@inline(never)
+priv fn chain_of(page: PageContent, clip: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k = clip.to_u64()
+    while k > 0 && k < page.clip_paths.len() {
+        out.push(k.to_u32())
+        if page.clip_paths[k].parent.to_u64() >= k {
+            break
+        }
+        k = page.clip_paths[k].parent.to_u64()
+    }
+    out
+}
+
 /// The outlines of a clip and of all around it; none when it clips to letters, whose outlines are not known.
 @inline(never)
 pub fn clips_of(page: PageContent, clip: u32) -> Option<Vec<DrawnPath>> {
@@ -361,7 +395,7 @@ pub fn alpha_of_picture(mut doc: Document, object: u32) -> Option<Alpha> {
 @inline(never)
 pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageContent) {
     let g = page.geometry
-    let first = (r.so_far.letters.len().to_u32(), r.so_far.shapes, r.so_far.pictures.len().to_u32())
+    let first = SceneCounts { letters: r.so_far.letters.len().to_u32(), shapes: r.so_far.shapes, pictures: r.so_far.pictures.len().to_u32(), time: r.so_far.time }
     for i in 0..page.chars.len() {
         let c = page.chars[i]
         r.so_far.letters.push(if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom } })
@@ -370,9 +404,20 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         let s = page.shapes[k]
         if s.kind == SHAPE_CURVE && s.count > 4 {
             r.so_far.outlines.push(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
-            r.so_far.numbers.push(first.1 + k.to_u32())
+            r.so_far.times.push(first.time + (if k < page.painted.len() { page.painted[k].time } else { 0 }))
         }
     }
+    // letters that are filled with a shading are often a clip
+    for one in page.sheens {
+        for k in chain_of(page, one.clip) {
+            let c = page.clip_paths[k.to_u64()]
+            if !c.letters && c.outline.points.len() > 5 && box_of_path(c.outline) is .Some(b) {
+                r.so_far.outlines.push(b)
+                r.so_far.times.push(first.time + one.time)
+            }
+        }
+    }
+    r.so_far.time += page.time()
     r.so_far.shapes += page.shapes.len().to_u32()
     for d in page.drawn {
         r.so_far.pictures.push(d.seen)
@@ -382,14 +427,14 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         if !c.all {
             parts.push(if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() })
         }
-        r.add_cover(mut doc, page, parts, c.clip, c.gaps, (first.0 + c.after, first.1 + c.over, first.2 + c.drawn))
+        r.add_cover(mut doc, page, parts, c.clip, c.gaps, SceneCounts { letters: first.letters + c.after, shapes: first.shapes + c.over, pictures: first.pictures + c.drawn, time: first.time + c.time }, first.time)
     }
     for k in 0..page.drawn.len() {
         let d = page.drawn[k]
         if !d.hides || d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER {
             continue
         }
-        let order = (first.0 + d.after, first.1 + d.over, first.2 + k.to_u32())
+        let order = SceneCounts { letters: first.letters + d.after, shapes: first.shapes + d.over, pictures: first.pictures + k.to_u32(), time: first.time + d.time }
         if !r.hides_any(mut doc, d.seen, order) {
             continue
         }
@@ -406,7 +451,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         }
         if outline.starts.len() > 0 {
             let known = r.covers.len()
-            r.add_cover(mut doc, page, [outline], d.clip, false, order)
+            r.add_cover(mut doc, page, [outline], d.clip, false, order, first.time)
             for i in known..r.covers.len() {
                 let a = r.covers[i].around
                 r.covers[i].scan = (a.x1 - a.x0) * (a.y1 - a.y0) > 0.5 * g.width * g.height
@@ -418,15 +463,15 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         let c = page.chars[i]
         let text = char_text(page, i)
         if c.shade & CHAR_UNSEEN == 0 && (same_bytes(text, "█") || same_bytes(text, "■")) {
-            r.add_cover(mut doc, page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, (first.0 + i.to_u32(), first.1, first.2))
+            r.add_cover(mut doc, page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, SceneCounts { letters: first.letters + i.to_u32(), shapes: first.shapes, pictures: first.pictures, time: first.time }, first.time)
         }
     }
 }
 
 /// Whether anything that was painted before lies in a box: a quick look, before its outline is worked out.
 @inline(never)
-priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: (u32, u32, u32)) -> bool {
-    let n = std.num.min(order.0.to_u64(), r.so_far.letters.len())
+priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: SceneCounts) -> bool {
+    let n = std.num.min(order.letters.to_u64(), r.so_far.letters.len())
     if !doc.spend(n / 16 + 1) {
         return true
     }
@@ -436,13 +481,13 @@ priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: (u3
             return true
         }
     }
-    for i in 0..std.num.min(order.2.to_u64(), r.so_far.pictures.len()) {
+    for i in 0..std.num.min(order.pictures.to_u64(), r.so_far.pictures.len()) {
         if overlaps(r.so_far.pictures[i], box) {
             return true
         }
     }
     for i in 0..r.so_far.outlines.len() {
-        if r.so_far.numbers[i] < order.1 && overlaps(r.so_far.outlines[i], box) {
+        if r.so_far.times[i] < order.time && overlaps(r.so_far.outlines[i], box) {
             return true
         }
     }
@@ -451,15 +496,10 @@ priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: (u3
 
 /// Adds one cover, when something lies under it.
 @inline(never)
-pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, gaps: bool, order: (u32, u32, u32)) {
+pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, gaps: bool, order: SceneCounts, since: u32) {
     let quick: Option<Box4> = .None
     for d in parts {
-        let one: Option<Box4> = .None
-        for p in d.points {
-            let at = Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
-            one = .Some(if one is .Some(b) { union_of(b, at) } else { at })
-        }
-        quick = one
+        quick = box_of_path(d)
     }
     if parts.len() > 0 && !(quick is .Some(b) && r.hides_any(mut doc, b, order)) {
         return
@@ -486,15 +526,15 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
     for b in boxes {
         all = union_of(all, b)
     }
-    let cover = Cover { page: r.page, boxes, around: all, after: order.0, over: order.1, drawn: order.2, gaps }
-    for i in 0..std.num.min(order.0.to_u64(), r.so_far.letters.len()) {
+    let cover = Cover { page: r.page, boxes, around: all, after: order.letters, over: order.shapes, drawn: order.pictures, time: order.time, since, clips: chain_of(page, clip), gaps }
+    for i in 0..std.num.min(order.letters.to_u64(), r.so_far.letters.len()) {
         cover.letters += if cover.hides(r.so_far.letters[i]) { 1 } else { 0 }
     }
-    for i in 0..std.num.min(order.2.to_u64(), r.so_far.pictures.len()) {
+    for i in 0..std.num.min(order.pictures.to_u64(), r.so_far.pictures.len()) {
         cover.pictures = cover.pictures || cover.lies_on(r.so_far.pictures[i])
     }
     for i in 0..r.so_far.outlines.len() {
-        cover.outlines = cover.outlines || r.so_far.numbers[i] < order.1 && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE
+        cover.outlines = cover.outlines || r.so_far.times[i] < order.time && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE
     }
     if cover.letters > 0 || cover.pictures || cover.outlines {
         r.covers.push(cover)
@@ -552,8 +592,14 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
         own.after = c.after - std.num.min(before.letters, c.after)
         own.over = c.over - std.num.min(before.shapes, c.over)
         own.drawn = c.drawn - std.num.min(before.pictures, c.drawn)
-        if own.after + own.over + own.drawn == 0 {
+        if own.after + own.over + own.drawn == 0 && c.time <= before.time {
             continue
+        }
+        // one of a later scene, such as an annotation, lies over all of this one
+        own.time = c.time - std.num.min(before.time, c.time)
+        if c.since != before.time {
+            own.time = 0xffffffff
+            own.clips = []
         }
         if s.plan.deeds.len() == 0 {
             s.plan.deeds = Vec.filled(s.page.chars.len(), DEED_KEEP)
@@ -597,14 +643,45 @@ pub fn Scene.shape_from(s: Scene, visit: u32, op: u32) -> u32 {
     if low < list.len() { list[low].1 } else { 0 }
 }
 
-/// The boxes of what an area or a later cover takes from a pattern or a mask that is chosen here.
+/// How much of a box the covers hide that came after a moment: the most that one of them does.
 @inline(never)
-pub fn Scene.areas_from(s: Scene, visit: u32, op: u32) -> Vec<Box4> {
+pub fn Scene.share_since(s: Scene, m: Moment, box: Box4) -> f64 {
+    let most: f64 = 0.0
+    for c in s.plan.covers {
+        if c.time >= m.time {
+            most = std.f64.max(most, c.share_of(box))
+        }
+    }
+    most
+}
+
+/// Whether what is clipped by an outline lies under a cover that is not painted through it.
+@inline(never)
+pub fn Scene.clip_hidden(s: Scene, visit: u32, op: u32, box: Box4) -> bool {
+    if s.plan.covers.len() == 0 {
+        return false
+    }
+    let .Some(m) = s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) else {
+        // a clip that was not kept
+        return s.share_since(Moment { visit, op, time: 0 }, box) > 0.99
+    }
+    for c in s.plan.covers {
+        if c.time >= m.time && !c.clips.contains(m.clip) && c.share_of(box) > 0.99 {
+            return true
+        }
+    }
+    false
+}
+
+/// The boxes of what an area or a later cover takes from a pattern or a mask that is chosen here. What is `painted` with it first is no
+/// cover of it.
+@inline(never)
+pub fn Scene.areas_from(s: Scene, visit: u32, op: u32, painted: bool) -> Vec<Box4> {
     let out = s.plan.areas.clone()
     if s.plan.covers.len() > 0 {
-        let order = s.shape_from(visit, op)
+        let from = if s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) is .Some(m) { m.time } else { 0 }
         for c in s.plan.covers {
-            if c.over > order {
+            if if painted { c.time > from } else { c.time >= from } {
                 for b in c.boxes {
                     out.push(b)
                 }
@@ -617,7 +694,7 @@ pub fn Scene.areas_from(s: Scene, visit: u32, op: u32) -> Vec<Box4> {
 /// The same for a mask, with a margin around each text that goes: a shadow is often a mask that has the text once more, as a picture.
 @inline(never)
 pub fn Scene.areas_of_mask(s: Scene, visit: u32, op: u32) -> Vec<Box4> {
-    let out = s.areas_from(visit, op)
+    let out = s.areas_from(visit, op, false)
     out.append_copy(s.shadows)
     out
 }
@@ -718,7 +795,7 @@ pub fn Redactor.cover_of_note(mut r: Redactor, mut doc: Document, note: u32, kin
     if flags & 2 != 0 || flags & 32 != 0 {
         return
     }
-    let order = (r.so_far.letters.len().to_u32(), r.so_far.shapes, r.so_far.pictures.len().to_u32())
+    let order = SceneCounts { letters: r.so_far.letters.len().to_u32(), shapes: r.so_far.shapes, pictures: r.so_far.pictures.len().to_u32(), time: r.so_far.time }
     let none = PageContent.empty(g)
     let proposes = same_bytes(kind, "Redact")
     let normal = doc.get(doc.get(note, "AP"), "N")
@@ -789,7 +866,7 @@ pub fn Redactor.cover_of_note(mut r: Redactor, mut doc: Document, note: u32, kin
         return
     }
     let before = r.covers.len()
-    r.add_cover(mut doc, none, [outline], 0, false, order)
+    r.add_cover(mut doc, none, [outline], 0, false, order, order.time)
     for k in before..r.covers.len() {
         r.covers[k].unmarked = proposes
     }

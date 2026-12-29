@@ -169,8 +169,10 @@ pub struct PageContent {
     cids: Vec<u32> = []
     /// For each character which string it was shown with, counted.
     shows: Vec<u32> = []
-    /// Where `sh` paints: visit, operator, and what clipping leaves.
-    sheens: Vec<(u32, u32, Box4)> = []
+    /// Where `sh` paints.
+    sheens: Vec<Sheen> = []
+    /// Where a clip, a mask, a pattern or a shading comes into the order of painting.
+    moments: Vec<Moment> = []
     /// Its pictures, those that nobody sees too, and for each of `shapes` what it is painted over.
     drawn: Vec<ShownPicture> = []
     painted: Vec<Painted> = []
@@ -202,6 +204,25 @@ pub struct DrawnPath {
     even: bool = false
 }
 
+/// A shading that is painted by itself: visit, operator, what clipping leaves, its clip and its time.
+@derive(Copy)
+pub struct Sheen {
+    visit: u32
+    op: u32
+    box: Box4
+    clip: u32
+    time: u32
+}
+
+/// How much was painted when an operator came: letters, shapes, pictures and shadings together. `clip` is the clip that it set.
+@derive(Copy)
+pub struct Moment {
+    visit: u32
+    op: u32
+    time: u32
+    clip: u32 = 0
+}
+
 /// Something opaque, as `Document.says` keeps it: what it is painted over, as counts of the characters, shapes and pictures before it.
 pub struct Covering {
     outline: DrawnPath
@@ -215,10 +236,16 @@ pub struct Covering {
     after: u32
     over: u32
     drawn: u32
+    /// All that was painted before it, shadings too.
+    time: u32
 }
 
 pub struct ClipPath {
     parent: u32
+    /// The operator that set it, and what was painted by then.
+    visit: u32 = 0
+    op: u32 = 0
+    time: u32 = 0
     outline: DrawnPath
     /// It clips to letters: only the box around them is known.
     letters: bool = false
@@ -491,6 +518,7 @@ pub struct Interpreter {
     clip_paths: Vec<ClipPath> = [ClipPath { parent: 0, outline: DrawnPath {} }]
     even: bool = false
     clip_even: bool = false
+    clip_time: u32 = 0
     /// Control points outside the box around the ends of their curve, with the place of that end in the path.
     bends: Vec<(u32, Point)> = []
     text_clips: bool = false
@@ -1071,7 +1099,7 @@ priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut pag
     for stroke in [false, true] {
         let painted = mode & (if stroke { PAINT_STROKE } else { PAINT_FILL }) != 0
         if painted && !it.is_faint() && it.state.hides(stroke) && (if stroke { wide >= LEAST_COVER } else { large }) {
-            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32() })
+            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32() })
         }
     }
 }
@@ -1110,6 +1138,12 @@ priv fn Interpreter.note_bulges(it: Interpreter, m: Matrix, mut page: PageConten
 const MOST_BULGES: u64 = 100_000
 /// Most of the areas of one page that are kept apart.
 const MOST_WASHES: u64 = 4_000
+
+/// How much was painted so far, with shadings when `Document.says` is set.
+@inline
+pub fn PageContent.time(page: PageContent) -> u32 {
+    (page.chars.len() + page.shapes.len() + page.drawn.len() + page.sheens.len()).to_u32()
+}
 
 /// Notes an area painted with what is not looked into; past a number of them they are taken together.
 pub fn PageContent.wash(mut page: PageContent, area: Box4) {
@@ -1151,6 +1185,7 @@ priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resourc
     if !it.says || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
         return
     }
+    page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
     let name = it.operands[n - 1]
     let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
     let broken = doc.broken_hits
@@ -1171,12 +1206,12 @@ priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
         let box = page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1)
         page.wash(box)
         if it.says {
-            page.sheens.push((it.visit, it.op, box))
+            page.sheens.push(Sheen { visit: it.visit, op: it.op, box, clip: it.state.clip, time: page.time() })
             if it.state.mask != 0 {
                 page.see_through(it.state.mask, box)
             }
             if it.state.hides(false) && !it.is_faint() {
-                page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32() })
+                page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - 1 })
             }
         }
     }
@@ -1221,7 +1256,7 @@ priv fn Interpreter.narrow_clip(mut it: Interpreter) {
     }
     let box = Box4 { x0: std.f64.max(x0, old.x0), y0: std.f64.max(y0, old.y0), x1: std.f64.min(x1, old.x1), y1: std.f64.min(y1, old.y1) }
     if it.says {
-        it.clip_paths.push(ClipPath { parent: it.state.clip, outline: it.outline(it.geometry, it.clip_even) })
+        it.clip_paths.push(ClipPath { parent: it.state.clip, visit: it.visit, op: it.op, time: it.clip_time, outline: it.outline(it.geometry, it.clip_even) })
     }
     it.state.clip = it.clips.len().to_u32()
     it.clips.push(box)
@@ -1353,7 +1388,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     let width = (it.state.line_width * std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))).to_f32()
     page.shapes.push(Shape { kind, paint, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
     if it.says {
-        page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted, visit: it.visit, op: it.op, clip: it.state.clip })
+        page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted, visit: it.visit, op: it.op, clip: it.state.clip, time: page.time() - 1 })
     }
 }
 
@@ -1361,7 +1396,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
         if it.says {
-            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer })
+            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer, time: page.time() })
         }
         return
     }
@@ -1382,7 +1417,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides(false), sheer })
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides(false), sheer, time: page.time() })
     }
     if it.says && it.state.mask != 0 {
         page.see_through(it.state.mask, g.output(left, low, right, high))
@@ -2449,6 +2484,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.clear_path()
             } else if c == 'W' {
                 it.clip_next = true
+                it.clip_time = page.time()
             } else if c == 'q' {
                 if it.states.len() >= MAX_SAVED_STATES {
                     page.limit = true
@@ -2648,6 +2684,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 it.paint(PAINT_FILL | PAINT_STROKE, mut page, doc.limits.shapes)
             } else if c == 'W' && second == '*' {
                 it.clip_next = true
+                it.clip_time = page.time()
                 it.clip_even = true
             } else if c == 'E' && second == 'T' {
                 it.in_text = false
@@ -2955,6 +2992,7 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
         it.state.line_width = std.f64.abs(width)
     }
     if it.says {
+        page.moments.push(Moment { visit: it.visit, op: it.op, time: page.time() })
         let group = doc.get(doc.get(dict, "SMask"), "G")
         if doc.objs.kind(group) == .Stream {
             it.state.mask = page.note_aside(AsideUse { object: group, resources, matrix: it.state.ctm, pattern: false })
