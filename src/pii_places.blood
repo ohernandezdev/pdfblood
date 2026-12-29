@@ -250,6 +250,36 @@ priv fn PiiSheet.city_start(s: PiiSheet, state: u64) -> u64 {
     k
 }
 
+/// Where a street before its city begins, whatever its kind is called: "3272 Copperfield Trace, Kenosha, WI 53159". A number of a
+/// house, and then nothing but words with capitals and numbers up to the city.
+priv fn PiiSheet.street_before(s: PiiSheet, x: PiiLexicon, city: u64) -> u64 {
+    // what stands before the city ends with a comma or with its line
+    if city < 2 || s.gap(city - 1) == 2 {
+        return city
+    }
+    let sign = s.t.byte_at(s.tok(city - 1).to.to_u64())
+    if sign != ',' && sign != '\n' {
+        return city
+    }
+    let best = city
+    let words: u64 = 0
+    let k = city
+    while k > 0 && city - k < 8 {
+        let w = s.tok(k - 1)
+        if k < city && s.gap(k - 1) != 0 || w.form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 && s.t.byte_at(w.from.to_u64()) != '#' || is_one_of(w.hash, FIRM_WORDS) || s.begins_label(k - 1) && w.form & TOKEN_DIGITS == 0 && !x.has(T_STATE, w.hash) && s.t.byte_at(w.from.to_u64()) != '#' {
+            break
+        }
+        k -= 1
+        let long = w.to - w.from
+        // the first number of the line, or after a word that is none of the street
+        if w.form & TOKEN_DIGITS != 0 && is_digit(s.t.byte_at(w.from.to_u64())) && long <= 6 && words > 0 && s.t.clear_before(w.from.to_u64()) && (k == 0 || s.tok(k - 1).form & TOKEN_CAPITAL == 0 || s.gap(k - 1) != 0 || s.t.byte_at(s.tok(k - 1).to.to_u64()) != ' ' || !x.has(T_STREET, s.tok(k - 1).hash)) {
+            best = k
+        }
+        words += if w.form & TOKEN_CAPITAL != 0 && long > 1 { 1 } else { 0 }
+    }
+    best
+}
+
 /// Finds all addresses by their form.
 pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let n = s.own
@@ -270,7 +300,7 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             // P.O. Box 12, Post Office Box 12
             let back = if k >= 2 && s.tok(k - 1).hash == word_hash("o") && s.tok(k - 2).hash == word_hash("p") || k >= 2 && s.tok(k - 1).hash == word_hash("office") && s.tok(k - 2).hash == word_hash("post") { k - 2 } else if k >= 1 && s.tok(k - 1).hash == word_hash("po") { k - 1 } else { k }
             if back < k {
-                end = .Some(k + 1)
+                end = .Some(s.unit(k + 1))
                 from = s.tok(back).from.to_u64()
             }
         }
@@ -299,7 +329,8 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             }
             if back < k {
                 let start = s.city_start(back)
-                add_hit(mut hits, PiiHit { from: s.tok(start).from, to: s.tok(last).to, kind: PII_ADDRESS, sure: if start < back { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_FORM, phrase: NO_PHRASE })
+                let street = if start < back { s.street_before(x, start) } else { start }
+                add_hit(mut hits, PiiHit { from: s.tok(street).from, to: s.tok(last).to, kind: PII_ADDRESS, sure: if start < back { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_FORM, phrase: NO_PHRASE })
                 k = last + 1
                 continue
             }
