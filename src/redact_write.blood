@@ -762,30 +762,42 @@ pub fn Redactor.clean_text(mut r: Redactor, given: str) -> str {
 /// then nobody can tell what the drawing showed.
 @inline(never)
 pub fn Redactor.without_pieces(mut r: Redactor, text: str, pieces: Vec<TextPiece>, whole: bool) -> str {
-    let out = text.clone()
+    // a long value can have lost the same texts a hundred times: each is looked for once, and all in one go
+    let w = Wanted {}
+    let known: Map<str, bool> = []
     for p in pieces {
-        let w = Wanted {}
-        if !w.add(std.bytes.of_str(p.text).view_of(), p.label, 0) {
-            if p.text.len() == 0 && whole {
-                r.left.texts += 1
-                return p.label.clone()
-            }
+        if known.contains(p.text) {
             continue
         }
-        w.texts[0].anywhere = true
-        if w.cleaned(text) is .None {
-            if whole {
-                r.left.texts += 1
-                return p.label.clone()
-            }
-            continue
-        }
-        if w.cleaned(out) is .Some(new) {
+        known.insert(p.text.clone(), true)
+        if w.add(std.bytes.of_str(p.text).view_of(), p.label, 0) {
+            let last = w.texts.len() - 1
+            w.texts[last].anywhere = true
+        } else if p.text.len() == 0 && whole {
             r.left.texts += 1
-            out = new
+            return p.label.clone()
         }
     }
-    out
+    if w.texts.len() == 0 {
+        return text.clone()
+    }
+    if whole {
+        let l = Letters {}
+        l.add(std.bytes.of_str(text).view_of(), 0)
+        let found: Vec<bool> = Vec.filled(w.texts.len(), false)
+        w.each(l) { _from, _to, which => found[which] = true }
+        for k in 0..found.len() {
+            if !found[k] {
+                r.left.texts += 1
+                return w.texts[k].label.clone()
+            }
+        }
+    }
+    if w.cleaned(text) is .Some(new) {
+        r.left.texts += 1
+        return new
+    }
+    text.clone()
 }
 
 /// `/ActualText` in the properties of marked content, in place or by name.

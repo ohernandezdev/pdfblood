@@ -782,12 +782,21 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
     let l = Letters {}
     let single: Vec<u32> = []
     let copies: Vec<(u32, u32)> = []
+    // for each character whether there are any of it
+    let copied: Vec<bool> = []
     for which in 0u64..orders.lists.len() + 1 {
         if which < orders.lists.len() {
             order_letters(page, orders.lists[which], mut l)
         } else {
             // across the page once more, without what is drawn a second time
             single = without_copies(page, orders.lists[1], mut copies)
+            if copies.len() > 0 {
+                copied = Vec.filled(page.chars.len(), false)
+                for pair in copies {
+                    let (one, _) = pair
+                    copied[one.to_u64()] = true
+                }
+            }
             if single.len() == orders.lists[1].len() {
                 break
             }
@@ -797,19 +806,28 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
             // the signs between its letters go as well
             let order = if which < orders.lists.len() { orders.lists[which] } else { single }
             let (a, b) = w.texts[text].with_signs(page, order, l.owners[from].to_u64(), l.owners[to - w.texts[text].keep - 1].to_u64() + 1, l.codes[from] >= '0' && l.codes[from] <= '9')
+            // the copies of its letters go too, when it is the text that was drawn again and not a letter of another
+            // line that happens to lie there
+            let letters: u64 = 0
+            let doubled: u64 = 0
             for k in a..b {
                 if order[k] < MARK_PIECE {
                     out[order[k].to_u64()] = text.to_u32() + 1
+                    if copied.len() > 0 && !is_blank(char_text(page, order[k].to_u64())) {
+                        letters += 1
+                        doubled += if copied[order[k].to_u64()] { 1 } else { 0 }
+                    }
+                }
+            }
+            if doubled > 0 && doubled * 4 >= letters * 3 {
+                for pair in copies {
+                    let (one, other) = pair
+                    if out[one.to_u64()] == text.to_u32() + 1 {
+                        out[other.to_u64()] = text.to_u32() + 1
+                    }
                 }
             }
         }
-    }
-    // a letter that goes takes those with it that are drawn over it
-    for pair in copies {
-        let (one, other) = pair
-        let which = std.num.max(out[one.to_u64()], out[other.to_u64()])
-        out[one.to_u64()] = which
-        out[other.to_u64()] = which
     }
     out
 }

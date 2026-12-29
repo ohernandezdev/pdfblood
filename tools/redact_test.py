@@ -741,6 +741,21 @@ def test_copies():
             check(f"copies, {times}, {order}: only the rest stays", left == ["x"] * times, left)
 
 
+def test_crowded_field():
+    """A long value whose lines are drawn over each other: letters of other lines that lie over those of the name are no copies of it, and the rest of the value stays as it was."""
+    name, line = A[0], "the last letter that reached the town of Dayton was not read"
+    value = f"{name} wrote {line}. " * 12
+    m = page_doc("", more="/Annots[{field}]", catalog="/AcroForm<</Fields[{field}]/DR<</Font<</H {helv}>>>>/DA(/H 9 Tf 0 g)>>")
+    m.add("field", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(notes)/Ff 4096/Rect[72 600 540 640]/P {{page}}/V({value})/DA(/H 9 Tf 0 g)/AP<</N {{look}}>>>>")
+    look = "/Tx BMC q BT /H 9 Tf 2 30 Td " + " ".join(f"({name} wrote {line}. ) Tj {0.4 * (i % 3):.1f} -0.8 Td" for i in range(12)) + " ET Q EMC"
+    m.add("look", "<</Type/XObject/Subtype/Form/BBox[0 0 468 40]/Resources<</Font<</H {helv}>>>>>>", look.encode())
+    m.write("crowded.pdf")
+    redact("crowded field", "crowded.pdf", "crowded.out.pdf", "--text", name)
+    out = json.loads(run("form", "crowded.out.pdf", "--json").stdout)
+    said = json.dumps(out)
+    check("crowded field: the rest of the value stays", said.count(line) >= 12, said[:400])
+
+
 def test_overprint():
     """A text that is too long for its cell and goes on under the next one: each is a line of its own."""
     page_doc(f"BT /H 10 Tf 40 700 Td (Ackermann XXXXXXXXXXXXXXXXXXXXXXXXXXXX) Tj ET\nBT /H 10 Tf 150 700 Td (No. ) Tj ET\nBT /H 10 Tf 170 700 Td ({A[1]}) Tj ET\nBT /H 10 Tf 330 700 Td (55.55) Tj ET\n").write("over.pdf")
