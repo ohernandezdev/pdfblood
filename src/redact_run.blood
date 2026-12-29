@@ -74,6 +74,9 @@ priv fn Redactor.check_work(mut r: Redactor, doc: Document) {
     if r.problem is .None && doc.work_left == 0 {
         r.problem = .Some(PdfError.new(.LimitExceeded, "this file takes more work than is spent on it, so nobody can say what is in the rest"))
     }
+    if r.problem is .None && r.covering.cut && r.under_boxes {
+        r.problem = .Some(PdfError.new(.LimitExceeded, "so many things lie over each other in this file that nobody can say what is under them"))
+    }
 }
 
 @inline(never)
@@ -263,6 +266,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     doc.work_left = work
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
     let maker = Redactor.new(wanted.clone(), look, removal.strings)
+    maker.under_boxes = what.under_boxes
     maker.tags = tag_texts(mut doc)
     let store = FontStore.new()
     let outcomes: Vec<PageOutcome> = []
@@ -278,16 +282,19 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
         }
         maker = Redactor.new(wanted.clone(), look, removal.strings)
+        maker.under_boxes = what.under_boxes
         maker.tags = tag_texts(mut doc)
         store = FontStore.new()
         outcomes.clear()
         maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
     }
+    maker.check_work(doc)
     let hidden = maker.covers.clone()
     if what.under_boxes && maker.problem is .None && hidden.len() > 0 {
         // what is opaque and where it lies is known when the pages were read: once more, without what is under it
         removal.covers = hidden.clone()
         maker = Redactor.new(wanted.clone(), look, removal.strings)
+        maker.under_boxes = what.under_boxes
         maker.laid = hidden.clone()
         maker.tags = tag_texts(mut doc)
         store = FontStore.new()
@@ -517,6 +524,9 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
             r.tell("warning", "", "drawings that something opaque hides in part stayed whole on ${page_words(m.reaching_on.view_of())}: --area takes them out")
         }
         return
+    }
+    if m.covering.cut {
+        r.tell("warning", "", "so many things lie over each other that not all of them were looked at: text or pictures can lie under others")
     }
     if scans.len() > 0 {
         r.tell("note", "", "text lies under a picture that fills ${page_words(scans.view_of())}, as programs that recognise scans put it there; --under-boxes takes it out")

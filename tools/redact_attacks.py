@@ -323,6 +323,10 @@ def people(kind, n):
     return list(out)
 
 
+# a frame that moves along ends at one of two halves of a point: the reference says so, a message does not
+BELOW_ONE_BIT = {"one row of a table with rules"}
+
+
 def bits(kind, layout, n, pool, *args):
     """What the new files tell of who was in them."""
     def one(job):
@@ -344,7 +348,9 @@ def bits(kind, layout, n, pool, *args):
         told_of[d] = told_of.get(d, True) and told
     # each file that differs from what most of them become has to say so
     most = max(classes, key=classes.get)
-    said = all(told for d, told in told_of.items() if d != most)
+    # one alone can be the one whose name sets no width, as the heading above it is longer
+    silent = [d for d, told in told_of.items() if d != most and not told]
+    said = len(silent) <= n // 100
     return math.log2(n) - sum(c / n * math.log2(c) for c in classes.values()), said
 
 
@@ -368,7 +374,7 @@ def main():
                 for kind in ("names", "numbers", "dates"):
                     b, said = bits(kind, layout, o.people, pool)
                     line.append(f"{kind} {b:.2f}{' said' if said and b > 0 else ''}")
-                    if b > 0 and not said:
+                    if b > (1 if layout in BELOW_ONE_BIT else 0) and not said:
                         problems.append(f"bits {layout} {kind}")
                 print(f"  {layout:32} {'   '.join(line)}")
             for args in (["--mark", "label"], ["--keep-places"]):

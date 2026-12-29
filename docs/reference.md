@@ -701,6 +701,7 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 
 - Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
 - Text drawn as shapes, without letters, is not known as text. `--area` removes it.
+- A page with thousands of things that lie over each other is looked at up to a limit. With `--under-boxes` such a file is refused; without it a warning says that not everything was looked at.
 - Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
 - When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.

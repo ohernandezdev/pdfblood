@@ -74,7 +74,21 @@ pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_pag
             continue
         }
         let list = r.shown.remove(d.object) ?? []
-        if d.matrix.inverse() is .Some(back) && !empty {
+        let boxes = r.hiding.len()
+        for c in covers {
+            if c.drawn > r.before.pictures + k.to_u32() && overlaps(c.around, seen) {
+                boxes += c.boxes.len()
+            }
+        }
+        // of very many a picture of them says enough
+        let level = std.f64.abs(d.matrix.b) + std.f64.abs(d.matrix.c) < 0.000001 || std.f64.abs(d.matrix.a) + std.f64.abs(d.matrix.d) < 0.000001
+        let many = boxes > MANY_COVERS && level
+        boxes = if many { MANY_COVERS } else { boxes }
+        if !empty && !r.covering.has(3 * (320 + 2 * boxes) * (corners_of(s.page, d.clip) + 8) + (320 + 2 * boxes) * boxes) {
+            // all of it may be seen
+            r.pictures_untrimmed += 1
+            list = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+        } else if d.matrix.inverse() is .Some(back) && !empty {
             // by the outlines that clip it, brought to the unit square of the picture
             let parts: Vec<DrawnPath> = [path_of_box(Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }), in_unit(path_of_box(seen), back, g)]
             for c in clips_of(s.page, d.clip) ?? [] {
@@ -86,13 +100,19 @@ pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_pag
                 minus.push(in_unit(path_of_box(b), back, g))
             }
             for c in covers {
-                if c.drawn > r.before.pictures + k.to_u32() {
+                if c.drawn > r.before.pictures + k.to_u32() && overlaps(c.around, seen) {
                     for b in c.boxes {
                         minus.push(in_unit(path_of_box(b), back, g))
                     }
                 }
             }
-            for one in boxes_left(parts, minus, 1.0 / 256.0, 256.0, 0.0001) {
+            let spent: u64 = 0
+            if many {
+                minus = as_one_grid(minus, mut spent)
+            }
+            let seen_boxes = boxes_left(parts, minus, 1.0 / 256.0, 256.0, 0.0001, mut spent)
+            let _ = r.covering.take(spent)
+            for one in seen_boxes {
                 let known = for b in list {
                     if box_holds(grown_box(b, 0.001), one) {
                         break true
@@ -115,6 +135,63 @@ pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_pag
     if on_page || r.around is .Some(_) && r.depth == 0 && !r.muted {
         r.find_covers(mut doc, s.page)
     }
+}
+
+const MANY_COVERS: u64 = 400
+const GRID: u64 = 1024
+
+/// Level boxes of the unit square by the cells of a grid whose middle is in one of them, as fewer boxes.
+@inline(never)
+priv fn as_one_grid(list: Vec<DrawnPath>, mut steps: u64) -> Vec<DrawnPath> {
+    let cells: Vec<u8> = Vec.zeroed_u8(GRID * GRID)
+    for d in list {
+        let .Some(b) = box_of_path(d) else { continue }
+        let side = GRID.to_f64()
+        let x0 = std.f64.clamp(std.f64.ceil(b.x0 * side - 0.5), 0.0, side).to_u64()
+        let x1 = std.f64.clamp(std.f64.ceil(b.x1 * side - 0.5), 0.0, side).to_u64()
+        let y0 = std.f64.clamp(std.f64.ceil(b.y0 * side - 0.5), 0.0, side).to_u64()
+        let y1 = std.f64.clamp(std.f64.ceil(b.y1 * side - 0.5), 0.0, side).to_u64()
+        for y in y0..std.num.max(y1, y0) {
+            for x in x0..std.num.max(x1, x0) {
+                cells[y * GRID + x] = 1
+            }
+        }
+        steps += (std.num.max(x1, x0) - x0) * (std.num.max(y1, y0) - y0)
+    }
+    steps += GRID * GRID
+    let out: Vec<DrawnPath> = []
+    // the runs of the row above, with where each began
+    let open: Vec<(u64, u64, u64)> = []
+    for y in 0..GRID + 1 {
+        let runs: Vec<(u64, u64, u64)> = []
+        let x: u64 = 0
+        while y < GRID && x < GRID {
+            if cells[y * GRID + x] == 0 {
+                x += 1
+                continue
+            }
+            let from = x
+            while x < GRID && cells[y * GRID + x] != 0 {
+                x += 1
+            }
+            runs.push((from, x, y))
+        }
+        // both are in order
+        let k: u64 = 0
+        for o in open {
+            while k < runs.len() && runs[k].0 < o.0 {
+                k += 1
+            }
+            if k < runs.len() && runs[k].0 == o.0 && runs[k].1 == o.1 {
+                runs[k] = o
+            } else {
+                let side = GRID.to_f64()
+                out.push(path_of_box(Box4 { x0: o.0.to_f64() / side, y0: o.2.to_f64() / side, x1: o.1.to_f64() / side, y1: y.to_f64() / side }))
+            }
+        }
+        open = runs
+    }
+    out
 }
 
 /// An outline of the page in the unit square of a picture.

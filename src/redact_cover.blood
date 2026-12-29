@@ -5,6 +5,28 @@
 // outline, and with `--under-boxes` what is under it goes while the cover stays as it was drawn.
 namespace pdfblood
 
+/// What is spent on finding out what lies under what, in steps of about a nanosecond. A file can be made of so many things that lie over each
+/// other that it would never end; `cut` says that it was one.
+pub struct CoverWork {
+    left: u64 = 1_000_000_000
+    cut: bool = false
+}
+
+/// Whether so much could still be taken.
+pub fn CoverWork.has(mut w: CoverWork, n: u64) -> bool {
+    w.cut = w.cut || n > w.left
+    !w.cut
+}
+
+pub fn CoverWork.take(mut w: CoverWork, n: u64) -> bool {
+    if w.cut || n > w.left {
+        w.cut = true
+        return false
+    }
+    w.left -= n
+    true
+}
+
 /// Part of the page that something opaque hides, with counts of what was painted before it: characters, shapes and pictures of the page and, behind
 /// them, of its annotations.
 pub struct Cover {
@@ -18,8 +40,8 @@ pub struct Cover {
     /// All that was painted before it, shadings too, and when its scene began.
     time: u32
     since: u32
-    /// The clips through which it is painted, by their place in `PageContent.clip_paths` of that scene.
-    clips: Vec<u32> = []
+    /// The clip through which it is painted, by its place in `PageContent.clip_paths` of that scene.
+    clip: u32 = 0
     /// Its pattern or its dashes can have gaps, in which something is seen.
     gaps: bool = false
     /// How many letters lie under it, whether pictures or outlines do, and whether nothing marks its place in the new file.
@@ -121,8 +143,8 @@ priv fn joined_spans(list: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 }
 
 /// What lies inside all of the outlines, as boxes one under the other. A row is as wide as the outline is anywhere in it: a little more than there is.
-pub fn boxes_within(parts: Vec<DrawnPath>, row: f64, most: f64) -> Vec<Box4> {
-    boxes_left(parts, [], row, most, 0.01)
+pub fn boxes_within(parts: Vec<DrawnPath>, row: f64, most: f64, mut steps: u64) -> Vec<Box4> {
+    boxes_left(parts, [], row, most, 0.01, mut steps)
 }
 
 /// The first ranges without the second.
@@ -150,7 +172,7 @@ priv fn spans_without(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)>
 
 /// The same without what lies in any of `minus`. Rows whose ends are as `near` as that are one box.
 @inline(never)
-pub fn boxes_left(parts: Vec<DrawnPath>, minus: Vec<DrawnPath>, row: f64, most: f64, near: f64) -> Vec<Box4> {
+pub fn boxes_left(parts: Vec<DrawnPath>, minus: Vec<DrawnPath>, row: f64, most: f64, near: f64, mut steps: u64) -> Vec<Box4> {
     let out: Vec<Box4> = []
     let top = -1000000000.0f64
     let bottom = 1000000000.0f64
@@ -175,10 +197,17 @@ pub fn boxes_left(parts: Vec<DrawnPath>, minus: Vec<DrawnPath>, row: f64, most: 
     if parts.len() == 0 || bottom - top <= 0.0 || !std.f64.is_finite(bottom - top) {
         return out
     }
+    // how far down each of them reaches, as most rows meet few of them
+    let reach: Vec<(f64, f64)> = []
     for d in minus {
+        let low = 1000000000.0f64
+        let high = -1000000000.0f64
         for p in d.points {
             edges.push(p.y)
+            low = std.f64.min(low, p.y)
+            high = std.f64.max(high, p.y)
         }
+        reach.push((low, high))
     }
     edges.push(top)
     edges.push(bottom)
@@ -191,6 +220,10 @@ pub fn boxes_left(parts: Vec<DrawnPath>, minus: Vec<DrawnPath>, row: f64, most: 
         }
     }
     let ys = edges_in_order(edges)
+    for d in parts {
+        steps += 3 * ys.len() * d.points.len()
+    }
+    steps += ys.len() * minus.len()
     // the boxes that the row above ended with, to be made longer
     let open: Vec<u64> = []
     for k in 0..ys.len() - 1 {
@@ -198,14 +231,21 @@ pub fn boxes_left(parts: Vec<DrawnPath>, minus: Vec<DrawnPath>, row: f64, most: 
         if to <= top || from >= bottom || to - from < 0.0001 {
             continue
         }
+        let near_by: Vec<u64> = []
+        for i in 0..minus.len() {
+            if reach[i].0 < to && reach[i].1 > from {
+                near_by.push(i)
+                steps += 3 * minus[i].points.len()
+            }
+        }
         let all: Vec<(f64, f64)> = []
         for share in (if level { [0.5f64, 0.5, 0.5] } else { [0.02f64, 0.5, 0.98] }) {
             let now = parts[0].spans(from + share * (to - from))
             for i in 1..parts.len() {
                 now = both_spans(now, parts[i].spans(from + share * (to - from)))
             }
-            for d in minus {
-                now = spans_without(now, d.spans(from + share * (to - from)))
+            for i in near_by {
+                now = spans_without(now, minus[i].spans(from + share * (to - from)))
             }
             for s in now {
                 all.push(s)
@@ -264,7 +304,7 @@ pub fn stroke_outline(d: DrawnPath, wide: f64) -> DrawnPath {
 
 /// The box around an outline.
 @inline(never)
-priv fn box_of_path(d: DrawnPath) -> Option<Box4> {
+pub fn box_of_path(d: DrawnPath) -> Option<Box4> {
     let one: Option<Box4> = .None
     for p in d.points {
         let at = Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
@@ -273,19 +313,22 @@ priv fn box_of_path(d: DrawnPath) -> Option<Box4> {
     one
 }
 
-/// A clip and all around it, by their places.
-@inline(never)
-priv fn chain_of(page: PageContent, clip: u32) -> Vec<u32> {
-    let out: Vec<u32> = []
+/// Whether one clip is another or lies in it; `steps` counts what it took.
+priv fn is_in_clip(page: PageContent, clip: u32, outer: u32, mut steps: u64) -> bool {
     let k = clip.to_u64()
-    while k > 0 && k < page.clip_paths.len() {
-        out.push(k.to_u32())
+    while k > outer.to_u64() && k < page.clip_paths.len() {
         if page.clip_paths[k].parent.to_u64() >= k {
-            break
+            return false
         }
         k = page.clip_paths[k].parent.to_u64()
+        steps += 1
     }
-    out
+    k == outer.to_u64()
+}
+
+/// How many corners the outlines of a clip and of all around it have.
+pub fn corners_of(page: PageContent, clip: u32) -> u64 {
+    if clip.to_u64() < page.clip_paths.len() { page.clip_paths[clip.to_u64()].corners } else { 0 }
 }
 
 /// The outlines of a clip and of all around it; none when it clips to letters, whose outlines are not known.
@@ -451,12 +494,10 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
     }
     // letters that are filled with a shading are often a clip
     for one in page.sheens {
-        for k in chain_of(page, one.clip) {
-            let c = page.clip_paths[k.to_u64()]
-            if !c.letters && c.outline.points.len() > 5 && box_of_path(c.outline) is .Some(b) {
-                r.so_far.outlines.push(b)
-                r.so_far.times.push(first.time + one.time)
-            }
+        let c = page.clip_paths[std.num.min(one.clip.to_u64(), page.clip_paths.len() - 1)]
+        if !c.letters && c.outline.points.len() > 5 && r.covering.take(c.outline.points.len()) && box_of_path(c.outline) is .Some(b) {
+            r.so_far.outlines.push(b)
+            r.so_far.times.push(first.time + one.time)
         }
     }
     r.so_far.time += page.time()
@@ -469,7 +510,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         if !c.all {
             parts.push(if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() })
         }
-        r.add_cover(mut doc, page, parts, c.clip, c.gaps, SceneCounts { letters: first.letters + c.after, shapes: first.shapes + c.over, pictures: first.pictures + c.drawn, time: first.time + c.time }, first.time)
+        r.add_cover(page, parts, c.clip, c.gaps, SceneCounts { letters: first.letters + c.after, shapes: first.shapes + c.over, pictures: first.pictures + c.drawn, time: first.time + c.time }, first.time)
     }
     let stencil: u64 = 0
     for k in 0..page.drawn.len() {
@@ -484,7 +525,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
             }
         }
         let order = SceneCounts { letters: first.letters + d.after, shapes: first.shapes + d.over, pictures: first.pictures + k.to_u32(), time: first.time + d.time }
-        if !r.hides_any(mut doc, d.seen, order) {
+        if !r.hides_any(d.seen, order) {
             continue
         }
         let outline = DrawnPath {}
@@ -508,7 +549,7 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         }
         if outline.starts.len() > 0 {
             let known = r.covers.len()
-            r.add_cover(mut doc, page, [outline], d.clip, false, order, first.time)
+            r.add_cover(page, [outline], d.clip, false, order, first.time)
             for i in known..r.covers.len() {
                 let a = r.covers[i].around
                 r.covers[i].scan = (a.x1 - a.x0) * (a.y1 - a.y0) > 0.5 * g.width * g.height
@@ -520,17 +561,17 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         let c = page.chars[i]
         let text = char_text(page, i)
         if c.shade & CHAR_UNSEEN == 0 && (same_bytes(text, "█") || same_bytes(text, "■")) {
-            r.add_cover(mut doc, page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, SceneCounts { letters: first.letters + i.to_u32(), shapes: first.shapes, pictures: first.pictures, time: first.time }, first.time)
+            r.add_cover(page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, SceneCounts { letters: first.letters + i.to_u32(), shapes: first.shapes, pictures: first.pictures, time: first.time }, first.time)
         }
     }
 }
 
 /// Whether anything that was painted before lies in a box: a quick look, before its outline is worked out.
 @inline(never)
-priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: SceneCounts) -> bool {
+priv fn Redactor.hides_any(mut r: Redactor, box: Box4, order: SceneCounts) -> bool {
     let n = std.num.min(order.letters.to_u64(), r.so_far.letters.len())
-    if !doc.spend(n / 16 + 1) {
-        return true
+    if !r.covering.take(n + r.so_far.pictures.len() + r.so_far.outlines.len()) {
+        return false
     }
     for i in 0..n {
         let c = r.so_far.letters[i]
@@ -553,12 +594,21 @@ priv fn Redactor.hides_any(r: Redactor, mut doc: Document, box: Box4, order: Sce
 
 /// Adds one cover, when something lies under it.
 @inline(never)
-pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, gaps: bool, order: SceneCounts, since: u32) {
+pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<DrawnPath>, clip: u32, gaps: bool, order: SceneCounts, since: u32) {
     let quick: Option<Box4> = .None
     for d in parts {
         quick = box_of_path(d)
     }
-    if parts.len() > 0 && !(quick is .Some(b) && r.hides_any(mut doc, b, order)) {
+    if parts.len() > 0 && !(quick is .Some(b) && r.hides_any(b, order)) {
+        return
+    }
+    let own: u64 = 4
+    for d in parts {
+        own += d.points.len()
+    }
+    let high = if quick is .Some(b) { b.y1 - b.y0 } else { page.geometry.height }
+    let rows = std.f64.clamp(high / COVER_ROW, 4.0, MOST_ROWS).to_u64() + 1
+    if !r.covering.has(3 * rows * (own + corners_of(page, clip))) {
         return
     }
     let .Some(around) = clips_of(page, clip) else { return }
@@ -568,24 +618,23 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
     if parts.len() == 0 {
         parts.push(path_of_box(page.geometry.box))
     }
-    let points: u64 = 0
-    for d in parts {
-        points += d.points.len()
-    }
-    if !doc.spend(points * 8) {
-        return
-    }
-    let boxes = boxes_within(parts, COVER_ROW, MOST_ROWS)
-    if boxes.len() == 0 {
+    let spent: u64 = 0
+    let boxes = boxes_within(parts, COVER_ROW, MOST_ROWS, mut spent)
+    // they are kept, so a box counts for more than the time that it took
+    if boxes.len() == 0 || !r.covering.take(spent + 1000 * boxes.len()) {
         return
     }
     let all = boxes[0]
     for b in boxes {
         all = union_of(all, b)
     }
-    let cover = Cover { page: r.page, boxes, around: all, after: order.letters, over: order.shapes, drawn: order.pictures, time: order.time, since, clips: chain_of(page, clip), gaps }
+    let cover = Cover { page: r.page, boxes: boxes.clone(), around: all, after: order.letters, over: order.shapes, drawn: order.pictures, time: order.time, since, clip, gaps }
+    let steps: u64 = r.so_far.pictures.len() + r.so_far.outlines.len()
     for i in 0..std.num.min(order.letters.to_u64(), r.so_far.letters.len()) {
-        cover.letters += if cover.hides(r.so_far.letters[i], r.least_hidden) { 1 } else { 0 }
+        if overlaps(cover.around, r.so_far.letters[i]) {
+            steps += boxes.len()
+            cover.letters += if cover.hides(r.so_far.letters[i], r.least_hidden) { 1 } else { 0 }
+        }
     }
     for i in 0..std.num.min(order.pictures.to_u64(), r.so_far.pictures.len()) {
         cover.pictures = cover.pictures || cover.lies_on(r.so_far.pictures[i])
@@ -593,6 +642,7 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
     for i in 0..r.so_far.outlines.len() {
         cover.outlines = cover.outlines || r.so_far.times[i] < order.time && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE
     }
+    let _ = r.covering.take(steps)
     if cover.letters > 0 || cover.pictures || cover.outlines {
         r.covers.push(cover)
     }
@@ -672,7 +722,7 @@ pub fn Cover.share_of(c: Cover, given: Box4) -> f64 {
 
 /// Lays the covers of a page over a scene, whose own things follow on so many characters, shapes and pictures: letters under them go.
 @inline(never)
-pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
+pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts, mut work: CoverWork) {
     let bodies = if covers.len() > 0 { bodies_of(s.page) } else { [] }
     for c in covers {
         let own = c.clone()
@@ -686,17 +736,24 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts) {
         own.time = c.time - std.num.min(before.time, c.time)
         if c.since != before.time {
             own.time = 0xffffffff
-            own.clips = []
+            own.clip = 0
         }
         if s.plan.deeds.len() == 0 {
             s.plan.deeds = Vec.filled(s.page.chars.len(), DEED_KEEP)
             s.plan.places = Vec.filled(s.page.chars.len(), Point { x: 0.0, y: 0.0 })
             s.plan.loosened = Vec.filled(s.page.chars.len(), false)
         }
+        let steps: u64 = 0
         for i in 0..std.num.min(own.after.to_u64(), s.page.chars.len()) {
-            if own.hides(bodies[i], HIDDEN_SHARE) {
-                s.plan.deeds[i] = DEED_DROP
+            if s.plan.deeds[i] != DEED_DROP && overlaps(own.around, bodies[i]) {
+                steps += own.boxes.len()
+                if own.hides(bodies[i], HIDDEN_SHARE) {
+                    s.plan.deeds[i] = DEED_DROP
+                }
             }
+        }
+        if !work.take(steps + s.page.chars.len()) {
+            return
         }
         if own.unmarked {
             // what only proposed to redact is not in the new file: a mark says that something was there
@@ -731,40 +788,53 @@ pub fn Scene.shape_from(s: Scene, visit: u32, op: u32) -> u32 {
 
 /// How much of a box the covers hide that came after a moment: the most that one of them does.
 @inline(never)
-pub fn Scene.share_since(s: Scene, m: Moment, box: Box4) -> f64 {
+pub fn Scene.share_since(s: Scene, m: Moment, box: Box4, mut work: CoverWork) -> f64 {
     let most: f64 = 0.0
+    let steps: u64 = s.plan.covers.len()
     for c in s.plan.covers {
-        if c.time >= m.time {
+        if c.time >= m.time && overlaps(c.around, box) {
+            steps += c.boxes.len()
             most = std.f64.max(most, c.share_of(box))
+            if most > 0.999 {
+                break
+            }
         }
     }
+    let _ = work.take(steps)
     most
 }
 
 /// Whether what is clipped by an outline lies under a cover that is not painted through it.
 @inline(never)
-pub fn Scene.clip_hidden(s: Scene, visit: u32, op: u32, box: Box4) -> bool {
-    if s.plan.covers.len() == 0 {
+pub fn Scene.clip_hidden(s: Scene, visit: u32, op: u32, box: Box4, mut work: CoverWork) -> bool {
+    if s.plan.covers.len() == 0 || work.cut {
         return false
     }
     let .Some(m) = s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) else {
         // a clip that was not kept
-        return s.share_since(Moment { visit, op, time: 0 }, box) > 0.99
+        return s.share_since(Moment { visit, op, time: 0 }, box, mut work) > 0.99
     }
-    for c in s.plan.covers {
-        if c.time >= m.time && !c.clips.contains(m.clip) && c.share_of(box) > 0.99 {
-            return true
+    let steps: u64 = s.plan.covers.len()
+    let hidden = for c in s.plan.covers {
+        if c.time >= m.time && overlaps(c.around, box) {
+            steps += c.boxes.len()
+            if c.share_of(box) > 0.99 && !is_in_clip(s.page, c.clip, m.clip, mut steps) {
+                break true
+            }
         }
+    } else {
+        false
     }
-    false
+    let _ = work.take(steps)
+    hidden
 }
 
 /// The boxes of what an area or a later cover takes from a pattern or a mask that is chosen here. What is `painted` with it first is no
 /// cover of it.
 @inline(never)
-pub fn Scene.areas_from(s: Scene, visit: u32, op: u32, painted: bool) -> Vec<Box4> {
+pub fn Scene.areas_from(s: Scene, visit: u32, op: u32, painted: bool, mut work: CoverWork) -> Vec<Box4> {
     let out = s.plan.areas.clone()
-    if s.plan.covers.len() > 0 {
+    if s.plan.covers.len() > 0 && !work.cut {
         let from = if s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) is .Some(m) { m.time } else { 0 }
         for c in s.plan.covers {
             if if painted { c.time > from } else { c.time >= from } {
@@ -773,14 +843,15 @@ pub fn Scene.areas_from(s: Scene, visit: u32, op: u32, painted: bool) -> Vec<Box
                 }
             }
         }
+        let _ = work.take(s.plan.covers.len() + 4 * out.len())
     }
     out
 }
 
 /// The same for a mask, with a margin around each text that goes: a shadow is often a mask that has the text once more, as a picture.
 @inline(never)
-pub fn Scene.areas_of_mask(s: Scene, visit: u32, op: u32) -> Vec<Box4> {
-    let out = s.areas_from(visit, op, false)
+pub fn Scene.areas_of_mask(s: Scene, visit: u32, op: u32, mut work: CoverWork) -> Vec<Box4> {
+    let out = s.areas_from(visit, op, false, mut work)
     out.append_copy(s.shadows)
     out
 }
@@ -821,41 +892,44 @@ const SHADOW_MARGIN: f64 = 0.75
 
 /// How much of a box later covers hide: the most that one of them does.
 @inline(never)
-pub fn Scene.hidden_share(s: Scene, visit: u32, op: u32, box: Box4) -> f64 {
+pub fn Scene.hidden_share(s: Scene, visit: u32, op: u32, box: Box4, mut work: CoverWork) -> f64 {
     let most: f64 = 0.0
-    if s.plan.covers.len() == 0 {
+    if s.plan.covers.len() == 0 || work.cut {
         return most
     }
     let order = s.shape_from(visit, op)
+    let steps: u64 = s.plan.covers.len()
     for c in s.plan.covers {
-        if c.over > order {
+        if c.over > order && overlaps(c.around, box) {
+            steps += c.boxes.len()
             most = std.f64.max(most, c.share_of(box))
+            if most > 0.999 {
+                break
+            }
         }
     }
+    let _ = work.take(steps)
     most
 }
 
 /// The parts of a picture that later covers hide.
 @inline(never)
-pub fn Scene.hidden_holes(s: Scene, visit: u32, op: u32, m: Matrix) -> Vec<Hole> {
+pub fn Scene.hidden_holes(s: Scene, visit: u32, op: u32, m: Matrix, mut work: CoverWork) -> Vec<Hole> {
     let out: Vec<Hole> = []
-    if s.plan.covers.len() == 0 {
+    if s.plan.covers.len() == 0 || work.cut {
         return out
     }
-    let order = for k in 0..s.page.drawn.len() {
-        if s.page.drawn[k].visit == visit && s.page.drawn[k].op == op {
-            break k.to_u32()
-        }
-    } else {
-        return out
-    }
+    let order = s.pictures.lookup(visit.to_u64() << 32 | op.to_u64()) ?? return out
+    let steps: u64 = 0
     for c in s.plan.covers {
+        steps += 10 * c.boxes.len()
         if c.drawn > order {
             for h in holes_under(c.boxes, s.page.geometry, m) {
                 out.push(Hole { corners: h.corners, tight: true })
             }
         }
     }
+    let _ = work.take(steps + 1000 * out.len())
     out
 }
 
@@ -952,7 +1026,7 @@ pub fn Redactor.cover_of_note(mut r: Redactor, mut doc: Document, note: u32, kin
         return
     }
     let before = r.covers.len()
-    r.add_cover(mut doc, none, [outline], 0, false, order, order.time)
+    r.add_cover(none, [outline], 0, false, order, order.time)
     for k in before..r.covers.len() {
         r.covers[k].unmarked = proposes
     }

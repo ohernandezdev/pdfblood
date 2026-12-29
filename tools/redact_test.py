@@ -802,6 +802,24 @@ def test_clips_and_covers():
             check(f"clips: {name}, {form}", (b"130 120 l" in bytes_of("clip.out.pdf")) == bool(stays) and "Jane" not in run("text", "clip.out.pdf").stdout.decode(), r.stderr)
 
 
+def test_many_covers():
+    """More covers over one picture than are looked at one by one; and so many that it has to be said."""
+    scan_page(SCAN + "0 g " + "".join(f"{20 + 28 * x} {20 + 30 * y} 14 15 re " for x in range(20) for y in range(24)) + "f").write("many.pdf")
+    redact("many covers", "many.pdf", "many.out.pdf", "--under-boxes")
+    after = scan_of("many.out.pdf")
+    hidden = lambda x, y: (x - 20) % 28 < 14 and x < 20 + 28 * 20 and x >= 20 and (y - 20) % 30 < 15 and 20 <= y < 20 + 30 * 24
+    rest = [(x, y) for y in range(0, 792, 3) for x in range(0, 612, 2)]
+    same = lambda x, y: after[(791 - y) * 612 + x] == NOISE[(791 - y) * 612 + x]
+    check("many covers, what is seen", all(same(x, y) for x, y in rest if not hidden(x, y)), sum(not same(x, y) for x, y in rest if not hidden(x, y)))
+    under = [(x, y) for x, y in rest if hidden(x, y)]
+    check("many covers, what is not", sum(same(x, y) for x, y in under) < len(under) / 20)
+    page_doc(f"BT /H 12 Tf 72 700 Td ({A[0]}) Tj ET " + "70 690 m 90 690 l 95 700 l 90 720 l 70 720 l 65 700 l h W n " * 20000 + "/S sh " * 20000, resources="/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").write("many.pdf")
+    r = run("redact", "many.pdf", "--under-boxes", "-o", "many.no.pdf")
+    check("too many covers", r.returncode == 4 and b"so many things" in r.stderr and not (WORK / "many.no.pdf").exists(), r.stderr)
+    r = redact("too many covers, without the option", "many.pdf", "many.out.pdf", "--text", A[0])
+    check("too many covers, said", b"not all of them were looked at" in r.stderr, r.stderr)
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 
