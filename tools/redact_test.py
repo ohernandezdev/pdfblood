@@ -1105,6 +1105,20 @@ def test_halves():
     check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))
 
 
+def test_common_words():
+    """Common words of a removed text that stand somewhere by chance: small letters at the end of a line, and a word that goes on behind two blanks of other lines."""
+    lines = ["a lock of the kind that is made in one piece with the", "body of the nut.", "", "Boots are made with a spring, and with three slots for the", "threads that hold it", "", "Boots again"]
+    page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
+    redact("common words", "common.pdf", "common.out.pdf", "--text", "The Boots")
+    left = run("text", "common.out.pdf").stdout.decode()
+    check("common words", left.count("the\n") == 2 and left.count("Boots") == 2, left)
+    lines = ["Section 1103 says so.  The rest of it is on the next page.", "may, subject to the bankruptcy court's word, employ others.", "Section 330 says so.  Others do not.", "It is asked for in Bankruptcy Code 1103."]
+    page_doc("".join(f"BT /H 11 Tf 72 {700 - 14 * i} Td ({t}) Tj ET " for i, t in enumerate(lines))).write("common.pdf")
+    redact("a common beginning", "common.pdf", "common.out.pdf", "--text", "Bankruptcy Code")
+    left = run("text", "common.out.pdf").stdout.decode()
+    check("a common beginning", "bankruptcy court" in left and "Bankruptcy Code" not in left, left)
+
+
 def test_halves_of_finds():
     """A name, a number and an address that were found on the first page and that go on over its end once more."""
     page = lambda lines: "".join(f"BT /H {size} Tf {x} {y} Td ({t}) Tj ET " for x, y, size, t in lines)

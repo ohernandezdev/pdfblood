@@ -742,7 +742,7 @@ measurements say, each with the same page made again with other names:
 - 80 layouts from eight programs (Chrome, LibreOffice from HTML and from its own files, Typst, ReportLab, fpdf2, WeasyPrint and pdfblood), 32 names each: in 36 all give the same bytes, the others tell between a fifth of a bit and three of five, but for two that tell nearly all,
   and say so.
 - 4,000 lines set at random, with up to three other things such as frames, clips, rules, links, fields or leading dots beside the name, eight names each: in 84 of 100 all give the same bytes. In about one of 100 something was told and not said, half a bit or one in most, and two bits or more
-  in 11 of the 4,000, nearly all of them on pages with a line that runs up the page and a note beside it.
+  in some 15 of the 4,000, most of them on pages with a line that runs up the page and a note beside it.
 
 So a warning that a width stands in the file can be trusted, and that there is none is no proof that nothing does. Some things still tell something:
 
