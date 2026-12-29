@@ -179,6 +179,14 @@ priv fn PiiSheet.whole_value(s: PiiSheet, x: PiiLexicon, h: PiiHit, end: u64) ->
     if !numbers && !words && h.kind != PII_ADDRESS {
         return to
     }
+    // a second number of its own is read by itself
+    if numbers && end - next >= 5 && s.t.norm[to - 1] != '-' && s.t.byte_at(to) != '-' && s.t.figures(next, end).len() >= 3 {
+        return to
+    }
+    // nothing comes after a ZIP code
+    if h.kind == PII_ADDRESS && to >= 5 && s.t.figures(to - 5, to).len() == 5 && s.t.figures(h.from.to_u64(), to).len() > 5 {
+        return to
+    }
     // a number with its check digit, or of a fixed form, is whole
     if h.how & HOW_CHECK != 0 || h.kind <= PII_CARD || h.kind == PII_MEDICARE {
         return to
@@ -250,7 +258,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             continue
         }
         // "First" and "Last" are heads for names where both stand there; "Middle" alone is a size
-        if l.kind == PII_NAME && phrase_is_one_of(phrase, ["last", "first", "middle"]) && !s.has_other_part(x, i) {
+        if l.kind == PII_NAME && phrase_is_one_of(phrase, ["last", "first", "middle", "family", "given"]) && !s.has_other_part(x, i) {
             continue
         }
         // in the same cell
@@ -281,7 +289,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         if ends && !found && !reason && beside.1 is .Some(r) {
             let right = s.t.cells[r]
             // "MI" beside "First name" is the next head
-            let short = (l.kind == PII_NAME || l.kind == PII_MINOR) && right.to - right.from <= 2
+            let short = (l.kind == PII_NAME || l.kind == PII_MINOR) && (right.to - right.from <= 2 || phrase_is_one_of(phrase, ["last", "first", "middle", "family", "given"]))
             if !short && !s.begins_label(s.token_at(right.from.to_u64())) && right.u0 - cell.u1 < 330.0 {
                 found = s.read_cells(x, l, r, right.from.to_u64(), HOW_AFTER, mut hits)
                 // a head at the left of its row stands for all cells of it
@@ -310,6 +318,19 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             }
             continue
         }
+        // a caption in small letters right under its value: LAST NAME under ROE
+        if ends && s.is_first(l, cell) && s.captioned(cell) is .Some(over) {
+            if s.read_cells(x, l, over, s.t.cells[over].from.to_u64(), HOW_BEFORE, mut hits) {
+                continue
+            }
+        }
+        // "TRAVEL DOC." over "Cy", "Number" and "Valid to": the column of the number
+        if ends && s.is_first(l, cell) && l.kind <= PII_DEVICE && s.sub_head(cell) is .Some(below) {
+            let q = s.t.cells[below]
+            if s.follow_column(x, l, q.way, q.v1 - 0.3 * q.height, q.u0, q.u1, q.height, true, false, false, mut hits, mut columns) {
+                continue
+            }
+        }
         found = s.follow_column(x, l, cell.way, cell.v1 - 0.3 * cell.height, left, right, cell.height, beside.0, false, s.label_from(end) > s.label_from(cell.from.to_u64()) + 1, mut hits, mut columns)
         if !found && ends && s.is_first(l, cell) {
             s.read_over(x, l, cell, mut hits)
@@ -319,6 +340,50 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     for c in columns {
         open.push(c)
     }
+}
+
+/// The cell right over a small caption, when that is nearer than what stands under it.
+priv fn PiiSheet.captioned(mut s: PiiSheet, c: PiiCell) -> Option<u64> {
+    let .Some(i) = s.cell_over(c, 0.8 * c.height) else { return .None }
+    let o = s.t.cells[i]
+    if o.height < 1.25 * c.height || std.f32.abs(o.u0 - c.u0) > 1.5 * c.height || o.to - o.from > 80 || s.begins_label(s.token_at(o.from.to_u64())) {
+        return .None
+    }
+    let near = c.v0 - o.v1
+    if s.cell_under(c.way, c.v1 - 0.3 * c.height, c.u0, c.u1, 40.0) is .Some(k) {
+        if s.t.cells[k].v0 - c.v1 < std.f32.max(1.5 * near, 0.4 * c.height) {
+            return .None
+        }
+    }
+    .Some(i)
+}
+
+/// The head "Number" or "No." under a head for a group of columns: the nearest that has nothing else above it.
+priv fn PiiSheet.sub_head(mut s: PiiSheet, c: PiiCell) -> Option<u64> {
+    let k = s.first_row(c.v1 - 0.4 * c.height)
+    let best: Option<u64> = .None
+    let nearest: f32 = 90.0
+    let middle = 0.5 * (c.u0 + c.u1)
+    while k < s.rows.len() && s.steps > 0 {
+        s.steps -= 1
+        let i = s.rows[k].to_u64()
+        let o = s.t.cells[i]
+        k += 1
+        if o.v0 > c.v1 + 1.6 * c.height {
+            break
+        }
+        if o.way != c.way || o.v0 < c.v1 - 0.4 * c.height || o.to - o.from > 9 {
+            continue
+        }
+        let w = s.token_at(o.from.to_u64())
+        let number = w < s.tokens.len() && s.tokens[w].from < o.to && is_one_of(s.tokens[w].hash, ["number", "no", "num", "nr", "nbr", "id"]) && (w + 1 >= s.tokens.len() || s.tokens[w + 1].from >= o.to)
+        let far = std.f32.abs(0.5 * (o.u0 + o.u1) - middle)
+        if number && far < nearest {
+            nearest = far
+            best = .Some(i)
+        }
+    }
+    best
 }
 
 /// Whether another part of a name is asked for on the line of a label.
@@ -331,7 +396,7 @@ priv fn PiiSheet.has_other_part(s: PiiSheet, x: PiiLexicon, index: u64) -> bool 
             continue
         }
         let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
-        if phrase_is_one_of(phrase, ["last", "first", "surname", "last name", "first name", "family name", "given name"]) && std.f32.abs(s.t.cells[s.cell_at(l.from.to_u64())].v0 - c.v0) < 2.0 * c.height {
+        if phrase_is_one_of(phrase, ["last", "first", "family", "given", "surname", "last name", "first name", "family name", "given name"]) && std.f32.abs(s.t.cells[s.cell_at(l.from.to_u64())].v0 - c.v0) < 2.0 * c.height {
             return true
         }
     }
@@ -425,7 +490,7 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         }
         let at = s.word_under(cell, left)
         // a name that begins before the head is given from its first word
-        if at > cell.from.to_u64() && (l.kind == PII_NAME || l.kind == PII_MINOR) {
+        if at > cell.from.to_u64() && (l.kind == PII_NAME || l.kind == PII_MINOR || l.kind == PII_ADDRESS) {
             let list: Vec<PiiHit> = []
             if s.read_cell(x, l, c, cell.from.to_u64(), HOW_UNDER, false, mut list) && list[0].from.to_u64() < at && list[0].to.to_u64() > at {
                 at = cell.from.to_u64()
@@ -497,7 +562,8 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         // "N/A" and a dash are empty cells of a column
         missed += if (any || in_table && row < 8) && cell.to - cell.from <= 4 && s.t.only_figures(cell).len() == 0 { 0 } else { 1 }
         // a sentence ends the table; an empty or odd cell does not, but the first has to be right
-        if cell.to - cell.from > 60 || missed > (if row == 0 && !closing && !goes_on { 0 } else if goes_on && !any { 4 } else { 2 }) {
+        let numbers = l.kind <= PII_DEVICE && l.kind != PII_NAME && in_table && l.strength == LABEL_STRONG
+        if cell.to - cell.from > 60 || missed > (if row == 0 && !closing && !goes_on && !numbers { 0 } else if goes_on && !any { 4 } else { 2 }) {
             break
         }
     }

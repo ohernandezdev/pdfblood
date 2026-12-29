@@ -28,6 +28,8 @@ pub const HOW_KNOWN: u16 = 8192
 
 /// The page is about a person.
 pub const HOW_PERSON: u16 = 16384
+/// A word for birth or a country stands right before it, or a birth date right after it.
+pub const HOW_BORN: u16 = 32768
 
 pub const NO_PHRASE: u32 = 0xffffffff
 
@@ -58,6 +60,11 @@ pub struct PiiSheet {
     personal: bool
     /// It speaks of banks, and of doctors.
     subjects: (bool, bool)
+    /// It speaks of travelers with their papers, and of children.
+    travels: bool
+    schools: bool
+    /// It is a print of codes, each with a stroke before its value: NAM/ROE,JANE DOB/19620314.
+    codes: bool
     /// It speaks of vehicles.
     vehicles: bool
     /// It asks for a street or an address, so that a city by itself is a part of one.
@@ -99,13 +106,14 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     for l in labels {
         vins = vins || l.kind == PII_VIN
     }
-    let travels = says_one_of(tokens, ["passport", "nationality", "citizenship", "visa", "embarkation"])
+    let insured = says_one_of(tokens, ["ppo", "hmo", "epo", "copay", "copayment", "deductible", "subscriber", "subscr", "dependents", "rxbin", "payor", "enrollee", "coinsurance"])
+    let travels = says_one_of(tokens, ["docs", "apis", "passport", "passeport", "pasaporte", "ppt", "ppn", "nationality", "citizenship", "visa", "embarkation"])
     let born = false
     for l in labels {
         born = born || l.kind == PII_BIRTH
     }
     let drives = (born || says_one_of(tokens, ["driver", "drivers", "crash", "collision", "traffic", "citation", "motorist"])) && !says_one_of(tokens, ["physician", "contractor", "nurse", "nursing", "attorney", "broker", "provider", "providers", "practitioner", "npi", "dea", "rn", "pharmacist", "pharmacy", "bar", "marriage", "credential", "credentials"])
-    let schools = says_one_of(tokens, ["guardian", "guardians", "kindergarten", "elementary", "daycare", "childcare", "camp", "pediatric", "pediatrics", "preschool", "grade"])
+    let schools = says_one_of(tokens, ["guardian", "guardians", "kindergarten", "elementary", "daycare", "childcare", "camp", "pediatric", "pediatrics", "preschool", "grade", "cabin", "cabins", "camper", "campers", "youth", "juvenile", "coach"])
     for w in tokens {
         vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
     }
@@ -119,6 +127,10 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         // "License" in a list of vehicles is that of the vehicle
         if l.kind == PII_LICENSE && l.strength == LABEL_WEAK && vins {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // the certificate of an insured person
+        if insured && l.kind == PII_LICENSE && x.phrases[l.phrase.to_u64()].text.starts_with("cert") {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: LABEL_STRONG, phrase: l.phrase }
         }
         // the document of a traveler, and the license of a driver
         let text: str = x.phrases[l.phrase.to_u64()].text.clone()
@@ -136,7 +148,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_MINOR, strength: l.strength, phrase: l.phrase }
         }
         // what a policy is depends on who speaks of it
-        if l.kind == PII_ACCOUNT && subjects.1 && x.phrases[l.phrase.to_u64()].text.starts_with("policy") {
+        if l.kind == PII_ACCOUNT && (subjects.1 || insured) && x.phrases[l.phrase.to_u64()].text.starts_with("policy") {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: l.strength, phrase: l.phrase }
         }
     }
@@ -144,7 +156,23 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     while own > 0 && tokens[own - 1].from >= t.heads {
         own -= 1
     }
-    PiiSheet { t, tokens, own, labels, rows, steps, personal, subjects, vehicles, streets, accounts: count_word(tokens, "account") >= 3 }
+    PiiSheet { t, tokens, own, labels, rows, steps, personal, subjects, travels, schools, codes: count_codes(t) >= 6, vehicles, streets, accounts: count_word(tokens, "account") >= 3 }
+}
+
+/// Codes of three capitals and a stroke right before a value.
+priv fn count_codes(t: PiiText) -> u64 {
+    let n: u64 = 0
+    for i in 3..t.norm.len() {
+        if t.norm[i] != '/' || !is_letter_or_digit(t.byte_at(i + 1)) || i > 3 && is_letter_or_digit(t.norm[i - 4]) {
+            continue
+        }
+        let code = true
+        for k in i - 3..i {
+            code = code && t.norm[k] >= 'A' && t.norm[k] <= 'Z'
+        }
+        n += if code { 1 } else { 0 }
+    }
+    n
 }
 
 priv fn count_word(tokens: Vec<PiiToken>, word: str) -> u64 {
@@ -227,7 +255,7 @@ pub fn PiiSheet.after(s: PiiSheet, to: u64) -> Option<AfterLabel> {
     let reach = if s.t.boxes.len() > 0 { LABEL_REACH } else { STRING_REACH }
     while i < n && i < to + reach {
         let b = s.t.norm[i]
-        if b == ':' || b == '#' || b == '=' {
+        if b == ':' || b == '#' || b == '=' || b == '/' && i == to && s.codes && to >= 3 && s.t.norm[to - 1] >= 'A' && s.t.norm[to - 1] <= 'Z' {
             out.colon = true
         } else if b == '\t' {
             out.cell = true
@@ -321,6 +349,7 @@ priv fn PiiText.phone(t: PiiText, at: u64, labelled: bool) -> Option<(u64, u8)> 
         }
         end = d.to[2].to_u64()
         let signs = d.sep[1] == SEP_PAREN || d.sep[1] == SEP_BLANK && same_sign(d.sep[2], SEP_DASH) || d.sep[1] >= SEP_DASH && d.sep[1] <= SEP_DOT && same_sign(d.sep[1], d.sep[2])
+        signs = signs || d.sep[1] == SEP_SLASH && same_sign(d.sep[2], SEP_DASH)
         sure = if open || first == 1 && signs || plus { SURE_HIGH } else if signs { SURE_MEDIUM } else { SURE_LOW }
     } else if plus && g.n >= 2 {
         // another country: 8 to 15 digits
@@ -515,7 +544,7 @@ priv fn PiiSheet.past_giver(s: PiiSheet, at: u64, most: u64) -> u64 {
     let from = k
     while k < s.tokens.len() && k < from + most {
         let w = s.tokens[k]
-        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.begins_label(k) || s.gap(k) != 0 {
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.begins_label(k) || s.gap(k) > (if s.t.home.len() > 0 { 1 } else { 0 }) {
             return 0
         }
         k += 1
@@ -531,11 +560,21 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     if l.kind == PII_HEALTH_PLAN && phrase_is_one_of(x.phrases[l.phrase.to_u64()].text, INSURER_PHRASES) {
         // the word says who pays; only a long number after the name is that of a member
         let next = s.past_giver(at, 7)
-        let from = if is_digit(s.t.byte_at(at)) || next == 0 { at } else { next }
+        let from = if next == 0 || s.t.id_end(at, IdForm { least: 8, most: 20, digits: 7 }) > 0 { at } else { next }
         let end = s.t.id_end(from, IdForm { least: 8, most: 20, digits: 7 })
         return if (way.colon || way.cell || way.line) && end > 0 && (s.personal || s.subjects.1) && s.t.phone(from, false) is .None && !s.t.is_sum(from, end) { hit(from, end, PII_HEALTH_PLAN, SURE_MEDIUM, 0) } else { .None }
     }
     if s.read_at(x, l, way, at) is .Some(h) {
+        // "HK1/P/BRA/GD548874" is a line of codes
+        if h.kind == PII_DRIVER {
+            let strokes: u64 = 0
+            for i in h.from.to_u64()..h.to.to_u64() {
+                strokes += if s.t.norm[i] == '/' { 1 } else { 0 }
+            }
+            if strokes > 1 {
+                return .None
+            }
+        }
         return .Some(h)
     }
     if l.kind == PII_DRIVER || l.kind == PII_PASSPORT || l.kind == PII_VISA || l.kind == PII_PLATE {
@@ -546,6 +585,8 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     }
     .None
 }
+
+const KIN_PHRASES: [str; 12] = ["parent", "mother", "father", "guardian", "spouse", "son", "daughter", "brother", "sister", "husband", "wife", "child"]
 
 /// Labels that name who pays, and not the number.
 const INSURER_PHRASES: [str; 15] = ["insurance", "2nd insurance", "second insurance", "primary insurance", "secondary insurance", "other insurance", "payer", "payor", "coverage", "health plan", "insurance carrier", "primary payer", "secondary payer", "insurance plan", "insurance company"]
@@ -728,7 +769,7 @@ priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabe
     if s.begins_label(s.token_at(at)) {
         return .None
     }
-    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) {
+    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) && !(s.personal && s.says_number(l)) {
         return .None
     }
     // SN 1997ck is a star
@@ -804,11 +845,19 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
         if !written || phrase == "dr" && s.is_drive(own) {
             return .None
         }
+    } else if !(way.colon || way.cell || way.line) && !named && s.personal && phrase_is_one_of(phrase, KIN_PHRASES) && x.first_name(s.tokens[k].hash) == 2 {
+        // "parent Tiffany Roe" in a sentence about a child
+        return if s.name(x, k, NameForm { strict: true, single: false, comma: false }) is .Some(last) { hit(s.tokens[k].from.to_u64(), s.tokens[last].to.to_u64(), PII_NAME, SURE_MEDIUM, 0) } else { .None }
     } else if !(way.colon || way.cell || way.line) && !named {
         // "Borrower Jane Roe" at the start of a line
         if l.strength == LABEL_WEAK || s.t.boxes.len() > 0 && s.t.runs[s.t.run_at(l.from.to_u64())].from != l.from {
             return .None
         }
+    }
+    // words of sentences in Spanish: "el nombre de Alcalá de Henares"
+    // and "Nombre" over a list of towns
+    if !(way.colon || s.personal && (way.cell || way.line) && s.is_whole_head(l)) && phrase_is_one_of(phrase, ["nombre", "nombres", "apellido", "apellidos", "surnames", "family", "given"]) {
+        return .None
     }
     let head = (way.cell || way.line) && phrase.len() > 4 && s.is_whole_head(l)
     if !way.colon && !head && phrase_is_one_of(phrase, PROSE_PHRASES) {
@@ -885,6 +934,10 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
         }
         // "First" and "Date" are heads of columns, which are read by cells
         if page && l.strength == LABEL_WEAK && phrase_is_one_of(x.phrases[l.phrase.to_u64()].text, HEAD_PHRASES) {
+            continue
+        }
+        // "font-family: Arial"
+        if phrase_is_one_of(x.phrases[l.phrase.to_u64()].text, ["family", "given"]) {
             continue
         }
         if l.kind == PII_NAME || l.kind == PII_MINOR {
@@ -1054,6 +1107,12 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
             }
             if (start < from || t.clear_before(from)) && t.phone(start, false) is .Some(found) {
                 s.shape(mut hits, start, found.0, PII_PHONE, found.1, HOW_FORM)
+            }
+        }
+        // "b. 02/20/1992", "born 20 May 2014"
+        if k > 0 && (is_digit(t.norm[from]) && long <= 4 || x.months.contains(w.hash)) && (s.tokens[k - 1].hash == word_hash("b") && s.t.byte_at(s.tokens[k - 1].to.to_u64()) == '.' || s.tokens[k - 1].hash == word_hash("born")) && from - s.tokens[k - 1].to.to_u64() <= 3 {
+            if x.date(t, from, false) is .Some(d) {
+                s.shape(mut hits, from, d.to, PII_BIRTH, SURE_HIGH, HOW_BORN)
             }
         }
         if w.form & TOKEN_DIGITS == 0 && w.form & TOKEN_ALL_CAPITALS == 0 || !t.clear_before(from) {
@@ -1449,6 +1508,8 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.addresses(x, mut hits)
     s.signatures(x, mut hits)
     s.names_in_prose(x, mut hits)
+    s.born_names(x, mut hits)
+    s.passports_of_countries(x, mut hits)
     s.addressees(x, mut hits)
     s.callers(x, mut hits)
     s.owners_of_mail(x, mut hits)
@@ -1578,7 +1639,7 @@ priv fn PiiPage.place(p: PiiPage, h: PiiHit, k: u64) -> u64 {
 
 /// Whether nothing speaks for a find but that the same was found elsewhere.
 pub fn PiiHit.repeats(h: PiiHit) -> bool {
-    h.how & HOW_SAME != 0 && h.how & (HOW_FORM | HOW_CHECK | HOW_AFTER | HOW_UNDER | HOW_NEAR | HOW_BEFORE | HOW_SIGNED | HOW_GIVEN | HOW_ABOVE | HOW_MAILED | HOW_COLUMN | HOW_KNOWN | HOW_PERSON) == 0
+    h.how & HOW_SAME != 0 && h.how & (HOW_FORM | HOW_CHECK | HOW_AFTER | HOW_UNDER | HOW_NEAR | HOW_BEFORE | HOW_SIGNED | HOW_GIVEN | HOW_ABOVE | HOW_MAILED | HOW_COLUMN | HOW_KNOWN | HOW_PERSON | HOW_BORN) == 0
 }
 
 /// Why a find is one, in words of ours.
@@ -1605,6 +1666,9 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     }
     if h.how & HOW_COLUMN != 0 {
         parts.push("like the rest of its column")
+    }
+    if h.how & HOW_BORN != 0 {
+        parts.push(if h.kind == PII_BIRTH { "after \"b.\" or \"born\"" } else if h.kind == PII_PASSPORT { "after a country, on a page about travel" } else { "before a birth date" })
     }
     if h.how & HOW_PERSON != 0 {
         parts.push("on a page about a person")

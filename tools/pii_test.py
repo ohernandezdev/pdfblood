@@ -174,6 +174,10 @@ def tables() -> None:
     check("narrow cells", page([(40, 700, "Name"), (110, 700, "Member ID"), (200, 700, "E-mail"), (40, 686, "Marisol"), (40, 675, "Vandermeer"), (110, 686, "XYZ1234567"), (110, 675, "89"), (200, 686, "mvandermeer"), (200, 675, "@example.com")]),
           ["name:Marisol Vandermeer", "health_plan:XYZ1234567 89", "email:mvandermeer @example.com"])
     check("months, days and years in their boxes", page([(40, 700, "Patient's birth date"), (40, 688, "MM"), (70, 688, "DD"), (100, 688, "YY"), (40, 676, "03"), (70, 676, "14"), (100, 676, "1931")]), ["birth_date:03 14 1931"])
+    # heads for groups of columns, captions under their values, what stands before a birth date
+    check("a head over a group", page([(200, 712, "PASSPORT"), *table([(0, ("Name", "Country", "Number"))], [(a, "MEX", "G1234567" + str(i)) for i, (a, b, c) in enumerate(people)])]), [v for i, r in enumerate(people) for v in (f"name:{r[0]}", f"passport:G1234567{i}")])
+    check("born", page([(40, 700, "1. ROE, Jane - b. 02/20/1992, Canada. Passport: GA123456; visa 70054429")]), ["name:ROE, Jane", "birth_date:02/20/1992", "passport:GA123456", "visa:70054429"])
+    check("no names", page([(40, 700, "font-family: Arial"), (40, 680, "Middle: Large")]), [])
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
