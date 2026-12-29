@@ -145,7 +145,10 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
             numbers[i] = w.reserve()
         }
     }
-    let file = p.begin_file(place)?
+    // what nobody wants to keep goes nowhere
+    let where_to = place.clone()
+    where_to.stdout = where_to.stdout || o.anew.dry_run
+    let file = p.begin_file(where_to)?
     let body: Vec<u8> = []
     for i in 0..g.items.len() {
         if !needed[i] {
@@ -173,10 +176,80 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     }
     let first = g.same_as[g.root.to_u64()].to_u64()
     w.finish(numbers[first], if g.info == 0 { 0 } else { numbers[g.same_as[g.info.to_u64() - 1].to_u64()] }, s.doc.id0.view_of())
-    let bytes = file.commit(mut w, s.doc.data.view_of())?
+    let before = s.doc.data.len()
+    let bytes = w.position()
     if g.lost > 0 {
         r.status = 6
         message_line(mut r.err, job, "error", "damaged_file", if g.lost == 1 { "1 object of the file could not be read and is missing" } else { "${g.lost} objects of the file could not be read and are missing" })
     }
-    Renewed { bytes }
+    // what was damaged or encrypted is better off anew, whatever its size
+    let stays = bytes >= before && g.lost == 0 && !s.doc.scanned && !s.doc.is_encrypted()
+    if o.anew.dry_run {
+        file.abandon()
+    } else if stays {
+        file.abandon()
+        let copy = PdfWriter.new(PdfWriterOptions {})
+        copy.out = s.doc.data.clone()
+        let again = p.begin_file(place)?
+        let _ = again.commit(mut copy, [])?
+    } else {
+        let _ = file.commit(mut w, s.doc.data.view_of())?
+    }
+    let made = Renewed { bytes: if stays { before } else { bytes } }
+    if stays {
+        r.note(job, "nothing in the file can be made smaller: it is copied as it is")
+    }
+    if s.doc.is_encrypted() {
+        r.note(job, "the file is encrypted; the output is not")
+    }
+    if !stays {
+        g.left_out(mut r, job, needed)
+    }
+    g.tell_bytes(needed, before, made.bytes, stays, mut made)
+    made
+}
+
+/// Says what is not in the new file any more.
+priv fn Graph.left_out(g: Graph, mut r: Outcome, job: Job, needed: Vec<bool>) {
+    if g.thumbnails > 0 {
+        r.note(job, "left out: ${if g.thumbnails == 1 { "1 small picture of a page" } else { "${g.thumbnails} small pictures of pages" }}, which viewers make themselves")
+    }
+    if g.private_data > 0 {
+        r.note(job, "left out: private data of the programs that made the file")
+    }
+}
+
+const KIND_NAMES: [str; 4] = ["other", "pictures", "fonts", "content"]
+
+/// Where the bytes were and are: for people a line for each kind that takes some, for programs all of them.
+priv fn Graph.tell_bytes(g: Graph, needed: Vec<bool>, before: u64, after: u64, stays: bool, mut made: Renewed) {
+    let old: [u64; 4] = [0u64; 4]
+    let new: [u64; 4] = [0u64; 4]
+    for i in 0..g.items.len() {
+        let item = g.items[i]
+        old[item.kind.to_u64()] += item.before
+        new[item.kind.to_u64()] += if needed[i] { item.after } else { 0 }
+    }
+    // all that is no data of a stream that is in use: objects, cross-reference data, older versions, what nothing leads to
+    old[0] = before - std.num.min(before, old[1] + old[2] + old[3])
+    new[0] = after - std.num.min(after, new[1] + new[2] + new[3])
+    if stays {
+        new = old
+    }
+    for list in [("bytes_before_by_kind", old), ("bytes_by_kind", new)] {
+        made.fields.push_str(",\"${list.0}\":{")
+        for k in 1u64..5 {
+            made.fields.push_str("${if k > 1 { "," } else { "" }}\"${KIND_NAMES[k % 4]}\":")
+            made.fields.push_u64(list.1[k % 4])
+        }
+        made.fields.push_str("}")
+    }
+    if stays {
+        return
+    }
+    for k in 1u64..5 {
+        if old[k % 4] > 0 {
+            made.lines.push_str("  ${KIND_NAMES[k % 4]}: ${old[k % 4]} -> ${new[k % 4]} bytes\n")
+        }
+    }
 }
