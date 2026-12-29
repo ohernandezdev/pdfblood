@@ -1624,6 +1624,17 @@ def samples_of(v):
     return bytes(out)
 
 
+def test_names_of_parts():
+    """The two names of a person as the names of two inks are told; and so is a new file that is called after somebody who was removed from it."""
+    ink = lambda n: f"[/Separation/{n}/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]"
+    for one, two, status in (("Quillon", "Vexmoor", 6), ("Quillon", "Rare", 0)):
+        page_doc("/A cs 1 scn 72 600 20 20 re f /B cs 1 scn 92 600 20 20 re f " + lines_of([(72, 700, "Seen: Quillon Vexmoor today")]), resources=f"/ColorSpace<</A {ink(one)}/B {ink(two)}>>").write("inks.pdf")
+        redact(f"names of parts: {one} {two}", "inks.pdf", "inks.out.pdf", "--text", "Quillon Vexmoor", status=status)
+    for out, said in (("letter to vexmoor.pdf", 1), ("Quillon_Vexmoor-clean.pdf", 1), ("letter 7.pdf", 0), ("quillon.pdf", 0)):
+        r = redact(f"names of parts: {out}", "inks.pdf", out, "--text", "Quillon Vexmoor")
+        check(f"names of parts: {out}, said", (b"the name of the new file" in r.stderr) == bool(said) and b"Vexmoor" not in r.stderr, r.stderr)
+
+
 def test_order_of_messages():
     """What asks for a deed stands first; the width of a number says nothing, and that of a name is told with the place and what to do."""
     page_doc(lines_of([(72, 700, "Name"), (72, 685, "Quillon Vexmoor"), (170, 685, "Ward 7"), (72, 640, "SSN"), (72, 625, "536-22-8147"), (140, 625, "Ward 9"), (72, 500, "Dr. Vexmoor saw Quillon.")])).write("order.pdf")

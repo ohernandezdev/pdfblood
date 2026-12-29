@@ -290,6 +290,8 @@ pub struct ProofResult {
     spelled_on: Vec<u64> = []
     /// Names that can be somebody of the list: why, which text, and on which page.
     doubts: Vec<(u8, u32, u64)> = []
+    /// Names whose first name and surname are each the name of some part of the file, such as an ink.
+    in_names: u64 = 0
     /// Objects that nothing leads to.
     loose: Vec<u32> = []
 }
@@ -783,6 +785,27 @@ priv fn Objects.add_references(o: Objects, h: u32, depth: u64, mut out: Vec<u32>
     }
 }
 
+/// Notes the names in the syntax of a file that are none of its format's.
+@inline(never)
+priv fn ProofTexts.note_names(t: ProofTexts, d: [u8], mut named: Map<u64, bool>) {
+    if t.whole.people.len() == 0 {
+        return
+    }
+    let name: Vec<u8> = []
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] != '/' {
+            i += 1
+            continue
+        }
+        name.clear()
+        i = std.num.max(read_name(d, i + 1, mut name), i + 1)
+        if name.len() > 1 && name.len() < 100 && !t.vocabulary.has(name.view_of()) {
+            named.insert(letters_number(folded_letters(name.view_of()).view_of()), true)
+        }
+    }
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>, covered: bool) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
@@ -966,6 +989,8 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     // what each object leads to, in one list, and where each begins in it
     let leads: Vec<u32> = []
     let begins: Vec<u64> = [0]
+    // the names of the parts of the file that no format knows
+    let named: Map<u64, bool> = []
     let roots = doc.root_numbers()
     for num in 1..doc.xref.len() {
         begins.push(leads.len())
@@ -995,6 +1020,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             }
             // pictures in formats of their own are looked at as they are
             let bytes: Vec<u8> = if read.status != 0 && read.data.len() == 0 { doc.raw_stream(h, place) } else { std.mem.take(mut read.data) }
+            if doc.objs.is_name(type, "ObjStm") {
+                texts.note_names(bytes.view_of(), mut named)
+            }
             if texts.reads_stream(mut doc, mut store, h, bytes.view_of(), read_there.contains(num.to_u32())) is .Some(what) {
                 out.found.push(what)
             }
@@ -1038,6 +1066,14 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     let said = texts.read_syntax(rest.view_of(), true)
     if said.len() > 0 {
         out.found.push(said)
+    }
+    texts.note_names(rest.view_of(), mut named)
+    let known: Map<u32, bool> = []
+    for p in texts.whole.people {
+        if p.given.len() > 1 && !known.contains(p.source) && named.contains(letters_number(p.given.view_of())) && named.contains(letters_number(p.last.view_of())) {
+            known.insert(p.source, true)
+            out.in_names += 1
+        }
     }
     out
 }
