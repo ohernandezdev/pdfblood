@@ -77,9 +77,6 @@ All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarn
 
 ## Pages
 
-A page is only a number until something is asked of it. `for await` goes through a file of any length with one run of the program,
-holds one page at a time, and leaves nothing running when you `break`, `return` or throw.
-
 ```ts
 import { open } from 'pdfblood'
 
@@ -89,7 +86,19 @@ for await (const page of pdf) {
   words += (await page.extractWords()).length
 }
 console.log(pdf.pageCount, 'pages,', words, 'words')
+```
 
+```text
+16 pages, 7240 words
+```
+
+A page is only a number until something is asked of it. `for await` goes through a file of any length with one run of the program,
+holds one page at a time, and leaves nothing running when you `break`, `return` or throw.
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('warn-report.pdf')
 const first = pdf.page(1)
 const { width, height, rotation } = await first.size()
 console.log(width, height, rotation)
@@ -98,7 +107,6 @@ await pdf.close()
 ```
 
 ```text
-16 pages, 7240 words
 792 612 0
 WARN Report*
 Summary by Received Date

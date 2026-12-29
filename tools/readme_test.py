@@ -3,6 +3,8 @@
 An example is a ```console block: lines that start with `$ ` are run in a shell, in a directory with the public
 files of benchmark/files.txt, and the lines under them are what must come out, messages included, as a terminal shows
 them. `[...]` stands for lines left out. A ```python block is run too, and the ```text block after it is what it prints.
+An ```html block is the page that the example after it prints; how many bytes that takes depends on the fonts of the computer.
+A ```ts block and what it prints have to stand in docs/node.md as well, whose examples are run by npm/tests/docs.mjs.
 
   readme_test.py [--binary ./pdfblood]
 """
@@ -58,9 +60,19 @@ def main() -> None:
             run = subprocess.run(command, shell=shell, cwd=home / "files", env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
             count += 1
             printed = run.stdout.decode()
+            if shell and " from-html " in command:
+                shown, printed = (re.sub(r"\d+ bytes", "N bytes", one) for one in (shown, printed))
             if run.returncode != 0 or not matches(shown, printed):
                 wrong.append(f"$ {command if shell else command[-1]}\nstatus {run.returncode}, prints:\n{printed[:2000]}")
 
+        pages = re.findall(r"^```html\n(.*?)^```\n\n```console\n\$ pdfblood from-html (\S+)", text, flags=re.S | re.M)
+        assert len(pages) == text.count("```html\n"), "a page that no example prints"
+        for page, name in pages:
+            (home / "files" / name).write_text(page)
+        node = (ROOT / "docs" / "node.md").read_text()
+        for example in re.findall(r"^```ts\n.*?^```\n\n```text\n.*?^```$", text, flags=re.S | re.M):
+            if example not in node:
+                wrong.append(f"docs/node.md does not have this example:\n{example}")
         for block in blocks:
             for command, shown in re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n)*)", block, flags=re.M):
                 check(command, shown)
