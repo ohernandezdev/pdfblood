@@ -352,7 +352,7 @@ Kraxi Systems, Inc.
 b'%PDF-'
 ```
 
-`encrypt` writes AES-256 as PDF 2.0 has it. Without the password nobody can open the file, pdfblood included. A password has 1 to 127 bytes of UTF-8 and no line break or other control
+`encrypt` writes AES-256 as PDF 2.0 has it. Without the password the file does not open, in pdfblood either. A password has 1 to 127 bytes of UTF-8 and no line break or other control
 character. What is good to know, such as that a password is easy to guess, is a `PdfbloodWarning`. A file that needs a password already is refused: `decrypt` it first. Signed files are refused too, unless you say `break_signatures=True`.
 
 - `allow` is what readers are asked to let people do: `"none"`, `"all"`, or some of `["print", "copy", "change", "notes", "forms", "pages"]`. **This is a request and no protection**: who can

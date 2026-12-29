@@ -672,7 +672,7 @@ pdfblood decrypt locked.pdf -o open.pdf                                  # with 
 ```
 
 `encrypt` writes AES-256 as PDF 2.0 has it (revision 6 of the standard security handler), for text, pictures, attachments, titles and metadata alike. The key is made
-of random numbers of the system. Without the password nobody can open the file, pdfblood included: keep it.
+of random numbers of the system. Without the password the file does not open, in pdfblood either: keep it. One that is easy to guess can be found by trying.
 
 **What encryption does not do.** It hides what is in the file and does not protect against changes: whoever can write to the file can damage or swap parts of it without the password, and PDF has no
 seal that would show it. `decrypt` says which pages have data that no longer fits its checksum, with status 6; that finds accidents, not every change made on purpose.

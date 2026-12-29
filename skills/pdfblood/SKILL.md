@@ -1,6 +1,6 @@
 ---
 name: pdfblood
-description: Read and edit PDF files with the pdfblood command - text, tables, links, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields; make a PDF from HTML and CSS. Use whenever a task needs what is inside a PDF, a new PDF made from others, or an invoice, report or letter as PDF.
+description: Read and edit PDF files with the pdfblood command - text, tables, links, search, scans; merge, split, rotate, reorder or drop pages, extract images, list and fill form fields, make files smaller, add or remove a password; make a PDF from HTML and CSS. Use whenever a task needs what is inside a PDF, a new PDF made from others, or an invoice, report or letter as PDF.
 ---
 
 # pdfblood
@@ -49,6 +49,18 @@ pdfblood images FILE -o DIR                          # the pictures of the pages
 pdfblood form FILE --json                            # the fields: names, values, and the values they take
 pdfblood form FILE --set "NAME=VALUE" -o OUT.pdf     # fills them; --fill DATA.json for many, --flatten to make them fixed
 ```
+
+```sh
+pdfblood compress FILE -o OUT.pdf                    # smaller, and every page looks the same
+pdfblood compress FILE -o OUT.pdf --max-size 5MB     # the most detail that fits; --for screen for less detail in photographs
+pdfblood encrypt FILE -o OUT.pdf --password-file PW.txt   # AES-256; the first line of PW.txt is the password
+pdfblood decrypt FILE -o OUT.pdf --password-file PW.txt   # only with the password: there is no way round it
+```
+
+- `compress` ends with status 4 and writes nothing when figures could begin to look like others at that size. Tell the user the size that it names; do not try to get below it.
+- Never put a password into a command, which other programs and the shell's history can see. Ask the user for a file with it, or let them run the
+  command in their own terminal without `--password-file`: it asks. Tell them that the file does not open without the password, and that nobody can restore a lost one.
+- `encrypt` keeps the open file. Do not delete it unless the user says so.
 
 List the fields before you fill them, and use their names as they are given. Tell the user what the notes on standard error
 say was left out, and that signatures of the original do not hold for the new file.
