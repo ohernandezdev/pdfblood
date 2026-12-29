@@ -532,6 +532,22 @@ def test_overlap():
     check("overlap", b"jane" not in data and b"blanco" in data, data[:600])
 
 
+def test_nameless_blank():
+    """A blank that its font does not name parts words like any other, and it is said that a letter has no name."""
+    m = page_doc("", fonts="/S {sub}")
+    f = Subset(m, "sub", True)
+    shown = f.show("Dear Jane Roe there")
+    m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {shown} Tj ET".encode())
+    f.finish()
+    blank = f.letters.index(" ") + 1
+    m.add("submap", "<<>>", to_unicode([(i + 1, c) for i, c in enumerate(f.letters) if i + 1 != blank], 4))
+    m.write("nameless.pdf")
+    r = redact("nameless", "nameless.pdf", "nameless.out.pdf", "--text", A[0], status=6)
+    text = run("text", "nameless.out.pdf").stdout.decode()
+    check("nameless", "Jane" not in text and "Roe" not in text and "Dear" in text and "there" in text, text)
+    check("nameless: it is said", b"cannot be told" in r.stderr, r.stderr)
+
+
 def test_mirrored():
     """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
     for a, d in ((-12, 12), (12, -12), (-12, -12)):
