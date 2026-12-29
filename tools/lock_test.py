@@ -201,6 +201,9 @@ def opened(path, word):
     for num, (kind, _, _) in enumerate(places):
         if kind == 1 and num != trailer["Encrypt"] and places[num][1] != at:
             entries, end = stand(num)
+            if not data[end:].lstrip().startswith(b"stream"):
+                objects[num] = (strings(entries), None)
+                continue
             begin = data.index(b"stream\n", end) + 7
             body = data[begin:begin + entries["Length"]]
             starts.append(body[:16])
@@ -212,6 +215,8 @@ def opened(path, word):
             where = list(map(int, body[:entries["First"]].split()))
             assert where[2 * index] == num
             objects[num] = (Parser(body, entries["First"] + where[2 * index + 1]).value(), None)
+    # programs look at the catalog before they ask for the password, and those of Apple open no file where it is packed
+    check(f"{path}: the catalog stands by itself", places[trailer["Root"]][0] == 1, places[trailer["Root"]])
     check(f"{path}: every chain starts differently", len(set(starts)) == len(starts) > 0, len(starts))
     return {"objects": objects, "lock": lock, "which": which, "key": key, "trailer": trailer, "bytes": data}
 
@@ -655,7 +660,10 @@ def group_prompt():
                     break
             if sent < len(answers) and shown.count(b": ") > sent:
                 time.sleep(0.05)
-                os.write(fd, answers[sent])
+                try:
+                    os.write(fd, answers[sent])
+                except OSError:  # macOS: nobody listens any more
+                    pass
                 sent += 1
         else:
             os.kill(pid, signal.SIGKILL)
@@ -673,6 +681,13 @@ def group_prompt():
     code, shown = typed(["decrypt", "t.pdf", "-o", "t4.pdf"], [b"wrong\r", word + b"\r"])
     check("asked again", code == 0 and b"does not open" in shown and b"wrong" not in shown and (WORK / "t4.pdf").exists(), (code, shown))
     import termios
+
+    def mode(terminal):
+        """The settings of a terminal, without the note that macOS keeps among them: what was typed waits to be read again."""
+        now = termios.tcgetattr(terminal)
+        now[3] &= ~getattr(termios, "PENDIN", 0x20000000 if sys.platform == "darwin" else 0)
+        return now
+
     # a shell has what it starts with `&` ignore the first, and `nohup` the second, and so would the program
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.SIG_DFL)
@@ -682,21 +697,21 @@ def group_prompt():
             if number == signal.SIGKILL and whom == "both":
                 continue
             main, side = pty.openpty()
-            before = termios.tcgetattr(side)
+            before = mode(side)
             p = subprocess.Popen([BIN, "encrypt", "a.pdf", "-o", "t6.pdf"], cwd=WORK, stdin=side, stdout=side, stderr=side, start_new_session=True,
                                  env={k: v for k, v in os.environ.items() if not k.startswith("PDFBLOOD")})
             shown, end = b"", time.time() + 10
             while b"password: " not in shown and time.time() < end:
                 shown += os.read(main, 100)
-            quiet = not termios.tcgetattr(side)[3] & termios.ECHO
+            quiet = not mode(side)[3] & termios.ECHO
             if whom == "the second":
                 os.kill(second_process(p.pid, 0), number)
             else:
                 (os.killpg if whom == "both" else os.kill)(p.pid, number)
             p.wait(10)
-            while termios.tcgetattr(side) != before and time.time() < end:
+            while mode(side) != before and time.time() < end:
                 time.sleep(0.01)
-            after = termios.tcgetattr(side)
+            after = mode(side)
             check(f"the terminal after signal {number} to {whom}", quiet and after == before and (p.returncode in (-number, 128 + number) or number == signal.SIGKILL and p.returncode == 7), (quiet, p.returncode, after[3], before[3]))
             os.close(main)
             os.close(side)

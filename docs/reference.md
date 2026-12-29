@@ -680,6 +680,7 @@ output. Standard input can hold them and the file together: with `--password-fil
 that of the owner, and the PDF comes behind them. So that a password that was forgotten is noticed, no line may begin with `%PDF-` then and the PDF has to:
 a password or a PDF for which that is not so goes into a file. The lines are UTF-8; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
 Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
+Preview and all else that shows PDFs on macOS (tried on macOS 27) does not take a password with letters such as `ñ`, `é` or `ü`, whichever program locked the file. Plain letters work there, and so do `€` and Cyrillic or Chinese ones.
 When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
 **`--allow`** takes `none`, `all`, or some of `print`, `copy`, `change`, `notes`, `forms` and `pages`. **This is a request to readers and no protection.** Whoever can open the file can
