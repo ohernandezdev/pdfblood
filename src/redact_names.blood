@@ -119,6 +119,51 @@ pub fn Redactor.style_source(r: Redactor, name: [u8]) -> Vec<u8> {
     name.to_vec()
 }
 
+/// The names of the standard that the new file can have, whatever it was made from. A name that is one of these to the letter
+/// says nothing, wherever it stands; every other name is held against what was removed. The list is by what a name says and
+/// not by where it is, so that a place nobody thought of is looked at like the others.
+const SPOKEN: str = "A AA ABCpdf AIS AP AS AbsoluteColorimetric ActualText Accepted AcroForm Adobe-Identity-UCS All AllOff AllOn Alternate And Annot Annots AntiAlias AnyOff AnyOn Approved ArtBox AsIs Ascent B BBox BC BE BG BG2 BM BS BaseEncoding BaseFont BaseState BitsPerComponent BitsPerCoordinate BitsPerFlag BitsPerSample Black BlackIs1 BlackPoint BleedBox Blue Border Bounds BoundsCount Btn Butt C C0 C1 CA CCITTFaxDecode CIDFontType0 CIDFontType0C CIDFontType2 CIDInit CIDSystemInfo CIDToGIDMap CL CMap CMapName CMapType CNS1 CS CalGray CalRGB CapHeight Caret Catalog Category Ch CharProcs Circle ClosedArrow Codes Color ColorBurn ColorDodge ColorSpace ColorTransform Colorants Colors Columns Comment Compatible Components Confidential Contents Coords Count CropBox Cross Cyan D DA DCTDecode DP DR DV DW DW2 Darken Decode DecodeParms Default DefaultCMYK DefaultGray DefaultRGB Departmental DescendantFonts Descent Dest DestOutputProfile DeviceCMYK DeviceGray DeviceN DeviceRGB Diamond Difference Differences Domain Draft Ellipse EncodedByteAlign Encode Encoding EndOfBlock EndOfLine Event Exclusion Expanded Experimental Expired Export ExportState ExtGState Extend ExtraCondensed ExtraExpanded F FT Ff Fields Filter Final First FirstChar Fit FitB FitBH FitBV FitH FitR FitV FlateDecode Flags Font FontBBox FontDescriptor FontFile FontFile2 FontFile3 FontMatrix FontName FontStretch FontWeight ForComment ForPublicRelease Form FormType FreeText FullScreen Function FunctionType Functions G GB1 GTS_PDFA1 GTS_PDFX Gamma Gray Green Group H HT HardLight Height Help Highlight Hue I IC ICCBased ID ISO_PDFE1 Identity Identity-H Identity-V Image ImageMask Index Indexed Info Ink InkList Insert Intent Interpolate ItalicAngle JBIG2Decode JPXDecode Japan1 K KR Key Kids Korea1 L LC LE LJ LW Lab Lang Last LastChar Leading Length Length1 Length2 Length3 Lighten Limits Line Link Luminosity ML MK Mac MacExpertEncoding MacRomanEncoding Magenta MarkInfo Mask Matrix Matte MaxLen MediaBox Multiply N NChannel Name NeedAppearances NewParagraph Next None Normal NotApproved NotForPublicRelease Not Note Nums O OC OCG OCGs OCMD OCProperties OFF ON OP OPM ObjStm Off On OneColumn OpenArrow OpenType Opt Or Order Ordering Outlines OutputCondition OutputConditionIdentifier OutputIntent OutputIntents Overlay P PDF Page PageLabels PageLayout PageMode Pages PaintType Paragraph Parent Pattern PatternType Perceptual PolyLine Polygon Predictor Prev Print PrintState ProcSet Process Properties Q QuadPoints R RBGroups RClosedArrow RD RI ROpenArrow Range Rect Red Registry RelativeColorimetric Resources Role Root Rotate Round Rows S SA SM SMask Saturation Screen SemiCondensed SemiExpanded Separation Shading ShadingType Sig SinglePage Size Slash SoftLight Sold Span Square Squiggly St Stamp StandardEncoding StemH StemV StrikeOut Subj Subtype Supplement T TI TK TR TR2 TU Text ThreeD TilingType Title Top TopSecret ToUnicode Trans Transparency TrimBox TrueType TwoColumnLeft TwoColumnRight TwoPageLeft TwoPageRight Tx Type Type0 Type1 Type1C Type3 U UCR UCR2 URI UltraCondensed UltraExpanded Underline Usage UseCMap UseNone UseOC UseOutlines UseThumbs UserUnit V VE Vertices VerticesPerRow View ViewState W W2 WMode Watermark WhitePoint Width Widths Widget WinAnsiEncoding X XHeight XObject XRef XStep XYZ Y YStep Yellow Yes a b c ca g i k less op r s u"
+
+/// Words that stand in the new file by themselves, in objects, content and maps of characters.
+const SPOKEN_WORDS: str = "obj endobj stream endstream xref trailer startxref true false null def dict begin end findresource defineresource pop currentdict begincmap endcmap usecmap beginbfchar endbfchar beginbfrange endbfrange begincodespacerange endcodespacerange begincidrange endcidrange begincidchar endcidchar beginnotdefrange endnotdefrange BDC BMC EMC DP MP SCN SC scn sh Do gs re BT ET Tj TJ Tf Td TD Tm Tc Tw Tz TL Ts Tr cm rg RG dup array index resourcestatus save restore"
+
+/// Texts of the standard that name collections of characters and the like.
+const SPOKEN_TEXTS: str = "Adobe Identity UCS Japan1 GB1 CNS1 Korea1 KR Custom"
+
+/// Names that the writer makes: a letter for the kind, and a number.
+priv fn is_numbered_name(name: [u8]) -> bool {
+    let from: u64 = if name.len() > 2 && name[0] == 'F' && name[1] == 't' { 2 } else { 1 }
+    if name.len() <= from || name.len() > from + 10 || from == 1 && !is_listed(name[0..1], "F X G C P S L g") {
+        return false
+    }
+    for b in name[from..] {
+        if !is_digit(b) {
+            return false
+        }
+    }
+    // a long number is one that somebody has
+    name.len() - from < LONG_NUMBER
+}
+
+/// The words above by their digests: files have names by the million.
+pub struct Vocabulary {
+    words: Map<u64, bool> = []
+}
+
+pub fn Vocabulary.new() -> Vocabulary {
+    let v = Vocabulary {}
+    for list in [SPOKEN, SPOKEN_WORDS] {
+        for w in list.split(" ") {
+            v.words.insert(std.hash.xxh64(std.bytes.of_str(w).view_of(), 9), true)
+        }
+    }
+    v
+}
+
+pub fn Vocabulary.has(v: Vocabulary, name: [u8]) -> bool {
+    name.len() <= 1 || v.words.contains(std.hash.xxh64(name, 9)) || is_numbered_name(name)
+}
+
 test "faces of somebody lose their names" {
     assert is_common_face(b"TimesNewRomanPS-BoldItalicMT")
     assert is_common_face(b"Arial,Bold") && is_common_face(b"ArialMT") && is_common_face(b"CMR10") && is_common_face(b"MyriadPro-Regular") && is_common_face(b"Trebuchet MS")
