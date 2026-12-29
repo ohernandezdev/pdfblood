@@ -21,11 +21,22 @@ def page(number: int, odd: bool = False) -> str:
     count = 0
     inside = 0
     columns = r.random() < 0.3
+    turns = r.random() < 0.4
+    layers = r.random() < 0.3
+    # what is moved out of a box that cuts is cut in browsers too, so such moves are for pages without such boxes
+    moves = ["transform:translateY(20px)", "transform:translate(5px,10%)", "transform:scale(1.1);transform-origin:0 0", "transform:rotate(2deg);transform-origin:0 0", "transform:translateY(-20px)"]
+    moves = moves if odd else moves[:4] if turns and r.random() < 0.5 else []
+    cuts = odd or not moves
 
     def words(n: int) -> str:
         nonlocal count
         count += n
-        return " ".join(f"w{i}" for i in range(count - n, count))
+        out = [f"w{i}" for i in range(count - n, count)]
+        if layers and r.random() < 0.2:
+            at = r.randrange(n)
+            style = r.choice(["mix-blend-mode:multiply", "isolation:isolate", "clip-path:inset(0)", "opacity:.5"])
+            out[at] = f"<span style='{style}'>{out[at]}</span>"
+        return " ".join(out)
 
     def rare(p: float, *styles: str) -> str:
         return r.choice(styles) if r.random() < p else ""
@@ -38,8 +49,11 @@ def page(number: int, odd: bool = False) -> str:
             rare(0.1, "width:50%", "width:90%", "max-width:200px", "min-height:150px"),
             rare(0.05, "position:relative", "line-height:1", "font-size:30px", "text-align:right", "direction:rtl", "border-radius:9px"),
             rare(0.1, "margin-top:-20px", "margin-bottom:-20px", "position:relative;top:-15px") if odd else "",
+            rare(0.15, "mix-blend-mode:multiply", "isolation:isolate", "opacity:.5", "clip-path:inset(0)") if layers else "",
+            rare(0.2, "transform:scale(.8)", "transform:scale(.75);transform-origin:0 0", "transform:scale(.6);transform-origin:100% 100%",
+                 "transform:translateZ(0)", *moves) if turns else "",
         ]
-        return ";".join(p for p in parts if p)
+        return ";".join(p for p in parts if p and (cuts or not p.startswith("overflow")))
 
     def many(depth: int, a: int, b: int) -> str:
         return "".join(box(depth - 1) for _ in range(r.randint(a, b)))
@@ -76,7 +90,12 @@ def page(number: int, odd: bool = False) -> str:
             return f"<div style='float:{side};width:{wide};{look()}'>{inner}</div>"
         if t < 0.62:
             return table(depth)
-        if t < 0.74:
+        if t < 0.65:
+            # rows and columns inside each other in a box that cuts
+            kinds = ["display:flex", "display:flex;flex-wrap:wrap", "display:flex;flex-direction:column", "display:grid", "display:grid;grid-template-columns:1fr 1fr"]
+            items = "".join(f"<div style='{r.choice(kinds)};{r.choice(['', 'width:50%', 'flex:1'])};{look()}'>{many(depth, 1, 3)}</div>" for _ in range(r.randint(1, 3)))
+            return f"<div style='overflow:{r.choice(['hidden', 'auto']) if cuts else 'visible'};{look()}'><div style='{r.choice(kinds)};{look()}'>{items}</div></div>"
+        if t < 0.75:
             how = r.choice(["", "flex-wrap:wrap", "flex-wrap:wrap", "align-items:center", "flex-direction:column", "gap:9px"])
             wide = ["", "flex:1", "width:40%", "width:50%", r.choice(["height:60px", "height:60px;overflow:hidden"]) if odd else "min-width:80px"]
             items = "".join(f"<div style='{r.choice(wide)};{look()}'>{box(depth - 1)}</div>" for _ in range(r.randint(1, 4)))
@@ -101,7 +120,8 @@ def page(number: int, odd: bool = False) -> str:
     size = r.choice(["A5", "A4", "400px 300px", "600px 400px"])
     font = r.choice(["8px/1.4", "10px/1.2", "12px/1.5", "13px/18px"])
     body = "".join(box(4) for _ in range(r.randint(2, 6)))
-    return f"<!DOCTYPE html><style>@page{{size:{size};margin:{r.choice(['10mm', '30px', '40px 20px'])}}}body{{margin:0;font:{font} Ahem}}</style>{body}"
+    margin = rare(0.3, "@bottom-center{content:counter(page)}", "@top-left{content:'Report'}@bottom-right{content:counter(page) ' / ' counter(pages)}")
+    return f"<!DOCTYPE html><style>@page{{size:{size};margin:{r.choice(['10mm', '30px', '40px 20px'])};{margin}}}body{{margin:0;font:{font} Ahem}}</style>{body}"
 
 
 def run(first: int, count: int, odd: bool) -> list[str]:
