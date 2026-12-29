@@ -463,9 +463,9 @@ def accounts() -> None:
     """Accounts and reports: numbers, bars and frames that were cut wrongly, one a page."""
     # thousands set apart by a space: `986,00` begins where `200,00` does
     groups = Page()
-    frame(groups, (72, 200, 320, 440), (720, 700, 680, 660, 640, 620))
-    rows(groups, (76, 210, 330), 706, 20, [("Account", "Voted", "Paid"), ("Water", "8", "4"), ("Heating", "", ""), ("Paper", "1", "1"), ("Total", "", "")])
-    rows(groups, (222, 342), 686, 20, [("986,00", "368,01"), ("200,00", "907,89"), ("604,00", "353,47"), ("790,00", "628,37")])
+    frame(groups, (72, 200, 320, 440), (720, 700, 680, 660, 640, 620, 600, 580))
+    rows(groups, (76, 210, 330), 706, 20, [("Account", "In", "By"), ("Water", "8", "4"), ("Heating", "", ""), ("Paper", "1", "1"), ("Power", "2", "3"), ("Rent", "6", "5"), ("Total", "", "")])
+    rows(groups, (222, 342), 686, 20, [("986,00", "368,01"), ("200,00", "907,89"), ("604,00", "353,47"), ("115,40", "720,15"), ("310,25", "418,60"), ("790,00", "628,37")])
     # names on a coloured bar with no rule under them
     bar = Page()
     bar.shade(72, 696, 348, 18)
