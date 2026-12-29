@@ -9,7 +9,7 @@ const PIECE_SHARE: f64 = 0.4
 /// Where the fields of reports begin on a page: by the count of characters in a line that is one string, with where that string begins, and by the
 /// place on the page.
 pub struct FieldEdges {
-    counts: Map<u64, u32> = []
+    counts: Map<u64, Vec<f64>> = []
     /// In tenths of a point.
     places: Map<i64, u32> = []
 }
@@ -22,34 +22,90 @@ pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
     let show: u32 = 0xffffffff
     let count: u64 = 0
     let blanks: u64 = 0
+    // two blanks behind the end of a sentence begin no field
+    let sentence = false
+    let report = false
     for i in 0..page.chars.len() {
         let own = show_of(page, i)
         if own != show {
             show = own
+            report = is_report_line(page, i, own)
+            sentence = false
             // lines of one report begin at one place
             count = std.f64.round(std.f64.max(page.chars[i].x0, 0.0) * 2.0).to_u64() << 32
             blanks = 0
         }
-        within.push(count)
+        within.push(if report { count } else { NO_COLUMN })
         if is_blank(char_text(page, i)) {
             blanks += 1
         } else {
-            if blanks >= 2 {
-                out.counts.insert(count, (out.counts.lookup(count) ?? 0) + 1)
+            // dots that lead to something are no fields
+            if blanks >= 2 && !sentence && !is_only_sign(char_text(page, i)) {
+                if report {
+                    let list = out.counts.remove(count) ?? []
+                    if list.len() < 32 {
+                        list.push(page.chars[i].x0)
+                    }
+                    out.counts.insert(count, list)
+                }
                 let x = std.f64.round(page.chars[i].x0 * 10.0).to_i64()
                 out.places.insert(x, (out.places.lookup(x) ?? 0) + 1)
             }
             blanks = 0
+            sentence = is_sentence_end(char_text(page, i))
         }
         count += 1
     }
     out
 }
 
+const NO_COLUMN: u64 = 0xffffffffffffffff
+
+/// Whether a string that begins here can be a line of a report: its letters are all as wide as each other, or two blanks part something in it.
+@inline(never)
+priv fn is_report_line(page: PageContent, from: u64, show: u32) -> bool {
+    let least = 1000000000.0f64
+    let most = 0.0f64
+    let blanks: u64 = 0
+    let sentence = true
+    for i in from..std.num.min(page.chars.len(), from + 400) {
+        if show_of(page, i) != show {
+            break
+        }
+        let wide = page.chars[i].x1 - page.chars[i].x0
+        least = std.f64.min(least, wide)
+        most = std.f64.max(most, wide)
+        let text = char_text(page, i)
+        if is_blank(text) {
+            blanks += 1
+            continue
+        }
+        if blanks >= 2 && !sentence && !is_only_sign(text) {
+            return true
+        }
+        blanks = 0
+        sentence = is_sentence_end(text)
+    }
+    most > 0.0 && most - least < 0.03 * most
+}
+
+priv fn is_sentence_end(text: [u8]) -> bool {
+    same_bytes(text, ".") || same_bytes(text, "?") || same_bytes(text, "!") || same_bytes(text, ":") || same_bytes(text, ";")
+}
+
 /// Whether a field of a report begins with a character: so it does in other lines.
 priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u64>, i: u64) -> bool {
-    if within[i] & 0xffffffff > 0 && (f.counts.lookup(within[i]) ?? 0) >= 1 {
-        return true
+    if within[i] != NO_COLUMN && within[i] & 0xffffffff > 0 && f.counts.get_view(within[i]) is .Some(list) {
+        for x in list {
+            if std.f64.abs(x - page.chars[i].x0) < 3.0 * em_of(page.chars[i]) {
+                return true
+            }
+        }
+    }
+    let alone = i > 1 && show_of(page, i - 2) != show_of(page, i - 1)
+    if within[i] == NO_COLUMN && i > 0 && show_of(page, i - 1) == show_of(page, i) || alone {
+        // a word of a sentence that stands there by chance, or one of which each letter is a string by itself
+        return false
     }
     let x = std.f64.round(page.chars[i].x0 * 10.0).to_i64()
     for d in [-1i64, 0, 1] {
@@ -121,6 +177,10 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: Lette
                 continue
             }
             let first = l.owners[i].to_u64()
+            if t.turned && has_border(t.borders, at, to) && !has_comma(page, order, first, l.owners[i + m - 1].to_u64()) {
+                // a surname first has a comma behind it
+                continue
+            }
             // what reads on as the text can be the beginning of the next field: `Vexmo` and `other` behind it
             while m >= PIECE_LETTERS {
                 let last = l.owners[i + m - 1].to_u64()
@@ -156,6 +216,24 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: Lette
             }
         }
     }
+}
+
+priv fn has_border(borders: Vec<bool>, from: u64, to: u64) -> bool {
+    for k in from + 1..to {
+        if borders[k] {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_comma(page: PageContent, order: Vec<u32>, from: u64, to: u64) -> bool {
+    for k in from..to {
+        if order[k] < MARK_PIECE && (same_bytes(char_text(page, order[k].to_u64()), ",") || same_bytes(char_text(page, order[k].to_u64()), "<")) {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether something ends a field right before a character: the string and a gap, stars, or the beginning of a column of a report.

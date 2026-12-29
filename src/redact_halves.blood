@@ -19,6 +19,8 @@ pub struct TextHalf {
     /// All of it goes already, with other letters; and it is parted within a word, where nobody else's name can begin or end.
     goes: bool
     within: bool
+    /// It begins with a small letter where the text was given with a capital.
+    small: bool
 }
 
 /// The halves on one page.
@@ -129,7 +131,7 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
                     if p != n - s || !same_codes(t.letters.view_of()[0..p], l.codes.view_of()[s..n]) || t.turned && !comma || !(t.borders[p] || hyphen || is_dense_letter(t.letters[p - 1])) {
                         continue
                     }
-                    add_half(mut out.firsts, one, t, l.owners.view_of()[s..s + std.num.min(p, t.letters.len() - t.keep)], members, r, gone)
+                    add_half(mut out.firsts, page, 0, one, t, l.owners.view_of()[s..s + std.num.min(p, t.letters.len() - t.keep)], members, r, gone)
                 }
             }
         }
@@ -157,7 +159,7 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
                         continue
                     }
                     let kept = std.num.min(t.keep, e - from)
-                    add_half(mut out.seconds, one, t, l.owners.view_of()[from..e - kept], members, r, gone)
+                    add_half(mut out.seconds, page, p, one, t, l.owners.view_of()[from..e - kept], members, r, gone)
                 }
             }
             if count == 0 {
@@ -169,7 +171,7 @@ pub fn Wanted.halves_of(w: Wanted, index: HalfIndex, page: PageContent, lines: L
 }
 
 @inline(never)
-priv fn add_half(mut list: Vec<TextHalf>, which: (u32, u32), t: WantedText, places: [u32], members: Vec<u32>, line: LineRun, gone: Vec<bool>) {
+priv fn add_half(mut list: Vec<TextHalf>, page: PageContent, begins: u64, which: (u32, u32), t: WantedText, places: [u32], members: Vec<u32>, line: LineRun, gone: Vec<bool>) {
     let owners: Vec<u32> = []
     let stays = false
     for k in places {
@@ -185,7 +187,7 @@ priv fn add_half(mut list: Vec<TextHalf>, which: (u32, u32), t: WantedText, plac
         false
     }
     if !known && owners.len() > 0 {
-        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()] })
+        list.push(TextHalf { text: which.0, at: which.1, owners, line, leftward: is_leftward(t), goes: !stays, within: !t.borders[which.1.to_u64()], small: begins < t.capitals.len() && t.capitals[begins] && begins_small(char_text(page, owners[0].to_u64())) })
     }
 }
 
@@ -231,6 +233,10 @@ pub fn join_halves(a: PageHalves, b: PageHalves, next: bool, each: (TextHalf, Te
         let .Some(list) = by.get_view(f.text.to_u64() << 32 | f.at.to_u64()) else { continue }
         for k in list {
             let s = b.seconds[k.to_u64()]
+            // `the` at the end of a line and `Boots` at the beginning of another are no `The Boots`, nor are `tax` and `return` a `Tax Return`
+            if (f.small || s.small) && !f.within {
+                continue
+            }
             if f.goes && s.goes || (f.goes || s.goes) && !f.within {
                 continue
             }
