@@ -1,0 +1,292 @@
+// The objects of a document that is made smaller: which of them anything leads to, and which are the same as others.
+//
+// An object is the same as another when its value is, and everything that it leads to is the same too. That is found out for
+// all at once: first by the values without their references, then again and again with what the references lead to, until
+// nothing new turns out to be different. So whole fonts that a program has embedded for every page come together, with their
+// descriptors and widths, and objects that lead back to each other do no harm.
+//
+// Not everything that is equal may be one: two empty form fields are two fields. Only streams are merged wherever they are, and
+// other objects when all that leads to them is a list of resources or something in it, where an object has no identity.
+namespace pdfblood
+
+/// A reference in the value of an object: where it stands in `Graph.text`, and the item that it leads to.
+@derive(Copy)
+pub struct Pointer {
+    at: u64
+    to: u32
+}
+
+/// One object of the document.
+pub struct Item {
+    /// Its number in the document.
+    num: u32
+    /// Its value in `Graph.text`, without the references; for a stream, the entries of its dictionary without `/Length`.
+    from: u64
+    to: u64
+    first_pointer: u64
+    last_pointer: u64
+    is_stream: bool = false
+    /// It may be one with others that are equal.
+    merges: bool = false
+    /// The new data of a stream, once there is any, with the filters that belong to it; else it stays as it is in the document.
+    packed: Option<Vec<u8>> = Option.None
+    filters: Vec<u8> = []
+    /// What the data is, for telling streams apart.
+    digest: u64 = 0
+}
+
+pub struct Graph {
+    text: Vec<u8> = []
+    pointers: Vec<Pointer> = []
+    items: Vec<Item> = []
+    /// By number in the document: the item, from 1.
+    item_of: Vec<u32> = []
+    /// By item: the first that is the same.
+    same_as: Vec<u32> = []
+    root: u32 = 0
+    info: u32 = 0
+    /// What was left out, and what the document has lost.
+    thumbnails: u64 = 0
+    private_data: u64 = 0
+    lost: u64 = 0
+}
+
+/// Whether what stands under `key` is only a value when what is around it is: layers, tags and the way back to a page or to a
+/// parent lead to objects that are what they are.
+priv fn has_identity(key: [u8]) -> bool {
+    same_bytes(key, "OC") || same_bytes(key, "Properties") || same_bytes(key, "Parent") || same_bytes(key, "P") || same_bytes(key, "StructParent") || same_bytes(key, "Annots") || same_bytes(key, "OCGs")
+}
+
+/// The item for object `num`, which is read when its turn comes.
+priv fn Graph.item_for(mut g: Graph, num: u32, value: bool) -> u32 {
+    let known = g.item_of[num.to_u64()]
+    if known != 0 {
+        // one way that asks for the object itself is enough
+        if !value {
+            g.items[known.to_u64() - 1].merges = false
+        }
+        return known - 1
+    }
+    g.items.push(Item { num, from: 0, to: 0, first_pointer: 0, last_pointer: 0, merges: value })
+    g.item_of[num.to_u64()] = g.items.len().to_u32()
+    g.items.len().to_u32() - 1
+}
+
+/// Writes the value `h`. `value` says that it stands where only values do.
+priv fn Graph.put(mut g: Graph, mut doc: Document, h: u32, value: bool) {
+    let node = doc.objs.node(h)
+    match node.kind {
+        .Null => put_null(mut g.text)
+        .Bool => put_bool(mut g.text, node.v != 0)
+        .Int => put_int(mut g.text, node.v.to_i64())
+        .Real => put_number(mut g.text, std.f64.from_bits(node.v))
+        .Name => put_name(mut g.text, doc.objs.bytes(h))
+        .Text => put_string(mut g.text, doc.objs.bytes(h))
+        .Array => {
+            g.text.push('[')
+            for i in 0..node.b.to_u64() {
+                let item = doc.objs.item(h, i)
+                g.put(mut doc, item, value)
+            }
+            g.text.push(']')
+        }
+        .Dict => {
+            put(mut g.text, "<<")
+            g.put_entries(mut doc, h, value, "")
+            put(mut g.text, ">>")
+        }
+        // only an object of its own can be a stream
+        .Stream => put_null(mut g.text)
+        .Ref => {
+            if doc.leads_nowhere(h) || node.a.to_u64() >= g.item_of.len() {
+                g.lost += if doc.was_listed(node.a) { 1 } else { 0 }
+                put_null(mut g.text)
+                return
+            }
+            let to = g.item_for(node.a, value)
+            g.pointers.push(Pointer { at: g.text.len(), to })
+        }
+    }
+}
+
+/// Writes the entries of a dictionary, without those in `leave`.
+priv fn Graph.put_entries(mut g: Graph, mut doc: Document, h: u32, value: bool, leave: str) {
+    let counts = last_ones(doc.objs, h)
+    let is_page = doc.objs.is_name(doc.objs.lookup(h, "Type"), "Page")
+    for i in 0..counts.len() {
+        if !counts[i] {
+            continue
+        }
+        let one = doc.objs.dict_value(h, i)
+        // an entry that is null is one that is not there
+        if doc.objs.is_null(one) || (leave.len() > 0 && is_listed(doc.objs.dict_key(h, i), leave)) {
+            continue
+        }
+        let key = doc.objs.dict_key(h, i).to_vec()
+        if is_page && same_bytes(key, "Thumb") {
+            g.thumbnails += 1
+            continue
+        }
+        // what a program keeps for itself; in a list of resources that would be a name of the file
+        if same_bytes(key, "PieceInfo") && doc.objs.kind(doc.resolve(one)) == .Dict && !value {
+            g.private_data += 1
+            continue
+        }
+        put_name(mut g.text, key)
+        let below = if has_identity(key) { false } else { value || same_bytes(key, "Resources") || same_bytes(key, "DR") }
+        let start = g.text.len()
+        let pointers = g.pointers.len()
+        g.put(mut doc, one, below)
+        // a reference that leads nowhere
+        if g.pointers.len() == pointers && ends_in_null(g.text.view_of()[start..]) {
+            g.text.truncate(start)
+            put_null(mut g.text)
+        }
+    }
+}
+
+/// Reads all that the catalog and the information of the document lead to.
+pub fn read_graph(mut doc: Document) -> Graph {
+    let g = Graph { item_of: Vec.filled(doc.xref.len(), 0u32) }
+    g.root = g.item_for(doc.catalog_number(), false)
+    let info = doc.objs.node(doc.info)
+    if info.kind == .Ref && !doc.leads_nowhere(doc.info) && info.a.to_u64() < g.item_of.len() {
+        // from 1; 0 for none
+        g.info = g.item_for(info.a, false) + 1
+    }
+    let next: u64 = 0
+    while next < g.items.len() {
+        let num = g.items[next].num
+        let scanned = doc.scanned
+        let mark = doc.pass_by()
+        let h = doc.resolve(doc.load(num.to_u64()))
+        if doc.state_of(num) == LOAD_BROKEN {
+            g.lost += 1
+        }
+        let from = g.text.len()
+        let first = g.pointers.len()
+        let value = g.items[next].merges
+        let is_stream = doc.objs.kind(h) == .Stream
+        if is_stream {
+            g.put_entries(mut doc, h, value, "Length")
+        } else {
+            g.put(mut doc, h, value)
+        }
+        g.items[next].from = from
+        g.items[next].to = g.text.len()
+        g.items[next].first_pointer = first
+        g.items[next].last_pointer = g.pointers.len()
+        g.items[next].is_stream = is_stream
+        doc.let_go(mark, scanned)
+        next += 1
+    }
+    g
+}
+
+/// A digest of an item by itself: its value, where the references stand in it, and the data.
+priv fn Graph.own_digest(g: Graph, i: u64) -> u64 {
+    let item = g.items[i]
+    let d = std.hash.xxh64(g.text.view_of()[item.from..item.to], if item.is_stream { item.digest } else { 1 })
+    for k in item.first_pointer..item.last_pointer {
+        d = mixed(d, g.pointers[k].at - item.from)
+    }
+    d
+}
+
+priv fn mixed(a: u64, b: u64) -> u64 {
+    let v = std.u64.wrapping_mul(a ^ std.u64.wrapping_mul(b, 0x9e3779b97f4a7c15), 0xff51afd7ed558ccd)
+    v ^ (v >> 32)
+}
+
+/// Finds the items that are the same as others. `digest` of every stream has to be known. `is_same_data` compares the data of two
+/// streams byte by byte: a digest is a hint, and somebody can make files whose digests fall together.
+pub fn Graph.merge(mut g: Graph, is_same_data: (u32, u32) -> bool) {
+    let n = g.items.len()
+    let own: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let alone = !g.items[i].merges && !g.items[i].is_stream
+        own.push(if alone { mixed(i, 0x5bd1e995) } else { g.own_digest(i) })
+    }
+    let class = own.clone()
+    let kinds = different(class)
+    // each round can only part what was together, and one that parts nothing is the last
+    loop (round: u64 = 0) {
+        let next: Vec<u64> = Vec.with_capacity(n)
+        for i in 0..n {
+            let d = own[i]
+            for k in g.items[i].first_pointer..g.items[i].last_pointer {
+                d = mixed(d, class[g.pointers[k].to.to_u64()])
+            }
+            next.push(d)
+        }
+        let found = different(next)
+        class = next
+        if found == kinds || round >= MOST_ROUNDS {
+            break
+        }
+        kinds = found
+        continue(round + 1)
+    }
+    let first_of: Map<u64, u32> = []
+    g.same_as.clear()
+    for i in 0..n {
+        let first = first_of.lookup(class[i]) ?? i.to_u32()
+        if first == i.to_u32() {
+            first_of.insert(class[i], first)
+        }
+        g.same_as.push(first)
+    }
+    // now without digests; when one has lied nothing is merged
+    for i in 0..n {
+        let k = g.same_as[i].to_u64()
+        if k != i && !(g.is_equal(k, i) && (!g.items[i].is_stream || is_same_data(k.to_u32(), i.to_u32()))) {
+            for m in 0..n {
+                g.same_as[m] = m.to_u32()
+            }
+            return
+        }
+    }
+}
+
+/// Fonts lead to a few objects, one below the other; a chain that is longer than this is none of a real file.
+const MOST_ROUNDS: u64 = 64
+
+priv fn different(list: Vec<u64>) -> u64 {
+    let seen: Map<u64, bool> = []
+    for v in list {
+        seen.insert(v, true)
+    }
+    seen.len()
+}
+
+/// Whether two items have the same value, with references to items that are taken for the same.
+priv fn Graph.is_equal(g: Graph, a: u64, b: u64) -> bool {
+    let x = g.items[a]
+    let y = g.items[b]
+    if x.is_stream != y.is_stream || x.last_pointer - x.first_pointer != y.last_pointer - y.first_pointer || !std.bytes.eq(g.text.view_of()[x.from..x.to], g.text.view_of()[y.from..y.to]) {
+        return false
+    }
+    for k in 0..x.last_pointer - x.first_pointer {
+        let p = g.pointers[x.first_pointer + k]
+        let q = g.pointers[y.first_pointer + k]
+        if p.at - x.from != q.at - y.from || g.same_as[p.to.to_u64()] != g.same_as[q.to.to_u64()] {
+            return false
+        }
+    }
+    true
+}
+
+/// Writes the value of an item with the numbers of the new file: `numbers` has them by item.
+pub fn Graph.write_value(g: Graph, i: u64, numbers: Vec<u32>, mut out: Vec<u8>) {
+    let item = g.items[i]
+    let text: [u8] = g.text.view_of()
+    let at = item.from
+    for k in item.first_pointer..item.last_pointer {
+        let p = g.pointers[k]
+        put_value(mut out, text[at..p.at])
+        put_ref(mut out, numbers[g.same_as[p.to.to_u64()].to_u64()])
+        at = p.at
+    }
+    // a number or a word right behind a reference needs a blank, which `put_value` adds
+    put_value(mut out, text[at..item.to])
+}
