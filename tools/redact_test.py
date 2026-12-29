@@ -900,6 +900,10 @@ def test_cut_cells():
     r = redact("cut cells, a name", "cut.pdf", "cut.out.pdf", "--text", B[0])
     left = run("text", "cut.out.pdf").stdout.decode().split()
     check("cut cells: a whole word is none", left == ["Maximilian", "male", "Maximilian", "Hollow"] and b"cut off" not in r.stderr, (left, r.stderr))
+    # a word that ends before a text that goes is not the beginning of another one
+    page_doc("BT /H 12 Tf 72 700 Td (Each character rendered twice at once.) Tj 0 -20 Td (Doubled characters like these.) Tj ET").write("cut.pdf")
+    redact("cut: a whole word", "cut.pdf", "cut.out.pdf", "--text", "characters like", "--text", "rendered")
+    check("cut: a whole word", "Each character" in run("text", "cut.out.pdf").stdout.decode())
 
 
 def test_hanging_signs():
