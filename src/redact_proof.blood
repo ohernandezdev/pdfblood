@@ -18,6 +18,7 @@ priv struct ByteSearch {
     /// By the first four bytes, mixed: which patterns begin so; and whether any does.
     starts: Map<u32, Vec<u32>> = []
     quick: Vec<bool> = []
+    known: Map<u64, bool> = []
 }
 
 @inline
@@ -57,11 +58,11 @@ priv fn ByteSearch.add(mut s: ByteSearch, bytes: [u8], unit: u8, strong: bool) {
     for b in bytes {
         low.push(small(b))
     }
-    for p in s.patterns {
-        if p == low {
-            return
-        }
+    let own = std.hash.xxh64(low.view_of(), 9)
+    if s.known.contains(own) {
+        return
     }
+    s.known.insert(own, true)
     let key = four(low[0], low[1], low[2], low[3])
     s.quick[mixed(key)] = true
     let list = s.starts.remove(key) ?? []
@@ -285,6 +286,8 @@ pub struct ProofResult {
     /// Names in a spelling without accents that was not asked for.
     spelled: u64 = 0
     spelled_on: Vec<u64> = []
+    /// Names that can be somebody of the list: why, which text, and on which page.
+    doubts: Vec<(u8, u32, u64)> = []
     /// Objects that nothing leads to.
     loose: Vec<u32> = []
 }
@@ -318,8 +321,17 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
     let p = ProofTexts { whole: move whole, vocabulary: Vocabulary.new() }
     p.likely = Vec.filled(2048, false)
     p.pairs = Vec.filled(65_536, false)
+    let begun: Map<u64, bool> = []
     for t in p.whole.texts {
         let first = t.letters[0]
+        // one letter can be written for two, as in "ß"
+        p.least = std.num.min(p.least, (t.letters.len() + 1) / 2)
+        // many names begin with the same two letters
+        let two = first.to_u64() << 32 | (if t.letters.len() > 1 { t.letters[1].to_u64() } else { 0xffffffff })
+        if begun.contains(two) {
+            continue
+        }
+        begun.insert(two, true)
         for b in 0u32..256 {
             let sign = b < 128 && is_no_letter(b)
             if t.letters.len() == 1 || sign || small(b.to_u8()).to_u32() == t.letters[1] {
@@ -330,8 +342,6 @@ pub fn proof_texts(move whole: Wanted, texts: Vec<str>) -> ProofTexts {
                 }
             }
         }
-        // one letter can be written for two, as in "ß"
-        p.least = std.num.min(p.least, (t.letters.len() + 1) / 2)
     }
     for text in texts {
         p.bytes.add_text(text)
@@ -793,7 +803,7 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     let store = FontStore.new()
     let ends = PageEnds {}
     let covering = CoverWork {}
-    let parts = texts.whole.half_index()
+    let parts = if texts.whole.parts.len() > 0 { texts.whole.parts[0].clone() } else { texts.whole.half_index() }
     let last_halves = PageHalves {}
     // the content that is read with its page, by object
     let read_there: Map<u32, bool> = []
@@ -883,6 +893,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         if inside > 0 {
             out.inside += inside
             out.inside_on.push(i + 1)
+        }
+        for d in texts.whole.doubts_on(page, orders) {
+            out.doubts.push((d.0, d.1, i + 1))
         }
         if texts.spelled.texts.len() > 0 {
             let before: u32 = 0

@@ -109,21 +109,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if query.text_file.len() > 0 {
         query.add_lines(read_whole(query.text_file)?.view_of())?
     }
-    let listed: Vec<ListedText> = []
-    for k in 0..query.texts.len() {
-        // headings stand at the top
-        listed.push(listed_text(query.texts[k], k >= typed && k < typed + 2))
-    }
-    // a list of nothing but headings is one of words
-    let all_headings = query.texts.len() > typed
-    for k in typed..listed.len() {
-        all_headings = all_headings && listed[k].heading
-    }
-    if all_headings {
-        for k in typed..listed.len() {
-            listed[k] = listed_text(query.texts[k], false)
-        }
-    }
+    let listed = read_list(query.texts, typed)
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
         given = .Some(read_findings(read_whole(what.from)?.view_of())?)
@@ -187,73 +173,54 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let given_texts = wanted.texts.len()
     for k in 0..given_texts {
         let l = listed[numbers[k]]
-        let forms: Vec<(str, bool)> = []
-        if l.natural.len() > 0 {
-            forms.push((l.natural.clone(), false))
-        }
-        for t in l.numbers {
-            forms.push((t.clone(), false))
-        }
-        for t in l.turned {
-            forms.push((t.clone(), true))
-        }
         // the lines of a passport, and the same in other places, which is told
-        for t in l.turned {
-            let plain = plain_spelling(t)
-            if plain.len() == 0 {
-                continue
+        for p in l.people {
+            for t in [p.with_surname_first(true), p.with_surname_first(false)] {
+                let plain = plain_spelling(t)
+                if plain.len() == 0 {
+                    continue
+                }
+                let (new, other) = (wanted.texts.len(), same.texts.len())
+                let _ = wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
+                let _ = same.add(std.bytes.of_str(plain).view_of(), word, 0)
+                if wanted.texts.len() > new && same.texts.len() > other {
+                    wanted.texts[new].machine = true
+                    same.texts[other].machine = true
+                    turned.push((k, new))
+                }
+                let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
             }
-            let (new, other) = (wanted.texts.len(), same.texts.len())
-            let _ = wanted.add(std.bytes.of_str(plain).view_of(), word, 0)
-            let _ = same.add(std.bytes.of_str(plain).view_of(), word, 0)
-            if wanted.texts.len() > new && same.texts.len() > other {
-                wanted.texts[new].machine = true
-                same.texts[other].machine = true
-                turned.push((k, new))
+            let plain = plain_spelling(p.as_written(false))
+            if plain.len() > 0 {
+                let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
             }
-            let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
-        let plain = plain_spelling(if l.natural.len() > 0 { l.natural } else { query.texts[numbers[k]] })
+        let plain = plain_spelling(query.texts[numbers[k]])
         if plain.len() > 0 {
             let _ = spelled.add(std.bytes.of_str(plain).view_of(), "", 0)
         }
         for t in misread_numbers(query.texts[numbers[k]]) {
             let _ = spelled.add(std.bytes.of_str(t).view_of(), "", 0)
         }
-        for f in forms {
-            let bytes = std.bytes.of_str(f.0)
-            if wanted.place_of(f.0) is .Some(known) {
-                // the given text itself, which has the surname first, or another one of the list
-                if f.1 && l.reversed && known == k {
-                    wanted.texts[known].turned = true
-                    same.texts[same.place_of(f.0) ?? 0].turned = true
-                } else if known != k {
-                    turned.push((k, known))
-                }
-                continue
-            }
-            let (new, other) = (wanted.texts.len(), same.texts.len())
-            let _ = wanted.add(bytes.view_of(), word, query.keep_last ?? 0)
-            let _ = same.add(bytes.view_of(), word, 0)
-            if same.texts.len() > other {
-                same.texts[other].turned = f.1
-            }
-            if wanted.texts.len() > new {
-                wanted.texts[new].turned = f.1
-                turned.push((k, new))
-                removed.push(f.0.clone())
+        let nothing: Vec<str> = []
+        let _ = same.add_listed(l, k, word, 0, mut nothing)
+        for other in wanted.add_listed(l, k, word, query.keep_last ?? 0, mut removed) {
+            if other != k {
+                turned.push((k, other))
             }
         }
     }
     if what.everywhere {
         // a surname alone, and longer words with it
         for k in 0..given_texts {
-            let last = listed[numbers[k]].surname.clone()
-            if last.char_count() >= 3 {
-                let bytes = std.bytes.of_str(last)
-                if wanted.add(bytes.view_of(), word, 0) {
-                    let _ = same.add(bytes.view_of(), word, 0)
-                    removed.push(last)
+            for p in listed[numbers[k]].people {
+                let last = p.last.clone()
+                if last.char_count() >= 3 {
+                    let bytes = std.bytes.of_str(last)
+                    if wanted.add(bytes.view_of(), word, 0) {
+                        let _ = same.add(bytes.view_of(), word, 0)
+                        removed.push(last)
+                    }
                 }
             }
         }
@@ -335,8 +302,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for f in finds {
         kinds[f.kind.to_u64()] += 1
     }
+    let before_finds = removed.len()
     take_finds(mut doc, tree, finds, doubtful, given is .None, what.word, mut wanted, mut removed, mut removal)?
-    for k in same.texts.len()..removed.len() {
+    for k in before_finds..removed.len() {
         let _ = same.add(std.bytes.of_str(removed[k]).view_of(), "", 0)
     }
     wanted.complete(removed)
@@ -472,6 +440,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         spread[k] = spread[k] || spread[other] || other < maker.hits.len() && maker.hits[other] > 0
     }
     r.tell_rest(proof)
+    r.tell_doubts(proof, numbers)
     r.tell_list(maker, listed, numbers, spread)
     for text in notes {
         r.tell("note", "", text)
@@ -480,7 +449,14 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if doc.is_encrypted() {
         r.tell("note", "", "the file is encrypted; the output is not")
     }
-    r.tell_redaction(maker, proof, numbers, spread, marks, what)
+    // names that were found within an address, a link or the name of a file only
+    let in_places: Vec<bool> = Vec.filled(numbers.len(), false)
+    for one in turned {
+        if wanted.places_of.lookup(one.1.to_u32()) is .Some(other) && other.to_u64() < maker.hits.len() && maker.hits[other.to_u64()] > 0 {
+            in_places[one.0] = true
+        }
+    }
+    r.tell_redaction(maker, proof, numbers, spread, in_places, marks, what)
     if what.dry_run {
         r.redaction(o, count, marks, 0, outcomes, kinds, maker.covers)
         return
@@ -523,6 +499,45 @@ priv fn RedactOutcome.tell_rest(mut r: RedactOutcome, proof: ProofResult) {
     }
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
+    }
+}
+
+/// Says which names can be somebody of the list and stayed: nobody but a person can tell.
+@inline(never)
+priv fn RedactOutcome.tell_doubts(mut r: RedactOutcome, proof: ProofResult, numbers: Vec<u64>) {
+    let ways: [str; 4] = [
+        "with another middle name or initial than was given",
+        "with the first letter of one of its names only",
+        "with one of its two surnames only",
+        "in two words near each other"
+    ]
+    for kind in 0u64..4 {
+        let which: Vec<u64> = []
+        let pages: Vec<u64> = []
+        for d in proof.doubts {
+            if d.0.to_u64() == kind && d.1.to_u64() < numbers.len() {
+                let k = numbers[d.1.to_u64()]
+                if !which.contains(k) {
+                    which.push(k)
+                }
+                note_page(mut pages, d.2 - 1)
+            }
+        }
+        if which.len() == 0 {
+            continue
+        }
+        r.status = 6
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "name to remove can still stand", "names to remove can still stand", " ${ways[kind]} on ${page_words(pages.view_of())}: number ${numbers_text(which)} in the order given; a person has to look, and to give what has to go as a text too")
+    }
+    let which: Vec<u64> = []
+    for who in proof.outside.doubts {
+        if who.to_u64() < numbers.len() && !which.contains(numbers[who.to_u64()]) {
+            which.push(numbers[who.to_u64()])
+        }
+    }
+    if which.len() > 0 {
+        r.status = 6
+        r.tell_count("error", code_name(.UnsupportedFeature), which.len(), "name to remove can still stand", "names to remove can still stand", " in another form in ${proof.outside.where_it_is()}: number ${numbers_text(which)} in the order given; a person has to look")
     }
 }
 
@@ -740,14 +755,21 @@ priv fn places_text(list: Vec<Cover>, counts: bool) -> str {
 
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
 @inline(never)
-priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, marks: u64, what: RedactOptions) {
+priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, in_places: Vec<bool>, marks: u64, what: RedactOptions) {
     let left = m.left
     let missing: Vec<u64> = []
+    let placed: Vec<u64> = []
     let texts = numbers.len()
     for i in 0..texts {
         if (i >= m.hits.len() || m.hits[i] == 0) && !spread[i] {
             missing.push(numbers[i])
+            if in_places[i] {
+                placed.push(numbers[i])
+            }
         }
+    }
+    if placed.len() > 0 {
+        r.tell_count("warning", "", placed.len(), "name was", "names were", " found in addresses, links or names of files only, and nowhere by itself: number ${numbers_text(placed)} in the order given")
     }
     if missing.len() > 0 && missing.len() == texts {
         r.tell("warning", "", if texts == 1 { "the text to remove was found nowhere in the file" } else { "none of the $texts texts to remove was found in the file" })

@@ -9,6 +9,11 @@ pub struct Letters {
     owners: Vec<u32> = []
     /// Whether a word may begin here: after a blank, a sign or a gap, or where small letters turn to capitals or figures.
     starts: Vec<bool> = []
+    /// For each, whether it is a capital and what stands between it and the letter before it: `LETTER_IS_LARGE`, `SIGN_COMMA` and their like.
+    marks: Vec<u8> = []
+    /// What stood there since the last letter, and how many blanks in a row.
+    signs: u8 = 0
+    blanks: u64 = 0
     /// What the last one was, as it was written, and whether something stood between it and the next.
     last: u8 = LETTER_NONE
     apart: bool = true
@@ -16,6 +21,37 @@ pub struct Letters {
     alike: bool = false
     /// The last one is of a script that puts no blanks between words.
     dense: bool = false
+}
+
+/// A capital, or a letter of a script that has none.
+pub const LETTER_IS_LARGE: u8 = 1
+/// A comma or a semicolon; the end of a sentence or the dot of an initial; a quote or a bracket; a colon; any other sign; a gap as between cells or lines.
+pub const SIGN_COMMA: u8 = 2
+pub const SIGN_STOP: u8 = 4
+pub const SIGN_QUOTE: u8 = 8
+pub const SIGN_COLON: u8 = 16
+pub const SIGN_ELSE: u8 = 32
+pub const SIGN_WIDE: u8 = 64
+/// Anything at all stands there: a word begins, and not only a capital within one, as in `McArthur`.
+pub const SIGN_APART: u8 = 128
+
+/// What a sign or a blank between two letters says.
+priv fn sign_of(c: u32) -> u8 {
+    if c == ',' || c == ';' || c == 0x3001 || c == 0xff0c || c == 0x60c {
+        SIGN_COMMA
+    } else if c == '.' || c == '!' || c == '?' || c == 0x3002 {
+        SIGN_STOP
+    } else if c == '"' || c == '(' || c == ')' || c == '[' || c == ']' || c >= 0x201c && c <= 0x201f || c == 0xab || c == 0xbb {
+        SIGN_QUOTE
+    } else if c == ':' {
+        SIGN_COLON
+    } else if c == '\n' || c == '\r' || c == '\t' {
+        SIGN_WIDE
+    } else if c == '\'' || c == 0x2019 || c == 0x2018 || c == '-' || c == 0xad || c == 0x2010 || c == 0x2011 || c <= 32 || c == 0xa0 || c >= 0x2000 && c <= 0x200f || c == 0x202f {
+        0
+    } else {
+        SIGN_ELSE
+    }
 }
 
 const LETTER_NONE: u8 = 0
@@ -226,6 +262,9 @@ priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
     c = if c == 0x24ff || c == 0x1f10c { '0' } else { c }
     if is_no_letter(c) {
         l.apart = true
+        l.signs |= sign_of(c)
+        l.blanks = if c == 32 || c == 0xa0 { l.blanks + 1 } else { 0 }
+        l.signs |= if l.blanks >= 3 { SIGN_WIDE } else { 0 }
         return
     }
     let low = if c < 0x80 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } } else { pdfblood.fonts.lower_case(c) }
@@ -234,7 +273,10 @@ priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
     let dense = is_dense(low) || low >= 0x1100 && low <= 0x1112
     let begins = l.apart || dense || l.dense && !(low >= 0x1161 && low <= 0x11ff) || l.last == LETTER_NONE || (kind == LETTER_FIGURE) != (l.last == LETTER_FIGURE) || (kind == LETTER_LARGE && l.last == LETTER_SMALL)
     l.last = kind
+    l.signs |= if l.apart || dense { SIGN_APART } else { 0 }
     l.apart = false
+    l.blanks = 0
+    l.signs |= if low != c || c >= 0x530 { LETTER_IS_LARGE } else { 0 }
     l.dense = dense || low >= 0x1161 && low <= 0x11ff
     if low >= 0x17f {
         low = same_letter(low)
@@ -253,6 +295,8 @@ priv fn Letters.push(mut l: Letters, c: u32, owner: u32, begins: bool) {
     l.codes.push(c)
     l.owners.push(owner)
     l.starts.push(begins)
+    l.marks.push(l.signs)
+    l.signs = 0
 }
 
 @inline(never)
@@ -260,6 +304,9 @@ pub fn Letters.clear(mut l: Letters) {
     l.codes.clear()
     l.owners.clear()
     l.starts.clear()
+    l.marks.clear()
+    l.signs = 0
+    l.blanks = 0
     l.last = LETTER_NONE
     l.apart = true
     l.dense = false
@@ -284,6 +331,8 @@ pub struct WantedText {
     borders: Vec<bool> = []
     /// Which of its letters were given as capitals.
     capitals: Vec<bool> = []
+    /// Nothing is looked for by it: it counts places of another text.
+    counts_only: bool = false
 }
 
 /// Whether a text begins with a small letter, or with a capital, as far as that is easy to say.
@@ -317,6 +366,17 @@ pub struct Wanted {
     /// which of `texts` its own are.
     addresses: Vec<Wanted> = []
     alike: Vec<Wanted> = []
+    /// Texts by all their letters.
+    known: Map<u64, Vec<u32>> = []
+    /// Names in their parts, and where their surnames are among them by the first letters.
+    people: Vec<Person> = []
+    surnames: Map<u64, Vec<u32>> = []
+    /// For a text the names that it is of, with the surname first; and the text that counts a name found in an address or the name of a file.
+    people_of: Map<u32, Vec<u32>> = []
+    places_of: Map<u32, u32> = []
+    /// Rows of letters and halves of all texts, made once.
+    pieces: Vec<Map<u64, Vec<(u32, u32)>>> = []
+    parts: Vec<HalfIndex> = []
     origin: Vec<u32> = []
 }
 
@@ -346,13 +406,19 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
         figures += if c >= '0' && c <= '9' { 1 } else { 0 }
     }
     let (head, tail) = outer_signs(text)
-    for i in 0..w.texts.len() {
+    let whole = letters_number(l.codes.view_of())
+    let others = w.known.remove(whole) ?? []
+    for k in others {
+        let i = k.to_u64()
         if w.texts[i].letters == l.codes && w.texts[i].keep >= keep {
             w.texts[i].head.push(head)
             w.texts[i].tail.push(tail)
+            w.known.insert(whole, others)
             return true
         }
     }
+    others.push(w.texts.len().to_u32())
+    w.known.insert(whole, others)
     let capitals: Vec<bool> = []
     let one = Letters {}
     let place: u32 = 0
@@ -380,14 +446,28 @@ pub fn Wanted.add(mut w: Wanted, text: [u8], label: str, keep: u64) -> bool {
     true
 }
 
+/// Some letters as one number.
+pub fn letters_number(codes: [u32]) -> u64 {
+    let key: u64 = 0x9e3779b97f4a7c15
+    for c in codes {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key ^ codes.len()
+}
+
 /// Which of them has the same letters as this text.
 @inline(never)
 pub fn Wanted.place_of(w: Wanted, text: str) -> Option<u64> {
     let l = Letters {}
     l.add(std.bytes.of_str(text).view_of(), 0)
-    for i in 0..w.texts.len() {
-        if w.texts[i].letters == l.codes {
-            return .Some(i)
+    w.place_of_letters(l.codes)
+}
+
+pub fn Wanted.place_of_letters(w: Wanted, codes: Vec<u32>) -> Option<u64> {
+    let .Some(list) = w.known.get_view(letters_number(codes.view_of())) else { return .None }
+    for i in list {
+        if w.texts[i.to_u64()].letters == codes {
+            return .Some(i.to_u64())
         }
     }
     .None
@@ -446,13 +526,7 @@ pub fn Wanted.complete(mut w: Wanted, texts: Vec<str>) {
     let alike = Wanted {}
     for text in texts {
         let own = folded_letters(std.bytes.of_str(text).view_of())
-        let index = for i in 0..w.texts.len() {
-            if w.texts[i].letters == own {
-                break i.to_u32()
-            }
-        } else {
-            continue
-        }
+        let index = (w.place_of_letters(own) ?? continue).to_u32()
         let figures: u64 = 0
         for c in own {
             figures += if c >= '0' && c <= '9' { 1 } else { 0 }
@@ -492,6 +566,8 @@ pub fn Wanted.complete(mut w: Wanted, texts: Vec<str>) {
             addresses.add_letters(other, index)
         }
     }
+    w.pieces = [w.piece_index()]
+    w.parts = [w.half_index()]
     w.addresses = if addresses.texts.len() > 0 { [addresses] } else { [] }
     w.alike = if alike.texts.len() > 0 { [alike] } else { [] }
 }
@@ -509,6 +585,43 @@ priv fn Wanted.add_letters(mut w: Wanted, letters: Vec<u32>, index: u32) {
     w.lengths[first] = true
     w.texts.push(WantedText { letters: letters.clone(), anywhere: false, label: "", keep: 0 })
     w.origin.push(index)
+}
+
+/// The text that counts a place: for a name within an address or the name of a file another one than for the name itself.
+@inline(never)
+priv fn Wanted.text_that_counts(w: Wanted, page: PageContent, order: Vec<u32>, from: u64, to: u64, text: u64) -> u64 {
+    let other = w.places_of.lookup(text.to_u32()) ?? return text
+    for k in from + 1..to {
+        if !are_one_word(page, order[k - 1], order[k]) {
+            return text
+        }
+    }
+    let a = from
+    let b = to
+    while a > 0 && are_one_word(page, order[a - 1], order[a]) {
+        a -= 1
+    }
+    while b < order.len() && are_one_word(page, order[b - 1], order[b]) {
+        b += 1
+    }
+    let whole: Vec<u8> = []
+    for k in a..b {
+        if order[k] < MARK_PIECE {
+            whole.push_bytes(char_text(page, order[k].to_u64()))
+        }
+    }
+    if is_address(whole.view_of()) || is_file_name(whole.view_of()) { other.to_u64() } else { text }
+}
+
+/// Whether a word is the name of a file, as `vexmoor_quillon.pdf` is.
+priv fn is_file_name(word: [u8]) -> bool {
+    let low = std.text.lower(std.text.from_utf8_lossy(word))
+    for end in [".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".xls", ".xlsx", ".csv", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".zip", ".html", ".htm", ".eml", ".msg", ".xml"] {
+        if low.ends_with(end) || low.contains("${end})") || low.contains("$end,") {
+            return true
+        }
+    }
+    low.contains("_") || low.contains("\\")
 }
 
 /// Whether some text without a blank is an address: of mail, or of a page.
@@ -567,6 +680,13 @@ pub fn Wanted.each_place(w: Wanted, l: Letters, inside: bool, each: (u64, u64, u
                     continue
                 }
                 if same && whole {
+                    if !inside && w.people_of.get_view(index) is .Some(people) {
+                        // `Vexmoor, Quillon B` is not the Quillon A of the list
+                        if w.end_of_name(l, to, people) is .Some(end) {
+                            each(i, end, index.to_u64())
+                        }
+                        continue
+                    }
                     each(i, to, index.to_u64())
                 } else if same {
                     // the longer word
@@ -582,6 +702,9 @@ pub fn Wanted.each_place(w: Wanted, l: Letters, inside: bool, each: (u64, u64, u
                 }
             }
         }
+    }
+    if !inside && w.people.len() > 0 {
+        w.each_person(l, each)
     }
 }
 
@@ -798,7 +921,7 @@ pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
 
 /// The letters of one of them.
 @inline(never)
-priv fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: Letters) {
+pub fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: Letters) {
     if which < o.letters.len() && !l.alike {
         l = o.letters[which].clone()
     } else {
@@ -1303,6 +1426,9 @@ const OVERLAP: f64 = 0.15
 /// The narrowest gap between words, where it is wider by as much than that between the letters before it.
 const NARROW_BLANK: f64 = 0.09
 
+/// A gap from here on, in sizes, is one between cells, and not a blank.
+const WIDE_SPACE: f64 = 0.7
+
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
 @inline(never)
@@ -1321,6 +1447,7 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
                 l.push(0, k.to_u32(), true)
             }
             l.apart = true
+            l.signs |= SIGN_WIDE
             have = false
             continue
         }
@@ -1343,6 +1470,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
                 l.apart = l.apart || dx * dx + dy * dy > 0.5625
             } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
                 l.apart = true
+                let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
+                l.signs |= if far { SIGN_WIDE } else { 0 }
             } else {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
@@ -1467,13 +1596,14 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                 }
                 return
             }
+            let counts = w.text_that_counts(page, order, a, b, text)
             // the copies of its letters go too, when it is the text that was drawn again and not a letter of another
             // line that happens to lie there
             let letters: u64 = 0
             let doubled: u64 = 0
             for k in a..b {
                 if order[k] < MARK_PIECE {
-                    out[order[k].to_u64()] = text.to_u32() + 1
+                    out[order[k].to_u64()] = counts.to_u32() + 1
                     if copied.len() > 0 && !is_blank(char_text(page, order[k].to_u64())) {
                         letters += 1
                         doubled += if copied[order[k].to_u64()] { 1 } else { 0 }
@@ -1483,8 +1613,8 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
             if doubled > 0 && doubled * 4 >= letters * 3 {
                 for pair in copies {
                     let (one, other) = pair
-                    if out[one.to_u64()] == text.to_u32() + 1 {
-                        out[other.to_u64()] = text.to_u32() + 1
+                    if out[one.to_u64()] == counts.to_u32() + 1 {
+                        out[other.to_u64()] = counts.to_u32() + 1
                     }
                 }
             }
@@ -1555,9 +1685,10 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
                 }
             }
             if is_address(whole.view_of()) {
+                let origin = w.addresses[0].origin[text]
                 for k in a..b {
                     if order[k] < MARK_PIECE {
-                        out[order[k].to_u64()] = w.addresses[0].origin[text] + 1
+                        out[order[k].to_u64()] = (w.places_of.lookup(origin) ?? origin) + 1
                     }
                 }
             }
@@ -1767,7 +1898,7 @@ pub struct PageEnds {
 }
 
 priv fn Letters.again(l: Letters) -> Letters {
-    Letters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone() }
+    Letters { codes: l.codes.clone(), owners: l.owners.clone(), starts: l.starts.clone(), marks: l.marks.clone() }
 }
 
 /// Adds another reading of the same page.
@@ -1844,7 +1975,7 @@ pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
     }
     for tail in a.tails {
         for head in b.heads {
-            let l = Letters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone() }
+            let l = Letters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone(), marks: tail.marks.clone() }
             let n = l.codes.len()
             for k in 0..head.codes.len() {
                 l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)

@@ -1045,7 +1045,7 @@ def test_rows_of_names():
     # when the row between them goes, the end of one row and the beginning of another are no name with the surname first
     first, last = A[0].split()
     page_doc("".join(f"BT /H 12 Tf {x} {700 - 18 * i} Td ({t}) Tj ET " for i, row in enumerate((("Closed", last), (first, last), (first, "Unknown"), ("Closed", last))) for x, t in zip((72, 104), row))).write("ends.pdf")
-    redact("ends of rows", "ends.pdf", "ends.out.pdf", "--text", A[0])
+    redact("ends of rows", "ends.pdf", "ends.out.pdf", "--text", A[0], status=6)
     check("ends of rows", "Unknown" in run("text", "ends.out.pdf").stdout.decode() and A[0] not in run("text", "ends.out.pdf").stdout.decode())
     # a line that ends with a piece, and the next one goes on like the text by chance
     page_doc(f"BT /H 12 Tf 72 700 Td (536-22-81) Tj ET BT /H 12 Tf 72 680 Td (47 beds) Tj ET BT /H 12 Tf 72 500 Td (536-22-8147) Tj ET").write("goes.pdf")

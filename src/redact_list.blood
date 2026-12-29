@@ -2,15 +2,22 @@
 // whatever order a page has the name.
 namespace pdfblood
 
+/// A name in its parts, as a list has it.
+pub struct ListedName {
+    given: str
+    middles: Vec<str>
+    last: str
+    /// The words of a surname that has more than one, but for `de la` and its like.
+    parts: Vec<str>
+}
+
 /// What a line of a list says beside its own words: other forms to look for, and how it was understood.
 pub struct ListedText {
-    /// The name as a page has it, without titles, degrees and numbers in front; empty when the line is no name in parts.
-    natural: str = ""
-    /// The same with the surname first.
+    people: Vec<ListedName> = []
+    /// Forms with the surname first that are no person's in parts, as in `Roe Jane`.
     turned: Vec<str> = []
-    /// Numbers beside it that are long enough to be somebody's, each to be looked for by itself.
+    /// Numbers and addresses beside a name that are long enough to be somebody's, each to be looked for by itself.
     numbers: Vec<str> = []
-    surname: str = ""
     /// The surname stands first in it.
     reversed: bool = false
     /// Something was left out: a title, a degree, a number in front.
@@ -23,7 +30,14 @@ pub struct ListedText {
 
 const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
 const LIST_DEGREES: str = "md do phd rn np pa dds dmd dvm od dpm lpn lcsw esq esquire cpa jd mba msw bsn msn facs faap jr sr ii iii iv"
-const LIST_HEADINGS: str = "name names last first middle surname family given full person patient client nombre nombres apellido apellidos nachname vorname nom prénom prenom cognome title no nr id ssn dob"
+const LIST_HEADINGS: str = "name names last first middle mi surname family given full forename preferred nickname alias suffix title person patient patients client clients student employee member nombre nombres apellido apellidos nachname familienname vorname nom prénom prenom cognome nome lname fname lastname firstname patientname fullname no nr id ids number mrn ssn dob birth date of sex gender geburtsdatum phone telephone email mail e address account room unit ward"
+const HEADS_LAST: str = "last surname family apellido apellidos nachname familienname lname lastname nom cognome"
+const HEADS_FIRST: str = "first given forename vorname prénom prenom fname firstname nombre nombres nome"
+const HEADS_FULL: str = "name names patient client student employee member person patientname fullname"
+/// Words that begin a surname of several.
+pub const PARTICLES: str = "de del della di da dos das do du la le las los van von der den ter ten zu zum al el bin ibn san santa st saint mac"
+/// What is said of a name in brackets that is another surname of the person.
+const MAIDEN: str = "née nee geb geborene born formerly fka"
 
 /// A word in small letters without its dots.
 priv fn plain_word(word: str) -> str {
@@ -37,7 +51,7 @@ priv fn plain_word(word: str) -> str {
     out
 }
 
-priv fn is_in_list(word: str, list: str) -> bool {
+pub fn is_in_list(word: str, list: str) -> bool {
     let plain = plain_word(word)
     if plain.len() == 0 {
         return false
@@ -85,7 +99,7 @@ priv fn figures_in(text: str) -> u64 {
 
 /// Whether words can be those of a name: letters, and the signs that stand in names.
 priv fn are_name_words(words: Vec<str>) -> bool {
-    if words.len() == 0 || words.len() > 5 {
+    if words.len() == 0 || words.len() > 7 {
         return false
     }
     let letters: u64 = 0
@@ -161,99 +175,548 @@ priv fn without_counter(line: str) -> Option<str> {
     if rest.len() > 0 { .Some(rest) } else { .None }
 }
 
-/// Reads one line. `listed` says that it comes from a file, where the first lines can be headings.
+const ROLE_NONE: u8 = 0
+const ROLE_LAST: u8 = 1
+const ROLE_FIRST: u8 = 2
+const ROLE_MIDDLE: u8 = 3
+const ROLE_FULL: u8 = 4
+const ROLE_NICK: u8 = 5
+
+/// One column of a line, and whether it stood in quotes.
+priv struct ListCell {
+    text: str
+    quoted: bool
+}
+
+/// The columns of a line: between commas, semicolons, tabs or many blanks, but for those in quotes.
 @inline(never)
-pub fn listed_text(given: str, listed: bool) -> ListedText {
-    let out = ListedText {}
-    let line = given.clone()
-    if without_counter(given) is .Some(rest) {
-        // what is left has to be a name in letters, or it was the beginning of a number
-        let parts = parts_of_line(rest)
-        if parts.len() > 0 && are_name_words(name_words(parts[0])) {
-            line = rest
-            out.trimmed = true
-        }
-    }
-    let names: Vec<Vec<str>> = []
-    let parts = parts_of_line(line)
-    let headings: u64 = 0
-    for part in parts {
-        let words = name_words(part)
-        if words.len() == 0 {
+priv fn cells_of_line(line: str) -> Vec<ListCell> {
+    columns_of_line(line, false)
+}
+
+/// The same; with `all` also those with nothing in them, as the columns of a list count.
+@inline(never)
+priv fn columns_of_line(line: str, all: bool) -> Vec<ListCell> {
+    let out: Vec<ListCell> = []
+    let one: str = ""
+    let quoted = false
+    let inside = false
+    let blanks: u64 = 0
+    for c in line.chars() {
+        let v: u32 = c
+        if v == '"' && (inside || one.trim().len() == 0) {
+            inside = !inside
+            quoted = true
             continue
         }
-        let all = for w in words {
-            if !is_in_list(w, LIST_HEADINGS) {
-                break false
+        let wide = v == 32 && blanks >= 2
+        blanks = if v == 32 { blanks + 1 } else { 0 }
+        if !inside && (v == ',' || v == ';' || v == 9 || v == 0x3001 || v == 0xff0c || wide) {
+            if one.trim().len() > 0 || all && !wide {
+                out.push(ListCell { text: one.trim().clone(), quoted })
             }
+            one = ""
+            quoted = false
         } else {
-            true
+            one.push_char(c)
         }
-        headings += if all { 1 } else { 0 }
-        if names.len() > 0 && is_degree_part(words) || names.len() == 0 && parts.len() > 1 && words.len() == 1 && is_in_list(words[0], LIST_TITLES) {
+    }
+    if one.trim().len() > 0 {
+        out.push(ListCell { text: one.trim().clone(), quoted })
+    }
+    out
+}
+
+/// The words of a heading in small letters: `LastName`, `last_name` and `Last Name` are the same.
+priv fn heading_words(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let small = false
+    for c in cell.chars() {
+        let v: u32 = c
+        let sign = v < 128 && !(v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z')
+        let one: str = ""
+        one.push_char(c)
+        let large = !sign && std.text.lower(one) != one
+        if (sign && v != '.' || large && small) && word.len() > 0 {
+            out.push(std.mem.replace(mut word, ""))
+        }
+        if !sign {
+            word.push(std.text.lower(one))
+        }
+        small = !sign && !large
+    }
+    if word.len() > 0 {
+        out.push(word)
+    }
+    out
+}
+
+/// What the columns of a list hold, when its first line says so; empty for a line that is no heading.
+@inline(never)
+priv fn roles_of(line: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let any = false
+    for cell in cells_of_line(line) {
+        let words = heading_words(cell.text)
+        let role = ROLE_NONE
+        let known = words.len() > 0 && figures_in(cell.text) == 0
+        for w in words {
+            known = known && is_in_list(w, LIST_HEADINGS)
+            if is_in_list(w, "mi middle") {
+                role = ROLE_MIDDLE
+            } else if is_in_list(w, "preferred nickname alias") {
+                role = ROLE_NICK
+            } else if role != ROLE_MIDDLE && role != ROLE_NICK && is_in_list(w, HEADS_LAST) {
+                role = ROLE_LAST
+            } else if role == ROLE_NONE && is_in_list(w, HEADS_FIRST) || role == ROLE_FULL && is_in_list(w, HEADS_FIRST) {
+                role = ROLE_FIRST
+            } else if role == ROLE_NONE && is_in_list(w, HEADS_FULL) {
+                role = ROLE_FULL
+            }
+        }
+        for w in words {
+            // `Patient ID` is no name
+            role = if role == ROLE_FULL && words.len() > 1 && is_in_list(w, "id ids no nr number mrn ssn dob birth date sex gender phone email address account room unit ward") { ROLE_NONE } else { role }
+        }
+        if !known {
+            return []
+        }
+        any = any || role != ROLE_NONE
+        out.push(role)
+    }
+    let last = out.contains(ROLE_LAST)
+    let first = out.contains(ROLE_FIRST)
+    for k in 0..out.len() {
+        if first && !last && out[k] == ROLE_FULL {
+            // `Name;Vorname`
+            out[k] = ROLE_LAST
+            last = true
+        } else if !first && !last || first && !last {
+            // `Nombre` alone is the whole name
+            out[k] = if out[k] == ROLE_FIRST { ROLE_FULL } else { out[k] }
+        }
+    }
+    if any { out } else { [] }
+}
+
+/// What a column that should hold a name says beside it.
+priv struct NameNotes {
+    nicks: Vec<str> = []
+    maiden: Vec<str> = []
+    numbers: Vec<str> = []
+    trimmed: bool = false
+    rest: bool = false
+}
+
+/// The words of a name in a column, without what stands in brackets or quotes and what is a number; empty when it is none.
+@inline(never)
+priv fn words_of_name(cell: str, mut notes: NameNotes) -> Vec<str> {
+    let plain: str = ""
+    let group: str = ""
+    let inside: u32 = 0
+    for c in cell.chars() {
+        let v: u32 = c
+        if inside == 0 && (v == '(' || v == '[' || v == '"' || v == 0x201c || v == 0x201e || v == 0xab) {
+            inside = if v == '(' { ')' } else if v == '[' { ']' } else { v }
+            group = ""
+        } else if inside != 0 && (v == inside || inside > 0x7f && (v == 0x201d || v == 0x201c || v == 0xbb)) {
+            inside = 0
+            plain.push(" ")
+            let words = name_words(group)
+            let own: Vec<str> = []
+            for w in words {
+                if !is_in_list(w, "aka preferred preferred: called goes by known as née: nee: geb.:") && w != "aka:" {
+                    own.push(w.clone())
+                }
+            }
+            if own.len() > 1 && is_in_list(own[0], MAIDEN) {
+                notes.maiden.push(one_name(own.view_of()[1..].to_vec()))
+            } else if are_name_words(own) && own.len() <= 2 && !is_in_list(own[0], LIST_DEGREES) && std.text.lower(own[0]) != own[0] {
+                notes.nicks.push(own[0].clone())
+            } else if figures_in(group) >= 6 {
+                notes.numbers.push(group.trim().clone())
+            }
+            notes.trimmed = true
+        } else if inside != 0 {
+            group.push_char(c)
+        } else {
+            plain.push_char(c)
+        }
+    }
+    let out: Vec<str> = []
+    let ended = false
+    for w in plain.split(" ") {
+        let word = w.trim().clone()
+        if word.len() == 0 {
+            continue
+        }
+        if word.contains("@") {
+            notes.numbers.push(word)
+            continue
+        }
+        if figures_in(word) > 0 {
+            if figures_in(word) >= 6 {
+                notes.numbers.push(word)
+            }
+            ended = ended || out.len() > 0
+            notes.trimmed = true
+            continue
+        }
+        if ended {
+            // `03/14/1961 M`
+            notes.rest = notes.rest || word.char_count() > 1
+            continue
+        }
+        out.push(word)
+    }
+    // an initial can have a column of its own
+    let initial = out.len() == 1 && plain_word(out[0]).char_count() == 1 && std.text.lower(out[0]) != out[0]
+    if initial || are_name_words(out) { out } else { [] }
+}
+
+priv fn parts_of_surname(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let particles = false
+    for w in words {
+        for one in w.split("-") {
+            if is_in_list(one, PARTICLES) {
+                particles = true
+            } else if one.char_count() >= 3 {
+                out.push(one.clone())
+            }
+        }
+    }
+    if out.len() > 1 || particles { out } else { [] }
+}
+
+/// Puts a name together from the words of its surname and those before it.
+priv fn made_name(last: Vec<str>, first: Vec<str>, mut trimmed: bool) -> Option<ListedName> {
+    let (own, other) = (last.clone(), first.clone())
+    trimmed = without_titles(mut own, 1) || trimmed
+    trimmed = without_titles(mut other, 1) || trimmed
+    // `QUILLON A III`: an ending behind capitals
+    while other.len() > 1 && is_in_list(other[other.len() - 1], "ii iii iv md phd do rn esq") {
+        other.truncate(other.len() - 1)
+        trimmed = true
+    }
+    if own.len() == 0 || other.len() == 0 {
+        return .None
+    }
+    .Some(ListedName { given: other[0].clone(), middles: other.view_of()[1..].to_vec(), last: one_name(own), parts: parts_of_surname(own) })
+}
+
+priv fn some_words(words: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    words.view_of()[from..to].to_vec()
+}
+
+/// The names that a row of words without a comma can be.
+@inline(never)
+priv fn names_in_words(given: Vec<str>, turned: bool, mut out: ListedText) {
+    let words = given.clone()
+    out.trimmed = without_titles(mut words, 2) || out.trimmed
+    let n = words.len()
+    if n < 2 {
+        return
+    }
+    let trimmed = false
+    let list: Vec<(Vec<str>, Vec<str>)> = []
+    if n >= 3 && words[n - 1].char_count() <= 2 && plain_word(words[n - 1]).char_count() == 1 && plain_word(words[n - 2]).char_count() > 1 {
+        // `VEXMOOR QUILLON A`
+        list.push((some_words(words, 0, n - 2), some_words(words, n - 2, n)))
+        out.reversed = true
+    } else if is_in_list(words[0], PARTICLES) {
+        // `de la Cruz Ana`
+        let k: u64 = 0
+        while k + 2 < n && is_in_list(words[k], PARTICLES) {
+            k += 1
+        }
+        list.push((some_words(words, 0, k + 1), some_words(words, k + 1, n)))
+    } else {
+        let k: u64 = 1
+        while k < n && !is_in_list(words[k], PARTICLES) {
+            k += 1
+        }
+        if k + 1 < n {
+            list.push((some_words(words, k, n), some_words(words, 0, k)))
+        } else {
+            list.push((some_words(words, n - 1, n), some_words(words, 0, n - 1)))
+            if n >= 3 && plain_word(words[n - 2]).char_count() >= 3 {
+                // two surnames: `José García López`
+                list.push((some_words(words, n - 2, n), some_words(words, 0, n - 2)))
+            }
+        }
+        if n == 2 && is_capitals(words[0]) && is_capitals(words[1]) || turned && n <= 4 {
+            // `VEXMOOR QUILLON`
+            list.push((some_words(words, 0, 1), some_words(words, 1, n)))
+        }
+    }
+    for one in list {
+        if made_name(one.0, one.1, mut trimmed) is .Some(name) {
+            out.people.push(name)
+        }
+    }
+    out.trimmed = out.trimmed || trimmed
+    if n <= 5 {
+        // the last word first, and the first one last
+        let one: Vec<str> = [words[n - 1].clone()]
+        let other: Vec<str> = []
+        for k in 0..n - 1 {
+            one.push(words[k].clone())
+            other.push(words[k + 1].clone())
+        }
+        other.push(words[0].clone())
+        out.turned.push(one_name(one))
+        if n > 2 {
+            out.turned.push(one_name(other))
+        }
+    }
+}
+
+/// Names that a column says beside the first one: what somebody is called, and an earlier surname.
+priv fn add_other_names(notes: NameNotes, mut out: ListedText) {
+    let n = out.people.len()
+    if n > 0 {
+        let first = out.people[0].clone()
+        for nick in notes.nicks {
+            out.people.push(ListedName { given: nick.clone(), middles: [], last: first.last.clone(), parts: first.parts.clone() })
+        }
+        for last in notes.maiden {
+            out.people.push(ListedName { given: first.given.clone(), middles: first.middles.clone(), last: last.clone(), parts: [] })
+        }
+    }
+    for t in notes.numbers {
+        out.numbers.push(t.clone())
+    }
+    out.trimmed = out.trimmed || notes.trimmed && n > 0
+    out.rest = out.rest || notes.rest
+}
+
+/// The pieces of a line that are each about somebody: `Jane Roe <jane@example.org>; Ann Lee <ann@example.org>`.
+@inline(never)
+priv fn pieces_of_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let one: str = ""
+    let inside = false
+    let closed = false
+    let mails = line.contains("<") && line.contains("@")
+    for c in line.chars() {
+        let v: u32 = c
+        inside = if v == '"' { !inside } else { inside }
+        if !inside && (v == ';' || v == ',' && mails && (closed || one.contains("@"))) {
+            out.push(one.clone())
+            one = ""
+            closed = false
+            continue
+        }
+        closed = if v == '>' { true } else if v == 32 { closed } else { false }
+        one.push_char(c)
+    }
+    out.push(one)
+    let kept: Vec<str> = []
+    for piece in out {
+        if piece.trim().len() > 0 {
+            kept.push(piece.trim().clone())
+        }
+    }
+    if kept.len() < 2 || mails {
+        return kept
+    }
+    // without addresses semicolons part people only where each piece is a name of its own
+    for piece in kept {
+        let notes = NameNotes {}
+        let cells = cells_of_line(piece)
+        let whole = if cells.len() == 1 { words_of_name(cells[0].text, mut notes).len() >= 2 } else { cells.len() == 2 && words_of_name(cells[0].text, mut notes).len() > 0 && words_of_name(cells[1].text, mut notes).len() > 0 }
+        if !whole {
+            return [line.clone()]
+        }
+    }
+    kept
+}
+
+/// Reads a piece of a line. `roles` says what its columns hold, when the list has a heading.
+@inline(never)
+priv fn read_piece(given: str, roles: Vec<u8>, listed: bool, turned: bool, mut out: ListedText) {
+    let line = given.clone()
+    // `Jane Roe <jane@example.org>`
+    if std.bytes.find(std.bytes.of_str(line), 0, line.len(), b"<") < line.len() && line.contains("@") {
+        let name: str = ""
+        let address: str = ""
+        let inside = false
+        for c in line.chars() {
+            let v: u32 = c
+            if v == '<' {
+                inside = true
+            } else if v == '>' {
+                inside = false
+            } else if inside {
+                address.push_char(c)
+            } else {
+                name.push_char(c)
+            }
+        }
+        if address.contains("@") {
+            let from: u64 = if address.starts_with("mailto:") { 7 } else { 0 }
+            out.numbers.push(address[from..address.len()].trim().clone())
+        }
+        line = name
+        if line.trim().len() == 0 {
+            return
+        }
+    }
+    let cells = cells_of_line(line)
+    if roles.len() > 0 && cells.len() >= 2 {
+        cells = columns_of_line(line, true)
+        let last: Vec<str> = []
+        let first: Vec<str> = []
+        let middles: Vec<str> = []
+        let notes = NameNotes {}
+        for k in 0..std.num.min(cells.len(), roles.len()) {
+            let role = roles[k]
+            if role == ROLE_FULL {
+                read_piece(cells[k].text, [], false, turned, mut out)
+            } else if role == ROLE_NONE {
+                if figures_in(cells[k].text) >= 6 || cells[k].text.contains("@") {
+                    out.numbers.push(cells[k].text.clone())
+                }
+            } else {
+                let words = words_of_name(cells[k].text, mut notes)
+                if role == ROLE_LAST {
+                    last = words
+                } else if role == ROLE_FIRST {
+                    first = words
+                } else if role == ROLE_MIDDLE {
+                    middles = words
+                } else if words.len() > 0 {
+                    notes.nicks.push(words[0].clone())
+                }
+            }
+        }
+        for m in middles {
+            first.push(m.clone())
+        }
+        if made_name(last, first, mut out.trimmed) is .Some(name) {
+            out.people.push(name)
+        }
+        add_other_names(notes, mut out)
+        return
+    }
+    let notes = NameNotes {}
+    let names: Vec<Vec<str>> = []
+    for cell in cells {
+        if cell.quoted && cells_of_line(cell.text).len() > 1 {
+            // `"Roe, Jane"`
+            read_piece(cell.text, [], false, turned, mut out)
+            continue
+        }
+        let own = NameNotes {}
+        let words = words_of_name(cell.text, mut own)
+        // without a comma a number is a part of what was given, as in `Main Street 120400`
+        if words.len() == 0 || cells.len() == 1 && (own.numbers.len() > 0 || own.trimmed && own.nicks.len() + own.maiden.len() == 0) && !cell.text.contains("@") {
+            if figures_in(cell.text) >= 6 && cells.len() > 1 {
+                out.numbers.push(cell.text.clone())
+            } else if cells.len() > 1 && figures_in(cell.text) == 0 {
+                out.rest = true
+            }
+            continue
+        }
+        for t in own.nicks {
+            notes.nicks.push(t.clone())
+        }
+        for t in own.maiden {
+            notes.maiden.push(t.clone())
+        }
+        for t in own.numbers {
+            notes.numbers.push(t.clone())
+        }
+        notes.trimmed = notes.trimmed || own.trimmed
+        notes.rest = notes.rest || own.rest
+        if names.len() > 0 && is_degree_part(words) || names.len() == 0 && cells.len() > 1 && words.len() == 1 && is_in_list(words[0], LIST_TITLES) {
             out.trimmed = true
-        } else if are_name_words(words) {
-            names.push(words)
-        } else if figures_in(part) >= 6 {
-            out.numbers.push(part.trim().clone())
         } else {
-            out.rest = true
+            names.push(words)
         }
-    }
-    if listed && headings > 0 && headings == parts.len() {
-        out.heading = true
-        return out
-    }
-    if names.len() == 0 {
-        return ListedText {}
-    }
-    if parts.len() == 1 {
-        out.numbers.clear()
     }
     if names.len() == 1 {
-        // `Dr. Jane Roe, MD`
-        let words = names[0].clone()
-        out.trimmed = without_titles(mut words, 2) || out.trimmed
-        if words.len() < 2 {
-            // one word is no more than was given, but for the numbers beside it
-            return if out.numbers.len() > 0 { out } else { ListedText {} }
-        }
-        out.surname = words[words.len() - 1].clone()
-        out.natural = if out.trimmed || out.numbers.len() > 0 || out.rest { one_name(words) } else { "" }
-        if words.len() <= 5 {
-            // the last word first, and the first one last: `Roe Jane`, `de la Cruz Ana`
-            let one: Vec<str> = [words[words.len() - 1].clone()]
-            let other: Vec<str> = []
-            for k in 0..words.len() - 1 {
-                one.push(words[k].clone())
-                other.push(words[k + 1].clone())
+        names_in_words(names[0], turned, mut out)
+    } else if names.len() > 1 {
+        out.reversed = true
+        let first = names[1].clone()
+        if names.len() > 2 && names[1].len() == 1 && plain_word(names[1][0]).char_count() == 1 {
+            // `Quillon<tab>A<tab>Vexmoor`
+            first = names[0].clone()
+            first.push(names[1][0].clone())
+            names[0] = names[2].clone()
+            out.reversed = false
+        } else if names.len() > 2 && names[2].len() == 1 && plain_word(names[2][0]).char_count() == 1 {
+            // `Vexmoor<tab>Quillon<tab>A`
+            first.push(names[2][0].clone())
+        } else if names.len() > 2 {
+            // `Quillon, Arno, Vexmoor`, where the surname can be the third; or something else
+            let other: Vec<str> = names[0].clone()
+            for w in names[1] {
+                other.push(w.clone())
             }
-            other.push(words[0].clone())
-            out.turned.push(one_name(one))
-            if words.len() > 2 {
-                out.turned.push(one_name(other))
+            if made_name(names[2], other, mut out.trimmed) is .Some(name) {
+                out.people.push(name)
+            }
+            out.rest = plain_word(names[1][0]).char_count() > 1
+        }
+        if made_name(names[0], first, mut out.trimmed) is .Some(name) {
+            out.people.push(name)
+        }
+        out.rest = out.rest || names.len() > 3
+    }
+    add_other_names(notes, mut out)
+}
+
+/// Reads texts that are to be removed. Those from `typed` on are the lines of a list, whose first ones can be headings.
+@inline(never)
+pub fn read_list(texts: Vec<str>, typed: u64) -> Vec<ListedText> {
+    let out: Vec<ListedText> = []
+    let roles: Vec<u8> = []
+    let heading: Option<u64> = .None
+    for k in typed..std.num.min(texts.len(), typed + 2) {
+        let own = roles_of(texts[k])
+        if own.len() > 0 && heading is .None && texts.len() > k + 1 {
+            roles = own
+            heading = .Some(k)
+        }
+    }
+    // a list without commas has the surname first when any of its lines ends with an initial, and none has one in the middle
+    let ends: u64 = 0
+    let within: u64 = 0
+    for k in typed..texts.len() {
+        let words = name_words(texts[k])
+        if words.len() >= 3 && are_name_words(words) {
+            ends += if plain_word(words[words.len() - 1]).char_count() == 1 { 1 } else { 0 }
+            within += if plain_word(words[1]).char_count() == 1 { 1 } else { 0 }
+        }
+    }
+    for k in 0..texts.len() {
+        let one = ListedText {}
+        if heading is .Some(h) && h == k {
+            one.heading = true
+            out.push(one)
+            continue
+        }
+        let line = texts[k].clone()
+        let own: Vec<u8> = if k >= typed && heading is .Some(h) && k > h { roles.clone() } else { [] }
+        if own.len() < 2 && without_counter(line) is .Some(rest) {
+            // what is left has to be a name in letters, or it was the beginning of a number
+            let cells = cells_of_line(rest)
+            let notes = NameNotes {}
+            if cells.len() > 0 && words_of_name(cells[0].text, mut notes).len() > 0 && notes.numbers.len() == 0 {
+                line = rest
+                one.trimmed = true
             }
         }
-        return out
+        let pieces: Vec<str> = if own.len() >= 2 { [line.clone()] } else { pieces_of_line(line) }
+        for piece in pieces {
+            read_piece(piece, own, k >= typed, k >= typed && ends > 0 && within == 0, mut one)
+        }
+        out.push(one)
     }
-    // `Roe, Jane`: what stands behind the second part is no name
-    out.rest = out.rest || names.len() > 2
-    let last = names[0].clone()
-    let first = names[1].clone()
-    out.trimmed = without_titles(mut last, 1) || out.trimmed
-    out.trimmed = without_titles(mut first, 1) || out.trimmed
-    out.surname = one_name(last)
-    out.reversed = true
-    let whole = first.clone()
-    for w in last {
-        whole.push(w.clone())
-    }
-    out.natural = one_name(whole)
-    let back = last.clone()
-    for w in first {
-        back.push(w.clone())
-    }
-    out.turned.push(one_name(back))
     out
 }
 
@@ -279,27 +742,6 @@ pub fn plain_spelling(name: str) -> str {
         }
     }
     if any { out } else { "" }
-}
-
-/// The parts of a line between commas, tabs or semicolons.
-priv fn parts_of_line(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let one: str = ""
-    for c in line.chars() {
-        let v: u32 = c
-        if v == ',' || v == ';' || v == 9 || v == 0x3001 || v == 0xff0c {
-            if one.trim().len() > 0 {
-                out.push(one.clone())
-            }
-            one = ""
-        } else {
-            one.push_char(c)
-        }
-    }
-    if one.trim().len() > 0 {
-        out.push(one)
-    }
-    out
 }
 
 /// A long number as people mistype it and programs misread it: with letters for zeros and ones, for one of them and for all.
