@@ -6,6 +6,7 @@
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -84,6 +85,20 @@ def older(font: bytes) -> bytes:
     return font_of(tables)
 
 
+def joining(font: bytes, char: str, like: str, joins: bool) -> bytes:
+    """The font with one more character, a letter that joins, drawn as another one; with `joins` it has a form for the start of a word."""
+    tables = tables_of(font)
+    glyph = glyph_in(tables[b"cmap"], like)
+    tables[b"cmap"] = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + struct.pack(">HHIIIIII", 12, 0, 28, 0, 1, ord(char), ord(char), glyph)
+    del tables[b"GSUB"]
+    if joins:
+        scripts = struct.pack(">H4sHHHHHH", 1, b"arab", 8, 4, 0, 0, 0xFFFF, 1) + struct.pack(">H", 0)
+        features = struct.pack(">H4sHHHH", 1, b"init", 8, 0, 1, 0)
+        lookups = struct.pack(">HHHHHH", 1, 4, 1, 0, 1, 8) + struct.pack(">HHhHHH", 1, 6, 0, 1, 1, glyph)
+        tables[b"GSUB"] = struct.pack(">HHHHH", 1, 0, 10, 10 + len(scripts), 10 + len(scripts) + len(features)) + scripts + features + lookups
+    return font_of(tables)
+
+
 def large(font: bytes) -> bytes:
     """The font in a file so large that only the parts in use are read. Its variations stand far from all that is read when it is opened."""
     tables = tables_of(font)
@@ -93,12 +108,12 @@ def large(font: bytes) -> bytes:
 
 
 class Page:
-    def __init__(self, binary: str, folder: pathlib.Path, html: str, name: str):
+    def __init__(self, binary: str, folder: pathlib.Path, html: str, name: str, more: "dict | None" = None):
         self.name = name
         source, target = folder / "page.html", folder / "page.pdf"
         self.binary, self.target = binary, target
         source.write_text("<!doctype html><meta charset=utf-8><title>t</title>" + html, encoding="utf-8")
-        run = subprocess.run([binary, "from-html", source, "-o", target, "--force"], capture_output=True, timeout=30)
+        run = subprocess.run([binary, "from-html", source, "-o", target, "--force"], capture_output=True, timeout=30, env={**os.environ, **(more or {})})
         self.status, self.said = run.returncode, run.stderr.decode()
         self.raw = target.read_bytes() if target.exists() else b""
         self.streams = plain(self.raw)
@@ -154,6 +169,20 @@ def main() -> None:
         (folder / "fixed.ttf").write_bytes(font_of({name: data for name, data in early.items() if name not in (b"fvar", b"gvar", b"HVAR")}))
         fixed = Page(binary, folder, "<style>@font-face{font-family:E;src:url(fixed.ttf)}body{font-family:E}</style><p>Weight", "the font without its axis")
         p.check("text is as in the font without its axis", len(p.font_files) == 1 and p.font_files == fixed.font_files)
+
+        plain_font = (ROOT / "tests/fonts/axis.ttf").read_bytes()
+        beh = "\u0628"
+        for name, like, joins in (("apart", "W", False), ("joined", "e", True)):
+            (folder / f"{name}.ttf").write_bytes(joining(plain_font, beh, like, joins))
+        both = "".join(f"@font-face{{font-family:{name};src:url({name}.ttf)}}" for name in ("apart", "joined"))
+        wide = {}
+        for names in ("apart,joined", "joined"):
+            p = Page(binary, folder, f"<style>{both}p{{font:40px {names}}}</style><p dir=rtl>{beh}{beh}", f"letters that join, in the fonts {names}")
+            wide[names] = [round(x1 - x0, 1) for t, x0, x1 in p.places() if t == beh]
+            p.check("nothing is said to be missing", p.status == 0 and not p.said)
+        p.check("a font that cannot join them is passed over", len(wide["joined"]) == 2 and wide["apart,joined"] == wide["joined"])
+        p = Page(binary, folder, f"<style>{both}p{{font:40px apart}}</style><p dir=rtl>{beh}{beh}", "letters that join, and no font for it", {"PDFBLOOD_FONTS": "/nonexistent"})
+        p.check("they are written, and the message says so", p.status == 6 and p.text == beh * 2 and "joins the letters of the script Arab" in p.said)
 
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
