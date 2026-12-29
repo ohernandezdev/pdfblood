@@ -97,8 +97,10 @@ pub fn open_security(params: EncryptParams, password: Option<Vec<u8>>) -> Securi
                 break
             }
         }
+        wipe_all(mut candidates)
     } else {
-        for c in password_candidates(raw) {
+        let candidates = password_candidates(raw)
+        for c in candidates {
             key = unlock_user(params, c.view_of(), key_bytes)
             if key is .None {
                 key = unlock_owner(params, c.view_of(), key_bytes)
@@ -107,10 +109,17 @@ pub fn open_security(params: EncryptParams, password: Option<Vec<u8>>) -> Securi
                 break
             }
         }
+        wipe_all(mut candidates)
     }
     match move key {
         .Some(k) => Security { cipher, revision: r, key: k, tables }
         .None => fail PdfError.new(.Encrypted, if given { "the password in PDFBLOOD_PASSWORD does not open the document" } else { "the document needs a password (set PDFBLOOD_PASSWORD)" })
+    }
+}
+
+priv fn wipe_all(mut list: Vec<Vec<u8>>) {
+    for i in 0..list.len() {
+        wipe(mut list[i])
     }
 }
 
@@ -119,8 +128,8 @@ priv fn password_candidates(raw: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     if raw.len() > 0 {
         if (try std.text.from_utf8_slice(raw)) is .Ok(text) {
-            let latin: Vec<u8> = []
-            let doc: Vec<u8> = []
+            let latin: Vec<u8> = Vec.with_capacity(raw.len())
+            let doc: Vec<u8> = Vec.with_capacity(raw.len())
             let latin_ok = true
             let doc_ok = true
             for c in text.chars() {
@@ -155,7 +164,8 @@ priv fn password_candidates(raw: [u8]) -> Vec<Vec<u8>> {
 }
 
 priv fn padded(password: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(32)
+    // with room for what `file_key` puts behind it, but for an identifier of an odd length
+    let out: Vec<u8> = Vec.with_capacity(256)
     for i in 0..password.len() {
         if i >= 32 {
             break
@@ -181,6 +191,7 @@ priv fn push_all(mut out: Vec<u8>, data: [u8]) {
 /// Algorithm 2: the file key from a user password.
 priv fn file_key(params: EncryptParams, password: [u8], key_bytes: u64) -> Vec<u8> {
     let input = padded(password)
+    input.reserve(80 + params.id0.len())
     push_all(mut input, params.o.view_of()[0..32])
     let p = params.p.to_u64()
     for i in 0u64..4 {
@@ -193,6 +204,7 @@ priv fn file_key(params: EncryptParams, password: [u8], key_bytes: u64) -> Vec<u
         }
     }
     let digest = std.crypto.md5(input.view_of())
+    wipe(mut input)
     if params.r >= 3 {
         for _ in 0..50 {
             let next = std.crypto.md5(digest[0..key_bytes])
@@ -242,7 +254,9 @@ priv fn unlock_user(params: EncryptParams, password: [u8], key_bytes: u64) -> Op
 
 /// Algorithms 3 and 7: recovers the user password with the owner password.
 priv fn unlock_owner(params: EncryptParams, password: [u8], key_bytes: u64) -> Option<Vec<u8>> {
-    let digest = std.crypto.md5(padded(password).view_of())
+    let input = padded(password)
+    let digest = std.crypto.md5(input.view_of())
+    wipe(mut input)
     if params.r >= 3 {
         for _ in 0..50 {
             let next = std.crypto.md5(digest[0..])
@@ -262,23 +276,28 @@ priv fn unlock_owner(params: EncryptParams, password: [u8], key_bytes: u64) -> O
             data = next
         }
     }
-    unlock_user(params, data.view_of(), key_bytes)
+    let found = unlock_user(params, data.view_of(), key_bytes)
+    wipe(mut data)
+    found
 }
 
 /// The hash of revisions 5 and 6 (algorithm 2.B). Every step has parts of the password in it, so they are encrypted without
 /// tables and overwritten afterwards. How many rounds there are, and by which hash, follows from the password by the standard.
 pub fn password_hash(revision: i64, password: [u8], salt: [u8], extra: [u8]) -> Vec<u8> {
-    let block: Vec<u8> = []
+    // the largest that it gets: with a hash of 64 bytes
+    let most = password.len() + 64 + extra.len()
+    let block: Vec<u8> = Vec.with_capacity(most)
     push_all(mut block, password)
     push_all(mut block, salt)
     push_all(mut block, extra)
-    let k: Vec<u8> = std.crypto.sha256(block.view_of())[0..].to_vec()
+    let k: Vec<u8> = Vec.with_capacity(64)
+    k.push_bytes(std.crypto.sha256(block.view_of()))
     if revision < 6 {
         wipe(mut block)
         return k
     }
-    let repeated: Vec<u8> = []
-    let encrypted: Vec<u8> = []
+    let repeated: Vec<u8> = Vec.with_capacity(64 * most)
+    let encrypted: Vec<u8> = Vec.with_capacity(64 * most)
     loop (round: u64 = 0) {
         wipe(mut block)
         push_all(mut block, password)

@@ -20,7 +20,7 @@ import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pdf_reader import Name, Parser, Pdf, Ref  # noqa: E402
-from processes import BIN, ROOT, WINDOWS  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, second_process  # noqa: E402
 
 WORK = ROOT / "build" / "lock"
 LOCKED = ROOT / "tests" / "locked"
@@ -433,6 +433,39 @@ def group_words():
         check(f"{command} --help", r.returncode == 0 and r.stdout.startswith(b"usage: pdfblood " + command.encode()) and not r.stderr, r)
 
 
+def group_told():
+    """What somebody has to know about a password or a file."""
+    (WORK / "a.pdf").write_bytes(sample())
+    for name, word, stored in (("wide", "ｆｏｕｒ wide words here", "four wide words here"), ("apart", "cafe\u0301 with accents apart", "café with accents apart"), ("blank", "words with\u00a0another blank", "words with another blank")):
+        r = run("encrypt", "a.pdf", "-o", f"{name}.pdf", PDFBLOOD_PASSWORD=word)
+        check(f"{name}: stored in another form", r.returncode == 0 and opened(WORK / f"{name}.pdf", stored) and b"as it was typed" in r.stderr and r.stderr.count(b"\n") == 1, r)
+        check(f"{name}: opens as it was typed", b"a secret line" in run("text", f"{name}.pdf", PDFBLOOD_PASSWORD=word).stdout)
+    check("nothing to tell", not run("encrypt", "a.pdf", "-o", "plain.pdf", PDFBLOOD_PASSWORD=WORD).stderr)
+    # one bit of the content of the page, which has no checksum of its own
+    data = bytearray((WORK / "a.pdf").read_bytes().replace(WORDS, zlib.compress(WORDS * 40)).replace(b"<</Length %d>>" % len(WORDS), b"<</Filter/FlateDecode/Length %d>>" % len(zlib.compress(WORDS * 40))))
+    (WORK / "z.pdf").write_bytes(data)
+    run("encrypt", "z.pdf", "-o", "ze.pdf", PDFBLOOD_PASSWORD=STRONG)
+    data = bytearray((WORK / "ze.pdf").read_bytes())
+    hit = next(m.end() for m in re.finditer(rb"/FlateDecode/Length \d+>>\nstream\n", data))
+    data[hit + 60] ^= 1
+    (WORK / "hurt.pdf").write_bytes(data)
+    good = run("decrypt", "ze.pdf", "-o", "good.pdf", PDFBLOOD_PASSWORD=STRONG)
+    r = run("decrypt", "hurt.pdf", "-o", "hurt-d.pdf", PDFBLOOD_PASSWORD=STRONG)
+    check("a page that was changed", good.returncode == 0 and not good.stderr and r.returncode == 6 and b"page 1: part of the page" in r.stderr, (good, r))
+    (WORK / "rights.pdf").write_bytes(sample(b"/Perms<</UR3 11 0 R>>", [b"<</Type/Sig/Filter/Adobe.PPKLite/ByteRange[0 1 2 3]/Contents<00>>>"]))
+    for command in ("encrypt", "compress"):
+        r = run(command, "rights.pdf", "-o", f"r-{command}.pdf", PDFBLOOD_PASSWORD=STRONG)
+        check(f"{command}: usage rights", r.returncode == 0 and b"usage rights" in r.stderr, r)
+    if not WINDOWS:
+        run("encrypt", "a.pdf", "-o", "own.pdf", PDFBLOOD_PASSWORD=STRONG)
+        for mode in (0o600, 0o640, 0o444):
+            os.chmod(WORK / "own.pdf", mode)
+            run("decrypt", "own.pdf", "-o", "mine.pdf", PDFBLOOD_PASSWORD=STRONG)
+            got = (WORK / "mine.pdf").stat().st_mode & 0o777
+            check(f"no more open than {mode:o}", got & ~(mode | 0o200) == 0 and got & 0o600 == 0o600, oct(got))
+            os.remove(WORK / "mine.pdf")
+
+
 def group_refused():
     """What is not written, and what is said about it."""
     form = b"/AcroForm<</SigFlags 3/Fields[11 0 R]>>"
@@ -489,8 +522,11 @@ def group_prompt():
     code, shown = typed(["decrypt", "t.pdf", "-o", "t4.pdf"], [b"wrong\r", word + b"\r"])
     check("asked again", code == 0 and b"does not open" in shown and b"wrong" not in shown and (WORK / "t4.pdf").exists(), (code, shown))
     import termios
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        for whom in ("the first process", "both"):
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGKILL):
+        for whom in ("the first process", "the second", "both"):
+            # nobody is left to do it
+            if number == signal.SIGKILL and whom == "both":
+                continue
             main, side = pty.openpty()
             before = termios.tcgetattr(side)
             p = subprocess.Popen([BIN, "encrypt", "a.pdf", "-o", "t6.pdf"], cwd=WORK, stdin=side, stdout=side, stderr=side, start_new_session=True,
@@ -499,12 +535,15 @@ def group_prompt():
             while b"password: " not in shown and time.time() < end:
                 shown += os.read(main, 100)
             quiet = not termios.tcgetattr(side)[3] & termios.ECHO
-            (os.killpg if whom == "both" else os.kill)(p.pid, number)
+            if whom == "the second":
+                os.kill(second_process(p.pid, 0), number)
+            else:
+                (os.killpg if whom == "both" else os.kill)(p.pid, number)
             p.wait(10)
             while termios.tcgetattr(side) != before and time.time() < end:
                 time.sleep(0.01)
             after = termios.tcgetattr(side)
-            check(f"the terminal after signal {number} to {whom}", quiet and after == before and p.returncode in (-number, 128 + number), (quiet, p.returncode, after[3], before[3]))
+            check(f"the terminal after signal {number} to {whom}", quiet and after == before and (p.returncode in (-number, 128 + number) or number == signal.SIGKILL and p.returncode == 7), (quiet, p.returncode, after[3], before[3]))
             os.close(main)
             os.close(side)
     code, shown = typed(["decrypt", "t.pdf", "-o", "t5.pdf"], [b"a\r", b"b\r", b"c\r", b"d\r", b"e\r"])

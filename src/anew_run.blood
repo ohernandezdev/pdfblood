@@ -28,9 +28,12 @@ pub struct Secrets {
     asked: bool = false
 }
 
-/// Overwrites a secret, whatever the compiler thinks of writes that nobody reads.
+/// Overwrites a secret, whatever the compiler thinks of writes that nobody reads: all the memory of the list, for behind its end can be
+/// what it had before. A list that grows leaves its old memory as it was, so what holds a secret gets its room beforehand.
 @inline(never)
 pub fn wipe(mut bytes: Vec<u8>) {
+    let room = bytes.cap()
+    bytes.resize_u8(room, 0)
     std.mem.volatile_zero(mut bytes)
     bytes.clear()
 }
@@ -52,7 +55,8 @@ priv fn password_error(message: str, command: u8) -> PdfError {
 
 /// The first line of a file with a password, without the end of the line. PowerShell writes UTF-16 with a mark.
 priv fn first_line(raw: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
+    // two bytes of UTF-16 are at most three of UTF-8
+    let out: Vec<u8> = Vec.with_capacity(2 * raw.len() + 4)
     if raw.len() >= 2 && (raw[0] == 0xff && raw[1] == 0xfe || raw[0] == 0xfe && raw[1] == 0xff) {
         let low: u64 = if raw[0] == 0xff { 0 } else { 1 }
         let high: u32 = 0
@@ -86,10 +90,11 @@ priv fn first_line(raw: [u8]) -> Vec<u8> {
 
 /// Reads a password from a file or from standard input.
 @inline(never)
-priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } fails { PdfError } {
+    keep_out_of_dumps()
     let stdin = path.is_dash()
     let what: str = if stdin { "standard input" } else { shown_path(path) }
-    let data = std.bytes.Bytes.new()
+    let data = std.bytes.Bytes.with_capacity(4 * MOST_PASSWORD_FILE)
     let input = Input { path: path.clone(), stdin, name: what.clone() }
     if read_input(input, true, mut data) is .Some(e) {
         fail PdfError.new(e.code, "$what: ${e.message}")
@@ -106,6 +111,7 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
 /// Asks for a password on the terminal, without showing it. None when there is no terminal.
 @inline(never)
 priv fn Plan.asked_for(p: Plan, words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Tty, Processes } fails { PdfError } {
+    keep_out_of_dumps()
     p.note_terminal()
     let got = try std.sys.Tty.prompt_no_echo(words, 1024)
     p.leave_terminal()
@@ -209,8 +215,13 @@ pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
         }
         .Ok(found) => {
             let secrets = found
-            if o.command == EDIT_ENCRYPT && secrets.main is .Some(word) && weakness(word) is .Some(text) {
-                std.sys.Stdio.eprintln("pdfblood: note: $text")
+            if o.command == EDIT_ENCRYPT {
+                if secrets.main is .Some(word) && weakness(word) is .Some(text) {
+                    std.sys.Stdio.eprintln("pdfblood: note: $text")
+                }
+                if (secrets.main is .Some(word) && is_changed(word)) || (secrets.owner is .Some(word) && is_changed(word)) {
+                    std.sys.Stdio.eprintln("pdfblood: note: $CHANGED_WORDS")
+                }
             }
             let status = p.renew_all(o, mut secrets)
             secrets.forget()
@@ -343,6 +354,11 @@ priv fn change_of(before: u64, after: u64) -> str {
 priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, Processes, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
     let input = p.inputs[i]
     let piped: Option<Vec<u8>> = .None
+    // what comes out open is for nobody who could not read the file before
+    let where_to = place.clone()
+    if !where_to.exact && !input.stdin && (try std.sys.Fs.stat_follow_os(reachable(input.path))) is .Ok(own) && own.kind is .File && !(std.os.target() is .Windows) {
+        where_to.mode &= own.mode.to_u32() | 0o200
+    }
     // what is encrypted or packed anew is in memory whole
     let how: u8 = if o.command != EDIT_DECRYPT { READ_WHOLE } else { 0 }
     let one = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
@@ -350,7 +366,7 @@ priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job
         one.err.clear()
         one.notes.clear()
         one.status = 0
-        let done = try p.renew_once(o, input, place, job, how, mut secrets, mut piped, mut one)
+        let done = try p.renew_once(o, input, where_to, job, how, mut secrets, mut piped, mut one)
         match move done {
             .Ok(result) => match move result {
                 .Done(made) => {
@@ -465,6 +481,10 @@ priv fn Plan.renew_once(p: Plan, o: EditOptions, input: Input, place: Destinatio
     if unfit(mut s) is .Some(e) {
         fail PdfError { code: e.code, message: e.message, step: e.step }
     }
+    let rights = s.doc.get(s.doc.catalog(), "Perms")
+    if s.doc.objs.lookup(rights, "UR3") != 0 || s.doc.objs.lookup(rights, "UR") != 0 {
+        r.note(job, "the file has usage rights that Adobe's Reader looks for; they are signed for its bytes, and do not hold for the output")
+    }
     if s.signed {
         if !o.anew.break_signatures {
             fail PdfError { code: .Usage, message: "the file is signed, and its signatures would not hold for the output; nothing was written. --break-signatures goes on all the same", step: .Some(Step.Try { command: "${EDIT_FORMS[o.command.to_u64()]} --break-signatures" }) }
@@ -531,6 +551,14 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     file.take_from(mut w, s.doc.data.view_of(), s.doc.gaps, s.far, true)
     w.lock.forget()
     let bytes = file.commit(mut w, s.doc.data.view_of())?
+    // encryption has no checksum, so this is where a change in the file shows
+    if s.doc.is_encrypted() {
+        let broken = broken_pages(mut s.doc, s.tree)
+        if broken.len() > 0 {
+            r.status = 6
+            message_line(mut r.err, job, "error", "damaged_stream", "${page_words(broken.view_of())}: part of the page could not be read; it is as damaged in the output")
+        }
+    }
     let n = s.c.lost + s.c.missed.len()
     if n > 0 {
         r.status = 6
@@ -559,9 +587,24 @@ pub fn lock_again(mut doc: Document, secrets: Secrets) -> Lock needs { std.sys.R
     lock?
 }
 
+/// What there is to say about a password with letters that the standard wants in another form.
+pub const CHANGED_WORDS: str = "the password has letters or blanks that can be written in several ways. By the standard it is stored in one of them, and some programs that do not follow it there will not open the file with the password as it was typed"
+
+/// Whether a password is stored in another form than it was given.
+@inline(never)
+pub fn is_changed(given: [u8]) -> bool {
+    let prepared = saslprep(given) ?? []
+    let same = std.crypto.ct_eq(prepared, given)
+    wipe(mut prepared)
+    !same
+}
+
 /// The lock that the options and the passwords ask for.
 priv fn lock_with(o: EditOptions, secrets: Secrets) -> Lock needs { std.sys.Random } fails { PdfError } {
-    let user = password_bytes(secrets.main ?? [])?
+    let given = secrets.main ?? []
+    let prepared = try password_bytes(given)
+    wipe(mut given)
+    let user = prepared?
     let owner: Option<Vec<u8>> = .None
     if secrets.owner is .Some(raw) {
         owner = .Some(password_bytes(raw)?)

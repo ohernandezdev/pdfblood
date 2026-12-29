@@ -26,11 +26,15 @@ priv fn ended(state: u8) -> Option<u8> needs { std.sys.Stdio } {
 }
 
 /// The password from the environment; set but empty is the same as not set.
-priv fn given_password() -> Option<Vec<u8>> needs { std.sys.Env } {
-    if std.sys.Env.var_bytes("PDFBLOOD_PASSWORD") is .Some(p) && p.view_of().len() > 0 {
-        return .Some(p.view_of().to_vec())
+priv fn given_password() -> Option<Vec<u8>> needs { std.sys.Env, Processes } {
+    let found = std.sys.Env.var_bytes("PDFBLOOD_PASSWORD")
+    let .Some(p) = move found else { return .None }
+    let word = std.bytes.Bytes.into_vec(move p)
+    if word.len() == 0 {
+        return .None
     }
-    .None
+    keep_out_of_dumps()
+    .Some(word)
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Signals, std.sys.Tty, std.sys.Random } {
@@ -111,7 +115,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
         }
         return provide { std.tasks.PoolTasks, Processes } {
             plan.mask = take_mask()
-            plan.carry_out(given_password())
+            let word = given_password()
+            let status = plan.carry_out(word)
+            let rest = move word ?? []
+            wipe(mut rest)
+            status
         }
     }
     let o = Options { rules: Rules.better() }
@@ -125,7 +133,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Sign
             return exit_status(e.code)
         }
     }
-    let password = given_password()
+    let password = provide { Processes } { given_password() }
     let inputs = if taken is .Some(t) { t.inputs.clone() } else { gather_inputs(o.files, o.recursive) }
     for w in inputs.warnings {
         std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")

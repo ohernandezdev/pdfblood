@@ -48,7 +48,8 @@ shareable extern service Processes {
     @target(os: "linux", os: "macos") fn tcsetattr(end: i32, when: i32, @ptr mode: [u64]) -> i32 = "tcsetattr"
 
     @target(os: "linux") fn getrlimit(kind: i32, mut limit: AddressLimit) -> i32 = "getrlimit"
-    @target(os: "linux") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
+    @target(os: "linux") fn prctl(what: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl"
+    @target(os: "linux", os: "macos") fn setrlimit(kind: i32, limit: AddressLimit) -> i32 = "setrlimit"
 
     @target(os: "macos") fn usage_of(pid: i32, flavor: i32, @ptr mut words: [u64]) -> i32 = "proc_pid_rusage"
     @target(os: "macos") fn system_value(name: std.ffi.CStr, @ptr mut value: [u64], @ptr mut size: [u64], @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctlbyname"
@@ -199,6 +200,22 @@ pub fn leave(status: i32) needs { Processes } {
 /// Whether the first process is gone: `first` is its number, on Windows a handle on it.
 pub fn left_alone(first: i32) -> bool needs { Processes } {
     if std.os.target() is .Windows { Processes.wait_for(first.to_u64(), 0) == 0 } else { Processes.parent() != first }
+}
+
+/// The number of the limit for core dumps on Linux and macOS, and what prctl calls the right to look into a process.
+const CORE_SIZE: i32 = 4
+const DUMPABLE: i32 = 4
+
+/// From here on the system writes no picture of the memory of this process to a disk when it crashes, and other processes of the same
+/// user cannot look into it: it holds a password.
+pub fn keep_out_of_dumps() needs { Processes } {
+    if std.os.target() is .Windows {
+        return
+    }
+    let _ = Processes.setrlimit(CORE_SIZE, AddressLimit { now: 0, most: 0 })
+    if std.os.linux() {
+        let _ = Processes.prctl(DUMPABLE, 0, 0, 0, 0)
+    }
 }
 
 /// How the terminal behind standard input treats what is typed, none when there is no terminal: what the C library has in a `termios`,
