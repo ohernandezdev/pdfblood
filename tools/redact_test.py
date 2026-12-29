@@ -545,6 +545,38 @@ def test_list_of_names():
     check("list of names: turned over the end of a line", b"roe" not in data and b"jane" not in data, data[:600])
 
 
+def test_settings_left():
+    """What was set to make a line fit is not left in force for the next one, and a text in a box is set by the sides of the box."""
+    for name, page in (
+        ("words", lambda v, w: f"BT {(460 - w) / 9:.4f} Tw /H 12 Tf 72 700 Td (The patient {v} was admitted on Monday night) Tj ET BT /H 12 Tf 72 686 Td (in the morning of that day) Tj ET"),
+        ("letters", lambda v, w: f"BT {(460 - w) / 60:.4f} Tc /H 12 Tf 72 700 Td (The patient {v} was admitted on Monday night) Tj ET BT /H 12 Tf 72 686 Td (in the morning) Tj ET"),
+        ("box", lambda v, w: f"72 690 200 24 re S BT /H 12 Tf {172 - w / 2:.3f} 700 Td ({v}) Tj ET"),
+        ("box, right", lambda v, w: f"72 690 200 24 re S BT /H 12 Tf {268 - w:.3f} 700 Td ({v}) Tj ET"),
+    ):
+        made = []
+        for v in (A[0], B[0]):
+            page_doc(page(v, helvetica(v, 12))).write("left.pdf")
+            r = redact("settings left", "left.pdf", "left.out.pdf", "--text", v)
+            check(f"settings left: {name}, no warning", b"enough to guess" not in r.stderr, r.stderr)
+            made.append((WORK / "left.out.pdf").read_bytes())
+        check(f"settings left: {name}, twins", made[0] == made[1])
+    # a spacing that somebody chose stays
+    page_doc("BT 1.5 Tw /H 12 Tf 72 700 Td (Dear Jane Roe there) Tj 0 -14 Td (in the morning) Tj ET").write("chosen.pdf")
+    redact("settings left", "chosen.pdf", "chosen.out.pdf", "--text", A[0])
+    check("settings left: a chosen one", b"1.5 tw" in bytes_of("chosen.out.pdf"), bytes_of("chosen.out.pdf")[:600])
+
+
+def test_running_text():
+    """That lines of a paragraph still end where they did is said; in a list it is not."""
+    words = "was seen on Monday by the doctor on duty who wrote a long letter about it"
+    page_doc(f"BT /H 12 Tf 72 700 Td (The patient Jane Roe {words}) Tj 0 -14 Td (and all that came before it {words}) Tj 0 -14 Td (to the town.) Tj ET").write("run.pdf")
+    r = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
+    check("running text: said", b"in running text on page 1" in r.stderr, r.stderr)
+    page_doc("BT /H 12 Tf 72 700 Td (Jane Roe) Tj 0 -14 Td (Ann Hollow) Tj 0 -14 Td (Carl Other) Tj ET").write("run.pdf")
+    r = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
+    check("running text: not for a list", b"in running text" not in r.stderr, r.stderr)
+
+
 def test_overlap():
     """A text that begins inside the end of the one before it, as in a column that is too narrow, is a word by itself."""
     page_doc("BT /H 9 Tf 72 700 Td (BLANCO) Tj 32 0 Td (JANE) Tj 60 0 Td (30) Tj ET").write("over.pdf")
