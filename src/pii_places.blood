@@ -233,6 +233,33 @@ pub fn PiiSheet.city(s: PiiSheet, x: PiiLexicon, k: u64, needs_zip: bool) -> Opt
     .None
 }
 
+/// The last word of a town after a street where no state is written: "Albany 31705", or "Zanesville" at the end of its line.
+priv fn PiiSheet.town(s: PiiSheet, x: PiiLexicon, last: u64, k: u64) -> Option<u64> {
+    let n = s.tokens.len()
+    let comma = s.t.byte_at(s.tok(last).to.to_u64()) == ','
+    let j = k
+    while j < n && j < k + CITY_WORDS && (j == k || s.gap(j - 1) == 0) {
+        let w = s.tok(j)
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.begins_label(j) && s.ends_words(j) || x.has(T_MONTH, w.hash) && w.to - w.from <= 3 {
+            return .None
+        }
+        j += 1
+        let end = w.to.to_u64()
+        // the code after it, with or without a comma
+        if j < n && s.gap(j - 1) <= 1 && s.tok(j).from.to_u64() <= end + 2 && s.zip(j) is .Some(zip) {
+            return .Some(zip)
+        }
+        let b = s.t.byte_at(end)
+        if b == ',' {
+            break
+        }
+        if comma && w.to - w.from > 2 && (end >= s.t.norm.len() || b < ' ' || b == CELL_END) {
+            return if x.has(T_NO_NAME, w.hash) { .None } else { .Some(j - 1) }
+        }
+    }
+    .None
+}
+
 /// Where the city before a state begins: words with capitals back to the start of its cell or to a comma.
 priv fn PiiSheet.city_start(s: PiiSheet, state: u64) -> u64 {
     let k = state
@@ -364,6 +391,10 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tok(k + 1).form & TOKEN_DIGITS != 0 && s.gap(k) <= 1 {
             // P.O. Box 12, Post Office Box 12
             let back = if k >= 2 && s.tok(k - 1).hash == word_hash("o") && s.tok(k - 2).hash == word_hash("p") || k >= 2 && s.tok(k - 1).hash == word_hash("office") && s.tok(k - 2).hash == word_hash("post") { k - 2 } else if k >= 1 && s.tok(k - 1).hash == word_hash("po") { k - 1 } else { k }
+            // "RR 5 Box 37"
+            if back == k && k >= 2 && s.tok(k - 1).form & TOKEN_LETTERS == 0 && s.gap(k - 1) == 0 && is_one_of(s.tok(k - 2).hash, "rr hc") {
+                back = k - 2
+            }
             if back < k {
                 end = .Some(s.unit(k + 1))
                 from = s.tok(back).from.to_u64()
@@ -378,6 +409,9 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             if near && s.city(x, next, true) is .Some(zip) {
                 last = zip
                 sure = SURE_HIGH
+            } else if near && s.town(x, last, next) is .Some(town) {
+                last = town
+                sure = SURE_MEDIUM
             }
             add_hit(mut hits, PiiHit { from: from.to_u32(), to: s.tok(last).to, kind: PII_ADDRESS, sure, how: HOW_FORM, phrase: NO_PHRASE })
             k = last + 1
@@ -421,9 +455,9 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str, w
         return if s.state(x, k) is .Some(last) && s.tok(last).to == own.to && own.to - s.tok(k).from <= 14 { .Some(last) } else { .None }
     }
     // the number of a flat in a box of its own
-    if phrase.starts_with("apt") || phrase.starts_with("unit no") || phrase.starts_with("suite") {
+    if phrase.starts_with("apt") || phrase.starts_with("unit no") || phrase.starts_with("unit apt") || phrase == "street no" || phrase == "house no" || phrase.starts_with("suite") {
         let own = s.t.runs[s.t.run_at(s.tok(k).from.to_u64())]
-        if !s.personal || own.to - s.tok(k).from > 14 {
+        if !s.personal && !s.streets || own.to - s.tok(k).from > 14 {
             return .None
         }
         let j = k
@@ -436,6 +470,14 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str, w
     }
     let n = s.tokens.len()
     let w = s.tok(k)
+    if phrase == "street name" && w.form & TOKEN_CAPITAL != 0 && !s.begins_label(k) && !is_one_of(w.hash, "unit apt suite city state zip number address") {
+        let end = s.t.runs[s.t.run_at(w.from.to_u64())].to
+        let j = k
+        while j + 1 < n && s.tok(j + 1).to <= end && j < k + 6 {
+            j += 1
+        }
+        return .Some(j)
+    }
     if w.form & TOKEN_DIGITS != 0 {
         if s.zip(k) is .Some(last) {
             // a code by itself, not the number of a house

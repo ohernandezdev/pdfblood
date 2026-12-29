@@ -434,6 +434,51 @@ def dumps() -> None:
     check("names of a household", page("kin", "Quarrel, Zyta (Spouse) and Tarrant, Oswin (son) came"), ["name:Quarrel, Zyta", "name:Tarrant, Oswin"])
 
 
+def rows_and_boxes() -> None:
+    """What rows and boxes tell where no head does, and values that are not cut."""
+    def page(name: str, *rows, low: bool = False):
+        return brief(finds(save(f"{name}.pdf", pages(lines(*rows))), *(("--sure", "low") if low else ())))
+    has = lambda got, *want: [v for v in want if v not in got]
+    board = [("A01", "CHOI,TAE-YANG K", 84, "M", "25JUL42", "76-7768-7"), ("A02", "QUIMBY,WENDELL", 20, "M", "05AUG06", "44-5725-4"), ("A03", "LACSAMANA,JOSELITO S", 92, "M", "01MAY1934", "57-7600-6"), ("A04", "MONIZ,CONCEICAO L", 2, "F", "04SEP24", "57-0531-0"), ("A05", "IBEKWE,YETUNDE V", 82, "F", "07JUN44", "61-1069-2")]
+    got = page("board", (30, 740, "ER STATUS BOARD 27-DEC-26 0658"), *((30, 710 - 20 * i, f"{a} {b}  {c} {d} {e} {f} CHEST PAIN") for i, (a, b, c, d, e, f) in enumerate(board)), low=True)
+    check("births that an age tells", has(got, "birth_date:25JUL42", "birth_date:05AUG06", "birth_date:01MAY1934", "birth_date:04SEP24", "name:CHOI,TAE-YANG K", "minor:MONIZ,CONCEICAO L"), [])
+    check("and the numbers beside them", [f"{b[5]}" for b in board if not any(b[5] in v for v in got)], [])
+    check("an age and another day", [v for v in page("no-birth", (30, 740, "Report of 12/27/2026"), (30, 700, "Unit 12 M 03/04/2025 closed")) if v.startswith("birth")], [])
+    person = [(30, 740, "Patient Name: Marisol Vandermeer"), (30, 725, "DOB: 03/14/1962"), (30, 710, "MRN: 00482213")]
+    got = page("codes", *person, (30, 680, "Case No. CP-53-CR-0005823-2025"), (30, 665, "File 73-CR-25-6618"), (30, 650, "Chart SO-29292, seen since April 2014"), low=True)
+    check("numbers in parts and of cases", has(got, "id:CP-53-CR-0005823-2025", "id:73-CR-25-6618", "id:SO-29292", "date:April 2014"), [])
+    path = save("other-label.pdf", pages(lines(*person, (30, 680, "Trace No. 073152640348563"), (300, 560, "Tray 6601482"))))
+    low = {f["value"]: f["why"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"}
+    check("what a label says to be something else", low, {"073152640348563": "a label says that it is something else, on a page about people", "6601482": "no rule knows it, on a page about people"})
+    check("hipaa leaves that", [f["value"] for f in finds(path, "--profile", "hipaa")["findings"] if f["sure"] == "low"], ["6601482"])
+    got = page("towns", (30, 700, "5438 S Ridgeline St, Albany 31705"), (30, 680, "4901 Mesquite Way, Zanesville"), (30, 660, "RR 5 Box 37, Erie, PA 16503"))
+    check("towns without a state", has(got, "address:5438 S Ridgeline St, Albany 31705", "address:4901 Mesquite Way, Zanesville", "address:RR 5 Box 37, Erie, PA 16503"), [])
+    heads = [(36, 740, "SSN: 219-09-9998  DOB: 03/14/1962"), (36, 700, "Employee First Name"), (250, 700, "MI"), (298, 700, "Employee Last Name"), (36, 670, "Street Number"), (150, 670, "Street Name"), (450, 670, "Unit/Apt"), (36, 640, "City"), (200, 640, "State"), (300, 640, "ZIP Code")]
+    got = page("form-boxes", *heads, (36, 688, "Navpreet"), (250, 688, "S"), (298, 688, "Dhillon"), (36, 658, "2741"), (150, 658, "E Manning Ave"), (450, 658, "12"), (36, 628, "Reedley"), (200, 628, "CA"), (300, 628, "93654"))
+    check("the short boxes between", [t for t in ("Navpreet", "S", "Dhillon", "2741", "E Manning Ave", "12", "Reedley", "CA", "93654") if not any(t in v.split(":", 1)[1] for v in got)], [])
+    combs = [(300 + 16 * i, 660, d) for i, d in enumerate("673")] + [(352, 660, "-"), (362, 660, "28"), (384, 660, "-"), (394, 660, "5540")]
+    got = page("combs", (30, 660, "Social Security number assigned"), *combs)
+    check("a number in boxes", "".join(c for v in got if v.startswith("ssn") for c in v if c.isdigit()), "673285540")
+    column = [(145, 700 - 14 * i, v) for i, v in enumerate(("9570839347", "8536631674", "1738150550", "", "6972784280", "6871997223"))]
+    got = page("cut-column", (145, 714, "Acct Number"), (260, 714, "Customer Name"), *column, (100, 658, "DOB 07/06/1967 ADDR 2974 Ivy Crest Ave, Lorain, OH 44052"), *((260, y, "Okafor Chioma") for x, y, v in column if v))
+    check("a column that a line parts", has(got, "account:9570839347", "account:6972784280", "account:6871997223"), [])
+    got = page("kin", *person, (30, 690, "His wife Pa Houa Vang was there. A daughter, Mai See Vang, called."), (30, 675, "LM for Nou (sister, 217 555 0134)"), low=True)
+    check("names beside relatives", has(got, "name:Pa Houa Vang", "name:Mai See Vang", "name:Nou"), [])
+    pupils = [("Tafoya", "Citlali", "20120731", "3236714429", "5595550183"), ("Ngo", "Phuong", "20170729", "2055806197", "5595550170"), ("Truong", "Thinh", "20140711", "2264899276", "5595550166"), ("Yazzie", "Doli", "20170112", "4906530905", "5595550173"), ("Adebanjo", "Tunde", "20150221", "4658254526", "5595550130"), ("Boyajian", "Nare", "20111120", "7207089758", "5595550158")]
+    got = page("pupils", (30, 740, "Extract of 10/06/2026"), *((30 + 100 * k, 700 - 14 * i, v) for i, row in enumerate(pupils) for k, v in enumerate(row)))
+    check("births of pupils without a head", [r[2] for r in pupils if not any(r[2] in v and v.startswith("birth") for v in got)], [])
+    check("telephones without a head", [r[4] for r in pupils if f"phone:{r[4]}" not in got], [])
+    got = page("codes-in-rows", *(x for i, r in enumerate(pupils) for x in ((30, 700 - 30 * i, f"{r[1]} {r[0].upper()} F {2026 - 1940 - i}"), (30, 688 - 30 * i, f"3/24/{1940 + i} SO-29{292 + 7 * i} (559) 555-01{10 + i}"))), (30, 740, "Case list 12/29/2026"))
+    check("numbers of one form in rows", [i for i in range(6) if f"id:SO-29{292 + 7 * i}" not in got], [])
+    flat = save("no-height.pdf", pages(b"BT /F1 10 Tf 1 0 0 0 30 700 Tm (12) Tj 1 0 0 0 60 700 Tm (345) Tj 1 0 0 0 90 700 Tm (6789) Tj ET " + lines((30, 650, "SSN: 219-09-9998"))))
+    check("letters without a height", has(brief(finds(flat)), "ssn:219-09-9998"), [])
+    check("the last figures of an account", has(page("ending", (30, 700, "against your checking account ending in 5794. Orders ending in 2026 are late.")), "account:5794"), [])
+    got = page("two-people", (30, 730, "KATARZYNA S UEDA"), (30, 718, "VIKRAM E UEDA"), (30, 706, "6894 STATE ROUTE 48 UNIT 156"), (30, 694, "YAKIMA, WA 98991"), (30, 660, "KATARZYNA UEDA VIKRAM UEDA"), low=True)
+    check("two people in one line", [v for v in got if v.count("UEDA") > 1], [])
+    check("a telephone over two lines", has(page("phone-cut", (30, 700, "Grandmother can be reached at any time of the day or in the evening at (651)"), (30, 688, "555-0168. She has a key.")), "phone:(651) 555-0168"), [])
+    check("a unit number of a hospital", has(page("unit", (30, 700, "PT: BEGAY, HALOKE P   UNIT#: M137925019"), (30, 688, "DOB: 09/02/1960")), "mrn:M137925019"), [])
+
+
 def documents() -> None:
     """Pages as people have them, and text that does not run level."""
     def page(name: str, *rows, **kw):
@@ -467,7 +512,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

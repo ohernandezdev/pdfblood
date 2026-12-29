@@ -346,6 +346,15 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             for h in rest {
                 add_hit(mut hits, h)
             }
+            if parts[i].sheet is .Some(s) {
+                if s.is_about_persons(x, hits) {
+                    s.widen_names(x, mut hits)
+                }
+            } else if read is .Some(s) {
+                if s.is_about_persons(x, hits) {
+                    s.widen_names(x, mut hits)
+                }
+            }
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip || !q.wants(h.kind) {
@@ -354,12 +363,14 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             if q.trace && h.how == 0 && parts[i].sheet is .Some(s) && parts[i].place == IN_PAGE {
                 out.trace.push("${parts[i].page + 1}\topen\tno rule\t${kind_name(h.kind)}\tlow\t${s.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
             }
-            if h.sure < q.least && h.sure < limit {
+            // what a label says to be something else is not taken without being asked for
+            let own = if h.other { std.num.max(q.least, q.kept) } else { limit }
+            if h.sure < q.least && h.sure < own {
                 out.unsure += 1
                 continue
             }
             let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
-            f.taken = h.sure >= limit
+            f.taken = h.sure >= own
             if parts[i].again && out.has_on_page(f) {
                 continue
             }
@@ -451,12 +462,29 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: 
         s.tell_minors(x, years, mut hits)
         if !report && !part.again {
             // what is left of a column that was read goes with it, before and after the columns that nobody knows
+            if s.births_by_age(x, years, mut hits) {
+                s.settle(mut hits)
+            }
+            if s.rest_of_columns(mut hits) {
+                s.settle(mut hits)
+            }
             s.filled(x, years, mut hits)
             ids = s.id_columns(x, years, mut hits)
             s.filled(x, years, mut hits)
         }
         if !report {
             let _ = s.numbers_beside_persons(s.is_about_persons(x, hits), mut hits)
+            if s.phones_in_columns(mut hits) || s.codes_in_rows(x, mut hits) {
+                let _ = s.codes_in_rows(x, mut hits)
+                s.settle(mut hits)
+            }
+            let _ = s.between_parts(x, mut hits)
+            let _ = s.initials_in_column(mut hits)
+            let _ = s.flats_in_boxes(mut hits)
+            if s.is_about_persons(x, hits) && s.names_before(x, mut hits) {
+                s.settle(mut hits)
+            }
+            let _ = s.numbers_in_boxes(mut hits)
         }
     }
     if part.place == IN_PAGE && is_about_person(x, hits) {
