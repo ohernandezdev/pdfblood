@@ -524,6 +524,14 @@ def test_cells():
     check("cells", b"jane" not in data and b"roe" not in data and b"rate" in data and b"day" in data, data[:700])
 
 
+def test_overlap():
+    """A text that begins inside the end of the one before it, as in a column that is too narrow, is a word by itself."""
+    page_doc("BT /H 9 Tf 72 700 Td (BLANCO) Tj 32 0 Td (JANE) Tj 60 0 Td (30) Tj ET").write("over.pdf")
+    redact("overlap", "over.pdf", "over.out.pdf", "--text", "Jane")
+    data = bytes_of("over.out.pdf")
+    check("overlap", b"jane" not in data and b"blanco" in data, data[:600])
+
+
 def test_mirrored():
     """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
     for a, d in ((-12, 12), (12, -12), (-12, -12)):
