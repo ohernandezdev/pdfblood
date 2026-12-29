@@ -373,6 +373,13 @@ def main():
         found = places("<style>body{margin:0}</style><img src=no.png alt=one width=300> two<br><img src=no.png title=three><br><img src=no.png alt=''>four<br><img src=no.png>five<br><img>six")
         begins = {k: round(v[0] - found["four"][0], 1) for k, v in found.items()}
         check("places of missing pictures", begins["one"] == begins["three"] == begins["five"] == 16 and begins["six"] == 0 and begins["two"] < 100, begins)
+        # balanced lines inside of balanced lines are not tried again and again
+        deep = "a word or two " * 9
+        for _ in range(30):
+            deep = f"<span style='display:inline-block;max-width:95%'>a word or two {deep}</span>"
+        begun = time.monotonic()
+        run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<div style='text-wrap:balance'>{deep}</div>".encode())
+        check("balance in balance", time.monotonic() - begun < 5, time.monotonic() - begun)
         # words in the margins stand around the area in whole pixels
         page = places("<style>@page{size:400.5px 300.5px;margin:40.3px;@bottom-right-corner{content:'c';text-align:left}@bottom-left{content:'l'}}body{margin:0}</style>b")
         check("margin boxes", abs(page["c"][0] - page["l"][0] - 320) < 0.02, page)
