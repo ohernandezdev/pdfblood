@@ -62,6 +62,8 @@ pub struct Graph {
     thumbnails: u64 = 0
     private_data: u64 = 0
     lost: u64 = 0
+    /// Streams whose data is not sound.
+    damaged: u64 = 0
     /// Some font may be for text that runs from top to bottom.
     upright: bool = false
     /// So much work went into the data that the rest of it stays as it is.
@@ -120,9 +122,15 @@ priv fn Graph.put(mut g: Graph, mut doc: Document, h: u32, value: bool) {
         .Name => put_name(mut g.text, doc.objs.bytes(h))
         .Text => put_string(mut g.text, doc.objs.bytes(h))
         .Array => {
+            let content = g.next_kind == KIND_CONTENT
             g.text.push('[')
             for i in 0..node.b.to_u64() {
                 let item = doc.objs.item(h, i)
+                // a page can do without a part of its content that is not there, and a null is no part
+                if content && doc.leads_nowhere(item) {
+                    g.lost += 1
+                    continue
+                }
                 g.put(mut doc, item, value)
             }
             g.text.push(']')
@@ -243,9 +251,13 @@ pub fn Graph.needed(g: Graph) -> Vec<bool> {
     out
 }
 
-/// Reads all that the catalog and the information of the document lead to.
-pub fn read_graph(mut doc: Document) -> Graph {
+/// Reads all that the catalog and the information of the document lead to. `names` are pages and nodes that do not say what they are.
+pub fn read_graph(mut doc: Document, names: Vec<(u32, str)>) -> Graph {
     let g = Graph { item_of: Vec.filled(doc.xref.len(), 0u32) }
+    let name_of: Map<u32, str> = []
+    for one in names {
+        name_of.insert(one.0, one.1.clone())
+    }
     g.root = g.item_for(doc.catalog_number(), false)
     let info = doc.objs.node(doc.info)
     if info.kind == .Ref && !doc.leads_nowhere(doc.info) && info.a.to_u64() < g.item_of.len() {
@@ -279,6 +291,10 @@ pub fn read_graph(mut doc: Document) -> Graph {
             } else if doc.objs.is_name(subtype, "Form") {
                 g.items[next].kind = KIND_CONTENT
             }
+        } else if name_of.lookup(num) is .Some(name) {
+            put(mut g.text, "<</Type/$name")
+            g.put_entries(mut doc, h, value, "Type")
+            put(mut g.text, ">>")
         } else {
             g.put(mut doc, h, value)
         }

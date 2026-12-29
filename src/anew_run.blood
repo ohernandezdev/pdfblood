@@ -369,6 +369,25 @@ priv fn unfit(mut s: Source) -> Option<PdfError> {
     .Some(PdfError { code: .InvalidPdf, message: "the list of the file's pages is damaged, so nothing was written; copy the pages that are left into a new file first", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) })
 }
 
+/// Pages and nodes above them that do not say what they are, by their number, with what they should say. A damaged file is read
+/// with more patience than a sound one, and what is written is sound: there they have to have their names.
+pub fn Source.nameless(mut s: Source) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for i in 0..s.tree.pages.len() {
+        let page = s.tree.pages[i]
+        if page.num != 0 && !s.doc.objs.is_name(s.doc.get(page.dict, "Type"), "Page") {
+            out.push((page.num, "Page"))
+        }
+    }
+    for num in s.tree.nodes.clone() {
+        let node = s.doc.resolve(s.doc.load(num.to_u64()))
+        if s.doc.objs.kind(node) == .Dict && !s.doc.objs.is_name(s.doc.get(node, "Type"), "Pages") {
+            out.push((num, "Pages"))
+        }
+    }
+    out
+}
+
 /// Opens a file, with a password when it needs one: that of the options or the environment, or one that is asked for.
 priv fn Plan.open_anew(p: Plan, o: EditOptions, input: Input, how: u8, mut secrets: Secrets, mut piped: Option<Vec<u8>>) -> Source needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { PdfError } {
     loop (tries: u64 = 0) {
@@ -468,6 +487,15 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     } else if !s.doc.is_encrypted() {
         r.note(job, "the file was not encrypted")
     }
+    for one in s.nameless() {
+        s.c.set(one.0, "Type", std.bytes.of_str("/${one.1}").view_of())
+    }
+    // so that content of a page that is not there is noticed
+    s.c.roles = Vec.filled(s.doc.xref.len(), ROLE_PLAIN)
+    for i in 0..s.tree.pages.len() {
+        let num = s.tree.pages[i].num
+        s.c.mark(num, ROLE_PAGE)
+    }
     let file = p.begin_file(place)?
     s.c.queue_document(mut w, mut s.doc)
     while s.c.step(mut w, mut s.doc) {
@@ -485,9 +513,9 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
     file.take_from(mut w, s.doc.data.view_of(), s.doc.gaps, s.far, true)
     w.lock.forget()
     let bytes = file.commit(mut w, s.doc.data.view_of())?
-    if s.c.lost > 0 {
+    let n = s.c.lost + s.c.missed.len()
+    if n > 0 {
         r.status = 6
-        let n = s.c.lost
         message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
     }
     Renewed { bytes }
