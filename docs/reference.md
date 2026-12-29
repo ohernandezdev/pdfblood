@@ -537,7 +537,7 @@ address beside them; and from lines and columns that hold nothing but names, whi
 A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`; but in a file with numbers or birth
 dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` asks for it.
 
-The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
+Where a table has a column for surnames and one for first names, both are taken in every row, whatever words they are. The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
 (`may be a part of a longer name`).
 
 A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
@@ -612,9 +612,9 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 | visa numbers 83 %, ages over 89: 75 %, passport numbers 65 %, minors 62 % (most of the others with a word more, or as a name), numbers of health plans 51 %, driver's licences 20 % | weak: whether they are found depends on the paper |
 | all | 92 % |
 
-Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 91 % was found, and in 17 of the 40
-nothing was missed. So expect a miss in more than half of such papers. The lines of type `look` help: of 114 made papers with a miss 79 had one, and seven in ten of the missed values were on a page with one; of 161 papers without a miss 35 had one too,
-and 22 of 4,756 public pages. In 4,756 pages of public documents no number with
+Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 92 % was found, and in 20 of the 40
+nothing was missed. So expect a miss in every second one of such papers. The lines of type `look` help: of 139 made papers with a miss 101 had one, and of 175 without a miss 28;
+so had 20 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
