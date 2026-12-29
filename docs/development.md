@@ -4,6 +4,7 @@ Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
 
 ```sh
 scripts/build.sh          # writes ./pdfblood
+scripts/test.sh           # what a pull request has to pass: needs nothing but Python 3, takes a minute or two
 scripts/setup.sh          # Python packages for comparison and the public test files (pinned digests)
 scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
