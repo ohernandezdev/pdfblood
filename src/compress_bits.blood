@@ -1,0 +1,159 @@
+// Pictures of one bit for each pixel, such as scans of text, as JBIG2 (ITU-T T.88): some 20 to 40 % smaller than as fax, and every
+// pixel stays what it was.
+//
+// JBIG2 can also keep one drawing of a letter and use it for all that look like it. That is where scanned numbers have turned into
+// others. Nothing here does so: there is one region, and each of its pixels is coded by itself, by what the pixels around it make
+// likely (the generic region of T.88 §6.2).
+namespace pdfblood
+
+/// The arithmetic coder of T.88 annex E.2, the reverse of `ArithmeticReader`.
+priv struct ArithmeticWriter {
+    out: Vec<u8> = []
+    /// The byte that can still get a carry; none before the first.
+    held: Option<u32> = Option.None
+    a: u32 = 0x8000
+    c: u32 = 0
+    count: u32 = 12
+}
+
+@overflow(wrap)
+priv fn ArithmeticWriter.put_byte(mut w: ArithmeticWriter) {
+    let b = w.held ?? 0
+    let first = w.held is .None
+    if !first && b != 0xff && w.c >= 0x8000000 {
+        b += 1
+        w.c = w.c & 0x7ffffff
+    }
+    if !first {
+        w.out.push(b.to_u8())
+    }
+    // behind 0xff goes a byte with a bit less, so that no marker comes up
+    if !first && b == 0xff {
+        w.held = .Some(w.c >> 20)
+        w.c = w.c & 0xfffff
+        w.count = 7
+    } else {
+        w.held = .Some(w.c >> 19)
+        w.c = w.c & 0x7ffff
+        w.count = 8
+    }
+}
+
+/// Codes one bit in a context, given as `state << 1 | likely symbol`; the context after it.
+@inline
+@overflow(wrap)
+priv fn ArithmeticWriter.code(mut w: ArithmeticWriter, context: u8, bit: u8) -> u8 {
+    let s = (context >> 1).to_u64()
+    let likely = context & 1
+    let q = MQ_VALUE[s]
+    w.a -= q
+    let next: u8 = 0
+    if bit == likely {
+        if w.a & 0x8000 != 0 {
+            w.c += q
+            return context
+        }
+        if w.a < q {
+            w.a = q
+        } else {
+            w.c += q
+        }
+        next = MQ_LIKELY[s] << 1 | likely
+    } else {
+        if w.a < q {
+            w.c += q
+        } else {
+            w.a = q
+        }
+        next = MQ_UNLIKELY[s] << 1 | (if s == 0 || s == 6 || s == 14 { 1 - likely } else { likely })
+    }
+    while w.a & 0x8000 == 0 {
+        w.a <<= 1
+        w.c <<= 1
+        w.count -= 1
+        if w.count == 0 {
+            w.put_byte()
+        }
+    }
+    next
+}
+
+@overflow(wrap)
+priv fn ArithmeticWriter.close(mut w: ArithmeticWriter) {
+    let most = w.c + w.a
+    w.c |= 0xffff
+    if w.c >= most {
+        w.c -= 0x8000
+    }
+    w.c <<= w.count
+    w.put_byte()
+    w.c <<= w.count
+    w.put_byte()
+    let last = w.held ?? 0
+    if last != 0xff {
+        w.out.push(last.to_u8())
+    }
+    w.out.push_bytes(b"\xff\xac")
+}
+
+priv fn put_u32(mut out: Vec<u8>, v: u64) {
+    for shift in [24u64, 16, 8, 0] {
+        out.push((v >> shift & 255).to_u8())
+    }
+}
+
+/// A picture as PDF has the data of JBIG2 (ISO 32000-2 §7.4.7): the segments of one page, without a head for the file. `rows` are
+/// whole bytes, and a bit is 1 for white, as the filter gives it.
+pub fn write_jbig2(width: u64, height: u64, rows: [u8]) -> Vec<u8> {
+    let stride = (width + 7) / 8
+    let w = ArithmeticWriter {}
+    let contexts: Vec<u8> = Vec.filled(65536, 0u8)
+    // one byte for a pixel, 1 for black, with room at both ends for what is beyond them; the two rows above and this one
+    let two_up: Vec<u8> = Vec.filled(width + 8, 0u8)
+    let one_up: Vec<u8> = Vec.filled(width + 8, 0u8)
+    let line: Vec<u8> = Vec.filled(width + 8, 0u8)
+    let same = false
+    for y in 0..height {
+        let row = rows[y * stride..(y + 1) * stride]
+        for x in 0..width {
+            line[4 + x] = 1 - (row[x / 8] >> (7 - x % 8).to_u8() & 1)
+        }
+        // a row like the one above takes one bit (§6.2.5.7), and nothing when the last one was so too
+        let again = std.bytes.eq(line, one_up)
+        contexts[0x9b25] = w.code(contexts[0x9b25], if again != same { 1 } else { 0 })
+        same = again
+        if !again {
+            let one: u64 = one_up[4].to_u64() << 2 | one_up[5].to_u64() << 1 | one_up[6].to_u64()
+            let two: u64 = two_up[4].to_u64() << 1 | two_up[5].to_u64()
+            let here: u64 = 0
+            for x in 0..width {
+                one = one << 1 & 127 | one_up[x + 7].to_u64()
+                two = two << 1 & 31 | two_up[x + 6].to_u64()
+                let context = two << 11 | one << 4 | here
+                let bit = line[4 + x]
+                contexts[context] = w.code(contexts[context], bit)
+                here = here << 1 & 15 | bit.to_u64()
+            }
+        }
+        let gone = two_up
+        two_up = one_up
+        one_up = line
+        line = gone
+    }
+    w.close()
+    let out: Vec<u8> = Vec.with_capacity(w.out.len() + 80)
+    // the page (§7.4.8): its size, no resolution, and that nothing in it is lossy
+    out.push_bytes(b"\x00\x00\x00\x00\x30\x00\x01")
+    put_u32(mut out, 19)
+    put_u32(mut out, width)
+    put_u32(mut out, height)
+    out.push_bytes(b"\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00")
+    // the region (§7.4.6), all of the page, by the first template with its free samples where they usually are
+    out.push_bytes(b"\x00\x00\x00\x01\x27\x00\x01")
+    put_u32(mut out, 26 + w.out.len())
+    put_u32(mut out, width)
+    put_u32(mut out, height)
+    out.push_bytes(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x03\xff\xfd\xff\x02\xfe\xfe\xfe")
+    out.push_bytes(w.out)
+    out
+}

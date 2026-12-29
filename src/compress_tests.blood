@@ -167,3 +167,32 @@ test "scaling keeps plain areas and the middle of things" {
     }
     assert scale_down(5, 5, 1, Vec.filled(25, 9u8), 1, 1) == [9u8]
 }
+
+test "jbig2: every pixel comes back" {
+    for size in [(1u64, 1u64), (7, 3), (8, 8), (65, 40), (333, 211)] {
+        let stride = (size.0 + 7) / 8
+        for kind in 0u64..4 {
+            let rows: Vec<u8> = []
+            let v: u64 = 7
+            for y in 0..size.1 {
+                for x in 0..stride {
+                    v = std.u64.wrapping_add(std.u64.wrapping_mul(v, 6364136223846793005), 1442695040888963407)
+                    rows.push(if kind == 0 { 255 } else if kind == 1 { 0 } else if kind == 2 { (v >> 40 & 255).to_u8() } else if (y / 9 + x / 2) % 3 == 0 { 0x3c } else { 0xff })
+                }
+            }
+            let packed = write_jbig2(size.0, size.1, rows)
+            let cramped = false
+            let left: u64 = 1_000_000_000
+            let s = Shrink.packing(size.0)
+            assert jbig2_rows(packed, b"", size.0, size.1, 100_000_000, mut cramped, mut left, mut s)
+            assert s.rows == size.1
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let a = s.data[y * s.out_width + x / 8] >> (7 - x % 8).to_u8() & 1
+                    let b = rows[y * stride + x / 8] >> (7 - x % 8).to_u8() & 1
+                    assert a == b
+                }
+            }
+        }
+    }
+}

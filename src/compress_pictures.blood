@@ -287,3 +287,59 @@ pub fn Graph.fit(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, best: Opti
     }
     found ?? Shrunk { detail: LEVEL_SCREEN }
 }
+
+// ---- One bit for each pixel ----
+
+/// A picture of one bit as JBIG2, when that is shorter than the `now` bytes that it takes.
+priv fn bits_anew(r: Recipe, now: u64) -> Option<Vec<u8>> {
+    let left: u64 = MAX_MADE * 8
+    let got = try samples_of(r, mut left)
+    let .Ok(s) = got else { return .None }
+    if s.cut || s.bits != 1 || s.parts != 1 || s.width != r.width || s.height != r.height {
+        return .None
+    }
+    let out = write_jbig2(s.width, s.height, s.data)
+    if out.len() + 25 < now { .Some(out) } else { .None }
+}
+
+/// Packs the pictures that have one bit for each pixel. Those that are JBIG2 already stay.
+pub fn Graph.pack_bits(mut g: Graph, mut doc: Document) needs { std.tasks.Tasks } {
+    let next: u64 = 0
+    while next < g.items.len() {
+        let list: Vec<(u64, Recipe, u64)> = []
+        let samples: u64 = 0
+        while next < g.items.len() && samples < UNPACKED_TOGETHER {
+            let i = next
+            next += 1
+            // what is this short has nothing to win
+            if g.items[i].kind != KIND_PICTURE || g.items[i].after < 100 {
+                continue
+            }
+            let scanned = doc.scanned
+            let mark = doc.pass_by()
+            let h = doc.resolve(doc.load(g.items[i].num.to_u64()))
+            let stencil = doc.objs.boolean(doc.get(h, "ImageMask")) ?? false
+            let bits = doc.get_int(h, "BitsPerComponent") ?? 1
+            let got: Option<Recipe> = if stencil || bits == 1 { (try recipe_of(mut doc, h, [], 0, 0)).ok() } else { .None }
+            doc.let_go(mark, scanned)
+            let .Some(r) = got else { continue }
+            let one_part = r.stencil || (if r.space is .Some(s) { s.parts == 1 } else { true })
+            if r.bits != 1 || !one_part || r.cut || (r.codec != CODEC_NONE && r.codec != CODEC_FAX) || r.width == 0 || r.height == 0 || r.width * r.height > MAX_PICTURE_SAMPLES * 4 {
+                continue
+            }
+            // a pixel takes an eighth of a byte in memory, but the time of one
+            samples += r.width * r.height / 2
+            list.push((i, r, g.items[i].after))
+        }
+        let made = std.tasks.par_map_dynamic(list, 1) { p => bits_anew(p.1, p.2) }
+        for k in 0..list.len() {
+            if made[k] is .Some(data) {
+                let entries: Vec<u8> = []
+                put(mut entries, "/Filter/JBIG2Decode")
+                entries.push_bytes(size_entries(list[k].1.width, list[k].1.height))
+                g.items[list[k].0].digest = std.hash.xxh64(data, 3)
+                g.repack(list[k].0, data.clone(), entries)
+            }
+        }
+    }
+}
