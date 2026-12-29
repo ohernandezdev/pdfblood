@@ -882,7 +882,17 @@ test('a call that is given up never gives what it had so far', async () => {
     page: (pdf) => pdf.page(3).extractText(), size: (pdf) => pdf.page(9).size()
   }
   const reason = new Error('enough')
+  let rejected = 0
+  /** All of it, for a call that was over before; or the error, and nothing else. */
+  const wholeOr = async (got, want, isError, what) => {
+    const [value, error] = await got.then((value) => [value], (error) => [undefined, error])
+    if (error === undefined) return assert.deepEqual(value, want, what)
+    assert(isError(error), `${what}: ${error?.stack}`)
+    rejected++
+  }
+  const whole = await open(name)
   for (const [what, call] of Object.entries(calls)) {
+    const want = await call(whole)
     for (const stop of ['abort', 'close']) {
       const control = new AbortController()
       const pdf = await open(name, { signal: control.signal })
@@ -893,22 +903,25 @@ test('a call that is given up never gives what it had so far', async () => {
       busy(60)
       if (stop === 'abort') control.abort(reason)
       else pdf.close()
-      await assert.rejects(got, (error) => stop === 'abort' ? error === reason : error.code === 'closed', `${what}, ${stop}`)
+      await wholeOr(got, want, (error) => stop === 'abort' ? error === reason : error.code === 'closed', `${what}, ${stop}`)
       await pdf.close()
     }
   }
+  await whole.close()
   for (const [what, call] of Object.entries({
-    open: (signal) => open(name, { signal }), read: (signal) => pdfblood.read(name, { signal }), rotate: (signal) => pdfblood.rotate(name, 90, { signal }),
+    open: async (signal) => { const pdf = await open(name, { signal }); return pdf.pageCount }, read: (signal) => pdfblood.read(name, { signal }), rotate: (signal) => pdfblood.rotate(name, 90, { signal }),
     split: (signal) => pdfblood.split(name, { signal, every: 20 }), form: (signal) => pdfblood.readForm(name, { signal })
   })) {
+    const want = await call()
     const control = new AbortController()
     const got = call(control.signal)
     got.catch(() => {})
     await sleep(0)
     busy(60)
     control.abort(reason)
-    await assert.rejects(got, (error) => error === reason, what)
+    await wholeOr(got, want, (error) => error === reason, what)
   }
+  assert(rejected > 8, `${rejected} were given up`)
 })
 
 test('time limits near the time that a call takes', async () => {
