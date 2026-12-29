@@ -38,7 +38,7 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force)(?![\w-])/g
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))
+const inOurWords = (text) => text.replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets').replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))
 
 /** @param {string} name */
 const camel = (name) => name.replace(/[-_]([a-z])/g, (_, letter) => letter.toUpperCase())
@@ -55,7 +55,7 @@ function parse (errors) {
   return found
 }
 
-/** @param {Said} said */
+/** @param {{ text: string }} said */
 const isAboutPages = (said) => ABOUT_PAGES.test(said.text)
 
 /** @param {ErrorCode} code @param {string} text @param {number | null} [page] */
@@ -79,12 +79,50 @@ function errorOfAll (said, status, signal) {
   return new PdfbloodError(`pdfblood ended with ${signal ? `signal ${signal}` : `status ${status}`} and did not say why`)
 }
 
-/** `has_text` is `hasText` here. All keys come from the program, none from a file.
- * @param {string} text */
-function fromJson (text) {
-  return JSON.parse(text, (_, value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), one]))
-    : value)
+/** What is not whole, or no JSON at all, is a fault of the program and never a result. @param {string} text @returns {any} */
+function jsonOf (text) {
+  try {
+    return JSON.parse(text)
+  } catch (cause) {
+    throw new PdfbloodError('what pdfblood gave is not whole', 'internal_error', null, { cause })
+  }
 }
 
-module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, fromJson }
+/** `has_text` is `hasText` here. All keys come from the program, none from a file.
+ * @param {any} value @returns {any} */
+function camelled (value) {
+  if (Array.isArray(value)) return value.map(camelled)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [camel(name), camelled(one)]))
+}
+
+/** @param {string} text */
+const fromJson = (text) => camelled(jsonOf(text))
+
+/** `512M` as a number of bytes; null for what the command refuses, or takes for no limit. @param {string | number | undefined} text */
+function sizeOf (text) {
+  const match = /^([0-9]{1,13})([kKmMgG]?)$/.exec(String(text ?? ''))
+  if (match === null) return null
+  const size = Number(match[1]) * ({ k: 1024, m: 1 << 20, g: 1 << 30 }[(match[2] ?? '').toLowerCase()] ?? 1)
+  return size === 0 ? null : size
+}
+
+/** Each thing once. `lost` is the kind of line that says that something is missing; and when the status says so and no line does, that is said.
+ * @param {Said[]} said @param {number | null} status @param {string} [lost] @returns {import('./index').Message[]} */
+function messagesOf (said, status, lost = 'error') {
+  const seen = new Map()
+  for (const { kind, code, text } of said) seen.set(`${kind} ${text}`, { partial: kind === 'error' || kind === lost, code, text })
+  const all = [...seen.values()]
+  if (status === 6 && !all.some((m) => m.partial)) all.push({ partial: true, code: null, text: 'something is missing, and pdfblood did not say what' })
+  return all
+}
+
+/** Bytes that a caller gives, where they are; null for anything else. Also those of another realm, as in tests that run in a sandbox.
+ * @param {unknown} source @returns {Uint8Array | null} */
+function viewOf (source) {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+  if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (source))
+  return null
+}
+
+module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

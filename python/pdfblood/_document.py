@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import stat
 import threading
 import weakref
@@ -13,7 +14,7 @@ from collections import OrderedDict, deque
 from itertools import chain
 from typing import IO, Any, Deque, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast, overload
 
-from ._messages import Message, PasswordError, PdfbloodError, UsageError, error_of, is_about_pages, parse, warn
+from ._messages import Message, PasswordError, PdfbloodError, UsageError, error_of, is_about_pages, json_of, parse, warn
 from ._program import Running
 from ._types import Char, Info, Inspection, Link, Links, PageInspection, Table, TableSettings, Word
 
@@ -22,6 +23,8 @@ Source = Union[str, "os.PathLike[str]", bytes, bytearray, memoryview, IO[bytes]]
 
 Box = Tuple[float, float, float, float]
 Key = Tuple[str, ...]
+Mark = Tuple[int, int, int]
+"""What tells a file from another one that takes its place."""
 
 # A program that reads on ahead of the caller is stopped by its full pipe after some pages, and holds some 10 MB. Text,
 # tables, words and one more side by side are usual; more are not worth keeping.
@@ -29,17 +32,21 @@ MOST_STREAMS = 4
 MOST_KEPT = 16
 # Windows allows 32767 characters for all arguments, and a range takes at most 16: two numbers up to 2000000 and two marks.
 MOST_RANGES = 1500
+# the largest file that the program takes
+LARGEST = 1 << 30
 
 
 class _Record:
     """What the program gave for one page: one line of its JSON."""
 
-    def __init__(self, number: int, line: bytes, value: Dict[str, Any], after_previous: bool) -> None:
+    def __init__(self, number: int, line: bytes, value: Dict[str, Any], after_previous: bool, trouble: Optional[Message] = None) -> None:
         self.number = number
         self.line = line
         self._value: Optional[Dict[str, Any]] = value
         # the page before was read in the same run, so that a table that goes on from there was noticed
         self.after_previous = after_previous
+        # what was missing from that page
+        self.trouble = trouble
 
     def value(self) -> Dict[str, Any]:
         """A new copy each time: callers may change what they get."""
@@ -54,6 +61,7 @@ class _Stream:
         self.running = running
         self.pending: Deque[int] = deque(numbers)
         self.before = 0
+        self.trouble: Optional[Message] = None
 
 
 class _Slot:
@@ -88,8 +96,9 @@ def _stop_all(live: Set[Running]) -> None:
 class _File:
     """Runs the program on one file, and keeps what is needed to do that seldom."""
 
-    def __init__(self, path: Optional[str], data: Optional[bytes], password: Optional[str], options: Sequence[str]) -> None:
+    def __init__(self, path: Optional[str], data: Optional[bytes], password: Optional[str], options: Sequence[str], mark: Optional[Mark] = None) -> None:
         self.path = path
+        self.mark = mark
         self.data = data
         self.password = password
         self.options = list(options)
@@ -117,7 +126,20 @@ class _File:
             raise
         finally:
             self.live.discard(running)
-        return rest, parse(errors), status
+        return rest, parse(errors, status), status
+
+    def same(self) -> None:
+        """Raises when there is another file now where the one was that was opened. Asked after the program has read it, so that it was
+        the right one."""
+        if self.path is None or self.mark is None:
+            return
+        try:
+            now = mark_of(os.stat(self.path))
+        except OSError:
+            # it is gone, and the program had it before
+            return
+        if now != self.mark:
+            raise PdfbloodError("the file has changed since it was opened; open it again", "io_error")
 
     def tell(self, messages: Iterable[Message]) -> None:
         """Keeps what is new, and passes it on as warnings."""
@@ -131,8 +153,10 @@ class _File:
         """The output for the pages of this file in one piece."""
         with self.lock:
             out, messages, status = self.end(self.start(command))
-        # 6: something is missing, and the messages say what
-        if status not in (0, 6) or (not out and any(m.kind == "error" for m in messages)):
+        # 6: something is missing, and the messages say what. Every command writes something, if only a line end
+        # that there is another file now explains whatever is wrong with it
+        self.same()
+        if status not in (0, 6) or not out:
             raise _failure(messages, status)
         self.tell(messages)
         return out
@@ -149,10 +173,17 @@ class _File:
             if record is None or record.number != number or (after_previous and not record.after_previous):
                 try:
                     record = self._read(slot, key, number, after_previous, told)
+                except PdfbloodError:
+                    self._drop(slot)
+                    # that there is another file now explains the rest
+                    self.same()
+                    raise
                 except BaseException:
                     self._drop(slot)
                     raise
                 slot.record, slot.last = record, number
+            if after_previous and record.trouble is not None:
+                told.insert(0, record.trouble)
             self._trim()
         self.tell(told)
         return record
@@ -182,7 +213,7 @@ class _File:
         line = stream.running.output.readline()
         value: Dict[str, Any] = {}
         if line.endswith(b"\n"):
-            value = json.loads(line)
+            value = json_of(line)
         if value.get("page") != number:
             _, messages, status = self.end(stream.running)
             slot.stream = None
@@ -190,15 +221,21 @@ class _File:
             if problem:
                 raise error_of(problem["code"], problem["message"])
             raise _failure(messages, status)
+        if stream.before == 0:
+            self.same()
         problem = value["error"]
+        message = Message("error", problem["code"], f"page {number}: {problem['message']}") if problem else None
         # without a result there is an exception to say it
-        if problem and value["result"] is not None:
-            told.append(Message("error", problem["code"], f"page {number}: {problem['message']}"))
-        record = _Record(number, line, value, number == 1 or stream.before == number - 1)
+        if message and value["result"] is not None:
+            told.append(message)
+        record = _Record(number, line, value, number == 1 or stream.before == number - 1, stream.trouble)
         stream.before = number
+        stream.trouble = message
         if not stream.pending:
-            _, messages, _ = self.end(stream.running)
             slot.stream = None
+            _, messages, status = self.end(stream.running)
+            if status not in (0, 6) and value["result"] is not None:
+                raise _failure(messages, status)
             # the troubles of single pages came with their records
             told += [m for m in messages if m.kind != "error" or not is_about_pages(m)]
         return record
@@ -385,7 +422,10 @@ class Page:
     @property
     def continues_page(self) -> Optional[int]:
         """The number of the page before, when the first table of this one goes on from its last."""
-        return cast(Optional[int], self._file.page(("tables",), self.page_number, after_previous=True).value().get("continues_page"))
+        value = self._file.page(("tables",), self.page_number, after_previous=True).value()
+        # when its tables cannot be read, nobody knows
+        self._result(value)
+        return cast(Optional[int], value.get("continues_page"))
 
     def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
         """Headings, paragraphs, lists and tables as Markdown. `links` is `"web"` (with mail and telephones), `"all"` for those to
@@ -480,39 +520,52 @@ class PDF:
 
     def info(self) -> Info:
         """The size and rotation of every page, and whether it has text."""
-        return cast(Info, json.loads(self._command("info", "--json")))
+        return cast(Info, json_of(self._command("info", "--json")))
 
     def inspect(self, look: bool = False) -> Inspection:
         """What every page holds, and which need OCR. `look` looks into the pictures too, which is slower."""
-        return cast(Inspection, json.loads(self._command("inspect", "--json", *(["--look"] if look else []))))
+        return cast(Inspection, json_of(self._command("inspect", "--json", *(["--look"] if look else []))))
 
     def links(self) -> Links:
         """The links of every page, and the bookmarks."""
-        return cast(Links, json.loads(self._command("links", "--json")))
+        return cast(Links, json_of(self._command("links", "--json")))
 
     def extract_markdown(self, table_settings: Optional[TableSettings] = None, *, links: str = "web") -> str:
         """All pages as one Markdown text, with a `<!-- page 2 -->` before each page after the first. `links` as for a page."""
         return self._command("markdown", *_links(links), *_settings(table_settings or {})).decode("utf-8")
 
 
-def read_source(source: Source) -> Tuple[Optional[str], Optional[bytes]]:
-    """The full path of a file that can be read, or the bytes."""
+def mark_of(found: os.stat_result) -> Mark:
+    return found.st_size, found.st_mtime_ns, found.st_ino
+
+
+def read_source(source: Source, max_memory: Union[int, str, None] = None) -> Tuple[Optional[str], Optional[bytes], Optional[Mark]]:
+    """The full path of a file that can be read and its mark, or the bytes."""
     if isinstance(source, (bytes, bytearray, memoryview)):
-        return None, bytes(source)
+        return None, bytes(source), None
     if isinstance(source, (str, os.PathLike)):
         # later calls read the file again, wherever the caller has gone meanwhile
         path = os.path.abspath(source)
         with io.open(path, "rb") as file:
-            # a pipe can be read only once
-            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                return path, None
-            return None, file.read()
+            found = os.fstat(file.fileno())
+            if stat.S_ISREG(found.st_mode):
+                return path, None, mark_of(found)
+            # a pipe can be read only once, and a device may have no end
+            size = re.fullmatch("([0-9]{1,13})([kmg]?)", str(max_memory or "").lower())
+            limit = min(int(size[1]) * {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}.get(size[2], 1) if size else 0, LARGEST) or LARGEST
+            parts = []
+            for part in iter(lambda: file.read(1 << 20), b""):
+                parts.append(part)
+                limit -= len(part)
+                if limit < 0:
+                    raise PdfbloodError("more came from a pipe or a device than may be read", "limit_exceeded")
+            return None, b"".join(parts), None
     if source.seekable():
         source.seek(0)
     data = source.read()
     if not isinstance(data, bytes):
         raise TypeError("the file object gives text; open it in binary mode")
-    return None, data
+    return None, data, None
 
 
 def open(  # noqa: A001 - the name that callers know
@@ -530,19 +583,19 @@ def open(  # noqa: A001 - the name that callers know
     `compat`      `"pdfplumber"` gives what pdfplumber gives, or rule names, comma separated.
     `max_memory`  the most memory to use for this file, such as `"512M"`.
     """
-    path, data = read_source(path_or_fp)
+    path, data, mark = read_source(path_or_fp, max_memory)
     options: List[str] = []
     if compat is not None:
         options += ["--compat", compat]
     if max_memory is not None:
         options += ["--max-memory", str(max_memory)]
-    opened = _File(path, data, password, options)
+    opened = _File(path, data, password, options, mark)
     try:
         wanted = None if pages is None else sorted(set(pages))
         if wanted is not None and (not wanted or wanted[0] < 1):
             raise UsageError("pages takes the numbers of one or more pages, from 1", "bad_page_range")
         first = wanted[0] if wanted else 1
-        info = cast(Info, json.loads(opened.whole(["info", "--json", "--pages", str(first)])))
+        info = cast(Info, json_of(opened.whole(["info", "--json", "--pages", str(first)])))
         if info["page_count"] is None:
             # `info` only says that it is encrypted; the others say why they cannot open it
             opened.page(("text",), first)

@@ -59,6 +59,38 @@ pub fn standard_file(number: i32) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     if found is .Ok(s) && s.kind is .File { .Some(s) } else { .None }
 }
 
+priv fn slash(b: u8) -> bool {
+    b == '/' || b == '\\'
+}
+
+/// What makes Windows take a path for that of another file: a part that ends with a dot or a blank, which it leaves off, or a colon, after
+/// which it looks for a stream inside the file. Such paths are not opened. Empty for any other path, and for one in `\\\\?\\`.
+pub fn odd_part(raw: [u8]) -> str {
+    if raw.len() >= 4 && slash(raw[0]) && slash(raw[1]) && raw[2] == '?' && slash(raw[3]) {
+        return ""
+    }
+    let from: u64 = 0
+    for i in 0..raw.len() + 1 {
+        if i < raw.len() && raw[i] == ':' && i != 1 && !(i == 5 && slash(raw[0]) && slash(raw[1])) {
+            return "it has a colon"
+        }
+        if i < raw.len() && !slash(raw[i]) && !(i == 1 && raw[i] == ':') {
+            continue
+        }
+        let part = raw[from..i]
+        if part.len() > 0 && !same_bytes(part, ".") && !same_bytes(part, "..") {
+            if part[part.len() - 1] == '.' {
+                return "a part of it ends with a dot"
+            }
+            if part[part.len() - 1] == ' ' {
+                return "a part of it ends with a blank"
+            }
+        }
+        from = i + 1
+    }
+    ""
+}
+
 /// Why Windows does not take the last part of a path as the name of a new file or directory; elsewhere every name will do.
 pub fn refused_name(path: std.path.OsPath) -> Option<PdfError> {
     if !(std.os.target() is .Windows) {
@@ -97,6 +129,12 @@ pub fn refused_name(path: std.path.OsPath) -> Option<PdfError> {
     .None
 }
 
+/// Why Windows does not take the way to a new file, whose own name `refused_name` has looked at.
+priv fn refused_folder(path: std.path.OsPath) -> Option<PdfError> {
+    let odd = if std.os.target() is .Windows { odd_part(path.view_of()) } else { "" }
+    if odd.len() == 0 { .None } else { .Some(PdfError.new(.Usage, "${shown_path(path)} is no place for a file on Windows: $odd")) }
+}
+
 /// Settles where `path` is. Refuses one that is also an input, by whatever name or link, and one that exists unless
 /// `replace` says so.
 pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sys.Stat>) -> Destination needs { std.sys.Fs } fails { PdfError } {
@@ -115,6 +153,9 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
         fail PdfError.new(.Usage, "-o takes the name of a file")
     }
     if refused_name(path) is .Some(e) {
+        fail PdfError.new(e.code, e.message)
+    }
+    if refused_folder(path) is .Some(e) {
         fail PdfError.new(e.code, e.message)
     }
     let target = path.clone()

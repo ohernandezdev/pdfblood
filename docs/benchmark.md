@@ -62,6 +62,16 @@ Pictures:
 | Kinds of picture with the right pixels | 55 | **55** | 48 | 47 | 41 |
 <!-- end -->
 
+HTML to PDF:
+
+<!-- numbers: making-html -->
+| | Of | pdfblood | blood-pdf | WeasyPrint |
+|---|---|---|---|---|
+| Pages of HTML printed without a visible difference from Chromium | 44 | **36** | 18 | 3 |
+
+Measured on 29 December 2026, pdfblood at `88a2cc7`, against blood-pdf 0.2.13 and WeasyPrint 70.0.
+<!-- end -->
+
 <!-- numbers: making-source -->
 Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 7.4.2, pdf-lib 1.17.1; pictures also against pdfimages (`-png`) and PyMuPDF.
 <!-- end -->
@@ -75,6 +85,10 @@ Measured on 28 December 2026, pdfblood at `9c1d077`, against qpdf 12.4.4, pypdf 
 - **Forms**: 48 public forms of 26 publishers, with 1,512 values. A form counts when each value is stored, shown in its box, and still
   there when the fields are made part of the page. pdfblood found all 2,803 fields of these forms, and refused wrong data by the name of the field
   in 101 of 101 trials.
+- **HTML to PDF**: 44 pages of HTML that nobody had tuned pdfblood for, each beside Chromium's own print. A difference is visible when the colour of a dot is not
+  found within 3 dots of its place on the other page, at 96 dots to the inch and after a slight blur, in both of two viewers; so a line, a box or a picture that is lost
+  or moved counts, and a hair's breadth does not. The first four pages, the middle one and the last are looked at. 42 of the 44 have as many pages as in Chromium. Three pages in old encodings
+  came out unreadable; that was mended after the measurement and is not counted in.
 - **Pictures**: 55 ways to keep a picture in a PDF: depths, colours, masks and compressions. They were chosen to be hard, not drawn at
   random. On 32 real files the tools are level: pdfblood and `pdfimages` 32 of 32, pypdf 31 of 32, PyMuPDF 29 of 30.
 - It is our own test, and its files are not published. The set was kept apart from development. The first run gave 266 of 268
@@ -139,7 +153,7 @@ Editing and pictures, on the same files:
   `extract_image`. They do not write the same number of files. pdfblood writes each picture once, with its mask in it;
   PyMuPDF each object once, without its mask; pdfimages a picture again each time it is drawn, and masks by themselves.
 - **Memory**: the most that any of the files needed, all processes of the tool added up.
-- **On disk**: the pdfblood binary, at the version of the row (0.2.2 has 7.8 MB); for the Python tools all that `pip install` brings, without Python itself. For
+- **On disk**: the pdfblood binary, at the version of the row (0.3.0 has 7.7 MB); for the Python tools all that `pip install` brings, without Python itself. For
   opendataloader Java comes on top.
 - **Settings**: defaults, one file at a time. OCR is off in PyMuPDF4LLM and picture output in opendataloader, which makes
   both faster. qpdf runs without options

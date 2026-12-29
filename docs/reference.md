@@ -615,6 +615,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - After the pages are made, text that is seen without page breaks and is on no page is looked for. It is said in a warning, with exit status 6.
 - A box with a `transform` that goes over several pages is turned page by page, each piece around a place in that piece, as in browsers. What then
   sticks out at the end of a page goes on at the top of the next one.
+- Links are links in the PDF too, also those inside the page: to an `id`, to `<a name>`, and with `#` or `#top` to the start. Headings become bookmarks.
+  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
@@ -636,6 +638,8 @@ Installed fonts are those of all users and those that you installed for yourself
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
   Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
   Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+- Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
+  over for the next font that can; where there is none, the letters stand alone and a message says so.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.

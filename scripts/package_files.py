@@ -93,6 +93,9 @@ def version() -> str:
         # the README need not say it
         if found or file != "README.md":
             named[file] = found[0] if len(found) == 1 else f"{len(found)} versions"
+    pinned, declared = (ROOT / ".blood-version").read_text(encoding="utf-8").strip(), re.findall(r'^\s*toolchain: "(.*)"$', (ROOT / "package.blood").read_text(encoding="utf-8"), flags=re.M)
+    if declared != [pinned]:
+        sys.exit(f"package.blood names the compiler {', '.join(declared) or 'not at all'}, and .blood-version {pinned}")
     if len(set(named.values())) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", named["src/cli.blood"]):
         sys.exit("the files do not agree on the version:\n" + "\n".join(f"  {file}: {v}" for file, v in named.items()))
     return named["src/cli.blood"]
@@ -407,7 +410,7 @@ def check(out: pathlib.Path, given: "pathlib.Path | None") -> str:
     with tempfile.TemporaryDirectory() as place:
         again, ROOT = pathlib.Path(place, "again"), pathlib.Path(place, "texts")
         ROOT.mkdir()
-        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", "README.md", *NOTICES, "npm", "python", "packaging", "scripts")
+        texts = git("archive", "--format=tar", commit, "--", "src/cli.blood", "package.blood", ".blood-version", "README.md", *NOTICES, "npm", "python", "packaging", "scripts")
         with tarfile.open(fileobj=io.BytesIO(texts)) as tar:
             tar.extractall(ROOT, filter="data")
         number = version()

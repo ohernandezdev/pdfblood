@@ -3,6 +3,7 @@
   OUT/pdfblood.wasm   the module, with its memory handed in by the caller, who so sets the most that it may take
   OUT/core.mjs        the library of LIB in one file, for places that know no `require`
   OUT/node.mjs, browser.mjs, workerd.mjs, edge.mjs     how each of them gets at the module
+  OUT/index.js        the same as node.mjs for `require`, from the files of LIB themselves
   OUT/index.d.mts, index.d.ts
 """
 
@@ -110,6 +111,14 @@ export default load('wasm/core.js')
     }
     for name in ways:
         (out / f"{name}.mjs").write_text(f"{head}{ways[name]}import make from './core.mjs'\n\nexport const {{\n  {EXPORTS}\n}} = make({{ pages: {pages}, most: {MOST[name]}, compile: {compiled[name]} }})\n")
+    # `import` of a module is not there for `require` in Node.js 18, and TypeScript refuses it
+    (out / "index.js").write_text(f"""{head}'use strict'
+const {{ readFile }} = require('node:fs/promises')
+const path = require('node:path')
+const make = require('../lib/wasm/core.js')
+
+module.exports = make({{ pages: {pages}, most: {MOST["node"]}, compile: async () => await WebAssembly.compile(await readFile(path.join(__dirname, 'pdfblood.wasm'))) }})
+""")
     types = (lib / "index.d.ts").read_text()
     for old, new in (('/// <reference types="node" />\n\n', ""), ("export type Source = string | URL | Uint8Array | ArrayBuffer", "export type Source = Uint8Array | ArrayBuffer"),
                      ("/** A PDF: the path of a file, a `file:` URL, or its bytes. Text is always a path. */", "/** The bytes of a PDF. There are no files here. */"),
@@ -117,7 +126,8 @@ export default load('wasm/core.js')
         if types.count(old) != 1:
             sys.exit(f"index.d.ts has no {old!r}")
         types = types.replace(old, new)
-    (out / "index.d.mts").write_text(types)
+    (out / "index.d.ts").write_text(types)
+    (out / "index.d.mts").write_text("export * from './index.js'\n")
     print(f"npm/wasm: {len(module)} bytes, {pages} pages of memory at the start")
 
 
