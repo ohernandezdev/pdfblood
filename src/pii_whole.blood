@@ -69,6 +69,10 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     if left && !comma && x.has(T_PARTICLE, w.hash) && s.is_particle(x, k) && (x.first_name(s.tok(n.first).hash) != 2 || is_surname(s.tok(n.first).hash) && n.last > n.first && x.first_name(s.tok(n.first + 1).hash) == 2) && s.tok(n.first).to - s.tok(n.first).from > 1 {
         return if w.form & TOKEN_CAPITAL != 0 || k == 0 || !(s.gap(k - 1) == 0) || s.tok(k - 1).form & TOKEN_CAPITAL != 0 || s.tok(k - 1).to - s.tok(k - 1).from <= 2 { BESIDE_PART } else { BESIDE_MAYBE }
     }
+    // "Will Lee R. von Stauber", "Vivian St Pierre"
+    if !left && !comma && x.has(T_PARTICLE, w.hash) && s.is_particle(x, k) && k + 1 < s.own && s.tok(k + 1).form & TOKEN_CAPITAL != 0 && s.tok(k + 1).form & TOKEN_DIGITS == 0 && s.tok(k + 1).to - s.tok(k + 1).from > 1 && s.tok(k + 1).from - w.to <= 2 && !s.in_label(k + 1) && !x.has(T_NO_NAME, s.tok(k + 1).hash) {
+        return BESIDE_PART
+    }
     if w.form & TOKEN_CAPITAL == 0 {
         return BESIDE_NOTHING
     }
@@ -100,8 +104,13 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     if !left && x.has(T_PARTICLE, next.hash) && next.form & TOKEN_CAPITAL != 0 && n.last > n.first {
         return BESIDE_PART
     }
+    // "Mejia Pineda, June"
+    if comma && !left && first > 0 && !n.given || comma && !left && first > 0 && s.t.home.len() > 0 && s.ends_cell(k) && is_surname(next.hash) && is_surname(s.tok(n.first).hash) {
+        return BESIDE_PART
+    }
     if x.is_word(w.hash) && !known || c.is_common(w.hash) {
-        return BESIDE_NOTHING
+        // "Kim Lien" is somebody, and a lien a word
+        return if !left && !n.full && !comma && s.t.home.len() > 0 && s.ends_cell(k) && s.short_cell(k) { BESIDE_MAYBE } else { BESIDE_NOTHING }
     }
     let family = is_surname(w.hash)
     if comma {
@@ -119,6 +128,10 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
     if left && first == 2 || !left && family && !known {
         return BESIDE_PART
     }
+    // "Ka Zoua Law": two words that no list knows before a surname
+    if left && !begins && !known && !comma && !is_given(next.hash) && !x.is_word(next.hash) && !c.is_common(next.hash) {
+        return BESIDE_PART
+    }
     if left && !begins && !known && !comma && (next.to - next.from == 1 || is_given(next.hash)) && s.t.home.len() > 0 && s.short_cell(k) || below && !known {
         return BESIDE_PART
     }
@@ -128,7 +141,7 @@ priv fn PiiSheet.beside_name(s: PiiSheet, x: PiiLexicon, c: Carried, n: FoundNam
 /// Whether the cell of a word is running text.
 priv fn PiiSheet.is_prose(s: PiiSheet, k: u64) -> bool {
     let c = s.cell(s.cell_at(s.tok(k).from.to_u64()))
-    c.to - c.from >= 120
+    c.to - c.from > 60
 }
 
 /// Whether word `k` is the first of its cell.
@@ -247,8 +260,9 @@ priv fn PiiPage.in_cells(p: PiiPage, h: PiiHit, places: Map<u32, u32>) -> Option
 /// Takes the words beside each name along that belong to it. `origins` knows the places by where they begin.
 pub fn PiiPage.whole_names(p: PiiPage, x: PiiLexicon, c: Carried, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>) {
     let taken: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), false)
+    // a guess is no hindrance
     for h in hits {
-        for k in h.from.to_u64()..h.to.to_u64() {
+        for k in h.from.to_u64()..(if h.sure < SURE_MEDIUM { h.from } else { h.to }).to_u64() {
             let at = p.place(h, k)
             if at < taken.len() {
                 taken[at] = true
