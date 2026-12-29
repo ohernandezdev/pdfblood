@@ -76,7 +76,8 @@ if [ $# -gt 0 ]; then
   version=$(python3 -I scripts/package_files.py versions)
   packages=("$PWD/build/release/npm/pdfblood-$version.tgz" "$PWD/build/release/npm/pdfblood-$(node -p 'process.platform + "-" + process.arch')-$version.tgz")
   start publint npx --yes publint@0.3.25 "${packages[0]}" --strict
-  start types-wrong npx --yes @arethetypeswrong/cli@0.18.6 "${packages[0]}"
+  # but for the module itself, a file which every bundler gives another type
+  start types-wrong npx --yes @arethetypeswrong/cli@0.18.6 "${packages[0]}" --exclude-entrypoints pdfblood.wasm
   for engine in "$@"; do start "installed-${engine%% *}" installed $engine; done
 fi
 
