@@ -191,7 +191,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
-| `capitals` | where the encoding of a font names a capital and its character map the small letter, as in text that was typed small and set in capitals, the capital counts: it is what the page shows |
+| `capitals` | where the encoding of a font names a capital and its character map the small letter, as in text that was typed small and set in capitals, the capital counts: it is what the page shows. Only where all other letters of the font fit its encoding, and not in fonts whose glyphs are chosen by code (symbolic ones, Type 3, TrueType programs without a table by Unicode) |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 | `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
 | `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
