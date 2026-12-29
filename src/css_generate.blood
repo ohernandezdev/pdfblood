@@ -171,6 +171,191 @@ priv fn push_additive(value: i64, hebrew: bool, mut out: Vec<u8>) {
 
 const GREEK_COUNT: i64 = 24
 
+/// The letters of Georgian for 1 to 9, 10 to 90, 100 to 900 and 1000 to 9000, less U+10D0. For 10,000 it is 0x25.
+const GEORGIAN_NUMBERS: [u8; 36] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x21, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x22, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x23, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x24, 0x1f, 0x20,
+]
+
+/// Letters in the order in which they count; each takes three bytes, as all signs in the texts below do.
+const HIRAGANA: str = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん"
+const KATAKANA: str = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヰヱヲン"
+const HIRAGANA_IROHA: str = "いろはにほへとちりぬるをわかよたれそつねならむうゐのおくやまけふこえてあさきゆめみしゑひもせす"
+const KATAKANA_IROHA: str = "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス"
+const EARTHLY_BRANCHES: str = "子丑寅卯辰巳午未申酉戌亥"
+const HEAVENLY_STEMS: str = "甲乙丙丁戊己庚辛壬癸"
+
+priv fn push_sign(signs: str, k: i64, mut out: Vec<u8>) {
+    let at = 3 * k.to_u64()
+    out.push_bytes(std.bytes.of_str(signs)[at..at + 3])
+}
+
+/// Letters as digits with no zero, as `push_letters` does, of letters that do not stand in a row.
+priv fn push_spelled(value: i64, letters: str, mut out: Vec<u8>) {
+    let count = letters.len().to_i64() / 3
+    let places: Vec<i64> = []
+    let rest = value
+    while rest > 0 {
+        rest -= 1
+        places.push(rest % count)
+        rest /= count
+    }
+    let i = places.len()
+    while i > 0 {
+        i -= 1
+        push_sign(letters, places[i], mut out)
+    }
+}
+
+/// How numbers up to 9999 are spelled in East Asia.
+priv struct Longhand {
+    /// 0 to 9, then ten, a hundred and a thousand.
+    signs: str
+    minus: str
+    /// A one before ten, a hundred or a thousand is not written.
+    short: bool = false
+    /// As in Chinese: zeros between figures are written as one, and in `short` styles only 10 to 19 go without their one.
+    zeros: bool = false
+}
+
+priv fn longhand(style: CounterStyle) -> Option<Longhand> {
+    let informal = "零一二三四五六七八九十百千"
+    match style {
+        .JapaneseInformal => .Some(Longhand { signs: "〇一二三四五六七八九十百千", minus: "マイナス", short: true })
+        .JapaneseFormal => .Some(Longhand { signs: "零壱弐参四伍六七八九拾百阡", minus: "マイナス" })
+        .KoreanHangul => .Some(Longhand { signs: "영일이삼사오육칠팔구십백천", minus: "마이너스 " })
+        .KoreanHanja => .Some(Longhand { signs: informal, minus: "마이너스 ", short: true })
+        .KoreanHanjaFormal => .Some(Longhand { signs: "零壹貳參四五六七八九拾百仟", minus: "마이너스 " })
+        .SimpChinese => .Some(Longhand { signs: informal, minus: "负", short: true, zeros: true })
+        .SimpChineseFormal => .Some(Longhand { signs: "零壹贰叁肆伍陆柒捌玖拾佰仟", minus: "负", zeros: true })
+        .TradChinese => .Some(Longhand { signs: informal, minus: "負", short: true, zeros: true })
+        .TradChineseFormal => .Some(Longhand { signs: "零壹貳參肆伍陸柒捌玖拾佰仟", minus: "負", zeros: true })
+        _ => .None
+    }
+}
+
+/// Writes a number from -9999 to 9999.
+priv fn push_longhand(value: i64, how: Longhand, mut out: Vec<u8>) {
+    if value == 0 {
+        push_sign(how.signs, 0, mut out)
+        return
+    }
+    let rest = value
+    if value < 0 {
+        out.push_str(how.minus)
+        rest = 0 - value
+    }
+    let teen = rest >= 10 && rest < 20
+    let unit: i64 = 1000
+    // the sign for the unit; 9 for that of one, which has none
+    let mark: i64 = 12
+    let some = false
+    let gap = false
+    while unit > 0 {
+        let figure = rest / unit % 10
+        if figure == 0 {
+            gap = some
+        } else {
+            if gap && how.zeros {
+                push_sign(how.signs, 0, mut out)
+            }
+            if figure > 1 || unit == 1 || !how.short || how.zeros && !teen {
+                push_sign(how.signs, figure, mut out)
+            }
+            if unit > 1 {
+                push_sign(how.signs, mark, mut out)
+            }
+            some = true
+            gap = false
+        }
+        unit /= 10
+        mark -= 1
+    }
+}
+
+/// Writes a number above 0 in Ethiopic: groups of two figures, each with its sign for a hundred or ten thousand.
+priv fn push_ethiopic(value: i64, mut out: Vec<u8>) {
+    if value == 1 {
+        let _ = out.push_scalar(0x1369)
+        return
+    }
+    let groups: Vec<u32> = []
+    let rest = value
+    while rest > 0 {
+        groups.push((rest % 100).to_u32())
+        rest /= 100
+    }
+    let i = groups.len()
+    while i > 0 {
+        i -= 1
+        let g = groups[i]
+        let odd = i % 2 == 1
+        if g > 1 || g == 1 && !odd && i + 1 < groups.len() {
+            if g >= 10 {
+                let _ = out.push_scalar(0x1371 + g / 10)
+            }
+            if g % 10 > 0 {
+                let _ = out.push_scalar(0x1368 + g % 10)
+            }
+        }
+        if odd && g > 0 {
+            let _ = out.push_scalar(0x137b)
+        } else if !odd && i > 0 {
+            let _ = out.push_scalar(0x137c)
+        }
+    }
+}
+
+/// The zero of the styles that write numbers as we do, but with figures of their own; 0 for other styles.
+priv fn zero_of(style: CounterStyle) -> u32 {
+    match style {
+        .ArabicIndic => 0x660
+        .Persian => 0x6f0
+        .Devanagari => 0x966
+        .Bengali => 0x9e6
+        .Gurmukhi => 0xa66
+        .Gujarati => 0xae6
+        .Oriya => 0xb66
+        .Tamil => 0xbe6
+        .Telugu => 0xc66
+        .Kannada => 0xce6
+        .Malayalam => 0xd66
+        .Thai => 0xe50
+        .Lao => 0xed0
+        .Tibetan => 0xf20
+        .Myanmar => 0x1040
+        .Khmer => 0x17e0
+        .Mongolian => 0x1810
+        _ => 0
+    }
+}
+
+/// What stands between the number of an item and the item.
+pub fn counter_suffix(style: CounterStyle) -> str {
+    match style {
+        .Disc | .Circle | .Square | .Open | .Closed => " "
+        .Cjk | .Hiragana | .Katakana | .HiraganaIroha | .KatakanaIroha | .EarthlyBranch | .HeavenlyStem | .JapaneseInformal | .JapaneseFormal => "\u{3001}"
+        .SimpChinese | .SimpChineseFormal | .TradChinese | .TradChineseFormal => "\u{3001}"
+        .KoreanHangul | .KoreanHanja | .KoreanHanjaFormal => ", "
+        .Ethiopic => "/ "
+        _ => ". "
+    }
+}
+
+/// A letter for each figure that is not 0, the largest first: `letters` for 1 to 9, then for 10 to 90, and so on.
+priv fn push_figures(value: i64, letters: u64 -> u32, mut out: Vec<u8>) {
+    let unit: i64 = 1000
+    let row: u64 = 4
+    while row > 0 {
+        row -= 1
+        let figure = value / unit % 10
+        if figure > 0 {
+            let _ = out.push_scalar(letters(9 * row + figure.to_u64() - 1))
+        }
+        unit /= 10
+    }
+}
+
 /// Writes a number in a style of counters; one that the style cannot write is written in decimal.
 pub fn counter_text(style: CounterStyle, value: i64, mut out: Vec<u8>) {
     match style {
@@ -184,9 +369,6 @@ pub fn counter_text(style: CounterStyle, value: i64, mut out: Vec<u8>) {
             if value >= 0 && value < 10 {
                 out.push('0')
                 out.push_i64(value)
-            } else if value < 0 && value > -10 {
-                out.push_str("-0")
-                out.push_i64(0 - value)
             } else {
                 out.push_i64(value)
             }
@@ -208,6 +390,21 @@ pub fn counter_text(style: CounterStyle, value: i64, mut out: Vec<u8>) {
             }
         }
         .Hebrew if value > 0 && value < 11000 => push_additive(value, true, mut out)
+        .Armenian if value > 0 && value < 10_000 => push_figures(value, { k => 0x531 + k.to_u32() }, mut out)
+        .Georgian if value > 0 && value < 20_000 => {
+            if value >= 10_000 {
+                let _ = out.push_scalar(0x10d0 + 0x25)
+            }
+            push_figures(value % 10_000, { k => 0x10d0 + GEORGIAN_NUMBERS[k].to_u32() }, mut out)
+        }
+        .LowerArmenian if value > 0 && value < 10_000 => push_figures(value, { k => 0x561 + k.to_u32() }, mut out)
+        .Hiragana if value > 0 => push_spelled(value, HIRAGANA, mut out)
+        .Katakana if value > 0 => push_spelled(value, KATAKANA, mut out)
+        .HiraganaIroha if value > 0 => push_spelled(value, HIRAGANA_IROHA, mut out)
+        .KatakanaIroha if value > 0 => push_spelled(value, KATAKANA_IROHA, mut out)
+        .EarthlyBranch => if value > 0 && value <= 12 { push_sign(EARTHLY_BRANCHES, value - 1, mut out) } else { counter_text(.Cjk, value, mut out) }
+        .HeavenlyStem => if value > 0 && value <= 10 { push_sign(HEAVENLY_STEMS, value - 1, mut out) } else { counter_text(.Cjk, value, mut out) }
+        .Ethiopic if value > 0 => push_ethiopic(value, mut out)
         .Cjk if value >= 0 => {
             let digits: [u32; 10] = [0x3007, 0x4e00, 0x4e8c, 0x4e09, 0x56db, 0x4e94, 0x516d, 0x4e03, 0x516b, 0x4e5d]
             let text: Vec<u8> = []
@@ -216,7 +413,26 @@ pub fn counter_text(style: CounterStyle, value: i64, mut out: Vec<u8>) {
                 let _ = out.push_scalar(digits[(b - '0').to_u64()])
             }
         }
-        _ => out.push_i64(value)
+        _ => {
+            if longhand(style) is .Some(how) {
+                if value > -10_000 && value < 10_000 {
+                    push_longhand(value, how, mut out)
+                } else {
+                    counter_text(.Cjk, value, mut out)
+                }
+                return
+            }
+            let zero = zero_of(style)
+            if zero == 0 {
+                out.push_i64(value)
+                return
+            }
+            let text: Vec<u8> = []
+            text.push_i64(value)
+            for b in text {
+                let _ = out.push_scalar(if b == '-' { b.to_u32() } else { zero + (b - '0').to_u32() })
+            }
+        }
     }
 }
 
@@ -726,7 +942,7 @@ pub fn Cascade.fill_content(mut c: Cascade, mut doc: Doc, made: u32, n: u32, sty
                             }
                         }
                     }
-                    W_COUNTER | W_COUNTERS => c.push_counter(t.word == W_COUNTERS, r, css, mut doc.atoms, mut text)
+                    W_COUNTER | W_COUNTERS => c.push_counter(t.word == W_COUNTERS, r, css, mut doc.atoms, mut text, mut notes)
                     _ => {}
                 }
             }
@@ -738,7 +954,18 @@ pub fn Cascade.fill_content(mut c: Cascade, mut doc: Doc, made: u32, n: u32, sty
     c.make_text(mut doc, made, text, style)
 }
 
-pub fn Cascade.push_counter(c: Cascade, nested: bool, range: Span, css: Css, mut atoms: Atoms, mut out: Vec<u8>) {
+/// The style that `counter()` names at a token; one that is not known counts in decimal, which is said.
+pub fn Cascade.named_style(c: Cascade, at: u32, css: Css, mut notes: Notes) -> CounterStyle {
+    let t = css.token(at)
+    if t.kind == .Ident && counter_style(t.word) is .Some(style) {
+        return style
+    }
+    let place = c.rules.place(css, at)
+    notes.add(.Unsupported, "a style of counters is not supported; its numbers are written in decimal", place.0, place.1)
+    .Decimal
+}
+
+pub fn Cascade.push_counter(c: Cascade, nested: bool, range: Span, css: Css, mut atoms: Atoms, mut out: Vec<u8>, mut notes: Notes) {
     let r = range
     let name = css.exact(css.token(r.from), mut atoms)
     let how = CounterStyle.Decimal
@@ -746,11 +973,11 @@ pub fn Cascade.push_counter(c: Cascade, nested: bool, range: Span, css: Css, mut
     let k: u64 = 0
     let i = list_end(css, r.from, r.to)
     while i < r.to {
-        let t = css.token(css.solid(i + 1, r.to))
+        let at = css.solid(i + 1, r.to)
         if nested && k == 0 {
-            between = t
-        } else {
-            how = counter_style(t.word) ?? .Decimal
+            between = css.token(at)
+        } else if at < r.to {
+            how = c.named_style(at, css, mut notes)
         }
         k += 1
         i = list_end(css, i + 1, r.to)
@@ -840,11 +1067,7 @@ pub fn Cascade.make_marker(mut c: Cascade, mut doc: Doc, n: u32, style: u32, mut
             }
         }
         counter_text(text.list_type, value, mut out)
-        if own.bullet == .None {
-            out.push_str(if text.list_type == .Cjk || text.list_type == .Hiragana || text.list_type == .Katakana { "\u{3001}" } else { ". " })
-        } else {
-            out.push(' ')
-        }
+        out.push_str(if own.bullet == .None { counter_suffix(text.list_type) } else { " " })
     }
     c.make_text(mut doc, made, out, shared)
 }
@@ -1063,6 +1286,40 @@ test "counters in many styles" {
     assert counted(.DecimalLeadingZero, 7) == "07"
     assert counted(.LowerRoman, 0) == "0"
     assert counted(.Hebrew, 15) == "\u{5d8}\u{5d5}"
+    assert counted(.Armenian, 1984) == "\u{54c}\u{54b}\u{541}\u{534}" && counted(.Armenian, 10_000) == "10000"
+    assert counted(.Georgian, 1) == "\u{10d0}" && counted(.Georgian, 19_068) == "\u{10f5}\u{10f0}\u{10f2}\u{10f1}"
+    assert counted(.Hiragana, 2) == "\u{3044}" && counted(.Hiragana, 48) == "\u{3093}" && counted(.Hiragana, 49) == "\u{3042}\u{3042}"
+    assert counted(.Katakana, 11) == "\u{30b5}" && counted(.Katakana, 0) == "0"
+    assert counted(.HiraganaIroha, 47) == "す" && counted(.HiraganaIroha, 48) == "いい" && counted(.KatakanaIroha, 2) == "ロ"
+    assert counted(.LowerArmenian, 1) == "\u{561}" && counted(.DecimalLeadingZero, -5) == "-5"
+    assert counted(.HeavenlyStem, 10) == "癸" && counted(.HeavenlyStem, 11) == "一一" && counted(.EarthlyBranch, 12) == "亥" && counted(.EarthlyBranch, -1) == "-1"
+    assert counted(.Thai, 105) == "๑๐๕" && counted(.Devanagari, -12) == "-१२" && counted(.Tibetan, 0) == "༠"
+    assert counted(.Ethiopic, 1) == "፩" && counted(.Ethiopic, 100) == "፻" && counted(.Ethiopic, 78_010_092) == "፸፰፻፩፼፺፪" && counted(.Ethiopic, 780_100_000_092) == "፸፰፻፩፼፼፺፪"
+}
+
+test "numbers spelled as in East Asia" {
+    // the table of the standard: 0, 3, 10, 11, 99, 100, 101 and 6001
+    let values: [i64; 8] = [0, 3, 10, 11, 99, 100, 101, 6001]
+    let rows: Vec<(CounterStyle, str)> = [
+        (.JapaneseInformal, "〇 三 十 十一 九十九 百 百一 六千一"),
+        (.JapaneseFormal, "零 参 壱拾 壱拾壱 九拾九 壱百 壱百壱 六阡壱"),
+        (.KoreanHangul, "영 삼 일십 일십일 구십구 일백 일백일 육천일"),
+        (.KoreanHanja, "零 三 十 十一 九十九 百 百一 六千一"),
+        (.KoreanHanjaFormal, "零 參 壹拾 壹拾壹 九拾九 壹百 壹百壹 六仟壹"),
+        (.SimpChinese, "零 三 十 十一 九十九 一百 一百零一 六千零一"),
+        (.SimpChineseFormal, "零 叁 壹拾 壹拾壹 玖拾玖 壹佰 壹佰零壹 陆仟零壹"),
+        (.TradChinese, "零 三 十 十一 九十九 一百 一百零一 六千零一"),
+        (.TradChineseFormal, "零 參 壹拾 壹拾壹 玖拾玖 壹佰 壹佰零壹 陸仟零壹"),
+    ]
+    for (style, row) in rows {
+        let words = row.split(" ")
+        for i in 0u64..8 {
+            assert counted(style, values[i]) == words[i]
+        }
+    }
+    assert counted(.TradChinese, -15) == "負十五" && counted(.SimpChinese, 110) == "一百一十" && counted(.KoreanHangul, -3) == "마이너스 삼"
+    // from ten thousand on the figures stand one by one
+    assert counted(.TradChinese, 9999) == "九千九百九十九" && counted(.TradChinese, 10_000) == "一〇〇〇〇"
 }
 
 test "the best of a srcset" {

@@ -455,6 +455,40 @@ def main():
         for style in ("mix-blend-mode:multiply", "isolation:isolate", "clip-path:inset(0)"):
             done, got = by_page(f"<style>@page{{@bottom-center{{content:'page ' counter(page)}}}}</style><p>q1z <s style='{style}'>q2z</s></p>")
             check(f"margin boxes and {style}", done.returncode == 0 and got[0] == ["q1z", "q2z"], (done.returncode, got, done.stderr.decode()))
+        # markers in the styles of the standard, what follows them, and a style that is not there
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", data="".join(f"<ol style='list-style:{s} inside'><li value=2>x</ol>" for s in ("cjk-ideographic", "korean-hangul-formal", "armenian", "georgian", "hiragana", "cjk-heavenly-stem", "ethiopic-numeric", "decimal")).encode())
+        if b"no font has" not in done.stderr:
+            text = "".join(run(args.binary, "text", out).stdout.decode().split())
+            check("markers of lists", text == "二、x이,xԲ.xბ.xい、x乙、x፪/x2.x" and b"not supported" not in done.stderr, (text, done.stderr.decode()))
+        for body in ("<ol style='list-style-type:wibble'><li>x</ol>", "<ul style='list-style-type:symbols(\"*\")'><li>x</ul>", "<style>p::before{counter-reset:c 2;content:counter(c,wibble)}</style><p>x"):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", data=body.encode())
+            check(f"a style of counters that is not there: {body}", done.returncode == 0 and b"not supported" in done.stderr, done.stderr.decode())
+
+        def chars(body):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", data=("<!DOCTYPE html><meta charset=utf-8><style>@page{size:600px 400px;margin:20px}body{margin:0;font-size:16px}ol,ul{margin:0}</style>" + body).encode())
+            fonts = {x.split(b"+")[-1] for x in re.findall(rb"/BaseFont/([^/\s>]+)", b"".join(unpacked(out.read_bytes())))}
+            return done, [c for page in json.loads(run(args.binary, "chars", "--json", out).stdout)["pages"] for c in page["chars"] if c["text"].strip()], fonts
+        # a marker that reaches higher than the first line takes it down, and the lines after it
+        for body, down in (("<ol><li>a<li>b</ol>c", 0), ("<ol><li><p style='margin:0'>a</p><li>b</ol>c", 0)):
+            _, low, _ = chars(body)
+            _, high, _ = chars("<style>li::marker{font-size:32px}</style>" + body)
+            at = [[c["bottom"] for c in x if c["text"] == t][0] for t in "abc" for x in (low, high)]
+            steps = [at[i + 1] - at[i] for i in (0, 2, 4)]
+            check(f"a tall marker: {body}", steps[0] > 6 and abs(steps[1] - 2 * steps[0]) < 0.1 and abs(steps[2] - steps[1]) < 0.1, steps)
+        # punctuation of East Asia: one font, whatever comes first and whatever font the page names, and narrow pairs
+        line = "「船，出港。」（早晨）：港口"
+        done, _, fonts = chars(f"<p lang=zh style='font-family:Noto Sans CJK SC'>{line}")
+        if any(b"NotoSansCJK" in f for f in fonts):
+            for lang in ("zh-CN", "zh-TW", "ja"):
+                _, first, fonts = chars(f"<p lang={lang}>{line}")
+                _, second, _ = chars(f"<p lang={lang}>船{line}")
+                check(f"text that begins with a sign: {lang}", len(fonts) == 1 and [round(c["x0"] - first[0]["x0"], 1) for c in first] == [round(c["x0"] - second[1]["x0"], 1) for c in second[1:]], (fonts, [c["x0"] for c in first], [c["x0"] for c in second]))
+                for name in ("Microsoft JhengHei", "SimSun", "PMingLiU", "MS Gothic"):
+                    _, _, fonts = chars(f"<p lang={lang} style='font-family:{name}'>{line}")
+                    check(f"one font for {name} in {lang}", len(fonts) == 1, fonts)
+            # the full stop of Taiwan stands in the middle and keeps its width
+            wide = [[b["x0"] - a["x0"] for a, b in zip(x, x[1:]) if a["text"] == "。"][0] for x in (chars(f"<p lang={lang}>{line}")[1] for lang in ("zh-CN", "zh-TW"))]
+            check("the full stop before a bracket", abs(wide[1] - 2 * wide[0]) < 0.1, wide)
         done, got = by_page("<div style='display:block'><table style='display:block'><thead></thead><tr><td><div style='opacity:.5'>q1z</div></table></div>")
         check("rows after an empty head", got[0] == ["q1z"], got)
         # a column may be narrower than what is in it, and what stands beside it stays
