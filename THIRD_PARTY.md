@@ -236,7 +236,7 @@ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Unicode data: normalisation tables, character properties, and tables inside the Blood standard library (Unicode License V3)
+## Unicode data: normalisation tables, character properties, radicals and the signs that they are, and tables inside the Blood standard library (Unicode License V3)
 
 ```text
 UNICODE LICENSE V3

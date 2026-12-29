@@ -667,6 +667,8 @@ How many places that were is said. Some values can be innocent elsewhere: a birt
 **What lies under a box.** A black box over a name hides it from the eye and from nothing else. With `--under-boxes` everything goes that lies under something opaque: boxes of any colour and size, other shapes, thick strokes, pictures,
 stamps, annotations such as the black square of a viewer, and the places of redactions that were proposed and never carried out. The cover stays as it was drawn, and so does what stands on it. What went is said with page and place, and `covers` in `--json`
 lists it; `--dry-run` shows it before anything is written, since a white box can also be the ground of a new line, and a picture can lie over text that belongs to it. Without the option nothing of this goes, and a warning says where such covers are.
+Of what a cover hides in part, letters go of which it hides half or more, pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a note names the pages. What is half clear, or lies on a layer that is off, or is a hidden
+annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
 Parts of pictures that no page shows go always: what a frame cuts off, and what a mask makes transparent.
 
 **What goes besides**
@@ -699,6 +701,7 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 
 - Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
 - Text drawn as shapes, without letters, is not known as text. `--area` removes it.
+- Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
 - When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.
 - The beginning of a text that a narrow cell cuts off goes when it is most of it. Less than that is told, and stays.
