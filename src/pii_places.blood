@@ -7,8 +7,11 @@ const STREET_NAME_WORDS: u64 = 5
 const CITY_WORDS: u64 = 4
 
 const UNIT_WORDS: [str; 14] = ["apt", "apartment", "suite", "ste", "unit", "no", "floor", "fl", "room", "rm", "bldg", "building", "lot", "trlr"]
+const CALLE_WORDS: [str; 8] = ["calle", "avenida", "camino", "paseo", "via", "calzada", "callejon", "vereda"]
 const COMPASS_WORDS: [str; 16] = ["n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"]
 const COURT_WORDS: [str; 11] = ["supreme", "circuit", "district", "superior", "municipal", "county", "high", "federal", "appeals", "probate", "juvenile"]
+/// Labels for a part of an address that is no street.
+const PLACE_PHRASES: [str; 15] = ["city", "city or town", "city town", "state", "county", "precinct", "zip", "zip code", "zip codes", "postal code", "place of birth", "birthplace", "city of birth", "county of residence", "city town or post office"]
 /// States of two words, by the first of them.
 const STATE_FIRST: [str; 7] = ["new", "north", "south", "west", "rhode", "puerto", "district"]
 
@@ -49,6 +52,10 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
     let n = s.tokens.len()
     let first = s.tokens[k]
     let long = first.to - first.from
+    // "Figure 6P-13" ends in no number of a house
+    if k > 0 && s.t.norm[first.from.to_u64() - 1] == '-' {
+        return .None
+    }
     // 221B and 12-34 count, 1st does not
     if first.form & TOKEN_DIGITS == 0 || long > 7 || first.form & TOKEN_LETTERS != 0 && (long > 6 || !is_digit(s.t.norm[first.from.to_u64()]) || s.t.norm[first.to.to_u64() - 1] >= 'a' && !is_digit(s.t.norm[first.to.to_u64() - 2])) {
         return .None
@@ -59,6 +66,10 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
         return .None
     }
     if j < n && s.gap(k) == 0 && s.tokens[j].form & TOKEN_LETTERS == 0 && s.t.norm[first.to.to_u64()] == '-' {
+        // "6P-13. Temporary Road" is the title of a figure
+        if first.form & TOKEN_LETTERS != 0 || s.t.byte_at(s.tokens[j].to.to_u64()) == '.' {
+            return .None
+        }
         j += 1
     }
     let found: Option<(u64, bool)> = .None
@@ -71,6 +82,10 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
         }
         // 4267 beside another number is one of another column
         if w.form & TOKEN_LETTERS == 0 {
+            break
+        }
+        // "301 Address Street" is a row of boxes to fill in
+        if j > begin && s.begins_label(j) && !x.streets.contains(w.hash) || j == begin && w.hash == word_hash("address") {
             break
         }
         // a comma or a full stop after a word that is no short form ends the name
@@ -105,6 +120,24 @@ pub fn PiiSheet.street(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, bool)
     .Some((s.unit(last), hit.1))
 }
 
+/// "9273 Calle Del Sol": the last word of a street whose kind stands first, in the Spanish way.
+priv fn PiiSheet.calle(s: PiiSheet, k: u64) -> Option<u64> {
+    let n = s.tokens.len()
+    let w = s.tokens[k]
+    if w.form & TOKEN_LETTERS != 0 || w.to - w.from > 6 || k + 2 >= n || s.gap(k) != 0 || !is_one_of(s.tokens[k + 1].hash, CALLE_WORDS) || s.tokens[k + 1].form & TOKEN_CAPITAL == 0 {
+        return .None
+    }
+    let j = k + 2
+    while j < n && j < k + 6 && s.gap(j - 1) == 0 && s.tokens[j].form & TOKEN_DIGITS == 0 && s.t.byte_at(s.tokens[j - 1].to.to_u64()) != ',' && !is_one_of(s.tokens[j].hash, UNIT_WORDS) {
+        // "de" and "la" are small in many of them
+        if s.tokens[j].form & TOKEN_CAPITAL == 0 && !is_one_of(s.tokens[j].hash, ["de", "del", "la", "las", "los", "el", "y"]) {
+            break
+        }
+        j += 1
+    }
+    if j > k + 2 { .Some(s.unit(j - 1)) } else { .None }
+}
+
 /// Past the flat, floor or suite after a street.
 priv fn PiiSheet.unit(s: PiiSheet, last: u64) -> u64 {
     let end = last
@@ -130,7 +163,7 @@ priv fn PiiSheet.unit(s: PiiSheet, last: u64) -> u64 {
 }
 
 /// The word that ends the name or code of a state that begins with word `k`.
-priv fn PiiSheet.state(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
+pub fn PiiSheet.state(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
     let w = s.tokens[k]
     let long = w.to - w.from
     if x.states.lookup(w.hash) is .Some(code) {
@@ -169,11 +202,17 @@ pub fn PiiSheet.city(s: PiiSheet, x: PiiLexicon, k: u64, needs_zip: bool) -> Opt
         if j == k && !needs_zip && s.state(x, k) is .Some(own) && s.t.byte_at(s.tokens[own].to.to_u64()) == ',' {
             return .None
         }
+        // the words of a form: "STATE YAKIMA WA"
+        if w.hash == word_hash("state") {
+            break
+        }
         if j > k && s.state(x, j) is .Some(last) {
             if last + 1 < n && s.tokens[last + 1].from - s.tokens[last].to <= 4 && s.zip(last + 1) is .Some(zip) {
                 return .Some(zip)
             }
-            if !needs_zip {
+            // "Clifford S De" is nobody from Delaware
+            let comma = s.t.byte_at(s.tokens[j - 1].to.to_u64()) == ',' || last > j || s.tokens[j].to - s.tokens[j].from > 2
+            if !needs_zip && comma {
                 return .Some(last)
             }
         }
@@ -204,7 +243,7 @@ priv fn PiiSheet.city_start(s: PiiSheet, state: u64) -> u64 {
 
 /// Finds all addresses by their form.
 pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
-    let n = s.tokens.len()
+    let n = s.own
     let k: u64 = 0
     while k < n {
         let w = s.tokens[k]
@@ -215,6 +254,8 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             if s.street(x, k) is .Some(street) {
                 end = .Some(street.0)
                 sure = if street.1 { SURE_MEDIUM } else { SURE_LOW }
+            } else if s.calle(k) is .Some(last) {
+                end = .Some(last)
             }
         } else if w.hash == word_hash("box") && w.form & TOKEN_CAPITAL != 0 && k + 1 < n && s.tokens[k + 1].form & TOKEN_DIGITS != 0 && s.gap(k) <= 1 {
             // P.O. Box 12, Post Office Box 12
@@ -259,7 +300,30 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
 }
 
 /// What stands after a label for an address, a city, a county or a ZIP code: the last word of it.
-pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64> {
+pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64, phrase: str, weak: bool) -> Option<u64> {
+    let part = phrase_is_one_of(phrase, PLACE_PHRASES)
+    let codes = phrase.starts_with("zip") || phrase.starts_with("postal") || phrase == "county" || phrase == "precinct" || phrase == "state"
+    if phrase == "state" && s.t.boxes.len() > 0 {
+        if !s.personal || !s.streets {
+            return .None
+        }
+        let own = s.t.runs[s.t.run_at(s.tokens[k].from.to_u64())]
+        return if s.state(x, k) is .Some(last) && s.tokens[last].to == own.to && own.to - s.tokens[k].from <= 14 { .Some(last) } else { .None }
+    }
+    // the number of a flat in a box of its own
+    if phrase.starts_with("apt") || phrase.starts_with("unit no") || phrase.starts_with("suite") {
+        let own = s.t.runs[s.t.run_at(s.tokens[k].from.to_u64())]
+        if !s.personal || own.to - s.tokens[k].from > 14 {
+            return .None
+        }
+        let j = k
+        let digits = s.tokens[k].form & TOKEN_DIGITS != 0
+        while j + 1 < s.tokens.len() && s.tokens[j + 1].to <= own.to {
+            j += 1
+            digits = digits || s.tokens[j].form & TOKEN_DIGITS != 0
+        }
+        return if digits { .Some(j) } else { .None }
+    }
     let n = s.tokens.len()
     let w = s.tokens[k]
     if w.form & TOKEN_DIGITS != 0 {
@@ -271,12 +335,22 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64>
         }
         let last = if s.street(x, k) is .Some(street) {
             street.0
+        } else if s.calle(k) is .Some(own) {
+            own
         } else {
+            // "2018 Toyota" under a ZIP code, "14c" the number of a box
+            if part || weak || w.form & TOKEN_LETTERS != 0 && s.t.norm[w.to.to_u64() - 1] >= 'a' {
+                return .None
+            }
             // a street without the word for one: all of the cell, when it has a name
             let end = s.t.runs[s.t.run_at(w.from.to_u64())].to
             let j = k
             while j + 1 < n && s.tokens[j + 1].to <= end && j < k + 8 && !s.begins_label(j + 1) {
                 j += 1
+                // "5 Scholarships or grants" and "44 HCPCS / RATE" are boxes of the form
+                if s.tokens[j].form & (TOKEN_CAPITAL | TOKEN_DIGITS) == 0 || s.gap(j - 1) != 0 {
+                    return .None
+                }
             }
             // "10C. STATE" is the next box of the form
             if j == k || s.tokens[k + 1].form & TOKEN_CAPITAL == 0 || s.t.byte_at(w.to.to_u64()) == '.' || x.no_name.contains(s.tokens[k + 1].hash) && j == k + 1 {
@@ -289,7 +363,8 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64>
         }
         return .Some(last)
     }
-    if s.city(x, k, false) is .Some(last) {
+    // a town under "Location" is where something was, and with its ZIP code an address
+    if s.city(x, k, weak) is .Some(last) {
         // "Birth Date, Policy ID" is no place in Idaho
         for j in k..last + 1 {
             if s.begins_label(j) {
@@ -297,6 +372,19 @@ pub fn PiiSheet.address_after(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<u64>
             }
         }
         return .Some(last)
+    }
+    // a city by itself, on a page that is about a person: all of its cell
+    if part && !codes && s.personal && s.streets {
+        let end = s.t.runs[s.t.run_at(w.from.to_u64())].to
+        let j = k
+        while j < n && s.tokens[j].to <= end {
+            if j > k + 3 || s.tokens[j].form & TOKEN_CAPITAL == 0 || s.tokens[j].form & TOKEN_DIGITS != 0 || j > k && s.gap(j - 1) != 0 || s.begins_label(j) || s.tokens[j].to - w.from > 40 {
+                return .None
+            }
+            j += 1
+        }
+        // the name of a person in the next row of the form
+        return if j > k && w.to - w.from > 2 && !x.no_name.contains(w.hash) && !(j > k + 1 && s.person(x, k, j - 1) >= 3) { .Some(j - 1) } else { .None }
     }
     .None
 }

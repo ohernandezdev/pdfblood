@@ -1,0 +1,32 @@
+// The cells of a page as the search for personal data sees them: `blood build pdfblood.piidump.main -o build/pii_dump`, then
+// `build/pii_dump FILE PAGE`. For work on `pii_text.blood`.
+namespace pdfblood.piidump
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let doc = pdfblood.Document.empty()
+    let opened = try pdfblood.open_document(std.sys.Fs.read(args[0])?, .None, pdfblood.pii_rules(pdfblood.Rules.better()), mut doc)
+    if opened is .Err(_) {
+        return 4
+    }
+    let tree = doc.page_tree()
+    // pages from 1 to 9 are enough here
+    let page: u64 = if args.len() > 1 { (args[1].byte(0) - '1').to_u64() } else { 0 }
+    let store = pdfblood.FontStore.new()
+    let t = pdfblood.page_pii_text(pdfblood.read_page(mut doc, mut store, tree.pages[page]), doc.rules).by_cells()
+    let out = std.bytes.Bytes.new()
+    for c in t.cells {
+        out.push_str(if c.made { "made " } else { "     " })
+        for v in [c.u0, c.v0, c.u1, c.v1] {
+            out.push_i64(v.to_i64())
+            out.push_str(" ")
+        }
+        for i in c.from.to_u64()..c.to.to_u64() {
+            let b = t.norm[i]
+            out.push_str(if b == '\n' { " / " } else if b == '\t' { " | " } else if b >= 0x80 { "?" } else { std.text.from_utf8_lossy([b]) })
+        }
+        out.push_str("\n")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
