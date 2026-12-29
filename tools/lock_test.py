@@ -574,7 +574,6 @@ def group_ended():
     """Ended at any moment, the new file is there exactly when it was told: whoever gives up a call can remove what it hears of."""
     if WINDOWS:
         return
-    import random
     from concurrent.futures import ThreadPoolExecutor
     (WORK / "a.pdf").write_bytes(sample())
     run("encrypt", "a.pdf", "-o", "locked.pdf", PDFBLOOD_PASSWORD=STRONG)
@@ -593,7 +592,8 @@ def group_ended():
         p = subprocess.Popen([BIN, command, "a.pdf" if command == "encrypt" else "locked.pdf", "-o", out, "--json", "--password-file", "-", *(["--force"] if old else [])], cwd=WORK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         p.stdin.write(STRONG.encode())
         p.stdin.close()
-        time.sleep(random.random() * 1.5 * whole_run)
+        # at six hundred moments from the start of a run to half as long again
+        time.sleep(n * 7919 % 600 / 600 * 1.5 * whole_run)
         p.send_signal(signal.SIGKILL if n % 5 == 0 else signal.SIGTERM)
         told = p.stdout.read()
         p.wait()

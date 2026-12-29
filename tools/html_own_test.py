@@ -18,7 +18,7 @@ import time
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from processes import BIN, ROOT, WINDOWS, interrupt, may_link  # noqa: E402
+from processes import BIN, ROOT, WINDOWS, interrupt, may_link, second_process  # noqa: E402
 
 # the texts that must be there, in this order
 WANT = {
@@ -617,8 +617,8 @@ def main():
                                      **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)}))
             begun.stdin.write(b"<style>@page{size:60px 60px;margin:0}</style>" + b"<div style='position:absolute;height:3e6px;border:1px solid'>a</div>" * 60)
             begun.stdin.close()
-            time.sleep(0.4)
-            running = begun.poll() is None
+            # it is at work, and has some more to do on any computer
+            running = second_process(begun.pid, 0.05) is not None
             stop(begun)
             # its output ends when the second process is gone as well
             begun.stdout.read()

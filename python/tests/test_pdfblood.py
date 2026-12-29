@@ -582,7 +582,7 @@ class Test(unittest.TestCase):
         del caught
         gc.collect()
         # the thread that reads the errors of the last one closes its pipe by itself, on a busy computer a moment later
-        end = time.monotonic() + 5
+        end = time.monotonic() + 20
         while len(os.listdir("/proc/self/fd")) > pipes and time.monotonic() < end:
             time.sleep(0.01)
         self.assertEqual(len(os.listdir("/proc/self/fd")), pipes)
@@ -602,7 +602,7 @@ class Test(unittest.TestCase):
         return count
 
     def assert_nothing_left(self, before: int) -> None:
-        for _ in range(100):
+        for _ in range(1000):
             if self.left() <= before:
                 return
             time.sleep(0.02)

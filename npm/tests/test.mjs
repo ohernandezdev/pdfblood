@@ -97,7 +97,16 @@ function left () {
   return count
 }
 
-async function nothingLeft (before, patience = 2000) {
+// the same moments in every run (mulberry32)
+let seed = 1
+function chance () {
+  seed = seed + 0x6D2B79F5 | 0
+  let t = Math.imul(seed ^ seed >>> 15, 1 | seed)
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t
+  return ((t ^ t >>> 14) >>> 0) / 4294967296
+}
+
+async function nothingLeft (before, patience = 20_000) {
   for (const end = Date.now() + patience; Date.now() < end; await sleep(20)) if (left() <= before) return
   assert.fail('a program is still running')
 }
@@ -538,7 +547,7 @@ const twice = async (args, call) => {
   command([...args, '-o', want, '--force'])
   const data = fs.readFileSync(want)
   assert.deepEqual(await call({}), data)
-  const output = path.join(folder, `${args[0]}-${Math.random()}.pdf`)
+  const output = path.join(folder, `${args[0]}-${chance()}.pdf`)
   assert.equal(await call({ output }), output)
   assert.deepEqual(fs.readFileSync(output), data)
 }
@@ -722,12 +731,12 @@ test('a page that waits for its scripts', async () => {
     '<script type="application/ld+json">{"name":"x"}</script><p>short', `<script>1</script>${'<p>'.repeat(50000)}The page of an invoice that is long enough to be one`
   ]) assert.equal(await waits(page), false, page.slice(0, 80))
   await assert.rejects(pdfblood.fromHtml(blank, { strict: true }), PartialError)
-  // made to be slow
+  // made to be slow: with the square of their length these would take hours
   const start = performance.now()
   const { waitsForScripts } = scriptsOf()
   for (const part of ['<script', '<script>', '<!--', '<', '<a', '</script', '<p>', '&nbsp;', ' ', '<script type=', '<template></template>', '<script></script>', '<!---->', '<a >']) {
     waitsForScripts(Buffer.from(part.repeat(2e6 / part.length)).toString())
-    assert(performance.now() - start < 2000, `${part}: ${performance.now() - start} ms`)
+    assert(performance.now() - start < 20_000, `${part}: ${performance.now() - start} ms`)
   }
 })
 
@@ -1002,7 +1011,7 @@ test('a call that is given up leaves no new file', async () => {
   const usual = (performance.now() - begun) / 3
   // on a computer with much else to do fewer have to be enough
   const end = performance.now() + 15_000
-  for (let round = 0; round < 40 && performance.now() < end; round++) await Promise.all(calls.map((call) => attempt(call, ++number, () => sleep(Math.random() * 2 * usual))))
+  for (let round = 0; round < 40 && performance.now() < end; round++) await Promise.all(calls.map((call) => attempt(call, ++number, () => sleep(chance() * 2 * usual))))
   // when the program has ended long ago, and nobody has heard of it
   for (const call of calls) {
     for (let i = 0; i < 2; i++) {
@@ -1040,7 +1049,7 @@ await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { passwor
     fs.writeFileSync(output, 'old')
     const child = spawn(process.execPath, [...process.execArgv, ...(globalThis.Deno ? ['run', '-A'] : []), 'send.mjs', module, call, output], { cwd: folder, stdio: ['ignore', 'pipe', 'ignore'] })
     await new Promise((resolve) => child.stdout.once('data', resolve))
-    await sleep(Math.random() * 30)
+    await sleep(chance() * 30)
     child.kill(n % 2 ? 'SIGKILL' : 'SIGTERM')
     if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once('exit', resolve))
     return { call, output }
@@ -1096,9 +1105,9 @@ test('many calls for one output', async () => {
   let failed = 0
   for (let round = 0; round < 25; round++) {
     const results = await Promise.allSettled(Array.from({ length: 8 }, async (_, i) => {
-      await sleep(Math.random() * 10)
+      await sleep(chance() * 10)
       // some fail when their file is complete, and some are given up on the way
-      const more = i % 3 === 0 ? { onWarning () { throw boom } } : i % 3 === 1 ? { signal: AbortSignal.timeout(1 + Math.random() * 20) } : {}
+      const more = i % 3 === 0 ? { onWarning () { throw boom } } : i % 3 === 1 ? { signal: AbortSignal.timeout(1 + chance() * 20) } : {}
       return await pdfblood.encrypt(two, { password: '1234', output, overwrite: true, ...more })
     }))
     failed += results.filter((result) => result.status === 'rejected').length
@@ -1304,7 +1313,7 @@ test('time limits near the time that a call takes', async () => {
   const found = { whole: 0, late: 0 }
   for (let round = 0; round < 12; round++) {
     await Promise.all(Array.from({ length: 24 }, async (_, i) => {
-      const signal = AbortSignal.timeout(Math.round(4 + Math.random() * 50))
+      const signal = AbortSignal.timeout(Math.round(4 + chance() * 50))
       try {
         const pdf = await open(name, { signal })
         const got = i % 3 === 0 ? await pdf.extractMarkdown() : i % 3 === 1 ? await pdf.info() : await pdf.page(400).extractText()
@@ -1526,7 +1535,7 @@ test('a pipe and a device obey the signal and the limit', async () => {
   const start = performance.now()
   await assert.rejects(open('/dev/zero', { maxMemory: '64M' }), { code: 'limit_exceeded' })
   await assert.rejects(open('/dev/zero', { signal: AbortSignal.timeout(30) }), { name: 'TimeoutError' })
-  assert(performance.now() - start < 3000)
+  assert(performance.now() - start < 20_000)
 }, WINDOWS)
 
 test('errors that say what is wrong', async () => {

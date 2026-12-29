@@ -488,13 +488,14 @@ class Test(unittest.TestCase):
             (self.folder / f"out{n}.pdf").unlink()
         usual = sorted(took)[len(took) // 2]
         done = stopped = 0
+        chance = random.Random(1)
         for n in range(240):
             out = self.folder / f"out{n}.pdf"
             if n // 4 % 2:
                 out.write_bytes(b"old")
             finished = False
             try:
-                signal.setitimer(signal.ITIMER_REAL, 0.001 + 2 * usual * random.random())
+                signal.setitimer(signal.ITIMER_REAL, 0.001 + 2 * usual * chance.random())
                 calls[n % 4](out, bool(n // 4 % 2))
                 finished = True
                 signal.setitimer(signal.ITIMER_REAL, 0)
@@ -536,7 +537,7 @@ class Test(unittest.TestCase):
             with subprocess.Popen([sys.executable, str(script), ("rotate", "encrypt", "compress")[n % 3], str(out)], cwd=self.folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as sender:
                 assert sender.stdout is not None
                 sender.stdout.readline()
-                time.sleep(random.random() * 0.03)
+                time.sleep(n * 7 % 24 / 24 * 0.03)
                 sender.send_signal(signal.SIGKILL if n % 2 else signal.SIGTERM)
             outputs.append(out)
         # until the programs, which nobody waits for, have ended

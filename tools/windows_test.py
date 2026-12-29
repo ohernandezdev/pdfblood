@@ -5,6 +5,7 @@ Run it on Windows, as a user without rights of an administrator: python -X utf8 
 
 import base64
 import ctypes
+import hashlib
 import json
 import os
 import pathlib
@@ -322,7 +323,7 @@ def writing(home: pathlib.Path) -> None:
         print(f"twelve runs onto one file {more}: {good} wrote it")
 
     # whoever is ended, and however, the half-made file goes
-    heavy = cli_test.stream(os.urandom(30_000_000).replace(b"endstream", b""), b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray ")
+    heavy = cli_test.stream(hashlib.shake_128(b"30").digest(30_000_000).replace(b"endstream", b""), b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray ")
     (folder / "heavy.pdf").write_bytes(cli_test.pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>", b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", cli_test.stream(b"/I Do"), heavy]))
     seen = 0
     for who in ("first", "second", "second by a fault", "keyboard"):
@@ -336,7 +337,7 @@ def writing(home: pathlib.Path) -> None:
                 seen += 1
                 interrupt(p) if who == "keyboard" else end(p.pid if who == "first" else second, by_fault="fault" in who)
             err = p.communicate(timeout=30)[1].decode()
-            until = time.time() + 3
+            until = time.time() + 20
             while (left(folder) or second in processes()) and time.time() < until:
                 time.sleep(0.01)
             check(f"{who} ended: nothing is left", not left(folder) and second not in processes(), (left(folder), second))
@@ -362,7 +363,7 @@ def writing(home: pathlib.Path) -> None:
         if window.value and left(folder):
             closed += bool(ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0))
         p.wait(30)
-        until = time.time() + 5
+        until = time.time() + 20
         while left(folder) and time.time() < until:
             time.sleep(0.01)
         check("the window closed: nothing is left", not left(folder), left(folder))
@@ -583,7 +584,7 @@ def window(home: pathlib.Path) -> None:
         ("in its own window", [BIN], {"creationflags": new, "startupinfo": shown}, True),
     ):
         try:
-            status = subprocess.run(command, env=CLEAN, timeout=4, **more).returncode
+            status = subprocess.run(command, env=CLEAN, timeout=6 if waits else 60, **more).returncode
         except subprocess.TimeoutExpired:
             status = None
         check(f"{what}: {'waits' if waits else 'ends'}", (status is None) == waits and (waits or status == (0 if "--version" in command else 2)), status)
@@ -651,7 +652,7 @@ def anew(home: pathlib.Path) -> None:
         if p.poll() is None and (second or who != "second"):
             interrupt(p) if who == "keyboard" else end(p.pid if who == "first" else second)
         told, err = p.communicate(timeout=30)
-        until = time.time() + 5
+        until = time.time() + 20
         while (left(folder) or second in processes()) and time.time() < until:
             time.sleep(0.01)
         ended += not told

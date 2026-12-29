@@ -123,6 +123,14 @@ def spent():
     return used.ru_utime + used.ru_stime
 
 
+def gone_soon(what):
+    """What is left once the second process has seen that the first is gone, which takes milliseconds, or longer on a busy computer."""
+    until = time.monotonic() + 20
+    while (left := what()) and time.monotonic() < until:
+        time.sleep(0.01)
+    return left
+
+
 def good(name, r, status=0):
     check(name, r.returncode == status, (r.returncode, r.stdout[-200:], r.stderr[-400:]))
     return r
@@ -1146,7 +1154,7 @@ def test_files():
         r = run(command, "--help")
         check(f"{command} --help", r.returncode == 0 and word in r.stdout and b"--strategy" not in r.stdout and len(r.stdout) < 2500, r.stdout[:300])
     m = book(3)
-    m.add("x2", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", os.urandom(60_000_000).replace(b"endstream", b""))
+    m.add("x2", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", hashlib.shake_128(b"60").digest(60_000_000).replace(b"endstream", b""))
     m.write("too-large.pdf")
     r = run("split", "too-large.pdf", "-o", "too-large", "--max-memory", "64M")
     check("a split that is stopped", r.returncode == 4 and b"nothing was written" not in r.stderr and b"complete" in r.stderr, (r.returncode, r.stderr))
@@ -1188,51 +1196,55 @@ def test_same_instant():
 def test_stopped_split():
     """A split that is stopped leaves complete parts and nothing else."""
     book(1500).write("stop.pdf")
-    left = 0
+    # as long as one takes here: they are stopped at sixty moments from its start to its end
+    began = time.monotonic()
+    good("the whole of it", run("split", "stop.pdf", "-o", "whole"))
+    whole_run = time.monotonic() - began
+    parts = len(os.listdir(WORK / "whole"))
     for i in range(60):
         place = WORK / f"stop{i}"
         p = subprocess.Popen([BIN, "split", "stop.pdf", "-o", place], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
-        time.sleep((0.02 if WINDOWS else 0.003) + (0.01 if WINDOWS else 0.001) * (i % 30))
+        time.sleep(whole_run * (i * 7 % 60) / 60)
         try:
             p.terminate() if i % 2 else interrupt(p)
         except (ProcessLookupError, PermissionError):
             pass  # it was done already
         p.wait()
-    # the second process sees that the first is gone
-    time.sleep(1)
-    for i in range(60):
-        place = WORK / f"stop{i}"
-        left += bool([f for f in os.listdir(place) if f.startswith(".pdfblood")]) if place.is_dir() else 0
-    check("a stopped split leaves nothing unfinished", left == 0, f"{left} of 60")
+    places = [WORK / f"stop{i}" for i in range(60) if (WORK / f"stop{i}").is_dir()]
+    left = gone_soon(lambda: [f for place in places for f in os.listdir(place) if f.startswith(".pdfblood")])
+    check("a stopped split leaves nothing unfinished", not left, left)
+    midway = sum(0 < len(os.listdir(place)) < parts for place in places)
+    check("some were stopped on the way", midway >= 5, midway)
 
 
 def test_killed():
     """However the program ends, nothing unfinished stays behind."""
     m = book(1)
-    m.add("x1", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", os.urandom(30_000_000).replace(b"endstream", b""))
+    m.add("x1", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", hashlib.shake_128(b"30").digest(30_000_000).replace(b"endstream", b""))
     m.write("heavy.pdf")
+    half = lambda: [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
+    seen = 0
     for how, ends in (("ended", lambda p: p.terminate()), ("interrupted", interrupt), ("killed", lambda p: end(p.pid))):
-        # there a process takes longer to start
-        for wait in (0.015, 0.03, 0.06, 0.12) if WINDOWS else (0.004, 0.012):
+        for wait in range(4):
             p = subprocess.Popen([BIN, "merge", "heavy.pdf", *["heavy.pdf"] * 3, "-o", "killed.pdf", "--force"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
-            time.sleep(wait)
+            # when the new file has been begun; then at once or a moment later
+            while not half() and p.poll() is None:
+                time.sleep(0.0005)
+            time.sleep(0.004 * wait)
+            seen += bool(half())
             try:
                 ends(p)
             except (ProcessLookupError, PermissionError):
                 pass  # it was done already
             p.wait()
-            # the second process sees it within milliseconds; on a busy computer it takes a while to act on it
-            for _ in range(30):
-                time.sleep(0.1)
-                left = [f for f in os.listdir(WORK) if f.startswith(".pdfblood")]
-                if not left:
-                    break
-            check(f"{how} after {wait} s", not left, left)
+            left = gone_soon(half)
+            check(f"{how}, {wait}", not left, left)
             if (WORK / "killed.pdf").exists():
                 out("killed.pdf")
                 os.remove(WORK / "killed.pdf")
+    check("some were ended while writing", seen >= 4, seen)
     r = run("merge", "heavy.pdf", "-o", "large.pdf", "--max-memory", "64M")
     check("--max-memory", (r.returncode == 0 or (r.returncode == 4 and b"--max-memory" in r.stderr)) and not [f for f in os.listdir(WORK) if f.startswith(".pdfblood")], (r.returncode, r.stderr))
 
@@ -1253,8 +1265,7 @@ def test_pictures_killed():
             p = subprocess.Popen([BIN, "images", "pictures.pdf", "-o", "pictures"], cwd=WORK, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
             second = second_process(p.pid, 0)
-            until = spent() + 20
-            while not half() and p.poll() is None and spent() < until:
+            while not half() and p.poll() is None:
                 pass
             try:
                 if half() and second:
@@ -1263,10 +1274,8 @@ def test_pictures_killed():
             except (ProcessLookupError, PermissionError):
                 pass
             p.wait(30)
-            until = spent() + 3
-            while half() and spent() < until:
-                time.sleep(0.01)
-            check(f"pictures, {how} ended", not half(), half())
+            left = gone_soon(half)
+            check(f"pictures, {how} ended", not left, left)
     check("some were ended while writing", seen >= 8, seen)
 
 
