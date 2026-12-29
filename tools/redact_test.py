@@ -570,6 +570,37 @@ def test_settings_left():
     check("settings left: a chosen one", b"1.5 tw" in bytes_of("chosen.out.pdf"), bytes_of("chosen.out.pdf")[:600])
 
 
+def test_right_to_left():
+    """Hebrew and Arabic, drawn from the left as they are seen or from the right as they are read, also over the end of a line."""
+    for name in ("\u05d3\u05e0\u05d4 \u05dc\u05d5\u05d9", "\u0645\u062d\u0645\u062f \u0639\u0644\u064a"):
+        for seen in (False, True):
+            for broken in (False, True):
+                m = page_doc("", fonts="/S {sub}")
+                f = Subset(m, "sub", True)
+                turn = (lambda t: t[::-1]) if seen else (lambda t: t)
+                word = "\u05e9\u05dc\u05d5\u05dd" if name[0] < "\u0600" else "\u0633\u0644\u0627\u0645"
+                rows = [f"{word} {name.split()[0]}", f"{name.split()[1]} {word}"] if broken else [f"{word} {name} {word}"]
+                m.add("content", "<<>>", "".join(f"BT /S 12 Tf 72 {700 - 14 * i} Td {f.show(turn(r))} Tj ET\n" for i, r in enumerate(rows)).encode())
+                f.finish()
+                m.write("rtl.pdf")
+                (WORK / "rtl.txt").write_text(name, encoding="utf-8")
+                r = redact("right to left", "rtl.pdf", "rtl.out.pdf", "--text-file", "rtl.txt")
+                left = run("text", "rtl.out.pdf").stdout.decode()
+                how = f"right to left: {name}, {'as seen' if seen else 'as read'}{', two lines' if broken else ''}"
+                if seen or not broken:
+                    check(how, b"nowhere" not in r.stderr and not any(p[::-1] in left or p in left for p in name.split()), (left, r.stderr))
+                check(how + ": the rest", word[::-1] in left or word in left, left)
+
+
+def test_numbered_lines():
+    """The numbers of the lines, as papers for a court have them, stand between the halves of a name."""
+    text = ["Q. Did you on that day see Jane", "Roe or the car with the number 123-45-", "6789 before it was", "driven away to the town?"]
+    page_doc("".join(f"BT /H 12 Tf 60 {700 - 24 * i} Td ({i + 7:2}   {t}) Tj ET\n" for i, t in enumerate(text))).write("lines.pdf")
+    redact("numbered lines", "lines.pdf", "lines.out.pdf", "--text", A[0], "--text", A[1])
+    left = run("text", "lines.out.pdf").stdout.decode()
+    check("numbered lines", not re.search("Jane|Roe|123|6789", left) and all(re.search(rf"(?m)^\s*{n}\b", left) for n in (7, 8, 9, 10)), left)
+
+
 def test_running_text():
     """That lines of a paragraph still end where they did is said; in a list it is not."""
     words = "was seen on Monday by the doctor on duty who wrote a long letter about it"
