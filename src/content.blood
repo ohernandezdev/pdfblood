@@ -384,6 +384,8 @@ pub struct State {
     dashed: bool
     /// The mask in force: its place in `PageContent.asides`, from 1.
     mask: u32
+    /// Those that hold for all of the groups around, whatever is chosen in them: a place in `Interpreter.outer_masks`, from 1.
+    outer: u32
     line_width: f64
     fill_space: u8
     stroke_space: u8
@@ -415,6 +417,7 @@ priv fn initial_state(ctm: Matrix) -> State {
         stroke_dark: true,
         dashed: false,
         mask: 0,
+        outer: 0,
         inverts: false,
         line_width: 1.0,
         fill_space: 1,
@@ -530,6 +533,8 @@ pub struct Interpreter {
     /// With `says`: the control points of each curve, with the place of its end in the path; the clips as outlines, in the order of `clips`;
     /// and whether the path in hand counts by odd and even, as a fill or as a clip.
     curves: Vec<(u32, Point, Point)> = []
+    /// Masks through which groups are painted, each with the one around that group.
+    outer_masks: Vec<(u32, u32)> = []
     clip_paths: Vec<ClipPath> = [ClipPath { parent: 0, outline: DrawnPath {} }]
     even: bool = false
     clip_even: bool = false
@@ -816,8 +821,8 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 page.shows.push(it.shown)
                 page.char_clips.push(s.clip)
             }
-            if it.says && s.mask != 0 {
-                page.see_through(s.mask, box)
+            if it.says && s.mask + s.outer != 0 {
+                it.see_through(mut page, box)
             }
             if it.traces {
                 let clip = it.clips[s.clip.to_u64()]
@@ -1034,7 +1039,7 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
             start = end
         }
         if it.says && page.shapes.len() > first {
-            if it.state.mask != 0 {
+            if it.state.mask + it.state.outer != 0 {
                 let clip = it.clips[it.state.clip.to_u64()]
                 let seen = page.geometry.output(clip.x0, clip.y0, clip.x1, clip.y1)
                 for i in first..page.shapes.len() {
@@ -1042,7 +1047,7 @@ priv fn Interpreter.paint(mut it: Interpreter, mode: u8, mut page: PageContent, 
                     let half = s.width.to_f64()
                     // curves reach out of the box around their ends
                     let more = if it.bends.len() > 0 { std.f64.max(s.x1 - s.x0, s.bottom - s.top) } else { half }
-                    page.see_through(it.state.mask, Box4 { x0: std.f64.max(s.x0 - more, seen.x0), y0: std.f64.max(s.top - more, seen.y0), x1: std.f64.min(s.x1 + more, seen.x1), y1: std.f64.min(s.bottom + more, seen.y1) })
+                    it.see_through(mut page, Box4 { x0: std.f64.max(s.x0 - more, seen.x0), y0: std.f64.max(s.top - more, seen.y0), x1: std.f64.min(s.x1 + more, seen.x1), y1: std.f64.min(s.bottom + more, seen.y1) })
                 }
             }
             it.note_covering(mode, first, mut page)
@@ -1187,7 +1192,20 @@ priv fn PageContent.note_aside(mut page: PageContent, one: AsideUse) -> u32 {
     page.asides.len().to_u32()
 }
 
-/// Notes that something is painted in a box through the mask in force.
+/// Notes that something is painted in a box through the masks in force.
+@inline(never)
+priv fn Interpreter.see_through(it: Interpreter, mut page: PageContent, box: Box4) {
+    if it.state.mask != 0 {
+        page.see_through(it.state.mask, box)
+    }
+    let k = it.state.outer.to_u64()
+    while k > 0 && k <= it.outer_masks.len() {
+        page.see_through(it.outer_masks[k - 1].0, box)
+        // each was noted after the one around it
+        k = std.num.min(it.outer_masks[k - 1].1.to_u64(), k - 1)
+    }
+}
+
 @inline(never)
 priv fn PageContent.see_through(mut page: PageContent, mask: u32, box: Box4) {
     let k = mask.to_u64() - 1
@@ -1224,8 +1242,8 @@ priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
         page.wash(box)
         if it.says {
             page.sheens.push(Sheen { visit: it.visit, op: it.op, box, clip: it.state.clip, time: page.time() })
-            if it.state.mask != 0 {
-                page.see_through(it.state.mask, box)
+            if it.state.mask + it.state.outer != 0 {
+                it.see_through(mut page, box)
             }
             if it.state.hides(false) && !it.is_faint() {
                 page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - 1 })
@@ -1436,8 +1454,8 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
         page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time() })
     }
-    if it.says && it.state.mask != 0 {
-        page.see_through(it.state.mask, g.output(left, low, right, high))
+    if it.says && it.state.mask + it.state.outer != 0 {
+        it.see_through(mut page, g.output(left, low, right, high))
     }
     page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32() })
 }
@@ -2081,6 +2099,12 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
     it.state.around = saved.around | saved.through & ~THROUGH_STROKE
     it.state.through = 0
     it.state.mask = saved.mask
+    it.state.outer = saved.outer
+    if it.says && saved.mask != 0 {
+        it.outer_masks.push((saved.mask, saved.outer))
+        it.state.outer = it.outer_masks.len().to_u32()
+        it.state.mask = 0
+    }
     let visit = it.visits.len().to_u32()
     if it.traces || it.says {
         it.clip_to_box(mut doc, object)

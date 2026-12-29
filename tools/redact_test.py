@@ -852,6 +852,13 @@ def test_unseen_pixels():
     redact("unseen: a foot", "foot.pdf", "foot.out.pdf", "--under-boxes")
     after = scan_of("foot.out.pdf")
     check("unseen: a foot", all(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(634, 686) for x in (*range(90, 103), *range(109, 122))))
+    # a shadow: a group is painted through a mask, and chooses none inside of it
+    m = page_doc("q /Shade gs /Fm Do Q", resources="/XObject<</Fm {fm}>>/ExtGState<</Shade<</SMask<</S/Luminosity/G {g}>>>>>>")
+    m.add("fm", "<</Type/XObject/Subtype/Form/BBox[100 100 200 200]/Group<</S/Transparency>>/Resources<</ExtGState<</Plain<</SMask/None>>>>>>>>", b"/Plain gs 0 g 100 100 100 100 re f")
+    m.add("g", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im {im}>>>>>>", b"q 100 0 0 100 100 100 cm /Im Do Q").add("im", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray>>", bytes(i % 251 for i in range(4096))).write("shade.pdf")
+    redact("unseen: the mask of a group", "shade.pdf", "shade.out.pdf", "--text", A[0])
+    left = [samples_of(v) for _, v in objects(Pdf((WORK / "shade.out.pdf").read_bytes())) if hasattr(v, "data") and v.get("Width") == 64]
+    check("unseen: the mask of a group", left == [bytes(i % 251 for i in range(4096))], [x[:80] for x in left])
     # a mask that is a JPEG loses whole blocks: none of which something is seen, though the picture itself goes by pixels
     mask = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//wAALCABAAEABAREA/8QAFwABAQEBAAAAAAAAAAAAAAAAAAYHBf/EACYQAQAAAQsFAQAAAAAAAAAAAAASBgcRFBdFZYOkwuIBFiQxQ2H/2gAIAQEAAD8AzAAAAAAHfkvJvuGteZV6vB844oqf3pR6d+zfF9NyLN8X03JAgC+muvTK3r0YIAL6a69MrevRggAAAAAAAAP/2Q==")
     page_doc("q 100 100 78 100 re W n 100 0 0 100 100 100 cm /Im Do Q", resources="/XObject<</Im {im}>>").add("im", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray/SMask {soft}>>", bytes(i % 251 for i in range(4096))).add("soft", "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/DCTDecode>>", mask).write("soft.pdf")
