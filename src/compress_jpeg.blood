@@ -543,3 +543,219 @@ pub fn Waves.write_plain(w: Waves) -> Vec<u8> {
     bits.out.push_bytes(b"\xff\xd9")
     bits.out
 }
+
+// ---- In passes ----
+
+/// A symbol with the bits behind it; with `NO_SYMBOL` the bits alone.
+@derive(Copy)
+priv struct PassMark {
+    symbol: u16
+    n: u8
+    bits: u32
+}
+
+const NO_SYMBOL: u16 = 256
+/// The longest run of blocks without anything new that one symbol can tell (T.81 §G.1.2.2).
+const MOST_IDLE: u32 = 0x7fff
+
+/// What a scan over the later coefficients of one component has written, and what waits for the end of a run of blocks.
+priv struct WavePass {
+    marks: Vec<PassMark> = []
+    idle: u32 = 0
+    /// Bits of coefficients that were known before, which come behind the symbol that ends the run.
+    waiting: Vec<bool> = []
+}
+
+priv fn WavePass.end_run(mut p: WavePass) {
+    if p.idle == 0 {
+        return
+    }
+    let n = 31 - std.u32.leading_zeros(p.idle)
+    p.marks.push(PassMark { symbol: (n << 4).to_u16(), n: n.to_u8(), bits: p.idle & (1u32 << n) - 1 })
+    p.idle = 0
+    let list = std.mem.take(mut p.waiting)
+    p.put_bits(list)
+}
+
+priv fn WavePass.put_bits(mut p: WavePass, list: Vec<bool>) {
+    for b in list {
+        p.marks.push(PassMark { symbol: NO_SYMBOL, n: 1, bits: if b { 1 } else { 0 } })
+    }
+}
+
+/// The first pass over the coefficients `first` to `end` of a block, without their `low` last bits.
+priv fn WavePass.begin(mut p: WavePass, block: [i16], first: u64, end: u64, low: i32) {
+    let zeros: u32 = 0
+    for i in first..end + 1 {
+        let v = block[i].to_i32()
+        let size = (if v < 0 { -v } else { v }) >> low
+        if size == 0 {
+            zeros += 1
+            continue
+        }
+        p.end_run()
+        while zeros > 15 {
+            p.marks.push(PassMark { symbol: 0xf0, n: 0, bits: 0 })
+            zeros -= 16
+        }
+        let b = bits_of(if v < 0 { -size } else { size })
+        p.marks.push(PassMark { symbol: (zeros << 4 | b.0).to_u16(), n: b.0.to_u8(), bits: b.1 })
+        zeros = 0
+    }
+    if zeros > 0 {
+        p.idle += 1
+        if p.idle == MOST_IDLE {
+            p.end_run()
+        }
+    }
+}
+
+/// A later pass, which adds the bit `low` (T.81 §G.1.2.3).
+priv fn WavePass.refine(mut p: WavePass, block: [i16], first: u64, end: u64, low: i32) {
+    // the last coefficient that is new in this pass
+    let last_new: u64 = 0
+    for i in first..end + 1 {
+        let v = block[i].to_i32()
+        if (if v < 0 { -v } else { v }) >> low == 1 {
+            last_new = i
+        }
+    }
+    let zeros: u32 = 0
+    let known: Vec<bool> = []
+    for i in first..end + 1 {
+        let v = block[i].to_i32()
+        let size = (if v < 0 { -v } else { v }) >> low
+        if size == 0 {
+            zeros += 1
+            continue
+        }
+        while zeros > 15 && i <= last_new {
+            p.end_run()
+            p.marks.push(PassMark { symbol: 0xf0, n: 0, bits: 0 })
+            zeros -= 16
+            p.put_bits(known)
+            known.clear()
+        }
+        if size > 1 {
+            known.push(size & 1 == 1)
+            continue
+        }
+        p.end_run()
+        p.marks.push(PassMark { symbol: (zeros << 4 | 1).to_u16(), n: 1, bits: if v < 0 { 0 } else { 1 } })
+        p.put_bits(known)
+        known.clear()
+        zeros = 0
+    }
+    if zeros > 0 || known.len() > 0 {
+        p.idle += 1
+        for b in known {
+            p.waiting.push(b)
+        }
+        // readers keep so many bits of one run at most
+        if p.idle == MOST_IDLE || p.waiting.len() > 900 {
+            p.end_run()
+        }
+    }
+}
+
+/// Writes one scan: its table, its head and the marks.
+priv fn write_pass(id: u8, first: u64, end: u64, high: u8, low: u8, marks: Vec<PassMark>, mut out: Vec<u8>) {
+    let t = OwnCodes.new()
+    let used = false
+    for m in marks {
+        if m.symbol != NO_SYMBOL {
+            t.counts[m.symbol.to_u64()] += 1
+            used = true
+        }
+    }
+    if used {
+        t.settle()
+        t.write(16, mut out)
+    }
+    out.push_bytes([0xff, 0xda, 0, 8, 1, id, 0, first.to_u8(), end.to_u8(), high << 4 | low])
+    let bits = ScanBits { out: std.mem.take(mut out) }
+    for m in marks {
+        if m.symbol != NO_SYMBOL {
+            bits.put(t.codes[m.symbol.to_u64()], t.lengths[m.symbol.to_u64()].to_u32())
+        }
+        bits.put(m.bits, m.n.to_u32())
+    }
+    bits.close()
+    out = std.mem.take(mut bits.out)
+}
+
+/// The file in passes, each over a part of the numbers: smaller for all but small pictures, because numbers that are alike stand
+/// together. It takes a reader more memory and about twice the time.
+pub fn Waves.write_passes(w: Waves) -> Vec<u8> {
+    let out: Vec<u8> = []
+    w.write_head(true, mut out)
+    let n = w.j.parts.len()
+    let used: Vec<u64> = []
+    for k in 0..n {
+        used.push(k)
+    }
+    // the average of every block, without its last bit
+    let tables: Vec<OwnCodes> = [OwnCodes.new(), OwnCodes.new()]
+    let place: [u64; 4] = [0, 1, 1, 0]
+    let last: [i32; 4] = [0i32; 4]
+    each_block(w.j, used) { k, at =>
+        let v = w.stores[k][at].to_i32() >> 1
+        tables[place[k]].counts[bits_of(v - last[k]).0.to_u64()] += 1
+        last[k] = v
+    }
+    for t in 0u64..std.num.min(n, 2) {
+        tables[t].settle()
+        tables[t].write(t.to_u8(), mut out)
+    }
+    write_dc_head(w.j, 0x01, mut out)
+    let bits = ScanBits { out: std.mem.take(mut out) }
+    last = [0i32; 4]
+    each_block(w.j, used) { k, at =>
+        let v = w.stores[k][at].to_i32() >> 1
+        let b = bits_of(v - last[k])
+        last[k] = v
+        let t = place[k]
+        bits.put(tables[t].codes[b.0.to_u64()], tables[t].lengths[b.0.to_u64()].to_u32())
+        bits.put(b.1, b.0)
+    }
+    bits.close()
+    out = std.mem.take(mut bits.out)
+    // the rest: brightness in two parts, for its first numbers are what is seen first; colours in one
+    for step in [(1u64, 5u64, 0u8, 2u8, true), (1, 63, 0, 1, false), (6, 63, 0, 2, true), (1, 63, 2, 1, true), (1, 63, 1, 0, false), (1, 63, 1, 0, true)] {
+        for k in 0..n {
+            if (place[k] == 0) != step.4 {
+                continue
+            }
+            let p = WavePass {}
+            let one: Vec<u64> = [k]
+            each_block(w.j, one) { _k, at =>
+                let block = w.stores[k].view_of()[at..at + 64]
+                if step.2 == 0 {
+                    p.begin(block, step.0, step.1, step.3.to_i32())
+                } else {
+                    p.refine(block, step.0, step.1, step.3.to_i32())
+                }
+            }
+            p.end_run()
+            write_pass(w.j.parts[k].id, step.0, step.1, step.2, step.3, p.marks, mut out)
+        }
+    }
+    // the last bit of the averages
+    write_dc_head(w.j, 0x10, mut out)
+    bits = ScanBits { out: std.mem.take(mut out) }
+    each_block(w.j, used) { k, at =>
+        bits.put((w.stores[k][at].to_i32() & 1).to_u32(), 1)
+    }
+    bits.close()
+    bits.out.push_bytes(b"\xff\xd9")
+    bits.out
+}
+
+priv fn write_dc_head(j: Jpeg, bits: u8, mut out: Vec<u8>) {
+    let n = j.parts.len()
+    out.push_bytes([0xff, 0xda, 0, (6 + 2 * n).to_u8(), n.to_u8()])
+    for k in 0..n {
+        out.push_bytes([j.parts[k].id, if k == 1 || k == 2 { 0x10 } else { 0 }])
+    }
+    out.push_bytes([0, 0, bits])
+}
