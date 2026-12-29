@@ -780,12 +780,12 @@ So a warning that a width stands in the file can be trusted, and that there is n
 **Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why. `--json` gives
 `output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` and `notes`. Neither has a value in it.
 
-**How it was tested.** In 2,045 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
-unpacked with qpdf's library): 1,500 made documents from three programs with 56,573 invented values, and 545 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
-What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format. Of 357 public files that were written anew with nothing to remove, 336 look the same to the
-pixel in PDFium, 335 in MuPDF, and 347 give the same text; most of the others are damaged, held attachments or signatures, or use a font that is not in the file, for which a viewer takes another one now that its name is gone. Pictures with transparent
+**How it was tested.** In 2,056 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
+unpacked with qpdf's library): 1,500 made documents from three programs with 55,446 invented values, and 556 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
+What the readers did report was looked at one by one: words that came to stand beside each other by chance, and names of the PDF format, and two words at the top of a list that were taken for its heading, which is said. Of 352 public files that were written anew with nothing to remove, 325 look the same to the
+pixel in PDFium, 328 in MuPDF, and 348 give the same text; most of the others are damaged, held attachments or signatures, or use a font that is not in the file, for which a viewer takes another one now that its name is gone. Pictures with transparent
 parts can differ by a shade at their edges, since the colour of what nobody sees is gone.
-Of 1,500 files with a name put into an object at random, none kept it. A document of 352 pages takes 0.7 seconds, one of 309 pages full of Japanese 1.1. `tools/redact_test.py` holds the cases that were found on the way.
+Of 1,500 files with a name put into an object at random, none kept it. A document of 352 pages takes 1.1 seconds, one of 309 pages full of Japanese 1.4. `tools/redact_test.py` holds the cases that were found on the way.
 
 ## merge, split, rotate, pages
 
