@@ -527,7 +527,7 @@ def bills() -> None:
         for x, w in ((72, 140), (212, 70), (282, 80), (362, 78)):
             p.shade(x, 618, w, 24)
         rows(p, (76, 220, 290, 370), top, 0, [("Item", "Number", "Price", "Amount")])
-        rows(p, (76, 220, 290, 370), 604 if p is bare else 626, 24, [("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Total", "", "", "307.00")])
+        rows(p, (76, 220, 290, 370), 604 if p is bare else 626, 24, [("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Fitting", "3", "65.00", "195.00"), ("Total", "", "", "502.00")])
     write("A27-bills", *pages, part, bare, second)
 
 
