@@ -17,5 +17,7 @@ tsc -p npm/tests/tsconfig.wasm.json
 ln -sfn "$PWD/npm" "$tools/node_modules/pdfblood"
 cp npm/tests/wasm-types.ts "$tools/wasm-types.ts"
 tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --module esnext --moduleResolution bundler --target es2023 --lib es2023,esnext.disposable,dom,dom.iterable --types '' "$tools/wasm-types.ts"
+# and in a project that has not heard of `await using`
+tsc --noEmit --strict --module esnext --moduleResolution bundler --customConditions browser --target es2022 --lib es2022,dom,dom.iterable --types '' "$tools/wasm-types.ts"
 echo "the library for WebAssembly is what its types say"
 $CAP node npm/tests/wasm.mjs "$@"

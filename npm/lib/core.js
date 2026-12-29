@@ -8,6 +8,12 @@ const { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialErro
  *   path: typeof import('node:path'), url: typeof import('node:url'), here: string, resolve: (name: string) => string
  * }} Builtins */
 
+/** Who waits for a place among the programs. @typedef {{ start: () => void, fail: (error: unknown) => void, owner: Owner | null }} Waiter */
+/** An open PDF, by those of its calls that wait. @typedef {{ waiting: Set<Waiter> }} Owner */
+/** @typedef {{ signal?: AbortSignal | undefined, maxMemory?: string | number | undefined }} Reading */
+/** A source: a file, and what tells it from another one that takes its place; or bytes.
+ * @typedef {{ path: string, data: null, mark: string } | { path: null, data: Uint8Array, mark: null }} Read */
+
 /** @param {Builtins} node */
 function make (node) {
   const runs = require('./run.js')(node)

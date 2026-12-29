@@ -71,3 +71,10 @@ export function form () {
     '<</Type/XObject/Subtype/Form/BBox[0 0 10 10]/Length 14>>stream\n0 0 10 10 re f\nendstream'
   ])
 }
+
+/** Two pages, of which the search for tables refuses number `bad`. */
+export function tooManyRules (bad) {
+  const stream = (s) => `<</Length ${s.length}>>stream\n${s}\nendstream`
+  const page = (n) => `<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]/Contents ${n === bad ? 5 : 6} 0 R>>`
+  return pdf(['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>', page(1), page(2), stream('0 0 1 1 re S '.repeat(4e6)), stream('BT ET')])
+}

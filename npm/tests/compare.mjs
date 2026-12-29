@@ -139,7 +139,8 @@ function printed (file) {
       text: of(one, 'text'),
       words: of(words.value.pages[i], 'words'),
       tables: of(tables.value.pages[i], 'tables'),
-      continues: tables.value.pages[i].continues_page ?? null,
+      // nobody knows when the tables cannot be read
+      continues: 'tables' in tables.value.pages[i] ? tables.value.pages[i].continues_page ?? null : of(tables.value.pages[i], 'tables'),
       markdown: of(markdown.value.pages[i], 'markdown'),
       links: of(links.value.pages[i], 'links'),
       size: 'width' in info.value.pages[i] ? [info.value.pages[i].width, info.value.pages[i].height, info.value.pages[i].rotation] : `PdfbloodError ${info.value.pages[i].error.code}`,
