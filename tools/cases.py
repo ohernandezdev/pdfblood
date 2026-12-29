@@ -526,6 +526,11 @@ def found_table_cases() -> None:
         [["No", "Item"], ["1", "Tie rod"], ["2", "Flywheel"], ["3", "Liner"], ["4", "Plans of the engine:\n• Fuel"], ["5", "• Oil"], ["6", "• Water"], ["7", "Pump"], ["8", "Valve"]],
         [["Age", "Number"], ["27 years", "145"], ["28 years", "72"], ["29 years", "828"]],
         [["Effect", "Many", "One"], ["Training", "6.98\ndf = 1", "23.11\ndf = 1"], ["Family", "5.82\ndf = 1", "18.74\ndf = 1"], ["Both", "16.33\ndf = 2", "13.70\ndf = 2"]])
+    found("A26-accounts",
+        [["Account", "Voted", "Paid"], ["Water", "8 986,00", "4 368,01"], ["Heating", "200,00", "907,89"], ["Paper", "1 604,00", "1 353,47"], ["Total", "790,00", "628,37"]],
+        [["Kind", "Band", "Loss"], ["Housing", "Low", "845 million"], ["Grants", "Middle", "1.4 billion"], ["Tax", "High", "14 billion"]],
+        [["Cause", "Men", "Women"], ["Falls", "11.1", "17.3"], ["Fires", "19.9", "19.0"], ["Floods", "15.1", "14.7"]],
+        [["Cause", "Men", "Women"], ["Falls", "11.1", "17.3"], ["Fires", "19.9", "19.0"], ["Floods", "15.1", "14.7"]])
     # code in a frame, numbered titles, the boxes of a diagram, a grid of marks, the values over bars, prose and lists in frames, and a title that runs down beside lines
     found("A25-no-tables")
     found("A17-side-bar")

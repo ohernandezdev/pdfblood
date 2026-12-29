@@ -459,5 +459,33 @@ def no_tables() -> None:
     write("A25-no-tables", code, titles, boxes, marks, bars)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables):
+def accounts() -> None:
+    """Accounts and reports: numbers, bars and frames that were cut wrongly, one a page."""
+    # thousands set apart by a space: `986,00` begins where `200,00` does
+    groups = Page()
+    frame(groups, (72, 200, 320, 440), (720, 700, 680, 660, 640, 620))
+    rows(groups, (76, 210, 330), 706, 20, [("Account", "Voted", "Paid"), ("Water", "8", "4"), ("Heating", "", ""), ("Paper", "1", "1"), ("Total", "", "")])
+    rows(groups, (222, 342), 686, 20, [("986,00", "368,01"), ("200,00", "907,89"), ("604,00", "353,47"), ("790,00", "628,37")])
+    # names on a coloured bar with no rule under them
+    bar = Page()
+    bar.shade(72, 696, 348, 18)
+    rows(bar, (76, 200, 320), 701, 0, [("Kind", "Band", "Loss")])
+    for y in (714, 676, 656, 636):
+        bar.rule(72, y, 420, y)
+    rows(bar, (76, 200, 320), 682, 20, [("Housing", "Low", "845 million"), ("Grants", "Middle", "1.4 billion"), ("Tax", "High", "14 billion")])
+    # two framed tables with the columns of the page between them
+    framed = Page()
+    for top in (740, 480):
+        frame(framed, (72, 520), (top, top - 80))
+        for y in (top - 22, top - 74):
+            framed.rule(80, y, 512, y)
+        rows(framed, (84, 260, 400), top - 16, 0, [("Cause", "Men", "Women")])
+        rows(framed, (84, 260, 400), top - 36, 14, [("Falls", "11.1", "17.3"), ("Fires", "19.9", "19.0"), ("Floods", "15.1", "14.7")])
+    for i in range(12):
+        framed.text(76, 640 - 13 * i, ("several large studies gave proof", "for the work done in this field", "and the first of them was made", "in the years before the war by")[i % 4])
+        framed.text(310, 640 - 13 * i, ("compared with those who had been", "asked in the second round, where", "the answers were given much more", "slowly than in any other of the")[i % 4])
+    write("A26-accounts", groups, bar, framed)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts):
     case()
