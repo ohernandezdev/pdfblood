@@ -673,8 +673,9 @@ def group_prompt():
     code, shown = typed(["decrypt", "t.pdf", "-o", "t4.pdf"], [b"wrong\r", word + b"\r"])
     check("asked again", code == 0 and b"does not open" in shown and b"wrong" not in shown and (WORK / "t4.pdf").exists(), (code, shown))
     import termios
-    # a shell has what it starts with `&` ignore it, and so would the program
+    # a shell has what it starts with `&` ignore the first, and `nohup` the second, and so would the program
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGKILL):
         for whom in ("the first process", "the second", "both"):
             # nobody is left to do it
