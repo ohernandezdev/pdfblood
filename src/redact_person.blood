@@ -74,7 +74,7 @@ priv fn TextLetters.word_before(l: TextLetters, i: u64) -> u64 {
 }
 
 /// What stands before a letter.
-pub fn TextLetters.signs_at(l: TextLetters, i: u64) -> u8 {
+pub fn TextLetters.signs_at(l: TextLetters, i: u64) -> u16 {
     if i < l.marks.len() { l.marks[i] } else { SIGN_WIDE }
 }
 
@@ -186,7 +186,7 @@ priv fn Person.between(p: Person, l: TextLetters, a: u64, b: u64) -> u8 {
         }
         if !open {
             let known = e - i == 1 || p.has_middle(l, i, e)
-            if e - i > 1 && !known && l.word_in(i, e, NO_MIDDLE) || m & SIGN_WIDE != 0 && !known || found.len() >= 3 {
+            if e - i > 1 && !known && l.word_in(i, e, NO_MIDDLE) || m & SIGN_WIDE != 0 && m & SIGN_TURN == 0 && !known || found.len() >= 3 {
                 return BETWEEN_NONE
             }
             far = far || !known
@@ -242,7 +242,7 @@ priv fn Person.end(p: Person, l: TextLetters, to: u64) -> Option<u64> {
             break
         }
         let e = l.word_end(i)
-        let next: u8 = if e < n { l.signs_at(e) } else { SIGN_WIDE | LETTER_IS_LARGE }
+        let next: u16 = if e < n { l.signs_at(e) } else { SIGN_WIDE | LETTER_IS_LARGE }
         let small = e < n && next & LETTER_IS_LARGE == 0 && !is_figure(l.codes[e])
         if e - i == 1 {
             if l.codes[i] == 'i' && small && next & SIGN_STOP == 0 {
@@ -329,6 +329,44 @@ pub fn Wanted.end_of_name(w: Wanted, l: TextLetters, from: u64, to: u64, people:
     best
 }
 
+/// Whether a first name that ends a column or stands in another cell and a surname with a comma behind it are two people: `Quillon` at the foot of one column,
+/// `Vexmoor, Maren` at the head of another.
+@inline(never)
+pub fn TextLetters.is_of_another(l: TextLetters, i: u64, to: u64) -> bool {
+    let n = l.codes.len()
+    if to >= n || l.signs_at(to) & SIGN_COMMA == 0 || l.signs_at(to) & (SIGN_WIDE | SIGN_ELSE | SIGN_STOP) != 0 || !l.is_large_at(to) || is_figure(l.codes[to]) {
+        return false
+    }
+    let parted = for k in i + 1..to {
+        if l.begins_word(k) && l.signs_at(k) & SIGN_WIDE != 0 {
+            break l.signs_at(k) & SIGN_TURN == 0
+        }
+    } else {
+        false
+    }
+    let e = l.word_end(to)
+    if !parted || e - to < 2 || l.word_in(to, e, PERSON_ENDINGS) || l.word_in(to, e, PERSON_TITLES) || l.word_in(to, e, LIST_PARTS) {
+        return false
+    }
+    // and nothing of a name goes on behind that
+    e >= n || l.signs_at(e) & (SIGN_COMMA | SIGN_STOP | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0 || !l.is_large_at(e) || l.word_end(e) == e + 1
+}
+
+/// Where a surname with the ending of a genitive ends, `Vexmoors` or `Vexmoor's`; none for another word.
+priv fn TextLetters.genitive_end(l: TextLetters, i: u64, last: Vec<u32>) -> Option<u64> {
+    let b = i + last.len()
+    if b >= l.codes.len() || last.len() < 3 || l.codes[b] != 's' || l.signs_at(b) & ~SIGN_APART != 0 || !l.begins_word(i) || b + 1 < l.codes.len() && !l.begins_word(b + 1) {
+        return .None
+    }
+    for k in 0..last.len() {
+        if l.codes[i + k] != last[k] {
+            return .None
+        }
+    }
+    // the sign of the apostrophe is one character, and a blank is none
+    if l.signs_at(b) & SIGN_APART != 0 && l.owners[b] != l.owners[b - 1] + 2 { .None } else { .Some(b + 1) }
+}
+
 /// Calls `each` with every surname that stands in `l`: from, to, whose, and which part of the surname, or 0 for all of it.
 priv fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64) -> ()) {
     let n = l.codes.len()
@@ -345,7 +383,9 @@ priv fn Wanted.each_surname(w: Wanted, l: TextLetters, each: (u64, u64, u64, u64
                 let p = w.people[(one & 0xffffff).to_u64()]
                 let part = (one >> 24).to_u64()
                 if part == 0 {
-                    if l.has_at(i, p.last) {
+                    if l.genitive_end(i, p.last) is .Some(e) {
+                        each(i, e, (one & 0xffffff).to_u64(), 0)
+                    } else if l.has_at(i, p.last) {
                         each(i, i + p.last.len(), (one & 0xffffff).to_u64(), 0)
                     }
                 } else if l.has_at(i, p.parts[part - 1]) {
@@ -446,7 +486,7 @@ priv fn Person.short_form(p: Person, l: TextLetters, i: u64, b: u64) -> Option<(
     }
     if b < n && l.signs_at(b) & (SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_STOP) == 0 && l.codes[b] == p.given[0] && l.is_large_at(b) && l.word_end(b) == b + 1 {
         let e = b + 1
-        let next: u8 = if e < n { l.signs_at(e) } else { SIGN_WIDE }
+        let next: u16 = if e < n { l.signs_at(e) } else { SIGN_WIDE }
         // the initials behind it: the dot between belongs to the one before
         let found: Vec<(u64, u64)> = []
         let end = e
@@ -546,6 +586,13 @@ pub fn Wanted.each_person(w: Wanted, l: TextLetters, each: (u64, u64, u64) -> ()
             } else if s.2 {
                 each(s.0, s.1, p.text.to_u64())
             }
+        }
+        if b > i + p.last.len() && p.source.to_u64() >= FOUND_BY_RULE {
+            // `Vexmoor's visit`: with a profile the surname alone goes too
+            each(i, b, p.text.to_u64())
+        }
+        if p.given_before(l, i) is .Some(g) && g.1 == i && b > i + p.last.len() && l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE) == 0 {
+            each(g.0, b, p.text.to_u64())
         }
         if p.given_before(l, i) is .Some(g) && g.1 < i {
             let what = p.between(l, g.1, i)
@@ -729,6 +776,7 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
     for k in 0..person.parts.len() {
         w.add_surname(person.parts[k], who | (k + 1).to_u32() << 24)
     }
+    w.plain_names.insert(text, true)
     w.people.push(person)
     let list = w.people_of.remove(turned) ?? []
     list.push(who)

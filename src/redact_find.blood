@@ -10,9 +10,9 @@ pub struct TextLetters {
     /// Whether a word may begin here: after a blank, a sign or a gap, or where small letters turn to capitals or figures.
     starts: Vec<bool> = []
     /// For each, whether it is a capital and what stands between it and the letter before it: `LETTER_IS_LARGE`, `SIGN_COMMA` and their like.
-    marks: Vec<u8> = []
+    marks: Vec<u16> = []
     /// What stood there since the last letter, and how many blanks in a row.
-    signs: u8 = 0
+    signs: u16 = 0
     blanks: u64 = 0
     /// What the last one was, as it was written, and whether something stood between it and the next.
     last: u8 = LETTER_NONE
@@ -24,19 +24,24 @@ pub struct TextLetters {
 }
 
 /// A capital, or a letter of a script that has none.
-pub const LETTER_IS_LARGE: u8 = 1
+pub const LETTER_IS_LARGE: u16 = 1
 /// A comma or a semicolon; the end of a sentence or the dot of an initial; a quote or a bracket; a colon; any other sign; a gap as between cells or lines.
-pub const SIGN_COMMA: u8 = 2
-pub const SIGN_STOP: u8 = 4
-pub const SIGN_QUOTE: u8 = 8
-pub const SIGN_COLON: u8 = 16
-pub const SIGN_ELSE: u8 = 32
-pub const SIGN_WIDE: u8 = 64
+pub const SIGN_COMMA: u16 = 2
+pub const SIGN_STOP: u16 = 4
+pub const SIGN_QUOTE: u16 = 8
+pub const SIGN_COLON: u16 = 16
+pub const SIGN_ELSE: u16 = 32
+pub const SIGN_WIDE: u16 = 64
 /// Anything at all stands there: a word begins, and not only a capital within one, as in `McArthur`.
-pub const SIGN_APART: u8 = 128
+pub const SIGN_APART: u16 = 128
+/// A long line ends there, and the next one of the same text begins.
+pub const SIGN_TURN: u16 = 256
+/// How long a line has to be for that, and how far the next one may be, in sizes of its letters.
+const LONG_LINE: f64 = 15.0
+const NEXT_LINE: f64 = 2.3
 
 /// What a sign or a blank between two letters says.
-priv fn sign_kind(c: u32) -> u8 {
+priv fn sign_kind(c: u32) -> u16 {
     if c == ',' || c == ';' || c == 0x3001 || c == 0xff0c || c == 0x60c {
         SIGN_COMMA
     } else if c == '.' || c == '!' || c == '?' || c == 0x3002 {
@@ -373,6 +378,8 @@ pub struct Wanted {
     surnames: Map<u64, Vec<u32>> = []
     /// For a text the names that it is of, with the surname first; and the text that counts a name found in an address or the name of a file.
     people_of: Map<u32, Vec<u32>> = []
+    /// The texts that are a name with the first name before the surname.
+    plain_names: Map<u32, bool> = []
     places_of: Map<u32, u32> = []
     /// Rows of letters and halves of all texts, made once.
     pieces: Vec<Map<u64, Vec<(u32, u32)>>> = []
@@ -724,6 +731,9 @@ pub fn Wanted.each_place(w: Wanted, l: TextLetters, inside: bool, each: (u64, u6
                 }
                 // the last part of a syllable of Korean makes another one of it
                 if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
+                    continue
+                }
+                if same && whole && !inside && w.plain_names.contains(index) && l.is_of_another(i, to) {
                     continue
                 }
                 if same && whole {
@@ -1532,6 +1542,8 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: TextLetters) {
                 l.apart = true
                 let far = c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > WIDE_SPACE * em_of(c) || a.1 - b.0 > OVERLAP * em_of(c)
                 l.signs |= if far { SIGN_WIDE } else { 0 }
+                let down = (b.2 - a.2) / std.f64.max(em_of(c), 0.1)
+                l.signs |= if c.direction == last.direction && down > SAME_LINE && down < NEXT_LINE && a.1 - b.0 > LONG_LINE * em_of(c) { SIGN_TURN } else { 0 }
             } else {
                 // a narrow blank counts where the letters before it stand close
                 let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
@@ -1951,6 +1963,7 @@ priv fn follows_on(a: Char, b: Char) -> bool {
 /// The letters at an end of a page, for texts that go on over it. Page numbers, headers and footers stand between them,
 /// so there are three of each: with all lines, without the outermost one and without two.
 pub struct PageEnds {
+    lines: PageLines = PageLines {}
     heads: Vec<TextLetters> = []
     tails: Vec<TextLetters> = []
     /// The boxes of the characters that the owners count.
@@ -1978,7 +1991,7 @@ const END_LETTERS: u64 = 240
 
 @inline(never)
 pub fn page_ends(page: PageContent, lines: LineRuns) -> PageEnds {
-    let ends = PageEnds {}
+    let ends = PageEnds { lines: page_lines(page, lines) }
     for c in page.chars {
         // the middle of it, so that it means no other
         let x = (c.x0 + c.x1) * 0.5
@@ -2038,16 +2051,94 @@ pub fn Wanted.over_pages(w: Wanted, a: PageEnds, b: PageEnds, each: (u64, [u32],
             let l = TextLetters { codes: tail.codes.clone(), owners: tail.owners.clone(), starts: tail.starts.clone(), marks: tail.marks.clone() }
             let n = l.codes.len()
             for k in 0..head.codes.len() {
+                l.signs = if k < head.marks.len() { head.marks[k] | (if k == 0 { SIGN_APART | SIGN_WIDE | SIGN_TURN } else { 0 }) } else { 0 }
                 l.push(head.codes[k], head.owners[k], head.starts[k] || k == 0)
             }
             w.each(l) { from, to, which =>
                 let end = to - w.texts[which].keep
-                if from < n && to > n {
+                if from < n && to > n && !a.lines.repeats(l.owners[n - 1], b.lines) && !b.lines.repeats(l.owners[n], a.lines) {
                     each(which, l.owners.view_of()[from..std.num.min(n, end)], l.owners.view_of()[n..std.num.max(n, end)])
                 }
             }
         }
     }
+}
+
+/// The lines of a page, to know heads and feet by: those that the next page has too.
+pub struct PageLines {
+    /// For each character its line; none for one in no line.
+    of: Vec<u32> = []
+    lines: Vec<PageLine> = []
+}
+
+@derive(Copy)
+pub struct PageLine {
+    /// A number for its letters, whatever figures it has, and how many letters they are.
+    sum: u64
+    letters: u32
+    direction: u8
+    base: f64
+    size: f64
+    start: f64
+    end: f64
+}
+
+@inline(never)
+pub fn page_lines(page: PageContent, lines: LineRuns) -> PageLines {
+    let out = PageLines { of: Vec.filled(page.chars.len(), 0xffffffffu32) }
+    for r in lines.runs {
+        while out.lines.len() <= r.line.to_u64() {
+            out.lines.push(PageLine { sum: 17, letters: 0, direction: r.direction, base: r.base, size: r.size, start: r.start, end: r.end })
+        }
+        let at = r.line.to_u64()
+        out.lines[at].start = std.f64.min(out.lines[at].start, r.start)
+        out.lines[at].end = std.f64.max(out.lines[at].end, r.end)
+        for k in r.from.to_u64()..r.to.to_u64() {
+            let i = lines.members[k].to_u64()
+            out.of[i] = r.line
+            for b in char_text(page, i) {
+                if b > 32 && !is_digit(b) {
+                    out.lines[at].sum = (out.lines[at].sum ^ b.to_u64()).wrapping_mul(0x100000001b3)
+                    out.lines[at].letters += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the line of a character is a head or a foot: another page has it at the same height.
+pub fn PageLines.repeats(p: PageLines, owner: u32, other: PageLines) -> bool {
+    owner.to_u64() < p.of.len() && p.of[owner.to_u64()] != 0xffffffff && p.is_repeated(p.of[owner.to_u64()].to_u64(), other)
+}
+
+priv fn PageLines.is_repeated(p: PageLines, at: u64, other: PageLines) -> bool {
+    let own = p.lines[at]
+    own.letters > 2 && (for l in other.lines {
+        if l.sum == own.sum && l.letters == own.letters && l.direction == own.direction && std.f64.abs(l.base - own.base) < 0.5 * own.size {
+            break true
+        }
+    } else {
+        false
+    })
+}
+
+/// How many lines of the text stand below the line of a character, or above it: lines of its size over or under it that are no heads or feet.
+@inline(never)
+pub fn PageLines.beyond(p: PageLines, owner: u32, below: bool, other: PageLines) -> u64 {
+    let n: u64 = 0
+    if owner.to_u64() >= p.of.len() || p.of[owner.to_u64()] == 0xffffffff {
+        return 0
+    }
+    let own = p.lines[p.of[owner.to_u64()].to_u64()]
+    for k in 0..p.lines.len() {
+        let l = p.lines[k]
+        let far = if below { l.base - own.base } else { own.base - l.base }
+        if l.direction == own.direction && far > 0.5 * own.size && std.f64.abs(l.size - own.size) < 0.08 * own.size && l.letters > 8 && std.f64.min(l.end, own.end) - std.f64.max(l.start, own.start) > 0.0 && !p.is_repeated(k, other) {
+            n += 1
+        }
+    }
+    n
 }
 
 /// Whether two characters are the same letter in nearly the same place.
