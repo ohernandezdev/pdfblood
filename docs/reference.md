@@ -71,6 +71,9 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
+pdfblood compress FILE... -o OUT|DIR [--for screen|print|archive] [--max-size SIZE] [--dry-run] [--break-signatures] [--password-file FILE] [--force] [--json]
+pdfblood encrypt  FILE... -o OUT|DIR [--password-file FILE] [--owner-password-file FILE] [--allow LIST] [--break-signatures] [--force] [--json]
+pdfblood decrypt  FILE... -o OUT|DIR [--password-file FILE] [--break-signatures] [--force] [--json]
 pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
@@ -84,7 +87,8 @@ pdfblood --licenses | --version | --help
   order and does not depend on `N`.
 - `SPEC` is `1,3-5,8-`; `z` or `end` is the last page. `BOX` is `x0,top,x1,bottom` in output coordinates.
 - `--set` takes pdfplumber's setting names (`x_tolerance`, `snap_tolerance`, `vertical_strategy`, `text_layout`, ...).
-- A password is read only from the environment variable `PDFBLOOD_PASSWORD`.
+- A password is read from the environment variable `PDFBLOOD_PASSWORD`. `compress`, `encrypt` and `decrypt` also take
+  `--password-file`, or ask for it on a terminal. No command takes one as an argument, which other programs can see.
 
 ## On Windows
 

@@ -1,0 +1,334 @@
+// A run of compress, encrypt or decrypt: each file is read, written anew and told about, one after another.
+namespace pdfblood
+
+/// A password is not longer than this in the standard, in bytes of UTF-8 (ISO 32000-2, algorithm 2.A).
+const MOST_PASSWORD: u64 = 127
+/// More of a file with a password is not read.
+const MOST_PASSWORD_FILE: u64 = 65_536
+/// A password that has to be typed right the second time gets as many tries.
+const MOST_TRIES: u64 = 3
+
+/// What came of one file.
+pub struct Renewed {
+    pages: u64 = 0
+    /// Its size before and after.
+    before: u64 = 0
+    bytes: u64 = 0
+    /// More fields for the JSON, each with a comma before it, and more lines for people.
+    fields: std.bytes.Bytes = std.bytes.Bytes.new()
+    lines: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// The passwords of a run. They are wiped when it is over.
+pub struct Secrets {
+    /// The one to open files with or, for `encrypt`, to lock them with.
+    main: Option<Vec<u8>> = Option.None
+    owner: Option<Vec<u8>> = Option.None
+    /// It has been asked for, or cannot be.
+    asked: bool = false
+}
+
+/// Overwrites a secret, whatever the compiler thinks of writes that nobody reads.
+pub fn wipe(mut bytes: Vec<u8>) {
+    std.mem.volatile_zero(mut bytes)
+    bytes.clear()
+}
+
+pub fn Secrets.forget(mut s: Secrets) {
+    let main = std.mem.replace(mut s.main, .None) ?? []
+    let owner = std.mem.replace(mut s.owner, .None) ?? []
+    wipe(mut main)
+    wipe(mut owner)
+}
+
+priv fn password_error(message: str, command: u8) -> PdfError {
+    let e = PdfError.new(.Encrypted, message)
+    e.step = .Some(Step.Try { command: "${EDIT_FORMS[command.to_u64()]} --password-file password.txt" })
+    e
+}
+
+/// The first line of a file with a password, without the end of the line. PowerShell writes UTF-16 with a mark.
+priv fn first_line(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if raw.len() >= 2 && (raw[0] == 0xff && raw[1] == 0xfe || raw[0] == 0xfe && raw[1] == 0xff) {
+        let low: u64 = if raw[0] == 0xff { 0 } else { 1 }
+        let high: u32 = 0
+        for i in 1..raw.len() / 2 {
+            let unit = raw[2 * i + low].to_u32() | raw[2 * i + 1 - low].to_u32() << 8
+            if unit == 10 || unit == 13 {
+                break
+            }
+            if unit >= 0xd800 && unit < 0xdc00 {
+                high = unit
+            } else if unit >= 0xdc00 && unit < 0xe000 {
+                if high != 0 {
+                    push_utf8(mut out, 0x10000 + ((high - 0xd800) << 10) + (unit - 0xdc00))
+                }
+                high = 0
+            } else {
+                push_utf8(mut out, unit)
+            }
+        }
+        return out
+    }
+    let from: u64 = if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf { 3 } else { 0 }
+    for b in raw[from..] {
+        if b == 10 || b == 13 {
+            break
+        }
+        out.push(b)
+    }
+    out
+}
+
+test "the first line of a file with a password" {
+    assert first_line(b"four words\r\nmore") == b"four words".to_vec()
+    assert first_line(b"\xef\xbb\xbfa b ") == b"a b ".to_vec()
+    assert first_line(b"\xff\xfea\x00\xe9\x00\r\x00\n\x00") == b"a\xc3\xa9".to_vec()
+    assert first_line(b"\xfe\xff\xd8\x3d\xde\x00") == b"\xf0\x9f\x98\x80".to_vec()
+    assert first_line(b"").len() == 0
+}
+
+/// Reads a password from a file or from standard input.
+priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
+    let stdin = path.is_dash()
+    let what: str = if stdin { "standard input" } else { shown_path(path) }
+    let data = std.bytes.Bytes.new()
+    let input = Input { path: path.clone(), stdin, name: what.clone() }
+    if read_input(input, true, mut data) is .Some(e) {
+        fail PdfError.new(e.code, "$what: ${e.message}")
+    }
+    let raw = std.bytes.Bytes.into_vec(move data)
+    let line = first_line(raw[..std.num.min(raw.len(), MOST_PASSWORD_FILE)])
+    wipe(mut raw)
+    if line.len() == 0 {
+        fail password_error("there is no password in the first line of $what", command)
+    }
+    line
+}
+
+/// Asks for a password on the terminal, without showing it. None when there is no terminal.
+priv fn asked_for(words: str) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+    let got = try std.sys.Tty.prompt_no_echo(words, 1024)
+    match move got {
+        .Ok(bytes) => .Some(std.bytes.Bytes.into_vec(move bytes))
+        .Err(e) => {
+            if e.kind is .Other { code } && code == 4 {
+                fail PdfError.new(.Encrypted, "no password was given")
+            }
+            if e.kind is .Invalid {
+                fail PdfError.new(.Encrypted, "the password is too long")
+            }
+            .None
+        }
+    }
+}
+
+/// Gets the passwords that the options name. `given` is that of the environment, which a file goes before. What `encrypt`
+/// needs is asked for when nothing names it.
+priv fn Plan.secrets(p: Plan, o: EditOptions, move given: Option<Vec<u8>>) -> Secrets needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { PdfError } {
+    let s = Secrets { main: given }
+    if o.anew.password_file.len() > 0 {
+        s.forget()
+        s.main = .Some(password_in(o.anew.password_file, o.command)?)
+    }
+    if o.anew.owner_file.len() > 0 {
+        s.owner = .Some(password_in(o.anew.owner_file, o.command)?)
+    }
+    if o.command != EDIT_ENCRYPT {
+        return s
+    }
+    let tries: u64 = 0
+    while s.main is .None {
+        let first = asked_for("New password: ")?
+        let .Some(one) = first else {
+            fail password_error("encrypt needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD", o.command)
+        }
+        let again = asked_for("The same again: ")? ?? []
+        let same = std.crypto.ct_eq(one.view_of(), again.view_of())
+        wipe(mut again)
+        tries += 1
+        if one.len() == 0 {
+            fail PdfError.new(.Encrypted, "no password was given")
+        }
+        if same {
+            s.main = .Some(one)
+        } else if tries >= MOST_TRIES {
+            fail PdfError.new(.Encrypted, "the two passwords were not the same")
+        } else {
+            std.sys.Stdio.eprintln("These were not the same.")
+        }
+    }
+    s
+}
+
+/// The files go into a directory: there are several, or it was one that was named.
+priv fn Plan.fills_folder(p: Plan) -> bool needs { std.sys.Fs } {
+    p.o.output.len() > 0 && !p.o.output.is_dash() && (try std.sys.Fs.stat_follow_os(reachable(p.o.output))) is .Ok(s) && s.kind is .Dir
+}
+
+/// Names for the files in a directory: those that they have, with a number where two have the same.
+priv fn names_for(inputs: Vec<Input>) -> Vec<std.path.OsPath> {
+    let taken: std.SecureMap<str, u64> = std.SecureMap.with_key(std.crypto.SipKey.from_bytes([0x4eu8, 0x91, 0x07, 0xb3, 0x6c, 0x28, 0xdf, 0x50, 0xa2, 0x3f, 0x85, 0x1b, 0xe6, 0x74, 0x09, 0xcd]))
+    let out: Vec<std.path.OsPath> = []
+    for input in inputs {
+        let raw: [u8] = input.path.view_of()
+        let from: u64 = 0
+        for i in 0..raw.len() {
+            if parts_path(raw[i]) {
+                from = i + 1
+            }
+        }
+        let name = if input.stdin || from >= raw.len() { b"document.pdf".to_vec() } else { raw[from..].to_vec() }
+        let stem = if is_pdf_name(name) { name.len() - 4 } else { name.len() }
+        let one = name.clone()
+        loop (n: u64 = 2) {
+            // systems that do not tell capitals from small letters take them for the same
+            let key = std.text.lower(printable(one, true))
+            if !taken.contains(key) {
+                taken.insert(key, 0)
+                break
+            }
+            one = name[..stem].to_vec()
+            put(mut one, "-$n")
+            one.push_bytes(name[stem..])
+            continue(n + 1)
+        }
+        out.push(std.path.OsPath.from_bytes(one.view_of()))
+    }
+    out
+}
+
+/// Runs the command over all files; the exit status.
+pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } {
+    let got = try p.secrets(o, password.clone())
+    match move got {
+        .Err(e) => {
+            stop(e, "", p.program)
+            exit_status(e.code)
+        }
+        .Ok(found) => {
+            let secrets = found
+            let status = p.renew_all(o, mut secrets)
+            secrets.forget()
+            status
+        }
+    }
+}
+
+priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } {
+    let folder = p.fills_folder()
+    let several = p.inputs.len() > 1 || folder
+    let names: Vec<std.path.OsPath> = if folder { names_for(p.inputs) } else { [] }
+    let sum = Summary {}
+    let first = true
+    if o.json && several {
+        let _ = write_bytes(b"{\"files\":[")
+    }
+    for i in 0..p.inputs.len() {
+        let place = p.place.clone()
+        let problem: Option<PdfError> = .None
+        if folder {
+            let found = try find_part(p.place.target.join(names[i].view_of()), p.place.temporary, o.replace, p.stats)
+            match found {
+                .Ok(d) => place = d.clone()
+                .Err(e) => problem = .Some(PdfError.new(e.code, e.message))
+            }
+        }
+        let r = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+        let job = Job { name: p.inputs[i].name.clone(), named: several, first: true }
+        let made: Option<Renewed> = .None
+        if problem is .None {
+            match (try p.renew(o, i, place, job, mut secrets, mut r)) {
+                .Ok(done) => made = .Some(done)
+                .Err(e) => problem = .Some(e)
+            }
+        }
+        if problem is .Some(e) {
+            message_line(mut r.err, job, "error", code_name(e.code), e.message)
+            if e.step is .Some(step) {
+                r.err.push_str(step_line(step, p.program))
+            }
+            r.status = exit_status(e.code)
+        }
+        write_errors(r.err.view_of())
+        if !place.stdout {
+            r.renewed(o, p.inputs[i], if folder { o.output.join(names[i].view_of()) } else { o.output.clone() }, made, problem, several, first)
+            if write_bytes(r.out.view_of()) == WRITE_FAILED {
+                std.sys.Stdio.eprintln("pdfblood: error[io_error]: cannot write the output")
+                return 1
+            }
+        }
+        first = false
+        sum.files += 1
+        if made is .Some(_) {
+            sum.produced += 1
+        }
+        if r.status == 6 {
+            sum.partial += 1
+        } else if r.status != 0 {
+            sum.failed += 1
+        }
+        if r.status != 0 && sum.first_failure == 0 {
+            sum.first_failure = r.status
+        }
+    }
+    if o.json && several {
+        let _ = write_bytes(b"]}\n")
+    }
+    sum.status()
+}
+
+/// Says what became of one file.
+pub fn Outcome.renewed(mut r: Outcome, o: EditOptions, input: Input, output: std.path.OsPath, made: Option<Renewed>, problem: Option<PdfError>, several: bool, first: bool) {
+    if o.json {
+        if !several && made is .None {
+            return
+        }
+        r.out.push_str(if first { "{" } else { ",{" })
+        r.out.push_str("\"input\":")
+        json_text(mut r.out, input.name)
+        if made is .Some(m) {
+            if output.len() > 0 {
+                r.out.push_str(",")
+                json_path(mut r.out, output)
+            }
+            r.out.push_str(",\"pages\":")
+            r.out.push_u64(m.pages)
+            r.out.push_str(",\"bytes_before\":")
+            r.out.push_u64(m.before)
+            r.out.push_str(",\"bytes\":")
+            r.out.push_u64(m.bytes)
+            r.out.push_bytes(m.fields.view_of())
+            r.notes_value()
+        } else if problem is .Some(e) {
+            r.out.push_str(",\"error\":{\"code\":")
+            json_text(mut r.out, code_name(e.code))
+            r.out.push_str(",\"message\":")
+            json_text(mut r.out, e.message)
+            r.out.push_str("}")
+        }
+        r.out.push_str(if several { "}" } else { "}\n" })
+        return
+    }
+    if made is .Some(m) {
+        let name: str = if output.len() > 0 { shown_path(output) } else { input.name.clone() }
+        r.out.push_str("$name: ${m.pages} ${if m.pages == 1 { "page" } else { "pages" }}, ")
+        r.out.push_str(if o.command == EDIT_COMPRESS { "${m.before} -> ${m.bytes} bytes${change_of(m.before, m.bytes)}\n" } else { "${m.bytes} bytes\n" })
+        r.out.push_bytes(m.lines.view_of())
+    }
+}
+
+/// ` (-37.4 %)`
+priv fn change_of(before: u64, after: u64) -> str {
+    if before == 0 || after >= before {
+        return ""
+    }
+    let tenths = ((before - after) * 1000 + before / 2) / before
+    " (-${tenths / 10}.${tenths % 10} %)"
+}
+
+/// One file, read again in another way when it turns out to need that.
+priv fn Plan.renew(p: Plan, o: EditOptions, i: u64, place: Destination, job: Job, mut secrets: Secrets, mut r: Outcome) -> Renewed needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks } fails { PdfError } {
+    fail PdfError.new(.UnsupportedFeature, "${EDIT_COMMANDS[o.command.to_u64()]} is not built yet")
+}

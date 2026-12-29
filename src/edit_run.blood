@@ -60,6 +60,7 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
     let inputs: Vec<Input> = []
     let pages: Vec<Vec<PageItem>> = []
     let origins: Vec<u64> = []
+    let several = false
     if taken is .Some(t) {
         // the first process has looked for them
         for i in 0..t.inputs.list.len() {
@@ -70,8 +71,8 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
     }
     for i in 0..(if taken is .None { o.files.len() } else { 0 }) {
         let one: Vec<std.path.OsPath> = [o.files[i].clone()]
-        let found = gather_inputs(one, false)
-        if found.named && o.command != EDIT_MERGE {
+        let found = gather_inputs(one, o.recursive)
+        if found.named && o.command != EDIT_MERGE && !writes_anew(o.command) {
             fail PdfError.new(.Usage, "${EDIT_COMMANDS[o.command.to_u64()]} takes one file, ${if is_pattern(o.files[i].view_of()) { "and several have a name like this" } else { "not a directory" }}")
         }
         if found.list.len() == 0 {
@@ -80,6 +81,7 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         for w in found.warnings {
             std.sys.Stdio.eprintln("pdfblood: warning: ${note_text(w)}")
         }
+        several = several || found.named
         for input in found.list {
             inputs.push(input.clone())
             pages.push(o.pages[i].clone())
@@ -112,8 +114,8 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         found.push(own)
         same.push(first)
     }
-    // the values and the font for a form are read as well
-    for path in [o.form.fill.clone(), o.form.font.clone()] {
+    // the values and the font for a form are read as well, and files with passwords
+    for path in [o.form.fill.clone(), o.form.font.clone(), o.anew.password_file.clone(), o.anew.owner_file.clone()] {
         if path.len() > 0 {
             let own: Option<std.sys.Stat> = if path.is_dash() { standard_file(0) } else if (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) { .Some(s) } else { .None }
             if own is .Some(s) {
@@ -127,14 +129,28 @@ priv fn prepare(move o: EditOptions, program: str, machine: u64, taken: Option<T
         first = .Some(t.first)
         settled = t.output.clone()
     }
+    // several files go into a directory, and so does one when that is what is named
+    let folder = o.command == EDIT_SPLIT || (writes_anew(o.command) && !o.output.is_dash() && (inputs.len() > 1 || several || names_folder(o.output)))
+    if inputs.len() > 1 && writes_anew(o.command) && o.output.is_dash() {
+        fail edit_error("several files go into a directory: -o DIR", o.command)
+    }
     // a form that is only read has no output
-    let place = if settled is .Some(d) { d.clone() } else if o.command == EDIT_FORM && o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if o.command == EDIT_SPLIT { split_place(o.output)? } else { find_destination(o.output, o.replace, stats)? }
+    let place = if settled is .Some(d) { d.clone() } else if o.output.len() == 0 { Destination { target: o.output.clone(), temporary: o.output.clone(), replace: false, mode: 0, direct: true } } else if folder { split_place(o.output, o.command)? } else { find_destination(o.output, o.replace, stats)? }
     let room = ceiling(o.max_memory, machine, size)
     Plan { o, program: program.clone(), inputs, pages, same, stats, place, room, origins, first }
 }
 
+/// Whether a path is that of a directory, or can be none of a file.
+priv fn names_folder(path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let raw: [u8] = path.view_of()
+    if raw.len() > 0 && parts_path(raw[raw.len() - 1]) {
+        return true
+    }
+    (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) && s.kind is .Dir
+}
+
 /// Makes the directory for the parts when it is not there.
-priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } fails { PdfError } {
+priv fn split_place(path: std.path.OsPath, command: u8) -> Destination needs { std.sys.Fs } fails { PdfError } {
     let shown = shown_path(path)
     if path.len() == 0 || path.has_nul() {
         fail PdfError.new(.Usage, "-o takes the name of a directory")
@@ -142,7 +158,7 @@ priv fn split_place(path: std.path.OsPath) -> Destination needs { std.sys.Fs } f
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
     match there {
         .Ok(s) => if !(s.kind is .Dir) {
-            fail PdfError.new(.Usage, "split writes one file for each part into a directory; $shown is a file")
+            fail PdfError.new(.Usage, "${if command == EDIT_SPLIT { "split writes one file for each part" } else { "several files are written" }} into a directory; $shown is a file")
         }
         .Err(_) => {
             if refused_name(path) is .Some(e) {
@@ -202,7 +218,7 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
 
 /// What there is of the output when the second process died.
 priv fn Plan.left_behind(p: Plan) -> str {
-    if p.o.command == EDIT_SPLIT { "files written before that are complete, the others are missing" } else { "nothing was written" }
+    if p.o.command == EDIT_SPLIT || p.inputs.len() > 1 && writes_anew(p.o.command) { "files written before that are complete, the others are missing" } else { "nothing was written" }
 }
 
 /// Begins a file, unless the program is about to end: what was begun then would stay.
@@ -243,12 +259,12 @@ priv fn follow(pipe: i32) -> bool needs { Processes } {
 }
 
 /// Does the work beside a watch on the memory and on the first process.
-pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Signals, Processes } {
+pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.tasks.Tasks, std.sys.Signals, Processes } {
     let room = p.room
     limit_addresses(room)
     let requests = if p.first is .Some(_) { heed_requests() } else { Option<std.sys.SignalWatcher>.None }
     // what is made goes to standard output, and not to a file that is wanted whoever listens
-    let speaks = p.place.stdout || (p.o.command == EDIT_FORM && p.o.output.len() == 0)
+    let speaks = p.place.stdout || p.o.output.len() == 0
     let done: std.sync.Channel<u64> = std.sync.Channel.new(0)
     let status: u8 = 0
     scope {
@@ -278,7 +294,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
             }
             heed_no_more(move asked)
         }
-        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else { p.work(p.o, password, p.program) }
+        status = if p.o.command == EDIT_FORM { p.run_form(p.o, password) } else if writes_anew(p.o.command) { p.run_anew(p.o, password) } else { p.work(p.o, password, p.program) }
         done.close()
         std.tasks.Task.join_ok(move watch)
     }
@@ -289,7 +305,7 @@ pub fn Plan.carry_out(p: Plan, password: Option<Vec<u8>>) -> u8 needs { std.sys.
 }
 
 /// What came of a run.
-priv struct Outcome {
+pub struct Outcome {
     /// Lines for standard output.
     out: std.bytes.Bytes
     err: std.bytes.Bytes
@@ -424,7 +440,7 @@ priv fn Source.wants(s: Source) -> Option<u8> {
     }
 }
 
-priv fn Outcome.note(mut r: Outcome, job: Job, text: str) {
+pub fn Outcome.note(mut r: Outcome, job: Job, text: str) {
     message_line(mut r.err, job, "note", "", text)
     r.notes.push(if job.named { "${job.name}: $text" } else { text.clone() })
 }
@@ -643,7 +659,7 @@ priv fn Outcome.written(mut r: Outcome, o: EditOptions, place: Destination, page
     r.out.push_str("${shown_path(o.output)}: $pages ${if pages == 1 { "page" } else { "pages" }}, $bytes bytes\n")
 }
 
-priv fn Outcome.notes_value(mut r: Outcome) {
+pub fn Outcome.notes_value(mut r: Outcome) {
     r.out.push_str(",\"notes\":[")
     for i in 0..r.notes.len() {
         if i > 0 {
