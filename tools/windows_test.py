@@ -126,6 +126,20 @@ def devices(home: pathlib.Path) -> None:
         check(f"device {name}", code == 3 and out == "" and "error[io_error]" in err, (code, out, err))
 
 
+def others(home: pathlib.Path) -> None:
+    """A path that Windows takes for that of another file opens none, and why is said."""
+    folder = home / "others"
+    folder.mkdir()
+    (folder / "a.pdf").write_bytes(ONE)
+    for name, why in (("a.pdf.", "ends with a dot"), ("a.pdf ", "ends with a blank"), ("a.pdf::$DATA", "has a colon"), ("..\\others.\\a.pdf", "ends with a dot")):
+        for command in ("text", "read"):
+            code, out, err = call([command, name], folder, 10)
+            check(f"another file by {name!r} {command}", (code, out) == (3, "") and "on Windows no file has such a name" in err and why in err, (code, out, err))
+        code, _, err = call(["rotate", "a.pdf", "--by", "90", "-o", f"..\\others.\\{name.split(chr(92))[-1].strip('. ')}", "--force"], folder, 10)
+        check(f"no new file there {name!r}", code == 2 and "on Windows" in err, (code, err))
+    check("nothing was made beside it", os.listdir(folder) == ["a.pdf"], os.listdir(folder))
+
+
 def held(home: pathlib.Path) -> None:
     """Files that other programs have open."""
     file = home / "held.pdf"
@@ -536,7 +550,7 @@ def pages(home: pathlib.Path) -> None:
 
 def main() -> None:
     home = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-windows-")).resolve()
-    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "pages": pages, "shells": shells}
+    parts = {"spellings": spellings, "depths": depths, "patterns": patterns, "devices": devices, "others": others, "held": held, "streams": streams, "apart": apart, "many": many, "writing": writing, "memory": memory, "values": values, "pages": pages, "shells": shells}
     try:
         for name in sys.argv[1:] or parts:
             began = time.time()
