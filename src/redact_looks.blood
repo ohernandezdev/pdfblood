@@ -68,23 +68,40 @@ pub struct GlyphLooks {
 @inline(never)
 priv fn look_key(mut doc: Document, f: Font) -> Option<u64> {
     let (holder, descriptor) = font_parts(mut doc, f.dict)
+    // by the numbers they have in the file: what is read of them can be read anew for another page
     let program: u32 = 0
     for key in ["FontFile2", "FontFile3", "FontFile"] {
-        let h = doc.get(descriptor, key)
-        program = if program == 0 && doc.objs.kind(h) == .Stream { h } else { program }
+        program = if program == 0 { doc.number_of(doc.objs.lookup(descriptor, key)) } else { program }
     }
     if program == 0 || f.drawn {
         return .None
     }
     let parts: Vec<u8> = []
     put_ref(mut parts, program)
-    put_ref(mut parts, doc.resolve(descriptor))
+    put_int(mut parts, doc.get_int(descriptor, "Flags") ?? 0)
     if f.composite {
-        put_ref(mut parts, doc.resolve(holder))
+        let (registry, ordering) = collection_of(mut doc, holder)
+        for word in [registry, ordering, doc.objs.bytes(doc.get(holder, "Subtype")).to_vec(), doc.objs.bytes(doc.get(holder, "Encoding")).to_vec()] {
+            parts.push('/')
+            parts.push_bytes(word)
+        }
+        // which glyph each number stands for
+        if doc.objs.kind(doc.get(holder, "CIDToGIDMap")) == .Stream {
+            let number = doc.number_of(doc.objs.lookup(holder, "CIDToGIDMap"))
+            if number == 0 {
+                return .None
+            }
+            put_ref(mut parts, number)
+        }
     }
-    parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "Subtype")))
     parts.push('/')
-    parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "BaseFont")))
+    parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "Subtype")))
+    // the name of a composite font says nothing of its letters; that of others does without the tag of the subset
+    if !f.composite {
+        let name = doc.objs.bytes(doc.get(f.dict, "BaseFont"))
+        parts.push('/')
+        parts.push_bytes(if name.len() > 7 && name[6] == '+' { name[7..] } else { name })
+    }
     let encoding = doc.get(f.dict, "Encoding")
     if doc.objs.kind(encoding) == .Dict {
         parts.push('<')
@@ -103,8 +120,12 @@ priv fn look_key(mut doc: Document, f: Font) -> Option<u64> {
     } else if doc.objs.kind(encoding) == .Name {
         parts.push('=')
         parts.push_bytes(doc.objs.bytes(encoding))
-    } else {
-        put_ref(mut parts, encoding)
+    } else if doc.objs.kind(encoding) == .Stream {
+        let number = doc.number_of(doc.objs.lookup(f.dict, "Encoding"))
+        if number == 0 {
+            return .None
+        }
+        put_ref(mut parts, number)
     }
     .Some(std.hash.xxh64(parts.view_of(), 21))
 }

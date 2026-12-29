@@ -437,6 +437,8 @@ pub struct Interpreter {
     off_forms: u64 = 0
     /// Fonts and forms already looked up by (resources, name).
     fonts_seen: std.SecureMap<Vec<u8>, u64>
+    /// Names that were looked for among many others: a stream can ask for the same one a million times.
+    named: std.SecureMap<Vec<u8>, u32>
     fonts_loaded: u64 = 0
     name: Vec<u8> = []
     stop: bool = false
@@ -452,7 +454,7 @@ pub struct Interpreter {
 
 priv fn new_interpreter(ctm: Matrix, limits: Limits) -> Interpreter {
     let key: [u8; 16] = [0x35u8, 0x9d, 0x1c, 0x77, 0x4e, 0xa1, 0x08, 0xf3, 0x62, 0xbb, 0x90, 0x2d, 0xce, 0x41, 0x7a, 0x56]
-    Interpreter { state: initial_state(ctm), limits, fonts_seen: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)) }
+    Interpreter { state: initial_state(ctm), limits, fonts_seen: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)), named: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)) }
 }
 
 /// The value of `name` in the `category` dictionary of `resources`, unresolved.
@@ -470,6 +472,30 @@ priv fn resource(mut doc: Document, resources: u32, category: str, name: [u8]) -
         }
     }
     0
+}
+
+/// From so many names on, what was found is kept.
+const MANY_NAMES: u64 = 256
+
+/// The same, looked for once where there are many. Objects keep their numbers while a page is read.
+@inline(never)
+priv fn Interpreter.resource(mut it: Interpreter, mut doc: Document, resources: u32, category: str, name: [u8]) -> u32 {
+    let dict = doc.resolve(resources)
+    if doc.objs.dict_len(doc.get(dict, category)) < MANY_NAMES {
+        return resource(mut doc, resources, category, name)
+    }
+    let key: Vec<u8> = [category.byte(0), category.byte(1)]
+    for k in 0u64..4 {
+        key.push(((resources >> (8 * k).to_u32()) & 255).to_u8())
+    }
+    key.push_bytes(name)
+    if it.named.index_of_slice_opt(key.view_of()) is .Some(i) {
+        let _ = doc.spend(1)
+        return it.named.values_view()[i]
+    }
+    let found = resource(mut doc, resources, category, name)
+    it.named.insert(key, found)
+    found
 }
 
 priv fn Interpreter.select_font(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, mut page: PageContent) {
@@ -1637,7 +1663,8 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         return
     }
     let resources = frames[frames.len() - 1].resources
-    let entry = resource(mut doc, resources, "XObject", it.name.view_of())
+    let name = it.name.clone()
+    let entry = it.resource(mut doc, resources, "XObject", name.view_of())
     let object = doc.resolve(entry)
     if doc.objs.kind(object) != .Stream {
         // whatever it would have drawn is missing from the page
@@ -2470,7 +2497,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
 /// The `/Font` entry of an `/ExtGState`: a font and its size.
 priv fn Interpreter.state_font(mut it: Interpreter, mut doc: Document, mut store: FontStore, resources: u32, name: [u8], mut page: PageContent) {
     let broken = doc.broken_hits
-    let entry = resource(mut doc, resources, "ExtGState", name)
+    let entry = it.resource(mut doc, resources, "ExtGState", name)
     let dict = doc.resolve(entry)
     let pair = doc.get(dict, "Font")
     let size = doc.item(pair, 1)
@@ -2597,7 +2624,7 @@ pub fn Interpreter.is_off(it: Interpreter) -> bool {
 
 /// The opacity entries of an `/ExtGState`.
 priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8]) {
-    let entry = resource(mut doc, resources, "ExtGState", name)
+    let entry = it.resource(mut doc, resources, "ExtGState", name)
     let dict = doc.resolve(entry)
     if doc.get_number(dict, "LW") is .Some(width) {
         it.state.line_width = std.f64.abs(width)
