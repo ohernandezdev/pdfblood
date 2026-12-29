@@ -893,6 +893,9 @@ def test_cut_cells():
     r = redact("cut cells", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston", "--text", B[1])
     left = run("text", "cut.out.pdf").stdout.decode().split()
     check("cut cells", left == ["male", "Dayton"], (left, r.stderr))
+    page((72, "Featherston Maximi"), (200, "male"))
+    r = redact("cut cells, surname first", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston")
+    check("cut cells, surname first", run("text", "cut.out.pdf").stdout.decode().split() == ["male"], r.stderr)
     page((72, "Maximil"), (180, "male"))
     r = redact("cut cells, short", "cut.pdf", "cut.out.pdf", "--text", B[0])
     check("cut cells: told", b"stands cut off" in r.stderr and b"on page 1" in r.stderr, r.stderr)
@@ -904,6 +907,9 @@ def test_cut_cells():
     page_doc("BT /H 12 Tf 72 700 Td (Each character rendered twice at once.) Tj 0 -20 Td (Doubled characters like these.) Tj ET").write("cut.pdf")
     redact("cut: a whole word", "cut.pdf", "cut.out.pdf", "--text", "characters like", "--text", "rendered")
     check("cut: a whole word", "Each character" in run("text", "cut.out.pdf").stdout.decode())
+    page((72, "consult"), (180, "male"), (300, "a consultant"))
+    r = redact("cut: another word", "cut.pdf", "cut.out.pdf", "--text", "consultant")
+    check("cut: another word", run("text", "cut.out.pdf").stdout.decode().split()[:2] == ["consult", "male"] and b"cut off" not in r.stderr, r.stderr)
 
 
 def test_hanging_signs():
