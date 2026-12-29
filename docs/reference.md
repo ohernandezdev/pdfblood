@@ -736,7 +736,7 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 - A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0.
 - When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. Removing the texts in two runs, one after the other, helps.
 
-**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. Standard error and `notes` in `--json` say why. `--json` gives
+**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why. `--json` gives
 `output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` and `notes`. Neither has a value in it.
 
 **How it was tested.** In 2,211 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams

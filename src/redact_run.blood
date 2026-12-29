@@ -37,7 +37,7 @@ pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8
 @inline(never)
 /// A text can be spread over several fields and notes, each of which is written by itself: finds it on the pages as they are
 /// seen, with all that lies on them.
-priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut what: Removal, mut spread: Vec<bool>) {
+priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut what: Removal, mut spread: Vec<bool>) fails { PdfError } {
     let store = FontStore.new()
     for i in 0..tree.pages.len() {
         let list = doc.get(tree.pages[i].dict, "Annots")
@@ -53,6 +53,13 @@ priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut w
             continue
         }
         let page = read_page(mut doc, mut store, tree.pages[i])
+        charge_crowd(mut doc, page)
+        if page.failed is .Some(e) {
+            fail e.clone()
+        }
+        if page.limit || doc.work_left == 0 {
+            fail too_much_work()
+        }
         let found = wanted.on_page(page, page_orders(page, line_runs(page.chars.view_of())))
         for k in 0..found.len() {
             if found[k] != 0 {
@@ -71,7 +78,8 @@ priv fn find_over_notes(mut doc: Document, tree: PageTree, wanted: Wanted, mut w
 
 /// When the work that a file may take is used up, lookups give up in many places, and nobody can say what is missing.
 priv fn Redactor.check_work(mut r: Redactor, doc: Document) {
-    if r.problem is .None && doc.work_left == 0 {
+    // an object that is too large or too deep, and all when the memory is used up, is read as if it were not there
+    if r.problem is .None && (doc.work_left == 0 || doc.limit_hits > 0 || r.tags.cut || r.looks.cut) {
         r.problem = .Some(too_much_work())
     }
     if r.problem is .None && r.covering.cut && r.under_boxes {
@@ -108,6 +116,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let data = read_once(mut kept, p.inputs[0])?
     if given is .Some(g) && g.digest.len() > 0 && g.digest != hex_text(std.crypto.sha256(data.view_of())) {
         fail PdfError.new(.Usage, "the list of finds is of another file; make it anew with pii --json")
+    }
+    if given is .Some(g) && g.cut {
+        r.status = 6
+        message_line(mut r.err, nobody(), "error", code_name(.LimitExceeded), "the list of finds says itself that the search was not complete; some places may be missing: a person has to look")
     }
     let doc = Document.empty()
     open_document(move data, password, pii_rules(Rules.better()), mut doc)?
@@ -216,7 +228,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
     }
     if !what.personal && wanted.texts.len() > 0 {
-        find_over_notes(mut doc, tree, wanted, mut removal, mut spread)
+        find_over_notes(mut doc, tree, wanted, mut removal, mut spread)?
     }
     // places of what goes that are left, as they may mean something else
     let doubtful: Vec<Finding> = []
@@ -232,6 +244,11 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         if found.short {
             r.status = 6
             message_line(mut r.err, nobody(), "error", code_name(.LimitExceeded), "the file has more text or cells on a page, more names, or more text outside its pages than are compared; some places may be missing: a person has to look")
+        } else {
+            for e in found.problems {
+                r.status = 6
+                message_line(mut r.err, nobody(), "error", code_name(e.code), e.message)
+            }
         }
         if what.personal {
             notes = look_notes(found)
@@ -274,6 +291,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     wanted.complete(removed)
     same.complete(removed)
+    if doc.work_left == 0 {
+        fail too_much_work()
+    }
     // what finding took is not missing here, and what it left does not add up
     doc.work_left = work
     doc.searched = 0
@@ -348,6 +368,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
             maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
             maker.check_work(doc)
+            if maker.problem is .Some(e) {
+                fail e.clone()
+            }
             let _ = maker.w.hand_on() { part, _from, _len, _digest =>
                 bytes.push_bytes(part)
                 true

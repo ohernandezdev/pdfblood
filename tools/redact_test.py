@@ -820,6 +820,31 @@ def test_many_covers():
     check("too many covers, said", b"not all of them were looked at" in r.stderr, r.stderr)
 
 
+def test_cut_short():
+    """A search that does not come to its end is never passed off as one that did: nothing is written, or the status and a message say so."""
+    plain = f"BT /H 12 Tf 72 700 Td (Patient {A[0]} was here) Tj ET"
+    page_doc(plain).write("whole.pdf")
+    finds = json.loads(run("pii", "whole.pdf", "--profile", "all", "--json").stdout)
+    finds["error"] = {"code": "limit_exceeded", "message": "cut"}
+    (WORK / "finds.json").write_text(json.dumps(finds))
+    r = run("redact", "whole.pdf", "--from", "finds.json", "--text", A[0], "-o", "short.out.pdf", "--force")
+    check("cut short: a list of finds", r.returncode == 6 and b"not complete" in r.stderr, (r.returncode, r.stderr))
+    # tags deeper than they are followed, with a text that only they say
+    deep = lambda n: page_doc("/Span <</MCID 0>> BDC BT /H 12 Tf 72 700 Td (xqzv) Tj ET EMC", catalog="/StructTreeRoot {tree}", more="/StructParents 0").add("tree", "<</Type/StructTreeRoot/K {t0}>>")
+    for n, good in ((20, True), (700, False)):
+        m = deep(n)
+        for i in range(n):
+            m.add(f"t{i}", f"<</Type/StructElem/S/Div/Pg {{page}}/K {{t{i + 1}}}>>")
+        m.add(f"t{n}", f"<</Type/StructElem/S/Span/Pg {{page}}/ActualText({A[0]})/K 0>>").write("tags.pdf")
+        r = run("redact", "tags.pdf", "--text", A[0], "-o", "short.out.pdf", "--force")
+        check(f"cut short: tags {n} deep", (r.returncode in (0, 6)) == good and (not good or b"xqzv" not in bytes_of("short.out.pdf")), (r.returncode, r.stderr))
+    # an object that is nested deeper than is read, in a note
+    for n, good in ((20, True), (5000, False)):
+        page_doc(plain, more="/Annots[{note}]").add("note", f"<</Type/Annot/Subtype/Text/Rect[10 10 30 30]/Contents(x)/Odd{'[' * n}{']' * n}/Subj({A[0]})>>").write("deep.pdf")
+        r = run("redact", "deep.pdf", "--text", A[0], "-o", "short.out.pdf", "--force")
+        check(f"cut short: a note {n} deep", (r.returncode == 0) == good and (r.returncode != 4 or b"limit_exceeded" in r.stderr), (r.returncode, r.stderr))
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 
