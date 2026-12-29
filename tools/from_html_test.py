@@ -84,6 +84,14 @@ def older(font: bytes) -> bytes:
     return font_of(tables)
 
 
+def large(font: bytes) -> bytes:
+    """The font in a file so large that only the parts in use are read. Its variations stand far from all that is read when it is opened."""
+    tables = tables_of(font)
+    tables[b"glyf"] += b"\0" * 5_000_000
+    tables[b"gvar"] += b"\0" * 200_000
+    return font_of(tables)
+
+
 class Page:
     def __init__(self, binary: str, folder: pathlib.Path, html: str, name: str):
         self.name = name
@@ -132,6 +140,11 @@ def main() -> None:
         p.check("regular and bold are two fonts", len(p.font_files) == 2 and p.font_files[0] != p.font_files[1])
         p.check("both from the font of the page", p.fonts == ["PdfbloodTest"])
         p.check("nothing is made bold by a line around it", b"2 Tr" not in p.content)
+
+        (folder / "large.ttf").write_bytes(large((ROOT / "tests/fonts/axis.ttf").read_bytes()))
+        small = p.font_files
+        p = Page(binary, folder, f"<style>{face.replace('axis', 'large')}body{{font-family:'Page Font'}}</style><p>Weight <b>Weight</b></p>", "axis of weight in a large file")
+        p.check("the outlines are those of the same font in a small one", len(small) == 2 and p.font_files == small)
 
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
