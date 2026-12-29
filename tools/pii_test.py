@@ -252,7 +252,7 @@ def columns() -> None:
     got = table("DRVLICNBR", codes, "LNAME", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "BIRTHDT", ["03141962", "11021975", "07301988", "01191951"])[2]
     check("heads without blanks", [v for v in brief(got) if v[:4] in ("driv", "birt")], [f"{k}:{v}" for pair in zip(codes, ("03141962", "11021975", "07301988", "01191951")) for k, v in zip(("driver_license", "birth_date"), pair)])
     check("packed days under no known head", [v for v in brief(table("Zzyx", ["03141962", "11021975", "07301988", "01191951"], third="Qorl", days=["open"] * 4)[2]) if v.startswith(("birth", "id"))], ["birth_date:03141962", "birth_date:11021975", "birth_date:07301988", "birth_date:01191951"])
-    bare = [("Imogen", "Thornhill", "ithornhill@mail.example", "+12082414282", "UH796896U"), ("Khalil", "Bishop", "kbishop@mail.example", "+12088282943", "BY503923N"), ("Greta", "Underhill", "gunderhill@mail.example", "+17025550188", "X0581055"), ("Theodore", "Halloran", "thalloran@mail.example", "+17023782105", "K3871877")]
+    bare = [("Imogen", "Thornhill", "ithornhill@mail.example", "+12085550142", "UH796896U"), ("Khalil", "Bishop", "kbishop@mail.example", "+12085550117", "BY503923N"), ("Greta", "Underhill", "gunderhill@mail.example", "+17025550188", "X0581055"), ("Theodore", "Halloran", "thalloran@mail.example", "+17025550163", "K3871877")]
     found = brief(finds(save("bare.pdf", pages(lines(*[(x, 700 - 14 * i, v) for i, row in enumerate(bare) for x, v in zip((40, 120, 200, 340, 450), row)])))))
     check("a table without heads", sorted(found), sorted(f"{k}:{v}" for row in bare for k, v in zip(("name", "name", "email", "phone", "id"), row)))
     # narrow cells break their values, and the rows stand as close as the lines

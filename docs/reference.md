@@ -625,11 +625,11 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 | passport numbers | 65 % | 87 % |
 | minors | 62 % | 95 %, with a word more or as a name |
 | numbers of health plans | 51 % | 93 % |
-| driver's licences | 20 % | 97 %, most of them as `id` |
+| driver's licences | 20 % | 97 %, most of them under another type |
 | all | 92 % | 97 % |
 
 Of 100 values fewer than one is given in part. On 48 further papers, made from 24 other public forms and layouts of exports that nobody who wrote the rules has seen, 86 % was found whole and under its type and 89 % at all, and in 27 of the 48
-nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. A find of type `id` is a number of somebody more often than it is a licence, a plan or a passport: numbers of
+nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. Not every find of type `id` is a licence, a plan or a passport: numbers of
 employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
 so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
