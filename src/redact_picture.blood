@@ -34,7 +34,11 @@ pub fn plain_jpeg(d: [u8]) -> Vec<u8> {
         let end = std.num.min(i + 2 + std.num.max(len, 2), d.len())
         let body = d[i + 4..std.num.max(end, i + 4)]
         if marker == 0xee && body.starts_with(b"Adobe") {
-            out.push_bytes(d[i..end])
+            // twelve bytes are its own; what stands behind them is seen by nobody
+            out.push_bytes(b"\xff\xee\x00\x0e")
+            for k in 0u64..12 {
+                out.push(if k < body.len() { body[k] } else { 0 })
+            }
         } else if marker == 0xe0 && body.starts_with(b"JFIF\0") && body.len() >= 14 {
             // without the small copy that may follow
             out.push_bytes(b"\xff\xe0\x00\x10")
@@ -94,7 +98,37 @@ pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resourc
         return known
     }
     let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
-    let number = r.make_picture_object(mut doc, object, raw, resources, holes)
+    let number: u32 = 0
+    // what no page shows is known when all were read
+    let unseen: Vec<Hole> = []
+    let nothing = false
+    if !r.dry {
+        nothing = if r.shown.get_view(object) is .Some(list) { list.len() == 0 } else { false }
+        // a JPEG goes by blocks of sixteen
+        let filter = doc.get(object, "Filter")
+        let last = if doc.objs.kind(filter) == .Array { doc.item(filter, std.num.max(doc.objs.array_len(filter), 1) - 1) } else { filter }
+        unseen = r.unseen_parts(mut doc, object, if doc.objs.is_name(last, "DCTDecode") || doc.objs.is_name(last, "DCT") { 18.0 } else { 2.0 })
+    }
+    if nothing {
+        r.pictures_unseen += 1
+    } else if unseen.len() > 0 {
+        let all = holes.clone()
+        for u in unseen {
+            all.push(Hole { corners: u.corners })
+        }
+        let (gone, changed) = (r.pictures_gone, r.pictures_changed)
+        number = r.make_picture_object(mut doc, object, raw, resources, all)
+        r.pictures_changed = if holes.len() == 0 { changed } else { r.pictures_changed }
+        if number == 0 {
+            r.pictures_gone = gone
+            r.pictures_untrimmed += 1
+            number = r.make_picture_object(mut doc, object, raw, resources, holes)
+        } else {
+            r.pictures_trimmed += 1
+        }
+    } else {
+        number = r.make_picture_object(mut doc, object, raw, resources, holes)
+    }
     if holes.len() == 0 {
         r.pictures.insert(object, number)
     }
@@ -148,7 +182,14 @@ priv fn Redactor.picture_parts(mut r: Redactor, mut doc: Document, dict: u32, ra
         return false
     }
     let whole = holes.len() == 0
-    if coded && (whole || name == "DCTDecode") || whole && n == 1 && name == "FlateDecode" && r.is_exact(mut doc, dict, raw.view_of(), resources) {
+    let shared = doc.get(parms, "JBIG2Globals")
+    let has_table = name == "JBIG2Decode" && doc.objs.kind(shared) == .Stream
+    if has_table && !whole {
+        r.lost_tables.insert(shared, true)
+    }
+    // the letters of all pages of a scan can be in one table: when a page loses some, none can keep it
+    let table_goes = has_table && r.lost_tables.contains(shared)
+    if coded && !table_goes && (whole || name == "DCTDecode") || whole && n == 1 && name == "FlateDecode" && r.is_exact(mut doc, dict, raw.view_of(), resources) {
         // the data stays packed as it is
         data = if n == 1 { raw.clone() } else { decode_chain(raw.view_of(), steps.view_of()[0..n - 1], MAX_MADE, mut status) }
         let good = true

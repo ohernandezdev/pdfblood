@@ -18,6 +18,8 @@ pub struct HideMark {
     label: str
     /// What went from here was clipped away: a mark would lie over something else that is seen.
     cut: bool = false
+    /// Its corners on the page when its line is slanted: `box` is what lies around them.
+    corners: Option<[Point; 4]> = Option.None
 }
 
 /// A part of a line that is set anew: where its rules and shades move along with the letters.
@@ -44,6 +46,12 @@ pub struct ScenePlan {
     blanks: Vec<Box4> = []
     /// Marks that are as wide as what stood there.
     kept: u64 = 0
+    /// Something keeps a measure of what went: it stays in its place or keeps its size because of that.
+    measured: bool = false
+    /// By character: it was stretched to fit its line, and is not any more.
+    loosened: Vec<bool> = []
+    /// It is of lines that were turned level.
+    slanted: bool = false
 }
 
 pub fn ScenePlan.is_empty(p: ScenePlan) -> bool {
@@ -65,8 +73,25 @@ pub struct Scene {
     drawn: Map<u64, u32> = []
     /// Marks over what a text beside the letters gave away.
     found: Vec<HideMark> = []
+    /// Marks that say something that goes, by visit and operator, and whether there are letters in them.
+    told: Map<u64, bool> = []
     /// What went from it, piece by piece as it was drawn, with the words that stand for it.
     pieces: Vec<TextPiece> = []
+}
+
+/// Whether a shading that is painted by itself reaches into an area.
+@inline(never)
+priv fn Scene.under_area(s: Scene, visit: u32, op: u32) -> bool {
+    for one in s.page.sheens {
+        if one.0 == visit && one.1 == op {
+            for a in s.plan.areas {
+                if overlaps(a, one.2) {
+                    return true
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Prepares what the writing looks up.
@@ -200,10 +225,36 @@ pub fn NewNames.put(mut n: NewNames, kind: u64, key: u64, value: [u8], mut out: 
 
 /// `<</Font<</F1 5 0 R>>...>>`
 @inline(never)
-pub fn NewNames.write(n: NewNames, mut out: Vec<u8>) {
+/// Those that `content` uses: a drawing can be chosen, and what was to be drawn with it gone.
+pub fn NewNames.write(n: NewNames, content: [u8], mut out: Vec<u8>) {
+    let used: Map<u64, bool> = []
+    for i in 0..content.len() {
+        if content[i] != '/' || i + 2 >= content.len() {
+            continue
+        }
+        let number: u64 = 0
+        let k = i + 2
+        while k < content.len() && is_digit(content[k]) && number < 1_000_000_000 {
+            number = 10 * number + (content[k] - '0').to_u64()
+            k += 1
+        }
+        used.insert(content[i + 1].to_u64() << 32 | number, true)
+    }
+    n.write_named(.Some(used), mut out)
+}
+
+priv fn is_among(used: Option<Map<u64, bool>>, kind: u64, i: u64) -> bool {
+    if used is .Some(u) { u.contains(NAME_LETTERS.byte(kind).to_u64() << 32 | i + 1) } else { true }
+}
+
+/// Those that are in `used`, or all of them.
+pub fn NewNames.write_named(n: NewNames, used: Option<Map<u64, bool>>, mut out: Vec<u8>) {
     put(mut out, "<<")
     for kind in 0u64..7 {
-        let count = if kind < n.lists.len() { n.lists[kind].len() } else { 0 }
+        let count: u64 = 0
+        for i in 0..(if kind < n.lists.len() { n.lists[kind].len() } else { 0 }) {
+            count += if is_among(used, kind, i) { 1 } else { 0 }
+        }
         let more = kind == NAME_SPACE && n.spaces.len() > 0
         if count == 0 && !more {
             continue
@@ -213,7 +264,10 @@ pub fn NewNames.write(n: NewNames, mut out: Vec<u8>) {
         if more {
             out.push_bytes(n.spaces.view_of())
         }
-        for i in 0..count {
+        for i in 0..(if kind < n.lists.len() { n.lists[kind].len() } else { 0 }) {
+            if !is_among(used, kind, i) {
+                continue
+            }
             out.push('/')
             out.push(NAME_LETTERS.byte(kind))
             put_digits(mut out, i + 1)
@@ -228,6 +282,8 @@ pub fn NewNames.write(n: NewNames, mut out: Vec<u8>) {
 pub struct Scribe {
     out: Vec<u8> = []
     visit: u32
+    /// The matrix with which the content begins: patterns lie on it.
+    base: Matrix
     resources: u32
     levels: Vec<PenLevel> = []
     names: NewNames = NewNames {}
@@ -478,7 +534,7 @@ pub fn LineBand.moved(b: LineBand, x: f64) -> f64 {
         let d = std.f64.abs(b.from[i] - x)
         if d < nearest {
             nearest = d
-            best = b.to[i] + (x - b.from[i])
+            best = b.to[i] + half_point(x - b.from[i])
         }
     }
     best
@@ -533,8 +589,13 @@ priv fn path_deed(page: PageContent, plan: ScenePlan, s: SubPath, patterned: boo
     }
     for b in plan.bands {
         let size = b.old.y1 - b.old.y0
-        if s.box.y1 < b.old.y0 - 0.3 * size || s.box.y0 > b.old.y1 + 0.3 * size {
+        if s.box.y1 < b.old.y0 - 0.8 * size || s.box.y0 > b.old.y1 + 0.8 * size {
             continue
+        }
+        let shifts = false
+        let inside = s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size
+        if !inside && box_beside(page, b, s.box, false, mut shifts) is .Some(new) {
+            return .Moves(new)
         }
         if reaches_past(page, s.box, b.old, 0.3 * size) {
             continue
@@ -575,6 +636,19 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
             if !sub.simple && !(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) {
                 break true
             }
+            // many small ones are a drawing as well, such as a code for machines
+            if sub.simple && subs.len() > 1 && s.plan.areas.len() > 0 {
+                let inside = for a in s.plan.areas {
+                    if box_holds(a, sub.box) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if inside {
+                    break true
+                }
+            }
         } else {
             false
         }
@@ -583,7 +657,14 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
             // all is clipped away inside it, then
             put(mut p.levels[t].bytes, "0 0 0 0 re W n\n")
         } else {
-            p.levels[t].bytes.push_bytes(path.view_of())
+            for sub in subs {
+                if sub.simple && box_around(s.page, s.plan, sub.box) is .Some(new) {
+                    let moved = p.moved_path(g, path.view_of()[sub.from..sub.to], sub.box, new)
+                    p.levels[t].bytes.push_bytes(moved.view_of())
+                } else {
+                    p.levels[t].bytes.push_bytes(path.view_of()[sub.from..sub.to])
+                }
+            }
             put(mut p.levels[t].bytes, if clip == 1 { "W n\n" } else { "W* n\n" })
         }
         p.levels[t].heavy = true
@@ -596,7 +677,18 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
         kept = path
     } else {
         let fills = name != "S" && name != "s"
+        // a sign that is drawn in parts moves as one
+        let all: Option<Box4> = .None
         for sub in subs {
+            all = .Some(if all is .Some(b) { union_of(b, sub.box) } else { sub.box })
+        }
+        let shift = if s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 { shift_beside(s.page, s.plan, b) } else { 0.0 }
+        for sub in subs {
+            if shift != 0.0 {
+                let moved = p.moved_path(g, path.view_of()[sub.from..sub.to], sub.box, Box4 { x0: sub.box.x0 + shift, y0: sub.box.y0, x1: sub.box.x1 + shift, y1: sub.box.y1 })
+                kept.push_bytes(moved.view_of())
+                continue
+            }
             match path_deed(s.page, s.plan, sub, fills && p.levels[t].pattern_drawn, mut r.reached) {
                 .Stays => kept.push_bytes(path.view_of()[sub.from..sub.to])
                 .Goes => r.shapes_gone += 1
@@ -623,8 +715,8 @@ priv fn Scribe.moved_path(p: Scribe, g: PageGeometry, path: [u8], old: Box4, new
     let out: Vec<u8> = []
     let m = p.levels[p.top()].want
     let .Some(back) = m.inverse() else { return out }
-    let wide = old.x1 - old.x0
-    let scale = if wide > 0.001 { (new.x1 - new.x0) / wide } else { 1.0 }
+    // each half keeps its distances from its own edge, so that round corners stay round
+    let middle = (old.x0 + old.x1) * 0.5
     let numbers: Vec<f64> = []
     let i: u64 = 0
     while i < path.len() {
@@ -647,7 +739,8 @@ priv fn Scribe.moved_path(p: Scribe, g: PageGeometry, path: [u8], old: Box4, new
         }
         for k in 0..numbers.len() / 2 {
             let d = at_matrix(m, numbers[2 * k], numbers[2 * k + 1])
-            let q = at_matrix(back, new.x0 + (d.x + g.x_shift - old.x0) * scale - g.x_shift, d.y)
+            let x = d.x + g.x_shift
+            let q = at_matrix(back, (if x <= middle { new.x0 + std.f64.round((x - old.x0) * 20.0) * 0.05 } else { new.x1 - std.f64.round((old.x1 - x) * 20.0) * 0.05 }) - g.x_shift, d.y)
             put_number(mut out, fine(q.x))
             put_number(mut out, fine(q.y))
             if same_bytes(word, "re") {
@@ -766,6 +859,17 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
         style.word_spacing = 0.0
     }
     if !changed {
+        // what is set for blanks is not written for a text that has none: it can be left from a line that was made to fit
+        let blanks = false
+        for i in first..end {
+            blanks = blanks || s.trace[i].cid == 32
+        }
+        if !blanks {
+            style.word_spacing = 0.0
+        }
+        if first < s.plan.loosened.len() && s.plan.loosened[first] {
+            style.scale = 100.0
+        }
         p.release()
         p.settle()
         p.flush()
@@ -813,6 +917,9 @@ priv fn Scribe.show(mut p: Scribe, mut r: Redactor, mut s: Scene, t: Interpreter
             let plain = style
             plain.spacing = 0.0
             plain.word_spacing = 0.0
+            if i < s.plan.loosened.len() && s.plan.loosened[i] {
+                plain.scale = 100.0
+            }
             // letters that stand one behind the other by their own widths
             while to < end && s.plan.deeds[to] == DEED_PLACE && follows(s, to - 1, to, p.line.then(p.levels[p.top()].want)) {
                 to += 1
@@ -832,7 +939,7 @@ priv fn Scribe.hold(mut p: Scribe, mut r: Redactor, s: Scene, t: Interpreter, op
     let from = s.plan.places[first]
     let last = s.trace[end - 1]
     let at = s.plan.places[end - 1]
-    let step = last.width * last.size
+    let step = last.width * last.size / (if end - 1 < s.plan.loosened.len() && s.plan.loosened[end - 1] { last.stretch } else { 1.0 })
     let vertical = s.page.chars[first].direction == 5
     let to = Point { x: at.x + step * (if vertical { m.c } else { m.a }), y: at.y + step * (if vertical { m.d } else { m.b }) }
     let h = p.held_line
@@ -1042,7 +1149,7 @@ priv fn top_number(t: Interpreter, back: u64) -> f64 {
 pub fn write_visit(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, data: [u8], ctm: Matrix, alone: bool, move names: NewNames) -> Scribe {
     let info = s.visits[visit.to_u64()]
     let nowhere = Point { x: 0.0, y: 0.0 }
-    let p = Scribe { names: move names, visit, resources: info.resources, line: Matrix.identity(), placed: s.touched[visit.to_u64()], held_style: first_style(), held_line: Matrix.identity(), held_from: nowhere, held_to: nowhere }
+    let p = Scribe { names: move names, visit, base: ctm, resources: info.resources, line: Matrix.identity(), placed: s.touched[visit.to_u64()], held_style: first_style(), held_line: Matrix.identity(), held_from: nowhere, held_to: nowhere }
     p.levels.push(PenLevel { open: true, want: ctm, done: ctm, style: first_style(), sent: if alone { first_style() } else { unknown_style() } })
     let t = new_interpreter(ctm, doc.limits)
     let rules = doc.rules
@@ -1312,7 +1419,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
                 if o.kind == OPERAND_NUMBER {
                     put_as_written(o, data, mut line)
                 } else if o.kind == OPERAND_NAME && i + 1 == have {
-                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), mut p.names, mut line, mut drawn)
+                    good = r.pattern_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.base, s, mut p.names, mut line, mut drawn)
                 } else {
                     good = false
                 }
@@ -1328,7 +1435,11 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         // sh
         0x7368 => {
             if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME && p.swallowed == 0 {
-                if r.shading_name(mut doc, p.resources, t.name_at_top().to_vec(), mut p.names, mut line) {
+                if s.under_area(p.visit, op) && r.is_drawn_shading(mut doc, p.resources, t.name_at_top().to_vec()) {
+                    // it cannot be cut
+                    r.reached += 1
+                    r.shapes_gone += 1
+                } else if r.shading_name(mut doc, p.resources, t.name_at_top().to_vec(), mut p.names, mut line) {
                     p.settle()
                     p.flush()
                     p.end_text()
@@ -1343,7 +1454,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
             if have >= 1 && t.operands[have - 1].kind == OPERAND_NAME {
                 let size: Option<f64> = .None
                 let masks = false
-                if r.state_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), mut p.names, mut line, mut size, mut masks) {
+                if r.state_name(mut doc, mut store, p.resources, t.name_at_top().to_vec(), p.levels[top].want, s, mut p.names, mut line, mut size, mut masks) {
                     if masks {
                         p.settle()
                         p.levels[top].heavy = true
@@ -1456,7 +1567,7 @@ priv fn Scribe.operator(mut p: Scribe, mut r: Redactor, mut doc: Document, mut s
         }
         // BMC BDC EMC
         0x424d43 | 0x424443 => {
-            p.open_mark(mut r, mut doc, t, data, key == 0x424443)
+            p.open_mark(mut r, mut doc, s, t, data, key == 0x424443, op)
             t.clear_stack(0)
         }
         0x454d43 => if p.marks.len() > 0 {
@@ -1503,9 +1614,19 @@ priv fn Scribe.add_path(mut p: Scribe, line: Vec<u8>) {
 }
 
 /// Marked content: kept where it is on a layer, or where it says what its letters read. Tags do not come along.
-priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, t: Interpreter, data: [u8], listed: bool) {
+priv fn Scribe.open_mark(mut p: Scribe, mut r: Redactor, mut doc: Document, s: Scene, t: Interpreter, data: [u8], listed: bool, op: u32) {
     let n = t.operands.len()
     let mark = OpenMark { kept: false }
+    let told = s.told.lookup(p.visit.to_u64() << 32 | op.to_u64())
+    if told is .Some(letters) {
+        if !letters && p.swallowed == 0 {
+            // it is said of a drawing alone, which shows it then
+            p.swallowed = p.marks.len() + 1
+            r.said_gone += 1
+        }
+        p.marks.push(mark)
+        return
+    }
     if listed && n >= 2 && t.operands[n - 2].kind == OPERAND_NAME {
         let tag = t.name_at(t.operands[n - 2]).to_vec()
         let value = t.operands[n - 1]
@@ -1590,7 +1711,7 @@ priv fn Scribe.draw(mut p: Scribe, mut r: Redactor, mut doc: Document, mut store
     } else if s.drawn.lookup(p.visit.to_u64() << 32 | op.to_u64()) is .Some(inner) {
         number = r.form(mut doc, mut store, mut s, inner, entry, object, p.levels[level].want)
     }
-    p.put_drawing(number)
+    p.put_drawing(s, number)
 }
 
 /// The parts of a picture that lose their pixels: four corners each, in the unit square of the picture.
@@ -1623,14 +1744,36 @@ priv fn Scribe.inline_image(mut p: Scribe, mut r: Redactor, mut doc: Document, s
         return
     }
     let holes = holes_in(s, p.levels[p.top()].want)
-    p.put_drawing(r.make_picture_object(mut doc, dict, data.to_vec(), p.resources, holes))
+    p.put_drawing(s, r.make_picture_object(mut doc, dict, data.to_vec(), p.resources, holes))
 }
 
 /// Draws a form or picture by its number; nothing for 0.
 @inline(never)
-priv fn Scribe.put_drawing(mut p: Scribe, number: u32) {
+priv fn Scribe.put_drawing(mut p: Scribe, s: Scene, number: u32) {
     if number == 0 {
         return
+    }
+    // a small one beside a text that went moves along
+    let shift = 0.0
+    let m = p.levels[p.top()].want
+    if s.plan.bands.len() > 0 {
+        let g = s.page.geometry
+        let box = g.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d))
+        shift = shift_beside(s.page, s.plan, box)
+    }
+    let top = p.top()
+    let new = Matrix { a: m.a, b: m.b, c: m.c, d: m.d, e: std.f64.round((m.e + shift) * 100.0) * 0.01, f: m.f }
+    let turn = shift != 0.0 && new.inverse() is .Some(_) && p.levels[top].done.inverse() is .Some(_)
+    if turn {
+        // the matrix that waits says where it was: another one is written
+        let far = new.then(p.levels[top].done.inverse() ?? Matrix.identity())
+        let line: Vec<u8> = []
+        for v in [far.a, far.b, far.c, far.d, far.e, far.f] {
+            put_number(mut line, fine(v))
+        }
+        put(mut line, " cm\n")
+        p.levels[top].moves = [line]
+        p.levels[top].want = new
     }
     p.settle()
     p.flush()
@@ -1639,4 +1782,14 @@ priv fn Scribe.put_drawing(mut p: Scribe, number: u32) {
     put_ref(mut value, number)
     p.names.put(NAME_DRAWING, number.to_u64(), value.view_of(), mut p.out)
     put(mut p.out, " Do\n")
+    if turn {
+        let far = m.then(new.inverse() ?? Matrix.identity())
+        let line: Vec<u8> = []
+        for v in [far.a, far.b, far.c, far.d, far.e, far.f] {
+            put_number(mut line, fine(v))
+        }
+        put(mut line, " cm\n")
+        p.levels[top].moves.push(line)
+        p.levels[top].want = m
+    }
 }

@@ -274,6 +274,11 @@ pub struct ProofResult {
     /// Pages on which single words of a removed text still stand.
     words_on: Vec<u64> = []
     words: u64 = 0
+    /// Longer words in which a removed text or a word of it stands, and their pages.
+    inside: u64 = 0
+    inside_on: Vec<u64> = []
+    /// Objects that nothing leads to.
+    loose: Vec<u32> = []
 }
 
 /// A number in the groups of figures in which it was written.
@@ -713,6 +718,37 @@ priv fn not_searched() -> PdfError {
     PdfError.new(.LimitExceeded, "nothing was written: the new file is more than is read, so nobody can say that the texts are gone from all of it")
 }
 
+/// The objects that the trailer names.
+priv fn Document.root_numbers(doc: Document) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for h in [doc.root, doc.info, doc.encrypt] {
+        doc.objs.add_references(h, 0, mut out)
+    }
+    out
+}
+
+/// The numbers of all objects that a value names.
+@inline(never)
+priv fn Objects.add_references(o: Objects, h: u32, depth: u64, mut out: Vec<u32>) {
+    if depth > 200 {
+        return
+    }
+    match o.kind(h) {
+        .Ref => out.push(o.node(h).a)
+        .Array => {
+            for i in 0..o.array_len(h) {
+                o.add_references(o.item(h, i), depth + 1, mut out)
+            }
+        }
+        .Dict | .Stream => {
+            for i in 0..o.dict_len(h) {
+                o.add_references(o.dict_value(h, i), depth + 1, mut out)
+            }
+        }
+        _ => ()
+    }
+}
+
 /// Searches a finished file; its bytes come back in `data`. `bare` are boxes in which nothing may stand, `marked` those of marks.
 pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageArea>, marked: Vec<PageArea>) -> ProofResult fails { PdfError } {
     let out = ProofResult {}
@@ -724,6 +760,9 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     if opened is .Err(_) {
         fail PdfError.new(.Internal, "the new file cannot be read again")
     }
+    doc.says = true
+    let tags = tag_texts(mut doc)
+    let looks = GlyphLooks {}
     doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let tree = doc.page_tree()
     if doc.scanned || tree.pages.len() != pages {
@@ -751,7 +790,17 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         let lines = line_runs(page.chars.view_of())
         let orders = page_orders(page.chars.view_of(), lines)
-        let old = std.mem.replace(mut ends, page_ends(page, lines))
+        let spans = said_spans(page, tags, tree.pages[i].dict)
+        let whole = true
+        let readings = readings_of(page, spans, mut looks, mut doc, store, mut whole)
+        if !whole {
+            fail not_searched()
+        }
+        let new = page_ends(page, lines)
+        for one in readings {
+            new.add_reading(one)
+        }
+        let old = std.mem.replace(mut ends, new)
         let over = false
         texts.whole.over_pages(old, ends) { _which, _first, _second => over = true }
         if over {
@@ -765,8 +814,12 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         }
         orders.part_at(page, marks.clone())
         let said = false
-        for v in texts.whole.on_page(page, orders) {
+        let told: Vec<u32> = []
+        for v in texts.whole.on_readings(page, orders, spans, readings, mut told) {
             said = said || v != 0
+        }
+        for t in told {
+            said = said || t != 0
         }
         if marks.len() > 0 {
             said = said || texts.whole.is_among_marks(page, orders)
@@ -778,6 +831,11 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             if a.page == i && text_in_boxes(page, [a.box]).len() > 0 {
                 out.found.push("page ${i + 1}, in an area")
             }
+        }
+        let inside = texts.whole.inside_on_page(page, orders, 3) + texts.words.inside_on_page(page, orders, 4)
+        if inside > 0 {
+            out.inside += inside
+            out.inside_on.push(i + 1)
         }
         if texts.words.texts.len() > 0 {
             let before: u32 = 0
@@ -796,13 +854,27 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     }
     // every stream, whether anything leads to it or not; and where each lies, for what is between them
     let streams: Vec<(u64, u64)> = []
+    // what each object leads to, in one list, and where each begins in it
+    let leads: Vec<u32> = []
+    let begins: Vec<u64> = [0]
+    let roots = doc.root_numbers()
     for num in 1..doc.xref.len() {
-        if doc.xref[num].kind != ENTRY_AT {
+        begins.push(leads.len())
+        if doc.xref[num].kind != ENTRY_AT && doc.xref[num].kind != ENTRY_PACKED {
             continue
         }
         let scanned = doc.scanned
         let mark = doc.pass_by()
         let h = doc.load(num)
+        doc.objs.add_references(h, 0, mut leads)
+        let type = doc.get(h, "Type")
+        if doc.objs.is_name(type, "ObjStm") || doc.objs.is_name(type, "XRef") || doc.objs.is_null(h) {
+            roots.push(num.to_u32())
+        }
+        if doc.xref[num].kind != ENTRY_AT {
+            doc.let_go(mark, scanned)
+            continue
+        }
         if doc.objs.stream_data(h) is .Some(place) {
             streams.push((place.start, place.start + place.len))
             let read = doc.decode_stream(h, doc.limits.stream)
@@ -816,6 +888,24 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
             }
         }
         doc.let_go(mark, scanned)
+    }
+    begins.push(leads.len())
+    let reached: Vec<bool> = Vec.filled(doc.xref.len(), false)
+    loop {
+        let .Some(num) = (try roots.pop()).ok() else { break }
+        let n = num.to_u64()
+        if n == 0 || n >= reached.len() || reached[n] {
+            continue
+        }
+        reached[n] = true
+        for k in begins[n]..begins[n + 1] {
+            roots.push(leads[k])
+        }
+    }
+    for num in 1..doc.xref.len() {
+        if !reached[num] && (doc.xref[num].kind == ENTRY_AT || doc.xref[num].kind == ENTRY_PACKED) {
+            out.loose.push(num.to_u32())
+        }
     }
     data = std.mem.take(mut doc.data)
     let order = sorted_order(streams.len()) { a, b => streams[a].0 > streams[b].0 }

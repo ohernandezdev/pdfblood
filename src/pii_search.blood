@@ -19,6 +19,8 @@ priv struct PiiPart {
     /// Bytes at its beginning that are a label of ours, and characters of the string before it.
     skip: u64 = 0
     before: u64 = 0
+    /// Another reading of a page: what it says like the first one is not said again.
+    again: bool = false
 }
 
 /// Reads a page for this: with the layers that are off and what lies outside the CropBox.
@@ -147,12 +149,20 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let persons = false
     // pages with something of a person on them
     let about: Map<u64, bool> = Map.new()
+    let tags = tag_texts(mut doc)
+    let looks = GlyphLooks {}
     for index in pages {
+        doc.says = true
         let page = read_page(mut doc, mut store, tree.pages[index])
+        doc.says = false
         if doc.wants_more() {
             doc.rules = rules
             return out
         }
+        // what other programs copy from it, where that is not what its fonts say
+        let whole = true
+        let others = readings_of(page, said_spans(page, tags, tree.pages[index].dict), mut looks, mut doc, store, mut whole)
+        limited = limited || !whole
         weigh_page(mut doc, mut page)
         spoken_texts(page, tree.pages[index], index, mut spoken)
         look_for_unread(mut doc, page, tree.pages[index], index, mut out)
@@ -184,7 +194,24 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         if kept > KEPT_TEXTS {
             carried.learn(x, sheet, hits, parts.len().to_u32())
         }
+        let known: Map<u64, bool> = Map.new()
+        for h in hits {
+            known.insert(sheet.key_of_hit(h), true)
+        }
         add_to(mut parts, PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
+        for r in others {
+            let other = PiiPage.new(x, page_pii_text(r.page, doc.rules), std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK))
+            let nothing: [Vec<OpenColumn>; 2] = [[], []]
+            let more = other.search(x, dates, mut nothing)
+            more.retain { h => !known.contains(other.key_of_hit(h)) }
+            for h in more {
+                known.insert(other.key_of_hit(h), true)
+            }
+            if more.len() > 0 {
+                kept += other.size()
+                add_to(mut parts, PiiPart { sheet: .Some(move other), hits: more, place: IN_PAGE, page: index, again: true })
+            }
+        }
     }
     let all = pages.len() >= tree.pages.len()
     let texts = file_texts(mut doc, tree, pages)
@@ -258,7 +285,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             carried.doubt(x, s, report, mut hits)
             parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
         }
-        if !report && parts[i].place == IN_PAGE {
+        if !report && parts[i].place == IN_PAGE && !parts[i].again {
             let sure = persons || is_about_people(hits)
             let least = std.num.max(q.least, q.kept)
             if parts[i].sheet is .Some(s) {
@@ -276,6 +303,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                 continue
             }
             let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
+            if parts[i].again && out.has_on_page(f) {
+                continue
+            }
             let number = out.list.len() + 1
             if h.how & HOW_SAME != 0 && origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
                 add_to(mut follows, (number - 1, o))
@@ -303,6 +333,19 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     }
     doc.rules = rules
     out
+}
+
+/// Whether a find of a page is in the list, by its text and its place.
+priv fn Findings.has_on_page(f: Findings, one: Finding) -> bool {
+    let k = f.list.len()
+    while k > 0 && f.list[k - 1].page == one.page {
+        k -= 1
+        let old = f.list[k]
+        if old.kind == one.kind && old.place == IN_PAGE && old.boxes.len() > 0 && one.boxes.len() > 0 && std.f64.abs(old.boxes[0].x0 - one.boxes[0].x0) < 1.0 && std.f64.abs(old.boxes[0].y0 - one.boxes[0].y0) < 1.0 && folded_letters(std.bytes.of_str(old.value).view_of()) == folded_letters(std.bytes.of_str(one.value).view_of()) {
+            return true
+        }
+    }
+    false
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
@@ -460,6 +503,16 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
 }
 
 /// Bytes that it holds.
+/// What a hit says and of which kind it is, as a number.
+priv fn PiiPage.key_of_hit(p: PiiPage, h: PiiHit) -> u64 {
+    let t: [u8] = p.sheets[h.sheet()].t.norm.view_of()
+    let key = h.kind.to_u64()
+    for c in folded_letters(t[h.from.to_u64()..std.num.min(h.to.to_u64(), t.len())]) {
+        key = (key ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    key
+}
+
 priv fn PiiPage.size(p: PiiPage) -> u64 {
     let n: u64 = 0
     for s in p.sheets {

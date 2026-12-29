@@ -1,0 +1,197 @@
+// What a file has and its pages do not show: parts of a picture outside of a frame that was laid over it, whole pictures beside
+// the page, and texts under boxes that somebody drew over them. A person who looks at the page cannot know of any of these.
+namespace pdfblood
+
+/// A picture as one drawing shows it, kept with `Document.says`.
+pub struct ShownPicture {
+    object: u32
+    /// From the unit square to device space.
+    matrix: Matrix
+    /// What is seen of it; empty when nothing is, as on a layer that is off.
+    seen: Box4
+    /// How many shapes were painted before it.
+    over: u32
+}
+
+/// What is painted over: for each shape how many characters came before it, and whether its colour is one.
+@derive(Copy)
+pub struct Painted {
+    after: u32
+    tinted: bool
+}
+
+/// Notes what a scene shows of its pictures, and what lies under its boxes. `on_page` tells that its places are those of the page.
+@inline(never)
+pub fn Redactor.note_hidden(mut r: Redactor, mut doc: Document, s: Scene, on_page: bool) {
+    let g = s.page.geometry
+    let up = g.height + g.y_shift
+    let paper = s.page.visible ?? Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height }
+    for d in s.page.drawn {
+        let seen = d.seen
+        if on_page {
+            seen = Box4 { x0: std.f64.max(seen.x0, paper.x0), y0: std.f64.max(seen.y0, paper.y0), x1: std.f64.min(seen.x1, paper.x1), y1: std.f64.min(seen.y1, paper.y1) }
+        }
+        let empty = seen.x1 - seen.x0 < 0.01 || seen.y1 - seen.y0 < 0.01
+        if !empty {
+            let wide = std.f64.max(seen.x1 - seen.x0, seen.y1 - seen.y0)
+            let high = std.f64.min(seen.x1 - seen.x0, seen.y1 - seen.y0)
+            if wide >= 60.0 && high >= 8.0 {
+                note_page(mut r.pictures_on, r.page)
+            } else if (doc.get_int(d.object, "Width") ?? 0) >= 100 && (doc.get_int(d.object, "Height") ?? 0) >= 20 {
+                note_page(mut r.tiny_on, r.page)
+            }
+        }
+        if d.object == 0 {
+            continue
+        }
+        let list = r.shown.remove(d.object) ?? []
+        if d.matrix.inverse() is .Some(back) && !empty {
+            let p = at_matrix(back, seen.x0 - g.x_shift, up - seen.y0)
+            let q = at_matrix(back, seen.x1 - g.x_shift, up - seen.y0)
+            let t = at_matrix(back, seen.x0 - g.x_shift, up - seen.y1)
+            let u = at_matrix(back, seen.x1 - g.x_shift, up - seen.y1)
+            let one = Box4 { x0: std.f64.max(min4(p.x, q.x, t.x, u.x), 0.0), y0: std.f64.max(min4(p.y, q.y, t.y, u.y), 0.0), x1: std.f64.min(max4(p.x, q.x, t.x, u.x), 1.0), y1: std.f64.min(max4(p.y, q.y, t.y, u.y), 1.0) }
+            let known = for b in list {
+                if box_holds(grown_box(b, 0.001), one) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !known {
+                list.push(one)
+            }
+            if list.len() > MOST_SHOWN {
+                // shown in so many ways that all of it may be seen
+                list = [Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }]
+            }
+        }
+        r.shown.insert(d.object, list)
+    }
+    if on_page {
+        r.letters.clear()
+        for i in 0..s.page.chars.len() {
+            let c = s.page.chars[i]
+            let cut = i < s.trace.len() && s.trace[i].cut
+            r.letters.push(if cut || c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(s.page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom } })
+        }
+    }
+    r.note_boxes(mut doc, s, on_page)
+}
+
+const MOST_SHOWN: u64 = 16
+
+pub fn note_page(mut list: Vec<u64>, index: u64) {
+    if !list.contains(index + 1) {
+        list.push(index + 1)
+    }
+}
+
+/// Notes the boxes that lie over letters or pictures: filled ones that were painted after them.
+@inline(never)
+priv fn Redactor.note_boxes(mut r: Redactor, mut doc: Document, s: Scene, on_page: bool) {
+    for k in 0..std.num.min(s.page.painted.len(), s.page.shapes.len()) {
+        let shape = s.page.shapes[k]
+        let filled = shape.kind == SHAPE_RECT && shape.paint & PAINT_FILL != 0 && shape.paint & (PAINT_FILL_CLEAR | PAINT_DARKEN) == 0
+        // a stroke as wide as a line of text is high does the same
+        let struck = shape.kind == SHAPE_LINE && shape.paint & PAINT_STROKE != 0 && shape.paint & (PAINT_STROKE_CLEAR | PAINT_DARKEN) == 0 && shape.width >= 6.0
+        if !filled && !struck {
+            continue
+        }
+        let half = if struck { shape.width.to_f64() * 0.5 } else { 0.0 }
+        let level = struck && shape.x1 - shape.x0 >= shape.bottom - shape.top
+        let box = Box4 { x0: shape.x0 - if level { 0.0 } else { half }, y0: shape.top - if level { half } else { 0.0 }, x1: shape.x1 + if level { 0.0 } else { half }, y1: shape.bottom + if level { half } else { 0.0 } }
+        if box.x1 - box.x0 < 4.0 || box.y1 - box.y0 < 4.0 {
+            continue
+        }
+        let before = if on_page { std.num.min(s.page.painted[k].after.to_u64(), r.letters.len()) } else { r.letters.len() }
+        if !doc.spend(before / 16) {
+            return
+        }
+        let under: u64 = 0
+        for i in 0..before {
+            let c = r.letters[i]
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.y0 + c.y1) * 0.5
+            under += if c.x1 > c.x0 && x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1 { 1 } else { 0 }
+        }
+        let white = shape.paint & (PAINT_FILL_WHITE | PAINT_STROKE_WHITE) != 0
+        let picture = false
+        if !white && !s.page.painted[k].tinted && box.y1 - box.y0 < 80.0 {
+            for d in s.page.drawn {
+                let w = std.f64.min(d.seen.x1, box.x1) - std.f64.max(d.seen.x0, box.x0)
+                let h = std.f64.min(d.seen.y1, box.y1) - std.f64.max(d.seen.y0, box.y0)
+                picture = picture || d.over.to_u64() <= k && w >= 20.0 && h >= 6.0
+            }
+        }
+        if under >= 2 || picture {
+            r.old_boxes.push(PageArea { page: r.page, box })
+            if under >= 2 {
+                r.under_boxes += under
+                note_page(mut r.under_on, r.page)
+            } else {
+                note_page(mut r.covered_on, r.page)
+            }
+        }
+    }
+}
+
+/// What nobody sees of a picture, as holes; none when it is all seen, or when it cannot be told. `margin` is how many of its
+/// pixels are left around what is seen.
+@inline(never)
+pub fn Redactor.unseen_parts(r: Redactor, mut doc: Document, object: u32, margin: f64) -> Vec<Hole> {
+    let out: Vec<Hole> = []
+    let list = (r.shown.get_view(object) ?? return out).clone()
+    let wide = (doc.get_int(object, "Width") ?? 0).to_f64()
+    let high = (doc.get_int(object, "Height") ?? 0).to_f64()
+    if wide < 1.0 || high < 1.0 {
+        return out
+    }
+    // the edges of all that is seen part the picture into cells
+    let across: Vec<f64> = [0.0f64, 1.0]
+    let down: Vec<f64> = [0.0f64, 1.0]
+    let seen: Vec<Box4> = []
+    for b in list {
+        let one = Box4 { x0: std.f64.max(b.x0 - margin / wide, 0.0), y0: std.f64.max(b.y0 - margin / high, 0.0), x1: std.f64.min(b.x1 + margin / wide, 1.0), y1: std.f64.min(b.y1 + margin / high, 1.0) }
+        across.push(one.x0)
+        across.push(one.x1)
+        down.push(one.y0)
+        down.push(one.y1)
+        seen.push(one)
+    }
+    let xs = edges_in_order(across)
+    let ys = edges_in_order(down)
+    for j in 0..ys.len() - 1 {
+        let from: Option<f64> = .None
+        for i in 0..xs.len() {
+            let open = i + 1 < xs.len() && !(for b in seen {
+                let x = (xs[i] + xs[i + 1]) * 0.5
+                let y = (ys[j] + ys[j + 1]) * 0.5
+                if x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1 {
+                    break true
+                }
+            } else {
+                false
+            })
+            if open {
+                from = .Some(from ?? xs[i])
+            } else if from is .Some(x0) {
+                from = .None
+                if (xs[i] - x0) * wide >= 4.0 && (ys[j + 1] - ys[j]) * high >= 4.0 {
+                    out.push(Hole { corners: [Point { x: x0, y: ys[j] }, Point { x: xs[i], y: ys[j] }, Point { x: xs[i], y: ys[j + 1] }, Point { x: x0, y: ys[j + 1] }] })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn edges_in_order(list: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in sorted_order(list.len(), { a, b => list[a] > list[b] }) {
+        if out.len() == 0 || list[i] - out[out.len() - 1] > 0.0000001 {
+            out.push(list[i])
+        }
+    }
+    out
+}

@@ -33,9 +33,9 @@ pub struct PageOutcome {
 
 /// Finds out what of a scene goes, and what becomes of the rest.
 @inline(never)
-pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, index: u64, what: Removal) {
-    r.check_scene(s)
-    let gone = r.search(s.page)
+pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, mut doc: Document, store: FontStore, place: u32, index: u64, what: Removal) {
+    r.check_scene(mut doc, store, s)
+    let gone = r.search(mut s, mut doc, store, place)
     let words = r.words_for_marks()
     for spot in what.spots {
         if spot.page != index {
@@ -51,6 +51,9 @@ pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, index: u64, what: Remo
             if x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 {
                 taken.push(i)
             }
+        }
+        if taken.len() == 0 && place != 0 {
+            r.empty_finds += 1
         }
         // a sign that stands apart from the value is that of the label before it, as in `DL #`
         let from: u64 = 0
@@ -68,6 +71,9 @@ pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, index: u64, what: Remo
         }
     }
     s.plan = make_plan(s.page, s.trace, gone, words, areas, r.look)
+    if s.plan.measured {
+        note_page(mut r.measured_on, index)
+    }
     s.index()
     r.note_pieces(mut s, gone, index, what)
 }
@@ -121,14 +127,17 @@ priv fn Redactor.page_scene(mut r: Redactor, mut doc: Document, mut store: FontS
     let page = read_page_with(mut doc, mut store, info, true, mut trace, mut visits)
     r.unify_fonts(mut doc, store, mut page)
     let s = Scene { page, trace, visits }
-    r.plan_scene(mut s, index, what)
+    r.plan_scene(mut s, mut doc, store, info.dict, index, what)
     s
 }
 
-/// Looks for texts that began on the page before this one.
+/// GlyphLooks for texts that began on the page before this one.
 @inline(never)
 priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
     let new = page_ends(page, r.last_lines)
+    for one in r.last_readings {
+        new.add_reading(one)
+    }
     let old = std.mem.replace(mut r.ends, new)
     if index == 0 {
         return
@@ -136,10 +145,14 @@ priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
     let found: Vec<(u64, u64, Box4)> = []
     r.wanted.over_pages(old, r.ends) { which, first, second =>
         for i in first {
-            found.push((which, index - 1, old.boxes[i.to_u64()]))
+            if i != NO_CHAR {
+                found.push((which, index - 1, old.boxes[i.to_u64()]))
+            }
         }
         for i in second {
-            found.push((which, index, r.ends.boxes[i.to_u64()]))
+            if i != NO_CHAR {
+                found.push((which, index, r.ends.boxes[i.to_u64()]))
+            }
         }
     }
     for f in found {
@@ -162,7 +175,7 @@ priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
 pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
     let marks: Vec<HideMark> = []
     for m in s.plan.marks {
-        marks.push(HideMark { box: m.box, label: m.label.clone(), cut: m.cut })
+        marks.push(HideMark { box: m.box, label: m.label.clone(), cut: m.cut, corners: m.corners })
     }
     for m in s.found {
         marks.push(HideMark { box: grown_box(m.box, 0.5), label: "" })
@@ -175,6 +188,7 @@ pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
 pub fn Redactor.note_marks(mut r: Redactor, marks: Vec<HideMark>, s: Scene, index: u64) {
     for m in marks {
         r.marked.push(PageArea { page: index, box: m.box })
+        r.changed_on.insert(index, true)
     }
     r.kept_places += s.plan.kept
 }
@@ -185,14 +199,6 @@ priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     let s = r.page_scene(mut doc, mut store, info, index, what)
     if r.dry && r.wanted.texts.len() > 0 {
         r.look_over(s.page, index)
-    }
-    // a picture that takes a twentieth of the page has room for a line of text
-    let whole = s.page.geometry.width * s.page.geometry.height
-    for im in s.page.images {
-        if (im.seen.x1 - im.seen.x0) * (im.seen.y1 - im.seen.y0) > 0.05 * whole {
-            r.pictures_on.push(index + 1)
-            break
-        }
     }
     let reader = new_interpreter(Matrix.identity(), doc.limits)
     let active: Vec<u32> = []
@@ -237,7 +243,7 @@ priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     }
     r.group_entry(mut doc, info.dict, mut body)
     put(mut body, "/Resources")
-    pen.names.write(mut body)
+    pen.names.write(content.view_of(), mut body)
     if content.len() > 0 {
         let stream = r.w.reserve()
         if !r.dry {
@@ -286,11 +292,25 @@ pub fn Redactor.put_marks(mut r: Redactor, marks: Vec<HideMark>, g: PageGeometry
         }
         let a = at_matrix(back, m.box.x0 - g.x_shift, up - m.box.y0)
         let b = at_matrix(back, m.box.x1 - g.x_shift, up - m.box.y1)
+        let start = out.len()
         put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
         for v in [std.f64.min(a.x, b.x), std.f64.min(a.y, b.y), std.f64.abs(b.x - a.x), std.f64.abs(b.y - a.y)] {
             put_number(mut out, fine(v))
         }
         put(mut out, " re f\n")
+        if m.corners is .Some(c) {
+            // the box was written in vain
+            out.truncate(start)
+            put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
+            for k in 0u64..4 {
+                let q = at_matrix(back, c[k].x - g.x_shift, up - c[k].y)
+                put_number(mut out, fine(q.x))
+                put_number(mut out, fine(q.y))
+                put(mut out, if k == 0 { " m" } else { " l" })
+            }
+            put(mut out, " f\nQ\n")
+            continue
+        }
         if m.label.len() > 0 {
             let text = m.label
             // the longer side runs along the line
