@@ -168,7 +168,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
         }
         // the certificate of an insured person
-        if (insured || subjects.1 && says_insurance) && (l.kind == PII_LICENSE && x.said(l.phrase).starts_with("cert") || l.kind == LABEL_OTHER && phrase_is_one_of(x.said(l.phrase), "contract no|carrier id|carrier id no|benefit id|benefits id|card id|card id no")) {
+        if (insured && l.kind == PII_LICENSE && x.said(l.phrase).starts_with("cert") || (insured || subjects.1 && says_insurance) && l.kind == LABEL_OTHER && phrase_is_one_of(x.said(l.phrase), "contract no|carrier id|carrier id no|benefit id|benefits id|card id|card id no")) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: LABEL_STRONG, phrase: l.phrase }
         }
         // the document of a traveler, and the license of a driver
@@ -181,6 +181,13 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         }
         if drives && !vins && l.kind == PII_LICENSE && phrase_is_one_of(text, "license no|licence no|lic no|license|licence|lic") {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_DRIVER, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // "born before January 2, 1962" is a rule of a form
+        if l.kind == PII_BIRTH && text == "born" {
+            let k = first_token(tokens, l.to)
+            if k < tokens.len() && tokens[k].from - l.to <= 2 && is_one_of(tokens[k].hash, "before after between") {
+                labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_STRONG, phrase: l.phrase }
+            }
         }
         // a vaccine is given on a day, and beside a surname it is the other name
         if surnames && l.kind == PII_DATE && text == "given" {
@@ -636,6 +643,17 @@ priv fn PiiSheet.past_giver(s: PiiSheet, at: u64, most: u64) -> u64 {
     0
 }
 
+/// Whether a number begins with the short form of a profession: MD90897, RN-430200.
+priv fn PiiSheet.is_profession(s: PiiSheet, from: u64, to: u64) -> bool {
+    let at = from
+    let h = HASH_START
+    while at < to && !is_digit(s.t.norm[at]) && s.t.norm[at] >= 'A' && s.t.norm[at] <= 'Z' {
+        h = mix(h, s.t.norm[at] + 32)
+        at += 1
+    }
+    at > from && is_one_of(h, "md do rn np pa lpn lvn pt ot dds dmd dvm rph lcsw lmft") && s.t.figures(at, to).len() >= 4
+}
+
 /// The end of a month and a year at a place, 0 for none.
 priv fn PiiText.month_year(t: PiiText, at: u64) -> u64 {
     let g = t.digits(at, SEP_SLASH)
@@ -673,6 +691,13 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
             }
             if strokes > 1 {
                 return .None
+            }
+        }
+        // "RN-430200" is the license of a nurse on whatever paper
+        if (h.kind == PII_PLATE || h.kind == PII_HEALTH_PLAN) && l.kind == h.kind {
+            let phrase = x.said(l.phrase)
+            if (phrase.starts_with("cert") || phrase.starts_with("lic")) && s.is_profession(h.from.to_u64(), h.to.to_u64()) {
+                return .Some(PiiHit { from: h.from, to: h.to, kind: PII_LICENSE, sure: h.sure, how: h.how, phrase: h.phrase })
             }
         }
         return .Some(h)
