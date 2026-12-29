@@ -268,6 +268,12 @@ The build takes some seconds and writes one file, `./pdfblood`. To have the comm
 
 Tests, benchmark and packaging: [development](docs/development.md).
 
+## Contributing
+
+A PDF that comes out wrong is the best thing you can send: [open an issue](https://github.com/ohernandezdev/pdfblood/issues/new/choose),
+but never with personal data in the file. For a change, `scripts/test.sh` builds and tests in a minute or two: [how it goes](CONTRIBUTING.md).
+[What is planned](https://github.com/ohernandezdev/pdfblood/issues/10), and [good first issues](https://github.com/ohernandezdev/pdfblood/labels/good%20first%20issue).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The notices of the data and libraries inside the binary are in
