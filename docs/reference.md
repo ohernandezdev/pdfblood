@@ -537,6 +537,9 @@ address beside them; and from lines and columns that hold nothing but names, whi
 A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`; but in a file with numbers or birth
 dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` asks for it.
 
+The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
+(`may be a part of a longer name`).
+
 A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
 
 **A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
@@ -590,6 +593,7 @@ what it leaves, and names the pages. A page without such a line can still have a
 | `keeps` | what the profile lets stand, such as the last four digits |
 | `same_as` | the find whose name this repeats |
 | `repeats` | nothing at this place speaks for it but that the same was found elsewhere |
+| `incomplete` | a name beside a word that may be a part of it, which nothing decides; `redact` names the page |
 | `unseen` | nobody sees it on the page |
 
 An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most.

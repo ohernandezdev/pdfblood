@@ -231,6 +231,13 @@ def halves() -> None:
     check("a head is no surname", page((40, 700, "QORL"), (160, 700, "FIRST NAME"), (40, 686, "88213"), (160, 686, "PATRICK")), ["name:PATRICK"])
     check("a street of an unknown kind", page((40, 700, "Lives 3272 Copperfield Trace,"), (40, 686, "Kenosha, WI 53159")), ["address:3272 Copperfield Trace, Kenosha, WI 53159"])
     check("a firm before its city", page((40, 700, "Invoice 12345 Acme Partners, Topeka, KS 66679"),), ["address:Topeka, KS 66679"])
+    row = lambda y, *cells: [(x, y, t) for x, t in zip((40, 230), cells)]
+    column = [r for i, n in enumerate(("Garcia Marquez, Maria Fernanda", "van der Berg Pieter", "Di Marco, Peggy A", "RAMON DE LA CRUZ", "Oppenheimer-Vandermeer, Theodore James", "Nikolai El-Amin MD")) for r in row(684 - 14 * i, n, "03/14/1962")]
+    check("whole names in a column", [v for v in page(*row(700, "Name", "DOB"), *column) if v.startswith("name")], ["name:Garcia Marquez, Maria Fernanda", "name:van der Berg Pieter", "name:Di Marco, Peggy A", "name:RAMON DE LA CRUZ", "name:Oppenheimer-Vandermeer, Theodore James", "name:Nikolai El-Amin MD"])
+    check("a surname with its particle later", page((40, 700, "Patient name: Pieter Van Houten"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Today Mr. Van Houten and the nurse talked.")), ["name:Pieter Van Houten", "birth_date:03/14/1962", "name:Van Houten"])
+    check("people in a list", page((40, 700, "Present: Theodore Halloran, Marisol Vandermeer, Mei Ng and Bram Saltzman"),), ["name:Theodore Halloran", "name:Marisol Vandermeer", "name:Mei Ng", "name:Bram Saltzman"])
+    loose = finds(save("loose.pdf", pages(lines((40, 700, "Patient name: Theodore Halloran"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen: Halloran Qendrimi today")))))["findings"]
+    check("a name that may go on", [(f["value"], f.get("incomplete", False)) for f in loose if f["type"] == "name"][-1:], [("Halloran", True)])
     check("a double surname", page((40, 700, "Patient name: NOURA HARBI"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen with ABDULAZIZ AL-HARBI today")), ["name:NOURA HARBI", "birth_date:03/14/1962", "name:ABDULAZIZ AL-HARBI"])
 
 
