@@ -664,6 +664,22 @@ def strict() -> None:
     check("redact takes the same", (r.returncode, [w for w in ("6601482", "Zedwick", "Vandermeer", "1,204.50", "Department", "Tray") if w in text]), (0, ["1,204.50", "Department", "Tray"]))
 
 
+def speakers() -> None:
+    """Names that the form of a line tells: in chats and transcripts, in rosters, over the lines of a passport, and behind numbered labels."""
+    def page(name: str, *rows):
+        return [v for v in brief(finds(save(f"{name}.pdf", pages(lines(*((30, 740 - 14 * i, t) for i, t in enumerate(rows))))))) if v.startswith(("name:", "minor:"))]
+    chat = page("chat", "[11/02/26, 10:19:38] Quillon Vexmoor: hi, this is quillon vexmoor", "[11/02/26, 11:11:20] Brisa: hello", "[11/02/26, 12:50:34] Quillon Vexmoor: yes", "[11/02/26, 13:17:23] Ottavian Zedwick: fine")
+    check("who speaks in a chat", [chat.count(f"name:{n}") for n in ("Quillon Vexmoor", "Brisa", "Ottavian Zedwick")], [2, 1, 1])
+    check("with a dash behind the time", page("chat2", "11/02/26, 10:19 AM - Quillon Vexmoor: hi", "11/02/26, 10:20 AM - Brisa: hello", "11/02/26, 10:22 AM - Quillon Vexmoor: yes"), ["name:Quillon Vexmoor", "name:Brisa", "name:Quillon Vexmoor"])
+    check("what a system says at a time", page("log", "11/02/26, 10:19:01 Warning: disk full", "11/02/26, 10:20:01 Notice: disk empty", "11/02/26, 10:21:01 System Error: disk gone", "11/02/26, 10:22:01 Backup Complete: yes"), [])
+    check("a hearing", [v for v in page("hearing", "THE WITNESS: I did.", "THE COURT: Sustained.", "Q. Did you?", "A. Yes.", "THE WITNESS: No.", "THE COURT: Go on.", "THE WITNESS: No.", "THE COURT: Good.") if "WITNESS" in v or "COURT" in v], [])
+    check("minutes", page("minutes", "Mary Johnson: I move to adjourn.", "Robert Davis: Second.", "Mary Johnson: All in favor.", "Mary Johnson: Done.").count("name:Mary Johnson"), 3)
+    check("a roster in two lines", page("roster", "Resident Room", "VEXMOOR 12A", "Quillon DOB 03/14/1961", "TALMOOR 12B", "Brisa DOB 09/02/1970"), ["name:VEXMOOR", "name:Quillon", "name:TALMOOR", "name:Brisa"])
+    check("the bearer of a passport", page("bearer", "Surname", "VEXMOOR", "P<USAVEXMOOR<<QUILLON<ANSELM<<<<<<<<<<<<<<<<", "Given names", "X448129007USA6103144M3101015<<<<<<<<<<<<<<04", "QUILLON ANSELM"), ["name:VEXMOOR", "name:QUILLON ANSELM"])
+    for label in ("Parent/Guardian 2", "Patient 2", "Witness #3", "Emergency contact 2"):
+        check(f"{label} and a name", brief(finds(save("second.pdf", pages(lines((30, 740, label), (200, 740, "Ottavian Zedwick"), (30, 700, "The rest of the page is plain."))))))[:1], ["name:Ottavian Zedwick"])
+
+
 def nothing_lost() -> None:
     """On every page that these tests made and that has three finds of a person: each day and each number of five figures and more
     stands in the list with --sure low."""
@@ -720,7 +736,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, speakers, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

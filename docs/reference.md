@@ -550,6 +550,8 @@ take that person's place: it misses things, and takes some for what they are not
   `Record locator` or `Booking ref.` on any page about people. Elsewhere such a number is a guess or left out.
 - *Birth dates that nothing announces*: a day right after a name in line after line, where the years lie at least 15 apart and at least half are those of grown people, unless the page speaks of seniority or service; the days after the names of children under a label for them; and a day at least 12 years before the paper right beside a Social Security number.
 - *Other forms of names*: `Roe, Jane, Ann` under a head for the last, first and middle name, `ROE/JANE` on a paper about flights, a second name in brackets or after `fmly`, `fka` or `nee`, and `ROE,BOY` for a child without a name yet.
+- *Names that the form of a line tells*: whoever speaks, before a colon and behind a day or a time in line after line (`[11/02/26, 10:19] Quillon Vexmoor: hi`), or a first name and surname of the census before a colon in three lines; a surname in capitals over a first name before a birth date; the words of the lines at the foot of a passport elsewhere on its page.
+  A number behind a label for a person changes nothing (`Parent/Guardian 2`).
 - *Short signs before a number*: `S/N`, a state with `DL` (`NVDL 5671928938`), a word for a vehicle with a state (`VEH NV 745-DGE`).
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
