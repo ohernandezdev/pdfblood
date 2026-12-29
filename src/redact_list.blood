@@ -1,0 +1,279 @@
+// Lists of names as programs export them: `Roe, Jane`, `Roe<tab>Jane`, `12. Dr. Jane Roe, MD`. Whoever gives such a line wants the person gone, in
+// whatever order a page has the name.
+namespace pdfblood
+
+/// What a line of a list says beside its own words: other forms to look for, and how it was understood.
+pub struct ListedText {
+    /// The name as a page has it, without titles, degrees and numbers in front; empty when the line is no name in parts.
+    natural: str = ""
+    /// The same with the surname first.
+    turned: Vec<str> = []
+    /// Numbers beside it that are long enough to be somebody's, each to be looked for by itself.
+    numbers: Vec<str> = []
+    surname: str = ""
+    /// The surname stands first in it.
+    reversed: bool = false
+    /// Something was left out: a title, a degree, a number in front.
+    trimmed: bool = false
+    /// It has parts that are neither: they are looked for only as the line has them, all in a row.
+    rest: bool = false
+    /// It is the heading of a column.
+    heading: bool = false
+}
+
+const LIST_TITLES: str = "mr mrs ms miss mx dr prof professor judge justice hon honorable rev reverend fr sister capt captain sgt lt officer sir madam attorney herr frau señor sr señora sra srta don doña dña monsieur mme mlle med"
+const LIST_DEGREES: str = "md do phd rn np pa dds dmd dvm od dpm lpn lcsw esq esquire cpa jd mba msw bsn msn facs faap jr sr ii iii iv"
+const LIST_HEADINGS: str = "name names last first middle surname family given full person patient client nombre nombres apellido apellidos nachname vorname nom prénom prenom cognome title no nr id ssn dob"
+
+/// A word in small letters without its dots.
+priv fn plain_word(word: str) -> str {
+    let out: str = ""
+    for c in std.text.lower(word).chars() {
+        let v: u32 = c
+        if v != '.' {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+priv fn is_in_list(word: str, list: str) -> bool {
+    let plain = plain_word(word)
+    if plain.len() == 0 {
+        return false
+    }
+    for one in list.split(" ") {
+        if one == plain {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a word is written in capitals, or with dots between them, as degrees are.
+priv fn is_capitals(word: str) -> bool {
+    std.text.lower(word) != word && std.text.upper(word) == word
+}
+
+/// The words of a part, without quotes around it.
+priv fn name_words(part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let plain: str = ""
+    for c in part.chars() {
+        let v: u32 = c
+        if v == '"' || v == 0x201c || v == 0x201d || v == 0x201e || v == 0xab || v == 0xbb || v == 0xa0 || v == 0x202f {
+            plain.push(" ")
+        } else {
+            plain.push_char(c)
+        }
+    }
+    for w in plain.split(" ") {
+        if w.trim().len() > 0 {
+            out.push(w.trim().clone())
+        }
+    }
+    out
+}
+
+priv fn figures_in(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) {
+        n += if is_digit(b) { 1 } else { 0 }
+    }
+    n
+}
+
+/// Whether words can be those of a name: letters, and the signs that stand in names.
+priv fn are_name_words(words: Vec<str>) -> bool {
+    if words.len() == 0 || words.len() > 5 {
+        return false
+    }
+    let letters: u64 = 0
+    for w in words {
+        for c in w.chars() {
+            let v: u32 = c
+            if v >= '0' && v <= '9' || v < 128 && !(v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z' || v == '.' || v == '\'' || v == '-' || v == '`') {
+                return false
+            }
+            letters += if v == '.' || v == '\'' || v == '-' { 0 } else { 1 }
+        }
+    }
+    letters >= 2
+}
+
+/// Whether all words of a part are degrees or endings such as `Jr.`; by itself behind a comma nothing else is written so.
+priv fn is_degree_part(words: Vec<str>) -> bool {
+    for w in words {
+        if !is_in_list(w, LIST_DEGREES) {
+            return false
+        }
+    }
+    words.len() > 0
+}
+
+priv fn one_name(words: Vec<str>) -> str {
+    let out: str = ""
+    for w in words {
+        out.push(if out.len() > 0 { " " } else { "" })
+        out.push(w)
+    }
+    out
+}
+
+/// Takes titles before a name and degrees behind it off, as long as two words are left, or `least` of them.
+priv fn without_titles(mut words: Vec<str>, least: u64) -> bool {
+    let any = false
+    while words.len() > least && is_in_list(words[0], LIST_TITLES) {
+        let rest: Vec<str> = []
+        for k in 1..words.len() {
+            rest.push(words[k].clone())
+        }
+        words = rest
+        any = true
+    }
+    while words.len() > least && is_in_list(words[words.len() - 1], LIST_DEGREES) && is_capitals(words[words.len() - 1]) && !is_capitals(words[0]) || words.len() > least && is_in_list(words[words.len() - 1], "jr sr") {
+        words.truncate(words.len() - 1)
+        any = true
+    }
+    any
+}
+
+/// The number or the sign that counts a line, as `12.`, `12)`, `-` or `12` before a tab.
+priv fn without_counter(line: str) -> Option<str> {
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < bytes.len() && is_digit(bytes[i]) {
+        i += 1
+    }
+    let from = i
+    if i > 0 && i <= 5 && i < bytes.len() && (bytes[i] == '.' || bytes[i] == ')' || bytes[i] == '\t' || bytes[i] == ';' || bytes[i] == ',' || bytes[i] == ' ' || bytes[i] == ':') {
+        from = i + 1
+    } else if i == 0 && line.starts_with("•") {
+        from = 3
+    } else if i == 0 && (line.starts_with("–") || line.starts_with("—")) {
+        from = 3
+    } else if i == 0 && bytes.len() > 2 && (bytes[0] == '-' || bytes[0] == '*') && (bytes[1] == ' ' || bytes[1] == '\t') {
+        from = 1
+    } else {
+        return .None
+    }
+    let rest = std.text.from_utf8_lossy(bytes[from..]).trim().clone()
+    if rest.len() > 0 { .Some(rest) } else { .None }
+}
+
+/// Reads one line. `listed` says that it comes from a file, where the first lines can be headings.
+@inline(never)
+pub fn listed_text(given: str, listed: bool) -> ListedText {
+    let out = ListedText {}
+    let line = given.clone()
+    if without_counter(given) is .Some(rest) {
+        // what is left has to be a name in letters, or it was the beginning of a number
+        let parts = parts_of_line(rest)
+        if parts.len() > 0 && are_name_words(name_words(parts[0])) {
+            line = rest
+            out.trimmed = true
+        }
+    }
+    let names: Vec<Vec<str>> = []
+    let parts = parts_of_line(line)
+    let headings: u64 = 0
+    for part in parts {
+        let words = name_words(part)
+        if words.len() == 0 {
+            continue
+        }
+        let all = for w in words {
+            if !is_in_list(w, LIST_HEADINGS) {
+                break false
+            }
+        } else {
+            true
+        }
+        headings += if all { 1 } else { 0 }
+        if names.len() > 0 && is_degree_part(words) || names.len() == 0 && parts.len() > 1 && words.len() == 1 && is_in_list(words[0], LIST_TITLES) {
+            out.trimmed = true
+        } else if are_name_words(words) {
+            names.push(words)
+        } else if figures_in(part) >= 6 {
+            out.numbers.push(part.trim().clone())
+        } else {
+            out.rest = true
+        }
+    }
+    if listed && headings > 0 && headings == parts.len() {
+        out.heading = true
+        return out
+    }
+    if names.len() == 0 {
+        return ListedText {}
+    }
+    if parts.len() == 1 {
+        out.numbers.clear()
+    }
+    if names.len() == 1 {
+        // `Dr. Jane Roe, MD`
+        let words = names[0].clone()
+        out.trimmed = without_titles(mut words, 2) || out.trimmed
+        if words.len() < 2 {
+            // one word is no more than was given, but for the numbers beside it
+            return if out.numbers.len() > 0 { out } else { ListedText {} }
+        }
+        out.surname = words[words.len() - 1].clone()
+        out.natural = if out.trimmed || out.numbers.len() > 0 || out.rest { one_name(words) } else { "" }
+        if words.len() <= 5 {
+            // the last word first, and the first one last: `Roe Jane`, `de la Cruz Ana`
+            let one: Vec<str> = [words[words.len() - 1].clone()]
+            let other: Vec<str> = []
+            for k in 0..words.len() - 1 {
+                one.push(words[k].clone())
+                other.push(words[k + 1].clone())
+            }
+            other.push(words[0].clone())
+            out.turned.push(one_name(one))
+            if words.len() > 2 {
+                out.turned.push(one_name(other))
+            }
+        }
+        return out
+    }
+    // `Roe, Jane`: what stands behind the second part is no name
+    out.rest = out.rest || names.len() > 2
+    let last = names[0].clone()
+    let first = names[1].clone()
+    out.trimmed = without_titles(mut last, 1) || out.trimmed
+    out.trimmed = without_titles(mut first, 1) || out.trimmed
+    out.surname = one_name(last)
+    out.reversed = true
+    let whole = first.clone()
+    for w in last {
+        whole.push(w.clone())
+    }
+    out.natural = one_name(whole)
+    let back = last.clone()
+    for w in first {
+        back.push(w.clone())
+    }
+    out.turned.push(one_name(back))
+    out
+}
+
+/// The parts of a line between commas, tabs or semicolons.
+priv fn parts_of_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let one: str = ""
+    for c in line.chars() {
+        let v: u32 = c
+        if v == ',' || v == ';' || v == 9 || v == 0x3001 || v == 0xff0c {
+            if one.trim().len() > 0 {
+                out.push(one.clone())
+            }
+            one = ""
+        } else {
+            one.push_char(c)
+        }
+    }
+    if one.trim().len() > 0 {
+        out.push(one)
+    }
+    out
+}

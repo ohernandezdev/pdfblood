@@ -662,7 +662,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 
 | | |
 |---|---|
-| `--text-file FILE` | texts to remove, one on each line |
+| `--text-file FILE` | texts to remove, one on each line, in UTF-8 or UTF-16. Lists with the surname first are understood, see below |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
@@ -680,6 +680,9 @@ whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are coun
 Letters that look like others, such as a Cyrillic `а`, count as those. In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
 `Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
 Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
+
+**Lists of names.** `Roe, Jane`, also with a tab or a semicolon between the parts, is Jane Roe, and both orders are looked for. Titles, degrees and numbers in front are left off (`12. Dr. Jane Roe, MD`), and a number of six figures or more beside a name is looked for by
+itself. A first line such as `Last Name, First Name` is a heading. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said first.
 
 **What was personal once is personal everywhere.** With `--profile` and `--types`, a value that was found in one place, such as a number behind its label, goes from every other place too, where nothing says what it is.
 How many places that were is said. Some values can be innocent elsewhere: a birth date that is also the date of a letter, or a surname that is also a word. These stay, and standard error says how many there are, on which pages, and that

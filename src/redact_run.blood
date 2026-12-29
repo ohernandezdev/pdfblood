@@ -105,8 +105,14 @@ priv fn read_whole(path: std.path.OsPath) -> Vec<u8> needs { std.sys.Fs, std.sys
 priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut r: RedactOutcome) needs { std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     let what = o.redact
     let query = what.query.clone()
+    let typed = query.texts.len()
     if query.text_file.len() > 0 {
         query.add_lines(read_whole(query.text_file)?.view_of())?
+    }
+    let listed: Vec<ListedText> = []
+    for k in 0..query.texts.len() {
+        // headings stand at the top
+        listed.push(listed_text(query.texts[k], k >= typed && k < typed + 2))
     }
     let given: Option<GivenFindings> = .None
     if what.from.len() > 0 {
@@ -151,6 +157,9 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     // the place in the list as it was given
     let numbers: Vec<u64> = []
     for k in 0..query.texts.len() {
+        if listed[k].heading {
+            continue
+        }
         let text = query.texts[k]
         let before = wanted.texts.len()
         if !wanted.add(std.bytes.of_str(text).view_of(), word, query.keep_last ?? 0) {
@@ -163,43 +172,50 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         }
     }
     // `Roe, Jane` is Jane Roe in every list of names; found so, it counts for the text that was given
-    let turned: Vec<u64> = []
+    let turned: Vec<(u64, u64)> = []
     let given_texts = wanted.texts.len()
     for k in 0..given_texts {
-        if last_first(query.texts[numbers[k]]) is .Some(other) {
-            let before = wanted.texts.len()
-            let bytes = std.bytes.of_str(other)
-            let _ = wanted.add(bytes.view_of(), word, query.keep_last ?? 0)
-            let known = same.texts.len()
-            let _ = same.add(bytes.view_of(), word, 0)
-            if same.texts.len() > known {
-                same.texts[known].turned = true
+        let l = listed[numbers[k]]
+        let forms: Vec<(str, bool)> = []
+        if l.natural.len() > 0 {
+            forms.push((l.natural.clone(), false))
+        }
+        for t in l.numbers {
+            forms.push((t.clone(), false))
+        }
+        for t in l.turned {
+            forms.push((t.clone(), true))
+        }
+        for f in forms {
+            let bytes = std.bytes.of_str(f.0)
+            if wanted.place_of(f.0) is .Some(known) {
+                // the given text itself, which has the surname first, or another one of the list
+                if f.1 && l.reversed && known == k {
+                    wanted.texts[known].turned = true
+                    same.texts[same.place_of(f.0) ?? 0].turned = true
+                } else if known != k {
+                    turned.push((k, known))
+                }
+                continue
             }
-            if wanted.texts.len() > before {
-                wanted.texts[before].turned = true
-                turned.push(k)
-                removed.push(other)
+            let (new, other) = (wanted.texts.len(), same.texts.len())
+            let _ = wanted.add(bytes.view_of(), word, query.keep_last ?? 0)
+            let _ = same.add(bytes.view_of(), word, 0)
+            if same.texts.len() > other {
+                same.texts[other].turned = f.1
+            }
+            if wanted.texts.len() > new {
+                wanted.texts[new].turned = f.1
+                turned.push((k, new))
+                removed.push(f.0.clone())
             }
         }
     }
     if what.everywhere {
         // a surname alone, and longer words with it
         for k in 0..given_texts {
-            let words: Vec<str> = []
-            for part in query.texts[numbers[k]].split(" ") {
-                if part.trim().len() > 0 {
-                    words.push(part.trim().clone())
-                }
-            }
-            let figures = for b in std.bytes.of_str(query.texts[numbers[k]]) {
-                if is_digit(b) {
-                    break true
-                }
-            } else {
-                false
-            }
-            if words.len() >= 2 && words.len() <= 4 && !figures && words[words.len() - 1].char_count() >= 3 {
-                let last = words[words.len() - 1].clone()
+            let last = listed[numbers[k]].surname.clone()
+            if last.char_count() >= 3 {
                 let bytes = std.bytes.of_str(last)
                 if wanted.add(bytes.view_of(), word, 0) {
                     let _ = same.add(bytes.view_of(), word, 0)
@@ -401,9 +417,11 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     if unsure > 0 && what.personal {
         r.tell_count("note", "", unsure, "less sure find was", "less sure finds were", " left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
     }
-    for k in 0..turned.len() {
-        spread[turned[k]] = spread[turned[k]] || spread[given_texts + k] || given_texts + k < maker.hits.len() && maker.hits[given_texts + k] > 0
+    for one in turned {
+        let (k, other) = one
+        spread[k] = spread[k] || spread[other] || other < maker.hits.len() && maker.hits[other] > 0
     }
+    r.tell_list(maker, listed, numbers, spread)
     for text in notes {
         r.tell("note", "", text)
     }
@@ -431,29 +449,45 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
 }
 
-/// `Jane Roe` as `Roe Jane`, `Ana de la Cruz` as `Cruz Ana de la`; none for one word, for more than four, and for what has figures.
+/// Says how the lines of a list were read, and before all else when most of them were not found: then the list may be of another file, or was
+/// not understood.
 @inline(never)
-priv fn last_first(text: str) -> Option<str> {
-    let words: Vec<str> = []
-    for part in text.split(" ") {
-        if part.len() > 0 {
-            words.push(part.clone())
+priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<ListedText>, numbers: Vec<u64>, spread: Vec<bool>) {
+    let found: u64 = 0
+    for i in 0..numbers.len() {
+        found += if i < m.hits.len() && m.hits[i] > 0 || spread[i] { 1 } else { 0 }
+    }
+    let texts = numbers.len()
+    if texts >= 3 && found > 0 && 2 * found < texts {
+        r.tell("warning", "", "only $found of the $texts texts to remove ${if found == 1 { "was" } else { "were" }} found in the file: see whether the list is of this file and has one text on each line")
+    }
+    let reversed: u64 = 0
+    let trimmed: u64 = 0
+    let headings: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for k in 0..listed.len() {
+        let l = listed[k]
+        if l.heading {
+            headings.push(k)
+        }
+        reversed += if l.reversed { 1 } else { 0 }
+        trimmed += if l.trimmed { 1 } else { 0 }
+        if l.rest {
+            rest.push(k)
         }
     }
-    if words.len() < 2 || words.len() > 4 {
-        return .None
+    if headings.len() > 0 {
+        r.tell("note", "", "number ${numbers_text(headings)} of the texts is the heading of a list and was not looked for")
     }
-    for b in std.bytes.of_str(text) {
-        if is_digit(b) || b == ',' {
-            return .None
-        }
+    if reversed > 0 {
+        r.tell_count("note", "", reversed, "text was", "texts were", " read as a name with the surname first, and looked for in both orders")
     }
-    let out = words[words.len() - 1].clone()
-    for k in 0..words.len() - 1 {
-        out.push(" ")
-        out.push(words[k])
+    if trimmed > 0 {
+        r.tell_count("note", "", trimmed, "text was", "texts were", " looked for without the title, the degree or the number in front too")
     }
-    .Some(out)
+    if rest.len() > 0 {
+        r.tell("warning", "", "of the texts number ${numbers_text(rest)} has more than a name: its other parts were not looked for by themselves; give each a line of its own if it has to go")
+    }
 }
 
 @inline(never)

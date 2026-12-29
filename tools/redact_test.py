@@ -910,6 +910,33 @@ def test_drawn_letters():
     check("drawn letters: none under it", twins[0] == twins[1])
 
 
+def test_lists():
+    """Lists as programs export them: the surname first, titles, degrees, counters, tabs, quotes, headings, old ends of lines."""
+    page_doc(f"BT /H 12 Tf 72 700 Td (Patient {A[0]} came, and {B[0]} went.) Tj 0 -20 Td (Doe, John Q.) Tj 200 0 Td (Ana de la Cruz) Tj -200 -20 Td (Report of {A[1]}, for the First Name of all) Tj ET").write("list.pdf")
+    clean = lambda t: " ".join(run("text", t).stdout.decode().split())
+    (first, last), (one, two) = A[0].split(), B[0].split()
+    for name, data, gone in (
+        ("surname first", f"{last}, {first}\n{two}, {one}\n", (first, last, one, two)), ("tabs", f"{last}\t{first}\n{one}\t{two}\n", (first, last, one, two)), ("carriage returns", f"{last}, {first}\r{two}, {one}\r", (first, last, one, two)),
+        ("titles and degrees", f"Mr. {first} {last}, MD\nDr. {two}, {one}, PhD\n", (first, last, one, two)), ("counters", f"1. {last}, {first}\n12) {one} {two}\n", (first, last, one, two)), ("quotes", f'"{last}","{first}"\n"{two}, {one}"\n', (first, last, one, two)),
+        ("a heading", f"Last Name,First Name\n{last},{first}\n", (first, last)), ("a number beside it", f"{last},{first},{A[1]}\n", (first, last, A[1])), ("names of several words", "de la Cruz, Ana\nJohn Q. Doe\n", ("Cruz", "Doe")), ("without a comma", "de la Cruz Ana\n", ("Cruz",)),
+        ("an ending", f"{last} Jr., {first}\n", (first, last)), ("a full list", "\n".join(f"Nobody{chr(97 + i)}, Some" for i in range(9)) + f"\n{last}, {first}\n", (first, last)),
+    ):
+        (WORK / "list.txt").write_bytes(data.encode())
+        r = redact(f"lists: {name}", "list.pdf", "list.out.pdf", "--text-file", "list.txt")
+        left = clean("list.out.pdf")
+        check(f"lists: {name}", not any(g in left for g in gone), (left, r.stderr))
+        check(f"lists: {name}, the rest", "First Name of all" in left and "Report of" in left, left)
+        check(f"lists: {name}, no value is said", not any(g.encode() in r.stderr for g in gone), r.stderr)
+        if name == "a full list":
+            check("lists: most of it is not there", r.stderr.startswith(b"pdfblood: warning: only 1 of the 10 texts to remove was found"), r.stderr)
+        if name == "surname first":
+            check("lists: how it was read", b"2 texts were read as a name with the surname first" in r.stderr and b"nowhere" not in r.stderr, r.stderr)
+    # with --everywhere the surname goes from where it stands alone, and the first name does not
+    page_doc(f"BT /H 12 Tf 72 700 Td (Then {first} {last} came. Mr. {last} sat. {first} Smith stood.) Tj ET").write("list.pdf")
+    redact("lists: everywhere", "list.pdf", "list.out.pdf", "--text", f"{last}, {first}", "--everywhere")
+    check("lists: everywhere", last not in clean("list.out.pdf") and f"{first} Smith" in clean("list.out.pdf"), clean("list.out.pdf"))
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 
