@@ -101,8 +101,21 @@ priv fn real_table(t: Table) -> bool {
             rows += 1
         }
     }
+    // a form to fill in has names over its columns and beside its rows, and little else
+    let named: u64 = 0
+    for c in 0..t.cols {
+        if t.cells[c].present && t.cells[c].len > 0 {
+            named += 1
+        }
+    }
+    if t.cols >= 3 && t.rows >= 3 && named + 1 >= t.cols && longest <= 200 && filled + 2 >= t.rows + t.cols {
+        return true
+    }
     // a frame around paragraphs is layout, not a table
-    columns >= 2 && rows >= 2 && !(longest > 600 && filled < 8) && filled * 5 >= t.rows * t.cols
+    if t.sure && t.cols == 1 {
+        return rows >= 4
+    }
+    columns >= 2 && rows >= 2 && (t.sure || !(longest > 600 && filled < 8)) && filled * 5 >= t.rows * t.cols
 }
 
 /// The bytes that say something: no blanks, and no dots that lead the eye to the next column, which a
@@ -472,6 +485,20 @@ priv fn flowing_rows(found: Tables, k: u64, c: u64) -> Option<(u64, u64)> {
     .None
 }
 
+/// Whether every one of these rows has a label of its own: lists of words in cells, not a text cut into lines.
+priv fn names_rows(t: Table, run: (u64, u64)) -> bool {
+    // an abstract beside the particulars of an article is longer than that
+    if run.1 - run.0 > 10 {
+        return false
+    }
+    for r in run.0..run.1 {
+        if t.cells[r * t.cols].len == 0 {
+            return false
+        }
+    }
+    true
+}
+
 /// Whether the last cell of a column is a line of text that goes on right under the table.
 priv fn runs_on_below(found: Tables, k: u64, c: u64, words: WordList) -> bool {
     let rows = found.tables[k].rows
@@ -519,9 +546,9 @@ priv fn part_from_prose(page: PageContent, o: Options, words: WordList, mut foun
         let box = found.tables[k].box
         let flows: Vec<(u64, u64, u64)> = []
         for c in 0..cols {
-            if flowing_rows(found, k, c) is .Some(run) {
+            if flowing_rows(found, k, c) is .Some(run) && !(found.tables[k].sure && c > 0 && names_rows(found.tables[k], run)) {
                 flows.push((c, run.0, run.1))
-            } else if runs_on_below(found, k, c, words) {
+            } else if !found.tables[k].sure && runs_on_below(found, k, c, words) {
                 flows.push((c, 0, found.tables[k].rows))
             }
         }
@@ -951,7 +978,7 @@ priv fn across_layer(mut page: PageContent, known: Option<WordList>, fonts: Font
         } else {
             false
         }
-        if nested || is_layout_grid(found, k, edges) {
+        if nested || !found.tables[k].sure && is_layout_grid(found, k, edges) {
             continue
         }
         if holds_words(found, k, words, mut missing) {
