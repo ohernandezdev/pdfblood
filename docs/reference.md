@@ -461,10 +461,11 @@ take that person's place: it misses things, and takes some for what they are not
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
 `Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address or a telephone number, and words like the e-mail
-address beside them; and from lines and columns that hold nothing but names, which lists of the most usual first names and surnames of the US census of 1990 help to tell. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
+address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
 A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`.
 
-**A name that stands only in a sentence is not found**, as in "my neighbour Jane Roe called". With `--sure low` it is a guess where its first name is a usual one. Whoever knows the names, a person or an agent that has read the file, gives
+**A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
+a person one of the two is enough. `my neighbour Hiroshi, who called` and names that the lists do not have are missed. Whoever knows the names, a person or an agent that has read the file, gives
 them, one on each line, and they are found everywhere, in all the forms above:
 
 ```sh
@@ -509,9 +510,19 @@ dictionary and XMP; alternate text and ActualText; links and scripts; attached f
 The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`
 and `unread` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
 
-**How well it works.** On 200 made documents with 8,760 invented values in tables, forms, sentences and boxes, whose random part was not looked at before, 99.3 % were found under their type: those with a check digit
-at 98.6 % or more, names after a label at 95.3 %, the others at 97 % or more. The labels and layouts were made by the author of the rules, so other documents will do worse. In 4,756 pages of public documents one number with a check digit was
-false, and about one name in 80 pages (counted by eye). `tools/pii_make.py` makes such documents and counts.
+**How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
+who wrote the rules has seen them; only their totals were looked at while the rules were made. Found whole and under their type:
+
+| | |
+|---|---|
+| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
+| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
+| dates 95 %, licences 95 %, names 94 %, devices 94 %, VIN 93 %, addresses 92 %, e-mail 90 %, birth dates 88 % (the rest of them as another date) | |
+| ages over 89: 75 %, visa numbers 75 %, passport numbers 65 %, numbers of health plans 50 %, minors 42 % (half of the others as a name), driver's licences 20 % | weak: whether they are found depends on the paper |
+| all | 90 % |
+
+Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers: look at the pages yourself. In 4,756 pages of public documents no number with
+a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## merge, split, rotate, pages
 

@@ -186,6 +186,15 @@ def tables() -> None:
           (40, 600, "Glucose 95.8 mg/dL 70-99"), (40, 580, "Figure 6P-13. Temporary Road"), (40, 560, "Hurricane Idalia hit Puerto Rico and Sebastian Inlet, FL")]), [])
 
 
+def sentences() -> None:
+    """Names in sentences: both words known to be names and nothing else, and what is a street, a firm or a place."""
+    def page(*rows):
+        return brief(finds(save("prose.pdf", pages(lines(*((40, 700 - 20 * i, t) for i, t in enumerate(rows)))))))
+    check("known names", page("We met Theodore Vandermeer at noon, and later Jennifer Halloran, MD, came too."), ["name:Theodore Vandermeer", "name:Jennifer Halloran, MD"])
+    check("a line of capitals", page("TRANSFER TO JENNIFER HALLORAN CONFIRMATION 88213"), ["name:JENNIFER HALLORAN"])
+    check("streets, firms, places", page("The Jennifer Halloran Foundation and Halloran Pharmaceuticals moved to Theodore Halloran Boulevard.", "Virginia Beach and Santa Monica were in the way of the storm."), [])
+
+
 def again() -> None:
     """What was found with a label stands elsewhere without one: a birth date in another spelling, an address, a telephone number."""
     path = save("again.pdf", pages(lines((30, 750, "Patient name: Marisol Vandermeer"), (30, 730, "Date of birth: 04/07/1981"), (30, 710, "Admitted: 05/02/2024"), (30, 690, "Phone: (217) 555-0134"), (30, 670, "Address: 4100 Orchard Park Road")),
@@ -253,7 +262,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, sentences, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")
