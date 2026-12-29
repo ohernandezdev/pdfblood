@@ -247,6 +247,13 @@ def columns() -> None:
     for head in ("Child 1", "Kids", "First"):
         found = table(head, children, "Last name", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "DOB", young)[2]["findings"]
         check(f"first names of children under {head}", sorted(f["value"] for f in found if f["type"] == "minor" and f["value"] in children), sorted(children))
+    # an export: heads without blanks, days of eight figures, and a table without any head
+    got = table("DRVLICNBR", codes, "LNAME", ["Vandermeer", "Okonkwo", "Brinkley", "Haverford"], "BIRTHDT", ["03141962", "11021975", "07301988", "01191951"])[2]
+    check("heads without blanks", [v for v in brief(got) if v[:4] in ("driv", "birt")], [f"{k}:{v}" for pair in zip(codes, ("03141962", "11021975", "07301988", "01191951")) for k, v in zip(("driver_license", "birth_date"), pair)])
+    check("packed days under no known head", [v for v in brief(table("Zzyx", ["03141962", "11021975", "07301988", "01191951"], third="Qorl", days=["open"] * 4)[2]) if v.startswith(("birth", "id"))], ["birth_date:03141962", "birth_date:11021975", "birth_date:07301988", "birth_date:01191951"])
+    bare = [("Imogen", "Thornhill", "ithornhill@mail.example", "+12082414282", "UH796896U"), ("Khalil", "Bishop", "kbishop@mail.example", "+12088282943", "BY503923N"), ("Greta", "Underhill", "gunderhill@mail.example", "+17025550188", "X0581055"), ("Theodore", "Halloran", "thalloran@mail.example", "+17023782105", "K3871877")]
+    found = brief(finds(save("bare.pdf", pages(lines(*[(x, 700 - 14 * i, v) for i, row in enumerate(bare) for x, v in zip((40, 120, 200, 340, 450), row)])))))
+    check("a table without heads", sorted(found), sorted(f"{k}:{v}" for row in bare for k, v in zip(("name", "name", "email", "phone", "id"), row)))
     found = brief(finds(save("docs.pdf", pages(lines((40, 720, "1.VANDERMEER/BRAM MR"), (40, 710, "2.VANDERMEER/GRETA MISS(CHD/16MAR19)"), (40, 700, "23 SSR DOCS DL HK1/P/PHL/P7944144R/PHL/13APR87/M/11APR30/VANDERMEER/BRAM/P1"), (40, 684, "24 SSR DOCO DL HK1//V/49574265/MANILA/10MAY22/USA/P1"))))))
     check("travel papers as airlines print them", found, ["name:VANDERMEER/BRAM", "minor:VANDERMEER/GRETA", "birth_date:16MAR19", "passport:P7944144R", "birth_date:13APR87", "name:VANDERMEER/BRAM", "visa:49574265"])
     found = finds(save("second.pdf", pages(lines((40, 700, "Patient"), (220, 700, "Subscriber ID / Grp"), (40, 684, "Vandermeer, Marisol"), (220, 684, "8274-27640-7 / 0069331")))))["findings"]

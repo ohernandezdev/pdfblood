@@ -30,7 +30,7 @@ const LABEL_ROWS: [(u8, u8, str); 57] = [
     (7, 2, "iban|international bank account"),
     (8, 2, "hicn or mcr no|mcr no|hicn mbi|health insurance claim no hicn|health insurance claim no|medicare|medicare no|mbi|medicare beneficiary|medicare beneficiary identifier|medicare id|medicare claim|medicare health insurance claim|hicn|hic no|medicare health insurance"),
     (9, 2, "mcaid|mcaid id|mcaid no|recipient id|recipient id no|medicaid recipient id|cin no|medicaid|medicaid no|medicaid id|medi cal|medi cal id|medicaid recipient|medicaid beneficiary|medical assistance id|medical assistance no"),
-    (10, 2, "member policy no|health coverage policy no|group or policy no|insured group or policy no|policy or group no|policy group no|id no dod no|insureds unique id|health plan policy no|cert sfx|certificate suffix|contract no suffix|subscriber no suffix|insurance member no|insurance member id|insurance subscriber no|insurance subscriber id|insurance group no|medical plan no|plan member id|coverage id|health insurance no|health insurance id|health plan member no|primary insurance id|secondary insurance id|insurance policy no|policy holder id|cardholder id|rx id|rxid|enrollment id|medical card no|recipient plan id|insurance card no|subscribers no|hic|member id|member no|member identification|subscriber id|subscriber no|subscriber identification|health plan id|health plan no|health plan beneficiary|plan id|insurance id|insurance no|insurance policy|insurance member id|insureds id|insureds id no|insured id|insurance identification|group no|group id|grp no|rx grp|rxgrp|rx group|beneficiary no|beneficiary id|enrollee id|enrollee no|policy id|policyholder id|certificate of coverage|identification no|insureds policy group|insureds policy|hmo id|payer id"),
+    (10, 2, "member policy no|health coverage policy no|group or policy no|insured group or policy no|policy or group no|policy group no|id no dod no|insureds unique id|health plan policy no|cert sfx|certificate suffix|contract no suffix|subscriber no suffix|insurance member no|insurance member id|insurance subscriber no|insurance subscriber id|insurance group no|medical plan no|plan member id|coverage id|health insurance no|health insurance id|health plan member no|primary insurance id|secondary insurance id|insurance policy no|policy holder id|cardholder id|rx id|rxid|enrollment id|medical card no|recipient plan id|insurance card no|subscribers no|hic|member id|member no|member identification|subscriber id|subscriber no|subscriber identification|health plan id|health plan no|health plan beneficiary|plan id|insurance id|insurance no|insurance policy|insurance member id|insureds id|insureds id no|insured id|insurance identification|group no|group id|grp no|rx grp|rxgrp|rx group|beneficiary no|beneficiary id|enrollee id|enrollee no|policy id|policyholder id|certificate of coverage|identification no|insureds policy group|insureds policy|hmo id"),
     (10, 1, "insurance|2nd insurance|second insurance|primary insurance|secondary insurance|other insurance|payer|payor|coverage|health plan|insurance carrier|primary payer|secondary payer|insurance plan|grp|group|id no|id|contract no"),
     (11, 2, "health record no|hrn|client mrn|patient chart no|patient file no|patient record no|patient acct mrn|pat id|urn no|ur no|resident record no|participant id|subject id|case file no patient|rx no|res id|res no|resident id|resident no|resident identifier|iis patient id|mrn|m r n|mr no|medical record|medical records no|medical rec|med rec|med rec no|medical record id|patient id|patient no|patient identifier|patient identification|pt id|pt no|chart no|chart id|hospital no|hospital id|unit record|encounter no|encounter id|encounter|visit no|visit id|csn|accession no|accession|specimen id|specimen no|health record|patient mrn|epi|har|fin no|record no|prescription no|rx no|lab id|requisition no"),
     (12, 2, "npi|npi no|national provider identifier|national provider id|national provider|rendering provider npi|billing provider npi|provider npi|n p i"),
@@ -73,7 +73,7 @@ const LABEL_ROWS: [(u8, u8, str); 57] = [
     (12, 1, "provider id"),
     (29, 1, "contact|desk|direct"),
     (14, 1, "registration"),
-    (201, 2, "zip code extension"),
+    (201, 2, "payer id|payer id no|payor id no|payor id|payer no|zip code extension"),
 ]
 
 /// Labels longer than this many words are not in the list.
@@ -112,6 +112,8 @@ pub struct PiiLexicon {
     before: Vec<u32> = []
     /// Short forms of words in the heads of columns, by the word they stand for.
     short: Map<u64, u64> = Map.new()
+    /// Words of which the heads of an export are put together without a blank: MEMBERID, DRVLICNO.
+    parts: Map<u64, bool> = Map.new()
     /// What is known of a word: `T_NO_NAME` and the others, and the number of a month from `MONTH_SHIFT` on.
     topics: Map<u64, u32> = Map.new()
 }
@@ -223,6 +225,9 @@ priv fn PiiLexicon.add_phrase(mut x: PiiLexicon, kind: u8, strength: u8, move ph
     let words: Vec<u64> = []
     for word in phrase.split(" ") {
         add_to(mut words, x.full(word_hash(word)))
+        if word.len() > 1 {
+            x.parts.insert(word_hash(word), true)
+        }
     }
     let n = x.phrases.len().to_u32()
     let head = words[0]
@@ -241,6 +246,19 @@ pub fn PiiLexicon.new() -> PiiLexicon {
                 full = word_hash(word)
             } else {
                 x.short.insert(word_hash(word), full)
+                if word.len() > 1 {
+                    x.parts.insert(word_hash(word), true)
+                }
+            }
+        }
+    }
+    for word in NUMBER_WORDS {
+        x.parts.insert(word_hash(word), true)
+    }
+    for words in [THING_WORDS, ID_WORDS] {
+        for word in words.split(" ") {
+            if word.len() > 1 {
+                x.parts.insert(word_hash(word), true)
             }
         }
     }
@@ -351,6 +369,9 @@ pub fn PiiLexicon.labels(x: PiiLexicon, t: PiiText, tokens: Vec<PiiToken>) -> Ve
             }
         }
         if best == 0 {
+            if x.glued(t, tokens[i], numbers) is .Some(p) {
+                add_to(mut out, PiiLabel { from: tokens[i].from, to: tokens[i].to, kind: x.phrases[p.to_u64()].kind, strength: LABEL_STRONG, phrase: p })
+            }
             i += 1
             continue
         }
@@ -412,6 +433,98 @@ pub fn PiiLexicon.labels(x: PiiLexicon, t: PiiText, tokens: Vec<PiiToken>) -> Ve
         i = taken + 1
     }
     out
+}
+
+/// Letters of a head without blanks, and words of which it is put together.
+const LEAST_GLUED: u32 = 5
+const MOST_GLUED: u32 = 28
+const GLUED_WORDS: u64 = 5
+
+/// The words of a head that is written without blanks, as the names of the columns of an export are: SUBSCRNBR, GradDLNo. The
+/// fewest that fill it, and none where it is a word or a name itself.
+pub fn PiiLexicon.words_in(x: PiiLexicon, t: PiiText, w: PiiToken) -> Vec<u64> {
+    let n = w.to - w.from
+    if n < LEAST_GLUED || n > MOST_GLUED || w.form & TOKEN_DIGITS != 0 || x.parts.contains(w.hash) || x.is_word(w.hash) || is_surname(w.hash) || is_given(w.hash) {
+        return []
+    }
+    let from = w.from.to_u64()
+    let size = n.to_u64()
+    // of each place the fewest words that end there, and where the last of them begins
+    let least: Vec<u64> = Vec.filled(size + 1, 99u64)
+    let back: Vec<u64> = Vec.filled(size + 1, 0u64)
+    least[0] = 0
+    for a in 0..size {
+        if least[a] >= GLUED_WORDS {
+            continue
+        }
+        let h = HASH_START
+        for b in a..std.num.min(size, a + 14) {
+            let c = t.norm[from + b]
+            h = mix(h, if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+            if b > a && least[b + 1] > least[a] + 1 && x.parts.contains(h) {
+                least[b + 1] = least[a] + 1
+                back[b + 1] = a
+            }
+        }
+    }
+    if least[size] > GLUED_WORDS || least[size] < 2 {
+        return []
+    }
+    let ends: Vec<u64> = []
+    let at = size
+    while at > 0 {
+        ends.push(at)
+        at = back[at]
+    }
+    let out: Vec<u64> = []
+    let begin: u64 = 0
+    for k in 0..ends.len() {
+        let stop = ends[ends.len() - 1 - k]
+        let h = HASH_START
+        for b in begin..stop {
+            let c = t.norm[from + b]
+            h = mix(h, if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        }
+        out.push(h)
+        begin = stop
+    }
+    out
+}
+
+/// The label that such a head is, when all of its words are those of one, but for a number word at the end and one word before it.
+priv fn PiiLexicon.glued(x: PiiLexicon, t: PiiText, w: PiiToken, numbers: [u64]) -> Option<u32> {
+    let words = x.words_in(t, w)
+    let best: Option<u32> = .None
+    let most: u64 = 0
+    if words.len() < 2 {
+        return .None
+    }
+    for start in 0u64..2 {
+        let .Some(head) = x.first.lookup(x.full(words[start])) else { continue }
+        let next = head + 1
+        while next > 0 {
+            let p = next - 1
+            next = x.before[p.to_u64()]
+            let own: [u64] = x.phrases[p.to_u64()].words.view_of()
+            let k: u64 = 1
+            while k < own.len() && start + k < words.len() {
+                let h = x.full(words[start + k])
+                if h != own[k] && !(own[k] == numbers[0] && is_number_word(h, numbers)) {
+                    break
+                }
+                k += 1
+            }
+            let rest = words.len() - start - k
+            if k == own.len() && k >= most && (k > 1 || rest == 1 && x.phrases[p.to_u64()].kind < PII_BIRTH) && x.phrases[p.to_u64()].strength == LABEL_STRONG && (rest == 0 || rest == 1 && is_number_word(x.full(words[start + k]), numbers)) {
+                most = k
+                best = .Some(p)
+            }
+        }
+        if best is .Some(_) {
+            break
+        }
+    }
+    best
 }
 
 priv fn last_label(list: Vec<PiiLabel>) -> Option<PiiLabel> {

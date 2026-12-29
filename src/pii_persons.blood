@@ -89,12 +89,19 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     }
     let dates: Vec<(u32, u32, u64)> = []
     let keys: Vec<u64> = []
+    let packed: Vec<(u32, u32)> = []
+    let sides: Vec<u64> = []
     let k: u64 = 0
     while k < s.own && dates.len() < MOST_DATES {
         let w = s.tok(k)
         let from = w.from.to_u64()
         k += 1
         if taken[from] || !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
+            continue
+        }
+        if w.to - w.from == 8 && w.form & TOKEN_LETTERS == 0 && s.t.clear_after(w.to.to_u64()) {
+            add_to(mut packed, (w.from, w.to))
+            add_to(mut sides, float_key(s.t.boxes[from].x0))
             continue
         }
         let .Some(d) = x.date(s.t, from, false) else { continue }
@@ -105,6 +112,33 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         }
         while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
+        }
+    }
+    // days of eight figures: which way they are written is told by all of the column
+    let line = places_by(sides)
+    let at: u64 = 0
+    while at < line.len() {
+        let side = s.t.boxes[packed[line[at].to_u64()].0.to_u64()].x0
+        let first = at
+        while at < line.len() && s.t.boxes[packed[line[at].to_u64()].0.to_u64()].x0 - side <= 3.0 {
+            at += 1
+        }
+        for way in 0..3 {
+            let own: Vec<(u32, u32, u64)> = []
+            for k in first..at {
+                let d = packed[line[k].to_u64()]
+                let year = s.t.packed_year(d.0.to_u64(), d.1.to_u64(), way)
+                if year > 0 {
+                    add_to(mut own, (d.0, d.1, year))
+                }
+            }
+            if own.len() >= FEW_DATES && own.len() * 10 >= (at - first) * 9 {
+                for d in own {
+                    add_to(mut dates, d)
+                    add_to(mut keys, float_key(s.t.boxes[d.0.to_u64()].x0))
+                }
+                break
+            }
         }
     }
     let now = years.now()
@@ -128,7 +162,7 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
             }
             low = std.num.min(low, d.2)
             high = std.num.max(high, d.2)
-            let day = x.day_of(s.t, d.0.to_u64(), d.1.to_u64())
+            let day = if d.1 - d.0 == 8 && is_digit(s.t.norm[d.0.to_u64() + 2]) && is_digit(s.t.norm[d.0.to_u64() + 4]) && is_digit(s.t.norm[d.0.to_u64() + 5]) { s.token_of(d.0).hash } else { x.day_of(s.t, d.0.to_u64(), d.1.to_u64()) }
             alike += if seen.contains(day) { 1 } else { 0 }
             seen.insert(day, true)
             for o in named {
@@ -140,7 +174,10 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
             i += 1
         }
         let n = i - first
-        if n >= FEW_DATES && high < now && low + OLD_LIST <= now && high - low >= LIST_YEARS && !s.is_event_over(dates[order[first].to_u64()].0, dates[order[i - 1].to_u64()].0) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
+        // or on a page about children the days of the last eighteen years
+        let grown = high < now && low + OLD_LIST <= now && high - low >= LIST_YEARS
+        let young = (s.schools || s.children) && high < now && low + 19 > now && high - low >= 2
+        if n >= FEW_DATES && (grown || young) && !s.is_event_over(dates[order[first].to_u64()].0, dates[order[i - 1].to_u64()].0) && now - low < 110 && alike * 5 <= n && beside * 10 >= n * 7 {
             for j in first..i {
                 let d = dates[order[j].to_u64()]
                 add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
@@ -151,6 +188,25 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
     if added {
         p.settle(mut hits)
     }
+}
+
+/// The year of eight figures read as month, day and year, as year, month and day, or as day, month and year; 0 when they are no day.
+pub fn PiiText.packed_year(t: PiiText, from: u64, to: u64, way: u64) -> u64 {
+    if to != from + 8 {
+        return 0
+    }
+    let part = [0u64, 0, 0, 0]
+    for i in 0u64..8 {
+        let b = t.norm[from + i]
+        if !is_digit(b) {
+            return 0
+        }
+        part[i / 2] = part[i / 2] * 10 + (b - '0').to_u64()
+    }
+    let month = if way == 0 { part[0] } else if way == 1 { part[2] } else { part[1] }
+    let day = if way == 0 { part[1] } else if way == 1 { part[3] } else { part[0] }
+    let year = if way == 1 { part[0] * 100 + part[1] } else { part[2] * 100 + part[3] }
+    if month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1900 && year < 2040 { year } else { 0 }
 }
 
 /// Whether a word over the highest of the dates of a column says that they are of other events. They are given by any two of them.
@@ -255,7 +311,7 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
     p.join_halves(x, mut hits)
 }
 
-priv fn PiiPage.is_one_word(p: PiiPage, h: PiiHit) -> bool {
+pub fn PiiPage.is_one_word(p: PiiPage, h: PiiHit) -> bool {
     let t: PiiText = p.sheets[h.sheet()].t
     std.bytes.find_byte(t.norm.view_of(), h.from.to_u64(), h.to.to_u64(), ' ') >= h.to.to_u64()
 }
@@ -398,7 +454,8 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     for w in s.tokens {
         if (w.hash == word_hash("grade") || w.hash == word_hash("gr")) && heads.len() < 20 {
             let c = s.cell(s.cell_at(w.from.to_u64()))
-            if c.to - c.from <= 12 {
+            // "Current Position or Youth Grade"
+            if c.to - c.from <= 48 {
                 add_to(mut heads, c)
             }
         }
@@ -455,7 +512,10 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
             if head.v1 <= c.v0 + 0.3 * high && c.u0 < head.u1 && c.u1 > head.u0 {
                 let d = s.t.only_figures(c)
                 let own = s.t.norm[c.from.to_u64()]
-                if d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
+                // "5th", "11th"
+                let first = s.tok(s.token_at(c.from.to_u64()))
+                let grade = if first.form & TOKEN_LETTERS != 0 && first.form & TOKEN_DIGITS != 0 && first.to == c.to && c.to - c.from <= 4 { s.t.figures(first.from.to_u64(), first.to.to_u64()).len().to_u32() + 2 == c.to - c.from } else { false }
+                if grade || d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
                     return .Some(s.rows[k - 1])
                 }
             }
