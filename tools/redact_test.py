@@ -1110,6 +1110,11 @@ def test_exported_names():
         page_doc(lines_of([(72, 700, text)])).write("two.pdf")
         r = redact(f"two people: {text}", "two.pdf", "two.out.pdf", "--text", given, status=status)
         check(f"two people: {text}, text", text in run("text", "two.out.pdf").stdout.decode(), r.stderr)
+    page_doc(lines_of([(72, 700, "By Quillon Vexmoor, Quillon Ferngill, Brisa Talmoor")])).write("two.pdf")
+    for given in ("Quillon Vexmoor", "Vexmoor, Quillon"):
+        redact(f"two people with one first name: {given}", "two.pdf", "two.out.pdf", "--text", given)
+        left = run("text", "two.out.pdf").stdout.decode()
+        check(f"two people with one first name: {given}, text", "Quillon Ferngill" in left and "Vexmoor" not in left, left)
     for text in ("Patient Smith, John Roe Hospital", "A. Smith, John", "Dr. Smith, John was here", "Counsel: Adam Roe; Smith, John"):
         page_doc(lines_of([(72, 700, text)])).write("two.pdf")
         redact(f"one person: {text}", "two.pdf", "two.out.pdf", "--text", "John Smith")
