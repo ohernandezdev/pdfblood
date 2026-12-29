@@ -610,7 +610,8 @@ layers, attachments and metadata stay. What makes the file smaller:
 follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size. A picture that takes most of a page is a
 scan as a rule: it keeps a third more pixels an inch, so that its letters stay readable. Pictures of text and drawings stay without loss when that is about as short. These always stay as they
 are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
-off, all pictures keep their size. `--for archive` changes no picture and takes more time to pack: 1 to 3 % smaller streams, five to ten times slower.
+off, all pictures keep their size. `--for archive` changes no pixel and takes about four times as long, for files some 4 %
+smaller: it looks for the shortest packing, and writes JPEG pictures in passes (progressive), which take a viewer a little more time to open.
 
 `--max-size` takes `5MB`, `800KB` or a number of bytes; a megabyte is a million bytes here, so that the limit is kept by either count. If the file fits without
 loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. When even 50 pixels an inch do not fit, the status is 4, the message
