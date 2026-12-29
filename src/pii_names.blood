@@ -38,12 +38,24 @@ pub struct NameForm {
 
 @inline(never)
 pub fn phrase_is_one_of(phrase: str, list: str) -> bool {
-    for one in list.split("|") {
-        if one == phrase {
-            return true
+    // letter by letter: this is asked of nearly every label
+    let long = phrase.len()
+    let at: u64 = 0
+    let same = true
+    for i in 0..list.len() {
+        let b = list.byte(i)
+        if b == '|' {
+            if same && at == long {
+                return true
+            }
+            at = 0
+            same = true
+        } else {
+            same = same && at < long && phrase.byte(at) == b
+            at += 1
         }
     }
-    false
+    same && at == long
 }
 
 /// The last word of a name that begins with word `k`.
@@ -75,7 +87,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             let line = initial || gap[gap.len() - 1] == '\n' && s.t.home.len() > 0 && (words == 1 || gap[0] == ',' || words == 2 && s.ends_cell(j) && s.t.byte_at(w.to.to_u64()) < ' ') && s.ends_cell(j)
             let comma = false
             // "Roe Jane (D": a note, where a short name would have its second bracket
-            if std.bytes.find_byte(gap, 0, gap.len(), '(') < gap.len() && (long < 3 || s.t.byte_at(w.to.to_u64()) != ')' || x.first_name(w.hash) == 0 && (x.first_name(s.tok(j - 1).hash) == 0 && s.tok(j - 1).to - s.tok(j - 1).from > 1 || x.is_word(w.hash) || w.form & TOKEN_CAPITAL == 0)) || is_one_of(w.hash, TAIL_WORDS) {
+            if std.bytes.find_byte(gap, 0, gap.len(), '(') < gap.len() && (long < 3 || s.t.byte_at(w.to.to_u64()) != ')' || x.first_name(w.hash) == 0 && (x.first_name(s.tok(j - 1).hash) == 0 && s.tok(j - 1).to - s.tok(j - 1).from > 1 || x.is_word(w.hash) || w.form & TOKEN_CAPITAL == 0)) || x.has(T_TAIL, w.hash) {
                 break
             }
             for b in gap {
@@ -153,7 +165,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             break
         }
         if long > 1 {
-            if is_one_of(w.hash, FIRM_WORDS) {
+            if x.has(T_FIRM, w.hash) {
                 return .None
             }
             // "Alonzo St. Clair"
@@ -228,6 +240,12 @@ pub fn pair_hash(a: u64, b: u64) -> u64 {
 
 /// Remembers them.
 pub fn PiiLexicon.read_places(mut x: PiiLexicon) {
+    let lists: [(str, u32); 5] = [(COUNTRY_WORDS, T_COUNTRY), (FIRM_WORDS, T_FIRM), (LEAD_WORDS, T_LEAD), (TAIL_WORDS, T_TAIL), (KIN_BEFORE, T_KIN)]
+    for list in lists {
+        for word in list.0.split(" ") {
+            x.learn_topic(word_hash(word), list.1)
+        }
+    }
     for pair in PLACE_PAIRS.split("|") {
         let first: u64 = 0
         for word in pair.split(" ") {
@@ -358,7 +376,7 @@ pub fn PiiSheet.addressees(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         }
         if k < s.tokens.len() && s.tok(k).from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
             let to = s.tok(last).to.to_u64()
-            let tail = last + 1 < s.tokens.len() && is_one_of(s.tok(last + 1).hash, TAIL_WORDS) || s.t.byte_at(to + 1) == '&'
+            let tail = last + 1 < s.tokens.len() && x.has(T_TAIL, s.tok(last + 1).hash) || s.t.byte_at(to + 1) == '&'
             if to <= end && (tail || s.t.first_letter(to, end) is .None) {
                 add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
                 s.partner(x, last, end, mut hits)
@@ -431,7 +449,7 @@ pub fn PiiSheet.owners_of_mail(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
     while k < s.own {
         let first = k
         k += 1
-        if s.tok(first).form & TOKEN_CAPITAL == 0 || x.has(T_TITLE, s.tok(first).hash) || is_one_of(s.tok(first).hash, LEAD_WORDS) {
+        if s.tok(first).form & TOKEN_CAPITAL == 0 || x.has(T_TITLE, s.tok(first).hash) || x.has(T_LEAD, s.tok(first).hash) {
             continue
         }
         let .Some(last) = s.name(x, first, NameForm { strict: true, single: false, comma: true }) else { continue }

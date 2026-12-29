@@ -308,7 +308,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                 s.compare("doubt", first, hits, parts[i].page, mut out.trace)
             }
             let before = hits.clone()
-            ids = parts[i].complete(x, carried, years, s, wants_dates, dates, report, mut hits, mut about)
+            ids = parts[i].complete(x, carried, years, s, wants_dates, dates, report, mut hits, mut about, mut out.trace)
             if q.trace && parts[i].place == IN_PAGE {
                 s.compare("complete", before, hits, parts[i].page, mut out.trace)
                 for c in ids {
@@ -322,7 +322,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             carried.spread(x, s, mut hits, mut origins)
             s.whole_names(x, carried, mut hits, mut origins)
             carried.doubt(x, s, report, mut hits)
-            ids = parts[i].complete(x, carried, years, s, wants_dates, dates, report, mut hits, mut about)
+            ids = parts[i].complete(x, carried, years, s, wants_dates, dates, report, mut hits, mut about, mut out.trace)
 
         }
         // what is less sure stays, but for guesses on a page of patients when that profile is asked for
@@ -350,10 +350,12 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                 if s.is_about_persons(x, hits) {
                     s.widen_names(x, mut hits)
                 }
+                s.small_halves(mut hits)
             } else if read is .Some(s) {
                 if s.is_about_persons(x, hits) {
                     s.widen_names(x, mut hits)
                 }
+                s.small_halves(mut hits)
             }
         }
         for h in hits {
@@ -361,7 +363,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                 continue
             }
             if q.trace && h.how == 0 && parts[i].sheet is .Some(s) && parts[i].place == IN_PAGE {
-                out.trace.push("${parts[i].page + 1}\topen\tno rule\t${kind_name(h.kind)}\tlow\t${s.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
+                out.trace.push("${parts[i].page + 1}\topen\t${if h.other { "labelled " } else { "" }}${if h.other && h.phrase != NO_PHRASE { "[${x.said(h.phrase)}] " } else { "" }}${rule_name(h.rule)}\t${kind_name(h.kind)}\tlow\t${s.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
             }
             // what a label says to be something else is not taken without being asked for
             let own = if h.other { std.num.max(q.least, q.kept) } else { limit }
@@ -455,36 +457,58 @@ priv fn holds_letters(all: Vec<u32>, part: Vec<u32>) -> bool {
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
-priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, every: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) -> Vec<IdColumn> {
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, every: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>, mut out: Vec<str>) -> Vec<IdColumn> {
+    let last = if s.trace { hits.clone() } else { [] }
     let ids: Vec<IdColumn> = []
     if part.place == IN_PAGE {
         // names that were found only now, by what other pages say
         s.tell_minors(x, years, mut hits)
+        s.told("minors", hits, part.page, mut last, mut out)
         if !report && !part.again {
             // what is left of a column that was read goes with it, before and after the columns that nobody knows
             if s.births_by_age(x, years, mut hits) {
                 s.settle(mut hits)
             }
+            s.told("births by age", hits, part.page, mut last, mut out)
             if s.rest_of_columns(mut hits) {
                 s.settle(mut hits)
             }
             s.filled(x, years, mut hits)
+            s.told("rest of columns", hits, part.page, mut last, mut out)
             ids = s.id_columns(x, years, mut hits)
             s.filled(x, years, mut hits)
+            s.told("columns", hits, part.page, mut last, mut out)
         }
         if !report {
             let _ = s.numbers_beside_persons(s.is_about_persons(x, hits), mut hits)
+            s.told("nine figures", hits, part.page, mut last, mut out)
             if s.phones_in_columns(mut hits) || s.codes_in_rows(x, mut hits) {
                 let _ = s.codes_in_rows(x, mut hits)
                 s.settle(mut hits)
             }
+            let _ = s.short_phones(mut hits)
+            s.told("telephones and codes in rows", hits, part.page, mut last, mut out)
+            let _ = s.addresses_in_column(mut hits)
+            if s.join_over_signs(x, mut hits) {
+                s.settle(mut hits)
+            }
+            s.told("joined over signs", hits, part.page, mut last, mut out)
+            let _ = s.first_names_beside(x, mut hits)
+            s.told("first names beside surnames", hits, part.page, mut last, mut out)
+            let _ = s.names_under_heads(x, mut hits)
+            s.told("under heads for names", hits, part.page, mut last, mut out)
             let _ = s.between_parts(x, mut hits)
+            s.told("between parts", hits, part.page, mut last, mut out)
             let _ = s.initials_in_column(mut hits)
+            s.told("initials", hits, part.page, mut last, mut out)
             let _ = s.flats_in_boxes(mut hits)
+            s.told("flats", hits, part.page, mut last, mut out)
             if s.is_about_persons(x, hits) && s.names_before(x, mut hits) {
                 s.settle(mut hits)
             }
+            s.told("names before", hits, part.page, mut last, mut out)
             let _ = s.numbers_in_boxes(mut hits)
+            s.told("figures in boxes", hits, part.page, mut last, mut out)
         }
     }
     if part.place == IN_PAGE && is_about_person(x, hits) {

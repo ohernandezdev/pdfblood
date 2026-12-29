@@ -47,6 +47,8 @@ pub struct PiiHit {
     partly: bool = false
     /// A label says that it is something else.
     other: bool = false
+    /// Which rule for what is left found it, from 1, for `pii_trace`.
+    rule: u8 = 0
 }
 
 /// A text with its words and labels.
@@ -304,20 +306,52 @@ priv fn says_pair(tokens: Vec<PiiToken>, pairs: str) -> bool {
     false
 }
 
+/// The words of a list as numbers, and a bit for the last six bits of each: most words of a page differ from all of them there.
+priv fn hashes_of(words: str) -> (Vec<u64>, u64) {
+    let list: Vec<u64> = []
+    let some: u64 = 0
+    let own = HASH_START
+    for i in 0..words.len() + 1 {
+        if i < words.len() && words.byte(i) != ' ' {
+            own = mix(own, words.byte(i))
+            continue
+        }
+        some = some | (1u64 << (own & 63))
+        list.push(own)
+        own = HASH_START
+    }
+    (list, some)
+}
+
 /// Whether a page has one of these words.
 pub fn says_one_of(tokens: Vec<PiiToken>, words: str) -> bool {
-    let list: Vec<u64> = []
-    for w in words.split(" ") {
-        add_to(mut list, word_hash(w))
-    }
+    let known = hashes_of(words)
     for t in tokens {
-        for h in list {
+        if known.1 >> (t.hash & 63) & 1 == 0 {
+            continue
+        }
+        for h in known.0 {
             if t.hash == h {
                 return true
             }
         }
     }
     false
+}
+
+/// How often a page has one of these words.
+pub fn count_one_of(tokens: Vec<PiiToken>, words: str) -> u64 {
+    let known = hashes_of(words)
+    let n: u64 = 0
+    for t in tokens {
+        if known.1 >> (t.hash & 63) & 1 == 0 {
+            continue
+        }
+        for h in known.0 {
+            n += if t.hash == h { 1 } else { 0 }
+        }
+    }
+    n
 }
 
 priv fn first_token(tokens: Vec<PiiToken>, at: u32) -> u64 {
@@ -1744,6 +1778,7 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.born_names(x, mut hits)
     s.names_of_kin(x, mut hits)
     s.last_figures(mut hits)
+    s.signed_numbers(x, mut hits)
     s.passports_of_countries(x, mut hits)
     s.airline_lines(x, mut hits)
     s.addressees(x, mut hits)
@@ -1953,8 +1988,13 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     if h.how & HOW_MAILED != 0 {
         add_to(mut parts, "like an e-mail address of the page")
     }
+    if h.other {
+        let label: str = if h.phrase == NO_PHRASE { "" } else { " (\"${x.said(h.phrase)}\")" }
+        add_to(mut parts, "a label$label says that it is something else, on a page about people")
+        return std.text.join(parts, ", ")
+    }
     if h.how == 0 && h.phrase == NO_PHRASE {
-        add_to(mut parts, if h.other { "a label says that it is something else, on a page about people" } else { "no rule knows it, on a page about people" })
+        add_to(mut parts, "no rule knows it, on a page about people")
     }
     if h.how & HOW_NEAR != 0 && h.phrase == NO_PHRASE {
         add_to(mut parts, "beside another number in its cell")

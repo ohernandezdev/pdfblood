@@ -28,9 +28,13 @@ priv fn FreePiece.beside(a: FreePiece, b: FreePiece) -> bool {
 
 /// Of each letter one more than the type of a sure find on it.
 priv fn PiiPage.kinds_on(p: PiiPage, hits: Vec<PiiHit>) -> Vec<u8> {
+    p.kinds_from(hits, SURE_MEDIUM)
+}
+
+priv fn PiiPage.kinds_from(p: PiiPage, hits: Vec<PiiHit>, least: u8) -> Vec<u8> {
     let out: Vec<u8> = Vec.filled(p.sheets[0].t.norm.len(), 0u8)
     for h in hits {
-        if h.sure < SURE_MEDIUM {
+        if h.sure < least {
             continue
         }
         for k in h.from.to_u64()..h.to.to_u64() {
@@ -92,7 +96,7 @@ pub fn PiiPage.births_by_age(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hit
         return false
     }
     let now = years.now()
-    let taken = p.kinds_on(hits)
+    let taken: Vec<u8> = []
     let added = false
     for k in 0..s.own {
         let w = s.tok(k)
@@ -144,6 +148,10 @@ pub fn PiiPage.births_by_age(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hit
                 continue
             }
             let from = d.from.to_u64()
+            // asked for only where there is one
+            if taken.len() == 0 {
+                taken = p.kinds_on(hits)
+            }
             if taken[from] == 0 || taken[from] == PII_DATE + 1 {
                 if taken[from] != 0 {
                     hits.retain { h => !(h.kind == PII_DATE && p.place(h, h.from.to_u64()) == from) }
@@ -172,10 +180,23 @@ priv fn PiiSheet.is_sex(s: PiiSheet, k: u64) -> bool {
     w.to - w.from == 1 && (b == 'M' || b == 'F' || b == 'X')
 }
 
+/// How many finds of a kind there are; children count as names.
+priv fn PiiPage.count_of(p: PiiPage, hits: Vec<PiiHit>, kind: u8) -> u64 {
+    let n: u64 = 0
+    for h in hits {
+        n += if h.kind == kind || kind == PII_NAME && h.kind == PII_MINOR { 1 } else { 0 }
+    }
+    n
+}
+
 /// The pieces of a page with the find on each, by rows from the left.
 priv fn PiiPage.pieces(p: PiiPage, hits: Vec<PiiHit>) -> Vec<FreePiece> {
+    p.pieces_at(hits, SURE_MEDIUM)
+}
+
+priv fn PiiPage.pieces_at(p: PiiPage, hits: Vec<PiiHit>, least: u8) -> Vec<FreePiece> {
     let s: PiiSheet = p.sheets[0]
-    let kinds = p.kinds_on(hits)
+    let kinds = p.kinds_from(hits, least)
     let out: Vec<FreePiece> = []
     for r in s.t.runs {
         if r.way != 0 || r.to <= r.from || out.len() >= MOST_PIECES {
@@ -216,11 +237,186 @@ priv fn PiiPage.pieces(p: PiiPage, hits: Vec<PiiHit>) -> Vec<FreePiece> {
     sorted
 }
 
+/// Whether a piece is one to three words with capitals, and the next find in its row an address that begins with a state or a code.
+priv fn PiiSheet.is_town_before(s: PiiSheet, x: PiiLexicon, pieces: Vec<FreePiece>, i: u64) -> bool {
+    let f = pieces[i]
+    let k = s.token_at(f.from.to_u64())
+    let n: u64 = 0
+    while k < s.own && s.tok(k).from < f.to {
+        let w = s.tok(k)
+        let sign = if w.to < f.to { s.t.norm[w.to.to_u64()] } else { ' ' }
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.in_label(k) || x.has(T_MONTH, w.hash) || x.has(T_FIRM, w.hash) || sign != ' ' && sign != '.' && sign != '-' {
+            return false
+        }
+        n += 1
+        k += 1
+    }
+    // "PIZZERIA &" ends in no town
+    if n == 0 || n > 3 || !is_letter_or_digit(s.t.norm[f.to.to_u64() - 1]) && s.t.norm[f.to.to_u64() - 1] != '.' {
+        return false
+    }
+    let high = f.bottom - f.top
+    let right: Option<FreePiece> = .None
+    let address = false
+    let near = i
+    while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+        near -= 1
+    }
+    while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+        let o = pieces[near]
+        near += 1
+        address = address || o.kind == PII_ADDRESS + 1 && o.beside(f)
+        if o.from != f.from && o.beside(f) && o.x0 >= f.x1 - 1.0 && (right is .None || right is .Some(r) && o.x0 < r.x0) {
+            right = .Some(o)
+        }
+    }
+    let .Some(r) = right else { return false }
+    let j = s.token_at(r.from.to_u64())
+    // the box of the state can be free as well, where the row has another part of the address
+    if r.kind != PII_ADDRESS + 1 && !(address && r.kind == 0 && r.to - r.from == 2 && j < s.own && s.state(x, j) is .Some(_)) {
+        return false
+    }
+    j < s.own && (s.state(x, j) is .Some(_) || s.tok(j).to - s.tok(j).from == 5 && s.tok(j).form & TOKEN_LETTERS == 0)
+}
+
+/// Makes one of two parts of an address, or of a name, that only signs and the town stand between: `760 FERRY ST","KEARNY","NJ`,
+/// "9060 N HARRISON ST*EVANSVILLE*IN*47711", "JAHANGIRI*AZADEH".
+pub fn PiiPage.join_over_signs(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 {
+        return false
+    }
+    let n = s.t.norm.len()
+    let added = false
+    // most pages have none of these signs
+    let some = false
+    let signs: [u8; 5] = ['*', '"', '|', ';', '^']
+    for sign in signs {
+        some = some || std.bytes.find_byte(s.t.norm.view_of(), 0, n, sign) < n
+    }
+    if !some {
+        return false
+    }
+    let taken = p.kinds_on(hits)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.sure < SURE_MEDIUM || h.kind != PII_ADDRESS && h.kind != PII_NAME && h.kind != PII_MINOR {
+            continue
+        }
+        let from = p.place(h, h.from.to_u64())
+        let end = p.place(h, h.to.to_u64() - 1) + 1
+        // in cells the letters can stand in another order than in the lines
+        if end + 2 >= n || end <= from || end - from != (h.to - h.from).to_u64() {
+            continue
+        }
+        // the sign right behind it: never a blank alone, nor the end of the line
+        let at = end
+        let sign: u8 = 0
+        while at < n && at < end + 5 && (s.t.norm[at] == '"' || s.t.norm[at] == ',' || s.t.norm[at] == '*' || s.t.norm[at] == '^' || s.t.norm[at] == '|' || s.t.norm[at] == ';') {
+            sign = if s.t.norm[at] == ',' && sign != 0 { sign } else { s.t.norm[at] }
+            at += 1
+        }
+        if sign == 0 || sign == ',' || at >= n || s.t.norm[at] <= ' ' {
+            continue
+        }
+        let k = s.token_at(at)
+        if k >= s.own || s.tok(k).from.to_u64() != at {
+            continue
+        }
+        if h.kind != PII_ADDRESS {
+            // the first name in the next field, with one sign and no quote, unless it is a find already
+            if taken[at] != 0 || s.tok(k).to - s.tok(k).from < 2 || at != end + 1 || sign != '*' || s.tok(k).form & TOKEN_DIGITS != 0 || s.tok(k).form & TOKEN_CAPITAL == 0 || std.bytes.find_byte(s.t.norm.view_of(), from, end, ' ') < end && std.bytes.find_byte(s.t.norm.view_of(), from, end, ',') < end {
+                continue
+            }
+            let last = k
+            while last + 1 < s.own && last < k + 3 && s.tok(last + 1).from == s.tok(last).to + 1 && (s.t.norm[s.tok(last).to.to_u64()] == ' ' || s.t.norm[s.tok(last).to.to_u64()] == '-') && s.tok(last + 1).form & TOKEN_CAPITAL != 0 && s.tok(last + 1).form & TOKEN_DIGITS == 0 {
+                last += 1
+            }
+            hits[i] = PiiHit { from: from.to_u32(), to: s.tok(last).to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase }
+            added = true
+            continue
+        }
+        // the town, up to the state
+        let j = k
+        while j < s.own && j < k + 4 && s.tok(j).form & TOKEN_CAPITAL != 0 && s.tok(j).form & TOKEN_DIGITS == 0 && !(j > k && s.state(x, j) is .Some(_)) {
+            j += 1
+        }
+        if j == k || j >= s.own {
+            continue
+        }
+        // what stands between town and state are signs as well
+        let clean = s.tok(j).from <= s.tok(j - 1).to + 4 && s.t.norm[s.tok(j - 1).to.to_u64()] != ' ' && s.t.norm[s.tok(j - 1).to.to_u64()] >= ' '
+        if clean && s.state(x, j) is .Some(e) {
+            let last = e
+            // and the code after it
+            if e + 1 < s.own && s.tok(e + 1).form & TOKEN_LETTERS == 0 && s.tok(e + 1).to - s.tok(e + 1).from == 5 && s.tok(e + 1).from <= s.tok(e).to + 4 {
+                last = e + 1
+            }
+            hits[i] = PiiHit { from: from.to_u32(), to: s.tok(last).to, kind: PII_ADDRESS, sure: SURE_HIGH, how: h.how, phrase: h.phrase }
+            added = true
+        }
+    }
+    added
+}
+
+/// Adds the first names in a column of their own beside surnames: single words with capitals, most of them right of a name, some of
+/// which the lists have.
+pub fn PiiPage.first_names_beside(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED || p.count_of(hits, PII_NAME) < 4 {
+        return false
+    }
+    let pieces = p.pieces_at(hits, SURE_LOW)
+    let found: Vec<FreePiece> = []
+    let given: Vec<bool> = []
+    for i in 0..pieces.len() {
+        let f = pieces[i]
+        let k = s.token_at(f.from.to_u64())
+        if f.kind != 0 || k >= s.own || s.tok(k).from != f.from || f.to - f.from > 24 || f.to - f.from < 2 || !s.can_be_name(x, f.from.to_u64(), f.to.to_u64()) || s.in_label(k) || x.has(T_STATE, s.tok(k).hash) || x.has(T_COUNTRY, s.tok(k).hash) {
+            continue
+        }
+        let high = f.bottom - f.top
+        let near = i
+        while near > 0 && pieces[near - 1].top > f.top - 0.6 * high {
+            near -= 1
+        }
+        let left: Option<FreePiece> = .None
+        while near < pieces.len() && pieces[near].top < f.top + 0.6 * high {
+            let o = pieces[near]
+            near += 1
+            if o.from != f.from && o.beside(f) && o.x1 <= f.x0 + 1.0 && (left is .None || left is .Some(l) && o.x1 > l.x1) {
+                left = .Some(o)
+            }
+        }
+        // one name each: "Jane Roe" beside "Jane Roe" are two people
+        if left is .Some(l) && (l.kind == PII_NAME + 1 || l.kind == PII_MINOR + 1) && f.x0 - l.x1 < 12.0 * high && std.bytes.find_byte(s.t.norm.view_of(), l.from.to_u64(), l.to.to_u64(), ',') >= l.to.to_u64() {
+            found.push(FreePiece { from: f.from, to: f.to, x0: f.x0, x1: f.x1, top: f.top, bottom: f.bottom, kind: l.kind, hit: 0 })
+            given.push(is_given(s.tok(k).hash))
+        }
+    }
+    let added = false
+    for f in found {
+        let alike: u64 = 0
+        let known: u64 = 0
+        for j in 0..found.len() {
+            if std.f32.abs(found[j].x0 - f.x0) < 2.0 {
+                alike += 1
+                known += if given[j] { 1 } else { 0 }
+            }
+        }
+        if alike >= 4 && known * 3 >= alike {
+            add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: f.kind - 1, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+            added = true
+        }
+    }
+    added
+}
+
 /// Adds the short boxes that stand in one row between two parts of a name or of an address: the initial between the first name and
 /// the surname, the state between the town and its code, the flat after the street.
 pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
     let s: PiiSheet = p.sheets[0]
-    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED || hits.len() < 2 {
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED || p.count_of(hits, PII_NAME) < 2 && p.count_of(hits, PII_ADDRESS) == 0 {
         return false
     }
     let pieces = p.pieces(hits)
@@ -229,6 +425,12 @@ pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
         let f = pieces[i]
         let long = f.to - f.from
         let k = s.token_at(f.from.to_u64())
+        // a town in a box before the one with the state or the code
+        if f.kind == 0 && long > 2 && long <= 24 && k < s.own && s.tok(k).from == f.from && s.is_town_before(x, pieces, i) {
+            add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: PII_ADDRESS, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+            added = true
+            continue
+        }
         if f.kind != 0 || long > 8 || k >= s.own || s.tok(k).from >= f.to || s.in_label(k) {
             continue
         }
@@ -261,7 +463,7 @@ pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
         if person && b == a && one && w.to - w.from <= 2 && w.form & TOKEN_CAPITAL != 0 && s.t.norm[w.to.to_u64() - 1] < 'a' && w.form & TOKEN_DIGITS == 0 {
             add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: a - 1, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
             added = true
-        } else if a == PII_ADDRESS + 1 && b == PII_ADDRESS + 1 && (s.state(x, k) is .Some(_) || one && (w.form & TOKEN_DIGITS != 0 || w.to - w.from == 1 && w.form & TOKEN_CAPITAL != 0)) {
+        } else if a == PII_ADDRESS + 1 && b == PII_ADDRESS + 1 && (s.state(x, k) is .Some(_) || one && w.form & TOKEN_DIGITS != 0) {
             add_hit(mut hits, PiiHit { from: f.from, to: f.to, kind: PII_ADDRESS, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
             added = true
         }
@@ -272,7 +474,7 @@ pub fn PiiPage.between_parts(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
 /// Adds a column of initials beside first names: three single capitals and more under one another, each right after a name.
 pub fn PiiPage.initials_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     let s: PiiSheet = p.sheets[0]
-    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED || p.count_of(hits, PII_NAME) < 3 {
         return false
     }
     let pieces = p.pieces(hits)
@@ -366,6 +568,17 @@ pub fn PiiPage.names_before(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) ->
 pub fn PiiPage.numbers_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     let s: PiiSheet = p.sheets[0]
     if s.t.boxes.len() == 0 {
+        return false
+    }
+    // three pieces of figures alone, or one with blanks, are the least
+    let few: u64 = 0
+    for r in s.t.runs {
+        let from = r.from.to_u64()
+        if r.to > r.from && r.to - r.from <= 18 && (is_digit(s.t.norm[from]) || s.t.norm[from] == '-' || s.t.norm[from] == ' ') {
+            few += if r.to - r.from > 9 { 3 } else { 1 }
+        }
+    }
+    if few < 3 {
         return false
     }
     let asks = false
@@ -468,7 +681,7 @@ const FLAT_WORDS: str = "apt unit ste suite flr flat number no"
 /// Adds the boxes for the number of a house or a flat: short, in one row with a part of an address, under a caption that says so.
 pub fn PiiPage.flats_in_boxes(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
     let s: PiiSheet = p.sheets[0]
-    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED || p.count_of(hits, PII_ADDRESS) == 0 {
         return false
     }
     let pieces = p.pieces(hits)
@@ -536,7 +749,7 @@ priv fn PiiSheet.may_join(s: PiiSheet, x: PiiLexicon, k: u64) -> bool {
         return true
     }
     let known = is_given(w.hash) || is_surname(w.hash)
-    (known || !x.is_word(w.hash)) && !x.has(T_NO_NAME, w.hash) && !x.has(T_TITLE, w.hash) && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) && !is_one_of(w.hash, COUNTRY_WORDS) && !is_one_of(w.hash, FIRM_WORDS) && !(x.has(T_STREET, w.hash) && !known)
+    (known || !x.is_word(w.hash)) && !x.has(T_NO_NAME, w.hash) && !x.has(T_TITLE, w.hash) && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) && !x.has(T_COUNTRY, w.hash) && !x.has(T_FIRM, w.hash) && !(x.has(T_STREET, w.hash) && !known)
 }
 
 /// Makes names whole of which only a word was found, on a page about people: the initial and the unknown words beside it, "T MOUA",
@@ -599,6 +812,16 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 break
             }
         }
+        // "HAILE, GENET HIRUT": one strange word more that ends the cell, after a surname with a comma
+        if last > first && last + 1 < n && last - first < 4 && held[last + 1] == 0 && s.tok(last + 1).from == s.tok(last).to + 1 && s.t.norm[s.tok(last).to.to_u64()] == ' ' && !s.t.is_wide(s.tok(last).to.to_u64()) && std.bytes.find_byte(s.t.norm.view_of(), s.tok(first).from.to_u64(), s.tok(last).to.to_u64(), ',') < s.tok(last).to.to_u64() {
+            let w = s.tok(last + 1)
+            let after = w.to.to_u64()
+            let ends = after >= s.t.norm.len() || s.t.norm[after] < ' ' || s.t.is_wide(after)
+            if ends && w.to - w.from > 2 && s.may_join(x, last + 1) && !x.is_word(w.hash) && w.form & TOKEN_ALL_CAPITALS == s.tok(first).form & TOKEN_ALL_CAPITALS {
+                hits[q.0] = PiiHit { from: s.tok(first).from, to: w.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase }
+                continue
+            }
+        }
         // two words are enough, but where they are a guess
         if h.sure > SURE_LOW && (last > first || h.partly) {
             continue
@@ -619,7 +842,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             let sign = s.t.byte_at(a.to.to_u64())
             // after a comma only where the name begins its line
             let begins = s.tok(first).from == 0 || s.t.norm[s.tok(first).from.to_u64() - 1] < ' '
-            let after = sign == ',' && !comma && b.from == a.to + 2 && s.t.byte_at(a.to.to_u64() + 1) == ' ' && (begins || a.form & b.form & TOKEN_ALL_CAPITALS != 0) && b.to - b.from > 1
+            let after = sign == ',' && !comma && b.from == a.to + 2 && s.t.byte_at(a.to.to_u64() + 1) == ' ' && (begins || a.form & b.form & TOKEN_ALL_CAPITALS != 0 || is_digit(s.t.byte_at(b.to.to_u64() + 1))) && b.to - b.from > 1
             if !(b.from == a.to + 1 && (sign == ' ' || sign == '-') || after) {
                 break
             }
@@ -635,7 +858,7 @@ pub fn PiiPage.widen_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
         // a surname of the file with a first name that no list has
         let grown = h.sure == SURE_LOW && h.how & HOW_SAME != 0 && last > first && s.tok(first).form & s.tok(last).form & TOKEN_ALL_CAPITALS != 0 && s.tok(first).to - s.tok(first).from > 3 && !x.is_word(s.tok(if first < q.1 { first } else { last }).hash) && s.tok(if first < q.1 { first } else { last }).to - s.tok(if first < q.1 { first } else { last }).from > 1
-        hits[q.0] = PiiHit { from: s.tok(first).from, to: s.tok(last).to, kind: h.kind, sure: if grown { SURE_MEDIUM } else { h.sure }, how: h.how, phrase: h.phrase, partly: h.partly, other: h.other }
+        hits[q.0] = PiiHit { from: s.tok(first).from, to: s.tok(last).to, kind: h.kind, sure: if grown { SURE_MEDIUM } else { h.sure }, how: h.how, phrase: h.phrase, partly: h.partly, other: h.other, rule: h.rule }
     }
     for h in more {
         hits.push(h)
@@ -896,6 +1119,212 @@ pub fn PiiPage.codes_in_rows(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -
     added
 }
 
+/// Adds telephones without the code of their area under and over others: "555-0140" where three more begin at the same side.
+pub fn PiiPage.short_phones(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || p.count_of(hits, PII_PHONE) < 3 {
+        return false
+    }
+    let sides: Vec<f32> = []
+    for h in hits {
+        if h.kind == PII_PHONE && h.sure >= SURE_MEDIUM && sides.len() < 2000 {
+            sides.push(p.box_of(h, h.from.to_u64()).x0)
+        }
+    }
+    let taken = p.kinds_on(hits)
+    let added = false
+    for k in 0..s.own {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        if w.to - w.from != 3 || k + 1 >= s.own || s.tok(k + 1).to - s.tok(k + 1).from != 4 || s.tok(k + 1).from != w.to + 1 || s.t.norm[w.to.to_u64()] != '-' || s.t.figures(from, from + 8).len() != 7 || taken[from] != 0 || !s.t.clear_before(from) || !s.t.clear_after(from + 8) || s.t.norm[from] < '2' {
+            continue
+        }
+        let n: u64 = 0
+        for x0 in sides {
+            n += if std.f32.abs(x0 - s.t.boxes[from].x0) < 1.5 { 1 } else { 0 }
+        }
+        if n >= 3 {
+            add_hit(mut hits, PiiHit { from: w.from, to: w.from + 8, kind: PII_PHONE, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+            added = true
+        }
+    }
+    added
+}
+
+/// Makes addresses of which the word for a street says little as sure as those over and under them.
+pub fn PiiPage.addresses_in_column(p: PiiPage, mut hits: Vec<PiiHit>) -> bool {
+    let sides: Vec<f32> = []
+    for h in hits {
+        if h.kind == PII_ADDRESS && h.sure >= SURE_MEDIUM && sides.len() < 2000 {
+            sides.push(p.box_of(h, h.from.to_u64()).x0)
+        }
+    }
+    let changed = false
+    for i in 0..hits.len() {
+        if hits[i].kind != PII_ADDRESS || hits[i].sure != SURE_LOW || sides.len() < 3 {
+            continue
+        }
+        let own = p.box_of(hits[i], hits[i].from.to_u64()).x0
+        let n: u64 = 0
+        for x0 in sides {
+            n += if std.f32.abs(x0 - own) < 1.5 { 1 } else { 0 }
+        }
+        if n >= 3 {
+            hits[i].sure = SURE_MEDIUM
+            hits[i].how = hits[i].how | HOW_COLUMN
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Adds what stands under a head for a name or a child, up to a dash or a bracket, where no list knows it: "Wideline (3rd gr)". It is
+/// a guess, unless half of the column are first names.
+pub fn PiiPage.names_under_heads(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let any = false
+    for l in s.labels {
+        any = any || (l.kind == PII_NAME || l.kind == PII_MINOR) && (l.from == 0 || s.t.norm[l.from.to_u64() - 1] < ' ') && s.t.byte_at(l.to.to_u64()) != ':'
+    }
+    if !any {
+        return false
+    }
+    let taken = p.kinds_from(hits, SURE_LOW)
+    let added = false
+    let heads: u64 = 0
+    for l in s.labels {
+        if l.kind != PII_NAME && l.kind != PII_MINOR || heads >= 24 || l.from > 0 && s.t.norm[l.from.to_u64() - 1] >= ' ' || s.t.byte_at(l.to.to_u64()) == ':' {
+            continue
+        }
+        let b = s.t.boxes[l.from.to_u64()]
+        // a head of a table has others beside it
+        let table = false
+        for o in s.labels {
+            let c = s.t.boxes[o.from.to_u64()]
+            table = table || std.f32.abs(c.top - b.top) < 0.6 * (b.bottom - b.top) && std.f32.abs(c.x0 - b.x0) > 4.0 * (b.bottom - b.top)
+        }
+        if !table {
+            continue
+        }
+        heads += 1
+        let phrase: str = x.said(l.phrase)
+        let young = l.kind == PII_MINOR || phrase.contains("student") || phrase.contains("child") || phrase.contains("pupil") || phrase.contains("camper")
+        let found: Vec<(u64, u64)> = []
+        let given: u64 = 0
+        // rows follow one another
+        let bottom = b.bottom
+        for k in 0..s.own {
+            let w = s.tok(k)
+            let from = w.from.to_u64()
+            let o = s.t.boxes[from]
+            if o.top > b.bottom && std.f32.abs(o.x0 - b.x0) <= 2.5 && (from == 0 || s.t.norm[from - 1] < ' ') {
+                if o.top > bottom + 5.0 * (o.bottom - o.top) {
+                    break
+                }
+                bottom = std.f32.max(bottom, o.bottom)
+            }
+            if o.top <= b.bottom || std.f32.abs(o.x0 - b.x0) > 2.5 || from > 0 && s.t.norm[from - 1] >= ' ' || taken[from] != 0 || w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || w.to - w.from < 2 || s.in_label(k) {
+                continue
+            }
+            let last = k
+            let comma = false
+            while last + 1 < s.own && last < k + 4 && (s.may_join(x, last + 1) || is_given(s.tok(last + 1).hash) && s.t.byte_at(s.tok(last).to.to_u64()) == ',') {
+                let sign = s.t.norm[s.tok(last).to.to_u64()]
+                let after = sign == ',' && !comma && s.tok(last + 1).from == s.tok(last).to + 2 && s.t.norm[s.tok(last).to.to_u64() + 1] == ' '
+                if !after && !(s.tok(last + 1).from == s.tok(last).to + 1 && (sign == ' ' || sign == '-')) {
+                    break
+                }
+                comma = comma || after
+                last += 1
+            }
+            let known = is_given(w.hash) || is_surname(w.hash)
+            if x.is_word(w.hash) && !known || x.has(T_NO_NAME, w.hash) && !known {
+                continue
+            }
+            // more words follow that no name has: another rule may know all of it
+            let end = s.tok(last).to.to_u64()
+            if s.t.byte_at(end) == ' ' && !s.t.is_wide(end) && last + 1 < s.own && s.tok(last + 1).from.to_u64() == end + 1 && s.tok(last + 1).form & TOKEN_CAPITAL != 0 && s.tok(last + 1).form & TOKEN_DIGITS == 0 {
+                continue
+            }
+            given += if is_given(w.hash) { 1 } else { 0 }
+            found.push((k, last))
+        }
+        if found.len() < 3 || given * (if young { 6 } else { 2 }) < found.len() {
+            continue
+        }
+        for f in found {
+            add_hit(mut hits, PiiHit { from: s.tok(f.0).from, to: s.tok(f.1).to, kind: if young { PII_MINOR } else { PII_NAME }, sure: if given * 2 >= found.len() { SURE_MEDIUM } else { SURE_LOW }, how: HOW_UNDER, phrase: l.phrase })
+            added = true
+        }
+    }
+    added
+}
+
+/// Takes the small half of a first name along: "Soo-jin", "Min-ji".
+pub fn PiiPage.small_halves(p: PiiPage, mut hits: Vec<PiiHit>) {
+    let s: PiiSheet = p.sheets[0]
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR {
+            continue
+        }
+        let from = p.place(h, h.from.to_u64())
+        let end = p.place(h, h.to.to_u64() - 1) + 1
+        if s.t.byte_at(end) != '-' || end <= from || end - from != (h.to - h.from).to_u64() {
+            continue
+        }
+        let to = end + 1
+        while to < s.t.norm.len() && s.t.norm[to] >= 'a' && s.t.norm[to] <= 'z' {
+            to += 1
+        }
+        if to - end >= 3 && to - end <= 7 && !(to < s.t.norm.len() && (is_letter_or_digit(s.t.norm[to]) || s.t.norm[to] == '-')) {
+            hits[i] = PiiHit { from: from.to_u32(), to: to.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, partly: h.partly, other: h.other, rule: h.rule }
+        }
+    }
+}
+
+/// Adds numbers with a short sign of what they are right before them: the serial number of a thing, "S/N CD68L63VK"; a licence after
+/// its state, "NVDL 5671928938"; a plate after a word for a vehicle and a state, "VEH NV 745-DGE".
+pub fn PiiSheet.signed_numbers(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    for k in 2..s.own {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        let before = s.tok(k - 1)
+        if from < 4 || w.from > before.to + 3 || w.from == before.to || s.t.norm[from - 1] < ' ' || s.t.norm[from] >= 'a' {
+            continue
+        }
+        // "N", "NVDL" and "NV" alone are such signs
+        let sign = before.to - before.from
+        if sign != 1 && sign != 2 && sign != 4 || sign == 1 && (s.t.norm[before.from.to_u64()] | 32) != 'n' || sign > 1 && before.form & TOKEN_ALL_CAPITALS == 0 {
+            continue
+        }
+        // all of it, with its dashes
+        let end = from
+        let digits: u64 = 0
+        let small = false
+        while end < s.t.norm.len() && (is_letter_or_digit(s.t.norm[end]) || s.t.norm[end] == '-' && is_letter_or_digit(s.t.byte_at(end + 1))) {
+            digits += if is_digit(s.t.norm[end]) { 1 } else { 0 }
+            small = small || s.t.norm[end] >= 'a'
+            end += 1
+        }
+        let long = end - from
+        if small || long < 5 || long > 20 || !s.t.clear_after(end) {
+            continue
+        }
+        let two = s.tok(k - 2)
+        if before.to - before.from == 1 && (s.t.norm[before.from.to_u64()] | 32) == 'n' && two.to - two.from == 1 && (s.t.norm[two.from.to_u64()] | 32) == 's' && two.to + 1 == before.from && s.t.norm[two.to.to_u64()] == '/' && (digits >= 2 || long >= 8) {
+            add_hit(mut hits, PiiHit { from: w.from, to: end.to_u32(), kind: PII_DEVICE, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+        } else if before.to - before.from == 4 && before.form & TOKEN_ALL_CAPITALS != 0 && before.form & TOKEN_DIGITS == 0 && digits >= 5 && s.t.norm[before.from.to_u64() + 2] == 'D' && s.t.norm[before.from.to_u64() + 3] == 'L' && x.has(T_CODE, word_hash(std.text.lower(s.t.value(before.from.to_u64(), before.from.to_u64() + 2)))) {
+            add_hit(mut hits, PiiHit { from: w.from, to: end.to_u32(), kind: PII_DRIVER, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+        } else if long <= 8 && digits >= 2 && digits < long && before.to - before.from == 2 && before.form & TOKEN_ALL_CAPITALS != 0 && x.has(T_CODE, before.hash) && two.to + 1 >= before.from - 1 && is_one_of(two.hash, "veh vehicle plate tag lic auto car") {
+            add_hit(mut hits, PiiHit { from: w.from, to: end.to_u32(), kind: PII_PLATE, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+        }
+    }
+}
+
 /// Words before the last figures of an account or a card.
 const ENDING_WORDS: str = "ending ends end"
 
@@ -903,10 +1332,15 @@ const ENDING_WORDS: str = "ending ends end"
 pub fn PiiSheet.last_figures(s: PiiSheet, mut hits: Vec<PiiHit>) {
     for k in 2..s.own {
         let w = s.tok(k)
-        if w.to - w.from != 4 || w.form & TOKEN_LETTERS != 0 || !(s.tok(k - 1).hash == word_hash("in") || s.tok(k - 1).hash == word_hash("with")) || !is_one_of(s.tok(k - 2).hash, ENDING_WORDS) || w.from != s.tok(k - 1).to + 1 {
+        if w.to - w.from != 4 || w.form & TOKEN_LETTERS != 0 || w.from != s.tok(k - 1).to + 1 {
             continue
         }
-        for j in k - std.num.min(k, 9)..k - 2 {
+        // "ending in 5794", "ending 5794"
+        let ending = if s.tok(k - 1).hash == word_hash("in") || s.tok(k - 1).hash == word_hash("with") { k - 2 } else { k - 1 }
+        if !is_one_of(s.tok(ending).hash, ENDING_WORDS) {
+            continue
+        }
+        for j in k - std.num.min(k, 9)..ending {
             if is_one_of(s.tok(j).hash, "account acct accounts card") {
                 add_hit(mut hits, PiiHit { from: w.from, to: w.to, kind: if s.tok(j).hash == word_hash("card") { PII_CARD } else { PII_ACCOUNT }, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
                 break
