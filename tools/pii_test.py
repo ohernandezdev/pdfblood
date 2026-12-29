@@ -234,7 +234,7 @@ def columns() -> None:
         return [f["value"] for f in found["findings"] if f["type"] == "id"], [entry.get("columns") for entry in found["look"]], found
 
     codes = ["K4417093", "R8820561", "B3095718", "T6641207"]
-    for head in ("Oper. Cred.", "Kenteken", "Zzyx"):
+    for head in ("Oper. Cred.", "Fnord", "Zzyx"):
         got = table(head, codes)
         check(f"codes under {head}", got[:2], (codes, [[{"head": head, "values": 4}]]))
     check("codes of several forms", table("Zzyx", ["K4417093", "TX 88205617", "309-57-1812B", "T664-1207-331"])[0], ["K4417093", "88205617", "309-57-1812B", "T664-1207-331"])
@@ -254,6 +254,24 @@ def columns() -> None:
     # numbers of employees tell less
     staff = [(x, 700 - 14 * i, v) for i, row in enumerate([("Employee", "Empl ID"), ("Vandermeer, Marisol", "K241963"), ("Okonkwo, Theodore", "K631957"), ("Brinkley, Ayodele", "K304137"), ("Haverford, Greta", "K804374")]) for x, v in zip((40, 220), row)]
     check("numbers of employees", ([f for f in brief(finds(save("staff.pdf", pages(lines(*staff))))) if f.startswith("id")], sum(f["type"] == "id" and f["sure"] == "low" for f in finds(save("staff.pdf", pages(lines(*staff))), "--sure", "low")["findings"])), ([], 4))
+    # heads that nobody knows and names that no list has: what the table looks like has to do
+    strange = ["Tserendorj, Bolormaa", "Zhvania, Tamazi", "Qendrimi, Arbnesha", "Nguemaba, Ekanga", "Ouedraogo, Wendkuuni", "Wijesekara, Sanduni"]
+    born = ["03/14/1962", "11/02/1975", "07/30/1988", "01/19/1951", "08/23/1969", "12/05/1993"]
+    keys = ["K4417093", "R8820561", "B3095718", "T6641207", "M1188302", "H5609218"]
+    for split in (False, True):
+        for more in ((), ("--profile", "hipaa")):
+            columns_ = ([n.split(", ")[0].upper() for n in strange], [n.split(", ")[1].upper() for n in strange]) if split else (strange,)
+            shown = [*columns_, born, keys]
+            rows = [(40 + 130 * j, 700, h) for j, h in enumerate(("Zzyx", "Qorl", "Blat", "Vim")[: len(shown)])] + [(40 + 130 * j, 686 - 14 * i, column[i]) for j, column in enumerate(shown) for i in range(6)]
+            got = brief(finds(save("strange.pdf", pages(lines(*rows))), *more))
+            want_ = [f"name:{v}" for c in columns_ for v in c] + [f"birth_date:{v}" for v in born] + [f"id:{v}" for v in keys]
+            check(f"a table that nothing known supports, {'two columns' if split else 'one column'} {more[1:]}", sorted(got), sorted(want_))
+    rows = [(40, 700, "Zzyx"), (200, 700, "Qorl")] + [(x, 686 - 14 * i, v) for i in range(6) for x, v in ((40, strange[i]), (200, keys[i]))]
+    found = finds(save("strange.pdf", pages(lines(*rows))))
+    check("the same without birth dates is a guess, and said", (brief(found), len(found["look"])), ([], 1))
+    # an Italian register
+    rows = [(x, y, v) for y, row in ((700, ("Cognome", "Nome", "Data Nascita", "Numero Documento")), (686, ("FABBRI", "EDOARDO", "26/06/1966", "CA21296PG"))) for x, v in zip((40, 160, 280, 400), row)]
+    check("heads in Italian", brief(finds(save("register.pdf", pages(lines(*rows)))))[:3], ["name:FABBRI", "name:EDOARDO", "birth_date:26/06/1966"])
     check("codes beside nobody", table("Zzyx", codes, "Item", ["steel bolt", "copper pipe", "brass ring", "oak plank"], "Weight", ["12 kg", "40 kg", "7 kg", "31 kg"])[0], [])
     children = ["Marisol", "Theodore", "Kwabena", "Greta"]
     young = ["03/14/2015", "11/02/2017", "07/30/2014", "01/19/2019"]

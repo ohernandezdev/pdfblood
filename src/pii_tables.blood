@@ -1,0 +1,327 @@
+// Tables of people that nothing known supports: the heads are in a language or a code that nobody knows here, and no list has the
+// names. What the columns look like has to be enough: words with capitals, no two alike, beside birth dates, Social Security
+// numbers or e-mail addresses. Where only the look of it speaks, the finds are guesses, so that the page is at least named.
+namespace pdfblood
+
+/// Rows of such a table.
+const FEW_ROWS: u64 = 5
+/// Heads of columns of capitalised words that are no people.
+const NO_PEOPLE: str = "city town county state country company firm employer vendor supplier manufacturer product item description desc street title school department dept location place make model color colour brand category type status region district species language subject topic comment comments remarks note notes reason citta comune provincia ville ort stadt ciudad estado empresa producto descripcion"
+
+pub const NAME_COMMA: u8 = 1
+pub const NAME_FULL: u8 = 2
+pub const NAME_PAIR: u8 = 3
+
+/// Lines of a column that look like names, and in what way: "Zhvania, Tamazi", "Tamazi Zhvania", or two columns of one word.
+pub struct ShapedNames {
+    way: u8 = 0
+    lines: Vec<(u32, u32)> = []
+    /// Words of them that a list of names has.
+    known: u64 = 0
+}
+
+/// Whether the words between two places look like a name: 1 with a comma after the surname, 2 without, 0 not at all.
+priv fn PiiSheet.name_form(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u8 {
+    if to - from < 5 || to - from > 48 || !s.can_be_name(x, from, to) {
+        return 0
+    }
+    let comma = std.bytes.find_byte(s.t.norm.view_of(), from, to, ',')
+    let before: u64 = 0
+    let after: u64 = 0
+    let k = s.token_at(from)
+    while k < s.tokens.len() && s.tok(k).from.to_u64() < to {
+        let w = s.tok(k)
+        // places, titles of works and the words of firms
+        if x.has(T_STATE, w.hash) || x.has(T_MONTH, w.hash) || x.has(T_NO_NAME, w.hash) || is_one_of(w.hash, COUNTRY_WORDS) || x.has(T_STREET, w.hash) && !is_surname(w.hash) {
+            return 0
+        }
+        if w.from.to_u64() < comma {
+            before += 1
+        } else {
+            after += 1
+        }
+        k += 1
+    }
+    if comma < to { if before >= 1 && after >= 1 && before <= 3 && after <= 3 { NAME_COMMA } else { 0 } } else if before >= 2 && before <= 4 { NAME_FULL } else { 0 }
+}
+
+/// The column of a page that looks most like one of names, where no list says so.
+pub fn PiiSheet.shaped_names(s: PiiSheet, x: PiiLexicon, free: Vec<bool>) -> ShapedNames {
+    let best = ShapedNames {}
+    let all: Vec<(u32, u32, u8, u32)> = []
+    let sides: Vec<u64> = []
+    for r in s.rows {
+        let c = s.cell(r.to_u64())
+        if c.way != 0 || all.len() >= MOST_LONE {
+            continue
+        }
+        let from = c.from.to_u64()
+        // a name of two lines is one
+        let to = c.to.to_u64()
+        let form = s.name_form(x, from, to)
+        let own = form != 0
+        for i in from..(if own { to } else { from }) {
+            let home = s.t.home[i].to_u64()
+            own = own && (s.t.norm[i] == '\n' || home < free.len() && free[home])
+        }
+        all.push((c.from, c.to, if own { form } else { 0 }, r))
+        add_to(mut sides, float_key(c.u0))
+    }
+    let order = places_by(sides)
+    let i: u64 = 0
+    while i < order.len() {
+        let side = s.cell(all[order[i].to_u64()].3.to_u64()).u0
+        let list: Vec<u64> = []
+        while i < order.len() && s.cell(all[order[i].to_u64()].3.to_u64()).u0 - side <= 2.0 {
+            add_to(mut list, order[i].to_u64())
+            i += 1
+        }
+        for way in [NAME_COMMA, NAME_FULL] {
+            let lines: Vec<(u32, u32)> = []
+            let known: u64 = 0
+            let seen: Map<u64, bool> = Map.new()
+            for n in list {
+                let a = all[n]
+                if a.2 != way {
+                    continue
+                }
+                let value: u64 = 0
+                let some = false
+                let k = s.token_at(a.0.to_u64())
+                while k < s.tokens.len() && s.tok(k).from < a.1 {
+                    value = pair_hash(value, s.tok(k).hash)
+                    some = some || is_given(s.tok(k).hash) || is_surname(s.tok(k).hash)
+                    k += 1
+                }
+                known += if some { 1 } else { 0 }
+                seen.insert(value, true)
+                lines.push((a.0, a.1))
+            }
+            // the head is one of the lines that are none
+            let n = lines.len()
+            if n < FEW_ROWS || n * 10 < list.len() * 7 || seen.len() * 10 < n * 8 || way == NAME_FULL && best.way == NAME_COMMA || best.way == way && best.lines.len() >= n {
+                continue
+            }
+            if s.is_no_people(x, s.head_of_codes(s.cell(s.cell_at(lines[0].0.to_u64())), free)) {
+                continue
+            }
+            best = ShapedNames { way, lines, known }
+        }
+    }
+    if best.way != 0 {
+        return best
+    }
+    let pair = s.pair_of_words(x, free)
+    if pair.len() == 0 {
+        return best
+    }
+    for c in pair {
+        best.lines.push((c.from, c.to))
+        best.known += if c.digits > 0 || c.number > 0 { 1 } else { 0 }
+    }
+    best.way = NAME_PAIR
+    best
+}
+
+priv fn PiiSheet.is_no_people(s: PiiSheet, x: PiiLexicon, head: Vec<PiiCell>) -> bool {
+    for o in head {
+        let k = s.token_at(o.from.to_u64())
+        while k < s.tokens.len() && s.tok(k).from < o.to {
+            if is_one_of(s.tok(k).hash, NO_PEOPLE) || is_one_of(s.tok(k).hash, THING_WORDS) {
+                return true
+            }
+            k += 1
+        }
+    }
+    false
+}
+
+/// Two columns of one capitalised word side by side, hardly any two alike in either: the nearest such pair.
+priv fn PiiSheet.pair_of_words(s: PiiSheet, x: PiiLexicon, free: Vec<bool>) -> Vec<CellCode> {
+    let columns = s.columns_of(s.lone_values(x, free, true))
+    let good: Vec<u64> = []
+    for i in 0..columns.len() {
+        let words: u64 = 0
+        let seen: Map<u64, bool> = Map.new()
+        for c in columns[i] {
+            words += if c.letters > 0 || is_one_of(c.value, COUNTRY_WORDS) || x.has(T_STATE, c.value) { 1 } else { 0 }
+            seen.insert(c.value, true)
+        }
+        let n = columns[i].len()
+        if n >= FEW_ROWS && words * 10 <= n && seen.len() * 10 >= n * 7 && good.len() < 12 && !s.is_no_people(x, s.head_of_codes(s.cell(columns[i][0].cell.to_u64()), free)) {
+            good.push(i)
+        }
+    }
+    let least: f32 = 1000000.0
+    let out: Vec<CellCode> = []
+    for a in good {
+        for b in good {
+            let away = s.t.boxes[columns[b][0].from.to_u64()].x0 - s.t.boxes[columns[a][0].from.to_u64()].x0
+            if away <= 0.0 || away >= least {
+                continue
+            }
+            let boxes: Vec<SmallBox> = []
+            for c in columns[a] {
+                add_to(mut boxes, s.t.boxes[c.from.to_u64()])
+            }
+            let lines = levels_of(boxes)
+            let beside: u64 = 0
+            for c in columns[b] {
+                let box = s.t.boxes[c.from.to_u64()]
+                beside += if has_level(lines, box.top, 0.6 * (box.bottom - box.top)) { 1 } else { 0 }
+            }
+            if beside * 10 >= columns[b].len() * 8 && beside * 10 >= columns[a].len() * 8 {
+                least = away
+                out = columns[a].clone()
+                for c in columns[b] {
+                    out.push(c)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Adds the names of a table that nothing known supports, `medium` beside birth dates and numbers or addresses of persons, and else
+/// as guesses.
+pub fn PiiPage.names_by_look(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    if p.sheets.len() < 2 || p.sheets[0].t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let s: PiiSheet = p.sheets[1]
+    let free: Vec<bool> = Vec.filled(p.sheets[0].t.norm.len(), true)
+    let proof: Vec<SmallBox> = []
+    let names: u64 = 0
+    for h in hits {
+        names += if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM { 1 } else { 0 }
+        if h.sure >= SURE_MEDIUM && (h.kind == PII_BIRTH || h.kind == PII_SSN || h.kind == PII_EMAIL || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_MRN || h.kind == PII_HEALTH_PLAN || h.kind == PII_VISA || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID) {
+            add_to(mut proof, p.box_of(h, h.from.to_u64()))
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < free.len() {
+                free[at] = false
+            }
+        }
+    }
+    let shaped = s.shaped_names(x, free)
+    // where names were found already the rest of the page is something else
+    if shaped.way == 0 || names > shaped.lines.len() / 2 {
+        return false
+    }
+    let levels = levels_of(proof)
+    let beside: u64 = 0
+    for l in shaped.lines {
+        let b = s.t.boxes[l.0.to_u64()]
+        beside += if has_level(levels, b.top, 0.6 * (b.bottom - b.top)) { 1 } else { 0 }
+    }
+    let n = shaped.lines.len()
+    let sure = if beside * 10 >= n * 7 || shaped.way == NAME_COMMA && shaped.known * 5 >= n { SURE_MEDIUM } else { SURE_LOW }
+    // a guess needs a table: numbers of one form beside it
+    if sure == SURE_LOW && !s.has_codes_beside(x, free, shaped.lines) {
+        return false
+    }
+    for l in shaped.lines {
+        add_hit(mut hits, PiiHit { from: l.0, to: s.end_of(l.0, l.1), kind: PII_NAME, sure, how: HOW_COLUMN, phrase: NO_PHRASE, cells: true })
+    }
+    true
+}
+
+/// Whether a column of codes stands on the lines of others.
+priv fn PiiSheet.has_codes_beside(s: PiiSheet, x: PiiLexicon, free: Vec<bool>, lines: Vec<(u32, u32)>) -> bool {
+    let boxes: Vec<SmallBox> = []
+    for l in lines {
+        add_to(mut boxes, s.t.boxes[l.0.to_u64()])
+    }
+    let levels = levels_of(boxes)
+    for column in s.columns_of(s.lone_values(x, free, false)) {
+        let beside: u64 = 0
+        let seen: Map<u64, bool> = Map.new()
+        let long: u64 = 0
+        for c in column {
+            let b = s.t.boxes[c.from.to_u64()]
+            beside += if has_level(levels, b.top, 0.6 * (b.bottom - b.top)) { 1 } else { 0 }
+            seen.insert(c.value, true)
+            long += if c.letters + c.digits >= 7 { 1 } else { 0 }
+        }
+        let n = column.len()
+        if n >= FEW_ROWS && beside * 10 >= n * 8 && seen.len() * 10 >= n * 9 && long * 10 >= n * 8 && s.asks_for_codes(x, s.head_of_codes(s.cell(column[0].cell.to_u64()), free)) != 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Adds the days of a column that stand on the lines of names, on a page that says nothing else of these people: they are theirs.
+pub fn PiiPage.days_beside_names(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let people: Vec<SmallBox> = []
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM && h.how & (HOW_COLUMN | HOW_UNDER) != 0 {
+            add_to(mut people, p.box_of(h, h.from.to_u64()))
+        }
+        if h.kind == PII_DATE && h.sure == SURE_LOW {
+            continue
+        }
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < taken.len() {
+                taken[at] = true
+            }
+        }
+    }
+    if people.len() < FEW_ROWS {
+        return false
+    }
+    let levels = levels_of(people)
+    let days: Vec<(u32, u32, bool)> = []
+    let sides: Vec<u64> = []
+    let k: u64 = 0
+    while k < s.own && days.len() < MOST_DAYS {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        k += 1
+        if taken[from] || !s.t.clear_before(from) || !(is_digit(s.t.norm[from]) || x.has(T_MONTH, w.hash)) {
+            continue
+        }
+        let end = s.day_by_form(x, k - 1)
+        if end == 0 {
+            end = if x.date(s.t, from, false) is .Some(d) { d.to } else { 0 }
+        }
+        if end == 0 {
+            continue
+        }
+        let b = s.t.boxes[from]
+        days.push((w.from, end.to_u32(), has_level(levels, b.top, 0.6 * (b.bottom - b.top))))
+        add_to(mut sides, float_key(b.x0))
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < end {
+            k += 1
+        }
+    }
+    let order = places_by(sides)
+    let i: u64 = 0
+    let added = false
+    while i < order.len() {
+        let side = s.t.boxes[days[order[i].to_u64()].0.to_u64()].x0
+        let first = i
+        let beside: u64 = 0
+        while i < order.len() && s.t.boxes[days[order[i].to_u64()].0.to_u64()].x0 - side <= 3.0 {
+            beside += if days[order[i].to_u64()].2 { 1 } else { 0 }
+            i += 1
+        }
+        if beside >= FEW_ROWS && beside * 10 >= (i - first) * 7 {
+            for j in first..i {
+                let d = days[order[j].to_u64()]
+                if d.2 {
+                    add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+                    added = true
+                }
+            }
+        }
+    }
+    added
+}

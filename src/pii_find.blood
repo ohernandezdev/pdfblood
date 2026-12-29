@@ -154,7 +154,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     schools = schools || parents
     let surnames = false
     for l in labels {
-        surnames = surnames || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "surname|surnames|family|family name|last|last name|last names|apellido|apellidos")
+        surnames = surnames || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "surname|surnames|family|family name|last|last name|last names|apellido|apellidos|nom de famille|cognome|cognomi|nachname|familienname|zuname|achternaam|sobrenome|efternamn|efternavn|etternavn|nazwisko")
     }
     for i in 0..labels.len() {
         let l = labels[i]
@@ -177,6 +177,15 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         // the certificate of an insured person
         if (insured && l.kind == PII_LICENSE && x.said(l.phrase).starts_with("cert") || (insured || subjects.1 && says_insurance) && l.kind == LABEL_OTHER && phrase_is_one_of(x.said(l.phrase), "contract no|carrier id|carrier id no|benefit id|benefits id|card id|card id no")) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // "Marca, modelo y placas del vehiculo" asks for three things: the plate says itself what it is
+        if l.kind == PII_PLATE && l.strength == LABEL_STRONG {
+            let k = first_token(tokens, l.from)
+            for j in (if k > 4 { k - 4 } else { 0 })..k {
+                if tokens[j].to + 40 > l.from && is_one_of(tokens[j].hash, "marca modelo make model year") && std.bytes.find_byte(t.norm.view_of(), tokens[j].to.to_u64(), l.from.to_u64(), CELL_END) >= l.from.to_u64() && std.bytes.find_byte(t.norm.view_of(), tokens[j].to.to_u64(), l.from.to_u64(), '\t') >= l.from.to_u64() {
+                    labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
+                }
+            }
         }
         // the document of a traveler, and the license of a driver
         let text: str = x.said(l.phrase)
@@ -212,7 +221,7 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_VISA, strength: LABEL_STRONG, phrase: l.phrase }
         }
         // "Prénom" is a head where the family name or travel papers are asked for as well
-        if (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(text, "prenom|prenoms") && !surnames && !travels {
+        if (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(text, "prenom|prenoms|nome|imie") && !surnames && !travels {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
         }
         // "DL 1837" is a flight, "AS 1157" under it another one
@@ -1662,6 +1671,29 @@ priv fn weight(h: PiiHit) -> u64 {
     (h.sure.to_u64() << 40) | (rank << 32) | (h.to - h.from).to_u64()
 }
 
+/// Heads for names in other languages, whose other heads nobody knows here: what stands under them can be the next head.
+const FOREIGN_HEADS: str = "cognome|cognomi|nome|nominativo|nachname|familienname|zuname|vorname|vornamen|achternaam|voornaam|voornamen|sobrenome|efternamn|fornamn|efternavn|etternavn|fornavn|nazwisko|imie|prenom|prenoms|nom de famille"
+
+/// Takes out names under such a head of which no word is a name in any list. Those of a column of names come back with it.
+priv fn PiiSheet.confirm_foreign(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let any = false
+    for l in s.labels {
+        any = any || (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(x.said(l.phrase), FOREIGN_HEADS)
+    }
+    if !any {
+        return
+    }
+    hits.retain { h =>
+        let known = !(h.kind == PII_NAME || h.kind == PII_MINOR) || h.phrase == NO_PHRASE || !phrase_is_one_of(x.said(h.phrase), FOREIGN_HEADS)
+        let k = s.token_at(h.from.to_u64())
+        while !known && k < s.tokens.len() && s.tok(k).from < h.to {
+            known = is_given(s.tok(k).hash) || is_surname(s.tok(k).hash)
+            k += 1
+        }
+        known
+    }
+}
+
 /// Everything in one text, with what lies over one another.
 pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Vec<OpenColumn>) -> Vec<PiiHit> {
     let hits: Vec<PiiHit> = []
@@ -1672,6 +1704,9 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     } else {
         s.follow_lines(x, mut hits, mut open)
     }
+    s.confirm_foreign(x, mut hits)
+    // "Mr" under a head for a first name
+    hits.retain { h => !((h.kind == PII_NAME || h.kind == PII_MINOR) && h.to - h.from <= 4 && x.has(T_TITLE, s.token_of(h.from).hash) && s.token_of(h.from).to == h.to) }
     s.find_shapes(x, dates, mut hits)
     s.find_net(mut hits)
     s.find_machine_lines(mut hits)
