@@ -30,27 +30,43 @@ pub fn fill_words(mut into: Map<u64, bool>, list: str, value: bool) {
     }
 }
 
-/// Whether a table of names has a word: its hash says the bucket, and two bytes of it have to be there.
-priv fn in_table(starts: [u8], rests: [u8], bits: u64, hash: u64) -> bool {
-    let h = hash ^ (hash >> 32)
-    let b = 2 * (h & ((1u64 << bits.to_u32()) - 1))
-    let want = (h >> 16) & 0xffff
-    let end = starts[b + 2].to_u64() | (starts[b + 3].to_u64() << 8)
-    for i in (starts[b].to_u64() | (starts[b + 1].to_u64() << 8))..end {
-        if rests[2 * i].to_u64() | (rests[2 * i + 1].to_u64() << 8) == want {
-            return true
+/// Whether a table of names has a word. It holds the lowest bits of the folded hashes in their order, each as the step from the
+/// one before: how often two to the power of `low` goes into it, as so many ones and a zero, and as many bits as `low` says.
+@inline(never)
+priv fn in_table(starts: [u8], steps: [u8], size: u32, low: u32, hash: u64) -> bool {
+    let want = (hash ^ (hash >> 32)) & ((1u64 << size) - 1)
+    let shift = size - std.u32.trailing_zeros((starts.len() / 3 - 1).to_u32())
+    let block = want >> shift
+    let at = three_from(starts, 3 * block)
+    let end = three_from(starts, 3 * block + 3)
+    let value = block << shift
+    while at < end {
+        while steps[at / 8] >> (at % 8).to_u8() & 1 != 0 {
+            value += 1u64 << low
+            at += 1
+        }
+        at += 1
+        value += (three_from(steps, at / 8) >> (at % 8).to_u32()) & ((1u64 << low) - 1)
+        at += low.to_u64()
+        if value >= want {
+            return value == want
         }
     }
     false
 }
 
+@inline
+priv fn three_from(d: [u8], i: u64) -> u64 {
+    d[i].to_u64() | (d[i + 1].to_u64() << 8) | (d[i + 2].to_u64() << 16)
+}
+
 /// First names of the census of 1990 and of children born since 2011, and the most frequent surnames of that of 2010.
 pub fn is_given(h: u64) -> bool {
-    in_table(FIRST_STARTS, FIRST_RESTS, FIRST_BITS, h)
+    in_table(FIRST_STARTS, FIRST_STEPS, 26, 13, h)
 }
 
 pub fn is_surname(h: u64) -> bool {
-    in_table(LAST_STARTS, LAST_RESTS, LAST_BITS, h)
+    in_table(LAST_STARTS, LAST_STEPS, 27, 12, h)
 }
 
 /// 1 to 12, by the first three letters.

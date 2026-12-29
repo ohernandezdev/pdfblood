@@ -98,9 +98,9 @@ priv fn Carried.add_value(mut c: Carried, t: PiiText, from: u64, to: u64, kind: 
     let other = std.bytes.find_byte(packed.view_of(), 0, packed.len(), OTHER_LETTER) < packed.len()
     let n = c.values.len().to_u32()
     let head = head_hash(packed.view_of())
-    c.next_head.push(carried_at(c.heads, head))
+    add_to(mut c.next_head, carried_at(c.heads, head))
     c.heads.insert(head, n + 1)
-    c.values.push(CarriedValue { kind, packed, exact: if other { std.text.lower(t.value(from, to)) } else { "" }, given })
+    add_to(mut c.values, CarriedValue { kind, packed, exact: if other { std.text.lower(t.value(from, to)) } else { "" }, given })
     true
 }
 
@@ -116,7 +116,7 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
             continue
         }
         let head = s.t.norm[w.from.to_u64()]
-        words.push(CarriedWord { hash: w.hash, first: if head >= 'A' && head <= 'Z' { head + 32 } else { head }, long: w.to - w.from })
+        add_to(mut words, CarriedWord { hash: w.hash, first: if head >= 'A' && head <= 'Z' { head + 32 } else { head }, long: w.to - w.from })
         if words.len() == 1 && s.t.byte_at(w.to.to_u64()) == ',' && w.to.to_u64() < to {
             swapped = true
         }
@@ -130,7 +130,7 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
     let mark = surname.hash
     for i in 0..words.len() {
         if i != at {
-            given.push(words[i].clone())
+            add_to(mut given, words[i].clone())
             mark = mark.wrapping_mul(31) ^ words[i].hash
         }
     }
@@ -140,12 +140,12 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
     }
     c.known.insert(mark, 1)
     let n = c.names.len().to_u32()
-    c.next_surname.push(carried_at(c.surnames, surname.hash))
+    add_to(mut c.next_surname, carried_at(c.surnames, surname.hash))
     c.surnames.insert(surname.hash, n + 1)
     if given.len() > 0 && given[0].long > 2 && !c.firsts.contains(given[0].hash) {
         c.firsts.insert(given[0].hash, n + 1)
     }
-    c.names.push(CarriedName { kind, given, surname, clear, origin })
+    add_to(mut c.names, CarriedName { kind, given, surname, clear, origin })
 }
 
 /// Takes what the user named: as a text, and as a name when it looks like one.
@@ -331,7 +331,7 @@ pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Ve
         c.spread_over(x, page.sheets[k], k == 1, mut found, mut origins)
     }
     for h in found {
-        hits.push(h)
+        add_hit(mut hits, h)
     }
     page.settle(mut hits)
 }
@@ -359,7 +359,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 let v = c.values[next.to_u64() - 1]
                 next = c.next_head[next.to_u64() - 1]
                 if s.value_end(k, v) is .Some(to) {
-                    found.push(PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else if s.t.is_figures(from, to) { SURE_LOW } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE, cells })
+                    add_hit(mut found, PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else if s.t.is_figures(from, to) { SURE_LOW } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE, cells })
                 }
             }
         }
@@ -369,7 +369,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 let kind = carried_at(c.days, x.day_of(s.t, from, d.to))
                 if kind > 0 {
                     // what another label says of it counts more, and an ordinary day comes back by chance
-                    found.push(PiiHit { from: w.from, to: d.to.to_u32(), kind: if kind == 1 { PII_BIRTH } else { PII_DATE }, sure: if kind == 1 && !s.is_other_date(from) { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
+                    add_hit(mut found, PiiHit { from: w.from, to: d.to.to_u32(), kind: if kind == 1 { PII_BIRTH } else { PII_DATE }, sure: if kind == 1 && !s.is_other_date(from) { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
                 }
             }
         }
@@ -404,7 +404,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 }
             }
             if best is .Some(h) {
-                found.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
+                add_hit(mut found, PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
                 if c.names[which.to_u64()].origin is .Some(o) {
                     origins.insert(origin_key(h.from, cells), (o.0.to_u64() << 32) | o.1.to_u64())
                 }
@@ -417,7 +417,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 // in papers about persons it is one of them, unless another word with a capital makes it somebody else
                 let other = k + 1 < n && s.gap(k) == 0 && s.t.byte_at(w.to.to_u64()) == ' ' && s.tokens[k + 1].form & TOKEN_CAPITAL != 0 && !x.is_word(s.tokens[k + 1].hash)
                 let own = c.persons && !other && w.form & TOKEN_WORD != 0 && x.first_name(w.hash) == 2 && !c.is_common(w.hash)
-                found.push(PiiHit { from: w.from, to: w.to, kind: name.kind, sure: if own { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
+                add_hit(mut found, PiiHit { from: w.from, to: w.to, kind: name.kind, sure: if own { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
             }
         }
     }

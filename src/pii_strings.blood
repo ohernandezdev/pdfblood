@@ -137,7 +137,7 @@ priv fn without_tags(text: str, attributes: bool) -> str {
             continue
         }
         if label > 0 {
-            out.push(words.byte(11 - label))
+            add_to(mut out, words.byte(11 - label))
             label -= 1
             continue
         }
@@ -196,7 +196,7 @@ priv fn FileTexts.add(mut f: FileTexts, node: TextNode, place: u8, text: str) {
                 }
             }
         }
-        f.list.push(FileText { text: text[from..to].clone(), place, page: node.page, object: node.object, path: node.path.clone(), label: if from == 0 { node.label.clone() } else { "" }, before })
+        add_to(mut f.list, FileText { text: text[from..to].clone(), place, page: node.page, object: node.object, path: node.path.clone(), label: if from == 0 { node.label.clone() } else { "" }, before })
         if to < text.len() {
             for i in from..to {
                 before += if text.byte(i) & 0xc0 != 0x80 { 1 } else { 0 }
@@ -215,25 +215,25 @@ pub fn file_texts(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> FileTex
     let root = doc.catalog_number()
     // the last one put here is the first to be looked at: annotations know their pages, so they come before the form
     let places: [(str, u8); 5] = [("AcroForm", IN_FIELD), ("Names", IN_OTHER), ("Outlines", IN_BOOKMARK), ("StructTreeRoot", IN_TAGS), ("Metadata", IN_METADATA)]
-    stack.push(TextNode { h: catalog, object: root, place: IN_OTHER, page: NO_PAGE, path: "", label: "catalog", depth: 0 })
+    add_to(mut stack, TextNode { h: catalog, object: root, place: IN_OTHER, page: NO_PAGE, path: "", label: "catalog", depth: 0 })
     for at in places {
         let h = doc.objs.lookup(catalog, at.0)
         if h != 0 {
-            stack.push(TextNode { h, object: root, place: at.1, page: NO_PAGE, path: "/${at.0}", label: "", depth: 1 })
+            add_to(mut stack, TextNode { h, object: root, place: at.1, page: NO_PAGE, path: "/${at.0}", label: "", depth: 1 })
         }
     }
     if doc.info != 0 {
         let num = doc.number_of(doc.info)
-        stack.push(TextNode { h: doc.info, object: num, place: IN_METADATA, page: NO_PAGE, path: "", label: "", depth: 0 })
+        add_to(mut stack, TextNode { h: doc.info, object: num, place: IN_METADATA, page: NO_PAGE, path: "", label: "", depth: 0 })
     }
     let k = pages.len()
     while k > 0 {
         k -= 1
         let info = tree.pages[pages[k]]
-        stack.push(TextNode { h: info.dict, object: info.num, place: IN_OTHER, page: pages[k], path: "", label: "page", depth: 0 })
+        add_to(mut stack, TextNode { h: info.dict, object: info.num, place: IN_OTHER, page: pages[k], path: "", label: "page", depth: 0 })
         let notes = doc.objs.lookup(info.dict, "Annots")
         if notes != 0 {
-            stack.push(TextNode { h: notes, object: info.num, place: IN_NOTE, page: pages[k], path: "/Annots", label: "", depth: 1 })
+            add_to(mut stack, TextNode { h: notes, object: info.num, place: IN_NOTE, page: pages[k], path: "/Annots", label: "", depth: 1 })
         }
     }
     while stack.len() > 0 {
@@ -280,8 +280,8 @@ pub fn file_texts(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> FileTex
             if i < n {
                 let item = doc.objs.item(h, i)
                 let path: str = "${here.path}/$i"
-                stack.push(TextNode { h, object: here.object, place: here.place, page: here.page, path: here.path.clone(), label: here.label.clone(), depth: here.depth, next: i + 1 })
-                stack.push(TextNode { h: item, object: here.object, place: here.place, page: here.page, path, label: here.label.clone(), depth: here.depth + 1 })
+                add_to(mut stack, TextNode { h, object: here.object, place: here.place, page: here.page, path: here.path.clone(), label: here.label.clone(), depth: here.depth, next: i + 1 })
+                add_to(mut stack, TextNode { h: item, object: here.object, place: here.place, page: here.page, path, label: here.label.clone(), depth: here.depth + 1 })
             }
             continue
         }
@@ -320,7 +320,7 @@ pub fn file_texts(mut doc: Document, tree: PageTree, pages: Vec<u64>) -> FileTex
                 continue
             }
             let own: str = if place == IN_FIELD && (same_bytes(key, "V") || same_bytes(key, "DV") || same_bytes(key, "RV")) { label.clone() } else if same_bytes(key, "Author") || same_bytes(key, "T") && place == IN_NOTE { "Author" } else { "" }
-            stack.push(TextNode { h: value, object: here.object, place: text_place(place, key), page: here.page, path: "${here.path}/${printable(key, false)}", label: own, depth: here.depth + 1 })
+            add_to(mut stack, TextNode { h: value, object: here.object, place: text_place(place, key), page: here.page, path: "${here.path}/${printable(key, false)}", label: own, depth: here.depth + 1 })
         }
     }
     f
@@ -337,7 +337,7 @@ pub fn spoken_texts(page: PageContent, info: PageRef, index: u64, mut out: Vec<F
         for i in 0..objs.dict_len(h) {
             let value = objs.dict_value(h, i)
             if objs.kind(value) == .Text {
-                out.push(FileText { text: text_up_to(objs.bytes(value), LONGEST_FILE_TEXT), place: IN_TAGS, page: index, object: info.num, path: "/Contents/${printable(objs.dict_key(h, i), false)}/$n" })
+                add_to(mut out, FileText { text: text_up_to(objs.bytes(value), LONGEST_FILE_TEXT), place: IN_TAGS, page: index, object: info.num, path: "/Contents/${printable(objs.dict_key(h, i), false)}/$n" })
                 n += 1
             }
         }
@@ -370,7 +370,7 @@ priv fn FileTexts.read_stream(mut f: FileTexts, mut doc: Document, h: u32, node:
     let text = stream_words(data.data.view_of())
     if text.len() == 0 || data.status != 0 {
         if data.data.len() > 0 || data.status != 0 {
-            f.unread.push(UnreadPlace { place: if metadata { IN_METADATA } else { node.place }, page: node.page, why: if attached { "attachment" } else { "damaged" }, object: node.object })
+            add_to(mut f.unread, UnreadPlace { place: if metadata { IN_METADATA } else { node.place }, page: node.page, why: if attached { "attachment" } else { "damaged" }, object: node.object })
         }
         if text.len() == 0 {
             return
