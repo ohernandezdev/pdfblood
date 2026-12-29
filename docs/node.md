@@ -686,7 +686,8 @@ held.
 | Fill three fields of a form | **7 ms**, 22 MB | pdfsheaf: 11 ms, 50 MB; pdf-lib: 64 ms, 85 MB |
 | 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
 
-Starting a program costs two or three milliseconds each time, which shows with many small files. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
+Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
+1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
 process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 14 MB, 6 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
 `npm/tests/rivals.mjs` repeats this, and says how.
 
