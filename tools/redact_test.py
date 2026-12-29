@@ -1033,6 +1033,16 @@ def test_lists():
     check("lists: everywhere", last not in clean("list.out.pdf") and f"{first} Smith" in clean("list.out.pdf"), clean("list.out.pdf"))
 
 
+def test_headings():
+    """The first line of a list that has others behind it can be a heading, and that is said; one that stands alone, or is given by itself, is a text."""
+    page_doc(f"BT /H 12 Tf 72 700 Td (Client {A[0]} came) Tj ET").write("head.pdf")
+    for name, listed, args, gone in (("alone", "client\n", (), True), ("by itself", None, ("--text", "client"), True), ("with a name", f"Client\n{A[0]}\n", (), False)):
+        (WORK / "head.txt").write_text(listed or "")
+        r = redact(f"headings: {name}", "head.pdf", "head.out.pdf", *(args or ("--text-file", "head.txt")))
+        left = run("text", "head.out.pdf").stdout.decode()
+        check(f"headings: {name}", ("Client" not in left) == gone and (b"heading of the list" in r.stderr) != gone, (left, r.stderr))
+
+
 def test_halves():
     """Texts that go on over a page or a column with footnotes, letterheads or a picture between their halves."""
     def book(*pages):
