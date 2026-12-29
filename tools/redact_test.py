@@ -373,6 +373,8 @@ def odd_operators(data):
     """Operators of the content that have not the numbers they need, and levels that are not closed."""
     wrong = []
     for _, v in objects(Pdf(data)):
+        if hasattr(v, "data") and ("Length1" in v or v.get("Subtype") in ("Type1C", "CIDFontType0C", "OpenType")) and not v.data():
+            wrong.append(("an empty font", dict(v)))
         if not hasattr(v, "data") or v.get("Subtype") not in (None, "Form") or "Length1" in v or "FunctionType" in v or v.get("Type") in ("ObjStm", "XRef", "Metadata", "CMap"):
             continue
         d = v.data()
@@ -665,6 +667,20 @@ def test_wrong_type():
     check("wrong type", r.returncode == 2 and A[1].encode() not in r.stderr and b"number 2" in r.stderr, (r.returncode, r.stderr))
 
 
+def test_written_twice():
+    """A pattern that is made and then not drawn with has the file written once more: with its fonts."""
+    for composite in (False, True):
+        m = page_doc("", fonts="/S {sub}", resources="/Pattern<</P {pat}>>")
+        f = Subset(m, "sub", composite)
+        m.add("content", "<<>>", f"BT /S 12 Tf 72 700 Td {f.show('Dear Jane')} Tj ET /Pattern cs /P scn 100 500 60 60 re f".encode())
+        m.add("pat", "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<<>>>>", b"0 0 50 50 re f")
+        f.finish()
+        m.write("twice.pdf")
+        redact("written twice", "twice.pdf", "twice.out.pdf", "--area", "1:90,220,300,400")
+        text = run("text", "twice.out.pdf").stdout.decode()
+        check("written twice", "Dear Jane" in text, text)
+
+
 def test_moved_picture():
     """A small picture behind a name moves along with the line, and what is drawn after it stays where it was."""
     a = 72 + helvetica(f"Seen {A[0]} ", 12)
@@ -744,6 +760,13 @@ def test_covers():
         inside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(108, 128) for x in range(72, 240)) / (20 * 168)
         outside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(400, 420) for x in range(72, 240)) / (20 * 168)
         check(f"covers: {name}, pixels", (inside < .05) == bool(hides) and outside == 1, (inside, outside, r.stderr))
+    # what is seen in part stays: a round ground with a box on it, letters that a stroke of a pen only crosses, and what lies on a layer that is off hides nothing
+    ring = "0 .5 0 rg 100 400 m 100 455 45 500 0 500 c -55 500 -100 455 -100 400 c -100 345 -55 300 0 300 c 55 300 100 345 100 400 c h f"
+    page_doc(f"q 1 0 0 1 200 0 cm {ring} Q 1 g 140 340 120 120 re f 0 g BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET 5 w -20 600 m 180 740 l S /OC /L BDC 60 660 200 30 re f EMC",
+             resources="/Properties<</L {l}>>", catalog="/OCProperties<</OCGs[{l}]/D<</OFF[{l}]>>>>").add("l", "<</Type/OCG/Name(x)>>").write("cover.pdf")
+    r = redact("covers: seen in part", "cover.pdf", "cover.out.pdf", "--under-boxes")
+    data = bytes_of("cover.out.pdf")
+    check("covers: seen in part", data.count(b" c\n") >= 4 and A[0] in run("text", "cover.out.pdf").stdout.decode(), (data[:300], r.stderr))
     # a dry run and the list for programs name the place
     page_doc(f"BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET 60 650 400 60 re f").write("cover.pdf")
     r = run("redact", "cover.pdf", "--under-boxes", "--dry-run", "--json")

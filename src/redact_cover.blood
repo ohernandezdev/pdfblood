@@ -22,6 +22,8 @@ pub struct Cover {
     pictures: bool = false
     outlines: bool = false
     unmarked: bool = false
+    /// It is a picture that fills most of the page: programs that recognise scans put their text under it.
+    scan: bool = false
 }
 
 /// How many characters, shapes and pictures there were before something.
@@ -403,7 +405,12 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
             }
         }
         if outline.starts.len() > 0 {
+            let known = r.covers.len()
             r.add_cover(mut doc, page, [outline], d.clip, false, order)
+            for i in known..r.covers.len() {
+                let a = r.covers[i].around
+                r.covers[i].scan = (a.x1 - a.x0) * (a.y1 - a.y0) > 0.5 * g.width * g.height
+            }
         }
     }
     // a letter that is a block of ink
@@ -494,22 +501,18 @@ pub fn Redactor.add_cover(mut r: Redactor, mut doc: Document, page: PageContent,
     }
 }
 
-/// An outline of which a cover hides this much goes; one of which it hides less stays whole, and is told.
-pub const COVERED_SHARE: f64 = 0.5
+/// An outline of which a cover hides this much goes; one of which it hides less is seen, stays whole, and is told.
+pub const COVERED_SHARE: f64 = 0.97
+/// The same for a letter, of which the part between the lines counts, and for an annotation.
+const HIDDEN_SHARE: f64 = 0.5
 
-/// Whether a letter lies under it: its middle does.
+/// Whether a letter lies under it: most of it does, and not only a stroke of a pen that crosses it.
 pub fn Cover.hides(c: Cover, b: Box4) -> bool {
-    let x = (b.x0 + b.x1) * 0.5
-    let y = (b.y0 + b.y1) * 0.5
-    if b.x1 <= b.x0 || x < c.around.x0 || x > c.around.x1 || y < c.around.y0 || y > c.around.y1 {
+    if b.x1 <= b.x0 || !overlaps(b, c.around) {
         return false
     }
-    for one in c.boxes {
-        if x >= one.x0 && x <= one.x1 && y >= one.y0 && y <= one.y1 {
-            return true
-        }
-    }
-    false
+    let part = 0.25 * (b.y1 - b.y0)
+    c.share_of(Box4 { x0: b.x0, y0: b.y0 + part, x1: b.x1, y1: b.y1 - part }) >= HIDDEN_SHARE
 }
 
 /// Whether it hides enough of a picture to hold a word.
@@ -697,7 +700,7 @@ pub fn Scene.hidden_holes(s: Scene, visit: u32, op: u32, m: Matrix) -> Vec<Hole>
 @inline(never)
 pub fn is_under_cover(covers: Vec<Cover>, page: u64, before: u32, box: Box4) -> bool {
     for c in covers {
-        if c.page == page && c.after > before && c.share_of(box) >= COVERED_SHARE {
+        if c.page == page && c.after > before && c.share_of(box) >= HIDDEN_SHARE {
             return true
         }
     }

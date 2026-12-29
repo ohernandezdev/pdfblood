@@ -462,6 +462,8 @@ pub struct Frame {
     visit: u32 = 0
     /// The matrix with which it begins: its patterns lie on that.
     base: Matrix
+    /// How many forms around it are on a layer that is off at first.
+    faint: u64 = 0
 }
 
 pub struct Interpreter {
@@ -495,6 +497,9 @@ pub struct Interpreter {
     /// `Document.says`, the form at hand, and the marks that say something and are open: how many were open then, and which
     /// of `PageContent.saids`.
     says: bool = false
+    /// Marks on layers that are off when the file is opened, though they are read; and how many forms around are on one. What lies there hides nothing.
+    faint_marks: Vec<u64> = []
+    faint_forms: u64 = 0
     geometry: PageGeometry = page_geometry(Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 0, Rules.better())
     base: Matrix = Matrix.identity()
     form: u32 = 0
@@ -1065,7 +1070,7 @@ priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut pag
     let large = box.x1 - box.x0 >= LEAST_COVER && box.y1 - box.y0 >= LEAST_COVER || it.bends.len() > 0
     for stroke in [false, true] {
         let painted = mode & (if stroke { PAINT_STROKE } else { PAINT_FILL }) != 0
-        if painted && it.state.hides(stroke) && (if stroke { wide >= LEAST_COVER } else { large }) {
+        if painted && !it.is_faint() && it.state.hides(stroke) && (if stroke { wide >= LEAST_COVER } else { large }) {
             page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32() })
         }
     }
@@ -1170,7 +1175,7 @@ priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
             if it.state.mask != 0 {
                 page.see_through(it.state.mask, box)
             }
-            if it.state.hides(false) {
+            if it.state.hides(false) && !it.is_faint() {
                 page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32() })
             }
         }
@@ -1377,7 +1382,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && it.state.hides(false), sheer })
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides(false), sheer })
     }
     if it.says && it.state.mask != 0 {
         page.see_through(it.state.mask, g.output(left, low, right, high))
@@ -1933,7 +1938,10 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
         let sheer = doc.objs.lookup(object, "SMask") != 0 || doc.objs.lookup(object, "Mask") != 0 || (doc.objs.boolean(doc.get(object, "ImageMask")) ?? false)
         // only says what kind of picture it is: nothing is lost without it
         doc.broken_hits = broken
+        let faint = it.says && layer != 0 && !doc.shows_at_first(layer)
+        it.faint_forms += if faint { 1 } else { 0 }
         it.image(kind, object, sheer, mut page, doc.limits.shapes)
+        it.faint_forms -= if faint { 1 } else { 0 }
         return
     }
     if !doc.objs.is_name(subtype, "Form") {
@@ -1980,6 +1988,9 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
     if active.contains(object) {
         return
     }
+    // the first form of a scene is entered before anything runs
+    it.says = doc.says
+    it.geometry = page.geometry
     if frames.len() > MAX_FORM_DEPTH || it.forms >= MAX_FORMS {
         page.limit = true
         return
@@ -2019,11 +2030,18 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
     it.state.through = 0
     it.state.mask = saved.mask
     let visit = it.visits.len().to_u32()
-    if it.traces {
+    if it.traces || it.says {
         it.clip_to_box(mut doc, object)
+    }
+    if it.traces {
         it.visits.push(Visit { parent: it.visit, op: it.op, form: object, resources: inner })
     }
-    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit, base: it.state.ctm })
+    let faint = it.faint_forms
+    let on = doc.objs.lookup(object, "OC")
+    if it.says && on != 0 && !doc.shows_at_first(on) {
+        it.faint_forms += 1
+    }
+    frames.push(Frame { faint, data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit, base: it.state.ctm })
     let layer = doc.objs.lookup(object, "OC")
     if layer != 0 && !doc.shows(layer) {
         it.off_forms += 1
@@ -2200,6 +2218,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
                 it.marks = frame.marks
                 it.off_marks.truncate(frame.off_marks)
                 it.off_forms = frame.off_forms
+                it.faint_forms = frame.faint
                 it.release()
                 it.clear_path()
                 let k = active.len()
@@ -2870,6 +2889,15 @@ priv fn Interpreter.end_saids(mut it: Interpreter, marks: u64, mut page: PageCon
 priv fn Interpreter.open_mark(mut it: Interpreter, listed: bool, floor: u64, mut doc: Document, resources: u32) {
     let n = it.operands.len()
     it.marks += 1
+    if listed && it.says && n >= floor + 2 && !doc.rules.has(RULE_LAYERS) && it.operands[n - 2].kind == OPERAND_NAME && it.operands[n - 1].kind == OPERAND_NAME && same_bytes(it.name_at(it.operands[n - 2]), "OC") {
+        let name = it.name_at(it.operands[n - 1]).to_vec()
+        let broken = doc.broken_hits
+        let group = it.resource(mut doc, resources, "Properties", name.view_of())
+        doc.broken_hits = broken
+        if group != 0 && !doc.shows_at_first(group) && it.faint_marks.len() < MAX_SAVED_STATES {
+            it.faint_marks.push(it.marks)
+        }
+    }
     if listed && n >= floor + 2 && doc.rules.has(RULE_LAYERS) {
         let tag = it.operands[n - 2]
         let value = it.operands[n - 1]
@@ -2897,9 +2925,18 @@ priv fn Interpreter.close_mark(mut it: Interpreter) {
     if n > 0 && it.off_marks[n - 1] == it.marks {
         it.off_marks.truncate(n - 1)
     }
+    let faint = it.faint_marks.len()
+    if faint > 0 && it.faint_marks[faint - 1] == it.marks {
+        it.faint_marks.truncate(faint - 1)
+    }
     if it.marks > 0 {
         it.marks -= 1
     }
+}
+
+/// Whether it is on one that is off at first, though it is read.
+priv fn Interpreter.is_faint(it: Interpreter) -> bool {
+    it.faint_marks.len() > 0 || it.faint_forms > 0
 }
 
 /// Whether what is drawn now is on a layer that is off.

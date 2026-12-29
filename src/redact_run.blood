@@ -483,13 +483,17 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
     let over_pictures: Vec<Cover> = []
     let proposed: Vec<Cover> = []
     let gaps: Vec<Cover> = []
+    let scans: Vec<u64> = []
     for c in m.covers {
-        if c.unmarked {
+        if c.scan && c.letters > 0 {
+            note_page(mut scans, c.page)
+        } else if c.unmarked {
             proposed.push(c.clone())
         } else if c.letters > 0 {
             letters += c.letters
             under.push(c.clone())
-        } else {
+        } else if c.pictures {
+            // drawings that lie over drawings are how charts are made
             over_pictures.push(c.clone())
         }
         if c.gaps {
@@ -510,11 +514,14 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
         }
         return
     }
+    if scans.len() > 0 {
+        r.tell("note", "", "text lies under a picture that fills ${page_words(scans.view_of())}, as programs that recognise scans put it there; --under-boxes takes it out")
+    }
     if under.len() > 0 {
         r.tell_count("warning", "", letters, "letter lies", "letters lie", " under something opaque that was drawn over them: ${places_text(under, false)}; nobody sees them, but whoever copies the text can read them; --under-boxes takes them out")
     }
     if over_pictures.len() > 0 {
-        r.tell("warning", "", "something opaque lies over pictures or drawings, which still have what is under it: ${places_text(over_pictures, false)}; --under-boxes takes it out")
+        r.tell("warning", "", "something opaque lies over pictures, which still have what is under it: ${places_text(over_pictures, false)}; --under-boxes takes it out")
     }
     if proposed.len() > 0 {
         r.tell("warning", "", "redactions were proposed and never carried out, so what they name is still there: ${places_text(proposed, false)}; --under-boxes takes it out")
@@ -525,8 +532,21 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
 @inline(never)
 priv fn places_text(list: Vec<Cover>, counts: bool) -> str {
     let out: str = ""
-    for i in 0..std.num.min(list.len(), 8) {
-        let c = list[i]
+    let single: Vec<u64> = []
+    for i in 0..list.len() {
+        let known = for k in single {
+            if list[k].page == list[i].page && box_holds(grown_box(list[k].around, 1.0), list[i].around) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !known && single.len() < 1000 {
+            single.push(i)
+        }
+    }
+    for i in 0..std.num.min(single.len(), 8) {
+        let c = list[single[i]]
         out.push(if i > 0 { ", " } else { "" })
         out.push("page ${c.page + 1} at ")
         for v in [c.around.x0, c.around.y0, c.around.x1, c.around.y1] {
@@ -537,8 +557,8 @@ priv fn places_text(list: Vec<Cover>, counts: bool) -> str {
             out.push(if c.letters > 0 { " (${counted(c.letters, "letter", "letters")})" } else if c.pictures { " (part of a picture)" } else { " (a drawing)" })
         }
     }
-    if list.len() > 8 {
-        out.push(" and ${list.len() - 8} more, which --json lists")
+    if single.len() > 8 {
+        out.push(" and ${single.len() - 8} more, which --json lists")
     }
     out
 }
