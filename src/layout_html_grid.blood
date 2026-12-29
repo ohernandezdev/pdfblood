@@ -16,8 +16,12 @@ pub struct GridItem {
     r1: i64 = 0
     /// Contributions along the axis that is being sized.
     minimum: f64 = 0.0
-    /// The minimum comes from its content, not from a width of its own.
+    /// It has neither a size nor a minimum of its own: the least that a track does for it follows from its content.
     free: bool = false
+    /// Its margins, borders and padding.
+    edges: f64 = 0.0
+    /// A row on paper is at least so high: browsers show all of an item there, whatever minimum it has.
+    whole: f64 = 0.0
     least: f64 = 0.0
     most: f64 = 0.0
     frag: u32 = 0
@@ -521,7 +525,7 @@ priv fn size_tracks(s: Styles, mut tracks: Vec<GridTrack>, items: Vec<GridItem>,
                     _ => {
                         // the least the item can do with, but no more than a fixed maximum
                         let own = x.minimum
-                        if t.limit < FARTHEST && !is_content(t.max, room) && t.fr == 0.0 { std.f64.min(own, std.f64.max(t.limit, 0.0)) } else { own }
+                        if x.free && t.limit < FARTHEST && !is_content(t.max, room) && t.fr == 0.0 { std.f64.max(std.f64.min(own, std.f64.max(t.limit, 0.0)), x.whole) } else { own }
                     }
                 }
                 t.base = std.f64.max(t.base, v)
@@ -545,7 +549,7 @@ priv fn size_tracks(s: Styles, mut tracks: Vec<GridTrack>, items: Vec<GridItem>,
         // the bases: for the minimum, then the least, then the most
         for phase in 0..3 {
             // over flexible tracks the content asks for nothing by itself
-            let want = if phase == 0 { if flex && x.free { 0.0 } else { x.minimum } } else if phase == 1 { x.least } else { x.most }
+            let want = if phase == 0 { if flex && x.free { x.edges } else { x.minimum } } else if phase == 1 { x.least } else { x.most }
             let has = inner
             chosen.clear()
             for k in from..to {
@@ -727,14 +731,55 @@ pub fn Layout.grid_column_needs(mut l: Layout, s: Styles, mut x: GridItem) {
     let w = l.outer_widths(s, x.box)
     x.least = w.least
     x.most = w.most
-    let hides = !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip)
     let box = s.box(st)
-    let own = box.width.kind is .Fixed && box.width.part == 0.0
+    let frame = l.frame(s, x.box, UNSET)
+    let margins = plain_margins(s, st, UNSET).across()
+    let own = is_set(if box.width.kind == .FitContent { UNSET } else { l.asked_width(s, x.box, box.width, UNSET, frame) })
     x.minimum = w.least
     x.free = !own && box.min_width.kind == .Auto
-    if hides && !own && box.min_width.kind == .Auto {
-        x.minimum = l.frame(s, x.box, UNSET).across() + plain_margins(s, st, UNSET).across()
+    x.edges = std.f64.max(frame.across() + margins, 0.0)
+    if own {
+        return
     }
+    if !x.free {
+        // its own minimum counts and not its content; a part of a column that has no width yet is nothing
+        let low = if box.min_width.kind == .FitContent { l.content_widths(s, x.box).least } else { or_zero(l.asked_width(s, x.box, box.min_width, UNSET, frame)) }
+        x.minimum = std.f64.max(std.f64.max(low, frame.across()) + margins, 0.0)
+    } else if scrolls_or_hides(st) {
+        x.minimum = x.edges
+    }
+}
+
+/// A box that shows by scrolling, or not at all, what has no room in it: it can be smaller than its content.
+priv fn scrolls_or_hides(st: Style) -> bool {
+    !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip)
+}
+
+/// What the rows need of an item that is `high` with its margins.
+priv fn Layout.grid_row_needs(l: Layout, s: Styles, mut x: GridItem, high: f64) {
+    let st = l.style(s, x.box)
+    let box = s.box(st)
+    let frame = l.frame(s, x.box, x.w)
+    let margins = plain_margins(s, st, x.w).down() + x.lower
+    let own = is_set(l.asked_height(s, x.box, box.height, UNSET, frame))
+    x.least = high
+    x.most = high
+    x.minimum = high
+    x.free = !own && box.min_height.kind == .Auto
+    x.edges = std.f64.max(frame.down() + margins, 0.0)
+    if own {
+        return
+    }
+    x.whole = if l.endless || box.height.kind != .Auto { 0.0 } else { std.f64.max(high - margins, 0.0) }
+    if !x.free {
+        if box.min_height.kind is .Fixed | .Math {
+            let low = or_zero(l.asked_height(s, x.box, box.min_height, UNSET, frame))
+            x.minimum = std.f64.min(std.f64.max(std.f64.max(low, frame.down()) + margins, 0.0), high)
+        }
+    } else if scrolls_or_hides(st) {
+        x.minimum = x.edges
+    }
+    x.minimum = std.f64.max(x.minimum, x.whole)
 }
 
 pub struct GridShape {
@@ -917,9 +962,7 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
             x.lower = shared[x.r0.to_u64()] - base - m.top
         }
         let h = std.f64.max(l.high(x.frag) + m.down() + x.lower, 0.0)
-        x.least = h
-        x.most = h
-        x.minimum = h
+        l.grid_row_needs(s, mut x, h)
         shape.items[i] = x
     }
     size_tracks(s, mut shape.rows, shape.items, false, inner_h, if is_set(inner_h) { TrackWish.Definite } else { TrackWish.Free }, gap_y, it.align_content is .Normal | .Stretch)

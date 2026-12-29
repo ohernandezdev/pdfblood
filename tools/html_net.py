@@ -93,16 +93,18 @@ def page(number: int, odd: bool = False) -> str:
         if t < 0.65:
             # rows and columns inside each other in a box that cuts
             kinds = ["display:flex", "display:flex;flex-wrap:wrap", "display:flex;flex-direction:column", "display:grid", "display:grid;grid-template-columns:1fr 1fr"]
-            items = "".join(f"<div style='{r.choice(kinds)};{r.choice(['', 'width:50%', 'flex:1'])};{look()}'>{many(depth, 1, 3)}</div>" for _ in range(r.randint(1, 3)))
+            items = "".join(f"<div style='{r.choice(kinds)};{r.choice(['', 'width:50%', 'flex:1', 'min-width:0', 'flex:1;min-width:0;min-height:0'])};{look()}'>{many(depth, 1, 3)}</div>" for _ in range(r.randint(1, 3)))
             return f"<div style='overflow:{r.choice(['hidden', 'auto']) if cuts else 'visible'};{look()}'><div style='{r.choice(kinds)};{look()}'>{items}</div></div>"
         if t < 0.75:
             how = r.choice(["", "flex-wrap:wrap", "flex-wrap:wrap", "align-items:center", "flex-direction:column", "gap:9px"])
-            wide = ["", "flex:1", "width:40%", "width:50%", r.choice(["height:60px", "height:60px;overflow:hidden"]) if odd else "min-width:80px"]
+            wide = ["", "flex:1", "flex:1;min-width:0", "width:40%", "width:50%", r.choice(["height:60px", "height:60px;overflow:hidden"]) if odd else "min-width:80px"]
             items = "".join(f"<div style='{r.choice(wide)};{look()}'>{box(depth - 1)}</div>" for _ in range(r.randint(1, 4)))
             return f"<div style='display:{'inline-flex' if r.random() < 0.25 and (odd or not inside) else 'flex'};{how};{look()}'>{items}</div>"
         if t < 0.8:
-            how = r.choice(["1fr 1fr", "100px 1fr", "repeat(3,1fr)"])
-            return f"<div style='display:grid;grid-template-columns:{how};{look()}'>{''.join('<div>' + box(depth - 1) + '</div>' for _ in range(r.randint(2, 6)))}</div>"
+            how = r.choice(["1fr 1fr", "100px 1fr", "repeat(3,1fr)", "minmax(0,1fr) auto"])
+            least = r.choice(["", "", "min-width:0", "min-width:0;min-height:0", "min-width:30%"])
+            items = "".join(f"<div style='{least}'>{box(depth - 1)}</div>" for _ in range(r.randint(2, 6)))
+            return f"<div style='display:grid;grid-template-columns:{how};{look()}'>{items}</div>"
         if t < 0.89 and (odd or not inside):
             wide = r.choice(["48%", "90%", "auto", "200px"])
             return f"<div style='display:inline-block;width:{wide};{look()}'>{many(depth, 1, 3)}</div>"

@@ -364,6 +364,15 @@ def main():
             check(f"margin boxes and {style}", done.returncode == 0 and got[0] == ["q1z", "q2z"], (done.returncode, got, done.stderr.decode()))
         done, got = by_page("<div style='display:block'><table style='display:block'><thead></thead><tr><td><div style='opacity:.5'>q1z</div></table></div>")
         check("rows after an empty head", got[0] == ["q1z"], got)
+        # a column may be narrower than what is in it, and what stands beside it stays
+        words = " ".join(f"q{i}z" for i in range(40))
+        for cut in ("overflow:hidden", ""):
+            done, got = by_page(f"<div style='display:grid;grid-template-columns:1fr 1fr;{cut}'><div style='min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{words}</div><div style='min-width:0'>{words.replace('q', 'q1')}</div></div>")
+            check(f"a grid with min-width 0 {cut}", done.returncode == 0 and {f"q1{i}z" for i in range(40)} <= {w for x in got for w in x}, (got, done.stderr.decode()))
+        # one selector that is not known makes the whole rule for pages invalid
+        for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
+            done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")
+            check(f"@page {page}", ("not understood" in done.stderr.decode()) == left, done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
