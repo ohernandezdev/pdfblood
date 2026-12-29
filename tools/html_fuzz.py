@@ -12,6 +12,7 @@ import collections
 import concurrent.futures
 import pathlib
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -162,12 +163,27 @@ def many(r):
     return one * r.choice([10, 100, 600, 3000]) + "x"
 
 
+OLD = [("shift_jis", 0x3041, 0x30ff), ("euc-jp", 0x4e00, 0x5fff), ("iso-2022-jp", 0x3041, 0x30ff), ("gbk", 0x4e00, 0x9fa5), ("gb18030", 0x3400, 0xffff), ("big5", 0x4e00, 0x9fa5),
+       ("euc-kr", 0xac00, 0xd7a3), ("koi8-r", 0x410, 0x44f), ("windows-1256", 0x621, 0x64a), ("utf-16", 0x20, 0xd7ff)]
+
+
 def page(number):
     r = random.Random(number)
     css = "\n".join(rule(r) for _ in range(r.randrange(12)))
     body = "".join(r.choice([lambda: element(r, 5), lambda: element(r, 3), lambda: table(r), lambda: many(r), lambda: resources(r)])() for _ in range(r.randrange(1, 5)))
     text = f"{r.choice(['<!doctype html>', '', '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">'])}<style>{css}</style>{body}"
     data = bytearray(text.encode("utf-8", "surrogatepass"))
+    if number % 6 == 0:
+        # an old encoding, with letters that it has, and here and there with bytes that it has not
+        codec, first, last = r.choice(OLD)
+        words = ["".join(chr(r.randrange(first, last)) for _ in range(r.randrange(1, 9))) for _ in range(20)]
+        text = re.sub("x+|word", lambda m: r.choice(words) if r.random() < .3 else m[0], text)
+        name = r.choice([codec] * 8 + ["x-unknown", "iso-2022-kr", "utf-16", ""])
+        head = r.choice([f"<meta charset={name}>", f"<meta http-equiv=content-type content='text/html; charset={name}'>", f"<?xml version='1.0' encoding='{name}'?>"])
+        data = bytearray((head + text).encode(codec, "ignore"))
+        for _ in range(r.choice([0, 0, 1, 20])):
+            k = r.randrange(len(data))
+            data[k:k] = r.randbytes(r.randrange(1, 4))
     if r.random() < .4:
         for _ in range(r.randrange(1, 30)):
             k = r.randrange(len(data))
@@ -205,8 +221,8 @@ def one(args, number):
         return number, "hang", ""
     seconds = time.monotonic() - start
     problem = ""
-    if done.returncode == 4 and b"limit_exceeded" in done.stderr:
-        # refused in good order: a page that asks for more than there is
+    if done.returncode == 4 and (b"limit_exceeded" in done.stderr or b"the page is in the encoding" in done.stderr):
+        # refused in good order: a page that asks for more than there is, or in an encoding that nobody knows
         return number, "", f"-{seconds:.2f}"
     if done.returncode not in (0, 6):
         problem = f"exit {done.returncode}"
@@ -243,7 +259,7 @@ def main():
                 slowest = max(slowest, (abs(float(text)), number))
     for (problem, text), numbers in sorted(problems.items(), key=lambda p: -len(p[1])):
         print(f"{problem}: {len(numbers)} cases, such as {numbers[:6]}: {text}")
-    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, {refused} refused for their size, slowest {slowest[0]:.2f} s (case {slowest[1]})")
+    print(f"{args.cases} cases, {sum(map(len, problems.values()))} failures, {refused} refused for their size or encoding, slowest {slowest[0]:.2f} s (case {slowest[1]})")
     return 1 if problems else 0
 
 

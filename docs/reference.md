@@ -591,6 +591,13 @@ refused and named: other folders, links that lead out of the folder, and the net
 of a page in a folder whose name is not UTF-8. The output never takes the
 place of a file that the page uses, not even with `--force`.
 
+**Encodings.** Pages, style sheets and SVG are read in every encoding that browsers read: UTF-8, UTF-16, the windows, ISO-8859, KOI8 and Macintosh ones,
+IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5 and EUC-KR. A byte order mark counts first, then `<meta charset>` or its older form with
+`http-equiv`, for a style sheet `@charset` and else the encoding of the page, for SVG the XML declaration. A page that names none is UTF-8 when its
+bytes are, else windows-1252, which is said. Bytes that mean nothing in the encoding become `�`; a warning counts them and names the line of the first, and the
+exit status is 6 when they are in the text. A page in an encoding that browsers do not read either is refused with its name and status 4, and nothing is written. Where
+the name is unknown and the bytes are UTF-8, it is read as that, with a note.
+
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,

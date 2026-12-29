@@ -30,18 +30,19 @@ pub struct ReadyPage {
     loader: Loader
     fonts: Fonts
     info: DocInfo
+    /// The name of the encoding of the page when it is not known here: then nothing was read.
+    unknown: str = ""
 }
 
 /// Reads a page, its style sheets, pictures and fonts, and works out every style.
 pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage needs { std.sys.Fs, std.sys.Env } {
-    let known = true
-    let text = decode_text(input, .None, false, mut known)
-    if !known {
-        notes.add(.Lost, "the encoding that the page names is not supported; some letters may be wrong", "", 0)
-    }
+    let read = read_text(input, .Page, .None, .None)
+    let text = std.mem.take(mut read.text)
     // scripts are not run, so what stands in for them shows
     let doc = parse_html_seeded(text, false, std.sys.Fs.temp_seed("pdfblood").1)
+    read.tell("the page", "", read.bad > 0 && doc.shows_replacement(), mut notes)
     let loader = Loader.new(options.folder, options.nameless, options.allowed)
+    loader.page_kind = read.kind
     let info = DocInfo {}
     let css = Css.new()
     let rules = read_sheets(mut doc, options, mut css, mut loader, mut info, mut notes)
@@ -68,7 +69,7 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     style_drawings(mut images, mut loader, mut fonts, mut notes)
     fonts.take_back(move page)
     fonts.prepare(doc, styles)
-    ReadyPage { doc, styles, images, loader, fonts, info }
+    ReadyPage { doc, styles, images, loader, fonts, info, unknown: read.unknown }
 }
 
 /// Browsers count the paper and the margins that are chosen for printing in whole points, the paper rounded up and each margin down.
@@ -246,21 +247,23 @@ priv fn without_prefix(d: Vec<u8>, prefix: [u8]) -> Vec<u8> {
     out
 }
 
-/// A file as a drawing: its tree and its `<svg>` element. None when it holds none near its start.
-pub fn read_drawing(d: [u8]) -> Option<(Doc, u32)> {
+/// A file as a drawing: its tree and its `<svg>` element. None when it holds none near its start. `read` gets what is to be said of its
+/// encoding; `given` is the one that came with the file.
+pub fn read_drawing(d: [u8], given: Option<u8>, mut read: FileText) -> Option<(Doc, u32)> {
+    read = read_text(d, .Drawing, given, .None)
+    let text = std.mem.take(mut read.text)
     // after a declaration, a DOCTYPE and comments
-    let near = std.num.min(d.len(), 65_536)
-    let known = true
+    let near = std.num.min(text.len(), 65_536)
     // `<svg:svg>` is the same with a prefix for the names
-    let at = std.bytes.find(d, 0, near, ":svg")
+    let at = std.bytes.find(text, 0, near, ":svg")
     let from = at
-    while from > 0 && at < near && (is_letter(d[from - 1]) || is_figure(d[from - 1])) && at - from < 20 {
+    while from > 0 && at < near && (is_letter(text[from - 1]) || is_figure(text[from - 1])) && at - from < 20 {
         from -= 1
     }
-    let text = decode_text(d, .None, false, mut known)
-    if at < near && from > 0 && from < at && d[from - 1] == '<' {
-        text = without_prefix(text, d[from..at + 1])
-    } else if std.bytes.find(d, 0, near, "<svg") == near {
+    if at < near && from > 0 && from < at && text[from - 1] == '<' {
+        let prefix = text.slice(from, at + 1)
+        text = without_prefix(text, prefix)
+    } else if std.bytes.find(text, 0, near, "<svg") == near {
         return .None
     }
     let doc = parse_html(with_names(move text), false)
@@ -363,8 +366,7 @@ priv fn read_head(mut doc: Doc, mut rules: Rules, mut css: Css, mut loader: Load
                         if rules.media_holds(css, css.trimmed(m)) {
                             let id = loader.open(href, 0, .Lost, "", node.line, mut notes)
                             if id != 0 {
-                                let known = true
-                                let text = decode_text(loader.bytes(id), .None, true, mut known)
+                                let text = loader.sheet_text(id, 0, mut notes)
                                 rules.add_sheet(text, loader.name(id).to_owned(), 1, id, ORIGIN_PAGE, "", mut css, mut doc.atoms, mut loader, mut notes)
                             }
                         }

@@ -63,6 +63,25 @@ def unpacked(data):
             pass
 
 
+# text of a language that uses the encoding: the name that Python has for it, then those of the web
+ENCODINGS = [
+    ("cp1250", ("windows-1250", "x-cp1250"), "Příliš žluťoučký kůň úpěl"), ("cp1251", ("windows-1251", "cp1251"), "Съешь ещё этих мягких булок"),
+    ("cp1252", ("windows-1252", "iso-8859-1", "latin1", "us-ascii"), "Où est l’œuvre – déjà à 5 €?"), ("cp1253", ("windows-1253",), "Ξεσκεπάζω την ψυχοφθόρα"),
+    ("cp1254", ("windows-1254", "iso-8859-9"), "Pijamalı hasta yağız şoföre"), ("cp1255", ("windows-1255",), "דג סקרן שט בים"),
+    ("cp1256", ("windows-1256",), "نص حكيم له سر"), ("cp1257", ("windows-1257",), "Įlinkdama fechtuotojo špaga"),
+    ("cp1258", ("windows-1258",), "Tiêng Viêt đe"), ("iso8859-2", ("iso-8859-2", "latin2"), "Zażółć gęślą jaźń"),
+    ("iso8859-3", ("iso-8859-3",), "Eĥoŝanĝo ĉiuĵaŭde"), ("iso8859-4", ("iso-8859-4",), "Ķiršu ēna"), ("iso8859-5", ("iso-8859-5",), "Съешь ещё этих"),
+    ("iso8859-6", ("iso-8859-6",), "نص حكيم"), ("iso8859-7", ("iso-8859-7", "greek"), "Ξεσκεπάζω"), ("iso8859-8", ("iso-8859-8", "iso-8859-8-i"), "דג סקרן"),
+    ("iso8859-10", ("iso-8859-10",), "Kæmi ný öxi"), ("iso8859-13", ("iso-8859-13",), "Įlinkdama"), ("iso8859-14", ("iso-8859-14",), "Ŵŷ ḟada"),
+    ("iso8859-15", ("iso-8859-15", "l9"), "Où est l'œuvre à 5 €"), ("iso8859-16", ("iso-8859-16",), "Gheață și țară"),
+    ("koi8-r", ("koi8-r", "koi"), "Съешь ещё этих"), ("koi8-u", ("koi8-u",), "Жебракують філософи ґ є ї"), ("mac-roman", ("macintosh", "x-mac-roman"), "Où est l’œuvre?"),
+    ("mac-cyrillic", ("x-mac-cyrillic",), "Съешь ещё этих"), ("cp866", ("ibm866", "cp866"), "Съешь ещё этих"), ("cp874", ("windows-874", "tis-620"), "เป็นมนุษย์สุดประเสริฐ"),
+    ("cp932", ("shift_jis", "sjis", "windows-31j", "x-sjis"), "請求書 株式会社カタカナ ①㈱ ﾊﾝｶｸ 表示ソ"), ("euc-jp", ("euc-jp",), "請求書 いろはにほへと ﾊﾝｶｸ 表示"),
+    ("iso2022-jp", ("iso-2022-jp",), "請求書 いろはにほへと 表示"), ("gbk", ("gb2312", "gbk", "x-gbk", "gb_2312-80"), "发票 视野无限广 窗外有蓝天 繁體"),
+    ("gb18030", ("gb18030",), "发票 € ㇀ 𠀀 ½ ê"), ("big5", ("big5", "big5-hkscs"), "發票 視野無限廣 許功蓋"), ("cp949", ("euc-kr", "ks_c_5601-1987", "windows-949"), "청구서 키스의 고유조건은 뷁 漢字"),
+]
+
+
 def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
 
@@ -313,6 +332,49 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # a page in an old encoding gives the very file that it gives in UTF-8: title, bookmark, link, words for a picture and all, however the
+        # encoding is named
+        shape = ('<!DOCTYPE html>%s<title>T %s</title><style>p::before{content:"%s "}</style><h1>H %s</h1><p id="%s">%s <a href="#%s">to %s</a>'
+                 '<img alt="A %s" width=9 height=9 src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">')
+        ways = ("<meta charset=%s>", "<meta charset='%s' />", '<META content="text/html; charset=%s" http-equiv=Content-Type>', "<!-- <meta charset=big5> --><meta name=x content='charset=koi8-r'><meta http-equiv=\"content-type\" content='text/html;charset=\"%s\"'>",
+                "<!--" + "x" * 1500 + "--><script>'<meta charset=koi8-r>'</script><link title='<meta charset=big5>'><meta charset=%s>")
+        for codec, labels, text in ENCODINGS:
+            plain = run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=(shape % (("",) + (text,) * 8)).encode())
+            check(f"{codec} in UTF-8", plain.returncode in (0, 6) and plain.stdout[:5] == b"%PDF-", plain.stderr.decode()[-300:])
+            for n, (label, way) in enumerate([(label, ways[0]) for label in labels] + [(labels[0], way) for way in ways]):
+                page = (shape % ((way % (label.upper() if n % 2 else label),) + (text,) * 8)).encode(codec)
+                done = run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=page)
+                check(f"{codec} as {label}, way {n}", done.stdout == plain.stdout and done.stderr.replace(b"pdfblood: note: scripts are not run (line 1)\n", b"") == plain.stderr, (done.returncode, len(done.stdout), len(plain.stdout), done.stderr.decode()[-300:]))
+            # style sheets: with a name of their own, and in the encoding of the page; and a drawing
+            want = run(args.binary, "from-html", "-", "-o", "-", data=f"<style>b::after{{content:'{text}'}}</style><b></b><i></i><u></u><img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='20'><text y='15'>{text}</text></svg>\">".encode())
+            (inside / "own.css").write_bytes(f'@charset "{labels[0]}";b::after{{content:\'{text}\'}}'.encode(codec))
+            (inside / "near.css").write_bytes(f"b::after{{content:'{text}'}}".encode(codec))
+            (inside / "both.css").write_text("@import 'near.css';")
+            (inside / "p.svg").write_bytes(f"<?xml version='1.0' encoding='{labels[0]}'?><svg xmlns='http://www.w3.org/2000/svg' width='300' height='20'><text y='15'>{text}</text></svg>".encode(codec))
+            for name, sheet, head in (("own", "own", ""), ("page", "near", f"<meta charset={labels[0]}>"), ("page, by another sheet", "both", f"<meta charset={labels[0]}>")):
+                (inside / "index.html").write_text(f"{head}<link rel=stylesheet href={sheet}.css><b></b><i></i><u></u><img src=p.svg>")
+                done = run(args.binary, "from-html", inside / "index.html", "-o", "-")
+                check(f"a style sheet in {codec}, named by {name}", done.stdout == want.stdout, (done.returncode, len(done.stdout), len(want.stdout), done.stderr.decode()[-300:]))
+        for codec in ("utf-16-le", "utf-16-be", "utf-8"):
+            mark = "\ufeff".encode(codec)
+            page = shape % (("<meta charset=koi8-r>",) + ("Ünï 漢 😀",) * 8)
+            done = [run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=d) for d in (mark + page.encode(codec), page.replace("koi8-r", "utf-8").encode())]
+            check(f"a byte order mark of {codec}", done[0].stdout == done[1].stdout and done[0].stdout, done[0].stderr.decode()[-300:])
+        # an encoding that nobody knows: no file, and its name; but plain UTF-8 under a strange name is what it is
+        for name, body, status in (("x-klingon", b"caf\xe9", 4), ("iso-2022-kr", b"\x1b$)C\x0e0!\x0f", 4), ("utf-7", b"+AGE-", 4), ("hz-gb-2312", b"~{VPND~}", 4), ("x-klingon", "café".encode(), 0), ("x\x07\n", b"\xff", 4)):
+            (folder / "none.pdf").unlink(missing_ok=True)
+            done = run(args.binary, "from-html", "-", "-o", folder / "none.pdf", data=b"<meta charset='" + name.encode() + b"'><p>" + body)
+            said = done.stderr.decode()
+            check(f"the encoding {name!r}", done.returncode == status and (folder / "none.pdf").exists() == (status == 0) and (status == 0 or name.strip("\x07\n") in said and "nothing was written" in said and said.count("\n") == 1), (done.returncode, said))
+        # bytes that mean nothing are shown as browsers show them, and counted
+        for label, body, shown, count in (("utf-8", b"a\xffb\xe6\xbcc", "a\ufffdb\ufffdc", 2), ("shift_jis", b"\x82\xa0\x82<b>x</b>\xfd", "あ\ufffdx\ufffd", 2), ("gb18030", b"\x81\x30a", "\ufffd0a", 1), ("euc-kr", b"\xb0\xa1\xb0", "가\ufffd", 1), ("windows-1253", b"\xaa", "\ufffd", 1)):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<meta charset=" + label.encode() + b">\n\n<p>" + body)
+            said, text = done.stderr.decode(), "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+            check(f"bytes that are not {label}", done.returncode == 6 and text == shown and ("one character" if count == 1 else f"{count} characters") in said and "(line 3)" in said, (done.returncode, text, said))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!-- \xff --><meta charset=utf-8><p>x")
+        check("bytes that do not show", done.returncode == 0 and "one character" in done.stderr.decode(), done.stderr.decode())
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p>caf\xe9")
+        check("no encoding named", done.returncode == 0 and "windows-1252" in done.stderr.decode() and "café" in run(args.binary, "text", folder / "o.pdf").stdout.decode(), done.stderr.decode())
         # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
         wide = []
         for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):
