@@ -35,8 +35,8 @@ pdfblood pii FILE                    # personal data: type, place, how sure; val
 ```
 
 `pii` finds numbers, dates, addresses and names that a label announces; names that stand only in a sentence it finds when they are usual ones, and misses others. So read
-the text first (`pdfblood text FILE`), note who is named, and give those names, one on each line, in a file or on standard input: `--text-file FILE` or `--text-file -`, not in the command. It lists scans and pictures as `unread`: say that somebody has to look at
-those. Never tell the user that a file is free of personal data or meets a law.
+the text first (`pdfblood text FILE`), note who is named, and give those names, one on each line, in a file or on standard input: `--text-file FILE` or `--text-file -`, not in the command. It lists scans and pictures as `unread`, and pages with numbers, names or old dates that no rule knows as `look`:
+name these pages to the user and say that somebody has to look at them. Never tell the user that a file is free of personal data or meets a law.
 
 To take texts or personal data out of a file for good:
 

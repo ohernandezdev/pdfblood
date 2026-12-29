@@ -459,12 +459,16 @@ take that person's place: it misses things, and takes some for what they are not
   every other full date is listed as `low`. Ages count from 90.
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
   `"repeats": true`.
+- A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
 `Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address or a telephone number, and words like the e-mail
 address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
-A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`.
+A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`; but in a file with numbers or birth
+dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` asks for it.
+
+A file of 20 pages and more without a number of a person is read as a report: a value that stands at the same place of page after page is its running head there, and is listed once.
 
 **A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
 a person one of the two is enough. `my neighbour Hiroshi, who called` and names that the lists do not have are missed. Whoever knows the names, a person or an agent that has read the file, gives
@@ -481,6 +485,16 @@ A name is that of a minor where the file says so (`minor child:`, `Jane Roe, a m
 dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, all pictures in which a word has room
 (24 by 6 points) and attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
 
+**Where a person has to look.** A page about persons on which something may be missing gets one line of type `look`:
+
+```
+page 3	look			14 numbers, 2 names that no rule knows, 3 guesses left out; a person has to look
+```
+
+It counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
+what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
+what it leaves, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
+
 **Profiles**, after the official texts as read on 28 December 2026:
 
 - `hipaa`: the identifiers of [45 CFR 164.514(b)(2)(i)](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-E/section-164.514) (eCFR, up to date as of
@@ -491,7 +505,7 @@ dictionary and XMP; alternate text and ActualText; links and scripts; attached f
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
-**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "less_sure"}`; with several files one line for each, with `file`.
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "less_sure"}`; with several files one line for each, with `file`.
 `sha256` is that of the file. A find has:
 
 | Field | |
@@ -509,8 +523,10 @@ dictionary and XMP; alternate text and ActualText; links and scripts; attached f
 | `repeats` | nothing at this place speaks for it but that the same was found elsewhere |
 | `unseen` | nobody sees it on the page |
 
-The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`
-and `unread` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
+An entry of `look` has the `page`, how many `numbers`, `names`, `dates` and `guesses` it is about, and the `boxes` of the first three, 200 at most.
+
+The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`,
+`unread` and `look` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
 
 **How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
 who wrote the rules has seen them; only their totals were looked at while the rules were made. Found whole and under their type:
@@ -540,7 +556,8 @@ Writes a new file without what is named. The text itself goes, not only its look
 the file. The new file is then read again and searched. If anything of what was to go is still there, nothing is written and the status is 4. The original is
 never changed. Everything happens on this computer: no network, no log, and no temporary file but the finished output on its way to its name.
 
-**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures.
+**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures. With `--profile` or `--types` it names the pages on which numbers, names or old
+dates that no rule knows stay, and those with a scan or a picture: look at these first, and then at the others.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
 

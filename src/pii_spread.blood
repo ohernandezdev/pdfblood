@@ -250,7 +250,9 @@ pub fn Carried.doubt(c: Carried, x: PiiLexicon, page: PiiPage, report: bool, mut
         while last + 1 < s.tokens.len() && s.tok(last + 1).to <= h.to {
             last += 1
         }
-        if k < s.tokens.len() && (c.is_plain(x, s, k, last) || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
+        // "LE" under "Last name" is short, and no doubt a name
+        let short = last == k && k < s.tokens.len() && s.tok(k).to - s.tok(k).from == 2 && h.phrase != NO_PHRASE && is_part_phrase(x.said(h.phrase)) && !c.is_common(s.tok(k).hash)
+        if k < s.tokens.len() && (c.is_plain(x, s, k, last) && !short || report && h.sure == SURE_MEDIUM && h.how & (HOW_AFTER | HOW_UNDER) != 0 && !s.holds_known(k, last)) {
             hits[i].sure = SURE_LOW
         }
     }
@@ -527,10 +529,26 @@ priv fn CarriedName.holds(n: CarriedName, h: u64) -> bool {
     false
 }
 
+/// Whether a dash and nothing else joins a word with the next, both with capitals.
+priv fn PiiSheet.is_hyphen(s: PiiSheet, k: u64) -> bool {
+    let a = s.tok(k)
+    let b = s.tok(k + 1)
+    b.from == a.to + 1 && s.t.byte_at(a.to.to_u64()) == '-' && a.form & b.form & TOKEN_CAPITAL != 0 && (a.form | b.form) & TOKEN_DIGITS == 0
+}
+
 /// The name around its surname in words `k` to `last`: the first names before it, or after a comma.
-priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u64, name: CarriedName) -> Option<PiiHit> {
+priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, first: u64, end: u64, name: CarriedName) -> Option<PiiHit> {
     let n = s.tokens.len()
+    let k = first
+    let last = end
     let w = s.tok(k)
+    // the HARBI of AL-HARBI is no word of its own
+    while k > 0 && s.is_hyphen(k - 1) {
+        k -= 1
+    }
+    while last + 1 < n && s.is_hyphen(last) {
+        last += 1
+    }
     let from = k
     let to = last
     let matched: u64 = 0
@@ -585,6 +603,13 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
         if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.has(T_TITLE, p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || (name.clear || c.persons) && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
             relative = true
             from = k - 1
+        }
+    }
+    // "GENTRY H" at the end of a cell
+    if matched == 0 && !relative && capital && last + 1 < n && s.gap(last) == 0 {
+        let p = s.tok(last + 1)
+        if p.to - p.from == 1 && p.form & TOKEN_CAPITAL != 0 && s.t.byte_at(s.tok(last).to.to_u64()) == ' ' && s.t.byte_at(p.to.to_u64() + (if s.t.byte_at(p.to.to_u64()) == '.' { 1 } else { 0 })) < ' ' {
+            to = last + 1
         }
     }
     let titled = from > 0 && x.has(T_TITLE, s.tok(from - 1).hash) && s.tok(from - 1).form & TOKEN_CAPITAL != 0 && s.beside(from - 1)
