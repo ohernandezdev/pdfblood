@@ -43,7 +43,7 @@ objects are only written as one after their bytes have been compared, so a file 
 
 What `encrypt` writes is made of random numbers of the system: the key of the file, the salts, and a key of its own for the first block of each string and stream.
 AES runs without tables that are looked up by secret bytes, so that its time does not depend on the key, and keys and passwords are overwritten when they are no longer
-needed. As long as a password is held the program writes no core dump, and on Linux other programs of the same user cannot look into its memory. Copies that the compiler or the system
+needed. As long as a password is held the program writes no core dump, and on Linux other programs of the same user cannot look into its memory. On Windows, which writes such a dump only where somebody has set that up, nothing is done against it. Copies that the compiler or the system
 keep in registers and buffers are out of reach, and so is `PDFBLOOD_PASSWORD`, which stays in the environment of the process. How long the hash of a password takes depends on the password, as the standard has it. The cryptography is unaudited.
 
 `tools/lock_test.py` opens what `encrypt` writes with a decryption that was written for the test by the standard alone, and `tests/locked` holds files that six

@@ -662,19 +662,19 @@ def group_apart():
     """Letters that can be taken apart. The standard hashes them together, macOS in parts: with one password alone either form opens the file."""
     (WORK / "a.pdf").write_bytes(sample())
     (WORK / "owner.txt").write_bytes(STRONG.encode())
-    for n, word in enumerate((WORD, "пароль й Ё в две", "한국어 비밀번호 를", "がぎ and ώ with ệ", "ñ" * 63, "é" * 40 + "\u1ec7" * 15)):
+    for n, word in enumerate((WORD, "пароль й Ё в две", "한국어 비밀번호 를", "がぎ and ώ with ệ", "ñ" * 42)):
         apart = unicodedata.normalize("NFD", word)
         for typed in (word, apart):
             r = run("encrypt", "a.pdf", "-o", f"n{n}.pdf", "--force", PDFBLOOD_PASSWORD=typed)
             check(f"{word[:9]}: no warning of macOS", r.returncode == 0 and b"macOS" not in r.stderr, r)
-            for form, who in ((word, "user"), (apart.encode()[:127], "owner")):
+            for form, who in ((word, "user"), (apart, "owner")):
                 e = opened(WORK / f"n{n}.pdf", form)
                 check(f"{word[:9]}: opened as {who}", e and e["which"] == who and allowed(e) == 0xFFFFFFFC, e and e["which"])
         for typed in (word, apart):
             r = run("decrypt", f"n{n}.pdf", "-o", "d.pdf", "--force", PDFBLOOD_PASSWORD=typed)
             check(f"{word[:9]}: decrypted", r.returncode == 0 and WORDS in (WORK / "d.pdf").read_bytes() or b"a secret line" in run("text", "d.pdf").stdout, r)
         r = run("compress", f"n{n}.pdf", "-o", "c.pdf", "--force", "--for", "archive", PDFBLOOD_PASSWORD=word)
-        check(f"{word[:9]}: compress keeps both", r.returncode == 0 and b"macOS" not in r.stderr and [opened(WORK / "c.pdf", form)["which"] for form in (word, apart.encode()[:127])] == ["user", "owner"], r)
+        check(f"{word[:9]}: compress keeps both", r.returncode == 0 and b"macOS" not in r.stderr and [opened(WORK / "c.pdf", form)["which"] for form in (word, apart)] == ["user", "owner"], r)
     # what cannot have both is told; what has no such letters is not
     for name, word, more, told in (
         ("its own owner", WORD, ["--owner-password-file", "owner.txt"], True), ("permissions", WORD, ["--allow", "print"], True), ("an emoji", "four words and a \U0001f511", [], True), ("a vowel sign", "four words and \u0b95\u0bca", [], True),
@@ -689,8 +689,48 @@ def group_apart():
             j = json.loads(r.stdout)
             check(f"{name}: compress", ("macOS" in str(j["notes"])) == (name == "permissions" and "copied" not in str(j["notes"])), j)
             check(f"{name}: compress gives no second way in", (opened(WORK / "wc.pdf", unicodedata.normalize("NFD", word)) is None) == (name == "permissions"))
+    # one that is too long in parts: all of it counts
+    for word, other in (("ñ" * 43, "ñ" * 42 + "é"), ("각" * 15, "각" * 14 + "한")):
+        r = run("encrypt", "a.pdf", "-o", "long.pdf", "--force", PDFBLOOD_PASSWORD=word)
+        check("a long one: told", r.returncode == 0 and r.stderr.count(b"that macOS changes") == 1, r)
+        check("a long one: opens", run("text", "long.pdf", PDFBLOOD_PASSWORD=word).returncode == 0 and opened(WORK / "long.pdf", word))
+        check("a long one with another end does not", run("text", "long.pdf", PDFBLOOD_PASSWORD=other).returncode == 5 and opened(WORK / "long.pdf", unicodedata.normalize("NFD", word).encode()[:127]) is None)
     r = run("encrypt", "a.pdf", "-o", "bad.pdf", "--password-file", "-", stdin=b"contrase\xf1a larga")
     check("not UTF-8: one reason and no notes", r.returncode == 2 and r.stderr.count(b"\n") == 1 and b"not UTF-8" in r.stderr, r)
+
+
+def group_signatures():
+    """A signature is not encrypted (ISO 32000-2, 7.6.2), wherever it stands; nor is it decrypted in files that others have locked."""
+    mark = "00112233445566778899aabbccddeeff" * 3
+    sign = b"<</Type/Sig/Filter/Adobe.PPKLite/Contents<%s>/ByteRange[0 1 2 3]/Reason(hidden reason)>>" % mark.encode()
+    (WORK / "a.pdf").write_bytes(sample(b"/Perms<</UR3 %s>>/AcroForm<</SigFlags 3/Fields[11 0 R]>>" % sign, [b"<</FT/Sig/T(s)/V 12 0 R>>", sign]))
+    for command, more in (("encrypt", []), ("compress", ["--for", "archive"])):
+        source = "a.pdf" if command == "encrypt" else "encrypt.pdf"
+        r = run(command, source, "-o", f"{command}.pdf", "--break-signatures", *more, PDFBLOOD_PASSWORD=STRONG)
+        o = raw_in_catalog(WORK / f"{command}.pdf")
+        check(f"{command}: the signature in the catalog is in the open", r.returncode == 0 and o == mark, (r, o))
+        check(f"{command}: its reason is not", b"hidden reason" not in (WORK / f"{command}.pdf").read_bytes())
+    for name, source, word in (("ours", WORK / "encrypt.pdf", STRONG), ("compressed", WORK / "compress.pdf", STRONG), ("qpdf", LOCKED / "signed" / "qpdf-r6.pdf", WORD), ("qpdf, revision 4", LOCKED / "signed" / "qpdf-r4.pdf", WORD)):
+        r = run("decrypt", source, "-o", "plain.pdf", "--force", "--break-signatures", PDFBLOOD_PASSWORD=word)
+        d = Pdf((WORK / "plain.pdf").read_bytes())
+        catalog = d[d.trailer["Root"]]
+        both = [d.get(catalog, "Perms", "UR3"), d.get(d[d.get(catalog, "AcroForm", "Fields")[0]], "V")]
+        check(f"{name}: decrypt leaves both signatures as they were", [(s["Contents"], s["Reason"]) for s in both] == [(bytes.fromhex(mark), b"hidden reason")] * 2, (r.stderr, both))
+
+
+def group_missing():
+    """A page whose content is not in the file, as when the end of a file is cut off: all commands that write it say so."""
+    (WORK / "a.pdf").write_bytes(sample().replace(b"/Contents 4 0 R", b"/Contents 94 0 R"))
+    for command, more in (("rotate", ["--by", "90"]), ("encrypt", []), ("compress", [])):
+        r = run(command, "a.pdf", "-o", f"{command}.pdf", *more, **({"PDFBLOOD_PASSWORD": STRONG} if command == "encrypt" else {}))
+        check(f"{command}: content that is not there", r.returncode == 6 and re.search(rb"1 object (of the file )?could not be read and is missing", r.stderr), r)
+
+
+def raw_in_catalog(path):
+    """What stands in the file itself as /Contents in the catalog."""
+    data = path.read_bytes()
+    at = data.rindex(b" obj\n", 0, data.index(b"/UR3"))
+    return Parser(data, at + 5).value()["Perms"]["UR3"]["Contents"].hex()
 
 
 def group_told():

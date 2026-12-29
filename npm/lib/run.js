@@ -303,7 +303,7 @@ module.exports = (node) => {
       if (this.stopped || this.gaveWay) throw new PdfbloodError('the program was stopped', 'closed')
       const { status, signal } = this
       const errors = textOf(Buffer.concat(this.errors))
-      if (status === 2 && /^pdfblood: error\[usage\]: unknown command "?--stdin-bytes/m.test(errors)) {
+      if (status === 2 && /^pdfblood: error\[usage\]: unknown command /m.test(errors)) {
         throw new PdfbloodError('the pdfblood program is older than this library: install both in the same version, or look at PDFBLOOD_BINARY', 'cannot_start')
       }
       const well = status === 0 || status === 6

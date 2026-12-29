@@ -231,7 +231,7 @@ class Running:
         self._reader.join()
         status = self.process.wait()
         errors = b"".join(self._errors)
-        if status == 2 and re.search(rb'^pdfblood: error\[usage\]: unknown command "?--stdin-bytes', errors, re.M):
+        if status == 2 and re.search(rb"^pdfblood: error\[usage\]: unknown command ", errors, re.M):
             raise PdfbloodError("the pdfblood program is older than this package: install the package again, or look at PDFBLOOD_BINARY", "cannot_start")
         if self.cut and status in (0, 6):
             raise PdfbloodError("pdfblood did not take all of the bytes", "io_error")

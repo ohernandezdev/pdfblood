@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import traceback
+import unicodedata
 import unittest
 import warnings
 import zlib
@@ -67,7 +68,8 @@ def texts(source: pdfblood.Source) -> "list[str]":
         return [page.extract_text() for page in pdf.pages]
 
 
-SECRET = "geheim ñ und lang genug"
+# letters outside ASCII, but none that macOS takes apart: a warning is an exception here
+SECRET = "geheim ß und 文 lang genug"
 OWNER = "the owner of it all"
 
 
@@ -356,6 +358,14 @@ class Test(unittest.TestCase):
         with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "easy to guess") as told:
             pdfblood.encrypt(two, password="1234")
         self.assertEqual(os.path.basename(told.filename), os.path.basename(__file__))
+        # one password opens the file in both forms of its letters; with a second one there is no room for that, which is said
+        word = "contraseña muy larga"
+        locked = pdfblood.encrypt(two, password=word)
+        for typed in (word, unicodedata.normalize("NFD", word)):
+            self.assertEqual(texts(pdfblood.decrypt(locked, password=typed)), want)
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "Preview and Safari may not open it"):
+            locked = pdfblood.encrypt(two, password=word, owner_password=OWNER)
+        self.assertEqual(texts(pdfblood.decrypt(locked, password=word)), want)
         # that of the environment is not ours
         os.environ["PDFBLOOD_PASSWORD"] = SECRET
         self.addCleanup(os.environ.pop, "PDFBLOOD_PASSWORD", None)
@@ -551,7 +561,7 @@ class Test(unittest.TestCase):
         old = os.environ.get("PDFBLOOD_BINARY")
         os.environ["PDFBLOOD_BINARY"] = str(program)
         try:
-            for call in (lambda: pdfblood.rotate(b"%PDF-", 90), lambda: pdfblood.open(b"%PDF-"), lambda: pdfblood.encrypt(b"%PDF-", password=SECRET)):
+            for call in (lambda: pdfblood.rotate(b"%PDF-", 90), lambda: pdfblood.open(b"%PDF-"), lambda: pdfblood.encrypt(b"%PDF-", password=SECRET), lambda: pdfblood.encrypt(program, password=SECRET), lambda: pdfblood.compress(program)):
                 with self.assertRaisesRegex(pdfblood.PdfbloodError, "older than this package"):
                     call()
         finally:

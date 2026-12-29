@@ -88,7 +88,7 @@ pdfblood --licenses | --version | --help
   to directories are not followed (which is said).
 - **A pipe ends in the same way when all of a file was sent and when its sender was ended in the middle.** pdfblood cannot tell the two apart by itself: it takes the part for a damaged file, and with `--force` what
   it makes of it takes the place of an older file. Who sends a file can say what is to come, before the command: `pdfblood --stdin-bytes 10394130 rotate - --by 90 -o out.pdf` takes exactly so many bytes (lines with
-  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it:
+  [passwords](#encrypt-decrypt) before them do not count). When the length is not known beforehand, `--stdin-end WORD` waits for a word behind the file, which is not part of it. Choose one that no PDF holds, and not `%%EOF`:
   `(curl -f https://example.com/a.pdf && echo all-of-it) | pdfblood --stdin-end all-of-it rotate - --by 90 -o out.pdf`. If less or more comes, or no such word, the status is 3 and nothing is written.
   The libraries for [Node.js](node.md) and [Python](python.md) always say the length. A version of pdfblood that does not know these options refuses the command.
 - In output and messages, control characters and bytes that are not UTF-8 in a file name are written `\xHH`, and a
@@ -677,7 +677,8 @@ of random numbers of the system. Without the password nobody can open the file, 
 **What encryption does not do.** It hides what is in the file and does not protect against changes: whoever can write to the file can damage or swap parts of it without the password, and PDF has no
 seal that would show it. `decrypt` says which pages have data that no longer fits its checksum, with status 6; that finds accidents, not every change made on purpose.
 Without the password these can still be seen: the size of the file, how many objects it has, the width and height of pictures, the kind of attachments
-(such as `text/csv`), some names in the descriptions of streams, the first half of the file's old `/ID`, by which it can be known as made from the same document, and the kind of encryption.
+(such as `text/csv`), some names in the descriptions of streams, the names and the shape of the catalog (which features the file has, and names of
+destinations where an old file has them written there), the first half of the file's old `/ID`, by which it can be known as made from the same document, and the kind of encryption.
 
 **Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
 rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
@@ -687,7 +688,7 @@ a password or a PDF for which that is not so goes into a file. One case cannot b
 holds: bytes that were taken for a password are missing then. The lines are UTF-8; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. Do not send one with letters such as `ñ` through a pipe in Windows PowerShell or `cmd`, which put a `?` in their place: a note says so when there is one. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
 Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
 macOS takes letters such as `ñ`, `é`, `й` or `한` apart before it tries a password, against the standard, so Preview and Safari refuse the right one in files of most programs. With one password alone `encrypt` stores the form of macOS as that of the owner, and they open the file
-(tried on macOS 27). The one difference: another program may treat who types such a password as a reader and not as the owner, though all is allowed. With `--owner-password-file`, with `--allow`, and for emoji there is no room for that, and a note says so.
+(tried on macOS 27). The one difference: another program may treat who types such a password as a reader and not as the owner, though all is allowed. With `--owner-password-file`, with `--allow`, for emoji, and for a password that takes more than 127 bytes in that form (43 times `ñ`) there is no room for that, and a note says so.
 When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
 **`--allow`** takes `none`, `all`, or some of `print`, `copy`, `change`, `notes`, `forms` and `pages`. **This is a request to readers and no protection.** Whoever can open the file can

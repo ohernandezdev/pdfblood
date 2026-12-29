@@ -750,7 +750,7 @@ test('what is encrypted or damaged', async () => {
 
 // ---- Whole files anew ----
 
-const SECRET = 'geheim ñ und lang genug'
+const SECRET = 'geheim ß und 文 lang genug'
 const OWNER = 'the owner of it all'
 const permissions = (pdf) => /\/P (-?\d+)/.exec(pdf.toString('latin1'))?.[1]
 
@@ -862,6 +862,13 @@ test('encrypt and decrypt', async () => {
   const told = []
   await pdfblood.encrypt(two, { password: '1234', onWarning: (m) => told.push(m) })
   assert(told.length === 1 && !told[0].partial && told[0].text.includes('easy to guess') && !told[0].text.includes('1234'))
+  // one password opens the file in both forms of its letters; with a second one there is no room for that, which is said
+  const word = 'contraseña muy larga'
+  const apart = await pdfblood.encrypt(two, { password: word, onWarning: (m) => told.push(m) })
+  for (const password of [word, word.normalize('NFD')]) assert.deepEqual(await texts(await pdfblood.decrypt(apart, { password })), want)
+  assert.equal(told.length, 1)
+  await pdfblood.encrypt(two, { password: word, ownerPassword: OWNER, onWarning: (m) => told.push(m) })
+  assert(told.length === 2 && !told[1].partial && told[1].text.includes('Preview and Safari may not open it'))
 })
 
 test('a password is seen by nobody', async () => {
@@ -1075,7 +1082,7 @@ test('a program of another version', async () => {
   const old = process.env.PDFBLOOD_BINARY
   process.env.PDFBLOOD_BINARY = program
   try {
-    for (const call of [() => pdfblood.rotate(manyPages(1), 90), () => open(manyPages(1)), () => pdfblood.encrypt(manyPages(1), { password: SECRET })]) await assert.rejects(call(), { code: 'cannot_start', message: /older than this library/ })
+    for (const call of [() => pdfblood.rotate(manyPages(1), 90), () => open(manyPages(1)), () => pdfblood.encrypt(manyPages(1), { password: SECRET }), () => pdfblood.encrypt(program, { password: SECRET }), () => pdfblood.compress(program)]) await assert.rejects(call(), { code: 'cannot_start', message: /older than this library/ })
   } finally {
     if (old === undefined) delete process.env.PDFBLOOD_BINARY
     else process.env.PDFBLOOD_BINARY = old
