@@ -28,7 +28,7 @@ pub struct Char {
     shade: u8 = 0
 }
 
-/// Drawn invisibly (render modes 3 and 7, no opacity, under a point in size).
+/// ShownPicture invisibly (render modes 3 and 7, no opacity, under a point in size).
 pub const CHAR_UNSEEN: u8 = 1
 /// Filled in white, or not painted but made a hole for what is painted next (render mode 7): seen only where there is
 /// something else than paper (`take_unseen`).
@@ -58,7 +58,7 @@ pub const PAINT_FILL_CLEAR: u8 = 16
 pub const PAINT_STROKE_CLEAR: u8 = 32
 /// What is painted darkens what lies under it instead of hiding it: overprinted inks, `Multiply`.
 pub const PAINT_DARKEN: u8 = 64
-/// Drawn by an annotation: the border of a field is no rule of a table.
+/// ShownPicture by an annotation: the border of a field is no rule of a table.
 pub const PAINT_NOTE: u8 = 128
 
 /// A painted subpath. `first` and `count` locate a curve's points.
@@ -164,6 +164,9 @@ pub struct PageContent {
     shows: Vec<u32> = []
     /// Where `sh` paints: visit, operator, and what clipping leaves.
     sheens: Vec<(u32, u32, Box4)> = []
+    /// Its pictures, those that nobody sees too, and for each of `shapes` what it is painted over.
+    drawn: Vec<ShownPicture> = []
+    painted: Vec<Painted> = []
 }
 
 /// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
@@ -1080,11 +1083,17 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
     }
     let width = (it.state.line_width * std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c))).to_f32()
     page.shapes.push(Shape { kind, paint, falls: kind == SHAPE_LINE && (points[1].x - points[0].x) * (points[1].y - points[0].y) > 0.0, width, x0, top, x1, bottom, height, first: at.to_u32(), count: kept.to_u32() })
+    if it.says {
+        page.painted.push(Painted { after: page.chars.len().to_u32(), tinted: it.state.tinted })
+    }
 }
 
 /// The box an image placed by the CTM covers: the unit square.
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
+        if it.says {
+            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0 })
+        }
         return
     }
     if page.images.len() >= most {
@@ -1102,6 +1111,10 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let right = std.f64.max(left, std.f64.min(x_high, clip.x1))
     let low = std.f64.max(y_low, clip.y0)
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
+    if it.says {
+        let clear = it.state.paint & PAINT_FILL_CLEAR != 0
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32() })
+    }
     page.images.push(Picture { area: g.output(x_low, y_low, x_high, y_high), seen: g.output(left, low, right, high), kind, object, matrix: m, white: it.state.paint & PAINT_FILL_WHITE != 0, darken: it.state.paint & PAINT_DARKEN != 0, sheer, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32() })
 }
 

@@ -98,7 +98,37 @@ pub fn Redactor.picture(mut r: Redactor, mut doc: Document, object: u32, resourc
         return known
     }
     let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
-    let number = r.make_picture_object(mut doc, object, raw, resources, holes)
+    let number: u32 = 0
+    // what no page shows is known when all were read
+    let unseen: Vec<Hole> = []
+    let nothing = false
+    if !r.dry {
+        nothing = if r.shown.get_view(object) is .Some(list) { list.len() == 0 } else { false }
+        // a JPEG goes by blocks of sixteen
+        let filter = doc.get(object, "Filter")
+        let last = if doc.objs.kind(filter) == .Array { doc.item(filter, std.num.max(doc.objs.array_len(filter), 1) - 1) } else { filter }
+        unseen = r.unseen_parts(mut doc, object, if doc.objs.is_name(last, "DCTDecode") || doc.objs.is_name(last, "DCT") { 18.0 } else { 2.0 })
+    }
+    if nothing {
+        r.pictures_unseen += 1
+    } else if unseen.len() > 0 {
+        let all = holes.clone()
+        for u in unseen {
+            all.push(Hole { corners: u.corners })
+        }
+        let (gone, changed) = (r.pictures_gone, r.pictures_changed)
+        number = r.make_picture_object(mut doc, object, raw, resources, all)
+        r.pictures_changed = if holes.len() == 0 { changed } else { r.pictures_changed }
+        if number == 0 {
+            r.pictures_gone = gone
+            r.pictures_untrimmed += 1
+            number = r.make_picture_object(mut doc, object, raw, resources, holes)
+        } else {
+            r.pictures_trimmed += 1
+        }
+    } else {
+        number = r.make_picture_object(mut doc, object, raw, resources, holes)
+    }
     if holes.len() == 0 {
         r.pictures.insert(object, number)
     }
