@@ -64,7 +64,7 @@ export async function run (lib, packed) {
 // `require` takes another file, from the package as it is
 const { createRequire } = await import('node:module')
 const required = createRequire(import.meta.url)(path.join(wasm, 'index.js'))
-if (Buffer.compare(await required.fromHtml('<h1>Invoice 17'), await (await import(path.join(wasm, 'node.mjs'))).fromHtml('<h1>Invoice 17')) !== 0) throw new Error('`require` gives something else')
+if (Buffer.compare(await required.fromHtml('<h1>Invoice 17'), await (await import('../wasm/node.mjs')).fromHtml('<h1>Invoice 17')) !== 0) throw new Error('`require` gives something else')
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pdfblood-wasm-'))
 fs.cpSync(wasm, path.join(work, 'wasm'), { recursive: true })
