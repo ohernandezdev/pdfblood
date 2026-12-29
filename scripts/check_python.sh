@@ -31,7 +31,8 @@ for part in 1 2; do start "compare$part" $CAP $python python/tests/compare.py --
 wheel_tests() {
   local version=$1 home=$work/$1
   uv venv --quiet --python "$version" "$home"
-  uv pip install --quiet --python "$home/bin/python" --no-index --find-links build/release/pypi pdfblood
+  # not one of the same version that was built before
+  uv pip install --quiet --no-cache --python "$home/bin/python" --no-index --find-links build/release/pypi pdfblood
   cp python/tests/test_pdfblood.py python/tests/test_edit.py "$home/"
   # what is installed, not what is here
   local cases=$PWD/tests/cases
