@@ -212,7 +212,8 @@ def tables() -> None:
 def looks() -> None:
     """The pages on which a person has to look, and those on which nobody has to."""
     def look(*rows, **kw):
-        found = finds(save("look.pdf", pages(lines(*rows))), **kw)["look"]
+        found = finds(save("look.pdf", pages(lines(*rows))), **kw)
+        found = found["look"] + found["look_few"]
         return [{k: v for k, v in one.items() if k != "boxes" and v} for one in found]
     person = [(40, 740, "Patient name: Marisol Vandermeer"), (40, 720, "Date of birth: 03/14/1962"), (40, 700, "SSN: 412-68-3075")]
     table = [(40, 660, "Qorl"), (200, 660, "Status")] + [(x, 646 - 14 * i, t) for i, v in enumerate(("88213047", "88213552", "88219901")) for x, t in ((40, v), (200, "open"))]
@@ -222,8 +223,9 @@ def looks() -> None:
     check("words that nobody knows", look(*person, (40, 660, "The payment of Quillfeather was received by the department")), [{"page": 1, "words": 1}])
     check("words of the language, of forms and of a firm", look(*person, (40, 660, "The Department Received Your Payment. APPLICATION FOR BENEFITS"), (40, 640, "Quillfeather Mutual Insurance Company")), [])
     check("a name of two words of the language", look(*person, (40, 660, "It was Mark Price then.")), [{"page": 1, "words": 1}])
-    more = [lines(*person, *[(40, 660 - 14 * i, f"Tray {6601482 + 7 * i} and {6701482 + 7 * i}") for i in range(n)]) for n in (1, 3, 2)]
-    check("the page with most to look at comes first", [one["page"] for one in finds(save("order.pdf", pages(*more)))["look"]], [2, 3, 1])
+    more = [lines(*person, *[(40, 660 - 14 * i, f"Tray {6601482 + 7 * i + 100 * n} and {6701482 + 7 * i + 100 * n}") for i in range(n)]) for n in (2, 5, 3, 1)]
+    found = finds(save("order.pdf", pages(*more)))
+    check("the page with most to look at comes first, one with little is apart", ([one["page"] for one in found["look"]], [one["page"] for one in found["look_few"]]), ([2, 3, 1], [4]))
     check("nothing left", look(*person), [])
     check("no paper about persons", look(*table), [])
     check("the line of plain output", "page 1\tlook\t\t\t3 numbers and 1 word that may be personal data and are in no find" in run(save("look.pdf", pages(lines(*person, *table))))[0], True)
@@ -277,7 +279,7 @@ def columns() -> None:
             check(f"a table that nothing known supports, {'two columns' if split else 'one column'} {more[1:]}", sorted(got), sorted(want_))
     rows = [(40, 700, "Zzyx"), (200, 700, "Qorl")] + [(x, 686 - 14 * i, v) for i in range(6) for x, v in ((40, strange[i]), (200, keys[i]))]
     found = finds(save("strange.pdf", pages(lines(*rows))))
-    check("the same without birth dates is a guess, and said", (brief(found), len(found["look"])), ([], 1))
+    check("the same without birth dates is a guess, and said", (brief(found), len(found["look"] + found["look_few"])), ([], 1))
     # an Italian register
     rows = [(x, y, v) for y, row in ((700, ("Cognome", "Nome", "Data Nascita", "Numero Documento")), (686, ("FABBRI", "EDOARDO", "26/06/1966", "CA21296PG"))) for x, v in zip((40, 160, 280, 400), row)]
     check("heads in Italian", brief(finds(save("register.pdf", pages(lines(*rows)))))[:3], ["name:FABBRI", "name:EDOARDO", "birth_date:26/06/1966"])
@@ -399,14 +401,14 @@ def guesses() -> None:
     check("what no rule knows", [f"{f['type']}:{f['value']}" for f in low if f["page"] == 1], ["id:6601482", "ssn:219099998", "name:Halloran"])
     check("why", {f["why"] for f in low if f["page"] == 1}, {"no rule knows it, on a page about people"})
     check("not on a page about nobody", [f["value"] for f in low if f["page"] == 2 and "no rule" in f["why"]], [])
-    look = {l["page"]: l for l in sure["look"]}[1]
+    look = {l["page"]: l for l in sure["look"] + sure["look_few"]}[1]
     check("counted", (look["numbers"], look["words"], len(look["boxes"])), (2, 1, 3))
     taken = [f["value"] for f in finds(path, "--profile", "hipaa")["findings"] if f["page"] == 1 and f["sure"] == "low"]
     check("hipaa takes them", taken, ["6601482", "219099998", "Halloran"])
     check("but not when asked for more", [f["value"] for f in finds(path, "--profile", "hipaa", "--sure", "medium")["findings"] if f["sure"] == "low"], [])
     check("nor does another profile", [f["value"] for f in finds(path, "--profile", "court")["findings"] if f["sure"] == "low"], [])
     out = WORK / "guesses-out.pdf"
-    for profile, left, words in (("hipaa", False, "page 2: 2 numbers and 1 word that may be personal data"), ("all", True, "page 1: 2 numbers and 1 word that may be personal data and are in no find")):
+    for profile, left, words in (("hipaa", False, "1 page has one to three places that may be personal data"), ("all", True, "2 pages have one to three places each that may be personal data and are in no find")):
         r = subprocess.run([BIN, "redact", str(path), "--profile", profile, "-o", str(out), "--force"], capture_output=True, timeout=60)
         text = subprocess.run([BIN, "text", str(out), "--pages", "1"], capture_output=True, timeout=60).stdout.decode()
         check(f"redact, {profile}", (r.returncode, "219099998" in text, "Halloran" in text, "1,204.50" in text), (0, left, left, True))
@@ -638,6 +640,30 @@ def refused() -> None:
     check("numbers under a head for a thing", [i for i in range(3) if f"id:48219{i}7" not in got], [])
 
 
+def strict() -> None:
+    """--strict takes what nothing explains on a page about persons, in pii and in redact, and leaves what something explains."""
+    def taken(*rows, args: tuple[str, ...] = ()):
+        found = finds(save("strict.pdf", pages(lines(*person, *rows))), "--strict", *args)["findings"]
+        return [f"{f['type']}:{f['value']}" for f in found[3:]]
+    person = ((30, 740, "Patient Name: Marisol Vandermeer"), (30, 720, "DOB: 03/14/1962"), (30, 700, "SSN: 219-09-9998"))
+    for text in ("The Department received 1,204.50 and $88213 at 12:45, 35 % of 300 mg, page 3 of 9.", "Section 35-48-4 of Form 1040-ES (Rev. 2026), 42 CFR 482.13, in 1998-2003 and the 1970s.", "YOUR PAYMENT IS DUE. Please Return This Copy With Your Check.",
+                 "Normal 60-140, result 0.76-1.27, dose 500MG of Metformin on Monday.", "Quillfeather Mutual Insurance Company", "Citizen of Germany, speaks Spanish.", "Catalog no.: 88213047", "VeteransSocialSecurityNumber"):
+        check(f"explained: {text[:40]}", taken((30, 660, text)), [])
+    for text, want in (("The payment of Quillfeather came", ["unknown:Quillfeather"]), ("Tray 6601482 was seen", ["unknown:6601482"]), ("Code QX407 and H6010", ["unknown:QX407", "unknown:H6010"]), ("on 12/27 again", ["date:12/27"]), ("Share of 1/2", []),
+                       ("It was Mark Price then.", ["name:Mark Price"]), ("Grand Total and Price List", []), ("from maria lopez in small letters", ["name:maria lopez"]), ("3993 E Zedwick Ln Apt 303 was empty", ["address:3993 E Zedwick Ln Apt 303"]),
+                       ("see zedwick.example/stay there", ["url:zedwick.example/stay"]), ("10 21 1951", ["date:10 21 1951"]), ("Invoice no.: 88213047", ["unknown:88213047"])):
+        check(f"not explained: {text}", taken((30, 660, text)), want)
+    check("a court wants no words by themselves", brief(finds(save("court.pdf", pages(lines(*person, (30, 660, "The payment 6601482 of Quillfeather came")))), "--strict", "--profile", "court"))[-1:], ["unknown:6601482"])
+    plain = save("nobody.pdf", pages(lines((30, 700, "Tray 6601482 of Zedwick was full"))))
+    check("a page about nobody stays as it is", finds(plain, "--strict")["findings"], [])
+    path = save("strict-in.pdf", pages(lines(*person, (30, 660, "Tray 6601482 of Zedwick, 1,204.50 due to the Department"))))
+    check("as it is without the option", [f["value"] for f in finds(path)["findings"]], ["Marisol Vandermeer", "03/14/1962", "219-09-9998"])
+    out = WORK / "strict-out.pdf"
+    r = subprocess.run([BIN, "redact", str(path), "--profile", "hipaa", "--strict", "-o", str(out), "--force"], capture_output=True, timeout=60)
+    text = subprocess.run([BIN, "text", str(out)], capture_output=True, timeout=60).stdout.decode()
+    check("redact takes the same", (r.returncode, [w for w in ("6601482", "Zedwick", "Vandermeer", "1,204.50", "Department", "Tray") if w in text]), (0, ["1,204.50", "Department", "Tray"]))
+
+
 def nothing_lost() -> None:
     """On every page that these tests made and that has three finds of a person: each day and each number of five figures and more
     stands in the list with --sure low."""
@@ -694,7 +720,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, nothing_lost):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps, rows_and_boxes, exports_and_heads, types, refused, strict, nothing_lost):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

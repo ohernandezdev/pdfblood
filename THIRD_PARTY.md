@@ -328,15 +328,17 @@ the City of New York without restrictions on its use (Administrative Code, secti
 Changed: only hashes of the names are kept, without their figures, by scripts/gen_name_data.py.
 ```
 
-## Words of the language: Code of Federal Regulations
+## Words of the language: Code of Federal Regulations and National Drug Code Directory
 
 ```text
 The titles 5, 7, 8, 10, 12, 16, 17, 20, 21, 24, 26 to 29, 34, 38, 42, 45, 48 and 49 of the edition
-of 2025, from https://www.govinfo.gov/bulkdata/CFR/2025/. A work of the federal government of the
-United States, not subject to copyright there (17 U.S.C. 105).
+of 2025, from https://www.govinfo.gov/bulkdata/CFR/2025/, and the names of medicines in the National
+Drug Code Directory of the Food and Drug Administration, from
+https://www.accessdata.fda.gov/cder/ndctext.zip. Works of the federal government of the United
+States, not subject to copyright there (17 U.S.C. 105).
 
-Changed: only hashes of the words that it writes in small letters are kept, by
-scripts/gen_word_data.py.
+Changed: only hashes are kept, of the words that the Code writes in small letters and of the names
+of medicines, by scripts/gen_word_data.py.
 ```
 
 ## Blood standard library

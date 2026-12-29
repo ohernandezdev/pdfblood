@@ -365,19 +365,34 @@ pub fn PiiPage.lists_people(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Ve
     dates >= LISTED_DAYS || names >= LISTED_SOMEBODY
 }
 
+/// Pages after which what stands on each is no longer counted.
+const RUNNING_HEADS: u64 = 2
+
 /// Old days, and names, that make a list of people.
 const LISTED_DAYS: u64 = 3
 const LISTED_SOMEBODY: u64 = 5
 
 /// What is left on a page about persons: what nothing explains, and the guesses that are not listed. None where there is nothing.
-pub fn PiiPage.look_at(p: PiiPage, x: PiiLexicon, left: Vec<PiiHit>, hits: Vec<PiiHit>, limit: u8, page: u64) -> Option<LookPlace> {
+pub fn PiiPage.look_at(p: PiiPage, x: PiiLexicon, left: Vec<PiiHit>, hits: Vec<PiiHit>, limit: u8, page: u64, mut seen: Map<u64, u64>) -> Option<LookPlace> {
     let look = LookPlace { page }
+    // each value once on a page, and not again where it stood on two pages before
+    let here: Map<u64, bool> = Map.new()
     for list in [left.clone(), hits.clone()] {
         for h in list {
             if h.sure >= limit && h.doubt != DOUBT_OPEN || is_harmless(x, h) {
                 continue
             }
             let t: PiiText = p.sheets[h.sheet()].t
+            let key = std.hash.xxh64(t.small(h.from.to_u64(), h.to.to_u64()).view_of(), 11)
+            if here.contains(key) {
+                continue
+            }
+            here.insert(key, true)
+            let before = seen.lookup(key) ?? 0
+            seen.insert(key, before + 1)
+            if before >= RUNNING_HEADS {
+                continue
+            }
             if h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_UNKNOWN && t.figures(h.from.to_u64(), h.to.to_u64()).len() == 0 {
                 look.words += 1
             } else {
@@ -411,14 +426,34 @@ pub fn look_words(l: LookPlace) -> str {
     amounts(l.numbers.to_u64(), l.words.to_u64())
 }
 
+/// `7 more pages have one to three such places each`
+pub fn few_words(found: Findings) -> str {
+    let n = found.few.len()
+    let more: str = if found.look.len() > 0 { " more" } else { "" }
+    "$n$more ${if n == 1 { "page has" } else { "pages have" }} one to three places${if n == 1 { "" } else { " each" }} that may be personal data and are in no find"
+}
+
 /// `24 numbers of persons under "Oper. Cred."; nobody can tell what they are`
 pub fn column_words(c: IdColumn) -> str {
     let under: str = if c.head.len() == 0 { "under no head that says what they are" } else { "under \"${c.head}\"" }
     "${c.values} numbers of persons $under"
 }
 
-/// Puts the pages with most to look at first.
+/// Places from which on a page is named. Fewer stand on nearly every page about persons: the name of a street, a make, a word of
+/// another language.
+const FEW_PLACES: u32 = 4
+
+/// Puts the pages with most to look at first, and those with few places apart.
 pub fn Findings.order_looks(mut f: Findings) {
+    let named: Vec<LookPlace> = []
+    for l in f.look {
+        if l.numbers + l.words < FEW_PLACES {
+            add_to(mut f.few, l.clone())
+        } else {
+            add_to(mut named, l.clone())
+        }
+    }
+    f.look = named
     let keys: Vec<u64> = []
     for l in f.look {
         add_to(mut keys, ~(l.numbers.to_u64() + l.words.to_u64()))
@@ -471,6 +506,9 @@ pub fn look_notes(found: Findings) -> Vec<str> {
     }
     if rest.len() > 0 {
         out.push("a person has to look at ${pages_named(rest)}: ${amounts(numbers, words)}")
+    }
+    if found.few.len() > 0 {
+        out.push(few_words(found))
     }
     let under: Vec<u64> = []
     for c in found.columns {

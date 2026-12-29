@@ -135,6 +135,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let kept: u64 = 0
     let dates = q.profile == PROFILE_HIPAA && q.wants(PII_DATE)
     let carried = Carried {}
+    fill_words(mut carried.office, OFFICE_WORDS, true)
+    fill_words(mut carried.houses, ORGANISATION_WORDS, true)
     for text in q.texts {
         carried.give(x, text)
     }
@@ -291,6 +293,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
     let columns: Vec<KnownColumn> = []
+    let seen: Map<u64, u64> = Map.new()
     let follows: Vec<(u64, u64)> = []
     for i in 0..parts.len() {
         let read: Option<PiiPage> = .None
@@ -303,9 +306,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         // what is less sure stays, but for guesses on a page of patients when that profile is asked for
         let limit = std.num.max(q.least, q.kept)
         if parts[i].sheet is .Some(s) {
-            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut out)
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
         } else if read is .Some(s) {
-            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut out)
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip {
@@ -489,7 +492,7 @@ priv fn has_somebody(hits: Vec<PiiHit>) -> bool {
 
 /// All that is done with one text once the whole file is known. Gives how sure a find has to be there. `large`: the file has many
 /// pages and no sure number of a person, so that only those of its pages are searched to the end that are about persons by themselves.
-priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years: PiiYears, s: PiiPage, q: PiiQuery, persons: bool, large: bool, every: bool, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>, mut about: Map<u64, bool>, mut columns: Vec<KnownColumn>, mut out: Findings) -> u8 {
+priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years: PiiYears, s: PiiPage, q: PiiQuery, persons: bool, large: bool, every: bool, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>, mut about: Map<u64, bool>, mut columns: Vec<KnownColumn>, mut seen: Map<u64, u64>, mut out: Findings) -> u8 {
     let limit = std.num.max(q.least, q.kept)
     let page = part.place == IN_PAGE
     // names and places alone are in every book: there the columns are read, and the rest only where one of them has numbers of persons
@@ -559,7 +562,14 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
             hits.retain { h => !is_harmless(x, h) }
             limit = SURE_LOW
         }
-        let ledger = s.ledger(x, carried, hits)
+        // what no rule knows and guesses for names are weighed by the ledger
+        let counted = hits.clone()
+        let weighed = if q.strict { SURE_HIGH } else { limit }
+        counted.retain { h => h.sure >= weighed || !(h.sure == SURE_LOW && (h.kind == PII_NAME || h.kind == PII_MINOR) && !s.is_open_name(x, carried, h) || h.rule != 0) }
+        if q.strict {
+            hits = counted.clone()
+        }
+        let ledger = s.ledger(x, carried, counted)
         if q.trace {
             s.say_states(ledger, part.page, mut out.trace)
         }
@@ -571,18 +581,23 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
                 hits[i].other = false
             }
             for h in ledger.left {
-                add_hit(mut hits, h)
-            }
-        } else {
-            // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted
-            if s.look_at(x, ledger.left, hits, limit, part.page) is .Some(l) {
-                add_to(mut out.look, l)
-            }
-            for h in ledger.left {
-                if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
+                // the rule for courts asks for no names but those of minors
+                if q.profile != PROFILE_COURT || h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
                     add_hit(mut hits, h)
                 }
             }
+        } else {
+            // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted
+            if s.look_at(x, ledger.left, counted, limit, part.page, mut seen) is .Some(l) {
+                add_to(mut out.look, l)
+            }
+            let rest: Vec<PiiHit> = []
+            for h in ledger.left {
+                if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
+                    add_hit(mut rest, h)
+                }
+            }
+            s.keep_taken(rest, mut hits)
         }
     }
     s.tell_kinds(x, carried, mut hits)

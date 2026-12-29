@@ -67,10 +67,10 @@ pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
-pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--show] [--pages SPEC] [--json|--jsonl]
+pdfblood pii      FILE... [--profile hipaa|court|all] [--types LIST] [--text WORDS]... [--text-file FILE] [--sure LEVEL] [--strict] [--show] [--pages SPEC] [--json|--jsonl]
 pdfblood form     FILE [--json]
 pdfblood form     FILE [--set NAME=VALUE]... [--fill DATA.json] [--font FILE.ttf] [--flatten] -o OUT [--force] [--json]
-pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
+pdfblood redact   FILE [--text WORDS]... [--text-file FILE] [--profile hipaa|court|all] [--types LIST] [--sure LEVEL] [--strict] [--from FINDS.json] [--area PAGE:BOX]... [--mark black|label|WORD] [--keep-last N] [--keep-places] -o OUT|--dry-run [--force] [--json]
 pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [--json]
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
@@ -512,6 +512,7 @@ take that person's place: it misses things, and takes some for what they are not
 | `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
+| `--strict` | on pages about persons also everything that [nothing explains](#strict), a word by itself as well: for whoever gives a paper away and would rather lose a number too many |
 | `--show` | values whole |
 | `--pages SPEC` | only these pages, and of the rest of the file only what belongs to them |
 
@@ -602,6 +603,11 @@ With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without
 
 With `--sure low` everything that is unexplained and is a number, a day or a name of two words is listed as well, with the reason `nothing says that it is harmless`; numbers get the type `unknown` there. A single word is only counted. `redact` names the same pages for what it leaves.
 A page without such a line can still have a miss: a name that is a word of the language as well, or a number of few digits.
+
+<a id="strict"></a>**`--strict` turns the question round**: what is not known to be harmless goes. On a page about persons it takes all finds and guesses and everything that the line of type `look` would count, single words as well. A find keeps its type; what has none is `unknown`, `low`, with the reason `nothing says that it is harmless`. It is meant for papers that print codes, or
+nothing, in place of heads, where no rule can tell whose number it is. Amounts, times, measures, small numbers, sections of laws, numbers of forms, words of the language and names of organisations stay, so that the page can still be read. A page about nobody stays as it is. In form fields, notes, bookmarks and tags of a file about persons the same is done.
+
+What stays: numbers of fewer than five figures, codes of fewer than five letters and figures, and names that are words of the language and stand where no name is expected (`Grace C Street`). With `--profile court` words by themselves stay, since that rule asks for the names of minors only.
 
 **Profiles**, after the official texts as read on 28 December 2026:
 
@@ -705,6 +711,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--text-file FILE` | texts to remove, one on each line |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays |
+| `--strict` | also what [nothing explains](#strict) on pages about persons, the same list as `pii --strict` |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
 | `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
 | `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |

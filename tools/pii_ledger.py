@@ -65,7 +65,7 @@ def one(case: tuple[int, str, str]) -> tuple[str, str, str]:
     source.write_text(f'<html><body style="font:11pt Helvetica">{PERSON}{body}</body></html>', encoding="utf-8")
     subprocess.run([BIN, "from-html", str(source), "-o", str(path), "--force"], check=True, capture_output=True, timeout=60)
     out = json.loads(subprocess.run([BIN, "pii", str(path), "--json", "--show", "--sure", "low"], check=True, capture_output=True, timeout=60).stdout)
-    return place, kind, seen(value, out["findings"]) or ("counted" if out["look"] else "LOST")
+    return place, kind, seen(value, out["findings"]) or ("counted" if out["look"] or out["look_few"] else "LOST")
 
 
 def main() -> None:

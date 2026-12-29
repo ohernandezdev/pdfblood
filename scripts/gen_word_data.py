@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Writes src/data/safe_words.blood: words that name nobody. They are those that the Code of Federal Regulations writes in small
-letters: a work of the federal government of the United States and free of copyright there (17 U.S.C. 105). That is the language of
-offices, banks, schools and medicine.
+letters, which is the language of offices, banks, schools and medicine, and the names of medicines in the National Drug Code Directory
+of the Food and Drug Administration. Both are works of the federal government of the United States and free of copyright there
+(17 U.S.C. 105).
 
-    python3 scripts/gen_word_data.py FOLDER NAMES
+    python3 scripts/gen_word_data.py FOLDER NAMES DRUGS
                                     with the titles as CFR-2025-title-N.zip from
                                                 https://www.govinfo.gov/bulkdata/CFR/2025/
                                     and the files of names that scripts/gen_name_data.py takes
+                                    and ndctext.zip from
+                                                https://www.accessdata.fda.gov/cder/ndctext.zip
 
-A word counts when it stands three times in small letters in two titles or more, and not four times as often with a capital inside a
-sentence. One that is a first name or a surname as well needs fifty times in four titles, and has to be small more often than not."""
+A word counts when it stands three times in small letters in two titles or more. One that is a first name or a surname as well needs fifty times in four titles, and has to be small more often than not. Of the names of medicines
+those words count that stand in three entries or more and are no name of a person."""
 
 import collections
 import csv
 import html
+import io
 import pathlib
 import re
 import sys
@@ -45,7 +49,7 @@ def count(path: pathlib.Path) -> tuple[collections.Counter[str], collections.Cou
 
 
 def main() -> None:
-    folder, names = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    folder, names, drugs = (pathlib.Path(a) for a in sys.argv[1:4])
     small: collections.Counter[str] = collections.Counter()
     large: collections.Counter[str] = collections.Counter()
     titles: collections.Counter[str] = collections.Counter()
@@ -61,10 +65,17 @@ def main() -> None:
     for word, n in small.items():
         if len(word) < 2:
             continue
-        if n >= 50 and titles[word] >= 4 and n >= large[word] if word in people else n >= 3 and titles[word] >= 2 and 4 * n >= large[word]:
+        if n >= 50 and titles[word] >= 4 and n >= large[word] if word in people else n >= 3 and titles[word] >= 2:
             words.add(word)
+    medicines: collections.Counter[str] = collections.Counter()
+    with zipfile.ZipFile(drugs) as file:
+        rows = csv.DictReader(io.TextIOWrapper(file.open("product.txt"), "utf-8", "replace"), delimiter="\t", quoting=csv.QUOTE_NONE)
+        for row in rows:
+            medicines.update(w.lower() for key in ("PROPRIETARYNAME", "NONPROPRIETARYNAME") for w in re.findall("[A-Za-z]{4,}", row.get(key) or ""))
+    words |= {word for word, n in medicines.items() if n >= 3 and word not in people}
     starts, steps = table(words, 1024, 27, 12)
-    pathlib.Path("src/data/safe_words.blood").write_text(f'''// Written by scripts/gen_word_data.py from the Code of Federal Regulations (govinfo.gov). Do not edit.
+    pathlib.Path("src/data/safe_words.blood").write_text(f'''// Written by scripts/gen_word_data.py from the Code of Federal Regulations (govinfo.gov) and the National Drug Code Directory (fda.gov).
+// Do not edit.
 namespace pdfblood
 
 /// {len(words)} words that name nobody.
