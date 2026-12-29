@@ -200,6 +200,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         years.read(x, sheet, hits)
         sheet.tell_minors(x, years, mut hits)
         carried.read_words(sheet.sheets[0])
+        carried.learn_firms(x, sheet.sheets[0])
         persons = persons || is_of_persons(x, sheet, hits)
         kept += sheet.size()
         // what is followed is chosen when all words of the file are known; only a page that is not kept has to say it now
@@ -267,6 +268,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         add_to(mut parts, PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
     }
     let report = !persons && pages.len() >= REPORT_PAGES
+    // whoever asks for guesses gets those of a long file too
+    out.report = report && q.least > SURE_LOW && !q.strict
     carried.persons = persons && !report
     let wholes: Vec<Vec<PiiHit>> = []
     for i in 0..parts.len() {
@@ -288,7 +291,6 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
     let columns: Vec<KnownColumn> = []
-    let seen: Map<u64, bool> = Map.new()
     let follows: Vec<(u64, u64)> = []
     for i in 0..parts.len() {
         let read: Option<PiiPage> = .None
@@ -301,33 +303,39 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         // what is less sure stays, but for guesses on a page of patients when that profile is asked for
         let limit = std.num.max(q.least, q.kept)
         if parts[i].sheet is .Some(s) {
-            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut out)
         } else if read is .Some(s) {
-            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut seen, mut out)
+            limit = parts[i].finish(x, mut carried, years, s, q, persons, report, dates, mut hits, mut origins, mut about, mut columns, mut out)
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip {
                 continue
             }
             // a number that nobody knows can be what is asked for
-            let maybe = !q.wants(h.kind)
-            if maybe && !(if parts[i].sheet is .Some(s) { q.may_want(s, h) } else if read is .Some(s) { q.may_want(s, h) } else { false }) {
-                continue
+            let maybe: u8 = 0
+            if !q.wants(h.kind) {
+                maybe = if parts[i].sheet is .Some(s) { q.may_want(s, h) } else if read is .Some(s) { q.may_want(s, h) } else { 0 }
+                if maybe == 0 {
+                    continue
+                }
             }
             if q.trace && h.how == 0 && parts[i].sheet is .Some(s) && parts[i].place == IN_PAGE {
                 out.trace.push("${parts[i].page + 1}\topen\t${if h.other { "labelled " } else { "" }}${if h.other && h.phrase != NO_PHRASE { "[${x.said(h.phrase)}] " } else { "" }}${rule_name(h.rule)}\t${kind_name(h.kind)}\tlow\t${s.sheets[h.sheet()].t.value(h.from.to_u64(), h.to.to_u64())}")
             }
             // what a label says to be something else is not taken without being asked for
-            let own = if h.other { std.num.max(q.least, q.kept) } else { limit }
+            // and neither is what a rule refused
+            let own = if h.other || h.doubt != DOUBT_NONE && h.sure == SURE_LOW && !q.strict { std.num.max(q.least, q.kept) } else { limit }
             if h.sure < q.least && h.sure < own {
                 out.unsure += 1
                 continue
             }
             let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
             f.taken = h.sure >= own
-            if maybe {
+            if maybe > 0 {
                 f.why.push(", may be of a type that is asked for")
                 f.maybe = true
+                f.sure = SURE_LOW
+                f.taken = f.taken && maybe == 2
             }
             if parts[i].again && out.has_on_page(f) {
                 continue
@@ -351,6 +359,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     if report {
         out.quiet_heads(q.least)
     }
+    out.order_looks()
     out.short = limited || carried.steps == 0 || texts.limited || doc.work_left == 0
     if limited || carried.steps == 0 {
         add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
@@ -412,35 +421,81 @@ priv fn holds_letters(all: Vec<u32>, part: Vec<u32>) -> bool {
     false
 }
 
-/// Whether a number of no known type can be of one that is asked for: nine figures a Social Security number, ten a telephone; and
-/// anything the number of a licence, a plan or an account, whose forms nobody lists.
-priv fn PiiQuery.may_want(q: PiiQuery, p: PiiPage, h: PiiHit) -> bool {
-    if h.kind != PII_ID || q.types.len() == 0 {
-        return false
+/// Kinds of numbers that offices form in their own ways: nobody can tell one from another by its looks.
+priv fn is_of_office(kind: u8) -> bool {
+    kind == PII_ACCOUNT || kind == PII_MEDICAID || kind == PII_HEALTH_PLAN || kind == PII_MRN || kind == PII_LICENSE || kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_GREEN_CARD || kind == PII_DEVICE || kind == PII_PLATE || kind == PII_ID
+}
+
+/// Whether a find of another type can be of one that is asked for: 0 no; 1 a choice of types only says so; 2 it counts as asked for. A
+/// child has a name; nine figures in the form of a Social Security number are one, whatever their label; and what no rule knows can be
+/// anything.
+priv fn PiiQuery.may_want(q: PiiQuery, p: PiiPage, h: PiiHit) -> u8 {
+    if q.types.len() == 0 {
+        return 0
+    }
+    if h.kind == PII_UNKNOWN {
+        return 2
+    }
+    if h.kind == PII_MINOR && q.types[PII_NAME.to_u64()] {
+        return 2
+    }
+    if h.kind == PII_NAME && q.types[PII_MINOR.to_u64()] || h.kind == PII_DATE && h.phrase == NO_PHRASE && q.types[PII_BIRTH.to_u64()] || h.kind == PII_BIRTH && q.types[PII_DATE.to_u64()] || h.kind == PII_PHONE && q.types[PII_FAX.to_u64()] || h.kind == PII_FAX && q.types[PII_PHONE.to_u64()] {
+        return 1
+    }
+    if !is_of_office(h.kind) && h.kind > PII_NPI {
+        return 0
     }
     let t: PiiText = p.sheets[h.sheet()].t
     let own = t.figures(h.from.to_u64(), h.to.to_u64())
     let packed = t.packed(h.from.to_u64(), h.to.to_u64())
     let bare = own.len() == packed.len()
-    for kind in [PII_ACCOUNT, PII_MEDICAID, PII_HEALTH_PLAN, PII_MRN, PII_LICENSE, PII_DRIVER, PII_PASSPORT, PII_VISA, PII_DEVICE, PII_PLATE] {
-        if q.types[kind.to_u64()] {
+    let sure: u8 = if h.kind == PII_ID { 2 } else { 1 }
+    if own.len() == 9 && packed.len() <= 11 && is_digit(packed[0]) {
+        if ssn_kind(own.view_of()) is .Some(kind) && q.types[kind.to_u64()] {
+            return 2
+        }
+        if q.types[PII_EIN.to_u64()] && is_ein(own.view_of()) || q.types[PII_ROUTING.to_u64()] && bare {
+            return sure
+        }
+    }
+    if is_of_office(h.kind) {
+        for i in 0..PII_KINDS {
+            if q.types[i] && is_of_office(i.to_u8()) && i.to_u8() != PII_ID {
+                return sure
+            }
+        }
+    }
+    if h.kind != PII_ID {
+        return 0
+    }
+    if q.types[PII_NPI.to_u64()] && bare && own.len() == 10 || q.types[PII_CARD.to_u64()] && bare && own.len() >= 13 && own.len() <= 19 || (q.types[PII_PHONE.to_u64()] || q.types[PII_FAX.to_u64()]) && bare && (own.len() == 10 || own.len() == 7) || q.types[PII_MEDICARE.to_u64()] && packed.len() == 11 || q.types[PII_DEA.to_u64()] && packed.len() == 9 && !bare || q.types[PII_VIN.to_u64()] && packed.len() == 17 || q.types[PII_IBAN.to_u64()] && packed.len() >= 15 && !bare { 2 } else { 0 }
+}
+
+/// Whether a person is found on a page, by name or by what only a person has.
+priv fn has_somebody(hits: Vec<PiiHit>) -> bool {
+    // or several that may be one
+    let maybe: u64 = 0
+    for h in hits {
+        maybe += if h.kind == PII_NAME || h.kind == PII_MINOR { 1 } else { 0 }
+        if maybe >= 3 {
+            return true
+        }
+        if h.sure >= SURE_MEDIUM && (h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_BIRTH || h.kind == PII_SSN || h.kind == PII_MRN || h.kind == PII_DRIVER) {
             return true
         }
     }
-    if ssn_kind(own.view_of()) is .Some(kind) && bare && q.types[kind.to_u64()] {
-        return true
-    }
-    q.types[PII_ROUTING.to_u64()] && bare && own.len() == 9 || q.types[PII_EIN.to_u64()] && bare && is_ein(own.view_of()) || q.types[PII_NPI.to_u64()] && bare && own.len() == 10 || q.types[PII_CARD.to_u64()] && bare && own.len() >= 13 && own.len() <= 19 || q.types[PII_PHONE.to_u64()] && bare && own.len() == 10 || q.types[PII_FAX.to_u64()] && bare && own.len() == 10 || q.types[PII_MEDICARE.to_u64()] && packed.len() == 11 || q.types[PII_DEA.to_u64()] && packed.len() == 9 && !bare || q.types[PII_GREEN_CARD.to_u64()] && own.len() >= 8 && own.len() <= 10 && packed.len() <= own.len() + 3 || q.types[PII_VIN.to_u64()] && packed.len() == 17 || q.types[PII_IBAN.to_u64()] && packed.len() >= 15 && !bare
+    false
 }
 
 /// All that is done with one text once the whole file is known. Gives how sure a find has to be there. `large`: the file has many
 /// pages and no sure number of a person, so that only those of its pages are searched to the end that are about persons by themselves.
-priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years: PiiYears, s: PiiPage, q: PiiQuery, persons: bool, large: bool, every: bool, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>, mut about: Map<u64, bool>, mut columns: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Findings) -> u8 {
+priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years: PiiYears, s: PiiPage, q: PiiQuery, persons: bool, large: bool, every: bool, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>, mut about: Map<u64, bool>, mut columns: Vec<KnownColumn>, mut out: Findings) -> u8 {
     let limit = std.num.max(q.least, q.kept)
     let page = part.place == IN_PAGE
     // names and places alone are in every book: there the columns are read, and the rest only where one of them has numbers of persons
     let book = large && !(page && s.stands_out(x, hits))
-    let report = book && !(page && s.is_about_persons(x, hits))
+    let all = q.least == SURE_LOW || q.strict
+    let report = book && !(page && (all || s.is_about_persons(x, hits)))
     let first = hits.clone()
     carried.spread(x, s, mut hits, mut origins)
     s.whole_names(x, carried, mut hits, mut origins)
@@ -457,7 +512,7 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
         out.trace.push("${part.page + 1}\twords$on")
     }
     let before = hits.clone()
-    let ids = part.complete(x, carried, years, s, q.wants(PII_DATE), every, report, mut hits, mut about, mut out.trace)
+    let ids = part.complete(x, carried, years, s, q.wants(PII_DATE), q.wants(PII_BIRTH) && q.types.len() > 0, every, report, mut hits, mut about, mut out.trace)
     if q.trace && page {
         s.compare("complete", before, hits, part.page, mut out.trace)
         for c in ids {
@@ -467,19 +522,23 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
         }
         ids.retain { c => c.refused.len() == 0 }
     }
-    if !report && page && !part.again && !(book && ids.len() == 0) {
+    let whole = !report && page && !part.again && !(book && ids.len() == 0 && !all)
+    let doubtful = false
+    if whole {
         let people = s.is_about_persons(x, hits)
         if q.profile == PROFILE_HIPAA && !q.asked && s.is_of_patients(x, hits) {
             limit = SURE_LOW
         }
-        let rest = s.look(x, years, hits, ids, part.page, limit, persons || is_about_people(hits), people, carried, mut columns, mut seen, mut out.look)
-        if rest.len() >= MOST_OPEN {
-            add_to(mut out.problems, PdfError.new(.LimitExceeded, "page ${part.page + 1} has more numbers, dates and names that no rule knows than are listed"))
-        }
-        for h in rest {
-            add_hit(mut hits, h)
-        }
+        // in doubt it is one about persons
+        doubtful = people || persons || is_about_people(hits) || s.asks_for_somebody() || has_somebody(hits) || s.lists_people(x, years, hits, limit, mut columns)
         if people {
+            let rest = s.open_finds(x, hits, limit, carried, mut columns)
+            if rest.len() >= MOST_OPEN {
+                add_to(mut out.problems, PdfError.new(.LimitExceeded, "page ${part.page + 1} has more numbers, dates and names that no rule knows than are listed"))
+            }
+            for h in rest {
+                add_hit(mut hits, h)
+            }
             s.widen_names(x, mut hits)
         }
         s.small_halves(mut hits)
@@ -488,14 +547,50 @@ priv fn PiiPart.finish(part: PiiPart, x: PiiLexicon, mut carried: Carried, years
             s.keep_taken(first, mut hits)
             s.keep_taken(before, mut hits)
         }
+        for c in ids {
+            add_to(mut out.columns, (part.page, c.clone()))
+        }
     }
     s.keep_late(mut hits)
+    let spoken = persons && (part.place == IN_FIELD || part.place == IN_NOTE || part.place == IN_BOOKMARK || part.place == IN_TAGS || part.place == IN_ATTACHMENT)
+    if doubtful || spoken && q.strict {
+        if q.strict {
+            // what a label explains is looked at again by its form
+            hits.retain { h => !is_harmless(x, h) }
+            limit = SURE_LOW
+        }
+        let ledger = s.ledger(x, carried, hits)
+        if q.trace {
+            s.say_states(ledger, part.page, mut out.trace)
+        }
+        if ledger.left.len() >= MOST_UNEXPLAINED {
+            add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more numbers and words that nothing explains than are listed"))
+        }
+        if q.strict {
+            for i in 0..hits.len() {
+                hits[i].other = false
+            }
+            for h in ledger.left {
+                add_hit(mut hits, h)
+            }
+        } else {
+            // numbers, days and names of two words are guesses in the ordinary way too; single words are only counted
+            if s.look_at(x, ledger.left, hits, limit, part.page) is .Some(l) {
+                add_to(mut out.look, l)
+            }
+            for h in ledger.left {
+                if h.kind != PII_UNKNOWN || s.sheets[0].t.figures(h.from.to_u64(), h.to.to_u64()).len() > 0 {
+                    add_hit(mut hits, h)
+                }
+            }
+        }
+    }
     s.tell_kinds(x, carried, mut hits)
     limit
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
-priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, every: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>, mut out: Vec<str>) -> Vec<IdColumn> {
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, births: bool, every: bool, report: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>, mut out: Vec<str>) -> Vec<IdColumn> {
     let last = if s.trace { hits.clone() } else { [] }
     let ids: Vec<IdColumn> = []
     if part.place == IN_PAGE {
@@ -556,7 +651,8 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: 
     if part.place == IN_PAGE && is_about_person(x, hits) {
         about.insert(part.page, true)
     }
-    if dates && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
+    // where births are asked for, any day can be one
+    if (dates || births) && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
         s.dates_of_person(x, mut hits)
     } else if every && part.place == IN_PAGE && !report && s.days_beside_names(x, mut hits) {
         s.settle(mut hits)

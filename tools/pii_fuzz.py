@@ -15,8 +15,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from cli_test import BIN, pdf, stream  # noqa: E402
+from cli_test import BIN, ROOT, pdf, stream  # noqa: E402
 
+TRACE = ROOT / "build" / "pii_trace"
 PIECES = """Social Security No. SSN: # (mm/dd/yyyy) DOB Date of Birth MRN Account Number Acct. routing Card visa IBAN GB82 WEST DE89 Medicare 1EG4 TE5 MK73 NPI DEA License plate VIN
  Name Patient: Dear Mr. Mrs. Dr DR. /s/ Sincerely, Plaintiff, a minor Jane Roe ROE O'Brien Ro- Smith, John J. III Jr. the of is was P.O. Box 12 Main Street St. Apt # Springfield, IL 62701 62701-1234 New York
  Phone (212) 555-0134 +1 +44 ext. x12 1-800- 219-09-9999 219 09 219099999 12-3456789 900-70-1234 4111 1111 4111111111111111 5500-0000-0000-0004 021000021 1234567893 AB1234563 1M8GDM9AXKP042788
@@ -138,6 +139,12 @@ def one(seed):
                 return seed, f"no box: {f}"
             if f["in"] != "page" and any(not 0 <= x[0] < x[1] for x in f["remove"]):
                 return seed, f"no place: {f}"
+        # each number of five figures and more on a page about persons is in a find, a guess, explained or unexplained
+        if TRACE.exists():
+            lines = subprocess.run([TRACE, str(path)], capture_output=True, timeout=20).stdout.decode("utf-8", "replace").split("\n")
+            lost = [line for line in lines if "\tstate\tnothing\t" in line]
+            if lost:
+                return seed, f"a number in no state: {lost[0]}"
     return seed, None
 
 

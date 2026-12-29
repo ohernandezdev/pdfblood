@@ -509,7 +509,7 @@ take that person's place: it misses things, and takes some for what they are not
 | | |
 |---|---|
 | `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
-| `--types LIST` | only these, and numbers of type `id` that can be one of them (`"may_be_asked_for": true`): `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
+| `--types LIST` | only these, and what was found under another type and may be one of them: a number in the form of a Social Security number under any label, the name of a minor for `name`, numbers of offices for one another. They keep the type that they were found as, are `low` and have `"may_be_asked_for": true`; `redact` takes the first two and those of type `id`, and leaves the rest: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
 | `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
 | `--show` | values whole |
@@ -526,7 +526,7 @@ take that person's place: it misses things, and takes some for what they are not
 - *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
 - *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
   from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing, or numbers of employees or customers on a page that says nothing else of these people. A head for something else (order, invoice, lot, room, case and the like)
-  keeps its column out. Such columns are named among the places where a person has to look. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
+  keeps its column out. Such columns are named in lines of type `column`. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
 - *A column that was read in part*: where most of a column are names, or numbers of one kind, the rest of it goes with them. Under a head for a day (`Effective Date`, `TERM DT`) every way to write one counts, such as `031426`, `03/2026` or `March 14`.
 - *A table that nothing known supports*, because its heads are in another language or a code and no list has the names: words with capitals beside birth dates, Social Security numbers or e-mail addresses are names; without them they are
   guesses (`low`), and the page is named as one where a person has to look. The usual heads for names and birth dates are also known in Spanish, French, Italian, German, Portuguese, Dutch, Polish and the Nordic languages.
@@ -578,27 +578,30 @@ A name is that of a minor where the file says so (`minor child:`, `Jane Roe, a m
 dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, all pictures in which a word has room
 (24 by 6 points) and attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
 
-**Where a person has to look.** A page about persons on which something may be missing gets one line of type `look`:
+**Where a person has to look.** On a page about persons, and in doubt every page with a person or a label for one is such, each number, day and word ends as one of four things: in a find, a guess, explained, or unexplained. What is explained is harmless by its form (an amount, a time, a measure, a span
+of years, fewer than five figures), by the word before it (a section of a law, a form, a page), by its label or the head of its column (a price, a quantity, a version, a catalogue number), or because the word is one of the language, of forms, of a state or of an organisation that the paper names. What is not gets a line of type `look`,
+the page with most of it first:
 
 ```
-page 3	look			14 numbers, 2 names that no rule knows, 3 guesses left out; a person has to look
+page 3	look			41 numbers and 12 words that may be personal data and are in no find
 ```
+
+Guesses that are left out are counted with it. With `--json` each entry of `look` has `page`, `numbers`, `words` and the `boxes` of their places. The words of the language are those that the [Code of Federal Regulations](https://www.govinfo.gov/bulkdata/CFR/2025/) writes in small letters.
 
 A column of numbers of type `id` is named by its head, so that a person can tell what it is:
 
 ```
-page 1	look			24 numbers of persons under "Oper. Cred."; a person has to look
+page 1	column			24 numbers of persons under "Oper. Cred."
 ```
 
 <a id="guesses"></a>**On a page about people what no rule took is listed as well.** A page is about people when it has three finds that only people have (a birth date, a licence, a record number and the like) or three others that are sure, a list of five names, or heads for two such things. There every number of five digits and more, every
-date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. Where a label says that it is something else, such as a confirmation number, the reason names the label; so does what stands after or under a label for a thing (a lot, a model, an invoice, a trace number, an asset tag), which the line of type `look` does not count. What a rule had and took out again, and what stands after a clear label and has not its form (`SSN: 912-45-6789`), is a guess too, and its reason says so. From 20,000 such places on a page on the rest is left out, with an error and status 6. On a page that lists literature no names are guessed. The line of type `look` counts them. Numbers of cases, files and requests are among them, also where a label names them; `--profile court` leaves them alone unless `--sure low` is given. Most of these guesses are nobody's: they are what the
+date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. Where a label says that it is something else, such as a confirmation number, the reason names the label; so does what stands after or under a label for a thing (a lot, a model, an invoice, a trace number, an asset tag), which the line of type `look` does not count. What a rule had and took out again, and what stands after a clear label and has not its form (`SSN: 912-45-6789`), is a guess too, and its reason says so. From 20,000 such places on a page on the rest is left out, with an error and status 6. On a page that lists literature no names are guessed. Numbers of cases, files and requests are among them, also where a label names them; `--profile court` leaves them alone unless `--sure low` is given. Most of these guesses are nobody's: they are what the
 program is not sure of, for a person who checks.
 
 With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without being asked for, on pages with three finds that only people have, with heads for two such things, or with names, an address or telephone and an NPI. What a label says to be something else is not among them. On 4,756 public pages that makes 41 finds more among 57,800. `--sure medium` leaves them out, `--sure low` takes them on all pages.
 
-On other pages the line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
-what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
-what it leaves or takes as a guess, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
+With `--sure low` everything that is unexplained and is a number, a day or a name of two words is listed as well, with the reason `nothing says that it is harmless`; numbers get the type `unknown` there. A single word is only counted. `redact` names the same pages for what it leaves.
+A page without such a line can still have a miss: a name that is a word of the language as well, or a number of few digits.
 
 **Profiles**, after the official texts as read on 28 December 2026:
 
@@ -610,10 +613,10 @@ what it leaves or takes as a guess, and names the pages. A page without such a l
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
-**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "less_sure"}`; with several files one line for each, with `file`.
+**`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "look", "columns", "less_sure"}`; with several files one line for each, with `file`.
 `sha256` is that of the file. A find has:
 Where more than one thing is wrong, `errors` has all of them and `error` the first. With `--jsonl` the record of no page has `sha256`, `profile`, `less_sure` and `errors`.
-In a file of 20 pages and more without a sure number of a person, a page is searched to the end only when it is about persons by itself.
+In a file of 20 pages and more without a sure number of a person, a page is searched for guesses only when it is about persons by itself; a note says so, and `--sure low` searches all.
 
 | Field | |
 |---|---|

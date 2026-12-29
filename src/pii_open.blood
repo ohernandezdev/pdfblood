@@ -11,6 +11,16 @@ priv fn asks_for_person(kind: u8) -> bool {
     kind == PII_SSN || kind == PII_ITIN || kind == PII_BIRTH || kind == PII_MRN || kind == PII_HEALTH_PLAN || kind == PII_MEDICARE || kind == PII_MEDICAID || kind == PII_DRIVER || kind == PII_PASSPORT || kind == PII_VISA || kind == PII_GREEN_CARD || kind == PII_MINOR
 }
 
+/// Whether a page has a clear label for a person or for what only a person has.
+pub fn PiiPage.asks_for_somebody(p: PiiPage) -> bool {
+    for l in p.sheets[0].labels {
+        if l.strength == LABEL_STRONG && (asks_for_person(l.kind) || l.kind == PII_NAME) {
+            return true
+        }
+    }
+    false
+}
+
 /// Names on a page from which on it is a list of people.
 const LISTED_NAMES: u64 = 5
 
@@ -169,8 +179,9 @@ priv fn PiiSheet.begins_open(s: PiiSheet, from: u64) -> bool {
         return true
     }
     let sign = s.t.norm[from - 1]
-    let k = s.token_at(from - 2)
-    let before = k < s.tokens.len() && s.tok(k).to.to_u64() == from - 1 && s.tok(k).form & TOKEN_DIGITS == 0
+    // the word that ends right before the sign
+    let k = s.token_at(from)
+    let before = k > 0 && s.tok(k - 1).to.to_u64() == from - 1 && s.tok(k - 1).form & TOKEN_DIGITS == 0
     (sign == '/' || sign == '-' || sign == '_') && before || sign == '/' && s.codes || sign == '-' && is_digit(s.t.byte_at(from)) && is_digit(s.t.byte_at(from + 1)) && s.t.byte_at(from + 2) == '/'
 }
 
@@ -428,7 +439,7 @@ pub fn PiiPage.open_values(p: PiiPage, x: PiiLexicon, carried: Carried, strong: 
             }
         }
         if end > 0 && is_untaken(taken, from, end) {
-            add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, rule })
+            add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, rule, doubt: if s.t.clear_before(from) || s.t.norm[from - 1] == ',' { DOUBT_NONE } else { DOUBT_GLUED } })
             for i in from..end {
                 taken[i] = 1
             }

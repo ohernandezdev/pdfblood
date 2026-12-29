@@ -1,0 +1,607 @@
+// The question turned round: not what is known to be of a person, but what is not known to be harmless. A number is explained by its
+// form (an amount, a time, a year), by the word before it or by the head of its column; a word is explained when it is one of the
+// language, of a form, or of an organisation that the paper names. What is left can be anybody's: `--strict` takes it, and the line
+// of type `look` counts it. The lists of safe words of deid (Neamatullah and others, 2008) and Philter (Norgeot and others, 2020)
+// gave the idea; the list here is made from the Code of Federal Regulations by scripts/gen_word_data.py.
+namespace pdfblood
+
+/// Labels and heads for numbers of nobody: amounts, quantities, articles, and the numbering of papers and laws.
+pub const HARMLESS_PHRASES: str = "omb no|isbn|issn|doi|catalog no|cat no|sku|part no|pp|page|service bulletin|bulletin|directive|version|model|figure|chapter|section|form|table|amount|subtotal|total|balance|qty|quantity|price"
+
+/// Words before a number that say that it is one of a law, a form, a page or an edition.
+const NUMBERING_WORDS: str = "section sec secs sections cfr usc part parts chapter ch title rule rules article art form forms rev revised omb version ver v no page pages pg p pp item figure fig table step schedule sch exhibit appendix volume vol edition ed copyright pub publication notice act stat law public code reg regulation box line lines room rm suite ste floor question footnote note"
+
+/// Units behind a number.
+const MEASURE_WORDS: str = "mg mcg ug g gm gms kg lb lbs oz ml l dl cc mm cm m km ft feet in inch inches yd yds mi mile miles mph sq acre acres hour hours hr hrs min mins minute minutes sec secs second seconds day days week weeks wk wks month months mo mos year years yr yrs percent pct dollars cents units unit tablets tabs capsules caps doses dose each ea pcs pieces times people persons employees members points pts gallons gal kwh therms ccf btu mhz ghz gb mb kb bytes pages copies cal calories"
+
+/// Letters of a code that is worth a look, with its figures.
+const CODE_LETTERS: u64 = 5
+/// Figures of a number that is.
+const NUMBER_FIGURES: u64 = 5
+/// Figures of an amount that is written in one piece.
+const WHOLE_AMOUNT: u64 = 6
+/// Places on a page that are taken as unexplained.
+pub const MOST_UNEXPLAINED: u64 = 40_000
+
+/// What a word with a capital says: it explains itself; it is a word and a name as well; nobody knows it.
+const WORD_SAFE: u8 = 0
+const WORD_BOTH: u8 = 1
+const WORD_OPEN: u8 = 2
+
+/// Whether a word names nobody by the federal list.
+priv fn is_safe_word(h: u64) -> bool {
+    in_table(SAFE_STARTS, SAFE_STEPS, 27, 12, h)
+}
+
+/// What the word `k` of a page says of itself.
+priv fn PiiSheet.class_of_word(s: PiiSheet, x: PiiLexicon, c: Carried, k: u64) -> u8 {
+    let w = s.tok(k)
+    let long = w.to - w.from
+    let known = is_given(w.hash) || is_surname(w.hash)
+    if long < 2 {
+        return WORD_SAFE
+    }
+    if w.form & TOKEN_CAPITAL == 0 {
+        // "xTamsin": a capital inside, which no word of the language has
+        for i in w.from.to_u64() + 1..w.to.to_u64() {
+            if s.t.norm[i] >= 'A' && s.t.norm[i] <= 'Z' {
+                return WORD_OPEN
+            }
+        }
+        // "maria lopez" in an export; what is no name in any list and small is a word
+        return if known && long > 3 && !is_safe_word(w.hash) && !x.is_word(w.hash) && !x.parts.contains(w.hash) { WORD_OPEN } else { WORD_SAFE }
+    }
+    let plain = is_safe_word(w.hash) || x.is_word(w.hash) || x.parts.contains(w.hash) || x.has(T_COUNTRY, w.hash) || x.has(T_FIRM, w.hash) || x.has(T_TITLE, w.hash) || x.has(T_ENDING, w.hash) || x.has(T_TAIL, w.hash) || x.has(T_PARTICLE, w.hash)
+    if plain {
+        return if known && !x.has(T_MONTH, w.hash) && !x.has(T_STATE, w.hash) { WORD_BOTH } else { WORD_SAFE }
+    }
+    // MRI, BCBS: the short form of a thing, unless a list has it for a name
+    if w.form & TOKEN_ALL_CAPITALS != 0 && long <= 4 && !known {
+        return WORD_BOTH
+    }
+    // what the file itself writes small, and no list has for a name
+    if c.is_common(w.hash) && !known {
+        return WORD_SAFE
+    }
+    WORD_OPEN
+}
+
+/// Whether the word `k + 1` belongs to the same row of words: one blank, a comma, a dash or an initial's full stop between them.
+priv fn PiiSheet.joins(s: PiiSheet, k: u64) -> bool {
+    if k + 1 >= s.own {
+        return false
+    }
+    let from = s.tok(k).to.to_u64()
+    let to = s.tok(k + 1).from.to_u64()
+    if to > from + 3 || to == from {
+        return to == from
+    }
+    for i in from..to {
+        let b = s.t.norm[i]
+        if !(b == ' ' || b == ',' || b == '-' || b == '\'' || b == '.' && s.tok(k).to - s.tok(k).from <= 2 || b == '*' || b == '/') {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a sign ends a piece of a line: brackets, quotes and the signs between the fields of an export.
+priv fn parts_line(b: u8) -> bool {
+    b <= ' ' || b == '|' || b == ';' || b == '^' || b == '~' || b == '*' || b == '=' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '"' || b == '<' || b == '>' || b == CELL_END
+}
+
+/// Whether the figures between two places are written as an amount, a measure, a time or a span of years.
+priv fn PiiText.is_measure(t: PiiText, from: u64, to: u64) -> bool {
+    let figures: u64 = 0
+    let points: u64 = 0
+    let commas: u64 = 0
+    let colons: u64 = 0
+    let others: u64 = 0
+    // figures behind the last sign
+    let last: u64 = 0
+    let even = true
+    for i in from..to {
+        let b = t.norm[i]
+        if is_digit(b) {
+            figures += 1
+            last += 1
+            continue
+        }
+        even = even && (b != ',' || commas == 0 && last <= 3 && last > 0 || last == 3)
+        points += if b == '.' { 1 } else { 0 }
+        commas += if b == ',' { 1 } else { 0 }
+        colons += if b == ':' { 1 } else { 0 }
+        others += if b != '.' && b != ',' && b != ':' && b != '-' && b != '+' && b != '$' { 1 } else { 0 }
+        last = 0
+    }
+    if others > 0 {
+        return false
+    }
+    // 1,204.50 and 88.4 and 1,204
+    if points <= 1 && colons == 0 && (points == 1 && last <= 3 && last > 0 && figures <= 11 || commas > 0 && last == 3 && even) {
+        return true
+    }
+    // 12:45 and 12:45:30
+    colons >= 1 && points == 0 && commas == 0 && figures <= 6
+}
+
+/// Whether two years stand between two places: 1998-2003, 2026/27.
+priv fn PiiText.is_years(t: PiiText, from: u64, to: u64) -> bool {
+    if to - from != 9 && to - from != 7 || !is_digit(t.norm[from + 3]) || is_digit(t.norm[from + 4]) {
+        return false
+    }
+    let first = t.figures(from, from + 4)
+    let own = t.figures(from, to)
+    own.len() == to - from - 1 && (first[0] == 1 && first[1] == 9 || first[0] == 2 && first[1] == 0) && (own.len() == 6 || own[4] == 1 && own[5] == 9 || own[4] == 2 && own[5] == 0)
+}
+
+/// Whether what stands before a place numbers papers, laws or pages: "Section 35-48-4", "Form CMS-1500", "42 CFR 482.13".
+priv fn PiiSheet.is_numbering(s: PiiSheet, at: u64) -> bool {
+    let from = at
+    let k = s.token_at(from)
+    let steps: u64 = 0
+    while k > 0 && steps < 2 {
+        k -= 1
+        steps += 1
+        let w = s.tok(k)
+        if from - w.to.to_u64() > 6 || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), from, '\n') < from || std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), from, '\t') < from {
+            return false
+        }
+        if is_one_of(w.hash, NUMBERING_WORDS) {
+            // "Case No. 12-4417" is numbered by what stands before the "No."
+            return !is_one_of(w.hash, "no line code act note") || k == 0 || s.tok(k - 1).to + 3 < w.from || is_one_of(s.tok(k - 1).hash, NUMBERING_WORDS)
+        }
+        from = w.from.to_u64()
+    }
+    false
+}
+
+/// Whether figures behind a blank are the groups of one number: 219 09 9998, 217 555 0143. The end of the last, 0 for none.
+priv fn PiiSheet.spaced_number(s: PiiSheet, k: u64) -> u64 {
+    let long: [u64; 5] = [0, 0, 0, 0, 0]
+    let n: u64 = 0
+    let j = k
+    while j < s.own && n < 5 && s.tok(j).form & TOKEN_LETTERS == 0 && (j == k || s.tok(j).from == s.tok(j - 1).to + 1 && s.t.norm[s.tok(j - 1).to.to_u64()] == ' ') {
+        long[n] = (s.tok(j).to - s.tok(j).from).to_u64()
+        n += 1
+        j += 1
+    }
+    let count: u64 = if n >= 4 && long[0] == 4 && long[1] == 4 && long[2] == 4 && long[3] == 4 { 4 } else if n == 3 && long[0] == 3 && (long[1] == 2 || long[1] == 3) && (long[2] == 4 || long[2] == 3) { 3 } else { 0 }
+    if count == 0 { 0 } else { s.tok(k + count - 1).to.to_u64() }
+}
+
+/// The end of a day or a year behind a month in letters, whatever is written to it: "July 29, 1999", "July 29", "July 1999". 0 for none.
+priv fn PiiSheet.day_of_month(s: PiiSheet, k: u64) -> u64 {
+    let end: u64 = 0
+    let j = k + 1
+    let days = false
+    while j < s.own && j < k + 3 && s.tok(j).form & TOKEN_DIGITS != 0 && s.tok(j).from <= s.tok(j - 1).to + 2 && s.t.norm[s.tok(j).from.to_u64() - 1] <= ' ' {
+        // the figures at its beginning: "29th", "1999x"
+        let from = s.tok(j).from.to_u64()
+        let to = from
+        while is_digit(s.t.byte_at(to)) {
+            to += 1
+        }
+        let year = to == from + 4 && (s.t.norm[from] == '1' && s.t.norm[from + 1] == '9' || s.t.norm[from] == '2' && s.t.norm[from + 1] == '0')
+        if !(year || !days && (to == from + 1 || to == from + 2)) {
+            break
+        }
+        days = true
+        end = to
+        j += 1
+        if year {
+            break
+        }
+    }
+    end
+}
+
+/// Whether a line is nothing but the figures of one word.
+priv fn PiiSheet.is_line_of(s: PiiSheet, k: u64) -> bool {
+    let w = s.tok(k)
+    w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && (w.from == 0 || s.t.norm[w.from.to_u64() - 1] == '\n') && s.t.byte_at(w.to.to_u64()) < ' '
+}
+
+/// A number over the end of a line: two lines, each nothing but figures, and no third one. The end of it, 0 for none.
+priv fn PiiSheet.broken_number(s: PiiSheet, k: u64) -> u64 {
+    if k + 1 >= s.own || !s.is_line_of(k) || !s.is_line_of(k + 1) || s.tok(k + 1).from != s.tok(k).to + 1 || k > 0 && s.is_line_of(k - 1) || k + 2 < s.own && s.is_line_of(k + 2) {
+        return 0
+    }
+    let long = s.tok(k).to - s.tok(k).from + s.tok(k + 1).to - s.tok(k + 1).from
+    if long >= 5 && long <= 12 { s.tok(k + 1).to.to_u64() } else { 0 }
+}
+
+/// What each letter of a page ends as.
+pub const STATE_NONE: u8 = 0
+/// In a find or a guess.
+pub const STATE_FOUND: u8 = 1
+/// Something says that it is harmless.
+pub const STATE_PLAIN: u8 = 2
+/// Nothing does.
+pub const STATE_OPEN: u8 = 3
+
+/// The ledger of a page: what nothing explains, and of each letter in the text by lines its state.
+pub struct Ledger {
+    left: Vec<PiiHit> = []
+    states: Vec<u8> = []
+}
+
+/// Goes over everything on a page that no find covers. `hits` are all finds and guesses that count.
+pub fn PiiPage.ledger(p: PiiPage, x: PiiLexicon, c: Carried, hits: Vec<PiiHit>) -> Ledger {
+    let s: PiiSheet = p.sheets[0]
+    let n = s.t.norm.len()
+    let states: Vec<u8> = Vec.filled(n, STATE_NONE)
+    let named: Vec<bool> = Vec.filled(n, false)
+    for h in hits {
+        let person = (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < n {
+                states[at] = STATE_FOUND
+                named[at] = named[at] || person
+            }
+        }
+    }
+    let harmless: Vec<u8> = Vec.filled(n, 0u8)
+    if p.sheets.len() > 1 {
+        let nothing: Vec<u32> = []
+        let none: Vec<KnownColumn> = []
+        p.sheets[1].mark_others(x, OTHERS_HARMLESS, mut harmless, mut nothing, mut none)
+    }
+    let out: Vec<PiiHit> = []
+    s.open_numbers(x, mut states, harmless, mut out)
+    s.sweep_numbers(mut states, mut out)
+    s.open_words(x, c, mut states, named, mut out)
+    Ledger { left: out, states }
+}
+
+/// The numbers, days and codes that nothing explains.
+priv fn PiiSheet.open_numbers(s: PiiSheet, x: PiiLexicon, mut states: Vec<u8>, harmless: Vec<u8>, mut out: Vec<PiiHit>) {
+    let n = s.t.norm.len()
+    let k: u64 = 0
+    while k < s.own && out.len() < MOST_UNEXPLAINED {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        k += 1
+        // a find can end within a word: "1M8GDM9AXKP042788Social"
+        while from < w.to.to_u64() && states[from] != STATE_NONE {
+            from += 1
+        }
+        if from >= w.to.to_u64() {
+            continue
+        }
+        if from > w.from.to_u64() {
+            let end = from
+            while end < n && !parts_line(s.t.norm[end]) && states[end] == STATE_NONE {
+                end += 1
+            }
+            let own = s.t.figures(from, end).len()
+            for i in from..end {
+                states[i] = if own >= NUMBER_FIGURES { STATE_OPEN } else { STATE_PLAIN }
+            }
+            if own >= NUMBER_FIGURES {
+                add_hit(mut out, PiiHit { from: from.to_u32(), to: end.to_u32(), kind: PII_UNKNOWN, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, doubt: DOUBT_OPEN })
+            }
+            while k < s.tokens.len() && s.tok(k).from.to_u64() < end {
+                k += 1
+            }
+            continue
+        }
+        let month = x.has(T_MONTH, w.hash) && w.form & TOKEN_CAPITAL != 0
+        if w.form & TOKEN_DIGITS == 0 && !month {
+            // the letters before the figures of a code: "SO-29292"
+            let sign = s.t.byte_at(w.to.to_u64())
+            if !(w.form & TOKEN_CAPITAL != 0 && (sign == '-' || sign == '/' || sign == '.' || sign == '_') && k < s.own && s.tok(k).from == w.to + 1 && s.tok(k).form & TOKEN_DIGITS != 0) {
+                continue
+            }
+        }
+        // a day, however it is written, and a month with its year
+        let day = s.day_by_form(x, k - 1)
+        if day == 0 && (month || is_digit(s.t.norm[from])) && x.date(s.t, from, month) is .Some(d) {
+            day = d.to
+        }
+        // whatever is written to its end: "July 29, 1999/seen"
+        let end = std.num.max(day, if month { s.day_of_month(k - 1) } else { 0 })
+        let kind: u8 = PII_DATE
+        if end == 0 {
+            // "March" by itself
+            if month {
+                continue
+            }
+            kind = PII_UNKNOWN
+            end = s.spaced_number(k - 1)
+            if end == 0 {
+                end = s.broken_number(k - 1)
+            }
+            // "xJuly 29, 1999"
+            if end == 0 && w.to - w.from <= 2 && k < s.own && s.t.byte_at(w.to.to_u64()) == ',' && s.tok(k).from == w.to + 2 && s.tok(k).to - s.tok(k).from == 4 && s.tok(k).form & TOKEN_LETTERS == 0 && (s.t.norm[s.tok(k).from.to_u64()] == '1' || s.t.norm[s.tok(k).from.to_u64()] == '2') {
+                end = s.tok(k).to.to_u64()
+                kind = PII_DATE
+            }
+            if end == 0 {
+                end = from
+                while end < n && !parts_line(s.t.norm[end]) && states[end] == STATE_NONE && !(s.t.norm[end] == ',' && !(is_digit(s.t.byte_at(end + 1)) && end > from && is_digit(s.t.norm[end - 1]))) {
+                    end += 1
+                }
+                while end > from && !is_letter_or_digit(s.t.norm[end - 1]) && s.t.norm[end - 1] != '%' {
+                    end -= 1
+                }
+                if end <= from {
+                    continue
+                }
+                if s.is_plain_number(x, from, end, harmless) {
+                    for i in from..end {
+                        states[i] = STATE_PLAIN
+                    }
+                    while k < s.tokens.len() && s.tok(k).from.to_u64() < end {
+                        k += 1
+                    }
+                    continue
+                }
+            }
+            // "533-27-1846.pdf" is one all the same
+            let g = s.t.digits(from, SEP_DASH)
+            if is_digit(s.t.norm[from]) && g.are([3, 2, 4], SEP_DASH) && ssn_kind(s.t.figures(from, g.to[2].to_u64()).view_of()) is .Some(own) {
+                kind = own
+                end = g.to[2].to_u64()
+            } else if s.t.phone(from, false) is .Some(found) && found.0 >= end {
+                kind = PII_PHONE
+                end = found.0
+            }
+        }
+        add_hit(mut out, PiiHit { from: w.from, to: end.to_u32(), kind, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, doubt: DOUBT_OPEN })
+        for i in from..end {
+            states[i] = STATE_OPEN
+        }
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < end {
+            k += 1
+        }
+    }
+}
+
+/// The rest: figures between two finds in one word. What is left there of a long number is unexplained.
+priv fn PiiSheet.sweep_numbers(s: PiiSheet, mut states: Vec<u8>, mut out: Vec<PiiHit>) {
+    let i: u64 = 0
+    while i < s.t.norm.len() {
+        if states[i] != STATE_NONE || !is_digit(s.t.norm[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < s.t.norm.len() && states[i] == STATE_NONE && is_letter_or_digit(s.t.norm[i]) {
+            i += 1
+        }
+        // the figures of the whole number, those in a find as well
+        let first = from
+        let last = i
+        while first > 0 && (is_digit(s.t.norm[first - 1]) || s.t.norm[first - 1] == '-') {
+            first -= 1
+        }
+        while last < s.t.norm.len() && (is_digit(s.t.norm[last]) || s.t.norm[last] == '-') {
+            last += 1
+        }
+        let open = s.t.figures(first, last).len() >= NUMBER_FIGURES
+        for k in from..i {
+            states[k] = if open { STATE_OPEN } else { STATE_PLAIN }
+        }
+        if open && out.len() < MOST_UNEXPLAINED {
+            add_hit(mut out, PiiHit { from: from.to_u32(), to: i.to_u32(), kind: PII_UNKNOWN, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, doubt: DOUBT_OPEN })
+        }
+    }
+}
+
+/// Whether a piece of a line with figures in it is harmless by its form, the word before or behind it, or the head of its column.
+priv fn PiiSheet.is_plain_number(s: PiiSheet, x: PiiLexicon, from: u64, to: u64, harmless: Vec<u8>) -> bool {
+    let figures = s.t.figures(from, to).len()
+    let letters: u64 = 0
+    for i in from..to {
+        letters += if is_letter_or_digit(s.t.norm[i]) && !is_digit(s.t.norm[i]) || s.t.norm[i] == OTHER_LETTER { 1 } else { 0 }
+    }
+    if figures == 0 || letters == 0 && figures < NUMBER_FIGURES || figures + letters < CODE_LETTERS || figures < 2 && letters > 6 {
+        return true
+    }
+    let before = if from > 0 { s.t.norm[from - 1] } else { ' ' }
+    let after = s.t.byte_at(to)
+    let formed = figures >= 9 && letters == 0 && std.bytes.find_byte(s.t.norm.view_of(), from, to, '-') < to
+    if formed {
+        return false
+    }
+    // an amount in full is written with its commas or its cents, and nobody writes ten thousand per cent
+    let whole = letters == 0 && figures <= WHOLE_AMOUNT && std.bytes.find_byte(s.t.norm.view_of(), from, to, '/') >= to && std.bytes.find_byte(s.t.norm.view_of(), from, to, '-') >= to
+    if whole && (before == '$' || figures < NUMBER_FIGURES && (s.t.norm[to - 1] == '%' || after == '%')) || letters == 0 && s.t.is_measure(from, to) || s.t.is_years(from, to) {
+        return true
+    }
+    // "300mm", "COVID-19": a unit or a word with a small number to it
+    if letters > 0 && figures <= 4 {
+        let first = s.tok(s.token_at(from))
+        let last = first
+        let k = s.token_at(from)
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < to {
+            last = s.tok(k)
+            k += 1
+        }
+        if first.form & TOKEN_DIGITS == 0 && first.to - first.from >= 4 && (is_safe_word(first.hash) || x.is_word(first.hash)) || figures <= 2 && first.to - first.from >= 4 && first.form & TOKEN_DIGITS == 0 {
+            return true
+        }
+        if last.form & TOKEN_DIGITS == 0 && is_one_of(last.hash, MEASURE_WORDS) {
+            return true
+        }
+    }
+    // a Social Security number, a telephone and the like are what they look like, whatever the head says
+    if !(figures >= 9 && letters == 0) && (harmless[from] != 0 || s.is_numbering(from)) {
+        return true
+    }
+    let next = s.token_at(to)
+    letters == 0 && figures <= 6 && next < s.tokens.len() && s.tok(next).from.to_u64() == to + 1 && is_one_of(s.tok(next).hash, MEASURE_WORDS)
+}
+
+/// The words that nobody knows, each with the words beside it that can be of the same name.
+priv fn PiiSheet.open_words(s: PiiSheet, x: PiiLexicon, c: Carried, mut states: Vec<u8>, named: Vec<bool>, mut out: Vec<PiiHit>) {
+    let k: u64 = 0
+    while k < s.own && out.len() < MOST_UNEXPLAINED {
+        let w = s.tok(k)
+        if w.form & TOKEN_DIGITS != 0 || w.form & TOKEN_LETTERS == 0 || states[w.from.to_u64()] != STATE_NONE {
+            k += 1
+            continue
+        }
+        // a row of words with capitals
+        let first = k
+        let class: Vec<u8> = []
+        let firm = false
+        let open: u64 = 0
+        let both: u64 = 0
+        loop {
+            let own = s.class_of_word(x, c, k)
+            // a word of a label is one of the form
+            if own == WORD_OPEN && s.in_label(k) {
+                own = WORD_BOTH
+            }
+            class.push(own)
+            firm = firm || x.has(T_FIRM, s.tok(k).hash)
+            open += if own == WORD_OPEN { 1 } else { 0 }
+            both += if own == WORD_BOTH { 1 } else { 0 }
+            k += 1
+            if k >= s.own || !s.joins(k - 1) || states[s.tok(k).from.to_u64()] != STATE_NONE || s.tok(k).form & TOKEN_DIGITS != 0 || s.tok(k).form & TOKEN_CAPITAL == 0 && s.tok(first).form & TOKEN_CAPITAL != 0 && !x.has(T_PARTICLE, s.tok(k).hash) || s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(first).form & TOKEN_CAPITAL == 0 {
+                break
+            }
+        }
+        let last = first + class.len()
+        // beside a name that was found: what is a name as well goes with it
+        let before = first > 0 && s.joins(first - 1) && named[s.tok(first - 1).from.to_u64()]
+        let after = last < s.own && s.joins(last - 1) && named[s.tok(last).from.to_u64()]
+        // "example.org/p/Mark Price/a"
+        let path = first > 0 && states[s.tok(first - 1).from.to_u64()] == STATE_FOUND && s.tok(first).from == s.tok(first - 1).to + 1 && s.t.byte_at(s.tok(last - 1).to.to_u64()) == '/'
+        // "Mark Price" and "LANE, GRANT": two words or three that are names as well, and nothing else in the row
+        let pair = open == 0 && both == class.len() && both >= 2 && both <= 3 && s.is_pair_of_names(first, last)
+        // "Invoice No. Mark Price": the last two of a row, or two before a sign
+        if open == 0 && !pair {
+            for j in 0..class.len() {
+                let at = first + j
+                if j + 1 < class.len() && class[j] == WORD_BOTH && class[j + 1] == WORD_BOTH && is_given(s.tok(at).hash) && is_surname(s.tok(at + 1).hash) && (j + 2 == class.len() || s.t.norm[s.tok(at + 1).to.to_u64()] != ' ') && s.tok(at).to - s.tok(at).from > 1 {
+                    class[j] = WORD_OPEN
+                    class[j + 1] = WORD_OPEN
+                }
+            }
+            // "Mark" over "Price", each all of its line
+            if class.len() == 1 && class[0] == WORD_BOTH && k < s.own && s.is_alone(first) && s.is_alone(k) && s.tok(k).from <= s.tok(first).to + 2 && is_given(s.tok(first).hash) && is_surname(s.tok(k).hash) && s.tok(k).form & TOKEN_CAPITAL != 0 && states[s.tok(k).from.to_u64()] == STATE_NONE {
+                class.push(WORD_OPEN)
+                class[0] = WORD_OPEN
+                k += 1
+            }
+        }
+        for j in 0..class.len() {
+            let at = first + j
+            let own = s.tok(at)
+            if class[j] == WORD_BOTH && (pair || (before && j == 0 || after && j + 1 == class.len() || path && j == 0) && (is_given(own.hash) || is_surname(own.hash)) && own.form & TOKEN_CAPITAL != 0 || (j > 0 && class[j - 1] == WORD_OPEN || j + 1 < class.len() && class[j + 1] == WORD_OPEN) && (is_given(own.hash) || is_surname(own.hash))) {
+                class[j] = WORD_OPEN
+            }
+            // the initial beside it
+            if own.to - own.from == 1 && (j > 0 && class[j - 1] == WORD_OPEN || j + 1 < class.len() && class[j + 1] == WORD_OPEN) && own.form & TOKEN_CAPITAL != 0 {
+                class[j] = WORD_OPEN
+            }
+            // of the name of an organisation only what is a person's elsewhere in the file
+            if class[j] == WORD_OPEN && (firm || c.is_of_firm(own.hash)) && !c.is_of_person(own.hash) {
+                class[j] = WORD_SAFE
+            }
+        }
+        let j: u64 = 0
+        while j < class.len() {
+            if class[j] != WORD_OPEN {
+                j += 1
+                continue
+            }
+            let from = j
+            while j < class.len() && class[j] == WORD_OPEN {
+                j += 1
+            }
+            for i in s.tok(first + from).from.to_u64()..s.tok(first + j - 1).to.to_u64() {
+                states[i] = STATE_OPEN
+            }
+            // two words that a census has for a name are one, and a guess
+            add_hit(mut out, PiiHit { from: s.tok(first + from).from, to: s.tok(first + j - 1).to, kind: if j >= from + 2 && s.is_pair_of_names(first + from, first + j) { PII_NAME } else { PII_UNKNOWN }, sure: SURE_LOW, how: 0, phrase: NO_PHRASE, doubt: DOUBT_OPEN })
+        }
+    }
+}
+
+/// Whether a word is all of its line.
+priv fn PiiSheet.is_alone(s: PiiSheet, k: u64) -> bool {
+    let w = s.tok(k)
+    (w.from == 0 || s.t.norm[w.from.to_u64() - 1] == '\n') && s.t.byte_at(w.to.to_u64()) < ' '
+}
+
+/// Whether the words of a row are a first name and a surname by the census, either way round.
+priv fn PiiSheet.is_pair_of_names(s: PiiSheet, first: u64, last: u64) -> bool {
+    let given = false
+    let family = false
+    for k in first..last {
+        given = given || is_given(s.tok(k).hash)
+        family = family || is_surname(s.tok(k).hash)
+    }
+    given && family && s.tok(first).form & TOKEN_CAPITAL != 0
+}
+
+// ---- Organisations that the paper names ----
+
+/// Remembers the words of a row that ends as the name of an organisation does: "Copperfield Valley Credit Union".
+pub fn Carried.learn_firms(mut c: Carried, x: PiiLexicon, s: PiiSheet) {
+    let k: u64 = 0
+    while k < s.own {
+        let first = k
+        let firm = false
+        while k < s.own && s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(k).form & TOKEN_DIGITS == 0 {
+            firm = firm || x.has(T_FIRM, s.tok(k).hash)
+            k += 1
+            if !s.joins(k - 1) {
+                break
+            }
+        }
+        if firm && k > first + 1 && k - first <= 8 {
+            for j in first..k {
+                if s.tok(j).to - s.tok(j).from > 2 && c.firms.len() < MOST_FIRMS {
+                    c.firms.insert(s.tok(j).hash, 1)
+                }
+            }
+        }
+        k = std.num.max(k, first + 1)
+    }
+}
+
+/// Words of organisations that a file has at most.
+const MOST_FIRMS: u64 = 100_000
+
+priv fn Carried.is_of_firm(c: Carried, h: u64) -> bool {
+    c.firms.contains(h)
+}
+
+/// Whether a word is the surname or the first name of somebody whom the file names.
+priv fn Carried.is_of_person(c: Carried, h: u64) -> bool {
+    c.surnames.contains(h) || c.firsts.contains(h)
+}
+
+/// Whether a guess is one of a number that its label or the head of its column explains.
+pub fn is_harmless(x: PiiLexicon, h: PiiHit) -> bool {
+    h.other && h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), HARMLESS_PHRASES)
+}
+
+/// Every number of five figures and more of a page with its state, for `pii_trace`.
+pub fn PiiPage.say_states(p: PiiPage, l: Ledger, page: u64, mut out: Vec<str>) {
+    let t: PiiText = p.sheets[0].t
+    let names: [str; 4] = ["nothing", "find", "explained", "unexplained"]
+    let i: u64 = 0
+    while i < l.states.len() {
+        let from = i
+        let figures: u64 = 0
+        while i < l.states.len() && (is_digit(t.norm[i]) || i > from && t.norm[i] == '-' && is_digit(t.byte_at(i + 1))) {
+            figures += if is_digit(t.norm[i]) { 1 } else { 0 }
+            i += 1
+        }
+        if figures >= NUMBER_FIGURES {
+            let least: u8 = 9
+            for k in from..i {
+                least = std.num.min(least, if is_digit(t.norm[k]) { l.states[k] } else { 9 })
+            }
+            out.push("${page + 1}\tstate\t${names[least.to_u64()]}\t${t.value(from, i)}")
+        }
+        i = std.num.max(i, from + 1)
+    }
+}

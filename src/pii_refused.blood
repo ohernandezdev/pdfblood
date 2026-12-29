@@ -13,10 +13,12 @@ pub const DOUBT_FORM: u8 = 2
 pub const DOUBT_TAKEN: u8 = 3
 /// Words of the page say that such days are of something else.
 pub const DOUBT_WORDS: u8 = 4
+/// Nothing says that it is harmless (`--strict`).
+pub const DOUBT_OPEN: u8 = 5
 
 pub fn doubt_words(doubt: u8) -> str {
-    let words: [str; 5] = ["", "written together with something else", "but not in its form", "though a later rule spoke against it", "though the page speaks of something else"]
-    words[std.num.min(doubt.to_u64(), 4)].clone()
+    let words: [str; 6] = ["", "written together with something else", "but not in its form", "though a later rule spoke against it", "though the page speaks of something else", "nothing says that it is harmless"]
+    words[std.num.min(doubt.to_u64(), 5)].clone()
 }
 
 /// Digits that a number has at least which is looked at once more.
@@ -55,8 +57,13 @@ priv fn PiiSheet.has_glued(s: PiiSheet) -> bool {
     false
 }
 
-priv fn PiiHit.lies_over(h: PiiHit, o: PiiHit) -> bool {
-    h.from < o.to && o.from < h.to
+priv fn is_any(covered: Vec<bool>, from: u64, to: u64) -> bool {
+    for k in from..to {
+        if covered[k] {
+            return true
+        }
+    }
+    false
 }
 
 /// Reads all labels once more and takes a number up to the sign or letter that is glued to it.
@@ -74,16 +81,17 @@ pub fn PiiSheet.read_glued(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         s.read_joint(x, mut more)
     }
     s.t.loose = false
-    let own = hits.len()
+    let covered: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        for k in h.from.to_u64()..h.to.to_u64() {
+            covered[k] = true
+        }
+    }
     for h in more {
         if h.kind == PII_NAME || h.kind == PII_MINOR || h.kind == PII_ADDRESS || h.kind == PII_AGE || s.t.clear_after(h.to.to_u64()) && s.t.clear_before(h.from.to_u64()) || h.phrase != NO_PHRASE && !x.is_clear_phrase(h.phrase) {
             continue
         }
-        let over = false
-        for i in 0..own {
-            over = over || h.lies_over(hits[i])
-        }
-        if !over {
+        if !is_any(covered, h.from.to_u64(), h.to.to_u64()) {
             let one = h
             one.sure = std.num.min(h.sure, SURE_MEDIUM)
             one.doubt = DOUBT_GLUED
@@ -119,7 +127,12 @@ const REFUSED_WORDS: u64 = 8
 /// Adds what stands after a label with a colon and in no find: with figures where the label asks for a number or a day, and two to
 /// four words with capitals where it asks for a person.
 pub fn PiiSheet.keep_refused(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
-    let known = hits.len()
+    let covered: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        for k in h.from.to_u64()..h.to.to_u64() {
+            covered[k] = true
+        }
+    }
     for l in s.labels {
         // "c: 0.00" is no telephone
         if x.said(l.phrase).len() < 3 || l.kind == LABEL_OTHER || l.kind == PII_ADDRESS || l.kind == PII_AGE || l.kind == PII_URL || l.kind == PII_IP || l.kind == PII_MAC {
@@ -157,16 +170,12 @@ pub fn PiiSheet.keep_refused(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             continue
         }
         let h = PiiHit { from: s.tok(first).from, to: s.tok(end).to, kind: if l.kind == LABEL_TAX { PII_SSN } else { l.kind }, sure: SURE_LOW, how: HOW_AFTER, phrase: l.phrase, doubt: DOUBT_FORM }
-        let over = false
-        for i in 0..known {
-            over = over || h.lies_over(hits[i])
-        }
-        if over {
+        if is_any(covered, h.from.to_u64(), h.to.to_u64()) {
             continue
         }
         // after a clear label for a person two or three words are a name, whatever else they mean
         let alone = s.t.byte_at(h.to.to_u64()) < ' ' || s.t.byte_at(h.to.to_u64()) == ' ' && s.t.byte_at(h.to.to_u64() + 1) == ' '
-        if person && (l.strength == LABEL_STRONG || alone && is_given(s.tok(first).hash)) && words <= 3 && !phrase_is_one_of(x.said(l.phrase), TITLE_PHRASES) && x.said(l.phrase) != "author" && (is_given(s.tok(first).hash) || is_surname(s.tok(first).hash) && s.t.byte_at(s.tok(first).to.to_u64()) == ',') {
+        if person && (l.strength == LABEL_STRONG || alone && is_given(s.tok(first).hash)) && words <= 3 && !phrase_is_one_of(x.said(l.phrase), TITLE_PHRASES) && x.said(l.phrase) != "author" && (is_given(s.tok(first).hash) || is_surname(s.tok(first).hash) && !x.parts.contains(s.tok(first).hash) && s.t.byte_at(s.tok(first).to.to_u64()) == ',') {
             h.sure = SURE_MEDIUM
             h.doubt = DOUBT_NONE
             add_hit(mut hits, h)
@@ -174,6 +183,93 @@ pub fn PiiSheet.keep_refused(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
             add_hit(mut s.late, h)
         }
     }
+}
+
+/// Cells under one head that are looked at.
+const MOST_UNDER: u64 = 400
+
+/// Adds names that are words as well, "Pat Smith" and "Odessa Church", from the cell beside or under a label for a person. A cell is
+/// as clear as a colon.
+pub fn PiiSheet.names_by_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if s.t.cells.len() == 0 {
+        return
+    }
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    let marked = false
+    for i in 0..s.labels.len() {
+        let l = s.labels[i]
+        if l.kind != PII_NAME && l.kind != PII_MINOR {
+            continue
+        }
+        let phrase: str = x.said(l.phrase)
+        let c = s.cell(s.cell_at(l.from.to_u64()))
+        let end = std.num.min(std.bytes.find_byte(s.t.norm.view_of(), l.to.to_u64(), c.to.to_u64(), '\n'), c.to.to_u64())
+        if c.from != l.from || s.t.first_letter(l.to.to_u64(), end) is .Some(_) || phrase_is_one_of(phrase, TITLE_PHRASES) || phrase == "author" {
+            continue
+        }
+        if !marked {
+            for h in hits {
+                for k in h.from.to_u64()..h.to.to_u64() {
+                    taken[k] = true
+                }
+            }
+            marked = true
+        }
+        let part = is_part_phrase(phrase)
+        // the rest of its own cell, the one to its right, and those under it
+        let _ = s.take_words(x, l, part, end, c.to.to_u64(), taken, mut hits)
+        if s.beside_cell(c).1 is .Some(r) {
+            let _ = s.take_words(x, l, part, s.cell(r).from.to_u64(), s.cell(r).to.to_u64(), taken, mut hits)
+        }
+        let last = c
+        for _ in 0..MOST_UNDER {
+            let .Some(u) = s.cell_under(last.way, last.v1 - 0.3 * last.height, c.u0, std.f32.max(c.u1, c.u0 + c.height), 3.0 * last.height) else { break }
+            last = s.cell(u)
+            if s.begins_label(s.token_at(last.from.to_u64())) {
+                break
+            }
+            let _ = s.take_words(x, l, part, last.from.to_u64(), last.to.to_u64(), taken, mut hits)
+        }
+    }
+}
+
+/// Takes the first line between two places when it is a first name with one or two more words, or under a head for a half of a name
+/// one word that a census has, and no find lies there.
+priv fn PiiSheet.take_words(s: PiiSheet, x: PiiLexicon, l: PiiLabel, part: bool, from: u64, to: u64, taken: Vec<bool>, mut hits: Vec<PiiHit>) -> bool {
+    let at = from
+    while at < to && s.t.norm[at] <= ' ' {
+        at += 1
+    }
+    let k = s.token_at(at)
+    if at >= to || k >= s.tokens.len() || s.tok(k).from.to_u64() != at {
+        return false
+    }
+    let first = k
+    while k < s.tokens.len() && s.tok(k).to.to_u64() <= to && k < first + 4 && (k == first || s.tok(k).from <= s.tok(k - 1).to + 2 && s.t.norm[s.tok(k).from.to_u64() - 1] >= ' ') {
+        let w = s.tok(k)
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || taken[w.from.to_u64()] || x.has(T_FIRM, w.hash) {
+            return false
+        }
+        k += 1
+    }
+    let end = s.tok(k - 1).to.to_u64()
+    let count = k - first
+    if end < to && s.t.norm[end] >= ' ' && s.t.norm[end] != '.' {
+        return false
+    }
+    // "ROE,BOY" is read with the children that have no name yet
+    if count > 1 && is_one_of(s.tok(k - 1).hash, "boy girl baby") {
+        return false
+    }
+    let head = s.tok(first).hash
+    // "Last" and "First" in a cell are the next heads
+    let family = is_surname(head) && !x.parts.contains(head)
+    let known = is_given(head) || family && s.t.byte_at(s.tok(first).to.to_u64()) == ','
+    if !(part && count == 1 && (known || family) || count >= 2 && count <= 3 && known) || s.begins_label(first) && s.t.byte_at(s.tok(first).to.to_u64()) == ':' {
+        return false
+    }
+    add_hit(mut hits, PiiHit { from: at.to_u32(), to: end.to_u32(), kind: l.kind, sure: if l.strength == LABEL_STRONG { SURE_MEDIUM } else { SURE_LOW }, how: HOW_UNDER, phrase: l.phrase })
+    true
 }
 
 /// Whether a label of these words says by itself what follows it.
