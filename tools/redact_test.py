@@ -1147,6 +1147,24 @@ def test_names_in_forms():
             check(f"fields: {name}, text", "Vexmoor" in run("text", "fields.out.pdf").stdout.decode(), r.stderr)
 
 
+def test_names_in_addresses():
+    """A name within an address, a link or the name of a file goes, but it is not the name itself that was found; and mail lines are names."""
+    for text, rest in (("Mail quillon.vexmoor@example.org today", "today"), ("See https://example.org/people/quillon-vexmoor now", "now"), ("File Quillon_Vexmoor_2024.pdf was sent", "was sent"), ("In Vexmoor-Quillon.docx", "In")):
+        for given in ("Quillon Vexmoor", "Vexmoor, Quillon A"):
+            page_doc(lines_of([(72, 700, text)])).write("mail.pdf")
+            r = redact(f"addresses: {text}, {given}", "mail.pdf", "mail.out.pdf", "--text", given)
+            left = run("text", "mail.out.pdf").stdout.decode()
+            check(f"addresses: {text}, {given}, text", "exmoor" not in left and rest in left and b"in addresses, links or names of files only" in r.stderr and b"found nowhere" not in r.stderr, (left, r.stderr))
+    page_doc(lines_of([(72, 700, "Quillon Vexmoor wrote from quillon.vexmoor@example.org")])).write("mail.pdf")
+    r = redact("addresses: and by itself", "mail.pdf", "mail.out.pdf", "--text", "Quillon Vexmoor")
+    check("addresses: and by itself, text", b"only" not in r.stderr and "exmoor" not in run("text", "mail.out.pdf").stdout.decode(), r.stderr)
+    page_doc(lines_of([(72, 700, "Quillon the Vexmoor"), (72, 640, "Nothing else")])).write("mail.pdf")
+    redact("addresses: with a word between", "mail.pdf", "mail.out.pdf", "--text", "Quillon Vexmoor", status=6)
+    page_doc(lines_of([(72, 700, "Nobody is here")])).write("mail.pdf")
+    r = redact("addresses: not there at all", "mail.pdf", "mail.out.pdf", "--text", "Quillon Vexmoor")
+    check("addresses: not there at all, said", b"found nowhere" in r.stderr, r.stderr)
+
+
 def test_long_lists():
     """Ten thousand names on a small file take a second or two, not minutes."""
     names = "\n".join(f"{chr(65 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}moor, {chr(65 + i * 7 % 26)}{chr(97 + i // 5 % 26)}llon {chr(65 + i % 23)}" for i in range(9_990))
