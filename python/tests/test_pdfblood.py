@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 import warnings
+from typing import Callable
 
 import pdfblood
 
@@ -536,6 +537,50 @@ class Test(unittest.TestCase):
         self.assertNotIn("DIR", str(told.warning))
 
     # ---- What is left behind ----
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "looks into /proc, and needs setitimer")
+    def test_interrupted_while_the_bytes_go_in(self) -> None:
+        """By Ctrl-C, or by a time limit of the caller: `TimeoutError` is an `OSError`, as a broken pipe is."""
+        import signal
+
+        def raising(error: BaseException) -> "Callable[..., None]":
+            def handler(*_: object) -> None:
+                raise error
+
+            return handler
+
+        # more than a pipe holds, for a program that never reads it
+        big = b"x" * 5_000_000
+        old_program, old_handler = os.environ.get("PDFBLOOD_BINARY"), signal.getsignal(signal.SIGALRM)
+        pipes = len(os.listdir("/proc/self/fd"))
+        with tempfile.TemporaryDirectory() as folder:
+            program = pathlib.Path(folder, "pdfblood")
+            program.write_text(f"#!/bin/sh\necho $$ >> '{folder}/pids'\nexec sleep 60\n")
+            program.chmod(0o755)
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            try:
+                for error in (KeyboardInterrupt(), TimeoutError("late"), ValueError("mine")):
+                    for call in (pdfblood.open, pdfblood.read_form, lambda data: pdfblood.split(data)):
+                        with self.subTest(type(error)), self.assertRaises(type(error)) as caught:
+                            signal.signal(signal.SIGALRM, raising(error))
+                            signal.setitimer(signal.ITIMER_REAL, 0.15)
+                            call(big)
+                        self.assertIs(caught.exception, error)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, old_handler)
+                if old_program is None:
+                    del os.environ["PDFBLOOD_BINARY"]
+                else:
+                    os.environ["PDFBLOOD_BINARY"] = old_program
+            pids = pathlib.Path(folder, "pids").read_text().split()
+            alive = [pid for pid in pids if os.path.exists(f"/proc/{pid}")]
+            for pid in alive:
+                os.kill(int(pid), 9)
+            self.assertEqual((len(pids), alive), (9, []))
+        del caught
+        gc.collect()
+        self.assertEqual(len(os.listdir("/proc/self/fd")), pipes)
 
     def left(self) -> int:
         if not sys.platform.startswith("linux"):

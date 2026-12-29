@@ -89,6 +89,14 @@ class Running:
             raise UsageError("the options, the password and the names of files are longer together than this computer allows for a program", "usage") from cause
         # it did not take all of its input
         self.cut = False
+        try:
+            self._begin(data)
+        except BaseException:
+            # nobody has it yet who could end it
+            self.stop()
+            raise
+
+    def _begin(self, data: Optional[bytes]) -> None:
         assert self.process.stdout is not None and self.process.stderr is not None
         self.output: IO[bytes] = self.process.stdout
         self._errors: List[bytes] = []
@@ -101,7 +109,10 @@ class Running:
             try:
                 self.process.stdin.write(data)
                 self.process.stdin.close()
-            except OSError:
+            except OSError as error:
+                # Only a broken pipe, for which Windows has another number. A time limit of the caller is an `OSError` too: `TimeoutError`.
+                if not isinstance(error, (BrokenPipeError, ConnectionResetError)) and error.errno != errno.EINVAL:
+                    raise
                 # it ended early, and says why; closing again would raise again
                 self.cut = True
                 try:
@@ -123,9 +134,22 @@ class Running:
         """Ends it, whatever it is doing. Safe to call twice, and after `finish`."""
         if self.process.poll() is None:
             self.process.kill()
-        self.output.close()
+        for pipe in (self.process.stdin, self.process.stdout):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except OSError:
+                # what was still to be written has nowhere to go
+                pass
         # its second process sees within milliseconds that the first is gone; then the thread that reads its errors ends too
         self.process.wait()
+
+
+    def __del__(self) -> None:
+        # an exception can come between the start of the program and the line that keeps it
+        process = getattr(self, "process", None)
+        if process is not None and process.returncode is None:
+            self.stop()
 
 
 def _drain(pipe: IO[bytes], into: List[bytes]) -> None:

@@ -117,4 +117,12 @@ function messagesOf (said, status, lost = 'error') {
   return all
 }
 
-module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf }
+/** Bytes that a caller gives, where they are; null for anything else. Also those of another realm, as in tests that run in a sandbox.
+ * @param {unknown} source @returns {Uint8Array | null} */
+function viewOf (source) {
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+  if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return new Uint8Array(/** @type {ArrayBuffer} */ (source))
+  return null
+}
+
+module.exports = { PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError, parse, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, sizeOf, viewOf }

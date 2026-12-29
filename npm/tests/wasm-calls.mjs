@@ -142,9 +142,11 @@ export async function faults (lib, files) {
   }
   // memory that the caller uses again
   const pool = new Uint8Array(files['long.pdf'])
-  const pdf = await lib.open(pool)
-  const second = await pdf.page(2).extractText()
+  const opening = lib.open(pool)
+  // in the very next statement, before the call has given anything
   pool.fill(32)
+  const pdf = await opening.catch((e) => { problems.push(`the bytes of the caller are read after the call: ${e}`); return lib.open(files['long.pdf']) })
+  const second = await pdf.page(2).extractText()
   if (await pdf.page(3).extractText().catch(String) !== second) problems.push('the bytes of the caller are used after `open`')
   await pdf.close()
   const rules = await lib.open(files['rules'], { strict: true })

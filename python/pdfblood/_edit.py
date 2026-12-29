@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import weakref
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast, overload
 
 from ._document import MOST_RANGES, Source, read_source, spec_of
@@ -42,6 +43,7 @@ class _Run:
         self.password = password
         self.input: Optional[bytes] = None
         self.folder: Optional[str] = None
+        self._remover: Optional[Any] = None
         # whether the warnings of a run that gave nothing are its reasons
         self.reasons = False
 
@@ -49,13 +51,16 @@ class _Run:
         return self
 
     def __exit__(self, *_: object) -> None:
-        if self.folder is not None:
+        if self.folder is not None and self._remover is not None:
             shutil.rmtree(self.folder, ignore_errors=True)
+            self._remover.detach()
 
     def place(self, name: str) -> str:
         """A path in the folder, which nobody else can look into."""
         if self.folder is None:
             self.folder = tempfile.mkdtemp(prefix="pdfblood-")
+            # when the removal is interrupted, it is done again later
+            self._remover = weakref.finalize(self, shutil.rmtree, self.folder, True)
         return os.path.join(self.folder, name)
 
     def hold(self, data: bytes, name: str) -> str:

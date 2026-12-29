@@ -1,6 +1,6 @@
 // An open PDF and its pages.
 'use strict'
-const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson } = require('./messages.js')
+const { PdfbloodError, PasswordError, UsageError, isAboutPages, errorOf, errorOfAll, messagesOf, jsonOf, camelled, fromJson, viewOf } = require('./messages.js')
 
 /** @typedef {import('./index').Message} Message */
 /** @typedef {import('./index').Box} Box */
@@ -540,16 +540,19 @@ module.exports = (runs) => {
 
   /** @param {import('./index').Source} source @param {import('./index').OpenOptions} [options] */
   async function open (source, options = {}) {
+    options = { ...options }
     options.signal?.throwIfAborted()
+    // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory: as soon as
+    // the call returns, so nothing may wait before this
+    const view = viewOf(source)
+    if (view !== null) source = new Uint8Array(view)
     /** @type {number[] | null} */
     let wanted = null
     if (options.pages !== undefined) {
       wanted = [...new Set(options.pages)].sort((a, b) => a - b)
       if (wanted.length === 0 || !wanted.every((n) => Number.isInteger(n) && n > 0)) throw new UsageError('pages takes the numbers of one or more pages, from 1', 'bad_page_range')
     }
-    const read = await readSource(source, options)
-    // A copy, for these bytes are read again with every run of the program, and the caller may have other plans for the memory
-    const file = new File(read.data === null ? read : { ...read, data: new Uint8Array(read.data) }, { ...options })
+    const file = new File(await readSource(source, options), options)
     try {
       const first = wanted?.[0] ?? 1
       const info = jsonOf(await file.whole(['info', '--json', '--pages', String(first)]))

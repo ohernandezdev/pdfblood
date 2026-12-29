@@ -1,6 +1,6 @@
 // Runs the program, beside this process and never through a shell, and reads what it gives.
 'use strict'
-const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf } = require('./messages.js')
+const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf } = require('./messages.js')
 const { programs: programsOf, kinds } = require('./program.js')
 
 /** @typedef {import('./core').Builtins} Builtins */
@@ -516,9 +516,8 @@ module.exports = (node) => {
   /** The full path of a file that can be read, or the bytes: those of the caller, not a copy.
    * @param {unknown} source @param {Reading} options @returns {Promise<Read>} */
   async function readSource (source, options) {
-    // also one of another realm, as in tests that run in a sandbox
-    if (ArrayBuffer.isView(source)) return { path: null, data: new Uint8Array(source.buffer, source.byteOffset, source.byteLength), mark: null }
-    if (source instanceof ArrayBuffer || Object.prototype.toString.call(source) === '[object ArrayBuffer]') return { path: null, data: new Uint8Array(/** @type {ArrayBuffer} */ (source)), mark: null }
+    const data = viewOf(source)
+    if (data !== null) return { path: null, data, mark: null }
     if (typeof source !== 'string' && !(source instanceof URL)) throw new TypeError('a PDF is given as a path, a file: URL, a Buffer, a Uint8Array or an ArrayBuffer')
     // later calls read the file again, wherever the process has gone meanwhile
     const full = path.resolve(pathOf(source, 'the source'))

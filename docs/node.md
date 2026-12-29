@@ -75,7 +75,7 @@ await pdf.close()
 All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarning` too. Call `close()` when you are done, or write
 `await using pdf = await open(...)`. A program that forgets it ends all the same.
 
-- `open` copies the bytes that it is given, so the memory is yours again at once. The other functions read them where they are: leave them as they are
+- `open` copies the bytes that it is given before it returns, so the memory is yours again in the next statement, also without `await`. The other functions read them where they are: leave them as they are
   until the call is over.
 - A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
 - A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.

@@ -800,24 +800,25 @@ test('leaving a loop', async () => {
   await pdf.close()
 })
 
+/** Runs a script in the folder of the test, where nothing stays when this process is killed. The library goes in by its address. */
+const library = MODULE.startsWith('file:') ? MODULE : pathToFileURL(path.join(path.dirname(createRequire(import.meta.url).resolve(MODULE)), 'index.mjs')).href
+
 test('a process that forgets to close', async () => {
   const before = left()
   const name = path.join(folder, 'forgotten.pdf')
   fs.writeFileSync(name, manyPages(20000))
-  const start = `import { open } from ${JSON.stringify(MODULE)}
+  const start = `import { open } from ${JSON.stringify(library)}
     const pdf = await open(${JSON.stringify(name)})
     for (const page of pdf.pages.slice(0, 3)) await page.extractText()
     console.log('read')\n`
   for (const [ending, status] of [['', 0], ['process.exit(3)', 3], ['throw new Error("x")', 1]]) {
-    // beside this file, for there the package is found
-    const script = path.join(here, `forgets-${process.pid}.mjs`)
+    const script = path.join(folder, 'forgets.mjs')
     fs.writeFileSync(script, (process.versions.deno ? 'import process from "node:process"\n' : '') + start + ending)
-    const child = spawn(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { stdio: ['ignore', 'pipe', 'ignore'], cwd: here })
+    const child = spawn(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { stdio: ['ignore', 'pipe', 'ignore'], cwd: folder })
     let out = ''
     child.stdout.on('data', (part) => { out += part })
     const code = await Promise.race([new Promise((resolve) => child.on('close', resolve)), sleep(20000, 'it does not end', { ref: false })])
     child.kill()
-    fs.unlinkSync(script)
     assert.deepEqual([out, code], ['read\n', status], ending)
     await nothingLeft(before)
   }
@@ -1076,6 +1077,13 @@ test('bytes belong to the caller', async () => {
     pool.set(bobby)
     assert.equal(await pdf.page(2).extractText(), line(2))
   })
+  // in the very next statement, before the call has given anything
+  for (const give of [(bytes) => bytes, (bytes) => bytes.buffer, (bytes) => new DataView(bytes.buffer)]) {
+    const next = new Uint8Array(alice)
+    const opening = open(give(next))
+    next.set(bobby)
+    await using_(opening, async (pdf) => assert.deepEqual([await pdf.page(1).extractText(), await pdf.page(3).extractText()], [line(1), line(3)]))
+  }
   // memory that is given away
   const memory = new Uint8Array(alice).buffer
   await using_(open(memory), async (pdf) => {
@@ -1173,17 +1181,16 @@ test('a process that ends in the middle leaves no folder', async () => {
   fs.writeFileSync(name, manyPages(3000))
   // Deno tells nobody of the end after an error that nobody catches
   for (const [ending, status] of [['process.exit(3)', 3], ['throw new Error("x")', 1]].slice(0, process.versions.deno ? 1 : 2)) {
-    const script = path.join(here, `ends-${process.pid}.mjs`)
+    const script = path.join(folder, 'ends.mjs')
     fs.writeFileSync(script, `import fs from 'node:fs'
       import process from 'node:process'
-      import { split } from ${JSON.stringify(MODULE)}
+      import { split } from ${JSON.stringify(library)}
       split(${JSON.stringify(name)})
       setInterval(() => {
         const [made] = fs.readdirSync(${JSON.stringify(temporary)})
         if (made && fs.existsSync(${JSON.stringify(temporary)} + '/' + made + '/new') && fs.readdirSync(${JSON.stringify(temporary)} + '/' + made + '/new').length > 20) { ${ending} }
       }, 1)\n`)
-    const child = spawnSync(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { cwd: here, env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary }, timeout: 20000 })
-    fs.unlinkSync(script)
+    const child = spawnSync(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { cwd: folder, env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary }, timeout: 20000 })
     assert.equal(child.status, status, child.stderr.toString())
     await sleep(100)
     assert.deepEqual(fs.readdirSync(temporary), [], ending)

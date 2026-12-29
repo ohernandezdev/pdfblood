@@ -1,7 +1,7 @@
 // Runs pdfblood inside this process, as WebAssembly: where no program can be started, such as in a browser or an edge runtime. It takes
 // the place of `../run.js`; a run is a call of one function here, over at once, and there are no files but those in memory.
 'use strict'
-const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf } = require('../messages.js')
+const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf } = require('../messages.js')
 
 /** @typedef {import('../messages').Said} Said */
 /** @typedef {import('../index').Message} Message */
@@ -300,8 +300,8 @@ module.exports = (place) => {
 
   /** @param {unknown} source @returns {Promise<{ path: null, data: Uint8Array, mark: null }>} */
   async function readSource (source) {
-    if (ArrayBuffer.isView(source)) return { path: null, data: new Uint8Array(source.buffer, source.byteOffset, source.byteLength), mark: null }
-    if (Object.prototype.toString.call(source) === '[object ArrayBuffer]') return { path: null, data: new Uint8Array(/** @type {ArrayBuffer} */ (source)), mark: null }
+    const data = viewOf(source)
+    if (data !== null) return { path: null, data, mark: null }
     if (typeof source === 'string' || source instanceof URL) return pathOf(source, 'the source')
     throw new TypeError('a PDF is given as a Uint8Array or an ArrayBuffer')
   }
