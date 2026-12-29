@@ -99,10 +99,11 @@ if [ -z "$trusted" ]; then
     trap 'rm -rf "$opener"' EXIT
     printf '#!/bin/sh\nsetsid "%s" "$@" < /dev/null > /dev/null 2>&1 &\n' "$opens" > "$opener/xdg-open"
     chmod +x "$opener/xdg-open"
+    PATH=$opener:$PATH
   fi
   mapfile -t files < <(printf '%s' "$npm_files")
   for file in ${files[@]+"${files[@]}"}; do
-    run env PATH="${opener:+$opener:}$PATH" npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
+    run npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
   done
 
   # ---- PyPI ----
