@@ -702,7 +702,7 @@ def test_shared_mask():
         m.add("g", "<</Type/ExtGState/SMask<</S/Luminosity/G {group}>>>>")
         m.add("group", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im {im}>>/Font<</H {helv}>>>>>>", b"1 g BT /H 12 Tf 72 700 Td (Shown by the mask) Tj ET 72 690 m 80 720 100 660 200 700 c S q 612 0 0 792 0 0 cm /Im Do Q")
         m.add("im", "<</Type/XObject/Subtype/Image/Width 12/Height 20/BitsPerComponent 8/ColorSpace/DeviceGray>>", im).write("masks.pdf")
-        redact("shared mask", "masks.pdf", "masks.out.pdf", *[x for k, a in enumerate(areas) if a for x in ("--area", f"{k + 1}:{a}")])
+        redact("shared mask", "masks.pdf", "masks.out.pdf", *[x for k, a in enumerate(areas) if a for x in ("--area", f"{k + 1}:{a}")], status=0 if all(areas) else 6)
         pdf = Pdf((WORK / "masks.out.pdf").read_bytes())
         for k in (0, 1):
             group = pdf.get(pdf.pages[k], "Resources", "ExtGState")
@@ -787,6 +787,44 @@ def test_covers():
     r = run("redact", "cover.pdf", "--under-boxes", "--dry-run", "--json")
     got = json.loads(r.stdout)["covers"]
     check("covers: list", got == [{"page": 1, "box": [60, 82, 460, 142], "letters": 7, "picture": False}], got)
+
+
+def test_covers_together():
+    """What hides only together: strips, hatches, a scribble, small pictures, masks that are white and signs that are blocks. What nobody can tell is said."""
+    lying = lambda step, high: "0 g " + "".join(f"60 {y / 10:.1f} 400 {high} re f " for y in range(6500, 7100, step))
+    standing = lambda step, wide: "0 g " + "".join(f"{x} 650 {wide} 60 re f " for x in range(60, 460, step))
+    strokes = "0 G 1.6 w " + "".join(f"60 {650 + 1.5 * k} m 460 {650 + 1.5 * k} l S " for k in range(41))
+    scribble = "0 G 3 w 1 j 60 650 m " + "".join(f"{60 + 2 * k} {710 if k % 2 else 650} l " for k in range(1, 201)) + "S"
+    pictures = "".join(f"q 400 0 0 2.1 60 {650 + 2 * k} cm /One Do Q " for k in range(30))
+    # (what is drawn over the box 60,650 to 460,710; 1 when it hides, 0 when it does not, 2 when nobody can tell, 3 when it hides a part)
+    cases = {
+        "lying strips": (lying(20, 2.1), 1), "standing strips": (standing(3, 3.1), 1), "strokes": (strokes, 1), "a scribble": (scribble, 1), "strips of a picture": (pictures, 1), "strips with gaps": (lying(20, .9), 3), "few lines": (lying(150, .7), 0),
+        "two layers": (lying(40, 2.1) + lying(40, 2.1).replace("0 g ", "0 g 1 0 0 1 0 2 cm ", 1), 1), "a white mask": ("q /White gs 0 g 60 650 400 60 re f Q", 1), "a white mask over a picture": ("q /White gs 400 0 0 60 60 650 cm /One Do Q", 1),
+        "a mask beside it": ("q /Beside gs 0 g 60 650 400 60 re f Q", 0), "a grey mask": ("q /Soft gs 0 g 60 650 400 60 re f Q", 2), "a mixture": ("q /Mixed gs 0 g 60 650 400 60 re f Q", 2),
+        "signs that are blocks": ("0 g BT /Z 24 Tf " + "".join(f"1 0 0 1 {60 + 17 * k} {y} Tm (n) Tj " for y in (656, 668, 680) for k in range(23)) + "ET", 1), "through signs that are blocks": ("q BT /Z 24 Tf 7 Tr " + "".join(f"1 0 0 1 {60 + 17 * k} {y} Tm (n) Tj " for y in (656, 668, 680) for k in range(23)) + "ET 0 g 60 650 400 60 re f Q", 1),
+        "through letters": (f"q BT /H 60 Tf 7 Tr 60 655 Td (WWWWWWW) Tj ET 0 g 60 650 400 60 re f Q", 2),
+    }
+    states = "/White<</SMask<</S/Luminosity/G {white}>>>>/Beside<</SMask<</S/Luminosity/G {beside}>>>>/Soft<</SMask<</S/Luminosity/G {soft_one}>>>>/Mixed<</BM/Difference>>"
+    group = lambda name, content: (name, "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>>>", content)
+    parts = [group("white", b"1 g 50 640 420 80 re f"), group("beside", b"1 g 50 400 420 80 re f"), group("soft_one", b".5 g 50 640 420 80 re f"), ("signs", "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>", None)]
+    for name, (drawn, kind) in cases.items():
+        text = f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET BT /H 12 Tf 72 300 Td (Witness here) Tj ET {drawn}"
+        for scan in (False, True):
+            m = scan_page(SCAN + drawn if scan else text, extra=parts)
+            page = m.bodies["page"][0].replace("/ExtGState<<", "/ExtGState<<" + states).replace("/Font<<", "/Font<</Z {signs}")
+            m.bodies["page"] = (page, None)
+            m.write("together.pdf")
+            r = redact(f"together: {name}, scan {scan}", "together.pdf", "together.out.pdf", "--under-boxes", status=6 if kind == 2 else 0)
+            check(f"together: {name}, scan {scan}, words", (b"cannot tell whether it hides" in r.stderr) == (kind == 2) and (scan or (b"hides in part" in r.stderr) == (kind == 3)), r.stderr)
+            if scan:
+                after = scan_of("together.out.pdf")
+                same = lambda rows: sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in rows for x in range(80, 240)) / (len(rows) * 160)
+                check(f"together: {name}, pixels", (same(range(108, 128)) < .1) == (kind == 1) and same(range(400, 420)) == 1, (same(range(108, 128)), r.stderr))
+            else:
+                left = run("text", "together.out.pdf").stdout.decode()
+                check(f"together: {name}, text", ("Jane" not in left) == (kind == 1) and "Witness here" in left, (left, r.stderr))
+                r = redact(f"together: {name}, said", "together.pdf", "together.out.pdf", "--text", "Witness")
+                check(f"together: {name}, said", (b"lie under something opaque" in r.stderr) == (kind == 1) and (b"cannot tell whether it hides" in r.stderr) == (kind == 2), r.stderr)
 
 
 def test_clips_and_covers():

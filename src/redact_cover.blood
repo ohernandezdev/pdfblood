@@ -51,6 +51,10 @@ pub struct Cover {
     unmarked: bool = false
     /// It is a picture that fills most of the page: programs that recognise scans put their text under it.
     scan: bool = false
+    /// It was found in the map: several things hide this together. It lies over what was painted before `time` on the page, and says of clips
+    /// only that this one, by its place, holds nothing that is seen.
+    mapped: bool = false
+    hidden_clip: u32 = 0
 }
 
 /// How many characters, shapes and pictures there were before something.
@@ -71,19 +75,24 @@ pub struct PaintedSoFar {
     outlines: Vec<Box4> = []
     /// What was painted before each of these.
     times: Vec<u32> = []
+    /// The number of each among the shapes, or the highest number for what is no shape; and whether one cover hides it.
+    orders: Vec<u32> = []
+    hidden: Vec<bool> = []
+    /// The clip that is one of them, by its place in its scene, and when that scene began.
+    clips: Vec<(u32, u32)> = []
     shapes: u32 = 0
     time: u32 = 0
 }
 
 /// Rows in which an outline is looked at: no higher than this, in points, and no more than so many.
-const COVER_ROW: f64 = 0.25
+pub const COVER_ROW: f64 = 0.25
 const MOST_ROWS: f64 = 400.0
 
 // ---- Outlines as boxes ----
 
 /// Adds where a level line meets an outline, as ranges across that are inside.
 @inline(never)
-priv fn DrawnPath.spans(d: DrawnPath, y: f64) -> Vec<(f64, f64)> {
+pub fn DrawnPath.spans(d: DrawnPath, y: f64) -> Vec<(f64, f64)> {
     let hits: Vec<(f64, i64)> = []
     for k in 0..d.starts.len() {
         let from = d.starts[k].to_u64()
@@ -113,7 +122,7 @@ priv fn DrawnPath.spans(d: DrawnPath, y: f64) -> Vec<(f64, f64)> {
 }
 
 /// What two lists of ranges have in common.
-priv fn both_spans(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+pub fn both_spans(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     let out: Vec<(f64, f64)> = []
     for p in a {
         for q in b {
@@ -446,9 +455,9 @@ priv fn alpha_of_mask(mut doc: Document, mask: u32, raw: Vec<u8>) -> Option<Alph
     }
 }
 
-/// Whether all of a picture in greys or in red, green and blue is black or nearly so.
+/// Whether all of a picture in greys or in red, green and blue is black, or with `white` that, or nearly so.
 @inline(never)
-priv fn is_black_picture(mut doc: Document, object: u32) -> bool {
+priv fn is_plain_picture(mut doc: Document, object: u32, white: bool) -> bool {
     if doc.objs.lookup(object, "Decode") != 0 {
         return false
     }
@@ -468,11 +477,131 @@ priv fn is_black_picture(mut doc: Document, object: u32) -> bool {
     }
     let _ = doc.spend(s.data.len() / 16)
     for v in s.data {
-        if v > (if s.bits == 8 { 25 } else { 0 }) {
+        let far = if white { 255 - v } else { v }
+        if far > (if s.bits == 8 { 25 } else { 0 }) {
             return false
         }
     }
     true
+}
+
+/// What is painted through masks hides as far as all of them are white.
+@inline(never)
+priv fn Redactor.add_masked(mut r: Redactor, mut doc: Document, page: PageContent, parts: Vec<DrawnPath>, through: Vec<u32>, clip: u32, time: u32, mut masks: Map<u32, Vec<MapPart>>) {
+    let quick = if parts.len() > 0 { box_of_path(parts[0]) ?? page.geometry.box } else { page.geometry.box }
+    if !r.lies_over(page.geometry, quick, time) {
+        return
+    }
+    // the outlines in which it is seen, one after the other for each way through the masks
+    let ways: Vec<Vec<DrawnPath>> = [parts.clone()]
+    for mask in through {
+        if !masks.contains(mask) {
+            masks.insert(mask, white_parts(mut doc, page, mask))
+        }
+        let list = masks.remove(mask) ?? []
+        let next: Vec<Vec<DrawnPath>> = []
+        for w in ways {
+            for one in list {
+                let both = w.clone()
+                for d in one.parts {
+                    both.push(d.clone())
+                }
+                next.push(both)
+            }
+        }
+        masks.insert(mask, list)
+        ways = next
+        if ways.len() == 0 || ways.len() > 1000 {
+            r.map.unsure = true
+            return
+        }
+    }
+    for w in ways {
+        r.add_strip(page, w.clone(), clip, time, true)
+    }
+}
+
+/// Where a mask is white, when that is easy to tell: it is made of white shapes and white pictures and of nothing else. None else.
+@inline(never)
+priv fn white_parts(mut doc: Document, page: PageContent, mask: u32) -> Vec<MapPart> {
+    let out: Vec<MapPart> = []
+    let one = page.asides[mask.to_u64() - 1]
+    let store = FontStore.new()
+    let s = read_scene(mut doc, mut store, one.object, one.resources, one.matrix, page.geometry)
+    if s.page.failed is .Some(_) || s.page.limit || s.page.chars.len() > 0 || s.page.sheens.len() > 0 || s.page.asides.len() > 0 {
+        return out
+    }
+    let shown: u64 = 0
+    for c in s.page.coverings {
+        if !c.white || c.gaps || c.odd || c.masks.len() > 0 || c.all {
+            return []
+        }
+        shown += 1
+        let .Some(clips) = clips_of(s.page, c.clip) else { return [] }
+        let parts: Vec<DrawnPath> = [if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() }]
+        for d in clips {
+            parts.push(d.clone())
+        }
+        out.push(MapPart { parts, time: 0, special: true })
+    }
+    // something that is painted and is not among them is clear or mixed
+    if shown == 0 && s.page.shapes.len() > 0 {
+        return []
+    }
+    for d in s.page.drawn {
+        if d.object == 0 || !d.hides || d.sheer || d.darkens != 0 || !is_plain_picture(mut doc, d.object, true) {
+            return []
+        }
+        let .Some(clips) = clips_of(s.page, d.clip) else { return [] }
+        let outline = DrawnPath { starts: [0u32] }
+        for p in unit_outline(d.matrix, page.geometry, Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }) {
+            outline.points.push(p)
+        }
+        let parts: Vec<DrawnPath> = [outline]
+        for c in clips {
+            parts.push(c.clone())
+        }
+        out.push(MapPart { parts, time: 0, special: true })
+    }
+    out
+}
+
+/// For each clip how much was painted before the last thing that is painted through it.
+@inline(never)
+priv fn painted_through(page: PageContent) -> Vec<u32> {
+    let n = page.clip_paths.len()
+    let out: Vec<u32> = Vec.filled(n, 0u32)
+    if !(for c in page.clip_paths { if c.to > c.from { break true } } else { false }) {
+        return out
+    }
+    let list: Vec<(u32, u32)> = []
+    for p in page.painted {
+        list.push((p.clip, p.time))
+    }
+    for d in page.drawn {
+        list.push((d.clip, d.time))
+    }
+    for s in page.sheens {
+        list.push((s.clip, s.time))
+    }
+    for i in 0..std.num.min(page.char_clips.len(), page.char_times.len()) {
+        list.push((page.char_clips[i], page.char_times[i]))
+    }
+    for (clip, time) in list {
+        if clip.to_u64() < n {
+            out[clip.to_u64()] = std.num.max(out[clip.to_u64()], time)
+        }
+    }
+    // and through those inside of it, which come later
+    let k = n
+    while k > 1 {
+        k -= 1
+        let up = page.clip_paths[k].parent.to_u64()
+        if up < k {
+            out[up] = std.num.max(out[up], out[k])
+        }
+    }
+    out
 }
 
 /// Notes what a scene hides of what was painted before it.
@@ -483,13 +612,32 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
     let bodies = bodies_of(page)
     for i in 0..page.chars.len() {
         let c = page.chars[i]
-        r.so_far.letters.push(if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) != 0 || is_blank(char_text(page, i)) { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { bodies[i] })
+        let seen = c.shade & (CHAR_UNSEEN | CHAR_CROPPED) == 0 && !is_blank(char_text(page, i))
+        if seen {
+            r.map.put(g, bodies[i], r.so_far.letters.len(), false)
+        }
+        r.so_far.letters.push(if seen { bodies[i] } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } })
+        r.map.times.push(first.time + (if i < page.char_times.len() { page.char_times[i] } else { 0 }))
+        r.map.hidden.push(false)
     }
+    // letters that clip are hidden when what is painted through them is
+    let through = painted_through(page)
+    for k in 0..page.clip_paths.len() {
+        for i in page.clip_paths[k].from..page.clip_paths[k].to {
+            let at = (first.letters + i).to_u64()
+            if at < r.map.times.len() {
+                r.map.times[at] = std.num.max(r.map.times[at], first.time + through[k])
+            }
+        }
+    }
+    let outlined = r.so_far.outlines.len()
     for k in 0..page.shapes.len() {
         let s = page.shapes[k]
         if s.kind == SHAPE_CURVE && s.count > 4 {
             r.so_far.outlines.push(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
             r.so_far.times.push(first.time + (if k < page.painted.len() { page.painted[k].time } else { 0 }))
+            r.so_far.orders.push(first.shapes + k.to_u32())
+            r.so_far.clips.push((0, first.time))
         }
     }
     // letters that are filled with a shading are often a clip
@@ -498,34 +646,57 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         if !c.letters && c.outline.points.len() > 5 && r.covering.take(c.outline.points.len()) && box_of_path(c.outline) is .Some(b) {
             r.so_far.outlines.push(b)
             r.so_far.times.push(first.time + one.time)
+            r.so_far.orders.push(0xffffffff)
+            r.so_far.clips.push((one.clip, first.time))
         }
+    }
+    for k in outlined..r.so_far.outlines.len() {
+        r.so_far.hidden.push(false)
+        r.map.put(g, r.so_far.outlines[k], k, true)
     }
     r.so_far.time += page.time()
     r.so_far.shapes += page.shapes.len().to_u32()
     for d in page.drawn {
         r.so_far.pictures.push(d.seen)
+        r.map.picture_times.push(first.time + d.time)
     }
+    let masks: Map<u32, Vec<MapPart>> = []
     for c in page.coverings {
         let parts: Vec<DrawnPath> = []
         if !c.all {
             parts.push(if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() })
+        }
+        if c.odd {
+            r.map.unsure = r.map.unsure || parts.len() > 0 && box_of_path(parts[0]) is .Some(b) && r.lies_over(g, b, first.time + c.time)
+            continue
+        }
+        if c.masks.len() > 0 {
+            r.add_masked(mut doc, page, parts, c.masks, c.clip, first.time + c.time, mut masks)
+            continue
+        }
+        if c.thin {
+            r.add_strip(page, parts, c.clip, first.time + c.time, true)
+            continue
         }
         r.add_cover(page, parts, c.clip, c.gaps, SceneCounts { letters: first.letters + c.after, shapes: first.shapes + c.over, pictures: first.pictures + c.drawn, time: first.time + c.time }, first.time)
     }
     let stencil: u64 = 0
     for k in 0..page.drawn.len() {
         let d = page.drawn[k]
-        if !d.hides || d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER {
+        if !d.hides && d.masks.len() == 0 {
+            // a mixture other than those that darken
+            r.map.unsure = r.map.unsure || d.odd && r.lies_over(g, d.seen, first.time + d.time)
             continue
         }
+        let small = d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER
         if d.darkens != 0 {
             let stencil = if d.object == 0 { d.sheer } else { doc.objs.boolean(doc.get(d.object, "ImageMask")) ?? false }
-            if if stencil { d.darkens == 1 } else { d.object == 0 || !is_black_picture(mut doc, d.object) } {
+            if if stencil { d.darkens == 1 } else { d.object == 0 || !is_plain_picture(mut doc, d.object, false) } {
                 continue
             }
         }
         let order = SceneCounts { letters: first.letters + d.after, shapes: first.shapes + d.over, pictures: first.pictures + k.to_u32(), time: first.time + d.time }
-        if !r.hides_any(d.seen, order) {
+        if if small || d.masks.len() > 0 { !r.lies_over(g, d.seen, order.time) } else { !r.hides_any(d.seen, order) } {
             continue
         }
         let outline = DrawnPath {}
@@ -547,7 +718,11 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
                 outline.points.push(p)
             }
         }
-        if outline.starts.len() > 0 {
+        if outline.starts.len() > 0 && d.masks.len() > 0 {
+            r.add_masked(mut doc, page, [outline], d.masks, d.clip, order.time, mut masks)
+        } else if outline.starts.len() > 0 && small {
+            r.add_strip(page, [outline], d.clip, order.time, true)
+        } else if outline.starts.len() > 0 {
             let known = r.covers.len()
             r.add_cover(page, [outline], d.clip, false, order, first.time)
             for i in known..r.covers.len() {
@@ -560,8 +735,9 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
     for i in 0..page.chars.len() {
         let c = page.chars[i]
         let text = char_text(page, i)
-        if c.shade & CHAR_UNSEEN == 0 && (same_bytes(text, "█") || same_bytes(text, "■")) {
-            r.add_cover(page, [path_of_box(Box4 { x0: c.x0, y0: c.top, x1: c.x1, y1: c.bottom })], 0, false, SceneCounts { letters: first.letters + i.to_u32(), shapes: first.shapes, pictures: first.pictures, time: first.time }, first.time)
+        if c.shade & CHAR_UNSEEN == 0 && block_of(c, text) is .Some(b) {
+            r.add_strip(page, [path_of_box(b)], if i < page.char_clips.len() { page.char_clips[i] } else { 0 }, r.map.times[first.letters.to_u64() + i], true)
+            r.add_cover(page, [path_of_box(b)], 0, false, SceneCounts { letters: first.letters + i.to_u32(), shapes: first.shapes, pictures: first.pictures, time: first.time }, first.time)
         }
     }
 }
@@ -602,6 +778,15 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
     if parts.len() > 0 && !(quick is .Some(b) && r.hides_any(b, order)) {
         return
     }
+    // through letters: those are not under it
+    let k = clip.to_u64()
+    while k > 0 && k < page.clip_paths.len() {
+        if page.clip_paths[k].to > page.clip_paths[k].from {
+            r.add_strip(page, parts, clip, order.time, true)
+            return
+        }
+        k = std.num.min(page.clip_paths[k].parent.to_u64(), k - 1)
+    }
     let own: u64 = 4
     for d in parts {
         own += d.points.len()
@@ -618,6 +803,9 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
     if parts.len() == 0 {
         parts.push(path_of_box(page.geometry.box))
     }
+    if !gaps {
+        r.map.strips.push(MapPart { parts: parts.clone(), time: order.time, special: false })
+    }
     let spent: u64 = 0
     let boxes = boxes_within(parts, COVER_ROW, MOST_ROWS, mut spent)
     // they are kept, so a box counts for more than the time that it took
@@ -633,14 +821,20 @@ pub fn Redactor.add_cover(mut r: Redactor, page: PageContent, move parts: Vec<Dr
     for i in 0..std.num.min(order.letters.to_u64(), r.so_far.letters.len()) {
         if overlaps(cover.around, r.so_far.letters[i]) {
             steps += boxes.len()
-            cover.letters += if cover.hides(r.so_far.letters[i], r.least_hidden) { 1 } else { 0 }
+            if cover.hides(r.so_far.letters[i], r.least_hidden) {
+                cover.letters += 1
+                r.map.hidden[i] = true
+            }
         }
     }
     for i in 0..std.num.min(order.pictures.to_u64(), r.so_far.pictures.len()) {
         cover.pictures = cover.pictures || cover.lies_on(r.so_far.pictures[i])
     }
     for i in 0..r.so_far.outlines.len() {
-        cover.outlines = cover.outlines || r.so_far.times[i] < order.time && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE
+        if r.so_far.times[i] < order.time && cover.share_of(r.so_far.outlines[i]) >= COVERED_SHARE {
+            cover.outlines = true
+            r.so_far.hidden[i] = true
+        }
     }
     let _ = r.covering.take(steps)
     if cover.letters > 0 || cover.pictures || cover.outlines {
@@ -679,7 +873,7 @@ priv fn bodies_of(page: PageContent) -> Vec<Box4> {
     out
 }
 
-priv fn common_box(a: Box4, b: Box4) -> Box4 {
+pub fn common_box(a: Box4, b: Box4) -> Box4 {
     Box4 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
 }
 
@@ -734,7 +928,7 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts, m
         }
         // one of a later scene, such as an annotation, lies over all of this one
         own.time = c.time - std.num.min(before.time, c.time)
-        if c.since != before.time {
+        if c.since != before.time && !c.mapped {
             own.time = 0xffffffff
             own.clip = 0
         }
@@ -812,10 +1006,22 @@ pub fn Scene.clip_hidden(s: Scene, visit: u32, op: u32, box: Box4, mut work: Cov
     }
     let .Some(m) = s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) else {
         // a clip that was not kept
-        return s.share_since(Moment { visit, op, time: 0 }, box, mut work) > 0.99
+        return for c in s.plan.covers {
+            if !c.mapped && overlaps(c.around, box) && work.take(c.boxes.len()) && c.share_of(box) > 0.99 {
+                break true
+            }
+        } else {
+            false
+        }
     }
     let steps: u64 = s.plan.covers.len()
     let hidden = for c in s.plan.covers {
+        if c.mapped {
+            if c.hidden_clip != 0 && c.hidden_clip == m.clip {
+                break true
+            }
+            continue
+        }
         if c.time >= m.time && overlaps(c.around, box) {
             steps += c.boxes.len()
             if c.share_of(box) > 0.99 && !is_in_clip(s.page, c.clip, m.clip, mut steps) {
@@ -837,7 +1043,7 @@ pub fn Scene.areas_from(s: Scene, visit: u32, op: u32, painted: bool, mut work: 
     if s.plan.covers.len() > 0 && !work.cut {
         let from = if s.moments.lookup(visit.to_u64() << 32 | op.to_u64()) is .Some(m) { m.time } else { 0 }
         for c in s.plan.covers {
-            if if painted { c.time > from } else { c.time >= from } {
+            if !c.mapped && if painted { c.time > from } else { c.time >= from } {
                 for b in c.boxes {
                     out.push(b)
                 }
