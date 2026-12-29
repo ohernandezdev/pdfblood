@@ -721,7 +721,7 @@ Parts of pictures that no page shows go always: what a frame cuts off, and what 
 
 **What goes besides**
 
-- *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text;
+- *On the page*: the letters, also where they are invisible, clipped, outside the page or on a layer that is off, in forms, patterns, masks and fonts made of drawings; underlines and shades as wide as the text; blanks at the ends of its line; dots that lead from it to a number;
   `ActualText`; links, highlights and notes that lie over it. Pixels under an area or under a removed text on a scan go from the data of the picture and its mask; the others stay as they were, in a JPEG too.
 - *In forms*: the text in values, defaults, choices, captions and names. When a number is spread over several fields, each of them loses its part. Of a choice that changed the other choices go too. A box over a field takes its value, and one over a tick the tick.
 - *Always, as it could hold anything*: title, author and other metadata, attachments, scripts, XFA, private data of programs, tags for accessibility, signatures, thumbnails, boxes that only propose a redaction, links to other files, older versions of the file, and objects that nothing
@@ -737,8 +737,8 @@ What a font says of the height of its letters is that of the whole font.
 measurements say, each with the same page made again with other names:
 
 - 52 ways to set a line by hand, 200 names, numbers and dates each: in 43 all give the same bytes, so nothing is told. Three of the others tell less than half a bit of the 7.6 that a name out of 200 has.
-- 80 layouts from eight programs (Chrome, LibreOffice from HTML and from its own files, Typst, ReportLab, fpdf2, WeasyPrint and pdfblood), 32 names each: in 36 all give the same bytes, most of the others tell between a fifth of a bit and three of five, and the three that tell nearly
-  all say so.
+- 80 layouts from eight programs (Chrome, LibreOffice from HTML and from its own files, Typst, ReportLab, fpdf2, WeasyPrint and pdfblood), 32 names each: in 36 all give the same bytes, the others tell between a fifth of a bit and three of five, but for two that tell nearly all,
+  and say so.
 - 4,000 lines set at random, with up to three other things such as frames, clips, rules, links, fields or leading dots beside the name, eight names each: in 84 of 100 all give the same bytes. In about one of 100 something was told and not said, half a bit or one in most, and two bits or more
   in 11 of the 4,000, nearly all of them on pages with a line that runs up the page and a note beside it.
 
