@@ -617,6 +617,9 @@ def test_running_text():
     check("running text: said", b"in running text on page 1" in r.stderr, r.stderr)
     page_doc("BT /H 12 Tf 72 700 Td (Jane Roe) Tj 0 -14 Td (Ann Hollow) Tj 0 -14 Td (Carl Other) Tj ET").write("run.pdf")
     r = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
+    page_doc("".join(f"BT /H 12 Tf {x} {700 - 14 * i} Td ({t}) Tj ET\n" for i, row in enumerate((("Name", "Born", "Town", "Seen"), ("Jane Roe", "04/07/1981", "Dayton", "05/11/2021"), ("Ann Hollow", "05/08/1980", "Tacoma", "05/12/2021"))) for x, t in zip((72, 200, 320, 440), row))).write("run.pdf")
+    t = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
+    check("running text: not for a table", b"in running text" not in t.stderr, t.stderr)
     check("running text: not for a list", b"in running text" not in r.stderr, r.stderr)
 
 
