@@ -135,10 +135,16 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         born = born || l.kind == PII_BIRTH
     }
     let drives = (born || says_one_of(tokens, "driver drivers crash collision traffic citation motorist")) && !says_one_of(tokens, "physician contractor nurse nursing attorney broker provider providers practitioner npi dea rn pharmacist pharmacy bar marriage credential credentials")
-    let schools = says_one_of(tokens, "guardian guardians kindergarten elementary daycare childcare camp pediatric pediatrics preschool grade cabin cabins camper campers youth juvenile coach")
+    let schools = says_one_of(tokens, "guardian guardians kindergarten elementary daycare childcare camp pediatric pediatrics preschool grade cabin cabins camper campers youth juvenile coach teacher teachers homeroom classroom pupil pupils nursery toddler toddlers infant infants truancy preschooler prek kindergartner") || says_pair(tokens, "middle school|head start|little league|child care|after school|bible school|summer camp|special education|class list|field trip|foster care|reduced price|student roster")
     for w in tokens {
         vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
     }
+    // a student or a player beside a parent is a child
+    let parents = false
+    for l in labels {
+        parents = parents || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "parent|parents|parent name|parents name|parent guardian|guardian name|mother|father|mothers name|fathers name")
+    }
+    schools = schools || parents
     let surnames = false
     for l in labels {
         surnames = surnames || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "surname|surnames|family|family name|last|last name|last names|apellido|apellidos")
@@ -222,6 +228,27 @@ priv fn count_word(tokens: Vec<PiiToken>, word: str) -> u64 {
         n += if t.hash == h { 1 } else { 0 }
     }
     n
+}
+
+/// Whether two words of a page stand side by side.
+priv fn says_pair(tokens: Vec<PiiToken>, pairs: str) -> bool {
+    let list: Vec<u64> = []
+    for pair in pairs.split("|") {
+        let first: u64 = 0
+        for word in pair.split(" ") {
+            first = if first == 0 { word_hash(word) } else { pair_hash(first, word_hash(word)) }
+        }
+        add_to(mut list, first)
+    }
+    for k in 1..tokens.len() {
+        let own = pair_hash(tokens[k - 1].hash, tokens[k].hash)
+        for h in list {
+            if own == h {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// Whether a page has one of these words.
