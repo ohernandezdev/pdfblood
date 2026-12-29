@@ -19,30 +19,36 @@ pub const LEVEL_PRINT: Detail = Detail { density: 300.0, quality: 82 }
 /// A picture is only scaled when it has this much more across than it needs: less than that blurs letters and saves little.
 const WORTH_SCALING: f64 = 1.5
 
-/// The height that the small letters of a picture keep, in pixels, whatever the density: that of an x, not of a capital. Measured with a
-/// program that reads scans, on 47 pages with 11,000 words, 3,600 of them with figures. With 14 as many are read as from the scan itself;
-/// with 12 one figure in a hundred goes, with 10 three.
-const LETTER_PIXELS: f64 = 14.0
+/// What the letters of a picture keep, whatever the density or the size that is asked for: pixels for the height of an x, and a quality.
+/// Below that one figure begins to look like another, and nobody sees afterwards that it was changed.
+///
+/// Measured with 115,000 figures of known value, in 15 fonts, 5 to 10 points high, scanned at 300 to 600 pixels an inch with blur, noise and
+/// faint ink. Of 10,000 figures a program took this many for others at quality 60: 35 with 6 pixels, 12 with 7, 8 with 8, and 2 from 9 on, where
+/// it is 1 in the scans themselves. At quality 44 there are twice as many or more, and at 28 it only gets as good with 12 pixels.
+///
+/// The small letters that a picture has in number keep 12 pixels, and the smallest line of all 10: a date in a seal, a line below a table.
+const LETTER_PIXELS: f64 = 12.0
+const LEAST_PIXELS: f64 = 10.0
+const LETTER_QUALITY: u64 = 64
+/// A line with an x of fewer pixels than this cannot be read as it is: figures would be six pixels high. Dirt and dotted lines are.
+const NEVER_READ: f64 = 4.8
+/// How much higher than an x the marks of a line are: figures and capitals, and the usual mix of letters with and without a stem.
+const EVEN_HEIGHT: f64 = 1.45
+const MIXED_HEIGHT: f64 = 1.2
 /// Letters that make a picture one with writing. Bricks, leaves and hatching give a few dozen by chance.
 const SOME_WRITING: u64 = 60
 /// This share of the letters may be smaller than what counts as the small ones: dots of an i, dirt, a stamp.
 const SMALLER_STILL: u64 = 20
 
-/// Pixels for small letters at this level: with fewer than 150 an inch everything has to give.
-priv fn Detail.letter_pixels(d: Detail) -> f64 {
-    std.f64.min(LETTER_PIXELS, LETTER_PIXELS * d.density / 150.0)
-}
-
 /// The edges of letters suffer first from coarse steps.
 priv fn Detail.quality_for(d: Detail, writing: bool) -> u64 {
-    if writing { std.num.max(d.quality, std.num.min(d.quality + 8, 85)) } else { d.quality }
+    if writing { std.num.max(std.num.max(d.quality, std.num.min(d.quality + 8, 85)), LETTER_QUALITY) } else { d.quality }
 }
 
 /// A page of writing is mostly paper and compresses well as it is, but it is also what most scans are: here a little less pays too.
 const WORTH_SCALING_LETTERS: f64 = 1.15
 
-/// How large a picture is seen.
-@derive(Copy)
+/// How large a picture is seen, and what is seen in it.
 pub struct SeenPicture {
     item: u32
     /// The largest it is drawn, in points across and down.
@@ -50,8 +56,16 @@ pub struct SeenPicture {
     height: f64
     /// It says how opaque another one is.
     mask: bool
-    /// How high the small letters in it are, in its pixels: 0 when it has no writing, and nothing while nobody has looked.
-    letter: Option<f64> = Option.None
+    /// The page where that is.
+    page: u32
+    /// Somebody has looked for letters in it.
+    looked: bool = false
+    /// How many there are, how high an x is among the small ones and in the smallest line, in its pixels.
+    letters: u64 = 0
+    small: f64 = 0.0
+    least: f64 = 0.0
+    /// Its samples, as long as there is room for them.
+    kept: Option<Samples> = Option.None
 }
 
 /// The pictures that pages draw, with how large each is seen; of those that are the same the first, with the largest place of all. What
@@ -70,9 +84,13 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
         return out
     }
     let largest: Vec<(f64, f64)> = Vec.filled(gallery.found.len(), (0.0, 0.0))
+    let pages: Vec<u32> = Vec.filled(gallery.found.len(), 0u32)
     for d in gallery.drawn {
         let m = d.matrix
         let k = d.picture.to_u64()
+        if std.f64.sqrt(m.a * m.a + m.b * m.b) > largest[k].0 {
+            pages[k] = d.page
+        }
         largest[k] = (std.f64.max(largest[k].0, std.f64.sqrt(m.a * m.a + m.b * m.b)), std.f64.max(largest[k].1, std.f64.sqrt(m.c * m.c + m.d * m.d)))
     }
     let places: Map<u32, u64> = []
@@ -100,7 +118,7 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
                 out[at].height = std.f64.max(out[at].height, largest[k].1)
             } else {
                 places.insert(item, out.len())
-                out.push(SeenPicture { item, width: largest[k].0, height: largest[k].1, mask: h != found.dict })
+                out.push(SeenPicture { item, width: largest[k].0, height: largest[k].1, mask: h != found.dict, page: pages[k] })
             }
         }
     }
@@ -110,12 +128,16 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
 
 /// One picture on its way to less detail.
 priv struct Lesser {
+    /// Which of the pictures that are seen.
+    place: u64
     item: u32
     recipe: Recipe
     /// How many times more pixels it has across than its density asks for.
     more: f64
-    letter: Option<f64>
     level: Detail
+    /// Its small letters and its smallest, in its pixels; 0 for a picture without writing, or without a single line of it.
+    small: f64
+    least: f64
     mask: bool
     /// What it takes now.
     now: u64
@@ -127,12 +149,9 @@ priv struct Lesser {
 pub struct Lessened {
     data: Vec<u8>
     entries: Vec<u8>
-}
-
-/// What came of it: none when it is not for that, or gets no smaller. And the height of its small letters.
-priv struct Lessening {
-    better: Option<Lessened>
-    letter: Option<f64>
+    /// Pixels an inch where it is seen largest, and the quality of JPEG; 0 for one without loss.
+    density: f64 = 0.0
+    quality: u64 = 0
 }
 
 /// The brightness of a picture, for looking at it.
@@ -150,8 +169,45 @@ priv fn brightness(s: Samples) -> Vec<u8> {
     out
 }
 
-/// How high the small letters of the writing in a picture are, in pixels; 0 when there is next to none.
-priv fn small_letters(s: Samples) -> f64 {
+/// What letters there are in a picture: how many, the height of an x among the small ones, and that in the smallest line.
+@derive(Copy)
+priv struct Letters {
+    count: u64 = 0
+    small: f64 = 0.0
+    least: f64 = 0.0
+}
+
+/// With more lines than this nobody looks which lie in others: then all count, and the picture keeps more than it needs.
+const LINES_COMPARED: u64 = 6000
+
+/// The lines without those that are the white in the letters of other lines: the holes of an e or an R stand in rows as well, and are half as
+/// high as the letters.
+priv fn without_holes(lines: Vec<WritingLine>) -> Vec<WritingLine> {
+    if lines.len() > LINES_COMPARED {
+        return lines.clone()
+    }
+    let out: Vec<WritingLine> = []
+    for a in lines {
+        let own = (a.x1 - a.x0).to_u64() * (a.y1 - a.y0).to_u64()
+        let hole = for b in lines {
+            if b.height * 10 >= a.height * 13 && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 {
+                let across = std.num.min(a.x1, b.x1) - std.num.max(a.x0, b.x0)
+                let down = std.num.min(a.y1, b.y1) - std.num.max(a.y0, b.y0)
+                if across.to_u64() * down.to_u64() * 5 >= own * 4 {
+                    break true
+                }
+            }
+        } else {
+            false
+        }
+        if !hole {
+            out.push(a)
+        }
+    }
+    out
+}
+
+priv fn letters_seen_in(s: Samples) -> Letters {
     let grey = brightness(s)
     let lines: Vec<WritingLine> = []
     let spots: Vec<MarkSpot> = []
@@ -171,46 +227,66 @@ priv fn small_letters(s: Samples) -> f64 {
             lines = upright
         }
     }
-    let all = letters_in(lines)
-    if all < SOME_WRITING {
-        return 0.0
-    }
+    lines = without_holes(lines)
+    let out = Letters { count: letters_in(lines) }
     let seen: u64 = 0
-    for i in sorted_order(lines.len(), { a, b => lines[a].height > lines[b].height }) {
+    let heights: Vec<f64> = lines.map { l => l.height.to_f64() / (if l.even { EVEN_HEIGHT } else { MIXED_HEIGHT }) }
+    for i in sorted_order(lines.len(), { a, b => heights[a] > heights[b] }) {
+        if out.least == 0.0 && heights[i] >= NEVER_READ {
+            out.least = heights[i]
+        }
         seen += lines[i].letters.to_u64()
-        if seen * SMALLER_STILL >= all {
-            return lines[i].height.to_f64()
+        if out.small == 0.0 && seen * SMALLER_STILL >= out.count {
+            out.small = heights[i]
         }
     }
-    0.0
+    out
 }
 
-/// The picture with less detail.
-priv fn Lesser.make(p: Lesser) -> Lessening {
-    let r = p.recipe
-    if p.more < WORTH_SCALING_LETTERS && r.codec == CODEC_JPEG && is_coarse(r, p.level.quality) {
-        return Lessening { better: .None, letter: p.letter }
-    }
+/// The samples of a picture that can do with less detail; none for one that is not for that.
+priv fn plain_samples(r: Recipe, mask: bool) -> Option<Samples> {
     let left: u64 = MAX_MADE * 8
     let got = try samples_of(r, mut left)
-    let .Ok(s) = got else { return Lessening { better: .None, letter: p.letter } }
+    let .Ok(s) = got else { return .None }
     let family = if r.space is .Some(space) { space.family } else { SPACE_GREY }
-    let known = r.space is .Some(space) && space.parts == s.parts || (p.mask && s.parts == 1)
+    let known = r.space is .Some(space) && space.parts == s.parts || (mask && s.parts == 1)
     if s.cut || s.bits != 8 || s.alpha.len() > 0 || !known || family == SPACE_TABLE || (s.parts != 1 && s.parts != 3 && s.parts != 4) || s.width != r.width || s.height != r.height {
-        return Lessening { better: .None, letter: p.letter }
+        return .None
     }
-    let letter = p.letter ?? (if p.mask { 0.0 } else { small_letters(s) })
-    let nothing = Lessening { better: .None, letter: .Some(letter) }
-    let quality = p.level.quality_for(letter > 0.0)
+    .Some(s)
+}
+
+/// The picture with less detail; none when it gets no smaller. A JPEG 2000 file with less than half a bit for each pixel stays when it is not
+/// scaled: JPEG needs more for the same, and unpacking it takes seconds. `kept` are its samples, when they are there still.
+priv fn Lesser.make(p: Lesser, kept: Option<Samples>) -> Option<Lessened> {
+    let r = p.recipe
+    let quality = if p.least > 0.0 { std.num.max(p.level.quality_for(p.small > 0.0), LETTER_QUALITY) } else { p.level.quality }
     // letters keep the pixels that they need, however many an inch that makes
-    let more = if letter > 0.0 { std.f64.min(p.more, letter / p.level.letter_pixels()) } else { p.more }
-    let scaled = more >= (if letter > 0.0 { WORTH_SCALING_LETTERS } else { WORTH_SCALING })
-    if !scaled && r.codec == CODEC_JPEG && is_coarse(r, quality) {
-        return nothing
+    let more = p.more
+    if p.small > 0.0 {
+        more = std.f64.min(more, p.small / LETTER_PIXELS)
     }
+    if p.least > 0.0 {
+        more = std.f64.min(more, p.least / LEAST_PIXELS)
+    }
+    let scaled = more >= (if p.small > 0.0 { WORTH_SCALING_LETTERS } else { WORTH_SCALING })
+    if !scaled && (r.codec == CODEC_JPEG && is_coarse(r, quality) || r.codec == CODEC_JPEG2000 && r.data.len() * 16 < r.width * r.height) {
+        return .None
+    }
+    if kept is .Some(s) {
+        return p.make_from(s, scaled, more, quality)
+    }
+    let .Some(s) = plain_samples(r, p.mask) else { return .None }
+    p.make_from(s, scaled, more, quality)
+}
+
+priv fn Lesser.make_from(p: Lesser, s: Samples, scaled: bool, more: f64, quality: u64) -> Option<Lessened> {
+    let r = p.recipe
+    let family = if r.space is .Some(space) { space.family } else { SPACE_GREY }
     let width = if scaled { std.num.max(std.f64.to_u64(std.f64.ceil(r.width.to_f64() / more)), 1) } else { r.width }
     let height = if scaled { std.num.max(std.f64.to_u64(std.f64.ceil(r.height.to_f64() / more)), 1) } else { r.height }
-    let data = if scaled { scale_down(s.width, s.height, s.parts, s.data, width, height) } else { s.data.clone() }
+    let small: Vec<u8> = if scaled { scale_down(s.width, s.height, s.parts, s.data, width, height) } else { [] }
+    let data: [u8] = if scaled { small.view_of() } else { s.data.view_of() }
     let mix = if s.parts == 4 && family == SPACE_CMYK { MIX_INKS } else if s.parts == 3 && family != SPACE_LAB && family != SPACE_INKS { MIX_LIGHT } else { MIX_NONE }
     let file = write_jpeg(width, height, s.parts, data, mix, quality)
     let best: Option<Lessened> = .None
@@ -218,22 +294,22 @@ priv fn Lesser.make(p: Lesser) -> Lessening {
     // drawings and pictures of text stay sharp without loss, and are small so too
     if p.mask || r.codec == CODEC_NONE {
         let plain = Parcel { item: p.item, raw: [], steps: [], width, height, bits: 8 }
-        if plain.pack_plain(data, least) is .Some(packed) && packed.data.len() * 5 < file.len() * (if p.mask { 10 } else { 6 }) {
+        if plain.pack_plain(data.to_vec(), least) is .Some(packed) && packed.data.len() * 5 < file.len() * (if p.mask { 10 } else { 6 }) {
             least = 0
             best = .Some(Lessened { data: packed.data.clone(), entries: packed.entries.clone() })
         }
     }
     // what is written again without being scaled has to be worth it
     if file.len() < (if scaled { least } else { least / 10 * 9 }) {
-        best = .Some(Lessened { data: file, entries: b"/Filter/DCTDecode".to_vec() })
+        best = .Some(Lessened { data: file, entries: b"/Filter/DCTDecode".to_vec(), quality })
     }
-    let .Some(done) = move best else { return nothing }
+    let .Some(done) = move best else { return .None }
     let entries = done.entries.clone()
     entries.push_bytes(size_entries(width, height))
     if !p.says_bits {
         put(mut entries, "/BitsPerComponent 8")
     }
-    Lessening { better: .Some(Lessened { data: done.data.clone(), entries }), letter: .Some(letter) }
+    .Some(Lessened { data: done.data.clone(), entries, density: p.level.density * p.more / (if scaled { more } else { 1.0 }), quality: done.quality })
 }
 
 /// Whether a JPEG file has steps about as coarse as those of `quality` already: writing it again would lose twice and save little.
@@ -270,43 +346,130 @@ pub struct Shrunk {
     saved: u64 = 0
 }
 
-/// Makes the pictures with less detail. Nothing changes in the document before `apply`.
-pub fn Graph.shrink_all(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture>, level: Detail) -> Shrunk needs { std.tasks.Tasks } {
+/// Samples that stay in memory between two tries: unpacking takes most of the time, for JPEG 2000 nearly all of it.
+const KEPT_SAMPLES: u64 = 268_435_456
+
+/// The recipe of a picture that may be for less detail.
+priv fn Graph.recipe_for(g: Graph, mut doc: Document, one: SeenPicture) -> Option<(Recipe, bool)> {
+    let scanned = doc.scanned
+    let mark = doc.pass_by()
+    let h = doc.resolve(doc.load(g.items[one.item.to_u64()].num.to_u64()))
+    let got = try recipe_of(mut doc, h, [], 0, if one.mask { 1 } else { 0 })
+    let says_bits = doc.get_int(h, "BitsPerComponent") is .Some(_)
+    doc.let_go(mark, scanned)
+    let .Ok(r) = got else { return .None }
+    if r.stencil || r.cut || r.bits != 8 || r.width == 0 || r.height == 0 || r.width * r.height > MAX_PICTURE_SAMPLES || r.in_data != 0 {
+        return .None
+    }
+    .Some((r, says_bits))
+}
+
+priv fn Recipe.samples(r: Recipe) -> u64 {
+    r.width * r.height * (if r.space is .Some(s) { s.parts } else { 1 })
+}
+
+/// Looks for letters in all pictures. What is found in the pictures of one page counts together, for a scan can come in strips or in halves:
+/// a page with writing is one with all its pictures.
+pub fn Graph.find_letters(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture>) needs { std.tasks.Tasks } {
+    let budget = most_work(doc.data.len())
+    let room = KEPT_SAMPLES
+    let next: u64 = 0
+    while next < seen.len() {
+        let list: Vec<(u64, Recipe, bool)> = []
+        let samples: u64 = 0
+        while next < seen.len() && samples < UNPACKED_TOGETHER {
+            let k = next
+            next += 1
+            let .Some(found) = g.recipe_for(mut doc, seen[k]) else { continue }
+            if !take_work(mut budget, 6 * found.0.width * found.0.height) {
+                break
+            }
+            samples += found.0.samples()
+            list.push((k, found.0, seen[k].mask))
+        }
+        let made = std.tasks.par_map_dynamic(list, 1) { p =>
+            let s = plain_samples(p.1, p.2)
+            let l = if s is .Some(there) && !p.2 { letters_seen_in(there) } else { Letters {} }
+            (s, l)
+        }
+        for k in 0..list.len() {
+            let at = list[k].0
+            seen[at].looked = made[k].0 is .Some(_)
+            seen[at].letters = made[k].1.count
+            seen[at].small = made[k].1.small
+            seen[at].least = made[k].1.least
+            if made[k].0 is .Some(s) && s.data.len() <= room {
+                room -= s.data.len()
+                seen[at].kept = .Some(s.clone())
+            }
+        }
+    }
+    // the letters of each page, and the height of its small ones in points
+    let sums: Map<u32, u64> = []
+    let heights: Map<u32, f64> = []
+    for one in seen {
+        if one.letters == 0 {
+            continue
+        }
+        sums.insert(one.page, (sums.lookup(one.page) ?? 0) + one.letters)
+        if one.letters >= FEW_LETTERS_SEEN {
+            let points = g.points_of(mut doc, one, one.small)
+            heights.insert(one.page, std.f64.min(heights.lookup(one.page) ?? points, points))
+        }
+    }
+    for k in 0..seen.len() {
+        if seen[k].mask || !seen[k].looked {
+            continue
+        }
+        if (sums.lookup(seen[k].page) ?? 0) < SOME_WRITING {
+            seen[k].small = 0.0
+        } else if seen[k].letters < FEW_LETTERS_SEEN && heights.lookup(seen[k].page) is .Some(points) {
+            // a strip with little in it goes by the rest of its page
+            let one = g.points_of(mut doc, seen[k], 1.0)
+            seen[k].small = if one > 0.0 { points / one } else { 0.0 }
+        }
+    }
+}
+
+/// With so many letters a picture says by itself how high they are.
+const FEW_LETTERS_SEEN: u64 = 12
+
+/// How many points `pixels` of a picture are where it is seen largest.
+priv fn Graph.points_of(g: Graph, mut doc: Document, one: SeenPicture, pixels: f64) -> f64 {
+    let rows = if one.kept is .Some(s) { s.height } else if g.recipe_for(mut doc, one) is .Some(found) { found.0.height } else { 1 }
+    pixels * one.height / rows.to_f64()
+}
+
+/// Makes the pictures with less detail. Nothing changes in the document before `apply`. `find_letters` has to have been there.
+pub fn Graph.shrink_all(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, level: Detail) -> Shrunk needs { std.tasks.Tasks } {
     let out = Shrunk { detail: level }
     let budget = most_work(doc.data.len())
     let next: u64 = 0
     while next < seen.len() {
         let list: Vec<Lesser> = []
-        let places: Vec<u64> = []
         let samples: u64 = 0
         while next < seen.len() && samples < UNPACKED_TOGETHER {
-            let one = seen[next]
+            let k = next
             next += 1
-            let i = one.item.to_u64()
-            let scanned = doc.scanned
-            let mark = doc.pass_by()
-            let h = doc.resolve(doc.load(g.items[i].num.to_u64()))
-            let got = try recipe_of(mut doc, h, [], 0, if one.mask { 1 } else { 0 })
-            let says_bits = doc.get_int(h, "BitsPerComponent") is .Some(_)
-            doc.let_go(mark, scanned)
-            let .Ok(r) = got else { continue }
-            if r.stencil || r.cut || r.bits != 8 || r.width == 0 || r.height == 0 || r.width * r.height > MAX_PICTURE_SAMPLES || r.in_data != 0 {
+            // nobody could look into it
+            if !seen[k].looked {
                 continue
             }
-            let more = std.f64.min(r.width.to_f64() * 72.0 / std.f64.max(one.width * level.density, 1.0), r.height.to_f64() * 72.0 / std.f64.max(one.height * level.density, 1.0))
+            let one = seen[k]
+            let .Some(found) = g.recipe_for(mut doc, one) else { continue }
+            let r = found.0
             if !take_work(mut budget, 4 * r.width * r.height) {
                 break
             }
-            samples += r.width * r.height * (if r.space is .Some(s) { s.parts } else { 1 })
-            places.push(next - 1)
-            list.push(Lesser { item: one.item, recipe: r, more, letter: one.letter, level, mask: one.mask, now: g.items[i].after, says_bits })
+            let more = std.f64.min(r.width.to_f64() * 72.0 / std.f64.max(one.width * level.density, 1.0), r.height.to_f64() * 72.0 / std.f64.max(one.height * level.density, 1.0))
+            samples += r.samples()
+            list.push(Lesser { place: k, item: one.item, recipe: r, more, level, small: one.small, least: one.least, mask: one.mask, now: g.items[one.item.to_u64()].after, says_bits: found.1 })
         }
-        let made = std.tasks.par_map_dynamic(list, 1) { p => p.make() }
+        let made = std.tasks.par_map_dynamic(list, 1) { p => p.make(seen[p.place].kept) }
         for k in 0..list.len() {
-            seen[places[k]].letter = made[k].letter
-            if made[k].better is .Some(m) {
+            if made[k] is .Some(m) {
                 out.saved += list[k].now - std.num.min(list[k].now, m.data.len())
-                out.list.push((list[k].item, Lessened { data: m.data.clone(), entries: m.entries.clone() }))
+                out.list.push((list[k].item, Lessened { data: m.data.clone(), entries: m.entries.clone(), density: m.density, quality: m.quality }))
             }
         }
     }
@@ -326,15 +489,16 @@ pub fn Graph.apply(mut g: Graph, s: Shrunk) {
     }
 }
 
-/// What is tried for a size that has to be kept, from the most detail to the least. Below the last nobody would call it a picture.
-const STEPS_DOWN: [(f64, u64); 16] = [
+/// What is tried for a size that has to be kept, from the most detail to the least. Below the last a word that nobody found in a photograph could no
+/// longer be read. Pictures with letters stop before that, at what `LETTER_PIXELS` leaves them.
+const STEPS_DOWN: [(f64, u64); 14] = [
     (450.0, 95), (300.0, 93),
-    (300.0, 88), (300.0, 80), (220.0, 80), (200.0, 74), (170.0, 70), (150.0, 64), (150.0, 56), (130.0, 52), (110.0, 48), (96.0, 44), (84.0, 38), (72.0, 32), (60.0, 26), (50.0, 20),
+    (300.0, 88), (300.0, 80), (220.0, 80), (200.0, 74), (170.0, 70), (150.0, 64), (150.0, 56), (130.0, 52), (110.0, 48), (96.0, 44), (84.0, 40), (72.0, 36),
 ]
 
 /// Finds the most detail with which the document takes no more than `most` bytes, when it takes `now` as it is. The last one that
 /// was tried when none does; `fits` tells which. `best` is the most detail that is wanted at all.
-pub fn Graph.fit(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture>, best: Option<Detail>, now: u64, most: u64, mut fits: bool) -> Shrunk needs { std.tasks.Tasks } {
+pub fn Graph.fit(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, best: Option<Detail>, now: u64, most: u64, mut fits: bool) -> Shrunk needs { std.tasks.Tasks } {
     let steps: Vec<Detail> = []
     if best is .Some(b) {
         steps.push(b)
@@ -344,15 +508,20 @@ pub fn Graph.fit(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture>, best: 
             steps.push(Detail { density: one.0, quality: one.1 })
         }
     }
-    // less detail takes less room, so the search goes by halves: `low` is too large, `high` fits or was not tried
+    // the end first: when that does not fit nothing does, and unpacking large pictures for more tries takes many seconds
+    let last = g.shrink_all(mut doc, seen, steps[steps.len() - 1])
+    fits = now - last.saved <= most
+    if !fits {
+        return last
+    }
+    // less detail takes less room, so the search goes by halves: `low` is too large, `high` fits
     let low: u64 = 0
-    let high = steps.len()
-    let found: Option<Shrunk> = .None
+    let high = steps.len() - 1
+    let found: Option<Shrunk> = .Some(last)
     let too_large: Option<Detail> = .None
     while low < high {
-        // the end first: most of the time is lost when nothing fits
         let middle = (low + high) / 2
-        let made = g.shrink_all(mut doc, mut seen, steps[middle])
+        let made = g.shrink_all(mut doc, seen, steps[middle])
         if now - made.saved <= most {
             found = .Some(made)
             high = middle
@@ -365,17 +534,13 @@ pub fn Graph.fit(g: Graph, mut doc: Document, mut seen: Vec<SeenPicture>, best: 
     for _ in 0u64..2 {
         if found is .Some(f) && too_large is .Some(t) {
             let between = Detail { density: (f.detail.density + t.density) / 2.0, quality: (f.detail.quality + t.quality + 1) / 2 }
-            let made = g.shrink_all(mut doc, mut seen, between)
+            let made = g.shrink_all(mut doc, seen, between)
             if now - made.saved <= most {
                 found = .Some(made)
             } else {
                 too_large = .Some(between)
             }
         }
-    }
-    fits = found is .Some(_)
-    if found is .None {
-        found = .Some(g.shrink_all(mut doc, mut seen, steps[steps.len() - 1]))
     }
     found ?? Shrunk { detail: LEVEL_SCREEN }
 }

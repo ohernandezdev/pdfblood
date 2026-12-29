@@ -174,11 +174,12 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         let now = g.measure(mut s, options) + more
         if now > o.anew.most {
             let seen = seen_pictures(mut s, g)
+            g.find_letters(mut s.doc, mut seen)
             let fits = false
             // the few bytes that a change of sizes brings elsewhere
-            let found = g.fit(mut s.doc, mut seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
+            let found = g.fit(mut s.doc, seen, wanted, now, o.anew.most - std.num.min(o.anew.most, 256), mut fits)
             if !fits {
-                fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes: with pictures of ${std.f64.to_u64(found.detail.density)} pixels an inch it still has ${now - found.saved}; nothing was written")
+                fail PdfError.new(.LimitExceeded, "the file cannot be brought to ${o.anew.most} bytes: it still has ${now - found.saved} where its pictures have as little detail as is safe; with less, figures in them could be taken for others. Nothing was written")
             }
             g.apply(found)
             shrunk = .Some(found)
@@ -187,7 +188,8 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     if shrunk is .None && wanted is .Some(w) {
         g.settle(mut s.doc)
         let seen = seen_pictures(mut s, g)
-        let made = g.shrink_all(mut s.doc, mut seen, w)
+        g.find_letters(mut s.doc, mut seen)
+        let made = g.shrink_all(mut s.doc, seen, w)
         g.apply(made)
         shrunk = .Some(made)
     }
@@ -243,6 +245,9 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
         made.fields.push_str(",\"encrypted\":true")
         if !stays {
             r.note(job, "the output is encrypted as the file is, now with AES-256, and opens with the password that was given and no other")
+            if secrets.main is .Some(word) && is_changed(word) {
+                r.note(job, CHANGED_WORDS)
+            }
         }
     } else if s.doc.is_encrypted() && !o.anew.unlocks {
         // it opened without a password
@@ -254,15 +259,32 @@ pub fn Plan.write_smaller(p: Plan, o: EditOptions, mut s: Source, place: Destina
     g.tell_bytes(needed, before, made.bytes, stays, mut made)
     if shrunk is .Some(d) && !stays && d.list.len() > 0 {
         let n = d.list.len()
-        let density = std.f64.to_u64(std.f64.round(d.detail.density))
+        // letters keep more pixels than a photograph, so it is told from where to where
+        let dense: Vec<u64> = d.list.map({ one => std.f64.to_u64(std.f64.round(one.1.density)) })
+        let fine: Vec<u64> = d.list.filter({ one => one.1.quality > 0 }).map({ one => one.1.quality })
         made.fields.push_str(",\"pictures_with_less_detail\":{\"count\":")
         made.fields.push_u64(n)
-        count_field(mut made.fields, "pixels_per_inch", density)
-        count_field(mut made.fields, "quality", d.detail.quality)
+        made.lines.push_str("  ${if n == 1 { "1 picture has" } else { "$n pictures have" }} less detail: ")
+        made.lines.push_str("${from_to(mut made.fields, "pixels_per_inch", dense)} pixels an inch")
+        if fine.len() > 0 {
+            made.lines.push_str(", JPEG quality ${from_to(mut made.fields, "quality", fine)}")
+        }
         made.fields.push_str("}")
-        made.lines.push_str("  ${if n == 1 { "1 picture has" } else { "$n pictures have" }} less detail: up to $density pixels an inch, JPEG quality ${d.detail.quality}\n")
+        made.lines.push_str("\n")
     }
     made
+}
+
+/// The least and the most of a list: `"name":[least,most]` in the JSON, and in words what is returned.
+priv fn from_to(mut fields: std.bytes.Bytes, name: str, list: Vec<u64>) -> str {
+    let least = list[0]
+    let most = list[0]
+    for one in list {
+        least = std.num.min(least, one)
+        most = std.num.max(most, one)
+    }
+    fields.push_str(",\"$name\":[$least,$most]")
+    if least == most { "$least" } else { "$least to $most" }
 }
 
 /// Finds what is the same, and looks at the data of streams byte by byte before it is believed.

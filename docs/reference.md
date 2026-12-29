@@ -609,10 +609,14 @@ layers, attachments and metadata stay. What makes the file smaller:
 **With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 70, `--for print` to 300 and 82. How many pixels an inch a picture has
 follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size.
 
-A picture with writing in it, such as a scanned page, is measured by its letters instead: the small ones among them keep 14 pixels for the height of an x, however many an
-inch that makes, and the quality is 8 higher. So a page of ordinary print comes to about 170 to 200 pixels an inch, one with small print stays at 300, and a photograph goes down to 150.
-Of the words that a program reads with certainty in a scan it finds 98 in a hundred again, and 96 when the same scan is only drawn a little larger. A size
-from `--max-size` that is too small for that goes before the letters.
+A picture with writing in it, such as a scanned page, is measured by its letters instead. The small ones among them keep 12 pixels for the height of an x and the smallest line
+of all 10, however many pixels an inch that makes, and the quality is 8 higher. So a page of ordinary print comes to 150 to 200 pixels an inch, one with small print stays at 300,
+and a photograph goes down to 150. A page that was scanned in strips or halves counts as one. Texture and dirt can look like small letters; such a picture keeps more than it needs.
+
+**This also holds for `--max-size`: no size that is asked for makes letters smaller than that, and the quality of JPEG stays at 64 or more where there are any.** With less, a figure can
+turn into another one without anybody noticing. Measured with 98,575 figures of known value on 69 made-up scans, with 15 fonts, blur and noise: at the smallest size that is allowed a program for reading
+scans took 9 of them for others, all on three pages with narrow or tiny print that had kept all their pixels. Of the words that such a program reads with certainty in 20 real scans it finds 98 in a hundred
+again after `--for screen`, and 96 when the same scan is only drawn anew. Letters are looked for by their shape; handwriting and letters that touch may not be found, so compare before you throw the scan away.
 
 Pictures of text and drawings stay without loss when that is about as short. These always stay as they
 are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
@@ -620,8 +624,8 @@ off, all pictures keep their size. `--for archive` changes no pixel and takes ab
 smaller: it looks for the shortest packing, and writes JPEG pictures in passes (progressive), which take a viewer a little more time to open.
 
 `--max-size` takes `5MB`, `800KB` or a number of bytes; a megabyte is a million bytes here, so that the limit is kept by either count. If the file fits without
-loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. When even 50 pixels an inch do not fit, the status is 4, the message
-says how small the file gets, and nothing is written.
+loss, nothing is lost. Else the most detail that fits is looked for, not more than `--for` allows. Photographs go down to 72 pixels an inch and quality 36, pictures with letters only as far as
+is said above. When that does not fit, the status is 4, the message says how small the file gets, and nothing is written.
 
 **Output.** For each file its size before and after, and where the bytes were and are: pictures, fonts, content of pages, and all other objects. `--json` gives one object, or
 with several files `{"files":[...]}` with one for each:
@@ -632,7 +636,7 @@ with several files `{"files":[...]}` with one for each:
 | `bytes_before`, `bytes` | the size of the file |
 | `bytes_before_by_kind`, `bytes_by_kind` | the same for `pictures`, `fonts`, `content` and `other` |
 | `encrypted` | `true` when the output needs the password; missing otherwise |
-| `pictures_with_less_detail` | `count`, `pixels_per_inch` and `quality`; missing when nothing was lost |
+| `pictures_with_less_detail` | `count`, and `pixels_per_inch` and `quality` as `[least, most]`; missing when nothing was lost |
 | `notes` | what was left out or changed otherwise |
 | `error` | instead of all these, for a file that could not be read |
 
@@ -652,19 +656,26 @@ pdfblood decrypt locked.pdf -o open.pdf                                  # with 
 ```
 
 `encrypt` writes AES-256 as PDF 2.0 has it (revision 6 of the standard security handler), for text, pictures, attachments, titles and metadata alike. The key is made
-of random numbers of the system. Without the password nobody can open the file, pdfblood included: keep it. How large the file is, how many objects it has and which
-kinds of encryption it uses can still be seen.
+of random numbers of the system. Without the password nobody can open the file, pdfblood included: keep it.
+
+**What encryption does not do.** It hides what is in the file and does not protect against changes: whoever can write to the file can damage or swap parts of it without the password, and PDF has no
+seal that would show it. `decrypt` says which pages have data that no longer fits its checksum, with status 6; that finds accidents, not every change made on purpose.
+Without the password these can still be seen: the size of the file, how many objects it has, the width and height of pictures, the kind of attachments
+(such as `text/csv`), some names in the descriptions of streams, the first half of the file's old `/ID`, by which it can be known as made from the same document, and the kind of encryption.
 
 **Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
 rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
 output. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
+When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
 **`--allow`** takes `none`, `all`, or some of `print`, `copy`, `change`, `notes`, `forms` and `pages`. **This is a request to readers and no protection.** Whoever can open the file can
 do everything with it; some programs keep to the request, many do not, and `decrypt` takes it away. Reading aloud is always allowed. `--owner-password-file` names a second
 password for who may change the permissions. Without it there is none: it is random and thrown away.
 
 `decrypt` takes the password of the file, or none for a file that opens without one. It does not guess, and there is no way round a password that is missing: the status is 5. It opens what the reading commands
-open: RC4 and AES, revisions 2 to 6.
+open: RC4 and AES, revisions 2 to 6. Others may read the output only if they may read the input, whatever is usual for new files. Usage rights that were signed for Adobe's Reader do not hold
+for the output, which is said.
 
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. `--json` gives `input`, `output`, `pages`, `bytes_before`,
 `bytes` and `notes`. A file that is encrypted already and needs a password has to be decrypted first:

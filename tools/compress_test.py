@@ -328,8 +328,8 @@ def written(width, height, dot, gap):
 def group_letters():
     """Scans of small letters keep the pixels that these need, whatever is usual for a screen."""
     got = {}
-    # letters of 10, 20 and 50 pixels at 300 an inch, and a picture without any
-    for name, dot in (("small", 2), ("usual", 4), ("large", 10), ("none", 0)):
+    # letters of 10, 25 and 50 pixels at 300 an inch, and a picture without any
+    for name, dot in (("small", 2), ("usual", 5), ("large", 10), ("none", 0)):
         width, height = 1500, 2100
         data = written(width, height, dot, 4) if dot else bytes(min(255, (x // 11 + y // 13) % 160 + 40) for y in range(height) for x in range(width))
         # the grain of a scan
@@ -341,10 +341,26 @@ def group_letters():
         m.write(WORK / f"{name}.pdf")
         d, r = compressed(f"{name}.pdf", "--for", "screen")
         got[name] = streams(d, Subtype="Image")[0]["Width"]
-        d, _ = compressed(f"{name}.pdf", "--max-size", "200KB")
-        got[name + " in 200 KB"] = streams(d, Subtype="Image")[0]["Width"]
     check("the smaller the letters, the more pixels stay", got["small"] == 1500 and 750 < got["usual"] < 1300 and got["large"] == got["none"] == 750, got)
-    check("less when it has to fit", got["small in 200 KB"] < 1500, got)
+    # a size that would take figures below what can be told apart is refused, and the one that is named can be had
+    r = run("compress", "usual.pdf", "-o", "less.pdf", "--max-size", "20KB")
+    least = int((re.search(rb"it still has (\d+)", r.stderr) or [0, 0])[1])
+    check("no size that makes figures look alike", r.returncode == 4 and b"taken for others" in r.stderr and not (WORK / "less.pdf").exists() and least > 20000, r)
+    d, r = compressed("usual.pdf", "--max-size", str(least + 300))
+    check("the smallest that is safe", len(d.bytes) <= least + 300 and streams(d, Subtype="Image")[0]["Width"] == got["usual"], (least, r))
+    # the same page in strips, of which each has few letters
+    data = written(1500, 2100, 5, 40)
+    data = bytes(a + (b & 15) for a, b in zip(data, noise(len(data), 4)))
+    names = "".join(f"/I{k}{{i{k}}}" for k in range(20))
+    m = maker(1)
+    m.add("c0", "<<>>", b"".join(b"q 360 0 0 25.2 0 %.1f cm /I%d Do Q " % (504 - 25.2 * (k + 1), k) for k in range(20)))
+    m.add("p0", "<</Type/Page/Parent{pages}/MediaBox[0 0 360 504]/Contents{c0}/Resources<</XObject<<%s>>>>>>" % names)
+    for k in range(20):
+        m.add(f"i{k}", "<</Type/XObject/Subtype/Image/Width 1500/Height 105/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode>>", zlib.compress(data[157500 * k:157500 * (k + 1)], 1))
+    m.write(WORK / "strips.pdf")
+    d, r = compressed("strips.pdf", "--for", "screen")
+    wide = {s["Width"] for s in streams(d, Subtype="Image")}
+    check("strips are one page", min(wide) > 800, wide)
 
 
 def group_archive():
