@@ -365,6 +365,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     for c in columns {
         add_to(mut open, c)
     }
+    s.halves_under_heads(x, mut hits)
     s.other_halves(x, mut hits)
 }
 
@@ -388,6 +389,105 @@ priv fn PiiSheet.is_name_part(s: PiiSheet, x: PiiLexicon, from: u32, to: u32) ->
         known = known || is_given(w.hash) || is_surname(w.hash) || !x.is_word(w.hash)
     }
     words >= 1 && words <= 3 && known && to - from <= 40
+}
+
+/// Which half of a name a head asks for: 1 the first name, or somebody of the family by the first name, 2 the surname, 0 neither.
+priv fn half_of(phrase: str) -> u8 {
+    if phrase_is_one_of(phrase, "last|family|surname|surnames|last name|last names|family name|family names|apellido|apellidos|lname|legal last name") || phrase.ends_with(" last name") || phrase.ends_with(" surname") {
+        return 2
+    }
+    if phrase_is_one_of(phrase, "first|given|first name|given name|given names|first and middle name|forename|forenames|nombre|nombres|fname|legal first name|spouse|spouse name|head of household") || phrase.ends_with(" first name") || phrase.ends_with(" given name") { 1 } else { 0 }
+}
+
+/// Where a page has a column for the surnames and one for the first names, a row in which one was found has the other as well,
+/// whatever word it is: "BROWN" and "DAY" are surnames there.
+priv fn PiiSheet.halves_under_heads(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    // the heads: which half, and where they stand
+    let heads: Vec<(u8, u32, f32, f32, f32)> = []
+    for l in s.labels {
+        if (l.kind == PII_NAME || l.kind == PII_MINOR) && heads.len() < 40 && l.from < s.t.heads {
+            let half = half_of(x.said(l.phrase))
+            if half > 0 {
+                let run = s.t.runs[s.t.run_at(l.from.to_u64())]
+                add_to(mut heads, (half, l.phrase, s.t.along(l.from.to_u64(), run.way).0, s.t.along(l.to.to_u64() - 1, run.way).1, run.v0))
+            }
+        }
+    }
+    if heads.len() < 2 {
+        return
+    }
+    let named: Map<u64, bool> = Map.new()
+    let n = hits.len()
+    for h in hits {
+        named.insert(s.t.run_at(h.from.to_u64()), true)
+    }
+    for i in 0..n {
+        let h = hits[i]
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.phrase == NO_PHRASE || h.sure < SURE_MEDIUM || h.how & HOW_UNDER == 0 {
+            continue
+        }
+        let half = half_of(x.said(h.phrase))
+        if half == 0 {
+            continue
+        }
+        let c = s.t.runs[s.t.run_at(h.from.to_u64())]
+        let high = c.v1 - c.v0
+        // the head over it, the nearest of the same words
+        let own: Option<u64> = .None
+        for k in 0..heads.len() {
+            let o = heads[k]
+            if o.1 == h.phrase && o.4 < c.v0 && (own is .None || std.f32.abs(o.2 - c.u0) < std.f32.abs(heads[own ?? 0].2 - c.u0)) {
+                own = .Some(k)
+            }
+        }
+        let .Some(over) = own else { continue }
+        for other in heads {
+            if other.0 == half || std.f32.abs(other.4 - heads[over].4) > 3.0 * high {
+                continue
+            }
+            if s.steps < s.t.runs.len() {
+                return
+            }
+            s.steps -= s.t.runs.len()
+            let best: Option<u64> = .None
+            let near = 4.0 * high
+            for k in 0..s.t.runs.len() {
+                let o = s.t.runs[k]
+                if o.way != c.way || std.f32.abs(o.v0 - c.v0) > 0.5 * high || o.from >= s.t.heads {
+                    continue
+                }
+                // under the head, wherever in its column it stands
+                let off = if o.u0 < other.3 && o.u1 > other.2 { 0.1 * std.f32.min(std.f32.abs(o.u0 - other.2), 30.0 * high) / 30.0 } else { std.f32.abs(o.u0 - other.2) }
+                if off < near {
+                    near = off
+                    best = .Some(k)
+                }
+            }
+            if best is .Some(k) {
+                let o = s.t.runs[k]
+                if !named.contains(k) && s.is_words(x, o.from, o.to) {
+                    named.insert(k, true)
+                    add_hit(mut hits, PiiHit { from: o.from, to: s.end_of(o.from, o.to), kind: h.kind, sure: SURE_MEDIUM, how: HOW_UNDER, phrase: other.1 })
+                }
+            }
+        }
+    }
+}
+
+/// Whether a line of a cell is one to five words with capitals, small words of names between them, and no head.
+priv fn PiiSheet.is_words(s: PiiSheet, x: PiiLexicon, from: u32, to: u32) -> bool {
+    let k = s.token_at(from.to_u64())
+    let words: u64 = 0
+    while k < s.tokens.len() && s.tok(k).from < to {
+        let w = s.tok(k)
+        k += 1
+        let small = w.form & TOKEN_CAPITAL == 0
+        if w.form & TOKEN_DIGITS != 0 || s.begins_label(k - 1) || small && !x.has(T_PARTICLE, w.hash) && !(k > 1 && s.t.norm[w.from.to_u64() - 1] == '-') {
+            return false
+        }
+        words += if small { 0 } else { 1 }
+    }
+    words >= 1 && words <= 5 && to - from <= 44
 }
 
 /// The other half of a name in the cell beside it: a surname left of what stands under "First name", where nothing told
