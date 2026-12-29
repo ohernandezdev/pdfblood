@@ -702,14 +702,27 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--dry-run` | says what would go, and writes nothing |
 
 **What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
-a page, also with footnotes, letterheads or a figure between its halves, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
-whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
-Letters that look like others, such as a Cyrillic `а`, count as those, and ideographs in their old, new and simplified forms are one (`高橋` and `髙橋`). In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What only a reader puts together counts as well: the full name of a form field (`Jane.Roe`), the label of a page from its prefix and number, a choice with what is shown for it. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
-`Roe` by themselves. When single words of a removed text still stand somewhere, that is said before all else, with the pages, or with the bookmarks, notes and fields.
+a page, also with footnotes, letterheads or a figure between its halves, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name is found with the surname first too (`Roe, Jane`), and with more or fewer middle names than were given, see below. Words count only
+whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. `12` is not a part of `12.5` or `12A`. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
+Letters that look like others, such as a Cyrillic `а`, count as those, and ideographs in their old, new and simplified forms are one (`高橋` and `髙橋`). In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What only a reader puts together counts as well: the full name of a form field (`Jane.Roe`), the label of a page from its prefix and number, a choice with what is shown for it. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **A surname or a first name alone is not found by `--text`**: `Dear Ms. Roe` needs
+`Roe` as a text of its own. When single words of a removed text still stand somewhere, that is said among the first things, with the pages, or with the bookmarks, notes and fields.
 Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
 
-**Lists of names.** `Roe, Jane`, also with a tab or a semicolon between the parts, is Jane Roe, and both orders are looked for. Titles, degrees and numbers in front are left off (`12. Dr. Jane Roe, MD`), and a number of six figures or more beside a name is looked for by
-itself. A first line such as `Last Name, First Name` is a heading. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said first.
+**Lists of names.** Lists come from other programs, and papers write names in their own ways. Of `ROE, JANE M`, `Roe<tab>Jane<tab>M`, `"Roe, Jane M." <jane@example.org>`, `Dr. Jane M. Roe, MD`, `Jane "Jay" Roe`, `Name: Jane Roe` or `Jane Roe (DOB 03/14/1961)` the program
+takes the first name, the surname and the middle names, and looks for them in every order. Columns can be parted by commas, semicolons, tabs, pipes or blanks, and a first line such as `Last Name, First Name, MI` says what they hold. Titles, degrees, endings such as `Jr.`, counters and what somebody is (`- plaintiff`) are left off, two people on a
+line are two, and a number of six figures or more beside a name, or an address, is looked for by itself. Notes say how many lines were read so, and which have other parts that were not looked for alone. When less than half of a list is found, that is said.
+
+| the list has | the paper has | |
+|---|---|---|
+| `Roe, Jane M` | `Jane Roe`, `Jane M. Roe`, `Jane Mary Roe`, `Roe, Jane` | goes |
+| `Jane Roe` | `Jane M. Roe`, `Roe, Jane Mary`, `Jane (Jay) Roe` | goes |
+| either | `Last name: Roe  First name: Jane`, on one line, on two, in cells beside or below each other, or in two fields of a form that are called so | both go |
+| `Roe, Jane M` | `Jane X. Roe`, `Roe, Jane Xenia` | stays, and is told: status 6 |
+| either | `J. Roe`, `Roe, J`, `Jane and Roe`, both words near each other in any other way | stays, and is told: status 6 |
+| `Jane Roe` | `Adam Roe, Jane Lee` | two other people: stays, and is told: status 6 |
+| either | `jane.roe@example.org`, `Roe_Jane.pdf` | goes, but does not count as the name itself: when that is all that was found, a warning says so |
+
+A letter and a surname can be somebody else, so they are for a person to judge: give `J. Roe` as a text where it is the same one. Names that `--profile` or `--types` find are looked for in the same ways, and so are those of `--from`.
 
 **What was personal once is personal everywhere.** With `--profile` and `--types`, a value that was found in one place, such as a number behind its label, goes from every other place too, where nothing says what it is.
 How many places that were is said. Some values can be innocent elsewhere: a birth date that is also the date of a letter, or a surname that is also a word. These stay, and standard error says how many there are, on which pages, and that
@@ -718,9 +731,14 @@ How many places that were is said. Some values can be innocent elsewhere: a birt
 **What lies under a box.** A black box over a name hides it from the eye and from nothing else. With `--under-boxes` everything goes that lies under something opaque: boxes of any colour and size, other shapes, thick strokes, pictures,
 signs that are blocks (■ █), what hides only together, such as strips side by side, a hatch or a scribble, what is painted through a mask that is all white there, stamps, annotations such as the black square of a viewer, and the places of redactions that were proposed and never carried out. The cover stays as it was drawn, and so does what stands on it. What went is said with page and place, and `covers` in `--json`
 lists it; `--dry-run` shows it before anything is written, since a white box can also be the ground of a new line, and a picture can lie over text that belongs to it. Without the option nothing of this goes, and a warning says where such covers are.
-Of what a cover hides in part, letters go of which it hides half or more (seven tenths where several things do it together), pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a note names the pages. What is half clear, or lies on a layer that is off, or is a hidden
-annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Of other masks, of paint that is seen through letters, and of other mixtures the program cannot tell whether they hide something: when one lies over text or pictures, a warning names the page, and with the option the status is 6. The same
-goes for letters that are hidden in part and stay. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
+Of what a cover hides in part, letters go of which it hides half or more (seven tenths where several things do it together), pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a warning names the pages, and the status is 6. One thing that is half clear, or what lies on a layer that is off, or is a hidden
+annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Of other masks, of paint that is seen through letters, and of other mixtures the program cannot tell whether they hide something: when one lies over text or pictures, a warning names the page, and with the option the status is 6. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
+
+
+**Letters in the colour of their ground.** Whoever chooses black as the colour behind a name in a word processor gets a black bar, and the letters lie on it, not under it. With `--under-boxes` such letters go as well: black on black, white on a white box, a name that was painted once more on top of its box, a field over a black
+bar, and letters under so many half clear layers that nothing is left to see. Colours count as one when their contrast is below 1.25 to 1 (1.08 for letters larger than 24 points), or when both are nearly black. A yellow or light grey marker under black letters hides nothing, and nothing goes. White letters on the bare paper are told with their
+place and stay, with the status 6: `--area` takes them. Without the option a warning names all these places, whatever else was asked for.
+
 Parts of pictures that no page shows go always: what a frame cuts off, and what a mask makes transparent.
 
 **What goes besides**
@@ -751,14 +769,15 @@ So a warning that a width stands in the file can be trusted, and that there is n
 | what stays | what it tells |
 |---|---|
 | marks on scans and over letters drawn as shapes, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
-| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. Standard error names the pages |
+| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. A warning names the place, as an `--area` that takes it out too. The width of a number says nothing, as all of its kind are as wide |
 | a frame, a tag, a picture, a note or a field beside the text, which moves along with the line | at which half of a point it ends, which is one bit at most. Not said |
-| where the lines of a paragraph break | roughly how long the text was: one to three bits. That can rule out most names of a short list. Said in a note |
+| where the lines of a paragraph break | roughly how long the text was. **It adds up**: in one test with 300 names a letter that has the name in one paragraph told 1.1 bits of 8.2, with 12 mentions 3.6 and with 40 mentions 5.6, and then one name in nine could be told from all others. Said in a note |
 | how many marks there are, and what the words around them say | nobody can hide that |
 
 **What it cannot do**
 
-- Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
+- Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look. When something was looked for and a page is a picture without any text, or a scan (four fifths of the page and more) whose
+  text stands in less than a quarter of its rows, the status is 6.
 - Text drawn as shapes, without letters, is not known as text. `--area` removes it. When a text that nobody sees stands over the shapes, as programs put it there, the shapes go with it.
 - Halves of a text that stand near each other in no order in which a page goes on are told, with the status 6, and stay.
 - A page with thousands of things that lie over each other is looked at up to a limit. With `--under-boxes` such a file is refused; without it a warning says that not everything was looked at.
@@ -771,14 +790,24 @@ So a warning that a width stands in the file can be trusted, and that there is n
 - Texts are not looked for in codes that a person has to undo: letters put in the place of others, base 64 beyond the usual, `&nbsp;` or `\u0041` printed on the page.
 - In Khmer and Burmese the signs that hang on letters do not count, as files give them in different ways: a name with other vowels and the same letters goes as well.
 - Initials, nicknames and descriptions of a removed person stay: `JR` in a circle beside the name, "the plaintiff's sister".
-- Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6.
+- Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6, whatever was asked for. Papers that were printed to PostScript and made into a PDF from that are often so on every page: what is left of a letter there is its outline and a number. Then a
+  sentence of its own says that most letters of the page cannot be read. Such a paper has to be printed anew, or its text recognised, before it is redacted.
 - A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
 - The new file has no tags, so screen readers have less to go by.
-- A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0.
-- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. Removing the texts in two runs, one after the other, helps.
+- A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0, unless both words of a name stand near each other.
+- When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. The message says which text it is, by its number or its kind, and where it stands, as an `--area` that lets the file be written.
+- Two people who are named together can lose more than they should: the surname at the end of one line and the first name on the next may be two. Where a list is long and its names are words, look at the marks.
 
-**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why. `--json` gives
-`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` and `notes`. Neither has a value in it.
+**Before you send it**
+
+- Give the surname a line of its own when letters say `Dear Ms. Roe`, and nicknames and `J. Roe` where they are the same person.
+- Redact all copies with the same list. Two copies of one paper from which different things went show together what each of them hides.
+- Redact last: rotate, merge, or drop pages first. Every part that is merged in later brings its own title, attachments and texts, a cover sheet too. After that only compress and encrypt. Do not make pictures small before (`--for screen`): in them a person sees less of what has to go.
+- Call the new file something that does not say the name. A warning comes when it does.
+- Read the errors and warnings, which stand first, and then look at each page.
+
+**Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at: letters that cannot be told, content that could not be read, a page that is only a picture, somebody who may be the person of a list, two halves of a text near each other, and with `--under-boxes` letters that are hidden in part or stand white on the paper; 4 when it was not written. A search that reaches a limit, of work, memory, depth or number, is never taken for a whole one: then nothing is written, or the status is 6. Standard error and `notes` in `--json` say why, errors before warnings and warnings before notes. A file is refused with the kind of text that still stands and its place, never with the text. `--json` gives
+`output`, `bytes`, `pages`, `marks`, `marked_pages`, `types` (how many finds of each kind), `covers` (with `colour`: `ground` for letters in the colour of what lies under them, `paper` for those on the bare paper) and `notes`. Neither has a value in it.
 
 **How it was tested.** In 2,056 redacted files nothing of what was removed could be read again, with nine readers (pdfblood, MuPDF, pypdf, pdfminer, pdfplumber, PDFium, Poppler, Ghostscript, and all objects, names and streams
 unpacked with qpdf's library): 1,500 made documents from three programs with 55,446 invented values, and 556 runs over public test files, many of them odd or damaged, from which words and numbers were removed at random.
