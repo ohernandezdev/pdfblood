@@ -18,6 +18,8 @@ pub struct Parcel {
     bits: u64 = 0
     /// How long the entries about filters are now.
     entries_len: u64 = 0
+    /// More time is taken for less than it saves otherwise.
+    thorough: bool = false
     /// It has to stay readable without filters, as PDF/A wants it of metadata.
     open: bool = false
 }
@@ -60,12 +62,137 @@ pub fn Parcel.pack(p: Parcel) -> Option<Repacked> {
         best = plain.len()
         found = .Some(Repacked { data: plain.clone(), entries: [] })
     }
-    let packed = pack_well(plain, EFFORT_USUAL)
-    if packed.len() + FLATE_ENTRY.len() < best {
-        best = packed.len() + FLATE_ENTRY.len()
-        found = .Some(Repacked { data: packed, entries: std.bytes.of_str(FLATE_ENTRY).view_of().to_vec() })
+    let ways = p.arrangements(plain)
+    let way = shortest_way(ways, plain)
+    let rows: [u8] = if way == 0 { plain.view_of() } else { ways[way - 1].data.view_of() }
+    let entries: str = if way == 0 { FLATE_ENTRY } else { "$FLATE_ENTRY/DecodeParms<</Predictor 15/Colors ${ways[way - 1].colors}/BitsPerComponent ${p.bits}/Columns ${p.width}>>" }
+    let packed = if p.thorough { pack_well(rows, EFFORT_MOST) } else { std.compress.deflate.deflate_zlib_level(rows, 9) }
+    if packed.len() + entries.len() < best {
+        found = .Some(Repacked { data: packed, entries: std.bytes.of_str(entries).view_of().to_vec() })
     }
     found
+}
+
+/// A picture whose rows are written as differences to what is beside or above.
+priv struct RowsAnew {
+    data: Vec<u8>
+    colors: u64
+}
+
+/// The ways to arrange the rows of a picture that can make them shorter (ISO 32000 §7.4.4.4, the filters of PNG): those of the
+/// program that made the file, and for each row the one with the smallest numbers.
+priv fn Parcel.arrangements(p: Parcel, plain: Vec<u8>) -> Vec<RowsAnew> {
+    if p.width == 0 || p.height == 0 || p.bits == 0 || p.bits > 16 || p.width > 1_000_000 || plain.len() % p.height != 0 {
+        return []
+    }
+    let row = plain.len() / p.height
+    let colors: u64 = for n in 1u64..33 {
+        if (p.width * n * p.bits + 7) / 8 == row {
+            break n
+        }
+    } else {
+        0
+    }
+    // the parameters of a filter allow no more than four before PDF 1.3, and nobody needs more
+    if colors == 0 || colors > 4 {
+        return []
+    }
+    let out: Vec<RowsAnew> = []
+    let k = p.steps.len()
+    if k > 0 && p.steps[k - 1].predictor >= 10 && p.steps[k - 1].colors == colors.to_i64() && p.steps[k - 1].bits == p.bits.to_i64() && p.steps[k - 1].columns == p.width.to_i64() {
+        let steps = p.steps.clone()
+        steps[k - 1].predictor = 1
+        let status: u32 = 0
+        let as_it_was = decode_chain(p.raw, steps, MAX_STREAM, mut status)
+        if status & ~DECODE_CHECKED == 0 && as_it_was.len() == p.height * (row + 1) {
+            out.push(RowsAnew { data: as_it_was, colors })
+        }
+    }
+    out.push(RowsAnew { data: filtered_rows(plain, row, (colors * p.bits + 7) / 8), colors })
+    out
+}
+
+/// Each row by the filter that leaves the smallest numbers, which is what PNG advises: it is a good guess, not the best.
+priv fn filtered_rows(d: [u8], row: u64, back: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len() + d.len() / row)
+    let above: Vec<u8> = Vec.filled(row, 0u8)
+    let tries: Vec<Vec<u8>> = []
+    for _ in 0u64..5 {
+        tries.push(Vec.filled(row, 0u8))
+    }
+    let from: u64 = 0
+    while from + row <= d.len() {
+        let line = d[from..from + row]
+        let sums: [u64; 5] = [0u64; 5]
+        for i in 0..row {
+            let v = line[i]
+            let a: u8 = if i >= back { line[i - back] } else { 0 }
+            let b = above[i]
+            let c: u8 = if i >= back { above[i - back] } else { 0 }
+            let made: [u8; 5] = [v, std.u8.wrapping_sub(v, a), std.u8.wrapping_sub(v, b), std.u8.wrapping_sub(v, ((a.to_u32() + b.to_u32()) / 2).to_u8()), std.u8.wrapping_sub(v, nearest_of(a, b, c))]
+            for k in 0u64..5 {
+                tries[k][i] = made[k]
+                sums[k] += (if made[k] < 128 { made[k].to_u64() } else { 256 - made[k].to_u64() })
+            }
+        }
+        let best: u64 = 0
+        for k in 1u64..5 {
+            if sums[k] < sums[best] {
+                best = k
+            }
+        }
+        out.push(best.to_u8())
+        out.push_bytes(tries[best])
+        above.copy_from_slice(0, line, 0, row)
+        from += row
+    }
+    out
+}
+
+/// The one of the three neighbours that is closest to `a + b - c` (PNG §9.4).
+@inline
+priv fn nearest_of(a: u8, b: u8, c: u8) -> u8 {
+    let x = b.to_i32() - c.to_i32()
+    let y = a.to_i32() - c.to_i32()
+    let pa = if x < 0 { -x } else { x }
+    let pb = if y < 0 { -y } else { y }
+    let pc = if x + y < 0 { -x - y } else { x + y }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// What is tried of each arrangement: so much from the beginning, the middle and the end, or all of a smaller one.
+const TRIED_BYTES: u64 = 131_072
+
+/// Which arrangement gets shortest: 0 for the data as it is, else one of `ways`, from 1.
+priv fn shortest_way(ways: Vec<RowsAnew>, plain: Vec<u8>) -> u64 {
+    if ways.len() == 0 {
+        return 0
+    }
+    let best: u64 = 0
+    let least = sampled(plain, plain.len())
+    for k in 0..ways.len() {
+        let n = sampled(ways[k].data, plain.len())
+        if n < least {
+            least = n
+            best = k + 1
+        }
+    }
+    best
+}
+
+/// About how long `d` gets; `whole` is the length of the plain data, for taking the same parts of each.
+priv fn sampled(d: [u8], whole: u64) -> u64 {
+    if whole <= 3 * TRIED_BYTES {
+        return std.compress.deflate.deflate_zlib_level(d, 6).len()
+    }
+    let sum: u64 = 0
+    for k in 0u64..3 {
+        // the same rows, though each has a byte more in front
+        let from = (whole - TRIED_BYTES) / 2 * k * (d.len() / 1024) / (whole / 1024)
+        let to = std.num.min(from + TRIED_BYTES * (d.len() / 1024) / (whole / 1024), d.len())
+        sum += std.compress.deflate.deflate_zlib_level(d[std.num.min(from, to)..to], 6).len()
+    }
+    sum
 }
 
 const FLATE_ENTRY: str = "/Filter/FlateDecode"
