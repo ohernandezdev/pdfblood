@@ -376,6 +376,16 @@ def main():
         for cut in ("overflow:hidden", ""):
             done, got = by_page(f"<div style='display:grid;grid-template-columns:1fr 1fr;{cut}'><div style='min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{words}</div><div style='min-width:0'>{words.replace('q', 'q1')}</div></div>")
             check(f"a grid with min-width 0 {cut}", done.returncode == 0 and {f"q1{i}z" for i in range(40)} <= {w for x in got for w in x}, (got, done.stderr.decode()))
+        # a picture that is at most as wide as its column does not push the others away
+        picture = "<img width=1200 height=300 style='max-width:100%;height:auto' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"300\"/>'>"
+        cards = f"<div>{picture}<p>q1z</p></div><div><p>q2z</p></div><div><p>q3z</p></div>"
+        for name, body in (
+            ("a grid", f"<div style='display:grid;grid-template-columns:repeat(3,1fr);overflow:hidden'>{cards}</div>"),
+            ("a row", f"<style>.f>*{{flex:1}}</style><div class=f style='display:flex;overflow:hidden'>{cards}</div>"),
+            ("a table", f"<div style='overflow:hidden'><table><tr><td>{picture}<td>q1z<td>q2z<td>q3z</table></div>"),
+        ):
+            done, got = by_page(body)
+            check(f"a sized picture in {name}", done.returncode == 0 and sorted(got[0]) == ["q1z", "q2z", "q3z"], (got, done.stderr.decode()))
         # one selector that is not known makes the whole rule for pages invalid
         for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
             done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")

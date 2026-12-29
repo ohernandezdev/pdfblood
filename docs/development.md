@@ -90,6 +90,7 @@ a browser and without fonts, as they set text in squares:
 blood build pdfblood.layoutdump.main -o build/layout_dump
 python3 tools/html_net.py --cases 20000    # random pages: text that is seen without page breaks has to be on some page
 python3 tools/html_layout.py               # every box and word of the cases in tests/html_layout, as Chromium places them
+python3 tools/html_widths.py PLACES.json AHEM.TTF    # 36,400 combinations of content, widths and containers; `--record` first
 python3 tools/html_wpt.py WPT              # reference tests of a checkout of the web-platform tests; needs numpy and Pillow
 blood build pdfblood.layoutprobe.main -o build/layout_probe
 build/layout_probe table 50000             # time and memory of documents made on the spot

@@ -118,7 +118,7 @@ def record(chromium: str, font: str, only: str = "") -> None:
     face = f"@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{ahem})}}"
     result = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=chromium)
+        browser = p.chromium.launch(executable_path=chromium, args=["--disable-gpu"])
         page = browser.new_page(viewport={"width": 800, "height": 600})
         for name, html in cases():
             if only not in name:
