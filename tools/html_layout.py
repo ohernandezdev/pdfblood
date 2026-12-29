@@ -48,6 +48,10 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/high/grid-rows-none-maximum": "a row that is higher than its maximum: the browser adds an empty page at the end",
+    "paged/high/grid-rows-zero-maximum": "a row that is higher than its maximum: the browser adds an empty page at the end",
+    "paged/high/grid-rows-hides-maximum": "a row that is higher than its maximum: the browser adds an empty page at the end",
+    "paged/high/grid-rows-margins-maximum": "a row that is higher than its maximum: the browser adds an empty page at the end",
     "paged/net/pulled-block": "a child pulled up over the end of the page: the browser places it and what follows 10 px, the padding of the box, elsewhere",
     "paged/net/columns-flex-foot": "a row in low columns: the browser leaves the first column empty",
     "paged/net/float-span-rows": "a cell over several rows that is higher than a page: its empty rows go to the next page as a whole, so there is one page more",
@@ -114,7 +118,7 @@ def record(chromium: str, font: str, only: str = "") -> None:
     face = f"@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{ahem})}}"
     result = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=chromium)
+        browser = p.chromium.launch(executable_path=chromium, args=["--disable-gpu"])
         page = browser.new_page(viewport={"width": 800, "height": 600})
         for name, html in cases():
             if only not in name:

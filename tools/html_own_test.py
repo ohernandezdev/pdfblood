@@ -313,6 +313,13 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
+        wide = []
+        for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<p style='font:{look} sans-serif'>{letters.replace(' ', '')}".encode())
+            row = run(args.binary, "words", folder / "o.pdf").stdout.decode().split("\t")
+            wide.append(float(row[3]) - float(row[1]))
+        check("small capitals", abs(wide[0] - wide[1]) < 0.05 and abs(wide[2] - wide[3]) < 0.05, wide)
         # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
         good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
         out = folder / "tagged.pdf"
@@ -364,6 +371,25 @@ def main():
             check(f"margin boxes and {style}", done.returncode == 0 and got[0] == ["q1z", "q2z"], (done.returncode, got, done.stderr.decode()))
         done, got = by_page("<div style='display:block'><table style='display:block'><thead></thead><tr><td><div style='opacity:.5'>q1z</div></table></div>")
         check("rows after an empty head", got[0] == ["q1z"], got)
+        # a column may be narrower than what is in it, and what stands beside it stays
+        words = " ".join(f"q{i}z" for i in range(40))
+        for cut in ("overflow:hidden", ""):
+            done, got = by_page(f"<div style='display:grid;grid-template-columns:1fr 1fr;{cut}'><div style='min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{words}</div><div style='min-width:0'>{words.replace('q', 'q1')}</div></div>")
+            check(f"a grid with min-width 0 {cut}", done.returncode == 0 and {f"q1{i}z" for i in range(40)} <= {w for x in got for w in x}, (got, done.stderr.decode()))
+        # a picture that is at most as wide as its column does not push the others away
+        picture = "<img width=1200 height=300 style='max-width:100%;height:auto' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"300\"/>'>"
+        cards = f"<div>{picture}<p>q1z</p></div><div><p>q2z</p></div><div><p>q3z</p></div>"
+        for name, body in (
+            ("a grid", f"<div style='display:grid;grid-template-columns:repeat(3,1fr);overflow:hidden'>{cards}</div>"),
+            ("a row", f"<style>.f>*{{flex:1}}</style><div class=f style='display:flex;overflow:hidden'>{cards}</div>"),
+            ("a table", f"<div style='overflow:hidden'><table><tr><td>{picture}<td>q1z<td>q2z<td>q3z</table></div>"),
+        ):
+            done, got = by_page(body)
+            check(f"a sized picture in {name}", done.returncode == 0 and sorted(got[0]) == ["q1z", "q2z", "q3z"], (got, done.stderr.decode()))
+        # one selector that is not known makes the whole rule for pages invalid
+        for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
+            done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")
+            check(f"@page {page}", ("not understood" in done.stderr.decode()) == left, done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)

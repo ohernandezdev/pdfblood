@@ -803,16 +803,24 @@ priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut
         }
     }
     let i = head.from
+    let found: Vec<PageRule> = []
+    let valid = true
     while true {
         let end = list_end(css, i, head.to)
         let one = css.trimmed(Span { from: i, to: end })
         let rule = PageRule { decls: whole, boxes: boxes.clone() }
-        let known = true
+        // a name, then words that each follow a colon; nothing at all is every page, but not in a list
+        let known = one.from < one.to || end >= head.to && found.len() == 0
         for k in one.from..one.to {
             let t = css.token(k)
-            if t.kind == .Ident {
+            if t.kind == .Colon {
+                known = known && k + 1 < one.to && css.token(k + 1).kind == .Ident
+            } else if t.kind != .Ident {
+                known = false
+            } else {
                 let pseudo = k > one.from && css.token(k - 1).kind == .Colon
                 if !pseudo {
+                    known = known && k == one.from
                     rule.name = css.exact(t, mut atoms)
                 } else {
                     let bit: u8 = match t.word {
@@ -827,16 +835,21 @@ priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut
                 }
             }
         }
-        if known {
-            r.pages.push(rule.clone())
-        } else {
-            let where_ = r.place(css, one.from)
-            notes.add(.Unsupported, "an @page rule with a selector that is not understood was left out", where_.0, where_.1)
-        }
+        valid = valid && known
+        found.push(rule.clone())
         if end >= head.to {
             break
         }
         i = end + 1
+    }
+    if !valid {
+        // one that is not understood makes the whole list invalid, as in browsers
+        let where_ = r.place(css, head.from)
+        notes.add(.Unsupported, "an @page rule with a selector that is not understood was left out", where_.0, where_.1)
+        return
+    }
+    for x in found {
+        r.pages.push(x.clone())
     }
 }
 

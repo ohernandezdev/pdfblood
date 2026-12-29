@@ -1,9 +1,10 @@
-"""Writes the engine cases E1 to E45 in tests/cases/ (the PDFs are committed): inline images and where
+"""Writes the engine cases E1 to E52 in tests/cases/ (the PDFs are committed): inline images and where
 they end, updated files read by scanning, odd character maps, content that is odd and complete, layers,
 stamps over lines, fields whose appearance is out of date, compressed content that is odd or broken.
 """
 
 import pathlib
+import struct
 import zlib
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "tests" / "cases"
@@ -239,6 +240,30 @@ def main() -> None:
     noted("E44-scrolled", line(740, b"Remarks"), [(b"/Subtype /Widget /FT /Tx /T (n) /Rect [72 640 272 660]", b"0 0 200 20", line(46, b"above", 2) + line(6, b"shown", 2) + line(-34, b"below", 2))])
     # a range of characters whose ends are of different lengths, which are the same numbers
     write("E45-odd-range", line(700, b"abc"), mapped(b"2 beginbfrange <61> <0063> <0058> <62> <62> <0059> endbfrange"))
+    # text typed small and set in capitals: the map has some of its letters as they were typed. A small letter that the map has as
+    # a capital is a small capital, and in a symbolic font the encoding does not say what is drawn
+    typed = mapped(b"4 beginbfchar <4E> <006E> <C7> <00E7> <8A> <0161> <78> <0058> endbfchar")
+    words = line(700, b"NA\xc7\xc3O \x8aN Net x")
+    write("E46-set-in-capitals", words, typed)
+    symbolic = typed[5].replace(b"/ToUnicode", b"/FontDescriptor 7 0 R /ToUnicode")
+    write("E47-capitals-symbolic", words, typed | {5: symbolic, 7: b"<< /Type /FontDescriptor /FontName /Arial /Flags 4 >>"})
+    # codes given out in the order of the text: one of them stands for its own letter by chance, and the others say that the encoding does not fit
+    write("E48-codes-in-order", line(700, b"ABCDEFG"), mapped(b"7 beginbfchar <41> <0078> <42> <0062> <43> <0072> <44> <006F> <45> <006B> <46> <0065> <47> <006E> endbfchar"))
+    # the names of the glyphs of a Type 3 font are labels
+    small = mapped(b"2 beginbfchar <41> <0061> <42> <0062> endbfchar")
+    label = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /FirstChar 65 /LastChar 66 /Widths [600 600] /Encoding << /Differences [65 /A /B] >> /CharProcs << /A 7 0 R /B 7 0 R >> /Resources << >> /ToUnicode 6 0 R >>"
+    write("E49-type3-labels", line(700, b"ABBA"), small | {5: label, 7: stream(b"600 0 d0 0 0 500 500 re f")})
+    # without a base encoding only the codes in /Differences have names; the others are the program's own
+    part = b"<< /Type /Font /Subtype /Type1 /BaseFont /Own /Encoding << /Differences [66 /B] >> /ToUnicode 6 0 R >>"
+    write("E50-no-base-encoding", line(700, b"ABBA"), small | {5: part})
+    # a TrueType program whose only table is by code is not asked for names; one by Unicode is
+    codes = struct.pack(">HHH", 0, 262, 0) + bytes(65) + b"\1\2" + bytes(189)
+    segments = struct.pack(">HHHHHHH", 4, 32, 0, 4, 4, 1, 0) + struct.pack(">HHHHHHHHH", 66, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0)
+    for name, platform, encoding, table in (("E51-glyphs-by-code", 1, 0, codes), ("E52-glyphs-by-name", 3, 1, segments)):
+        cmap = struct.pack(">HHHHI", 0, 1, platform, encoding, 12) + table
+        program = struct.pack(">IHHHH4sIII", 0x10000, 1, 16, 0, 0, b"cmap", 0, 28, len(cmap)) + cmap
+        font = small[5].replace(b"/ToUnicode", b"/FontDescriptor 7 0 R /ToUnicode")
+        write(name, line(700, b"ABBA"), small | {5: font, 7: b"<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontFile2 8 0 R >>", 8: stream(program, b"/Length1 %d" % len(program))})
 
 
 if __name__ == "__main__":
