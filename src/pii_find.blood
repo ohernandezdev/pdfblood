@@ -133,7 +133,6 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     for l in labels {
         vins = vins || l.kind == PII_VIN
     }
-    let stock = !vins && says_one_of(tokens, "asset assets equipment inventory serial barcode laptop workstation stock warehouse")
     let insured = says_one_of(tokens, "ppo hmo epo copay copayment deductible subscriber subscr dependents rxbin payor enrollee coinsurance")
     let says_insurance = says_one_of(tokens, "insurance")
     let travels = says_one_of(tokens, "docs apis passport passeport pasaporte ppt ppn nationality citizenship visa embarkation")
@@ -178,10 +177,6 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         // the certificate of an insured person
         if (insured && l.kind == PII_LICENSE && x.said(l.phrase).starts_with("cert") || (insured || subjects.1 && says_insurance) && l.kind == LABEL_OTHER && phrase_is_one_of(x.said(l.phrase), "contract no|carrier id|carrier id no|benefit id|benefits id|card id|card id no")) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: LABEL_STRONG, phrase: l.phrase }
-        }
-        // a tag is that of an item where the page speaks of equipment
-        if l.kind == PII_PLATE && x.said(l.phrase) == "tag no" && stock {
-            labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_STRONG, phrase: l.phrase }
         }
         // the document of a traveler, and the license of a driver
         let text: str = x.said(l.phrase)
@@ -836,6 +831,10 @@ priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabe
             return .None
         }
         let end = s.with_state(x, t.plate(at))
+        // "RU0317766" and "00060427" are the tags of things: a plate has seven letters and figures at most
+        if end > 0 && x.said(l.phrase) == "tag no" && t.packed(at, t.plate(at)).len() > 7 {
+            return .None
+        }
         return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
     }
     if kind == PII_IBAN {

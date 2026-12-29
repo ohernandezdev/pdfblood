@@ -532,6 +532,8 @@ take that person's place: it misses things, and takes some for what they are not
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
   `"repeats": true`.
 - A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
+- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), and
+  records whose fields have fixed places and touch.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
