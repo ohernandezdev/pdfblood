@@ -2,7 +2,7 @@
 
 `npm install pdfblood` gives the command `pdfblood` and a library with types, for Node.js 18 or later, Bun and Deno. It works with `import` and
 `require`, and has no dependencies. In browsers, Cloudflare Workers and other edge runtimes the same import gives the same functions
-[as WebAssembly](#in-browsers-and-on-the-edge).
+[as WebAssembly](#in-browsers-and-on-the-edge). The types need TypeScript 5.0 or later; `await using` came with 5.2.
 
 ```ts
 import { open } from 'pdfblood'
@@ -75,10 +75,16 @@ await pdf.close()
 All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarning` too. Call `close()` when you are done, or write
 `await using pdf = await open(...)`. A program that forgets it ends all the same.
 
+- `open` copies the bytes that it is given, so the memory is yours again at once. The other functions read them where they are: leave them as they are
+  until the call is over.
+- A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
+- A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
+
 ## Pages
 
-A page is only a number until something is asked of it. `for await` goes through a file of any length with one run of the program,
-holds one page at a time, and leaves nothing running when you `break`, `return` or throw.
+A page is only a number until something is asked of it. `for await` goes through a file of any length in order, with one run of the program for each kind
+of result, or a few when [others wait](#on-a-server). It reads some 256 KB of results ahead of you and not more, and leaves nothing running when you
+`break`, `return` or throw.
 
 ```ts
 import { open } from 'pdfblood'
@@ -105,7 +111,7 @@ Summary by Received Date
 ```
 
 `pdf.pages` is an array of all pages, and `Promise.all(pdf.pages.map((page) => page.extractText()))` works: that takes one or two runs of the program.
-`crop` takes `[x0, top, x1, bottom]`, in points from the top left corner.
+`crop` takes `[x0, top, x1, bottom]`, in points from the top left corner. One that is not inside the page is refused when text or tables are asked of it.
 
 ## Text, tables and Markdown
 
@@ -115,7 +121,7 @@ Summary by Received Date
 | `extractWords()`, `extractChars()` | with their boxes: `{ text, x0, x1, top, bottom }` |
 | `extractTables()` | each a list of rows, each a list of cells; a cell is a string, or `null` where there is none, as under a heading over several columns |
 | `extractTable()` | the largest table, or `null` |
-| `continuesPage()` | the page before, when the first table goes on from there; nothing is joined for you |
+| `continuesPage()` | the page before, when the first table goes on from there; nothing is joined for you. An error when the tables of the page cannot be read, and a warning when those of the page before cannot |
 | `extractMarkdown()` | headings, paragraphs, lists, tables and links to the web; `pdf.extractMarkdown()` gives the whole file |
 | `links()` | where its links and buttons lead, see [links](#links) |
 
@@ -246,8 +252,8 @@ png 1520 2239 on page 3 true
 | `split(source)` | one PDF for each page; `every: 4`, `ranges: ['1-3', [4, 9]]` or `bookmarks: true` for other parts |
 | `extractImages(source)` | `pages`, `minSize: 100` or `[200, 50]` |
 
-`split` and `extractImages` take a `directory` instead of `output`, and give a list with the `path` of each file, or its `data`. What is left out
-of a new file, such as links to pages that are not in it, is said to `onWarning`.
+`split` and `extractImages` take a `directory` instead of `output`, and give a list with the `path` of each file, or its `data`. When a `signal` ends them, the files that
+were complete by then stay in the directory; an `output` is there whole or not at all. What is left out of a new file, such as links to pages that are not in it, is said to `onWarning`.
 
 ## Forms
 
@@ -467,11 +473,14 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `OutputExistsError` | there is a file already where the output is to go |
 | `PartialError` | something is missing, and you asked for `strict` |
 
-All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`, and a signal gives its reason.
+All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`; one that goes away after `open` is `io_error`.
+
+A call gives its whole result or an error, never a part as if that were all. After a signal the error is the reason of the signal, and after `close()` one with the
+code `closed`, also when the result was nearly there.
 
 What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
-(`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`. With `strict: true`
-something missing is an error. Then too a file named by `output` is there.
+(`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
+page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there.
 
 ```ts
 import { fromHtml, open, PdfbloodError } from 'pdfblood'
@@ -559,10 +568,16 @@ app.get('/invoices/:id', async (request, response) => {
 })
 ```
 
-**Many at once.** Ask for as much as you like: as many programs work at the same time as there are processors, and the other calls wait for their
-turn. `setConcurrency(2)` changes that. A program takes about 10 MB for a common file, and up to 2 GB for a very bad one unless `maxMemory` says less, so the
-memory to plan for is `maxMemory` times that number. In a container that may use one processor of a large computer, set the number yourself. For files from strangers, give each
-call a `signal` with a time limit, limit the size of the upload, and do not let a queue grow without end.
+**Many at once.** Ask for as much as you like. At most as many programs run at the same time as there are processors, or 2 when there is one; the other calls wait
+for their turn, and a `signal` ends the wait too. `setConcurrency(2)` changes the number. The memory to plan for is `maxMemory` times that number, and what your own process
+holds: the files that you give as bytes, the results, and up to 256 KB for each kind of result in a loop. A program takes about 10 MB for a common file, and up to 2 GB for
+a very bad one unless `maxMemory` says less.
+
+In a `for await` loop the program is at work while you are. Of most files it has read everything within milliseconds and is gone. In a long file it waits for you; when
+others wait for its place, it ends 20 ms after your last request, and starts again when you go on. So loops may take as long as they like, and may wait for one another.
+
+In a container that may use one processor of a large computer, set the number yourself. For files from strangers, give each call a `signal` with a time limit, limit the
+size of the upload, and do not let a queue grow without end.
 
 A folder of files, two at a time:
 
@@ -629,6 +644,8 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 
 **Electron.** In the main process. Programs cannot be started from inside the `app.asar`: with electron-builder, set `asarUnpack: '**/pdfblood-*/**'`.
 
+**Jest** with `testEnvironment: 'jsdom'` takes the files for browsers, which it cannot load. Add `testEnvironmentOptions: { customExportConditions: ['node'] }`.
+
 **Bun** works as Node.js does. **Deno** too, with `import { open } from 'npm:pdfblood'` and the permissions
 `--allow-run --allow-read --allow-env`, and `--allow-write` where a [temporary folder](#how-it-works) is needed.
 
@@ -642,7 +659,7 @@ cp node_modules/pdfblood-linux-x64/pdfblood dist/
 ## In browsers and on the edge
 
 `import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.2 MB, 2.8 MB with gzip. Bundlers choose it by the
-conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno.
+conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
 
 **Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
 
@@ -698,13 +715,14 @@ process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 
 HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
 start took 30 to 80 ms for an invoice from HTML and 15 to 30 ms for the tables of a page, and later ones 4 to 9 ms and 1 to 3 ms.
 
-The import takes 6 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
+The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
 
 ## How it works
 
 The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
 stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe. Only `merge` with several of
-them, `fillForm` with bytes, and `split` and `extractImages` without a `directory` use a private folder for temporary files, which is gone when they
-return. When your process ends, the programs end too. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
+them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
+when they return, and when your process ends by `process.exit` or an error. When it is killed, or a worker thread is terminated, in the middle of such a call, a folder
+`pdfblood-...` stays among the temporary files of the system. The programs end with your process in every case. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
 
 `findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.
