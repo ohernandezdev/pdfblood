@@ -54,6 +54,9 @@ pub fn read_waves(d: [u8]) -> Option<Waves> {
         }
         let body: [u8] = d[at + 2..at + length]
         at += length
+        if !is_sound(marker, body) {
+            return .None
+        }
         match marker {
             0xdb => {
                 // a table that changes between two scans would be another one for each
@@ -124,7 +127,81 @@ pub fn read_waves(d: [u8]) -> Option<Waves> {
             }
         }
     }
+    for c in w.j.parts {
+        // steps of nothing: the table never came
+        if w.j.tables[c.table][0] == 0 {
+            return .None
+        }
+    }
     if w.stores.len() == 0 { .None } else { .Some(w) }
+}
+
+/// Whether a segment is what the standard allows: the readers of jpeg.blood make something of any bytes, and others something else.
+priv fn is_sound(marker: u8, body: [u8]) -> bool {
+    if marker == 0xdb {
+        let at: u64 = 0
+        while at < body.len() {
+            if body[at] >> 4 > 1 || body[at] & 15 > 3 {
+                return false
+            }
+            at += if body[at] >> 4 == 1 { 129 } else { 65 }
+        }
+        return at == body.len()
+    }
+    if marker == 0xc4 {
+        let at: u64 = 0
+        while at + 17 <= body.len() {
+            if body[at] >> 4 > 1 || body[at] & 15 > 3 {
+                return false
+            }
+            let symbols: u64 = 0
+            let room: u64 = 65536
+            for k in 0u64..16 {
+                let n = body[at + 1 + k].to_u64()
+                symbols += n
+                let takes = n * (32768u64 >> k.to_u32())
+                if takes > room {
+                    return false
+                }
+                room -= takes
+            }
+            if at + 17 + symbols > body.len() {
+                return false
+            }
+            if body[at] >> 4 == 0 {
+                for v in body[at + 17..at + 17 + symbols] {
+                    if v > 15 {
+                        return false
+                    }
+                }
+            }
+            at += 17 + symbols
+        }
+        return at == body.len()
+    }
+    if marker >= 0xc0 && marker <= 0xc2 {
+        if body.len() < 9 || body.len() != 6 + 3 * body[5].to_u64() {
+            return false
+        }
+        for k in 0..body[5].to_u64() {
+            if body[8 + 3 * k] > 3 {
+                return false
+            }
+            for i in 0..k {
+                if body[6 + 3 * i] == body[6 + 3 * k] {
+                    return false
+                }
+            }
+        }
+    }
+    if marker == 0xda && body.len() > 0 {
+        for k in 0..std.num.min(body[0].to_u64(), (body.len() - 1) / 2) {
+            if body[2 + 2 * k] & 0xcc != 0 {
+                return false
+            }
+        }
+    }
+    true
 }
 
 /// Reads one scan from `from`; where it ends, or 0 when something is wrong with it.
@@ -171,14 +248,17 @@ priv fn Waves.read_scan(mut w: Waves, d: [u8], from: u64, head: [u8], mut missin
     let down = if single { w.j.parts[used[0]].down } else { (w.j.height + 8 * w.j.unit_v - 1) / (8 * w.j.unit_v) }
     let skip: u64 = 0
     let left = w.j.interval
+    let marks: u64 = 0
     let good = true
     for uy in 0..down {
         for ux in 0..across {
             if w.j.interval > 0 {
                 if left == 0 {
-                    if skip > 0 || !at_marker(r, d) || !next_interval(mut r, d) {
+                    // the marks are counted from 0 to 7, over and over; a wrong one sends readers to different places
+                    if skip > 0 || !at_marker(r, d) || r.at + 1 >= d.len() || d[r.at + 1] != 0xd0 + (marks % 8).to_u8() || !next_interval(mut r, d) {
                         return 0
                     }
+                    marks += 1
                     for k in used {
                         w.j.parts[k].last = 0
                     }
@@ -196,10 +276,14 @@ priv fn Waves.read_scan(mut w: Waves, d: [u8], from: u64, head: [u8], mut missin
                         let at = ((uy * bv + by) * c.stored_across + ux * bh + bx) * 64
                         if !progressive {
                             good = good && w.read_whole(mut r, d, k, at)
-                        } else if high != 0 {
-                            refine_pass(mut r, d, w.j.ac[c.ac], first, end, low.to_u32(), mut skip, mut w.stores[k], at)
                         } else {
-                            w.j.read_pass(mut r, d, k, first, end, low.to_u32(), mut skip, true, mut w.stores[k], at)
+                            // the readers of images_jpeg.blood go on whatever comes; here nothing may be wrong
+                            good = good && (first == 0 || skip > 0 || is_code(r, d, w.j.ac[c.ac])) && (first > 0 || high != 0 || is_code(r, d, w.j.dc[c.dc]))
+                            if high != 0 {
+                                refine_pass(mut r, d, w.j.ac[c.ac], first, end, low.to_u32(), mut skip, mut w.stores[k], at)
+                            } else {
+                                w.j.read_pass(mut r, d, k, first, end, low.to_u32(), mut skip, true, mut w.stores[k], at)
+                            }
                         }
                     }
                 }
@@ -210,6 +294,14 @@ priv fn Waves.read_scan(mut w: Waves, d: [u8], from: u64, head: [u8], mut missin
         }
     }
     if skip > 0 || !at_marker(r, d) { 0 } else { r.at }
+}
+
+/// Whether what comes next is the code of a symbol.
+priv fn is_code(from: BitReader, d: [u8], codes: Codes) -> bool {
+    let r = from
+    let good = true
+    let _ = strict_symbol(mut r, d, codes, mut good)
+    good
 }
 
 /// Whether the reader has taken all bits before a marker, but for those that fill up the last byte: anything else means that it

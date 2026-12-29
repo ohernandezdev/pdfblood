@@ -70,6 +70,54 @@ pub fn Parcel.cost(p: Parcel) -> u64 {
     }
 }
 
+/// Whether data that is written as text (ISO 32000-2 §7.4.2 and §7.4.3) is so to the letter. There is no checksum in it, and readers
+/// take what is wrong in different ways.
+priv fn Parcel.is_sound_text(p: Parcel) -> bool {
+    let d: [u8] = p.raw.view_of()
+    for k in 0..p.steps.len() {
+        let filter = p.steps[k].filter
+        if filter != FILTER_ASCII85 && filter != FILTER_ASCIIHEX {
+            continue
+        }
+        if k > 0 {
+            return false
+        }
+        let last: u8 = if filter == FILTER_ASCII85 { '~' } else { '>' }
+        let end = std.bytes.find_byte(d, 0, d.len(), last)
+        // of a group of five: how many are there, and what they come to
+        let n: u64 = 0
+        let sum: u64 = 0
+        for c in d[0..end] {
+            if is_space(c) {
+                continue
+            }
+            if filter == FILTER_ASCIIHEX {
+                if !is_digit(c) && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F') {
+                    return false
+                }
+            } else if c == 'z' && n == 0 {
+                continue
+            } else if c < '!' || c > 'u' {
+                return false
+            } else {
+                sum = sum * 85 + (c - '!').to_u64()
+                n += 1
+                if n == 5 {
+                    if sum > 0xffff_ffff {
+                        return false
+                    }
+                    n = 0
+                    sum = 0
+                }
+            }
+        }
+        if n == 1 || end >= d.len() {
+            return false
+        }
+    }
+    true
+}
+
 /// Looks for a shorter way to pack it.
 pub fn Parcel.pack(p: Parcel) -> Packing {
     let status: u32 = 0
@@ -77,7 +125,7 @@ pub fn Parcel.pack(p: Parcel) -> Packing {
     let plain: Vec<u8> = if coded == 0 { p.raw.clone() } else { decode_chain(p.raw, p.steps.view_of()[0..coded], MAX_STREAM, mut status) }
     let work = plain.len() + (if p.codec == STAYS_JPEG { p.width * p.height } else { 0 })
     // what is damaged stays as it is: a reader may make more of it than we do
-    if status & ~DECODE_CHECKED != 0 || p.open {
+    if status & ~DECODE_CHECKED != 0 || p.open || !p.is_sound_text() {
         return Packing { better: .None, work, damaged: status & DECODE_DAMAGED != 0 }
     }
     let best = p.raw.len() + p.entries_len
