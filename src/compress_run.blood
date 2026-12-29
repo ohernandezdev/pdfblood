@@ -43,14 +43,22 @@ priv fn Graph.parcel(mut g: Graph, mut doc: Document, i: u64, archival: bool) ->
     let p = Parcel { item: i.to_u32(), raw, steps, codec: codec_of(mut doc, h, steps) }
     p.entries_len = g.items[i].to - g.items[i].filters_from
     p.open = archival && doc.objs.is_name(doc.get(h, "Type"), "Metadata")
-    if p.codec != STAYS_NONE && p.steps.len() > 1 {
+    if p.codec == STAYS_JPEG || (p.codec != STAYS_NONE && p.steps.len() > 1) {
         // its parameters can hold references, which only the text of the item has: a codec with some stays as it is
         let parms = doc.get(h, "DecodeParms")
-        if doc.objs.kind(parms) == .Array && !doc.objs.is_null(doc.item(parms, p.steps.len() - 1)) {
+        if doc.objs.kind(parms) == .Array {
+            parms = doc.item(parms, p.steps.len() - 1)
+        }
+        let last = if doc.objs.kind(filter) == .Array { doc.item(filter, p.steps.len() - 1) } else { filter }
+        put(mut p.codec_entries, "/Filter")
+        put_name(mut p.codec_entries, doc.objs.bytes(last))
+        if p.codec == STAYS_JPEG && doc.get_int(parms, "ColorTransform") is .Some(way) {
+            put(mut p.codec_entries, "/DecodeParms<</ColorTransform")
+            put_int(mut p.codec_entries, way)
+            put(mut p.codec_entries, ">>")
+        } else if doc.objs.dict_of(parms) != 0 && p.codec != STAYS_JPEG {
             return .None
         }
-        put(mut p.codec_entries, "/Filter")
-        put_name(mut p.codec_entries, doc.objs.bytes(doc.item(filter, p.steps.len() - 1)))
     }
     if g.items[i].kind == KIND_PICTURE {
         p.width = (doc.get_int(h, "Width") ?? 0).to_u64()
