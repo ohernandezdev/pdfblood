@@ -43,6 +43,8 @@ priv struct CoverMap {
     scale: f64
     wide: u64
     high: u64
+    /// The page; nothing outside of the map is covered.
+    paper: Box4
     /// When a dot was covered last, from 1; 0 for never.
     last: Vec<u32>
 }
@@ -225,20 +227,23 @@ priv fn CoverMap.draw(mut m: CoverMap, p: MapPart, mut work: CoverWork) {
 }
 
 /// The share of a box that was covered after a time.
-priv fn CoverMap.share(m: CoverMap, b: Box4, time: u32) -> f64 {
+priv fn CoverMap.share(m: CoverMap, given: Box4, time: u32) -> f64 {
+    let b = common_box(given, m.paper)
+    if b.x1 <= b.x0 || b.y1 <= b.y0 {
+        return 0.0
+    }
     let a = std.f64.clamp(std.f64.floor((b.x0 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
     let c = std.f64.clamp(std.f64.ceil((b.x1 - m.x0) * m.scale), 0.0, m.wide.to_f64()).to_u64()
     let d = std.f64.clamp(std.f64.floor((b.y0 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
     let e = std.f64.clamp(std.f64.ceil((b.y1 - m.y0) * m.scale), 0.0, m.high.to_f64()).to_u64()
     let n: u64 = 0
-    let all: u64 = 0
+    let all = (std.f64.ceil((b.x1 - m.x0) * m.scale) - std.f64.floor((b.x0 - m.x0) * m.scale)) * (std.f64.ceil((b.y1 - m.y0) * m.scale) - std.f64.floor((b.y0 - m.y0) * m.scale))
     for y in d..std.num.max(d, e) {
         for x in a..std.num.max(a, c) {
-            all += 1
             n += if m.last[y * m.wide + x] > time + 1 { 1 } else { 0 }
         }
     }
-    if all == 0 { 0.0 } else { n.to_f64() / all.to_f64() }
+    if all < 1.0 { 0.0 } else { n.to_f64() / all }
 }
 
 /// The parts of a box that were covered after a time and in which a square of so many dots fits, as boxes on the page: thin lines hide no text of a picture.
@@ -340,15 +345,28 @@ pub fn Redactor.map_covers(mut r: Redactor, g: PageGeometry) {
     if r.map.strips.len() == 0 || r.map.strips.len() == 1 && !special || r.covering.cut {
         return
     }
-    let w = std.f64.max(g.box.x1 - g.box.x0, 1.0)
-    let h = std.f64.max(g.box.y1 - g.box.y0, 1.0)
+    // as large as what lies over something, and no larger
+    let around: Option<Box4> = .None
+    for p in r.map.strips {
+        let own = g.box
+        for d in p.parts {
+            own = if box_of_path(d) is .Some(b) { common_box(own, b) } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+        }
+        if own.x1 > own.x0 && own.y1 > own.y0 {
+            around = .Some(if around is .Some(b) { union_of(b, own) } else { own })
+        }
+    }
+    let .Some(all) = around else { return }
+    all = grown_box(all, 1.0)
+    let w = std.f64.max(all.x1 - all.x0, 1.0)
+    let h = std.f64.max(all.y1 - all.y0, 1.0)
     let scale = std.f64.min(MAP_DOTS, std.f64.sqrt(MOST_DOTS / (w * h)))
     let wide = std.f64.ceil(w * scale).to_u64() + 1
     let high = std.f64.ceil(h * scale).to_u64() + 1
     if !r.covering.take(wide * high / 2) {
         return
     }
-    let m = CoverMap { x0: g.box.x0, y0: g.box.y0, scale, wide, high, last: Vec.filled(wide * high, 0u32) }
+    let m = CoverMap { x0: all.x0, y0: all.y0, scale, wide, high, paper: g.box, last: Vec.filled(wide * high, 0u32) }
     for p in r.map.strips {
         m.draw(p, mut r.covering)
     }

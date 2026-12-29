@@ -764,6 +764,29 @@ pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
 pub struct PageOrders {
     /// Characters, with `NEXT_PIECE` where the reading starts anew.
     lists: Vec<Vec<u32>> = []
+    /// The letters of each, once they are read.
+    letters: Vec<Letters> = []
+}
+
+/// Reads the letters of all the orders, for more than one search in them.
+@inline(never)
+pub fn PageOrders.read(mut o: PageOrders, page: PageContent) {
+    o.letters.clear()
+    for list in o.lists {
+        let l = Letters {}
+        order_letters(page, list, mut l)
+        o.letters.push(l)
+    }
+}
+
+/// The letters of one of them.
+@inline(never)
+priv fn PageOrders.letters_of(o: PageOrders, page: PageContent, which: u64, mut l: Letters) {
+    if which < o.letters.len() && !l.alike {
+        l = o.letters[which].clone()
+    } else {
+        order_letters(page, o.lists[which], mut l)
+    }
 }
 
 const NEXT_PIECE: u32 = 0xffffffff
@@ -774,6 +797,7 @@ const MARK_PIECE: u32 = 0xfffffffe
 /// those beside it can read like it.
 @inline(never)
 pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>) {
+    o.letters.clear()
     if marks.len() == 0 {
         return
     }
@@ -1390,7 +1414,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
     let parted: Vec<(Vec<u32>, u32)> = []
     for which in 0u64..orders.lists.len() + 1 {
         if which < orders.lists.len() {
-            order_letters(page, orders.lists[which], mut l)
+            orders.letters_of(page, which, mut l)
         } else {
             // across the page once more, without what is drawn a second time
             single = without_copies(page, orders.lists[1], mut copies)
@@ -1448,7 +1472,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
     }
     // what a cell cut off
     if cuts && orders.lists.len() > 1 {
-        order_letters(page, orders.lists[1], mut l)
+        orders.letters_of(page, 1, mut l)
         w.each_cut(page, orders.lists[1], l) { from, to, text, most =>
             // of a surname before a first name both stand in one cell
             let good = most && (!w.texts[text].turned || is_on_one_line(page, orders.lists[1].view_of()[l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1]))
@@ -1462,7 +1486,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
         }
         // as it was drawn too: a text that is too wide for its cell lies over the next one
         for which in 0u64..2 {
-            order_letters(page, orders.lists[which], mut l)
+            orders.letters_of(page, which, mut l)
             w.each_piece(page, orders.lists[which], l) { from, to, text, most =>
                 for k in l.owners[from].to_u64()..(if most { l.owners[to - 1].to_u64() + 1 } else { 0 }) {
                     if orders.lists[which][k] < MARK_PIECE && out[orders.lists[which][k].to_u64()] == 0 {
@@ -1490,7 +1514,7 @@ pub fn Wanted.on_part(w: Wanted, page: PageContent, orders: PageOrders, cuts: bo
     let list = std.num.min(orders.lists.len(), 2)
     for which in 0..(if w.addresses.len() > 0 { list } else { 0 }) {
         let order = orders.lists[which]
-        order_letters(page, order, mut l)
+        orders.letters_of(page, which, mut l)
         w.addresses[0].each(l) { from, to, text =>
             let a = l.owners[from].to_u64()
             let b = l.owners[to - 1].to_u64() + 1
@@ -1537,7 +1561,7 @@ pub fn Wanted.short_cuts(w: Wanted, page: PageContent, orders: PageOrders) -> u6
     let n: u64 = 0
     if orders.lists.len() > 1 && page.chars.len() > 0 {
         let l = Letters {}
-        order_letters(page, orders.lists[1], mut l)
+        orders.letters_of(page, 1, mut l)
         w.each_cut(page, orders.lists[1], l) { _from, _to, text, most => n += if most || w.texts[text].turned { 0 } else { 1 } }
         w.each_piece(page, orders.lists[1], l) { _from, _to, _text, most => n += if most { 0 } else { 1 } }
     }
