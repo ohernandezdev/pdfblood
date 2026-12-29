@@ -291,7 +291,7 @@ pub fn is_about_people(hits: Vec<PiiHit>) -> bool {
 }
 
 /// Says what on a page about persons no rule took. With `carried` the page is about people, and all of it comes back as guesses.
-pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, ids: Vec<IdColumn>, page: u64, least: u8, sure: bool, carried: Option<Carried>, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) -> Vec<PiiHit> {
+pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit>, ids: Vec<IdColumn>, page: u64, least: u8, sure: bool, people: bool, carried: Carried, mut known: Vec<KnownColumn>, mut seen: Map<u64, bool>, mut out: Vec<LookPlace>) -> Vec<PiiHit> {
     let look = LookPlace { page }
     for h in hits {
         look.guesses += if h.sure < least { 1 } else { 0 }
@@ -302,9 +302,8 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
     let nothing: Vec<u32> = []
     let cases: Vec<u8> = []
     let named: Vec<u32> = []
-    let signs = if carried is .Some(_) { p.signs_of_persons(x, hits) } else { 0 }
+    let signs = if people { p.signs_of_persons(x, hits) } else { 0 }
     if p.sheets.len() > 1 {
-        let people = carried is .Some(_)
         if people {
             // these are listed too, and said to be something else
             let before = known.clone()
@@ -315,16 +314,17 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
                 p.sheets[1].mark_others(x, OTHERS_CASES, mut cases, mut named, mut columns)
             }
             p.sheets[1].mark_others(x, OTHERS_NAMED, mut others, mut said, mut known)
-            p.sheets[1].mark_others(x, OTHERS_PLAIN, mut taken, mut nothing, mut before)
+            // and so are the numbers of things, after all others
+            p.sheets[1].mark_others(x, OTHERS_PLAIN, mut others, mut said, mut before)
         } else {
             p.sheets[1].mark_others(x, OTHERS_ALL, mut taken, mut nothing, mut known)
         }
     }
     let s: PiiSheet = p.sheets[0]
-    if carried is .Some(c) {
+    if people {
         let open: Vec<PiiHit> = if named.len() > 0 { s.journeys(x, named, mut taken) } else { [] }
         let first = open.len()
-        for h in p.open_values(x, c, signs & 91 != 0, mut taken) {
+        for h in p.open_values(x, carried, signs & 91 != 0, signs & SIGNS_OF_PATIENTS != 0, mut taken) {
             add_to(mut open, h)
         }
         for i in first..open.len() {
@@ -340,7 +340,7 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
             open[i].phrase = said[open[i].from.to_u64()]
         }
         for h in open {
-            if h.sure > SURE_LOW {
+            if h.sure > SURE_LOW || h.other && h.phrase != NO_PHRASE && phrase_is_one_of(x.said(h.phrase), PLAIN_PHRASES) {
                 continue
             }
             look.dates += if h.kind == PII_DATE { 1 } else { 0 }

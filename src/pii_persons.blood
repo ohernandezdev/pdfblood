@@ -91,7 +91,7 @@ const SERVICE_WORDS: str = "seniority hire hired rehire hiring anniversary tenur
 
 /// Birth dates that no label tells: "ROE, JANE 03/14/1962" in line after line, years apart and mostly those of grown people, or of
 /// children where a label says so; and a day long past right beside a Social Security number.
-pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) -> bool {
+pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>, mut doubted: Vec<PiiHit>) -> bool {
     let s: PiiSheet = p.sheets[0]
     if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
         return false
@@ -171,19 +171,44 @@ pub fn PiiPage.births_after_names(p: PiiPage, x: PiiLexicon, years: PiiYears, mu
         first = std.num.min(first, year)
         last = std.num.max(last, year)
     }
+    let service = false
     // the days on which people were hired are of the last years
-    if days.len() >= FEW_BORN && late * 5 <= days.len() && last >= first + LIST_YEARS && grown * 2 >= days.len() && !says_one_of(s.tokens, SERVICE_WORDS) {
+    if days.len() >= FEW_BORN && late * 5 <= days.len() && last >= first + LIST_YEARS && grown * 2 >= days.len() {
         alone = days
+        service = s.is_of_service()
     } else if children.len() >= 2 {
         for d in children {
             add_to(mut alone, d)
         }
     }
     for d in alone {
+        // a list of those who serve can have the days since when they do
+        if service {
+            add_hit(mut doubted, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_LOW, how: HOW_PERSON, phrase: NO_PHRASE, doubt: DOUBT_WORDS })
+            continue
+        }
         hits.retain { h => !(h.kind == PII_DATE && p.place(h, h.from.to_u64()) >= d.0.to_u64() && p.place(h, h.from.to_u64()) < d.1.to_u64()) }
         add_hit(mut hits, PiiHit { from: d.0, to: d.1, kind: PII_BIRTH, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
     }
-    alone.len() > 0
+    alone.len() > 0 && !service
+}
+
+/// Whether a line that is no sentence, a head or a title, says since when somebody is there.
+priv fn PiiSheet.is_of_service(s: PiiSheet) -> bool {
+    for w in s.tokens {
+        if !is_one_of(w.hash, SERVICE_WORDS) {
+            continue
+        }
+        let to = std.bytes.find_byte(s.t.norm.view_of(), w.to.to_u64(), s.t.norm.len(), '\n')
+        while to > w.to.to_u64() && s.t.norm[to - 1] <= ' ' {
+            to -= 1
+        }
+        let last = s.t.norm[to - 1]
+        if last != '.' && last != '!' && last != '?' {
+            return true
+        }
+    }
+    false
 }
 
 /// Where a run of the same mark begins that ends at `i`.

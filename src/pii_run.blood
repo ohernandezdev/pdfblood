@@ -69,6 +69,19 @@ priv fn push_part(mut out: std.bytes.Bytes, found: Findings, only: Option<u64>, 
     say(mut out, "]")
 }
 
+/// All that is wrong, where it is more than the one thing that `error` says.
+priv fn push_errors(mut out: std.bytes.Bytes, problems: Vec<PdfError>) {
+    if problems.len() < 2 {
+        return
+    }
+    say(mut out, ",\"errors\":[")
+    for i in 0..problems.len() {
+        say(mut out, if i > 0 { "," } else { "" })
+        json_error(mut out, problems[i])
+    }
+    say(mut out, "]")
+}
+
 priv fn hex_text(bytes: [u8]) -> str {
     let digits: str = "0123456789abcdef"
     let out = std.bytes.Bytes.new()
@@ -106,6 +119,7 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
         if found.problems.len() > 0 {
             say(mut chunk.out, ",\"error\":")
             json_error(mut chunk.out, found.problems[0])
+            push_errors(mut chunk.out, found.problems)
         }
         say(mut chunk.out, "}\n")
     } else if o.format == FORMAT_JSONL {
@@ -118,6 +132,16 @@ pub fn run_pii(mut doc: Document, tree: PageTree, pages: Vec<u64>, o: Options, j
             push_page_number(mut chunk.out, page)
             say(mut chunk.out, ",\"result\":{")
             push_part(mut chunk.out, found, .Some(page), o.show)
+            // what is true of the whole file stands in the record that is of no page
+            if page == NO_PAGE {
+                say(mut chunk.out, ",\"profile\":\"")
+                say(mut chunk.out, profile_name(o.pii.profile))
+                say(mut chunk.out, "\",\"sha256\":\"")
+                say(mut chunk.out, hex_text(std.crypto.sha256(doc.data.view_of())))
+                say(mut chunk.out, "\",\"less_sure\":")
+                say_number(mut chunk.out, found.unsure)
+                push_errors(mut chunk.out, found.problems)
+            }
             say(mut chunk.out, "},\"error\":")
             if page == NO_PAGE && found.problems.len() > 0 {
                 json_error(mut chunk.out, found.problems[0])

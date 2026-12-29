@@ -123,7 +123,7 @@ pub fn PiiText.clear_before(t: PiiText, at: u64) -> bool {
     }
     if b == ',' {
         // 1,204 goes on, the next value of a list does not
-        return at < 2 || !is_digit(t.norm[at - 2]) || !(is_digit(t.byte_at(at)) && is_digit(t.byte_at(at + 1)) && is_digit(t.byte_at(at + 2))) || is_digit(t.byte_at(at + 3)) || t.byte_at(at + 3) == '-'
+        return at < 2 || !is_digit(t.norm[at - 2]) || t.ends_field(at - 1) || !(is_digit(t.byte_at(at)) && is_digit(t.byte_at(at + 1)) && is_digit(t.byte_at(at + 2))) || is_digit(t.byte_at(at + 3)) || t.byte_at(at + 3) == '-'
     }
     if b == '-' || b == '.' || b == '/' || b == '_' {
         return at < 2 || !is_letter_or_digit(t.norm[at - 2])
@@ -131,8 +131,20 @@ pub fn PiiText.clear_before(t: PiiText, at: u64) -> bool {
     true
 }
 
+/// Whether the figures before a comma cannot be the thousands of an amount.
+priv fn PiiText.ends_field(t: PiiText, at: u64) -> bool {
+    let i = at
+    while i > 0 && is_digit(t.norm[i - 1]) {
+        i -= 1
+    }
+    at > i + 3 || at > i && i > 1 && (t.norm[i - 1] == '-' || t.norm[i - 1] == '/') && is_digit(t.norm[i - 2])
+}
+
 pub fn PiiText.clear_after(t: PiiText, at: u64) -> bool {
     let b = t.byte_at(at)
+    if t.loose {
+        return !is_digit(b)
+    }
     if is_letter_or_digit(b) || b == OTHER_LETTER || b == '%' {
         return false
     }
@@ -141,6 +153,10 @@ pub fn PiiText.clear_after(t: PiiText, at: u64) -> bool {
         // a number that goes on in the next line
         if b == '-' && c == '\n' && is_digit(t.byte_at(at + 2)) {
             return false
+        }
+        // 1,204 goes on; after more than three figures, or after a dash, the next field of a list begins
+        if b == ',' && is_digit(c) && t.ends_field(at) {
+            return true
         }
         return !(is_digit(c) || b != '.' && b != ',' && is_letter_or_digit(c))
     }
@@ -504,8 +520,11 @@ pub fn PiiLexicon.date(x: PiiLexicon, t: PiiText, at: u64, labelled: bool) -> Op
             let e = t.figures(g.from[1].to_u64(), g.to[1].to_u64())
             let month = if d.len() == 2 { 10 * d[0] + d[1] } else { d[0] }
             let day = if e.len() == 2 { 10 * e[0] + e[1] } else { e[0] }
+            let end = g.to[1].to_u64()
+            // "12/31/'50"
+            let short = t.byte_at(end) == '/' && t.byte_at(end + 1) == '\'' && is_digit(t.byte_at(end + 2)) && is_digit(t.byte_at(end + 3)) && t.clear_after(end + 4)
             if month >= 1 && month <= 12 && day >= 1 && day <= 31 {
-                return .Some(PiiDate { to: g.to[1].to_u64(), year: 0 })
+                return .Some(PiiDate { to: if short { end + 4 } else { end }, year: 0 })
             }
         }
         // 0306 030626: from the 6th of March to the same day, as remittances write it
@@ -811,8 +830,8 @@ pub fn PiiText.id_end(t: PiiText, at: u64, form: IdForm) -> u64 {
     }
     // cut out of something longer, such as a UUID
     let then = t.byte_at(end)
-    if (then == '-' || then == '_') && is_letter_or_digit(t.byte_at(end + 1)) {
+    if !t.loose && (then == '-' || then == '_') && is_letter_or_digit(t.byte_at(end + 1)) {
         return 0
     }
-    if signs < form.least || !(is_letter_or_digit(t.byte_at(end - 1))) || t.byte_at(end) == '%' { 0 } else { end }
+    if signs < form.least || !(is_letter_or_digit(t.byte_at(end - 1))) || t.byte_at(end) == '%' && !t.loose { 0 } else { end }
 }
