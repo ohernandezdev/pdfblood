@@ -797,6 +797,41 @@ def test_kerned():
     check("kerned, odd bytes: the longer name stays", b"Rosenberg" in run("text", "kerned.out.pdf").stdout, run("text", "kerned.out.pdf").stdout)
 
 
+def test_said():
+    """What marks say of their letters (ActualText, Alt, E), in whatever pieces, nested, by name, by the tags, or where no letter is: the letters go, and nothing is said any more."""
+    name = "Josefina Roe"
+    def span(says, shows="x", key="ActualText"):
+        return f"/Span <</{key} ({says})>> BDC ({shows}) Tj EMC "
+    start = "BT /H 12 Tf 72 700 Td "
+    cases = {
+        "letter by letter": start + "".join(span(c) for c in name) + "ET",
+        "a ligature": start + "(Jo) Tj " + span("sefi") + "(na Roe) Tj ET",
+        "over several letters": start + "(By ) Tj " + span(name, "xyxyx") + "( here) Tj ET",
+        "among others": start + span(f"Seen by {name} today", "xyxyxyxyxyxyx") + "ET",
+        "nested, outside": start + "/Span <</ActualText (Josefina)>> BDC " + span("q") + span("r", "y") + "EMC ( Roe) Tj ET",
+        "nested, inside": start + "/Span <</ActualText (qqqq)>> BDC " + span("Josefina ") + span("Roe", "y") + "EMC ET",
+        "over two lines": start + "(Seen ) Tj " + span("Jose-") + "0 -14 Td " + span("fina", "y") + span(" Roe") + "ET",
+        "no letters": start + "(See ) Tj /Span <</ActualText (Josefina)>> BDC EMC /Span <</ActualText ( Roe)>> BDC EMC (a) Tj ET",
+        "a drawing": "/Span <</ActualText (Josefina Roe)>> BDC 72 700 41 9 re f EMC BT /H 12 Tf 130 700 Td (signed) Tj ET",
+        "by name": start + "/Span /P1 BDC (xxx) Tj EMC /Span /P2 BDC (yyy) Tj EMC ET",
+        "alternates": start + span("Josefina", "xy", "Alt") + span(" Roe", "y", "E") + "ET",
+        "sixteen bits": start + "(Jose) Tj /Span <</ActualText <FEFF00660069>>> BDC (x) Tj EMC (na Roe) Tj ET",
+        "by the tags": start + "/Span <</MCID 0>> BDC (xxx) Tj EMC /Span <</MCID 1>> BDC (yyy) Tj EMC ET",
+    }
+    for how, content in cases.items():
+        m = page_doc(content, resources="/Properties<</P1<</ActualText(Josefina)>>/P2<</ActualText( Roe)>>>>", more="/StructParents 0", catalog="/MarkInfo<</Marked true>>/StructTreeRoot {tags}")
+        kids = "/K<</S/P/Pg {page}/K[<</S/Span/Pg {page}/ActualText(Josefina)/K 0>><</S/Span/Pg {page}/ActualText( Roe)/K<</Type/MCR/MCID 1/Pg {page}>>>>]>>" if how == "by the tags" else ""
+        m.add("tags", f"<</Type/StructTreeRoot{kids}>>")
+        m.write("said.pdf")
+        r = redact(f"said, {how}", "said.pdf", "said.out.pdf", "--text", name)
+        shown = run("text", "said.out.pdf").stdout.decode()
+        raw = bytes_of("said.out.pdf").lower()
+        check(f"said, {how}: gone", not re.search(r"[xy]|Jo|na Roe", shown) and b"actualtext" not in raw and b"41 9 re" not in raw and b"nowhere" not in r.stderr, (shown, r.stderr))
+    page_doc(start + "(SSN: ) Tj " + "".join(span(c) for c in "512-44-7781") + "ET").write("said.pdf")
+    finds = json.loads(run("pii", "said.pdf", "--json", "--show").stdout)["findings"]
+    check("said: pii reads it", any(f["type"] == "ssn" and f["value"] == "512-44-7781" for f in finds), finds)
+
+
 def test_lying():
     """A font that says other letters than it shows: the name is found by what its letters look like."""
     rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))
