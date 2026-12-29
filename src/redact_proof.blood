@@ -272,6 +272,8 @@ priv fn ByteSearch.add_exact(mut s: ByteSearch, bytes: [u8]) {
 /// Where something was found, in words that do not say what.
 pub struct ProofResult {
     found: Vec<str> = []
+    /// Of the first of these that is on a page: which text it is, the page, and its box.
+    place: Option<(u64, u64, Box4)> = Option.None
     /// Pages on which single words of a removed text still stand.
     words_on: Vec<u64> = []
     words: u64 = 0
@@ -863,14 +865,38 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
         orders.read(page)
         let said = false
         let told: Vec<u32> = []
+        let which: Vec<u32> = []
         for v in texts.whole.on_readings(page, orders, spans, readings, mut told) {
             said = said || v != 0
+            which.push(v)
         }
         for t in told {
             said = said || t != 0
         }
-        if marks.len() > 0 {
-            said = said || texts.whole.is_among_marks(page, orders)
+        let where: Option<(u64, Box4)> = .None
+        for list in [which, told] {
+            // the letters of the first one that follow each other
+            let last: u64 = 0
+            for k in 0..std.num.min(list.len(), page.chars.len()) {
+                if list[k] == 0 {
+                    continue
+                }
+                if where is .Some(w) {
+                    if w.0 + 1 == list[k].to_u64() && k == last + 1 {
+                        where = .Some((w.0, union_of(w.1, letter_box(page.chars[k]))))
+                        last = k
+                    }
+                } else {
+                    where = .Some((list[k].to_u64() - 1, letter_box(page.chars[k])))
+                    last = k
+                }
+            }
+        }
+        if marks.len() > 0 && !said {
+            said = texts.whole.is_among_marks(page, orders, mut where)
+        }
+        if out.place is .None && where is .Some(w) {
+            out.place = .Some((w.0, i, w.1))
         }
         if said {
             out.found.push("page ${i + 1}")

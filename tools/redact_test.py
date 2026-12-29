@@ -1427,7 +1427,7 @@ def test_cover_notes():
         data, after = bytes_of("notes.out.pdf"), scan_of("notes.out.pdf")
         inside = sum(after[y * 612 + x] == NOISE[y * 612 + x] for y in range(108, 128) for x in range(230, 290)) / 1200
         check(f"cover notes: {name}", (b"jane" not in data) == bool(hides) and (A[1].encode() not in data) == bool(hides) and (inside < .05) == bool(hides) and b"stays" in data, (inside, b"jane" in data, A[1].encode() in data, r.stderr))
-        r = redact(f"cover notes: {name}, said", "notes.pdf", "notes.out.pdf", "--text", "nowhere")
+        r = redact(f"cover notes: {name}, said", "notes.pdf", "notes.out.pdf", "--text", "nowhere", status=6)
         check(f"cover notes: {name}, said", (b"--under-boxes" in r.stderr) == bool(hides), r.stderr)
 
 
@@ -1677,6 +1677,19 @@ def test_texts_beside_rules():
         r = redact(f"texts beside rules: {args}", "mix.pdf", "mix.out.pdf", *args)
         left = run("text", "mix.out.pdf").stdout.decode()
         check(f"texts beside rules: {args}, text", not any(g in left for g in gone) and "Nobody" in left, (left, r.stderr))
+
+
+def test_lists_and_boxes():
+    """A list and --under-boxes together, on a form whose fields stand side by side; and once more on what came out."""
+    m = page_doc(lines_of([(72, 705, "Name"), (72, 300, "Witness here")]) + "0 g 60 400 200 20 re f", more="/Annots[{a} {b} {c}]", catalog="/AcroForm<</Fields[{a} {b} {c}]/DR<</Font<</H {helv}>>>>>>")
+    for name, x, w, text in (("a", 130, 200, "Jane Vexmoor"), ("b", 332, 30, "Jane"), ("c", 364, 90, "Vexmoor")):
+        box_field(m, name, x, 700, w, text, more=f"/T({name})/MK<</BG[.8 .8 1]>>")
+        body = m.bodies[f"look_{name}"]
+        m.bodies[f"look_{name}"] = (body[0], f".8 .8 1 rg 0 0 {w} 20 re f 0 g ".encode() + body[1])
+    m.write("both.pdf")
+    redact("a list and boxes", "both.pdf", "both.out.pdf", "--text", "Jane Vexmoor", "--under-boxes")
+    hunt("a list and boxes", "both.out.pdf", ("Jane Vexmoor",))
+    redact("a list and boxes, again", "both.out.pdf", "both.again.pdf", "--text", "Harold Hutchens", "--under-boxes")
 
 
 def test_table():
