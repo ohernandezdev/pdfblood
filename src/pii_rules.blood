@@ -426,12 +426,23 @@ pub struct PiiDate {
     year: u64
 }
 
+/// Whether a date can end at a place: "01/13/26-" at the end of a line or before another date is the first of two.
+priv fn PiiText.ends_date(t: PiiText, at: u64) -> bool {
+    if t.clear_after(at) {
+        return true
+    }
+    let next = t.byte_at(at + 1)
+    let sign = t.byte_at(at + 2)
+    let then = t.byte_at(at + 3)
+    t.byte_at(at) == '-' && (next <= ' ' || is_digit(next) && (sign == '/' || is_digit(sign) && then == '/'))
+}
+
 /// A date that begins at a place: 01/02/1962, 1-2-62, 1962-01-02, January 2, 1962, 2 January 1962, Jan 1962.
 pub fn PiiLexicon.date(x: PiiLexicon, t: PiiText, at: u64, labelled: bool) -> Option<PiiDate> {
     let b = t.byte_at(at)
     if is_digit(b) {
         let g = t.digits(at, if labelled { SEP_LINE } else { SEP_SLASH })
-        if g.n >= 3 && t.clear_after(g.to[2].to_u64()) {
+        if g.n >= 3 && t.ends_date(g.to[2].to_u64()) {
             let v: [u64; 3] = [0, 0, 0]
             for k in 0u64..3 {
                 if g.len(k) > 4 {
@@ -485,11 +496,18 @@ pub fn PiiLexicon.date(x: PiiLexicon, t: PiiText, at: u64, labelled: bool) -> Op
             }
         }
         // 0306 030626: from the 6th of March to the same day, as remittances write it
-        if labelled && g.n >= 2 && g.len(0) == 4 && g.len(1) == 6 && g.sep[1] <= SEP_DASH && t.clear_after(g.to[1].to_u64()) {
+        if g.n >= 2 && g.len(0) == 4 && g.len(1) == 6 && (labelled || g.sep[1] == SEP_BLANK && t.norm.view_of()[at..at + 4] == t.norm.view_of()[g.from[1].to_u64()..g.from[1].to_u64() + 4]) && g.sep[1] <= SEP_DASH && t.clear_after(g.to[1].to_u64()) {
             let d = t.figures(at, at + 4)
             let e = t.figures(g.from[1].to_u64(), g.to[1].to_u64())
             if 10 * d[0] + d[1] >= 1 && 10 * d[0] + d[1] <= 12 && 10 * d[2] + d[3] <= 31 && 10 * e[0] + e[1] >= 1 && 10 * e[0] + e[1] <= 12 && 10 * e[2] + e[3] <= 31 {
                 return .Some(PiiDate { to: g.to[1].to_u64(), year: 0 })
+            }
+        }
+        // 03-DEC-62
+        if (g.len(0) == 2 || g.len(0) == 1) && (t.byte_at(g.to[0].to_u64()) == '-' || t.byte_at(g.to[0].to_u64()) == ' ' && labelled) && x.month_code(t, g.to[0].to_u64() + 1) {
+            let m = g.to[0].to_u64() + 4
+            if t.byte_at(m) == t.byte_at(m - 4) && is_digit(t.byte_at(m + 1)) && is_digit(t.byte_at(m + 2)) && t.clear_after(m + 3) {
+                return .Some(PiiDate { to: m + 3, year: 0 })
             }
         }
         // 03DEC1962
@@ -642,7 +660,7 @@ pub fn PiiText.id_end(t: PiiText, at: u64, form: IdForm) -> u64 {
         }
         let n = to - i
         // a word, a figure with a unit, a digit by itself or a part of a date ends it
-        if n == 0 || n == 1 && own == 1 && i > at && t.norm[i - 1] == ' ' || own == 0 && (n > 4 || small > 0) || small > 2 && own < 3 || count + n > form.most {
+        if n == 0 || n == 1 && own == 1 && i > at && t.norm[i - 1] == ' ' || own == 0 && (n > 4 || n > 3 && t.byte_at(to) == ' ' || small > 0) || small > 2 && own < 3 || count + n > form.most {
             break
         }
         if t.byte_at(to) == '/' && own == n && n <= 2 && is_digit(t.byte_at(to + 1)) {

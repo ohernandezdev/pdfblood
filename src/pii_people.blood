@@ -7,6 +7,8 @@ namespace pdfblood
 const COLUMN_CELLS: u64 = 3
 
 /// Words that begin the names of places.
+/// Words that end them.
+const WATER_WORDS: [str; 22] = ["inlet", "beach", "river", "sound", "bay", "island", "islands", "harbor", "creek", "springs", "valley", "hills", "lake", "peninsula", "gulf", "pass", "canyon", "mountain", "mountains", "airport", "hurricane", "storm"]
 const PLACE_WORDS: [str; 16] = ["san", "santa", "saint", "st", "sainte", "nova", "fort", "mount", "port", "lake", "los", "las", "rio", "puerto", "cape", "isle"]
 
 /// Whether a word is a first name and hardly anything else: 2; one that is also a word, a month or a place: 1; none: 0.
@@ -44,6 +46,10 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
         // San Jose, Saint Paul, Nova Scotia
         if is_one_of(w.hash, PLACE_WORDS) {
             sum -= 4
+            continue
+        }
+        if words > 1 && is_one_of(w.hash, WATER_WORDS) || words == 1 && (w.hash == word_hash("hurricane") || w.hash == word_hash("storm")) {
+            sum -= 5
             continue
         }
         let name = x.first_name(w.hash)
@@ -112,10 +118,12 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                     let rest = s.t.first_letter(stop, to)
                     let after = s.t.byte_at(stop)
                     let next = if after == ' ' || after == '.' { s.t.byte_at(stop + 1) } else { after }
-                    let alone = rest is .None || next == ',' || next == '(' || next == '-' || next == '|' || next == ';' || next == '/' || next == OTHER_SIGN
+                    let tail = last + 1 < s.tokens.len() && is_one_of(s.tokens[last + 1].hash, TAIL_WORDS)
+                    let alone = rest is .None || tail || next == ',' || next == '(' || next == '-' || next == '&' || next == '|' || next == ';' || next == '/' || next == OTHER_SIGN
                     if stop <= to && alone && s.person(x, k, last) >= 3 && s.holds_first_name(x, k, last) {
                         hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
                         listed += if s.turns(k, last) { 1 } else { 0 }
+                        s.partner(x, last, to, mut hits)
                     } else if stop <= to && rest is .None && s.turns(k, last) && s.person(x, k, last) >= 0 && !x.is_word(s.tokens[last].hash) {
                         others.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
                     }
@@ -127,6 +135,22 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     if listed >= 2 * COLUMN_CELLS && listed * 3 >= others.len() {
         for h in others {
             hits.push(h)
+        }
+    }
+}
+
+/// "ROE JANE & JOHN": the first name of a second person on the line.
+priv fn PiiSheet.partner(s: PiiSheet, x: PiiLexicon, last: u64, end: u64, mut hits: Vec<PiiHit>) {
+    let k = last + 1
+    if k < s.tokens.len() && s.tokens[k].hash == word_hash("and") {
+        k += 1
+    } else if s.t.byte_at(s.tokens[last].to.to_u64() + 1) != '&' {
+        return
+    }
+    if k < s.tokens.len() && s.tokens[k].to.to_u64() <= end && s.tokens[k].form & TOKEN_CAPITAL != 0 && s.tokens[k].from - s.tokens[last].to <= 5 {
+        let to = if s.name(x, k, NameForm { strict: true, single: true, comma: false }) is .Some(j) { j } else { return }
+        if s.tokens[to].to.to_u64() <= end {
+            hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[to].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
         }
     }
 }

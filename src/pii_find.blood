@@ -88,9 +88,20 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     }
     let subjects = subjects_of(tokens)
     let vehicles = false
+    let vins = false
+    for l in labels {
+        vins = vins || l.kind == PII_VIN
+    }
+    for w in tokens {
+        vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
+    }
     for i in 0..labels.len() {
         let l = labels[i]
         vehicles = vehicles || l.kind == PII_VIN || l.kind == PII_DRIVER || l.kind == PII_PLATE && l.strength == LABEL_STRONG
+        // "License" in a list of vehicles is that of the vehicle
+        if l.kind == PII_LICENSE && l.strength == LABEL_WEAK && vins {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_PLATE, strength: LABEL_STRONG, phrase: l.phrase }
+        }
         // what a policy is depends on who speaks of it
         if l.kind == PII_ACCOUNT && subjects.1 && x.phrases[l.phrase.to_u64()].text.starts_with("policy") {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: l.strength, phrase: l.phrase }
@@ -168,7 +179,7 @@ pub fn PiiSheet.after(s: PiiSheet, to: u64) -> Option<AfterLabel> {
         } else if b == '(' {
             // "(mm/dd/yyyy)" is passed over, "(212) 555-0134" is not
             let end = i + 1
-            while end < n && end < i + 40 && s.t.norm[end] != ')' && s.t.norm[end] != '\t' {
+            while end < n && end < i + 60 && s.t.norm[end] != ')' && s.t.norm[end] != '\t' {
                 end += 1
             }
             if end >= n || s.t.norm[end] != ')' || is_digit(s.t.byte_at(i + 1)) {
@@ -399,6 +410,22 @@ priv fn PiiText.has_dots(t: PiiText, from: u64, to: u64) -> bool {
     n >= 3
 }
 
+/// Whether it is a figure with one or two decimals, or several: 158.00, 88.4 84.9.
+priv fn PiiText.is_sum(t: PiiText, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to && is_digit(t.norm[i]) {
+        i += 1
+    }
+    if t.byte_at(i) != '.' || i >= to {
+        return false
+    }
+    let n: u64 = 0
+    while i + 1 + n < to && is_digit(t.norm[i + 1 + n]) {
+        n += 1
+    }
+    n >= 1 && n <= 2 && (i + 1 + n == to || t.norm[i + 1 + n] == ' ' || t.norm[i + 1 + n] == '\n')
+}
+
 /// Reads at a place what a label says is there.
 pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
     let t: PiiText = s.t
@@ -420,7 +447,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
             return if is_ein(d.view_of()) { hit(at, end, PII_EIN, SURE_HIGH, 0) } else { hit(at, end, PII_EIN, SURE_MEDIUM, 0) }
         }
         let .Some(found) = ssn_kind(d.view_of()) else { return .None }
-        return hit(at, end, found, SURE_HIGH, 0)
+        return hit(at, end, found, if l.strength == LABEL_WEAK && long == 1 { SURE_MEDIUM } else { SURE_HIGH }, 0)
     }
     if kind == PII_CARD {
         let g = t.digits(at, SEP_LINE)
@@ -513,7 +540,10 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     }
     if kind == PII_AGE {
         let g = t.digits(at, SEP_NONE)
-        if g.len(0) < 2 || g.len(0) > 3 || !t.clear_after(g.to[0].to_u64()) {
+        // "97F" under "Age/Sex"
+        let after = t.byte_at(g.to[0].to_u64())
+        let sex = (after == 'M' || after == 'F' || after == 'X') && !is_letter_or_digit(t.byte_at(g.to[0].to_u64() + 1))
+        if g.len(0) < 2 || g.len(0) > 3 || !sex && !t.clear_after(g.to[0].to_u64()) {
             return .None
         }
         let years: u64 = 0
@@ -534,7 +564,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         let k = s.token_at(at)
         let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
         // "City Worcester" in a box of its own
-        let boxed = s.personal && phrase_is_one_of(phrase, PLACE_PHRASES) && s.t.boxes.len() > 0 && s.t.runs[s.t.run_at(at)].from == l.from
+        let boxed = s.personal && (phrase_is_one_of(phrase, PLACE_PHRASES) || is_digit(t.byte_at(at))) && s.t.boxes.len() > 0 && s.t.runs[s.t.run_at(at)].from == l.from
         if !clear && !boxed || k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
             return .None
         }
@@ -556,7 +586,7 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     if kind == PII_HEALTH_PLAN && l.strength == LABEL_WEAK && !s.subjects.1 && !s.personal {
         return .None
     }
-    if t.has_dots(at, end) {
+    if t.has_dots(at, end) || t.is_sum(at, end) {
         return .None
     }
     if t.phone(at, false) is .Some(p) && p.1 >= SURE_MEDIUM {
@@ -576,7 +606,7 @@ priv fn PiiSheet.is_whole_head(s: PiiSheet, l: PiiLabel) -> bool {
         return false
     }
     let c = s.t.cells[s.cell_at(l.from.to_u64())]
-    c.from == l.from && s.t.first_letter(l.to.to_u64(), c.to.to_u64()) is .None
+    c.from == l.from && s.t.first_letter(l.to.to_u64(), std.bytes.find_byte(s.t.norm.view_of(), l.to.to_u64(), c.to.to_u64(), '\n')) is .None
 }
 
 priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
@@ -693,7 +723,9 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
             let own = !way.line || !page || !s.is_head(i)
             // what is under a label in the next line of a page is looked for by cells
             let near = !way.line || !page || s.is_under(l, way.at)
-            if own && near && s.read(x, l, way, way.at) is .Some(h) {
+            // "No Account" in a row is a reason, not the head of the number after it
+            let reason = page && l.kind == PII_ACCOUNT && way.cell && !way.colon && s.begins_late(l)
+            if own && near && !reason && s.read(x, l, way, way.at) is .Some(h) {
                 hits.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how | (if way.line && page { HOW_UNDER } else { HOW_AFTER }), phrase: l.phrase })
             }
         }
@@ -701,6 +733,15 @@ priv fn PiiSheet.follow_lines(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
             open.push(OpenColumn { label: l, u0: 0.0, u1: 0.0, height: 0.0, cut: true })
         }
     }
+}
+
+/// Whether words stand before a label in its cell.
+priv fn PiiSheet.begins_late(s: PiiSheet, l: PiiLabel) -> bool {
+    let letters: u64 = 0
+    for i in s.t.runs[s.t.run_at(l.from.to_u64())].from.to_u64()..l.from.to_u64() {
+        letters += if is_letter_or_digit(s.t.norm[i]) { 1 } else { 0 }
+    }
+    letters > 3
 }
 
 /// Whether the line after that of a label is its next line and not one of another column or paragraph.
@@ -1191,6 +1232,7 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.signatures(x, mut hits)
     s.names_in_prose(x, mut hits)
     s.addressees(x, mut hits)
+    s.callers(x, mut hits)
     s.owners_of_mail(x, mut hits)
     hits
 }
@@ -1336,7 +1378,7 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
         parts.push("after \"/s/\"")
     }
     if h.how & HOW_ABOVE != 0 {
-        parts.push("over an address")
+        parts.push(if h.kind == PII_NAME { "over an address or telephone number" } else { "over an address" })
     }
     if h.how & HOW_COLUMN != 0 {
         parts.push("like the rest of its column")

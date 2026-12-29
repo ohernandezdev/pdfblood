@@ -4,7 +4,7 @@ namespace pdfblood
 
 const NAME_WORDS: u64 = 5
 /// Words that end the name of an organisation.
-const FIRM_WORDS: [str; 43] = ["gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church"]
+const FIRM_WORDS: [str; 64] = ["gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", "nv", "lp", "inc", "llc", "llp", "corp", "corporation", "company", "co", "ltd", "bank", "hospital", "university", "college", "school", "center", "centre", "clinic", "department", "agency", "association", "institute", "foundation", "county", "city", "state", "services", "group", "insurance", "court", "pharmacy", "partners", "trust", "fund", "committee", "church", "realty", "properties", "mortgage", "lending", "logistics", "consulting", "electric", "plumbing", "construction", "associates", "enterprises", "holdings", "solutions", "systems", "industries", "supply", "motors", "foods", "hotel", "farms", "productions"]
 /// Parties of a case: the name can stand before the word.
 /// Words that are heads of a column or a box and nothing else.
 pub const HEAD_PHRASES: [str; 12] = ["last", "first", "middle", "subject", "born", "party", "person", "individual", "date", "from", "to", "through"]
@@ -94,7 +94,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
                 // "Doe Smith, Jane", but not "Jane Roe, Chief Editor" and not two people
                 let another = j + 1 < n && s.gap(j) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL != 0 && s.tokens[j + 1].to - s.tokens[j + 1].from > 1
                 // "Deshawn Pacheco, El Paso": the first name stands first already
-                if commas > 1 || words > 2 || words == 2 && x.first_name(s.tokens[k].hash) == 2 && !x.particles.contains(s.tokens[k].hash) || !form.comma || words == 2 && another {
+                if commas > 1 || words > 2 || words == 2 && x.first_name(s.tokens[k].hash) == 2 && s.t.byte_at(s.tokens[k].to.to_u64()) != '-' && !x.particles.contains(s.tokens[k].hash) || !form.comma || words == 2 && another {
                     break
                 }
             }
@@ -125,7 +125,7 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
                 continue
             }
             // "Cannery Ave"
-            if words > 0 && x.streets.lookup(w.hash) == .Some(true) && !x.common.contains(w.hash) && !x.surnames.contains(w.hash) && s.tokens[k].form & TOKEN_ALL_CAPITALS == 0 {
+            if words > 0 && x.streets.lookup(w.hash) == .Some(true) && !x.common.contains(w.hash) && !x.surnames.contains(w.hash) {
                 return .None
             }
             if j > k && s.begins_label(j) {
@@ -150,12 +150,16 @@ pub fn PiiSheet.name(s: PiiSheet, x: PiiLexicon, k: u64, form: NameForm) -> Opti
             letters = std.num.max(letters, long)
         }
         // "DEL TORO, CASPER": the particle and the word after it are one surname
-        let particle = long > 1 && x.particles.contains(w.hash) && j + 1 < n && s.gap(j) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL != 0 && s.tokens[j + 1].to - s.tokens[j + 1].from > 1
+        let particle = long > 1 && x.particles.contains(w.hash) && s.t.byte_at(w.to.to_u64()) != ',' && j + 1 < n && s.gap(j) == 0 && s.tokens[j + 1].form & TOKEN_CAPITAL != 0 && s.tokens[j + 1].to - s.tokens[j + 1].from > 1
         words += if particle { 0 } else { 1 }
         last = .Some(j)
         j += 1
     }
     let .Some(end) = last else { return .None }
+    // "Puerto Rico", "New York"
+    if end > k && s.state(x, k) is .Some(own) && own == end {
+        return .None
+    }
     // what goes on in small letters is a sentence or a title
     if words < 2 && !form.single || letters < 2 || words <= doubtful {
         return .None
@@ -284,6 +288,41 @@ pub fn PiiSheet.addressees(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
         }
         if k < s.tokens.len() && s.tokens[k].from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
             if s.tokens[last].to.to_u64() <= end && s.t.first_letter(s.tokens[last].to.to_u64(), end) is .None {
+                hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+            }
+        }
+    }
+}
+
+/// Names over a telephone number, as in lists of contacts: the line before it in its cell is the name and nothing else.
+pub fn PiiSheet.callers(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if s.t.cells.len() == 0 {
+        return
+    }
+    let n = hits.len()
+    for i in 0..n {
+        let h = hits[i]
+        if h.kind != PII_PHONE || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let cell = s.t.cells[s.cell_at(h.from.to_u64())]
+        // "C:(555) 555-0134": at most a short word before it on its line
+        let from = h.from.to_u64()
+        while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+            from -= 1
+        }
+        if h.from.to_u64() - from > 8 || from <= cell.from.to_u64() {
+            continue
+        }
+        let end = from - 1
+        from = end
+        while from > cell.from.to_u64() && s.t.norm[from - 1] != '\n' {
+            from -= 1
+        }
+        let k = s.pass_number(s.token_at(from), end)
+        if k < s.tokens.len() && s.tokens[k].from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
+            let to = s.tokens[last].to.to_u64()
+            if to <= end && s.t.first_letter(to, end) is .None && s.person(x, k, last) >= 2 {
                 hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
             }
         }
