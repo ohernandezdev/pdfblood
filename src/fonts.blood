@@ -601,13 +601,23 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
     }
     if doc.objs.kind(to_unicode) == .Stream {
         f.to_unicode(mut doc, to_unicode)
+        // a symbolic TrueType font draws what its program has at the code, whatever the encoding says
+        let named = has_encoding && !(truetype && (doc.get_int(descriptor, "Flags") ?? 0) & 4 != 0) && doc.rules.has(RULE_CAPITALS)
         for code in 0u64..256 {
             if f.unicode.find(code.to_u32()) is .Some(piece) {
+                let drawn: Option<u32> = if named { f.single_char(code) } else { Option.None }
                 let from = f.pool.len()
                 for i in piece.0..piece.0 + piece.1 {
                     f.pool.push(f.unicode.pool[i])
                 }
+                let before = f.codes[code]
                 f.codes[code] = f.piece_of(from)
+                // text set in capitals: the map has what was typed, the page shows the capital
+                if drawn is .Some(capital) {
+                    if f.single_char(code) is .Some(typed) && typed != capital && typed == small_letter(capital) {
+                        f.codes[code] = before
+                    }
+                }
             }
         }
         if f.unicode.odd {
@@ -646,6 +656,20 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
         f.standard_widths(mut doc, descriptor_owner, index, names)
     } else {
         f.declared_widths(mut doc, descriptor_owner, descriptor, type3, estimate)
+    }
+}
+
+/// The small letter of a capital that the encodings of simple fonts have; any other character is its own.
+priv fn small_letter(c: u32) -> u32 {
+    if c >= 0x41 && c <= 0x5a || c >= 0xc0 && c <= 0xde && c != 0xd7 {
+        return c + 32
+    }
+    match c {
+        0x152 => 0x153
+        0x160 => 0x161
+        0x178 => 0xff
+        0x17d => 0x17e
+        _ => c
     }
 }
 

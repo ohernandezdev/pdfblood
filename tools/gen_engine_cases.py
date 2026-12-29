@@ -1,4 +1,4 @@
-"""Writes the engine cases E1 to E45 in tests/cases/ (the PDFs are committed): inline images and where
+"""Writes the engine cases E1 to E47 in tests/cases/ (the PDFs are committed): inline images and where
 they end, updated files read by scanning, odd character maps, content that is odd and complete, layers,
 stamps over lines, fields whose appearance is out of date, compressed content that is odd or broken.
 """
@@ -239,6 +239,13 @@ def main() -> None:
     noted("E44-scrolled", line(740, b"Remarks"), [(b"/Subtype /Widget /FT /Tx /T (n) /Rect [72 640 272 660]", b"0 0 200 20", line(46, b"above", 2) + line(6, b"shown", 2) + line(-34, b"below", 2))])
     # a range of characters whose ends are of different lengths, which are the same numbers
     write("E45-odd-range", line(700, b"abc"), mapped(b"2 beginbfrange <61> <0063> <0058> <62> <62> <0059> endbfrange"))
+    # text typed small and set in capitals: the map has some of its letters as they were typed. A small letter that the map has as
+    # a capital is a small capital, and in a symbolic font the encoding does not say what is drawn
+    typed = mapped(b"4 beginbfchar <4E> <006E> <C7> <00E7> <8A> <0161> <78> <0058> endbfchar")
+    words = line(700, b"NA\xc7\xc3O \x8aN Net x")
+    write("E46-set-in-capitals", words, typed)
+    symbolic = typed[5].replace(b"/ToUnicode", b"/FontDescriptor 7 0 R /ToUnicode")
+    write("E47-capitals-symbolic", words, typed | {5: symbolic, 7: b"<< /Type /FontDescriptor /FontName /Arial /Flags 4 >>"})
 
 
 if __name__ == "__main__":
