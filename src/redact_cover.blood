@@ -55,6 +55,8 @@ pub struct Cover {
     /// only that this one, by its place, holds nothing that is seen.
     mapped: bool = false
     hidden_clip: u32 = 0
+    /// It hides these letters alone, by their places on the page and its annotations: they look like the ground on which they stand.
+    exact: Vec<u32> = []
 }
 
 /// How many characters, shapes and pictures there were before something.
@@ -436,7 +438,7 @@ const MASK_SHARE: f64 = 0.75
 
 /// Where a picture with a mask is opaque, as boxes in its unit square; all of it when it has none.
 @inline(never)
-priv fn Redactor.opaque_parts(mut r: Redactor, mut doc: Document, object: u32) -> Vec<Box4> {
+pub fn Redactor.opaque_parts(mut r: Redactor, mut doc: Document, object: u32) -> Vec<Box4> {
     if r.opaque.get_view(object) is .Some(known) {
         return known.map { b => b }
     }
@@ -685,6 +687,9 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         r.so_far.letters.push(if seen { bodies[i] } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } })
         r.map.times.push(first.time + (if i < page.char_times.len() { page.char_times[i] } else { 0 }))
         r.map.hidden.push(false)
+    }
+    if r.dry {
+        r.note_ground(mut doc, page, first)
     }
     // letters that clip are hidden when what is painted through them is
     let through = painted_through(page)
@@ -1003,8 +1008,13 @@ pub fn Scene.lay_covers(mut s: Scene, covers: Vec<Cover>, before: SceneCounts, m
             s.plan.places = Vec.filled(s.page.chars.len(), Point { x: 0.0, y: 0.0 })
             s.plan.loosened = Vec.filled(s.page.chars.len(), false)
         }
-        let steps: u64 = 0
-        for i in 0..std.num.min(own.after.to_u64(), s.page.chars.len()) {
+        let steps: u64 = own.exact.len()
+        for k in own.exact {
+            if k >= before.letters && (k - before.letters).to_u64() < s.page.chars.len() {
+                s.plan.deeds[(k - before.letters).to_u64()] = DEED_DROP
+            }
+        }
+        for i in 0..(if own.exact.len() > 0 { 0u64 } else { std.num.min(own.after.to_u64(), s.page.chars.len()) }) {
             if s.plan.deeds[i] != DEED_DROP && overlaps(own.around, bodies[i]) {
                 steps += own.boxes.len()
                 if own.hides(bodies[i], HIDDEN_SHARE) {
@@ -1211,6 +1221,22 @@ pub fn is_under_cover(covers: Vec<Cover>, page: u64, before: u32, box: Box4) -> 
     for c in covers {
         if c.page == page && c.after > before && c.share_of(box) >= HIDDEN_SHARE {
             return true
+        }
+    }
+    false
+}
+
+/// Whether letters from one number to another, not counting that, look like their ground.
+@inline(never)
+pub fn hides_letters_of(covers: Vec<Cover>, page: u64, from: u32, to: u32) -> bool {
+    for c in covers {
+        if c.page != page {
+            continue
+        }
+        for k in c.exact {
+            if k >= from && k < to {
+                return true
+            }
         }
     }
     false

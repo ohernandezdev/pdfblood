@@ -483,7 +483,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     r.tell_redaction(maker, proof, numbers, spread, in_places, marks, what)
     if what.dry_run {
-        r.redaction(o, count, marks, 0, outcomes, kinds, maker.covers)
+        r.redaction(o, count, marks, 0, outcomes, kinds, maker.covers, maker.on_paper)
         return
     }
     let opened = try p.begin_file(p.place)
@@ -494,7 +494,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             w.out = move bytes
             let written = file.commit(mut w, [])?
             if !p.place.stdout {
-                r.redaction(o, count, marks, written, outcomes, kinds, maker.covers)
+                r.redaction(o, count, marks, written, outcomes, kinds, maker.covers, maker.on_paper)
             }
         }
         .Err(e) => fail e
@@ -695,6 +695,7 @@ priv fn RedactOutcome.tell_unsure(mut r: RedactOutcome, m: Redactor) {
         r.tell("warning", "", "on ${page_words(m.unsure_on.view_of())} something lies over text or pictures through a mask, letters or a mixture of colours, and this program cannot tell whether it hides them: a person has to look")
     }
     if m.partly_on.len() > 0 {
+        r.status = if m.under_boxes { 6 } else { r.status }
         r.tell("warning", "", "letters that something opaque hides in part ${if m.under_boxes { "stayed" } else { "stand" }} on ${page_words(m.partly_on.view_of())}: a person has to look what can be read of them")
     }
 }
@@ -708,8 +709,13 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
     let proposed: Vec<Cover> = []
     let gaps: Vec<Cover> = []
     let scans: Vec<u64> = []
+    let alike: Vec<Cover> = []
+    let same: u64 = 0
     for c in m.covers {
-        if c.scan && c.letters > 0 {
+        if c.exact.len() > 0 {
+            alike.push(c.clone())
+            same += c.letters
+        } else if c.scan && c.letters > 0 {
             note_page(mut scans, c.page)
         } else if c.unmarked {
             proposed.push(c.clone())
@@ -724,10 +730,28 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
             gaps.push(c.clone())
         }
     }
+    let bare: u64 = 0
+    for c in m.on_paper {
+        bare += c.letters
+    }
     if taken {
-        if m.covers.len() > 0 {
-            r.tell_count("note", "", m.covers.len(), "place", "places", " under something opaque ${if m.covers.len() == 1 { "was" } else { "were" }} emptied: ${places_text(m.covers, true)}")
-        } else {
+        let lying: Vec<Cover> = []
+        for c in m.covers {
+            if c.exact.len() == 0 {
+                lying.push(c.clone())
+            }
+        }
+        if lying.len() > 0 {
+            r.tell_count("note", "", lying.len(), "place", "places", " under something opaque ${if lying.len() == 1 { "was" } else { "were" }} emptied: ${places_text(lying, true)}")
+        }
+        if alike.len() > 0 {
+            r.tell_count("note", "", alike.len(), "text", "texts", " that looked like the ground under ${if alike.len() == 1 { "it was" } else { "them were" }} taken out: ${places_text(alike, true)}")
+        }
+        if bare > 0 {
+            r.status = 6
+            r.tell_count("error", "unsupported_feature", bare, "letter stands", "letters stand", " on the bare paper in its own colour: ${places_text(m.on_paper, false)}; nobody sees them, nothing lies over or under them, and they stayed: --area takes them out")
+        }
+        if m.covers.len() + m.on_paper.len() + m.partly_on.len() + m.unsure_on.len() == 0 {
             r.tell("warning", "", "--under-boxes found no cover and took nothing out; that does not mean that nothing is hidden: a person has to look")
         }
         r.tell_unsure(m)
@@ -748,6 +772,12 @@ priv fn RedactOutcome.tell_covers(mut r: RedactOutcome, m: Redactor, taken: bool
     }
     if under.len() > 0 {
         r.tell_count("warning", "", letters, "letter lies", "letters lie", " under something opaque that was drawn over them: ${places_text(under, false)}; nobody sees them, but whoever copies the text can read them; --under-boxes takes them out")
+    }
+    if alike.len() > 0 {
+        r.tell_count("warning", "", same, "letter looks", "letters look", " like the ground under ${if same == 1 { "it" } else { "them" }}, as black on black: ${places_text(alike, false)}; nobody sees them, but whoever copies the text can read them; --under-boxes takes them out")
+    }
+    if bare > 0 {
+        r.tell_count("warning", "", bare, "letter stands", "letters stand", " on the bare paper in its own colour: ${places_text(m.on_paper, false)}; nobody sees them, but whoever copies the text can read them; --area takes them out")
     }
     if over_pictures.len() > 0 {
         r.tell("warning", "", "something opaque lies over pictures, which still have what is under it: ${places_text(over_pictures, false)}; --under-boxes takes it out")
@@ -949,7 +979,7 @@ priv fn RedactOutcome.count_entry(mut r: RedactOutcome, before: str, n: u64, one
 
 /// What was written, or would be.
 @inline(never)
-priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>, kinds: Vec<u64>, covers: Vec<Cover>) {
+priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64, marks: u64, bytes: u64, outcomes: Vec<PageOutcome>, kinds: Vec<u64>, covers: Vec<Cover>, on_paper: Vec<Cover>) {
     let dry = o.redact.dry_run
     if o.json {
         r.out.push_str("{")
@@ -977,8 +1007,9 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
             }
         }
         r.out.push_str("},\"covers\":[")
-        for i in 0..covers.len() {
-            let c = covers[i]
+        for i in 0..covers.len() + on_paper.len() {
+            let bare = i >= covers.len()
+            let c = if bare { on_paper[i - covers.len()] } else { covers[i] }
             r.number_entry(if i > 0 { ",{\"page\":" } else { "{\"page\":" }, c.page + 1)
             r.out.push_str(",\"box\":[")
             let sides = [c.around.x0, c.around.y0, c.around.x1, c.around.y1]
@@ -987,7 +1018,8 @@ priv fn RedactOutcome.redaction(mut r: RedactOutcome, o: EditOptions, pages: u64
                 r.out.push_str("${std.f64.round(sides[k] * 100.0) / 100.0}")
             }
             r.number_entry("],\"letters\":", c.letters)
-            r.out.push_str(if c.pictures { ",\"picture\":true}" } else { ",\"picture\":false}" })
+            r.out.push_str(if c.pictures { ",\"picture\":true" } else { ",\"picture\":false" })
+            r.out.push_str(if bare { ",\"colour\":\"paper\"}" } else if c.exact.len() > 0 { ",\"colour\":\"ground\"}" } else { "}" })
         }
         r.out.push_str("],\"notes\":")
         push_texts(mut r.out, r.notes)

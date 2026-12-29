@@ -800,11 +800,11 @@ def test_covers():
         "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "a black picture that multiplies": ("q /Dark gs 400 0 0 60 60 650 cm /One Do Q", 1), "a grey picture that multiplies": ("q /Dark gs 400 0 0 60 60 650 cm /Grey Do Q", 0), "a stencil in the content": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI Q", 1), "a clear one": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 80> EI Q", 0), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
         "two halves": ("0 g 60 650 200 60 re 260 650 200 60 re f", 1), "a form": ("/Box Do", 1), "blocks of ink": ("0 g BT /H 12 Tf 72 672 Td (x) Tj ET 60 650 400 60 re f", 1),
         "half clear": ("q /Half gs 0 g 60 650 400 60 re f Q", 0), "yellow that multiplies": ("q /Dark gs 1 1 0 rg 60 650 400 60 re f Q", 0), "a frame": ("0 g 60 650 400 60 re 62 652 396 56 re f*", 0), "a frame by its turns": ("0 g 60 650 400 60 re 62 652 m 62 708 l 458 708 l 458 652 l h f", 0),
-        "clipped away": ("q 0 0 40 40 re W n 0 g 60 650 400 60 re f Q", 0), "beside it": ("0 g 60 500 400 60 re f", 0), "a thin line": ("60 676 400 2 re f", 0),
+        "clipped away": ("q 0 0 40 40 re W n 0 g 60 650 400 60 re f Q", 0), "beside it": ("0 g 60 500 400 60 re f", 0), "a thin line": ("60 676 400 2 re f", 0), "a hair line around it": ("0 G 0 w 60 650 400 60 re S", 0),
     }
     box = ("Box", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]>>", b"0 g 60 650 400 60 re f")
     for name, (drawn, hides) in over.items():
-        text = f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET BT /H 12 Tf 72 300 Td (Witness here) Tj ET {drawn} 1 g BT /H 9 Tf 80 690 Td (On top) Tj ET"
+        text = f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET BT /H 12 Tf 72 300 Td (Witness here) Tj ET {drawn} 1 0 0 rg BT /H 9 Tf 80 690 Td (On top) Tj ET"
         page_doc(text, resources="/XObject<</Box {Box}/One {one}/Grey {grey}/Stencil {st}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").add(*box).add("grey", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\x80").add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").add("st", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0").write("cover.pdf")
         r = redact(f"covers: {name}", "cover.pdf", "cover.out.pdf", "--under-boxes")
         left = run("text", "cover.out.pdf").stdout.decode()
@@ -823,7 +823,7 @@ def test_covers():
     ring = "0 .5 0 rg 100 400 m 100 455 45 500 0 500 c -55 500 -100 455 -100 400 c -100 345 -55 300 0 300 c 55 300 100 345 100 400 c h f"
     page_doc(f"q 1 0 0 1 200 0 cm {ring} Q 1 g 140 340 120 120 re f 0 g BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET 5 w -20 600 m 180 740 l S /OC /L BDC 60 660 200 30 re f EMC",
              resources="/Properties<</L {l}>>", catalog="/OCProperties<</OCGs[{l}]/D<</OFF[{l}]>>>>").add("l", "<</Type/OCG/Name(x)>>").write("cover.pdf")
-    r = redact("covers: seen in part", "cover.pdf", "cover.out.pdf", "--under-boxes")
+    r = redact("covers: seen in part", "cover.pdf", "cover.out.pdf", "--under-boxes", status=6)
     data = bytes_of("cover.out.pdf")
     check("covers: seen in part", data.count(b" c\n") >= 4 and A[0] in run("text", "cover.out.pdf").stdout.decode(), (data[:300], r.stderr))
     # a picture that is written inside the content loses what lies under a box as well
@@ -871,7 +871,7 @@ def test_covers_together():
             page = m.bodies["page"][0].replace("/ExtGState<<", "/ExtGState<<" + states).replace("/Font<<", "/Font<</Z {signs}")
             m.bodies["page"] = (page, None)
             m.write("together.pdf")
-            r = redact(f"together: {name}, scan {scan}", "together.pdf", "together.out.pdf", "--under-boxes", status=6 if kind == 2 else 0)
+            r = redact(f"together: {name}, scan {scan}", "together.pdf", "together.out.pdf", "--under-boxes", status=6 if kind == 2 or kind == 3 and not scan else 0)
             check(f"together: {name}, scan {scan}, words", (b"cannot tell whether it hides" in r.stderr) == (kind == 2) and (scan or (b"hides in part" in r.stderr) == (kind == 3)), r.stderr)
             if scan:
                 after = scan_of("together.out.pdf")
@@ -882,6 +882,41 @@ def test_covers_together():
                 check(f"together: {name}, text", ("Jane" not in left) == (kind == 1) and "Witness here" in left, (left, r.stderr))
                 r = redact(f"together: {name}, said", "together.pdf", "together.out.pdf", "--text", "Witness")
                 check(f"together: {name}, said", (b"lie under something opaque" in r.stderr) == (kind == 1) and (b"cannot tell whether it hides" in r.stderr) == (kind == 2), r.stderr)
+
+
+def test_grounds():
+    """Letters that nobody can tell from what lies under them, as black on black: they go with the option, and are told without it. On the bare paper they are told."""
+    bar = "66 664 300 24 re f"
+    states = "/ExtGState<</Half<</ca .5>>/Most<</ca .8>>/Faint<</ca .02>>/Dark<</BM/Multiply>>>>"
+    spaces = "/ColorSpace<</Ink[/Separation/Black/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/Spot[/Separation/Rare#20Red/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[.8 0 .1]/N 1>>]/Odd[/Separation/Odd/DeviceRGB<</FunctionType 9>>]/Table[/Indexed/DeviceRGB 1<0000000A0A0A>]/Lab[/Lab<</WhitePoint[.95 1 1.09]/Range[-100 100 -100 100]>>]>>"
+    # (what is painted before the letters, their colour, what is painted after them; 1 when they go, 0 when they are seen, 2 on the bare paper)
+    cases = {
+        "black on black": (f"0 g {bar}", "0 g", "", 1), "red, green and blue": (f"0 0 0 rg {bar}", "0 g", "", 1), "inks on grey": (f"0 g {bar}", "0 0 0 1 k", "", 1), "nearly black": (f".1 .1 .12 rg {bar}", ".05 g", "", 1), "dark grey on black": (f"0 g {bar}", ".2 g", "", 1),
+        "grey on black": (f"0 g {bar}", ".5 g", "", 0), "white on black": (f"0 g {bar}", "1 g", "", 0), "blue on black": (f"0 g {bar}", "0 0 1 rg", "", 0), "white on white": (f"1 g {bar}", "1 g", "", 1), "red on the same red": (f"1 0 0 rg {bar}", "1 0 0 rg", "", 1),
+        "yellow marker": (f"1 1 0 rg {bar}", "0 g", "", 0), "light grey marker": (f".85 g {bar}", "0 g", "", 0), "light green marker": (f".7 1 .7 rg {bar}", ".2 g", "", 0), "yellow on white": ("", "1 1 0 rg", "", 0), "light grey on white": ("", ".8 g", "", 0), "white on yellow": (f"1 1 0 rg {bar}", "1 g", "", 0),
+        "white on paper": ("", "1 g", "", 2), "nearly white on paper": ("", ".97 g", "", 2), "nearly clear": ("", "/Faint gs 0 g", "", 2), "white on a picture": ("q 300 0 0 24 66 664 cm /Many Do Q", "1 g", "", 0), "black on a black picture": ("q 300 0 0 24 66 664 cm /One Do Q", "0 g", "", 1), "white on a shading": ("q 66 664 300 24 re W n /S sh Q", "1 g", "", 0), "white on a sign": ("0 g BT /H 60 Tf 60 655 Td (WWWWWW) Tj ET", "1 g", "", 0),
+        "an ink": (f"/Ink cs 1 scn {bar}", "0 g", "", 1), "the first colour of an ink": (f"/Ink cs {bar}", "0 g", "", 1), "a thin ink": (f"/Ink cs .2 scn {bar}", "0 g", "", 0), "a spot colour": (f"/Spot cs 1 scn {bar}", "/Spot cs 1 scn", "", 1), "black on a spot colour": (f"/Spot cs 1 scn {bar}", "0 g", "", 0), "an ink nobody knows": (f"/Odd cs 1 scn {bar}", "/Odd cs 1 scn", "", 1), "less of it": (f"/Odd cs 1 scn {bar}", "/Odd cs .3 scn", "", 0), "a table": (f"/Table cs 1 sc {bar}", "/Table cs 0 sc", "", 1), "by lightness": (f"/Lab cs 5 0 0 sc {bar}", "0 g", "", 1),
+        "half clear on it": ("", "0 g", f"q /Half gs 0 g {bar} Q", 0), "three layers": ("", "0 g", f"q /Most gs 0 g {bar} {bar} {bar} Q", 1), "half clear under it": (f"q /Half gs 0 g {bar} Q", "0 g", "", 0), "yellow on it": ("", "0 g", f"q /Dark gs 1 1 0 rg {bar} Q", 0), "a box and a lighter one": (f"0 g {bar} .9 g {bar}", "0 g", "", 0), "a stroke": ("0 G 24 w 66 676 m 366 676 l S", "0 g", "", 1), "round corners": ("0 g 66 670 m 66 688 72 688 72 688 c 360 688 l 366 688 366 670 366 670 c 366 664 360 664 360 664 c 72 664 l 66 664 66 670 66 670 c f", "0 g", "", 1), "two halves": ("0 g 66 664 60 24 re 126 664 240 24 re f", "0 g", "", 1), "beside it": ("0 g 66 600 300 24 re f", "0 g", "", 0), "clipped away": (f"q 0 0 9 9 re W n 0 g {bar} Q", "0 g", "", 0), "letters in strokes": (f"0 g {bar}", "0 G 1 g 1 Tr", "", 1),
+    }
+    pictures = f"/XObject<</One {{one}}/Many {{many}}>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>"
+    for name, (before, colour, after, kind) in cases.items():
+        content = f"{before} q {colour} BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET Q {after} 0 g BT /H 12 Tf 72 300 Td (Witness here) Tj ET"
+        page_doc(content, resources=states + spaces + pictures).add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").add("many", "<</Type/XObject/Subtype/Image/Width 4/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0\x40\x80\xc0").write("ground.pdf")
+        r = redact(f"grounds: {name}", "ground.pdf", "ground.out.pdf", "--under-boxes", status=6 if kind == 2 else 0)
+        left = run("text", "ground.out.pdf").stdout.decode()
+        check(f"grounds: {name}, text", (A[0] not in left) == (kind == 1) and "Witness here" in left and (b"bare paper" in r.stderr) == (kind == 2), (left, r.stderr))
+        for way in (("--text", "Witness"), ("--profile", "hipaa"), ("--types", "email")):
+            r = redact(f"grounds: {name}, {way}", "ground.pdf", "ground.out.pdf", *way)
+            check(f"grounds: {name}, {way}, said", (b"like the ground under" in r.stderr) == (kind == 1) and (b"bare paper" in r.stderr) == (kind == 2) and (kind == 0 or b"page 1 at " in r.stderr), r.stderr)
+    # what somebody sees all the same: a light copy under the letters; and a form that is filled in on a bar
+    page_doc(f"1 g BT /H 14 Tf 72 672 Td ({A[0]}) Tj ET 0 g BT /H 14 Tf 72.4 672.4 Td ({A[0]}) Tj ET").write("ground.pdf")
+    r = redact("grounds: a light copy", "ground.pdf", "ground.out.pdf", "--under-boxes")
+    check("grounds: a light copy, text", A[0] in run("text", "ground.out.pdf").stdout.decode(), r.stderr)
+    m = page_doc(f"0 g {bar}", more="/Annots[{f}]", catalog="/AcroForm<</Fields[{f}]/DR<</Font<</H {helv}>>>>>>")
+    box_field(m, "f", 66, 664, 300, A[0])
+    m.write("ground.pdf")
+    r = redact("grounds: a field", "ground.pdf", "ground.out.pdf", "--under-boxes")
+    hunt("grounds: a field", "ground.out.pdf", A[:1])
 
 
 def test_clips_and_covers():

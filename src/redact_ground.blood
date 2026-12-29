@@ -1,0 +1,563 @@
+// Letters that cannot be told from what lies under them: black on a black bar, white on a white box, or under so many half clear layers that nothing of
+// them is left. For some places in each letter the colours are laid over each other in the order of painting, once with the letter and once
+// without it. Who looks at the page believes that such a text is gone, as with one under a box.
+namespace pdfblood
+
+/// Places across and down a letter that are looked at.
+const PLACES_ACROSS: u64 = 4
+const PLACES_DOWN: u64 = 3
+/// So many of them that show nothing hide it; so many hide it in part. As for covers: a half, and three in ten.
+const PLACES_HIDDEN: f64 = 0.5
+/// Of those that show nothing so many have to do so by their colour: the others are the matter of covers.
+const LEAST_ALIKE: u64 = 3
+/// Two colours that both give less light than this look black beside each other.
+const DARK_LIGHT: f64 = 0.05
+/// But not when a part of one is further off than this: black on a strong blue is read.
+const DARK_STEP: f64 = 110.0
+/// The contrast below which two colours are one, by the measure of WCAG 2 (from 1 for the same to 21), when no part of them is further off than this.
+/// Light grey on white, as in a faint watermark, has more.
+const LEAST_CONTRAST: f64 = 1.25
+/// Of letters that are set larger than this less is enough: a watermark across a page is seen.
+const LARGE_CONTRAST: f64 = 1.08
+const LARGE_LETTER: f64 = 24.0
+/// What is seen of a letter is a sliver of it when it is narrower than this share of its height.
+const SLIVER: f64 = 0.1
+const LEAST_STEP: f64 = 64.0
+/// Pictures with more pixels than this are not asked whether they are of one colour.
+const MOST_PLAIN_PIXELS: u64 = 1_000_000
+
+/// Something that is painted on the page: where, with what, when.
+pub struct GroundLayer {
+    box: Box4
+    /// The outlines in all of which it is; none when it is all of its box.
+    parts: Vec<DrawnPath>
+    ink: PaintInk
+    time: u32
+    /// Nothing is seen of what lies under it.
+    covers: bool
+    /// A picture whose colour nobody has looked at.
+    picture: u32 = 0
+}
+
+/// What is painted on the page at hand, and with what its letters are.
+pub struct GroundNotes {
+    layers: Vec<GroundLayer> = []
+    inks: Vec<PaintInk> = []
+    /// A place in each letter just above the line, for fonts can say that their letters hang far below it.
+    above: Vec<Point> = []
+    /// What each letter says, as a number.
+    names: Vec<u32> = []
+    /// The two colours that were compared last, whether the letter was large, and whether they were one.
+    asked: Option<(u32, u32, bool, bool)> = Option.None
+    work: CoverWork = CoverWork { left: 400_000_000 }
+}
+
+/// How light a colour is, from 0 to 1.
+priv fn light_given(colour: u32) -> f64 {
+    let sum = 0.0
+    let parts: [f64; 3] = [0.2126f64, 0.7152, 0.0722]
+    for k in 0u32..3 {
+        let v = (colour >> 16 - 8 * k & 0xff).to_f64() / 255.0
+        sum += parts[k.to_u64()] * (if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    sum
+}
+
+/// Whether nobody can tell two colours from each other.
+pub fn looks_alike(a: u32, b: u32, large: bool) -> bool {
+    if a == 0 || b == 0 {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    if a & INK_KNOWN == 0 || b & INK_KNOWN == 0 {
+        return false
+    }
+    let (x, y) = (light_given(a), light_given(b))
+    let step: f64 = 0.0
+    for k in 0u32..3 {
+        step = std.f64.max(step, std.f64.abs((a >> 8 * k & 0xff).to_f64() - (b >> 8 * k & 0xff).to_f64()))
+    }
+    if x < DARK_LIGHT && y < DARK_LIGHT {
+        return step < DARK_STEP
+    }
+    step <= LEAST_STEP && (std.f64.max(x, y) + 0.05) / (std.f64.min(x, y) + 0.05) < (if large { LARGE_CONTRAST } else { LEAST_CONTRAST })
+}
+
+/// A colour with something laid over it; 0 when nobody can tell.
+priv fn laid_over(under: u32, ink: PaintInk) -> u32 {
+    if ink.solid == 0 {
+        return under
+    }
+    let both = under & INK_KNOWN != 0 && ink.colour & INK_KNOWN != 0
+    if ink.colour == 0 || (ink.darkens || ink.solid < 248) && !both {
+        return 0
+    }
+    if !ink.darkens && ink.solid >= 248 {
+        return ink.colour
+    }
+    let out = INK_KNOWN
+    for k in 0u32..3 {
+        let u = under >> 8 * k & 0xff
+        let own = ink.colour >> 8 * k & 0xff
+        let c = if ink.darkens { u * own / 255 } else { own }
+        let solid = ink.solid.to_u32()
+        out |= (c * solid + u * (255 - solid) + 127) / 255 << 8 * k
+    }
+    out
+}
+
+/// Boxes outside of which it is not: that of each part of its outline. The marks of a printer are one drawing around the page.
+@inline(never)
+priv fn GroundLayer.places(l: GroundLayer) -> Vec<Box4> {
+    if l.parts.len() == 0 || l.parts[0].starts.len() < 2 {
+        return [l.box]
+    }
+    let d = l.parts[0]
+    let out: Vec<Box4> = []
+    for k in 0..d.starts.len() {
+        let end = if k + 1 < d.starts.len() { d.starts[k + 1].to_u64() } else { d.points.len() }
+        let one = Box4 { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+        for i in d.starts[k].to_u64()..end {
+            let p = d.points[i]
+            one = union_of(one, Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y })
+        }
+        let b = common_box(one, l.box)
+        if b.x1 >= b.x0 && b.y1 >= b.y0 {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// Whether an outline is a box that stands level.
+priv fn is_level_box(d: DrawnPath) -> bool {
+    let n = d.points.len()
+    if d.starts.len() != 1 || n != 4 && n != 5 || n == 5 && (std.f64.abs(d.points[4].x - d.points[0].x) > 0.01 || std.f64.abs(d.points[4].y - d.points[0].y) > 0.01) {
+        return false
+    }
+    let first = std.f64.abs(d.points[0].y - d.points[1].y) < 0.01
+    for k in 0u64..4 {
+        let a = d.points[k]
+        let b = d.points[(k + 1) % 4]
+        if std.f64.abs(if (k % 2 == 0) == first { a.y - b.y } else { a.x - b.x }) > 0.01 {
+            return false
+        }
+    }
+    true
+}
+
+/// Notes the letters of a scene, and all that is painted in it.
+@inline(never)
+pub fn Redactor.note_ground(mut r: Redactor, mut doc: Document, page: PageContent, first: SceneCounts) {
+    let g = page.geometry
+    for i in 0..page.chars.len() {
+        r.ground.inks.push(if i < page.char_inks.len() { page.char_inks[i] } else { PaintInk { colour: 0 } })
+        r.ground.above.push(places_behind(page.chars[i]).1)
+        let n: u32 = 7
+        for b in char_text(page, i) {
+            n = (n * 31 + b.to_u32()) % 1_000_003
+        }
+        r.ground.names.push(n)
+    }
+    let clips: Map<u32, (Option<Box4>, bool)> = []
+    for way in 0u64..2 {
+        for k in 0..(if way == 0 { page.coverings.len() } else { page.tints.len() }) {
+            let c = if way == 0 { page.coverings[k] } else { page.tints[k] }
+            let outline = DrawnPath {}
+            let whole = c.all
+            if !whole {
+                outline = if c.wide > 0.0 { stroke_outline(c.outline, c.wide) } else { c.outline.clone() }
+            }
+            r.add_layer(page, if whole { .None } else { .Some(outline) }, c.clip, if c.gaps { PaintInk { colour: 0 } } else { c.ink }, first.time + c.time, c.mixed == 0 && !c.gaps && c.ink.solid >= 248 && !c.ink.darkens, 0, mut clips)
+        }
+    }
+    for s in page.sheens {
+        r.add_layer(page, .Some(path_of_box(s.box)), s.clip, PaintInk { colour: 0 }, first.time + s.time, false, 0, mut clips)
+    }
+    for d in page.drawn {
+        if d.seen.x1 <= d.seen.x0 || d.seen.y1 <= d.seen.y0 {
+            continue
+        }
+        let outline = DrawnPath { starts: [0u32] }
+        for p in unit_outline(d.matrix, g, Box4 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }) {
+            outline.points.push(p)
+        }
+        let stencil = d.object != 0 && (doc.objs.boolean(doc.get(d.object, "ImageMask")) ?? false)
+        let ink = PaintInk { colour: 0 }
+        let picture: u32 = 0
+        if stencil && d.sheer {
+            let parts = r.opaque_parts(mut doc, d.object)
+            ink = if parts.len() == 1 && parts[0].x0 == 0.0 && parts[0].y0 == 0.0 && parts[0].x1 == 1.0 && parts[0].y1 == 1.0 { d.ink } else { ink }
+        } else if d.object != 0 && !d.sheer && d.hides {
+            picture = d.object
+        }
+        r.add_layer(page, .Some(outline), d.clip, ink, first.time + d.time, false, picture, mut clips)
+    }
+    for i in 0..page.chars.len() {
+        let c = page.chars[i]
+        if c.shade & (CHAR_UNSEEN | CHAR_CROPPED) == 0 && block_of(c, char_text(page, i)) is .Some(b) && i < page.char_inks.len() {
+            r.add_layer(page, .Some(path_of_box(b)), page.char_clips[i], page.char_inks[i], first.time + page.char_times[i], false, 0, mut clips)
+        }
+    }
+}
+
+/// Adds one of them. An outline that is no box is kept where letters are; elsewhere only its box, of which nobody can tell the colour.
+@inline(never)
+priv fn Redactor.add_layer(mut r: Redactor, page: PageContent, outline: Option<DrawnPath>, clip: u32, ink: PaintInk, time: u32, covers: bool, picture: u32, mut clips: Map<u32, (Option<Box4>, bool)>) {
+    let g = page.geometry
+    let box = Box4 { x0: 0.0, y0: 0.0, x1: g.width, y1: g.height }
+    let plain = true
+    let points: u64 = 20
+    if outline is .Some(d) {
+        let .Some(b) = box_of_path(d) else { return }
+        box = common_box(box, b)
+        plain = is_level_box(d)
+        points += d.points.len()
+    }
+    if !r.ground.work.take(points) {
+        return
+    }
+    if clip != 0 {
+        if !clips.contains(clip) {
+            let _ = r.ground.work.take(corners_of(page, clip) + 20)
+            let all: Option<Box4> = .Some(box_of_all(g))
+            let level = true
+            if clips_of(page, clip) is .Some(list) {
+                for d in list {
+                    level = level && is_level_box(d)
+                    all = if all is .Some(a) && box_of_path(d) is .Some(b) { .Some(common_box(a, b)) } else { .None }
+                }
+            } else {
+                level = false
+            }
+            clips.insert(clip, (all, level))
+        }
+        if clips.lookup(clip) is .Some(known) {
+            let .Some(b) = known.0 else { return }
+            box = common_box(box, b)
+            plain = plain && known.1
+        }
+    }
+    if box.x1 <= box.x0 || box.y1 <= box.y0 {
+        return
+    }
+    if !r.ground.work.take(500) {
+        return
+    }
+    if plain {
+        r.ground.layers.push(GroundLayer { box, parts: [], ink, time, covers, picture })
+        return
+    }
+    let near = r.touches_letters(g, box)
+    let around: Option<Vec<DrawnPath>> = if near { clips_of(page, clip) } else { .None }
+    if around is .Some(list) && r.ground.work.take(50 * (points + corners_of(page, clip))) {
+        let parts: Vec<DrawnPath> = []
+        if outline is .Some(d) {
+            parts.push(d.clone())
+        }
+        for d in list {
+            parts.push(d.clone())
+        }
+        r.ground.layers.push(GroundLayer { box, parts, ink, time, covers, picture })
+    } else {
+        r.ground.layers.push(GroundLayer { box, parts: [], ink: PaintInk { colour: 0 }, time, covers: false })
+    }
+}
+
+priv fn box_of_all(g: PageGeometry) -> Box4 {
+    Box4 { x0: -1000000000.0, y0: -1000000000.0, x1: g.width + 1000000000.0, y1: g.height + 1000000000.0 }
+}
+
+/// Whether a letter that is seen stands in a box.
+priv fn Redactor.touches_letters(mut r: Redactor, g: PageGeometry, box: Box4) -> bool {
+    if r.map.cells.len() == 0 {
+        return false
+    }
+    let (a, c, d, e) = map_cells(g, box)
+    for y in c..e + 1 {
+        for x in a..d + 1 {
+            let list = r.map.cells[y * MAP_CELLS + x]
+            if !r.ground.work.take(list.len() + 1) {
+                return false
+            }
+            for i in list {
+                if overlaps(r.so_far.letters[i.to_u64()], box) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The colour of a picture that is all of one; 0 for others.
+@inline(never)
+priv fn Redactor.picture_colour(mut r: Redactor, mut doc: Document, object: u32) -> u32 {
+    if r.plain_pictures.lookup(object) is .Some(known) {
+        return known
+    }
+    let pixels = (doc.get_int(object, "Width") ?? 0) * (doc.get_int(object, "Height") ?? 0)
+    let out: u32 = 0
+    if pixels > 0 && pixels.to_u64() <= MOST_PLAIN_PIXELS {
+        out = if is_plain_picture(mut doc, object, false) { INK_KNOWN } else if is_plain_picture(mut doc, object, true) { INK_KNOWN | 0xffffff } else { 0 }
+    }
+    r.plain_pictures.insert(object, out)
+    out
+}
+
+/// What is seen at a place of a letter: 0 the letter, 1 that something lies over it, 2 nothing, on something that is painted, 3 nothing, on the bare
+/// paper. And when the last thing under it was painted that hides all below.
+@inline(never)
+priv fn Redactor.seen_at(mut r: Redactor, mut doc: Document, near: Vec<u32>, i: u64, p: Point, large: bool) -> (u8, u32) {
+    let time = r.map.times[i]
+    let without = INK_KNOWN | 0xffffff
+    let with = 0u32
+    let begun = false
+    let paper = true
+    let base: u32 = 0
+    for k in near {
+        let l = r.ground.layers[k.to_u64()]
+        // a sign that is a block is no ground of itself
+        if l.time == time || p.x < l.box.x0 || p.x > l.box.x1 || p.y < l.box.y0 || p.y > l.box.y1 {
+            continue
+        }
+        let inside = true
+        for d in l.parts {
+            if !r.ground.work.take(d.points.len()) {
+                return (0, 0)
+            }
+            inside = inside && (for s in d.spans(p.y) { if p.x >= s.0 && p.x <= s.1 { break true } } else { false })
+        }
+        if !inside {
+            continue
+        }
+        let ink = l.ink
+        let covers = l.covers
+        if l.picture != 0 {
+            ink = PaintInk { colour: r.picture_colour(mut doc, l.picture) }
+            covers = true
+        }
+        if l.time > time {
+            if covers {
+                return (1, base)
+            }
+            if !begun {
+                with = laid_over(without, r.ground.inks[i])
+                begun = true
+            }
+            with = laid_over(with, ink)
+        } else {
+            base = if ink.solid >= 248 && !ink.darkens { l.time } else { base }
+        }
+        without = laid_over(without, ink)
+        paper = paper && ink.solid == 0
+    }
+    if !begun {
+        with = laid_over(without, r.ground.inks[i])
+    }
+    let same = if r.ground.asked is .Some(q) && q.0 == with && q.1 == without && q.2 == large { q.3 } else { looks_alike(with, without, large) }
+    r.ground.asked = .Some((with, without, large, same))
+    (if !same { 0 } else if paper { 3 } else { 2 }, base)
+}
+
+/// Finds the letters of a page that cannot be told from their ground, when all that is painted on it is known: covers for those that have
+/// something under them, places for those on the bare paper.
+@inline(never)
+pub fn Redactor.find_alike(mut r: Redactor, mut doc: Document, g: PageGeometry) {
+    let n = r.so_far.letters.len()
+    if n != r.ground.inks.len() || n == 0 {
+        return
+    }
+    r.ground.layers.sort_by { a, b => a.time.cmp(b.time) }
+    let cells: Vec<Vec<u32>> = []
+    for _ in 0..MAP_CELLS * MAP_CELLS {
+        cells.push([])
+    }
+    for k in 0..r.ground.layers.len() {
+        for b in r.ground.layers[k].places() {
+            let (a, c, d, e) = map_cells(g, b)
+            // they are kept, so each counts for more than the time that it takes
+            if !r.ground.work.take(20 * (d + 1 - a) * (e + 1 - c)) {
+                r.map.unsure = true
+                return
+            }
+            for y in c..e + 1 {
+                for x in a..d + 1 {
+                    let n = cells[y * MAP_CELLS + x].len()
+                    if n == 0 || cells[y * MAP_CELLS + x][n - 1] != k.to_u32() {
+                        cells[y * MAP_CELLS + x].push(k.to_u32())
+                    }
+                }
+            }
+        }
+    }
+    let ways: Vec<u8> = Vec.zeroed_u8(n)
+    let bases: Vec<u32> = Vec.filled(n, 0u32)
+    let any = false
+    let parts: Vec<u32> = []
+    let all = (PLACES_ACROSS * PLACES_DOWN).to_f64()
+    for i in 0..n {
+        let b = r.so_far.letters[i]
+        if b.x1 <= b.x0 || r.map.hidden[i] || r.ground.inks[i].colour == 0 {
+            continue
+        }
+        let w = b.x1 - b.x0
+        let h = b.y1 - b.y0
+        if std.f64.min(w, h) < SLIVER * std.f64.max(w, h) {
+            continue
+        }
+        // the part between the lines is half of the size
+        let large = h > 0.5 * LARGE_LETTER
+        // most stand wholly on what is under them, and one place says what all do
+        let (ca, cb, cc, cd) = map_cells(g, b)
+        let even = true
+        for y in cb..cd + 1 {
+            for x in ca..cc + 1 {
+                let list = cells[y * MAP_CELLS + x]
+                even = even && r.ground.work.take(list.len()) && !(for k in list {
+                    let l = r.ground.layers[k.to_u64()]
+                    if overlaps(l.box, b) && (l.parts.len() > 0 || !box_holds(l.box, b)) {
+                        break true
+                    }
+                } else {
+                    false
+                })
+            }
+        }
+        let step = if even { PLACES_DOWN * PLACES_ACROSS } else { 1 }
+        let counts = [0u64, 0, 0, 0]
+        // a line through the middle strikes a letter out and hides nothing of it
+        let edges: u64 = 0
+        for y in 0..(if even { 1u64 } else { PLACES_DOWN }) {
+            for x in 0..(if even { 1u64 } else { PLACES_ACROSS }) {
+                let p = Point { x: b.x0 + (b.x1 - b.x0) * (x.to_f64() + 0.5) / PLACES_ACROSS.to_f64(), y: b.y0 + (b.y1 - b.y0) * (y.to_f64() + 0.5) / PLACES_DOWN.to_f64() }
+                let (cx, cy, _, _) = map_cells(g, Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y })
+                let near = cells[cy * MAP_CELLS + cx].clone()
+                if !r.ground.work.take(near.len() + 1) {
+                    r.map.unsure = true
+                    return
+                }
+                let (way, base) = r.seen_at(mut doc, near, i, p, large)
+                counts[way.to_u64()] += step
+                edges += if way != 0 && y != PLACES_DOWN / 2 { 1 } else { 0 }
+                bases[i] = std.num.max(bases[i], base)
+            }
+        }
+        if counts[0] < PLACES_DOWN * PLACES_ACROSS {
+            let p = r.ground.above[i]
+            let (cx, cy, _, _) = map_cells(g, Box4 { x0: p.x, y0: p.y, x1: p.x, y1: p.y })
+            let near = cells[cy * MAP_CELLS + cx].clone()
+            if r.seen_at(mut doc, near, i, p, large).0 == 0 && counts[1] == 0 {
+                continue
+            }
+        }
+        let alike = counts[2] + counts[3]
+        let share = (alike + counts[1]).to_f64() / all
+        if share >= PLACES_HIDDEN + (r.least_hidden - HIDDEN_SHARE) && alike >= LEAST_ALIKE {
+            ways[i] = if counts[3] > counts[2] { 3 } else { 2 }
+            any = true
+        } else if share >= PART_SHARE && share < PLACES_HIDDEN && edges > 1 {
+            parts.push(i.to_u32())
+        }
+    }
+    for i in parts {
+        r.map.partly = r.map.partly || !r.is_told_by_others(g, i.to_u64(), ways, bases[i.to_u64()]) && !r.stands_twice(g, i.to_u64())
+    }
+    if any {
+        r.keep_alike(g, ways, bases)
+    }
+    // what was not looked at any more
+    r.map.unsure = r.map.unsure || r.ground.work.cut
+}
+
+/// Whether another letter shows what this one does not, or is the ground on which it stands: a sign of a symbol font, as large as a button.
+@inline(never)
+priv fn Redactor.is_told_by_others(mut r: Redactor, g: PageGeometry, i: u64, ways: Vec<u8>, base: u32) -> bool {
+    let b = r.so_far.letters[i]
+    let w = b.x1 - b.x0
+    let h = b.y1 - b.y0
+    let (cx, cy, _, _) = map_cells(g, Box4 { x0: (b.x0 + b.x1) * 0.5, y0: (b.y0 + b.y1) * 0.5, x1: b.x1, y1: b.y1 })
+    let list = r.map.cells[cy * MAP_CELLS + cx]
+    if !r.ground.work.take(list.len()) {
+        return false
+    }
+    for j in list {
+        let k = j.to_u64()
+        let o = r.so_far.letters[k]
+        if k == i || ways[k] != 0 || r.map.hidden[k] || !overlaps(o, b) {
+            continue
+        }
+        let both = common_box(o, b)
+        let shared = (both.x1 - both.x0) * (both.y1 - both.y0)
+        if r.ground.names[k] == r.ground.names[i] && shared > 0.5 * w * h && shared > 0.5 * (o.x1 - o.x0) * (o.y1 - o.y0) {
+            return true
+        }
+        // a button is often made of some signs of a font, one over the other in light and shade
+        if std.num.max(k, i) - std.num.min(k, i) < 5 && shared > 0.9 * w * h && shared > 0.9 * (o.x1 - o.x0) * (o.y1 - o.y0) {
+            return true
+        }
+        if r.map.times[k] < r.map.times[i] && r.map.times[k] >= base && shared > 0.6 * w * h && o.x1 - o.x0 > 1.2 * w && o.y1 - o.y0 > 1.2 * h {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a letter is drawn once more at its place: programs draw a line in strips, each time as much of it as the strip shows.
+@inline(never)
+priv fn Redactor.stands_twice(mut r: Redactor, g: PageGeometry, i: u64) -> bool {
+    let b = r.so_far.letters[i]
+    let w = b.x1 - b.x0
+    let (cx, cy, dx, dy) = map_cells(g, Box4 { x0: b.x0, y0: b.y0 - w, x1: b.x1, y1: b.y1 + w })
+    for y in cy..dy + 1 {
+        for x in cx..dx + 1 {
+            let list = r.map.cells[y * MAP_CELLS + x]
+            if !r.ground.work.take(list.len()) {
+                return false
+            }
+            for k in list {
+                let o = r.so_far.letters[k.to_u64()]
+                if k.to_u64() != i && r.ground.names[k.to_u64()] == r.ground.names[i] && std.f64.abs(o.x0 - b.x0) < 0.1 * w && std.f64.abs(o.x1 - b.x1) < 0.1 * w && std.f64.max(o.y0, b.y0) - std.f64.min(o.y1, b.y1) < w {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Those that follow each other on a line are one place.
+@inline(never)
+priv fn Redactor.keep_alike(mut r: Redactor, g: PageGeometry, ways: Vec<u8>, bases: Vec<u32>) {
+    let open: Option<Cover> = .None
+    let way: u8 = 0
+    for i in 0..ways.len() + 1 {
+        let own: u8 = if i < ways.len() && ways[i] != 0 && !r.is_told_by_others(g, i, ways, bases[i]) { ways[i] } else { 0 }
+        let b = if i < ways.len() { r.so_far.letters[i] } else { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
+        if i < ways.len() && own == 0 && b.x1 <= b.x0 {
+            // a blank between two of them
+            continue
+        }
+        if own != 0 && own == way && open is .Some(o) && std.f64.abs(o.around.y0 - b.y0) < 0.5 * (b.y1 - b.y0) && b.x0 - o.around.x1 < 2.0 * (b.y1 - b.y0) && b.x0 > o.around.x0 {
+            let c = o.clone()
+            c.boxes.push(b)
+            c.around = union_of(c.around, b)
+            c.after = i.to_u32() + 1
+            c.letters += 1
+            c.exact.push(i.to_u32())
+            open = .Some(c)
+            continue
+        }
+        if open is .Some(o) {
+            if way == 3 {
+                r.on_paper.push(o.clone())
+            } else {
+                r.covers.push(o.clone())
+            }
+        }
+        way = own
+        open = if own != 0 { .Some(Cover { page: r.page, boxes: [b], around: b, after: i.to_u32() + 1, over: 0, drawn: 0, time: 0, since: 0, letters: 1, mapped: true, exact: [i.to_u32()] }) } else { .None }
+    }
+}

@@ -173,6 +173,8 @@ pub struct PageContent {
     char_clips: Vec<u32> = []
     /// And how much was painted before it.
     char_times: Vec<u32> = []
+    /// And what it is painted with.
+    char_inks: Vec<PaintInk> = []
     /// Masks through which something is painted that would hide all under it, by their places in `asides`, from 1.
     mask_lists: Vec<Vec<u32>> = []
     /// Where `sh` paints.
@@ -186,8 +188,23 @@ pub struct PageContent {
     painted: Vec<Painted> = []
     /// What is painted so that nothing under it is seen, and the outlines that clip: each with the one around it.
     coverings: Vec<Covering> = []
+    /// And what lets through some of it.
+    tints: Vec<Covering> = []
     clip_paths: Vec<ClipPath> = []
 }
+
+/// What something is painted with, as `Document.says` keeps it: a colour (`INK_KNOWN` and its red, green and blue; `INK_NAMED` and a number that stands for
+/// a space and its parts; 0 when nobody can tell), and how solid, up to 255.
+@derive(Copy)
+pub struct PaintInk {
+    colour: u32
+    solid: u8 = 255
+    /// It is mixed so that it only darkens.
+    darkens: bool = false
+}
+
+pub const INK_KNOWN: u32 = 0x01000000
+pub const INK_NAMED: u32 = 0x02000000
 
 /// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
 const MOST_SPOKEN: u64 = 16_777_216
@@ -257,6 +274,7 @@ pub struct Covering {
     /// Why it does not hide what lies under it, as with pictures.
     mixed: u32 = 0
     white: bool = false
+    ink: PaintInk
 }
 
 pub struct ClipPath {
@@ -401,6 +419,15 @@ pub struct State {
     /// Those that hold for all of the groups around, whatever is chosen in them: a place in `Interpreter.outer_masks`, from 1.
     outer: u32
     line_width: f64
+    /// With `Document.says`: the colours of fills and strokes as in `PaintInk`, their spaces by the place in `Interpreter.spaces` from 1, and how solid they
+    /// and the forms around are.
+    ink: u32
+    stroke_ink: u32
+    ink_space: u32
+    stroke_ink_space: u32
+    solid: u8
+    stroke_solid: u8
+    around_solid: u8
     fill_space: u8
     stroke_space: u8
     /// The clip in force, in the interpreter's list; 0 for none.
@@ -434,6 +461,13 @@ priv fn initial_state(ctm: Matrix) -> State {
         outer: 0,
         inverts: false,
         line_width: 1.0,
+        ink: INK_KNOWN,
+        stroke_ink: INK_KNOWN,
+        ink_space: 0,
+        stroke_ink_space: 0,
+        solid: 255,
+        stroke_solid: 255,
+        around_solid: 255,
         fill_space: 1,
         stroke_space: 1,
         clip: 0,
@@ -549,6 +583,8 @@ pub struct Interpreter {
     curves: Vec<(u32, Point, Point)> = []
     /// Masks through which groups are painted, each with the one around that group.
     outer_masks: Vec<(u32, u32)> = []
+    /// The colour spaces that were chosen, by their objects; none for one that is not understood.
+    spaces: Vec<(u32, Option<Space>)> = []
     clip_paths: Vec<ClipPath> = [ClipPath { parent: 0, outline: DrawnPath {} }]
     even: bool = false
     clip_even: bool = false
@@ -831,11 +867,13 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                     page.shows.push(0)
                     page.char_clips.push(0)
                     page.char_times.push(0)
+                    page.char_inks.push(PaintInk { colour: 0 })
                 }
                 page.cids.push(glyph.cid)
                 page.shows.push(it.shown)
                 page.char_clips.push(s.clip)
                 page.char_times.push(page.time() - 1)
+                page.char_inks.push(it.letter_ink(s))
             }
             if it.says && s.mask + s.outer != 0 {
                 it.see_through(mut page, box)
@@ -1123,6 +1161,8 @@ priv fn Interpreter.outline(it: Interpreter, g: PageGeometry, even: bool) -> Dra
 
 /// Something narrower or lower than this, in points, hides no letter.
 const LEAST_COVER: f64 = 4.0
+/// A stroke of no width is as thin as a printer can draw it.
+const HAIR_LINE: f64 = 0.05
 
 /// Notes the path in hand when nothing is seen of what lies under it. `first` is the first of its shapes.
 @inline(never)
@@ -1140,8 +1180,14 @@ priv fn Interpreter.note_covering(it: Interpreter, mode: u8, first: u64, mut pag
             continue
         }
         let mixed = it.what_mixes(mut page, stroke)
-        if mixed != 0 || it.state.hides(stroke) {
-            page.coverings.push(Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { wide } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, mixed, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0 })
+        let hides = mixed != 0 || it.state.hides(stroke)
+        if hides || it.ink_of(stroke).solid > 0 {
+            let one = Covering { outline: it.outline(page.geometry, it.even), wide: if stroke { std.f64.max(wide, HAIR_LINE) } else { 0.0 }, gaps: if stroke { it.state.dashed } else { it.state.patterned }, clip: it.state.clip, after: page.chars.len().to_u32(), over: first.to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - (page.shapes.len() - first).to_u32(), thin: if stroke { wide < LEAST_COVER } else { !large }, mixed, white: it.state.paint & (if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }) != 0, ink: it.ink_of(stroke) }
+            if hides {
+                page.coverings.push(one)
+            } else {
+                page.tints.push(one)
+            }
         }
     }
 }
@@ -1308,7 +1354,7 @@ priv fn Interpreter.shade(it: Interpreter, mut page: PageContent) {
                 it.see_through(mut page, box)
             }
             if it.state.hides(false) && !it.is_faint() {
-                page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - 1 })
+                page.coverings.push(Covering { outline: DrawnPath {}, all: true, clip: it.state.clip, after: page.chars.len().to_u32(), over: page.shapes.len().to_u32(), drawn: page.drawn.len().to_u32(), time: page.time() - 1, ink: PaintInk { colour: 0 } })
             }
         }
     }
@@ -1538,7 +1584,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
         let mixed = if clear { 0 } else { it.what_mixes(mut page, false) }
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) || mixed != 0 { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time(), mixed })
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) || mixed != 0 { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time(), mixed, ink: it.ink_of(false) })
     }
     if it.says && it.state.mask + it.state.outer != 0 {
         it.see_through(mut page, g.output(left, low, right, high))
@@ -1581,6 +1627,9 @@ priv fn space_kind(mut doc: Document, resources: u32, name: [u8]) -> u8 {
 
 /// Takes the colour whose numbers are on the stack; `kind` is that of its space.
 priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
+    if it.says {
+        it.note_ink(stroke, kind)
+    }
     let bit = if stroke { PAINT_STROKE_WHITE } else { PAINT_FILL_WHITE }
     it.state.paint &= ~bit
     if it.white(kind) {
@@ -1594,6 +1643,134 @@ priv fn Interpreter.set_colour(mut it: Interpreter, stroke: bool, kind: u8) {
         let n = it.operands.len()
         it.state.patterned = n > 0 && it.operands[n - 1].kind == OPERAND_NAME
     }
+}
+
+/// Keeps what the numbers on the stack look like.
+@inline(never)
+priv fn Interpreter.note_ink(mut it: Interpreter, stroke: bool, kind: u8) {
+    let at = if stroke { it.state.stroke_ink_space } else { it.state.ink_space }
+    let v: Vec<f64> = []
+    let named = false
+    for o in it.operands {
+        if o.kind == OPERAND_NUMBER {
+            v.push(o.value)
+        } else {
+            named = true
+        }
+    }
+    let parts = kind.to_u64()
+    let colour: u32 = if named || v.len() == 0 {
+        0
+    } else if at == 0 && parts > 0 && v.len() >= parts {
+        let own = v.view_of()[v.len() - parts..v.len()]
+        known_ink(Space.plain(if kind == 1 { SPACE_GREY } else if kind == 3 { SPACE_RGB } else { SPACE_CMYK }).rgb(own))
+    } else if at > 0 {
+        it.ink_in_space(at, v)
+    } else {
+        0
+    }
+    if stroke {
+        it.state.stroke_ink = colour
+    } else {
+        it.state.ink = colour
+    }
+}
+
+priv fn known_ink(c: [u8; 3]) -> u32 {
+    INK_KNOWN | c[0].to_u32() << 16 | c[1].to_u32() << 8 | c[2].to_u32()
+}
+
+/// Parts of one of the spaces that were chosen, as a colour; as a number that stands for them when the space is not understood.
+@inline(never)
+priv fn Interpreter.ink_in_space(it: Interpreter, at: u32, v: Vec<f64>) -> u32 {
+    let one = it.spaces[at.to_u64() - 1]
+    if one.1 is .Some(space) {
+        return if v.len() >= space.parts && space.parts > 0 { known_ink(space.rgb(v.view_of()[v.len() - space.parts..v.len()])) } else { 0 }
+    }
+    let n: u64 = 0xcbf29ce484222325
+    for x in v {
+        n = wrapping_step(n, std.f64.round(std.f64.clamp(x, -1000.0, 1000.0) * 1000.0 + 1_000_000.0).to_u64())
+    }
+    INK_NAMED | (wrapping_step(n, one.0.to_u64()) & 0xffffff).to_u32()
+}
+
+@overflow(wrap)
+priv fn wrapping_step(n: u64, x: u64) -> u64 {
+    let k = (n ^ x) * 0x100000001b3
+    k ^ k >> 29
+}
+
+/// `cs`: a space is chosen, and with it the colour that it begins with.
+@inline(never)
+priv fn Interpreter.note_space(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8], stroke: bool) {
+    let plain: u8 = if same_bytes(name, "DeviceGray") || same_bytes(name, "G") { 1 } else if same_bytes(name, "DeviceRGB") || same_bytes(name, "RGB") { 3 } else if same_bytes(name, "DeviceCMYK") || same_bytes(name, "CMYK") { 4 } else { 0 }
+    let at: u32 = 0
+    let colour: u32 = INK_KNOWN
+    if plain == 0 && !same_bytes(name, "Pattern") {
+        let entry = it.resource(mut doc, resources, "ColorSpace", name)
+        let number = if doc.objs.node(entry).kind == .Ref { doc.objs.node(entry).a } else { 0 }
+        let object = doc.resolve(entry)
+        for k in 0..it.spaces.len() {
+            if it.spaces[k].0 == object {
+                at = k.to_u32() + 1
+                break
+            }
+        }
+        if at == 0 && it.spaces.len() < MOST_SPACES && object != 0 {
+            // a profile can take a while to read, and all pages may have the same
+            let known: Option<Option<Space>> = if number != 0 { doc.ink_spaces.remove(number) } else { .None }
+            let space = known ?? read_space(mut doc, object, resources, 0)
+            if number != 0 {
+                doc.ink_spaces.insert(number, space.clone())
+            }
+            it.spaces.push((object, space))
+            at = it.spaces.len().to_u32()
+        }
+        colour = 0
+        if at != 0 && it.spaces[at.to_u64() - 1].1 is .Some(space) {
+            // inks begin full, all else with nothing of each part
+            let full = space.family == SPACE_INKS || space.family == SPACE_BLACK
+            let first: Vec<f64> = Vec.filled(space.parts, if full { 1.0 } else { 0.0 })
+            if space.family == SPACE_CMYK {
+                first[3] = 1.0
+            }
+            colour = known_ink(space.rgb(first))
+        }
+    }
+    if stroke {
+        it.state.stroke_ink_space = at
+        it.state.stroke_ink = colour
+    } else {
+        it.state.ink_space = at
+        it.state.ink = colour
+    }
+}
+
+/// Colour spaces of one page that are kept.
+const MOST_SPACES: u64 = 1000
+
+/// What a fill or a stroke is painted with here.
+priv fn Interpreter.ink_of(it: Interpreter, stroke: bool) -> PaintInk {
+    let s = it.state
+    let solid = (if stroke { s.stroke_solid } else { s.solid }).to_u32() * s.around_solid.to_u32() / 255
+    let odd = (s.through | s.around) & (THROUGH_MASK | THROUGH_MIX) != 0 || s.mask + s.outer != 0 || it.is_faint() || !stroke && s.patterned || stroke && s.dashed
+    PaintInk { colour: if odd { 0 } else if stroke { s.stroke_ink } else { s.ink }, solid: solid.to_u8(), darkens: (s.through | s.around) & THROUGH_DARKER != 0 }
+}
+
+/// What a letter is painted with: by its fill, its stroke, or both when they are the same.
+priv fn Interpreter.letter_ink(it: Interpreter, s: State) -> PaintInk {
+    let way = s.render % 4
+    if way == 1 {
+        return it.ink_of(true)
+    }
+    let fill = it.ink_of(false)
+    if way == 2 {
+        let line = it.ink_of(true)
+        if line.colour != fill.colour || line.solid != fill.solid {
+            return PaintInk { colour: 0 }
+        }
+    }
+    fill
 }
 
 /// Whether the numbers on the stack name a colour in a space of `kind`, and no shade of grey: a
@@ -2183,6 +2360,9 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
     }
     it.state.ctm = matrix.then(saved.ctm)
     it.state.around = saved.around | saved.through & ~THROUGH_STROKE
+    it.state.around_solid = (saved.around_solid.to_u32() * saved.solid.to_u32() / 255).to_u8()
+    it.state.solid = 255
+    it.state.stroke_solid = 255
     it.state.through = 0
     it.state.mask = saved.mask
     it.state.outer = saved.outer
@@ -2679,8 +2859,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 if have >= 1 {
                     if stroke {
                         it.state.stroke_space = 1
+                        it.state.stroke_ink_space = 0
                     } else {
                         it.state.fill_space = 1
+                        it.state.ink_space = 0
                     }
                     it.set_colour(stroke, 1)
                     it.drop_operands(1, floor)
@@ -2690,8 +2872,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 if have >= 4 {
                     if stroke {
                         it.state.stroke_space = 4
+                        it.state.stroke_ink_space = 0
                     } else {
                         it.state.fill_space = 4
+                        it.state.ink_space = 0
                     }
                     it.set_colour(stroke, 4)
                     it.drop_operands(4, floor)
@@ -2906,8 +3090,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 if have >= 3 {
                     if stroke {
                         it.state.stroke_space = 3
+                        it.state.stroke_ink_space = 0
                     } else {
                         it.state.fill_space = 3
+                        it.state.ink_space = 0
                     }
                     it.set_colour(stroke, 3)
                     it.drop_operands(3, floor)
@@ -2922,6 +3108,9 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                         // only says what is painted white: nothing is lost without it
                         let broken = doc.broken_hits
                         kind = space_kind(mut doc, resources, bytes.view_of())
+                        if it.says {
+                            it.note_space(mut doc, resources, bytes.view_of(), stroke)
+                        }
                         doc.broken_hits = broken
                     }
                     if stroke {
@@ -2930,7 +3119,10 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                         it.state.fill_space = kind
                     }
                     // the initial colour of the device spaces is black
+                    let (ink, line) = (it.state.ink, it.state.stroke_ink)
                     it.set_colour(stroke, 0)
+                    it.state.ink = ink
+                    it.state.stroke_ink = line
                     if !stroke {
                         it.state.patterned = false
                     }
@@ -3200,6 +3392,7 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
         it.state.through = it.state.through & ~THROUGH_MASK | (if doc.objs.kind(mask) == .Dict { THROUGH_MASK } else { 0 })
     }
     if doc.get_number(dict, "ca") is .Some(fill) {
+        it.state.solid = std.f64.round(std.f64.clamp(fill, 0.0, 1.0) * 255.0).to_u64().to_u8()
         // what is as good as opaque hides as well
         it.state.through = it.state.through & ~THROUGH_FILL | (if fill < NEARLY_OPAQUE { THROUGH_FILL } else { 0 })
         if fill <= 0.0 {
@@ -3209,6 +3402,7 @@ priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resou
         }
     }
     if doc.get_number(dict, "CA") is .Some(stroke) {
+        it.state.stroke_solid = std.f64.round(std.f64.clamp(stroke, 0.0, 1.0) * 255.0).to_u64().to_u8()
         it.state.through = it.state.through & ~THROUGH_STROKE | (if stroke < NEARLY_OPAQUE { THROUGH_STROKE } else { 0 })
         if stroke <= 0.0 {
             it.state.paint |= PAINT_STROKE_CLEAR
