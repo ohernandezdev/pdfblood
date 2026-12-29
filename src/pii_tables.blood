@@ -73,14 +73,41 @@ pub fn PiiPage.numbers_beside_persons(p: PiiPage, about: bool, mut hits: Vec<Pii
 }
 
 /// What stands between brackets after the name of somebody of a household.
-const KIN_WORDS: str = "spouse wife husband son daughter child mother father parent sister brother self pa dependent partner guardian grandson granddaughter grandmother grandfather nephew niece stepson stepdaughter subscriber"
+pub const KIN_WORDS: str = "spouse wife husband son daughter child mother father parent sister brother self pa dependent partner guardian grandson granddaughter grandmother grandfather nephew niece stepson stepdaughter subscriber"
 
-/// Adds the names that a word for a relative follows: "Keo, Rithy (Spouse)".
+/// Words for a relative before a name: "his wife Pa Houa Vang", "Dtr Malgorzata".
+const KIN_BEFORE: str = "wife husband spouse mother father mom dad son daughter dtr sister brother aunt uncle cousin grandmother grandfather grandma grandpa stepmother stepfather stepson stepdaughter fiance fiancee girlfriend boyfriend niece nephew"
+
+/// Adds the names that a word for a relative follows: "Keo, Rithy (Spouse)", or stands before.
 pub fn PiiSheet.names_of_kin(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     for k in 1..s.own {
         let w = s.tok(k)
         let at = w.from.to_u64()
-        if at < 3 || s.t.norm[at - 1] != '(' || s.t.norm[at - 2] != ' ' || s.t.byte_at(w.to.to_u64()) != ')' || !is_one_of(w.hash, KIN_WORDS) {
+        let next = k + 1
+        // the cheap questions first: this is asked of every word
+        let follows = next < s.own && w.form & TOKEN_DIGITS == 0 && s.tok(next).form & TOKEN_CAPITAL != 0 && s.tok(next).form & TOKEN_DIGITS == 0 && s.tok(next).from <= w.to + 2 && w.to - w.from >= 3 && w.to - w.from <= 13
+        let named = follows && w.form & TOKEN_CAPITAL == 0 && is_one_of(w.hash, "name named called")
+        if follows && (named || is_one_of(w.hash, KIN_BEFORE)) && (s.tok(next).from == w.to + 1 && s.t.norm[w.to.to_u64()] == ' ' || s.tok(next).from == w.to + 2 && s.t.norm[w.to.to_u64()] == ',' && w.form & TOKEN_CAPITAL == 0) {
+            let last = next
+            while last < s.own && last < next + 4 && s.tok(last).form & TOKEN_CAPITAL != 0 && s.tok(last).form & TOKEN_DIGITS == 0 && s.tok(last).to - s.tok(last).from > 1 && (last == next || s.tok(last).from == s.tok(last - 1).to + 1 && (s.t.norm[s.tok(last - 1).to.to_u64()] == ' ' || s.t.norm[s.tok(last - 1).to.to_u64()] == '-')) && !s.in_label(last) {
+                let h = s.tok(last).hash
+                // "Mai See Vang": a word between two names is one
+                let within = last + 1 < s.own && s.tok(last + 1).from == s.tok(last).to + 1 && s.tok(last + 1).form & TOKEN_CAPITAL != 0 && (is_surname(s.tok(last + 1).hash) || !x.is_word(s.tok(last + 1).hash))
+                if x.is_word(h) && !is_given(h) && !(last > next && is_surname(h)) && !within || x.has(T_NO_NAME, h) && !(within && last > next) || x.has(T_STATE, h) && s.tok(last).to - s.tok(last).from > 2 || x.has(T_MONTH, h) && last == next {
+                    break
+                }
+                last += 1
+            }
+            if last > next {
+                // a word that no list knows can be the begin of anything
+                let known = false
+                for j in next..last {
+                    known = known || is_given(s.tok(j).hash) || is_surname(s.tok(j).hash)
+                }
+                add_hit(mut hits, PiiHit { from: s.tok(next).from, to: s.tok(last - 1).to, kind: PII_NAME, sure: if (known || last > next + 1) && !named { SURE_MEDIUM } else { SURE_LOW }, how: HOW_FORM, phrase: NO_PHRASE })
+            }
+        }
+        if at < 3 || s.t.norm[at - 1] != '(' || s.t.norm[at - 2] != ' ' || s.t.byte_at(w.to.to_u64()) != ')' && s.t.byte_at(w.to.to_u64()) != ',' || !is_one_of(w.hash, KIN_WORDS) && !is_one_of(w.hash, KIN_BEFORE) {
             continue
         }
         let end = s.tok(k - 1).to
@@ -90,6 +117,10 @@ pub fn PiiSheet.names_of_kin(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) 
         let first = k
         while first > 0 && k - first < 5 && s.tok(first - 1).form & TOKEN_DIGITS == 0 && s.tok(first - 1).form & TOKEN_CAPITAL != 0 && (first == k || s.t.norm[s.tok(first).from.to_u64() - 1] == ' ' && s.tok(first).from <= s.tok(first - 1).to + 2 || s.tok(first).from == s.tok(first - 1).to + 1) {
             first -= 1
+        }
+        // "for Nou (sister, ": one word that nobody uses otherwise
+        if first + 1 == k && !x.is_word(s.tok(first).hash) && s.tok(first).to - s.tok(first).from > 2 {
+            add_hit(mut hits, PiiHit { from: s.tok(first).from, to: end, kind: PII_NAME, sure: SURE_LOW, how: HOW_FORM, phrase: NO_PHRASE })
         }
         let form: u8 = if first < k { s.name_form(x, s.tok(first).from.to_u64(), end.to_u64()) } else { 0 }
         if form != 0 {

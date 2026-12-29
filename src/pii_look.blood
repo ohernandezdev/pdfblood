@@ -71,11 +71,26 @@ priv fn PiiSheet.mark(s: PiiSheet, from: u64, to: u64, mut taken: Vec<u8>) {
     }
 }
 
+/// Labels for numbers that lead to the papers of a person.
+const CASE_PHRASES: str = "docket no|case no|file no|reference no|document no|doc no|ticket no|citation no|civil action no|contract no|card id|card id no|benefit id|benefits id|icn|dcn|internal control no|report no|referring no"
+/// Labels for what is a number of nobody even on a page about people.
+const PLAIN_PHRASES: str = "omb no|isbn|issn|doi|catalog no|cat no|sku|part no|lot|lot no|batch no|invoice no|order no|check no|chk no"
+
+/// Which labels count: all; those of nobody; all but those that lead to a person.
+const OTHERS_ALL: u8 = 0
+const OTHERS_PLAIN: u8 = 1
+const OTHERS_NAMED: u8 = 2
+
 /// Marks the letters of cells that a label says to be something else: beside it, or in the column under it.
-priv fn PiiSheet.mark_others(s: PiiSheet, mut taken: Vec<u8>, mut known: Vec<KnownColumn>) {
+priv fn PiiSheet.mark_others(s: PiiSheet, x: PiiLexicon, which: u8, mut taken: Vec<u8>, mut known: Vec<KnownColumn>) {
     let labelled: Map<u32, bool> = Map.new()
     for l in s.labels {
-        if l.kind != LABEL_OTHER {
+        // the number of a case, a file or a request on a page about people leads to one of them
+        if l.kind != LABEL_OTHER || which == OTHERS_PLAIN && !phrase_is_one_of(x.said(l.phrase), PLAIN_PHRASES) || which == OTHERS_NAMED && phrase_is_one_of(x.said(l.phrase), CASE_PHRASES) {
+            continue
+        }
+        // "PRICE,GRANT" is somebody
+        if which != OTHERS_ALL && s.t.byte_at(l.to.to_u64()) == ',' {
             continue
         }
         let c = s.cell_at(l.from.to_u64())
@@ -224,12 +239,24 @@ pub fn PiiPage.look(p: PiiPage, x: PiiLexicon, years: PiiYears, hits: Vec<PiiHit
         look.guesses += if h.sure < least { 1 } else { 0 }
     }
     let taken = p.taken_by(hits, least)
+    let others: Vec<u8> = Vec.filled(taken.len(), 0u8)
     if p.sheets.len() > 1 {
-        p.sheets[1].mark_others(mut taken, mut known)
+        let people = carried is .Some(_)
+        if people {
+            // these are listed too, and said to be something else
+            let before = known.clone()
+            p.sheets[1].mark_others(x, OTHERS_NAMED, mut others, mut known)
+            p.sheets[1].mark_others(x, OTHERS_PLAIN, mut taken, mut before)
+        } else {
+            p.sheets[1].mark_others(x, OTHERS_ALL, mut taken, mut known)
+        }
     }
     let s: PiiSheet = p.sheets[0]
     if carried is .Some(c) {
         let open = p.open_values(x, c, mut taken)
+        for i in 0..open.len() {
+            open[i].other = others[open[i].from.to_u64()] != 0
+        }
         for h in open {
             look.dates += if h.kind == PII_DATE { 1 } else { 0 }
             look.names += if h.kind == PII_NAME { 1 } else { 0 }
