@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import io
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -106,11 +107,6 @@ class Secret:
     def __repr__(self) -> str:
         return "<passwords>"
 
-    def keeps_apart(self, data: bytes) -> bool:
-        """Whether a file cannot follow in the same pipe: the program takes a line that begins as a PDF does, or a PDF that does not, for a
-        password that was forgotten."""
-        return bool(self.options) and (not data.startswith(b"%PDF-") or b"%PDF-" in self.lines)
-
     def send(self, pipe: int) -> None:
         with memoryview(self.lines) as left:
             sent = 0
@@ -171,7 +167,9 @@ class Running:
         try:
             _Process(
                 self,
-                [find_program(), *arguments],
+                # A pipe ends in the same way when all of the bytes were sent and when this process was ended in the middle. The program is
+                # to know the difference: it must not take a part for the whole, and put that in the place of a file.
+                [find_program(), *(["--stdin-bytes", str(len(data))] if data is not None else []), *arguments],
                 stdin=subprocess.DEVNULL if data is None and secret is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -232,9 +230,12 @@ class Running:
         self.output.close()
         self._reader.join()
         status = self.process.wait()
+        errors = b"".join(self._errors)
+        if status == 2 and re.search(rb'^pdfblood: error\[usage\]: unknown command "?--stdin-bytes', errors, re.M):
+            raise PdfbloodError("the pdfblood program is older than this package: install the package again, or look at PDFBLOOD_BINARY", "cannot_start")
         if self.cut and status in (0, 6):
             raise PdfbloodError("pdfblood did not take all of the bytes", "io_error")
-        return rest, b"".join(self._errors), status
+        return rest, errors, status
 
     def stop(self) -> None:
         """Ends it, whatever it is doing. Safe to call twice, and after `finish`."""

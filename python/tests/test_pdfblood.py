@@ -70,7 +70,8 @@ class Counted:
         self.real = subprocess.Popen.__init__
 
         def start(process, arguments, *rest, **options):
-            self.started.append(arguments[1:])
+            # what is said of standard input stands before the command
+            self.started.append(arguments[3:] if arguments[1] == "--stdin-bytes" else arguments[1:])
             self.real(process, arguments, *rest, **options)
 
         subprocess.Popen.__init__ = start

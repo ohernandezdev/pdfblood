@@ -362,8 +362,7 @@ character. What is good to know, such as that a password is easy to guess, is a 
 
 **Where the password goes.** These functions, and `compress`, hand it to the program through its standard input: it is not among the arguments or in the environment of the process, where others could see it,
 and in no message or exception, nor in the variables of its frames that belong to this package. The memory in which it was sent is overwritten when the call ends; the string is yours, and Python
-cannot overwrite it. When you give the PDF as bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the output. Only a PDF that has something before its
-`%PDF-`, or that comes with a password that holds these letters, goes through a private folder for temporary files. `open`, `merge` and the
+cannot overwrite it. When you give the PDF as bytes, both go the same way, and nothing of either is written to a disk but the output. `open`, `merge` and the
 others take `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
 **No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
@@ -541,8 +540,9 @@ WARN
 
 The package holds the pdfblood program and runs it for each file. That costs about a millisecond, and what a file does to the
 program stays there: memory, time and faults are its own, and your process gets an exception. Bytes go through a pipe. Only `merge`
-with several of them, `fill_form` with bytes, `compress` without an output, and `split` and `extract_images` without a directory use a private temporary folder,
-which is gone when they return. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
+with several of them, `fill_form` with bytes, and `split` and `extract_images` without a directory use a private temporary folder,
+which is gone when they return; after SIGTERM or KILL in the middle of such a call it stays. The program is told how many bytes will come: when your process is ended while it sends them, nothing is written,
+and an older file at the output stays. Reading in several threads works, and threads do run side by side, because the work is done outside Python.
 
 `pdfblood.find_program()` gives the path of the program, `python -m pdfblood` runs it, and the environment variable
 `PDFBLOOD_BINARY` names another one to use.

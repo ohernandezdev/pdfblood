@@ -178,10 +178,13 @@ module.exports = (node) => {
       if (fonts !== null) env.PDFBLOOD_FONTS = fonts
       if (args.some((one) => one.includes('\0'))) throw errorOf('usage', 'an option or a name holds a character with the code 0')
       const program = findProgram()
+      // A pipe ends in the same way when all of the bytes were sent and when this process was ended in the middle. The program is to know the
+      // difference: it must not take a part for the whole, and put that in the place of a file.
+      const words = input === null ? args : ['--stdin-bytes', String(input.byteLength), ...args]
       /** @type {import('node:child_process').ChildProcess} */
       let child
       try {
-        child = childProcess.spawn(program, args, { stdio: [input === null && secret === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
+        child = childProcess.spawn(program, words, { stdio: [input === null && secret === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], env, windowsHide: true })
       } catch (cause) {
         throw cannotStart(program, cause)
       }
@@ -299,10 +302,14 @@ module.exports = (node) => {
       if (this.failure) throw this.failure
       if (this.stopped || this.gaveWay) throw new PdfbloodError('the program was stopped', 'closed')
       const { status, signal } = this
+      const errors = textOf(Buffer.concat(this.errors))
+      if (status === 2 && /^pdfblood: error\[usage\]: unknown command "?--stdin-bytes/m.test(errors)) {
+        throw new PdfbloodError('the pdfblood program is older than this library: install both in the same version, or look at PDFBLOOD_BINARY', 'cannot_start')
+      }
       const well = status === 0 || status === 6
       if (well && this.cut) throw new PdfbloodError('pdfblood did not take all of the bytes', 'io_error')
       if (well && !this.whole) throw new PdfbloodError('the output of pdfblood broke off', 'io_error')
-      return { out: joined(this.parts.splice(0)), said: parse(textOf(Buffer.concat(this.errors))), status, signal }
+      return { out: joined(this.parts.splice(0)), said: parse(errors), errors, status, signal }
     }
 
     /** Whether somebody waits for it. When nobody does it may work ahead; but it does not keep this process alive, and gives way to others.

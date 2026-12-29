@@ -85,11 +85,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       return await this.place(folder)
     }
 
-    /** A source as an argument. `apart`: bytes go through a file. @param {number} [number] @param {(data: Uint8Array) => boolean} [apart] */
-    async source (number = 0, apart = () => false) {
+    /** A source as an argument. @param {number} [number] */
+    async source (number = 0) {
       const { path: file, data } = /** @type {import('./core').Read} */ (this.sources[number])
       if (data === null) return file
-      if (apart(data)) return await this.hold(data, `bytes-${number + 1}.pdf`)
       // standard input can be named once; what comes after goes through a file
       if (this.input === null) {
         this.input = data
@@ -124,7 +123,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
       if ((done.status !== 0 && done.status !== 6) || done.out.length === 0) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
-      return { out: done.out, messages: messagesOf(done.said, done.status, lost) }
+      return { out: done.out, errors: done.errors, messages: messagesOf(done.said, done.status, lost) }
     }
   }
 
@@ -299,8 +298,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
   /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
    * given up, no matter when, there is no new file where there was none before.
    * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
-   * @param {string[]} args @param {boolean} [reports] whether what it tells is wanted beside bytes @returns {Promise<{ data: any, report: any }>} */
-  async function anew (command, source, options, passwords, args, reports = false) {
+   * @param {string[]} args @returns {Promise<{ data: any, report: any }>} */
+  async function anew (command, source, options, passwords, args) {
     const { output, overwrite } = options
     const file = output === undefined ? null : pathOf(output, 'output')
     const full = file === null ? null : path.resolve(file)
@@ -321,18 +320,15 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         call.secret = secret
         // the command would make a file of its own name in there
         if (full !== null && (await fs.promises.stat(full).catch(() => null))?.isDirectory()) throw new UsageError(`output takes the name of a file; ${file} is a directory`, 'usage')
-        // The program takes a line that begins as a PDF does, or a PDF that does not, for a password that was forgotten
-        const all = [command, await call.source(0, (data) => names.length > 0 && (textOf(data.subarray(0, 5)) !== '%PDF-' || passwords.some(([words]) => typeof words === 'string' && words.includes('%PDF-')))), ...names, ...args]
-        if (full === null && !reports) {
-          const { out, messages } = await call.run([...all, '-o', '-'])
-          return { value: { data: out, report }, messages }
+        const all = [command, await call.source(), ...names, ...args, '--json']
+        if (full === null && !dry) {
+          // the PDF takes standard output for itself, and what the program tells is a line beside its messages
+          const { out, errors, messages } = await call.run([...all, '-o', '-'])
+          return { value: { data: out, report: fromJson(errors.split('\n').findLast((line) => line.startsWith('{')) ?? '') }, messages }
         }
-        const into = full === null && !dry ? await call.place('new') : undefined
-        if (into !== undefined) await fs.promises.mkdir(into, { recursive: true })
-        const to = dry ? [] : ['-o', full ?? path.join(/** @type {string} */ (into), 'new.pdf')]
-        const { out, messages } = await call.run([...all, ...to, '--json', ...(overwrite ? ['--force'] : [])], { writes: full !== null, into, told })
+        const { out, messages } = await call.run([...all, ...(full === null ? [] : ['-o', full]), ...(overwrite ? ['--force'] : [])], { writes: full !== null, told })
         report ??= fromJson(textOf(out))
-        return { value: { data: into === undefined ? null : await fs.promises.readFile(path.join(into, 'new.pdf')), report }, messages }
+        return { value: { data: /** @type {any} */ (null), report }, messages }
       })
     } catch (error) {
       if (full !== null && report !== null) await takeBack(full, report)
@@ -360,7 +356,10 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (unlocks) args.push('--decrypt')
     if (breakSignatures) args.push('--break-signatures')
     if (dryRun) args.push('--dry-run')
-    const { data, report: { input, output, outputMark, replaced, ...report } } = await anew('compress', source, rest, [[password, 'the password', '--password-file', false]], args, true)
+    const { data, report: { input, output, outputMark, replaced, ...report } } = await anew('compress', source, rest, [[password, 'the password', '--password-file', false]], args).catch((error) => {
+      if (error.code === 'encrypted') needsLocks('the file needs a password, and compress with a password')
+      throw error
+    })
     if (data !== null) report.data = data
     else if (!dryRun) report.path = pathOf(rest.output, 'output')
     return report

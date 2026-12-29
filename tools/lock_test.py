@@ -474,7 +474,8 @@ def group_stream():
         ("nothing at all", ["-", "--password-file", "-"], b"", b"no password in line 1"), ("no file", ["-", "--password-file", "-"], WORD.encode() + b"\n", b"does not begin as a PDF"),
         ("no line", ["-", "--password-file", "-"], b"x" * 1_000_000, b"no line with a password"), ("two files", ["-", "-", "--password-file", "-"], b"", b"one file only"),
         ("UTF-16", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16") + plain, b"not UTF-8"), ("UTF-16 without a mark", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16-le") + plain, b"not UTF-8"),
-        ("two in UTF-16", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], f"{WORD}\n{owner}\n".encode("utf-16"), b"not UTF-8"),
+        ("a return inside", ["-", "--password-file", "-"], b"abc\rdef\n" + plain, b"carriage return"), ("a return inside, alone", ["a.pdf", "--password-file", "-"], b"abc\rdef\n", b"carriage return"),
+        ("a zero", ["-", "--password-file", "-"], b"abc\x00def\n" + plain, b"with the code 0"), ("two in UTF-16", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], f"{WORD}\n{owner}\n".encode("utf-16"), b"not UTF-8"),
     ):
         r = run("encrypt", *args, "-o", "no.pdf", stdin=data)
         check(f"{name}", r.returncode in (2, 4, 5) and why in r.stderr and not (WORK / "no.pdf").exists(), r)
@@ -499,6 +500,73 @@ def group_stream():
     for args, data in ((["-", "--password-file", "odd.txt"], plain), (["junk.pdf", "--password-file", "-"], b"%PDF- is my password")):
         r = run("encrypt", *args, "-o", "odd.pdf", "--force", stdin=data)
         check("an odd password and an odd file", r.returncode == 0 and opened(WORK / "odd.pdf", "%PDF- is my password"), r)
+
+
+def group_due():
+    """A sender that is ended in the middle: a part is never taken for the whole, by any command."""
+    plain = sample()
+    (WORK / "a.pdf").write_bytes(plain)
+    page = "<!doctype html><title>t</title><p>one<p>two".encode()
+    form = document([b"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Annots[4 0 R]>>", b"<</Type/Annot/Subtype/Widget/FT/Btn/T(x)/Rect[0 0 9 9]/P 3 0 R>>"])
+    locked = run("encrypt", "a.pdf", "-o", "-", PDFBLOOD_PASSWORD=STRONG).stdout
+    word = STRONG.encode() + b"\n"
+    writes = {
+        "rotate": (["-", "--by", "90"], plain), "pages": (["-", "--keep", "1"], plain), "merge": (["-", "a.pdf"], plain), "form": (["-", "--flatten"], form), "from-html": (["-"], page),
+        "compress": (["-"], plain), "encrypt": (["-", "--password-file", "-"], plain), "decrypt": (["-", "--password-file", "-"], locked),
+    }
+    for command, (args, data) in writes.items():
+        before = word if "--password-file" in args else b""
+        for name, due, sent, whole in (
+            ("all of it", ["--stdin-bytes", len(data)], data, True), ("half of it", ["--stdin-bytes", len(data)], data[:len(data) // 2], False), ("all but one byte", ["--stdin-bytes", len(data)], data[:-1], False),
+            ("nothing", ["--stdin-bytes", len(data)], b"", False), ("too much", ["--stdin-bytes", len(data)], data + b"x", False),
+            ("the last word", ["--stdin-end", "all-of-it"], data + b"all-of-it", True), ("the last word on a line", ["--stdin-end", "all-of-it"], data + b"all-of-it\r\n", True), ("no last word", ["--stdin-end", "all-of-it"], data[:-9], False), ("a part of the last word", ["--stdin-end", "all-of-it"], data + b"all-of", False),
+        ):
+            (WORK / "out.pdf").write_bytes(b"old")
+            r = run(*due, command, *args, "-o", "out.pdf", "--force", stdin=before + sent)
+            there = (WORK / "out.pdf").read_bytes()
+            check(f"{command}, {name}", r.returncode in (0, 6) and there.startswith(b"%PDF") if whole else r.returncode == 3 and there == b"old" and b"standard input" in r.stderr, (r, there[:9]))
+    for command in (["text"], ["info"], ["read"], ["tables", "--json"], ["markdown"], ["inspect"], ["images", "-o", "pictures"], ["split", "-o", "parts"]):
+        good = run("--stdin-bytes", len(plain), command[0], "-", *command[1:], stdin=plain)
+        want = run(command[0], "-", *command[1:], *(["--force"] if "-o" in command else []), stdin=plain)
+        check(f"{command[0]}: all of it", good.returncode == want.returncode == 0 and good.stdout == want.stdout, (good, want))
+        r = run("--stdin-bytes", len(plain), command[0], "-", *command[1:], stdin=plain[:-60])
+        check(f"{command[0]}: a part", r.returncode == 3 and b"is not taken for the whole" in r.stderr, r)
+    # values of a form are such a file too
+    r = run("--stdin-bytes", 10, "form", "a.pdf", "--fill", "-", "-o", "out.pdf", "--force", stdin=b"{}")
+    check("values", r.returncode == 3, r)
+    # with the length there is no doubt what is a password, and lines that were taken from the file are missing
+    for data, words in ((plain, "%PDF-1.7"), (b"junk\nmore\n" + plain, STRONG)):
+        r = run("--stdin-bytes", len(data), "encrypt", "-", "-o", "odd.pdf", "--force", "--password-file", "-", stdin=words.encode() + b"\n" + data)
+        check(f"no doubt: {words[:5]}", r.returncode in (0, 6) and opened(WORK / "odd.pdf", words), r)
+    for data in (plain, b"junk\n" + plain):
+        r = run("--stdin-bytes", len(data), "encrypt", "-", "-o", "no.pdf", "--password-file", "-", stdin=data)
+        check("a password that is forgotten", r.returncode == 3 and not (WORK / "no.pdf").exists(), r)
+    for args, why in ((["--stdin-bytes"], b"takes a number"), (["--stdin-bytes", "ten", "text", "-"], b"number of bytes"), (["--stdin-bytes", "10", "text", "a.pdf"], b"through standard input"), (["--stdin-bytes", "10", "encrypt", "a.pdf", "-o", "no.pdf", "--password-file", "-"], b"through standard input"),
+                      (["--stdin-bytes", "10", "from-html", "a.html", "-o", "no.pdf"], b"through standard input"), (["--stdin-bytes", "1", "--stdin-end", "x", "text", "-"], b"one of them"), (["text", "--stdin-bytes", "10", "-"], b"unknown option")):
+        r = run(*args, stdin=word)
+        check(f"usage {args}", r.returncode == 2 and why in r.stderr and not r.stdout, r)
+    # the report beside a PDF that goes to standard output
+    r = run("compress", "a.pdf", "-o", "-", "--json")
+    j = json.loads(r.stderr)
+    check("the report of standard output", r.returncode == 0 and r.stdout.startswith(b"%PDF") and j["bytes"] == len(r.stdout) and "output_mark" not in j, r.stderr)
+
+
+def group_cut():
+    """Files that were damaged before: who locks one often throws the old one away, so it is told as `rotate` tells it."""
+    plain = sample()
+    (WORK / "half.pdf").write_bytes(b"%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Count 1/Kids[3 0 R]>>\nendobj\n3 0 obj\n<</Type/Page/MediaBox[0 0 99 99]/Parent 2 0 R/Contents[4 0 R]>>\nendobj\n4 0 obj\n<</Length 82>>\nstrea")
+    stream = plain.index(WORDS)
+    (WORK / "stream.pdf").write_bytes(plain[:stream + 4])
+    for n in range(40, len(plain), 41):
+        (WORK / f"cut{n}.pdf").write_bytes(plain[:n])
+    seen = 0
+    for path in sorted(WORK.glob("*.pdf")):
+        want = run("rotate", path.name, "--by", "90", "-o", "-")
+        for command in ("encrypt", "compress", "decrypt"):
+            r = run(command, path.name, "-o", "-", PDFBLOOD_PASSWORD=STRONG)
+            check(f"{command}: {path.name}", r.returncode == want.returncode or want.returncode == 0, (r.returncode, r.stderr, want.returncode, want.stderr))
+        seen += want.returncode == 6
+    check("some were damaged", seen >= 3, seen)
 
 
 def group_ended():

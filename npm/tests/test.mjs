@@ -1010,6 +1010,78 @@ test('a call that is given up leaves no new file', async () => {
   assert.deepEqual(fs.readdirSync(folder).sort(), ['locked.pdf', 'source.pdf', 'temporary'])
 })
 
+test('a sender that is ended in the middle', async () => {
+  const source = path.join(folder, 'large.pdf')
+  const pages = 20000
+  // what comes behind the last page only takes time to send
+  fs.writeFileSync(source, Buffer.concat([manyPages(pages), Buffer.from('%'), Buffer.alloc(40_000_000, 'x')]))
+  fs.writeFileSync(path.join(folder, 'page.html'), `<title>t</title>${'<p>x'.repeat(20000)}`)
+  const html = await pdfblood.fromHtml({ file: path.join(folder, 'page.html') })
+  fs.writeFileSync(path.join(folder, 'send.mjs'), `
+import fs from 'node:fs'
+const { rotate, encrypt, compress, fromHtml } = await import(process.argv[2])
+const [, , , call, output] = process.argv
+const [pdf, html] = ['large.pdf', 'page.html'].map((name) => fs.readFileSync(name))
+process.stdout.write('go')
+const to = { output, overwrite: true, onWarning () {} }
+await { rotate: () => rotate(pdf, 90, to), encrypt: () => encrypt(pdf, { password: 'geheim', ...to }), compress: () => compress(pdf, to), html: () => fromHtml(html, to) }[call]()
+`)
+  const module = MODULE.startsWith('file:') ? MODULE : pathToFileURL(createRequire(import.meta.url).resolve(MODULE)).href
+  let ended = 0
+  const once = async (call, n) => {
+    const output = path.join(folder, `sent${call}${n}.pdf`)
+    fs.writeFileSync(output, 'old')
+    const child = spawn(process.execPath, [...process.execArgv, ...(globalThis.Deno ? ['run', '-A'] : []), 'send.mjs', module, call, output], { cwd: folder, stdio: ['ignore', 'pipe', 'ignore'] })
+    await new Promise((resolve) => child.stdout.once('data', resolve))
+    await sleep(Math.random() * 30)
+    child.kill(n % 2 ? 'SIGKILL' : 'SIGTERM')
+    if (child.exitCode === null && child.signalCode === null) await new Promise((resolve) => child.once('exit', resolve))
+    return { call, output }
+  }
+  const all = []
+  for (let n = 0; n < 6; n++) all.push(...await Promise.all(['rotate', 'encrypt', 'compress', 'html'].map((call) => once(call, n))))
+  await nothingLeft(0, 20_000)
+  for (const { call, output } of all) {
+    if (fs.readFileSync(output, 'latin1').slice(0, 3) === 'old') { ended++; continue }
+    if (call === 'html') { assert.equal(fs.statSync(output).size, html.length); continue }
+    const pdf = await open(output, { password: 'geheim' })
+    assert.equal(pdf.pageCount, pages, call)
+    await pdf.close()
+  }
+  assert(ended > 5, `${ended}`)
+  assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('.')), [])
+}, WINDOWS)
+
+test('nothing of a file with a password lies in the folder for temporary files', async () => {
+  const two = fs.readFileSync(one('A8-two-pages.pdf'))
+  const old = process.env.TMPDIR
+  // there is none
+  process.env.TMPDIR = path.join(folder, 'no such folder')
+  try {
+    for (const [data, password] of [[two, SECRET], [two, '%PDF-1.7'], [Buffer.concat([Buffer.from('junk\nmore\n'), two]), SECRET]]) {
+      const locked = await pdfblood.encrypt(data, { password, ...quiet })
+      await pdfblood.decrypt(locked, { password, ...quiet })
+      await pdfblood.compress(locked, { password, decrypt: true, ...quiet })
+    }
+  } finally {
+    process.env.TMPDIR = old
+  }
+}, WINDOWS)
+
+test('a program of another version', async () => {
+  // what 0.3.1 says to it
+  const program = path.join(folder, 'pdfblood')
+  fs.writeFileSync(program, '#!/bin/sh\necho "pdfblood: error[usage]: unknown command $1" >&2\necho "next: pdfblood --help" >&2\nexit 2\n', { mode: 0o755 })
+  const old = process.env.PDFBLOOD_BINARY
+  process.env.PDFBLOOD_BINARY = program
+  try {
+    for (const call of [() => pdfblood.rotate(manyPages(1), 90), () => open(manyPages(1)), () => pdfblood.encrypt(manyPages(1), { password: SECRET })]) await assert.rejects(call(), { code: 'cannot_start', message: /older than this library/ })
+  } finally {
+    if (old === undefined) delete process.env.PDFBLOOD_BINARY
+    else process.env.PDFBLOOD_BINARY = old
+  }
+}, WINDOWS)
+
 test('many calls for one output', async () => {
   const two = one('A8-two-pages.pdf')
   const output = path.join(folder, 'one.pdf')
