@@ -93,9 +93,16 @@ if [ -z "$trusted" ]; then
   # ---- npm: the packages with the programs before the one that asks for them ----
   step "npm"
   [ -n "$npm_files" ] || echo "all packages are out already"
+  # npm waits for xdg-open, and that for a browser that was not running yet, until it is closed. This one starts it and leaves it alone
+  if opens=$(command -v xdg-open); then
+    opener=$(mktemp -d)
+    trap 'rm -rf "$opener"' EXIT
+    printf '#!/bin/sh\nsetsid "%s" "$@" < /dev/null > /dev/null 2>&1 &\n' "$opens" > "$opener/xdg-open"
+    chmod +x "$opener/xdg-open"
+  fi
   mapfile -t files < <(printf '%s' "$npm_files")
   for file in ${files[@]+"${files[@]}"}; do
-    run npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
+    run env PATH="${opener:+$opener:}$PATH" npm publish "$file" --access public || stop "npm did not take ${file##*/}. Run this again to go on from here"
   done
 
   # ---- PyPI ----

@@ -347,7 +347,7 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 - New files are not encrypted. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 11).
-- It is version 0.3.0, written in a language that is still pre-alpha.
+- It is version 0.3.1, written in a language that is still pre-alpha.
 
 Everything else is in the [reference](docs/reference.md), and what happens with damaged and hostile files in
 [robustness](docs/robustness.md).
