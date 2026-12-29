@@ -268,6 +268,10 @@ def columns() -> None:
         check(f"fields with {sign} between them", sorted(got), sorted(v.replace("name:", "") for v in want))
     check("segments of X12", sorted(down([t for l, f, d, k in people2 for t in (f"NM1*IL*1*{l}*{f}****MI*{k}~", f"DMG*D8*{d}*F~")])), want)
     check("segments of HL7", sorted(down([t for l, f, d, k in people2 for t in (f"PID|1||||{l}^{f}^Q||{d}|F", "IN1|1|PPO" + "|" * 34 + k)])), want)
+    # records whose fields have places and touch, in a typewriter face
+    people3 = [*people2, ("HAVERFORD", "GRETA", "19510119", "XQW907431162"), ("SALTZMAN", "BRAM", "19690823", "XQW118830274")]
+    data = pages(lines(*[(40, 740 - 10 * i, f"{k}{l:<16}{f:<12}{d}IL") for i, (l, f, d, k) in enumerate(people3)], size=8)).replace(b"/BaseFont /Helvetica", b"/BaseFont /Courier  ")
+    check("records of fixed places", sorted(brief(finds(save("record.pdf", data)))), sorted(f"{k}:{v}" for row in people3 for k, v in zip(("name", "name", "birth_date", "id"), row)))
     check("JSON", sorted(down([t for l, f, d, k in people2 for t in ("{", f'  "lastName": "{l}",', f'  "firstName": "{f}",', f'  "birthDate": "{d}",', f'  "memberId": "{k}"', "},")])), want)
     found = brief(finds(save("docs.pdf", pages(lines((40, 720, "1.VANDERMEER/BRAM MR"), (40, 710, "2.VANDERMEER/GRETA MISS(CHD/16MAR19)"), (40, 700, "23 SSR DOCS DL HK1/P/PHL/P7944144R/PHL/13APR87/M/11APR30/VANDERMEER/BRAM/P1"), (40, 684, "24 SSR DOCO DL HK1//V/49574265/MANILA/10MAY22/USA/P1"))))))
     check("travel papers as airlines print them", found, ["name:VANDERMEER/BRAM", "minor:VANDERMEER/GRETA", "birth_date:16MAR19", "passport:P7944144R", "birth_date:13APR87", "name:VANDERMEER/BRAM", "visa:49574265"])

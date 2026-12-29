@@ -256,6 +256,156 @@ priv fn SignedPage.hl7(mut p: SignedPage, t: PiiText, name: str, f: Vec<(u64, u6
     }
 }
 
+/// Lines of a record whose fields have places and no sign between them, and the most letters of one.
+const PLACED_LINES: u64 = 4
+const MOST_PLACES: u64 = 400
+
+/// What stands at a place of such a line: 0 nothing, 1 a letter, 2 a figure, 3 a sign.
+priv fn class_of(b: u8) -> u8 {
+    if b <= ' ' { 0 } else if is_digit(b) { 2 } else if is_letter_or_digit(b) || b == OTHER_LETTER { 1 } else { 3 }
+}
+
+/// Adds lines whose letters all stand on one grid and whose fields touch: "VANDERMEER  MARISOL 19620314FXQW882190456". A field
+/// begins where nearly all lines change from figures to letters, after places that are empty in all, and around a day.
+priv fn SignedPage.placed(mut p: SignedPage, t: PiiText, lines: Vec<(u64, u64)>) {
+    // the grid: the least step between two letters of the first line
+    let first = t.boxes[lines[0].0]
+    let step = t.boxes[lines[0].0 + 1].x0 - first.x0
+    if step <= 0.5 {
+        return
+    }
+    let left = first.x0
+    for l in lines {
+        left = std.f32.min(left, t.boxes[l.0].x0)
+    }
+    let grid: Vec<Vec<u32>> = []
+    let wide: u64 = 0
+    for l in lines {
+        let row: Vec<u32> = Vec.filled(MOST_PLACES, std.u32.MAX)
+        for i in l.0..l.1 {
+            if t.norm[i] <= ' ' {
+                continue
+            }
+            let at = (t.boxes[i].x0 - left) / step
+            let k = std.f32.round(at)
+            if std.f32.abs(at - k) > 0.2 || k < 0.0 || k >= MOST_PLACES.to_f32() {
+                return
+            }
+            row[k.to_u64()] = i.to_u32()
+            wide = std.num.max(wide, k.to_u64() + 1)
+        }
+        grid.push(row)
+    }
+    let n = lines.len()
+    let starts: Vec<bool> = Vec.filled(wide + 1, false)
+    let glued = false
+    for k in 1..wide {
+        let empty: u64 = 0
+        let changed: u64 = 0
+        let filled: u64 = 0
+        for row in grid {
+            let a = if row[k - 1] == std.u32.MAX { 0 } else { class_of(t.norm[row[k - 1].to_u64()]) }
+            let b = if row[k] == std.u32.MAX { 0 } else { class_of(t.norm[row[k].to_u64()]) }
+            empty += if a == 0 { 1 } else { 0 }
+            filled += if b != 0 { 1 } else { 0 }
+            // letters right before figures are the first of a number: XQW882190456
+            changed += if b != 0 && a != b && !(a == 1 && b == 2) { 1 } else { 0 }
+        }
+        starts[k] = filled > 0 && (empty == n || filled * 10 >= n * 9 && changed * 10 >= n * 9)
+        glued = glued || starts[k] && empty * 2 < n
+    }
+    // days inside a longer row of figures
+    let k: u64 = 0
+    while k + 8 <= wide {
+        for way in 0..2 {
+            let days: u64 = 0
+            for row in grid {
+                let from = row[k]
+                let whole = from != std.u32.MAX
+                for j in 1u64..8 {
+                    whole = whole && row[k + j] == from + j.to_u32()
+                }
+                days += if whole && t.packed_year(from.to_u64(), from.to_u64() + 8, way) > 0 { 1 } else { 0 }
+            }
+            if days == n {
+                starts[k] = true
+                starts[k + 8] = true
+                for j in 1u64..8 {
+                    starts[k + j] = false
+                }
+                glued = true
+                k += 7
+                break
+            }
+        }
+        k += 1
+    }
+    if !glued {
+        return
+    }
+    p.next()
+    for row in grid {
+        p.next()
+        let at: u64 = 0
+        let begun = false
+        while at < wide {
+            let end = at + 1
+            while end < wide && !starts[end] {
+                end += 1
+            }
+            // from the first to the last letter of the field
+            let a = at
+            let b = end
+            while a < b && row[a] == std.u32.MAX {
+                a += 1
+            }
+            while b > a && row[b - 1] == std.u32.MAX {
+                b -= 1
+            }
+            if b > a {
+                if begun {
+                    p.gap('\t')
+                }
+                begun = true
+                p.put(t, "", row[a].to_u64(), row[b - 1].to_u64() + 1, 40.0 + SIGN_WIDTH * 3.0 * at.to_f32())
+            }
+            at = end
+        }
+    }
+    p.y += 4.0 * LINE_STEP
+}
+
+/// Looks for lines on one grid that follow one another.
+priv fn SignedPage.records(mut p: SignedPage, t: PiiText, n: u64) {
+    let open: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..n + 1 {
+        if i < n && t.norm[i] != '\n' {
+            continue
+        }
+        // a line of a record has a word of letters and figures that is long
+        let long = false
+        let run: u64 = 0
+        let figures: u64 = 0
+        for k in from..i {
+            let c = class_of(t.norm[k])
+            run = if c == 1 || c == 2 { run + 1 } else { 0 }
+            figures += if c == 2 { 1 } else { 0 }
+            long = long || run >= 12
+        }
+        if long && figures >= 8 && i - from >= 20 {
+            open.push((from, i))
+        }
+        if (!long || i == n) && open.len() > 0 {
+            if open.len() >= PLACED_LINES {
+                p.placed(t, open)
+            }
+            open.clear()
+        }
+        from = i + 1
+    }
+}
+
 /// The page that is made of such lines; it is empty where there are none.
 priv fn signed_page(t: PiiText) -> SignedPage {
     let p = SignedPage {}
@@ -265,10 +415,11 @@ priv fn signed_page(t: PiiText) -> SignedPage {
         let b = t.norm[i]
         signs += if b == '|' || b == ';' || b == '^' || b == '~' || b == '*' || b == ',' { 1 } else { 0 }
     }
-    if signs < SIGNED_LINES * LINE_SIGNS {
+    p.t.whole = t.whole.clone()
+    p.records(t, n)
+    if signs < SIGNED_LINES * LINE_SIGNS || p.t.runs.len() > 0 {
         return p
     }
-    p.t.whole = t.whole.clone()
     // segments: each begins a line, or stands after the sign that ends the one before
     let kinds: [u8; 2] = ['*', '|']
     for sign in kinds {
