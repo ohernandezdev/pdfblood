@@ -1151,8 +1151,9 @@ test('a pipe and a device obey the signal and the limit', async () => {
     assert(Array.isArray(got), got)
   } finally {
     pdfblood.setConcurrency(os.cpus().length)
+    // also when something is wrong: they would wait for ever
+    control.abort(reason)
   }
-  control.abort(reason)
   for (const one of waiting) await assert.rejects(one, (error) => error === reason)
   // somebody who writes a part and then nothing more
   const silent = spawn('sh', ['-c', 'exec 3> "$0"; printf %%PDF- >&3; sleep 20', pipes[0]], { stdio: 'ignore' })
@@ -1238,13 +1239,17 @@ for (const [i, { name, work, skip }] of tests.entries()) {
   fs.mkdirSync(temporary)
   const old = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map((n) => [n, process.env[n]]))
   for (const n of Object.keys(old)) process.env[n] = temporary
+  const began = performance.now()
+  let limit
   try {
-    await work()
+    await Promise.race([work(), new Promise((resolve, reject) => { limit = setTimeout(() => reject(new Error('it is not over after a minute')), 60_000) })])
     assert.deepEqual(fs.readdirSync(temporary), [], 'something is left in the folder for temporary files')
   } catch (error) {
     failed++
     console.log(`FAILED: ${name}\n${error?.stack ?? error}`)
   } finally {
+    clearTimeout(limit)
+    if (performance.now() - began > 15_000) console.log(`slow: ${name}, ${Math.round((performance.now() - began) / 1000)} s`)
     for (const [n, value] of Object.entries(old)) {
       if (value === undefined) delete process.env[n]
       else process.env[n] = value
@@ -1255,3 +1260,7 @@ for (const [i, { name, work, skip }] of tests.entries()) {
 now = ''
 console.log(`${count - failed} of ${count} tests passed`)
 process.exitCode = failed > 0 ? 1 : 0
+setTimeout(() => {
+  console.log(`FAILED: something keeps the process alive: ${process.getActiveResourcesInfo?.()}`)
+  process.exit(1)
+}, 10_000).unref()

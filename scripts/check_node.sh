@@ -22,7 +22,14 @@ fi
 # this checkout, whichever used the folder last
 ln -sfn "$PWD/npm" "$tools/node_modules/pdfblood"
 work=$(mktemp -d "${TMPDIR:-/tmp}/pdfblood-node.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# each part in a group of its own, so that none goes on without this script
+set -m
+end() {
+  for job in $(jobs -p); do kill -- "-$job" 2> /dev/null || true; done
+  rm -rf "$work"
+}
+trap end EXIT
+trap 'exit 143' TERM INT
 
 running=()
 start() { # NAME COMMAND...
