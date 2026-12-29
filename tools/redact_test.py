@@ -288,7 +288,7 @@ def everywhere(name, number):
     m.add("note", f"<</Type/Annot/Subtype/Text/Rect[500 500 520 520]/Contents{wide('Ask ' + name)}/T({name})/Subj(About {name})/RC(<p>{name}</p>)/NM({under})/M(D:20210101)/Popup {{pop}}>>")
     m.add("pop", f"<</Type/Annot/Subtype/Popup/Rect[0 0 9 9]/Parent {{note}}/Contents({name})>>")
     m.add("link", f"<</Type/Annot/Subtype/Link/Rect[300 300 320 320]/A<</S/URI/URI(https://x.org/?q={name.replace(' ', '%20')})>>>>")
-    m.add("jump", f"<</Type/Annot/Subtype/Link/Rect[330 300 350 320]/Dest({name})>>")
+    m.add("jump", f"<</Type/Annot/Subtype/Link/Rect[530 300 550 320]/Dest({name})>>")
     m.add("mark", f"<</Type/Annot/Subtype/FreeText/Rect[300 200 500 220]/DA(/H 12 Tf)/Contents(Free {name})/AP<</N {{free}}>>>>")
     m.add("free", "<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</H {helv}>>>>>>", f"BT /H 12 Tf 2 5 Td (Free {name}) Tj ET".encode())
     m.add("file", "<</Type/Annot/Subtype/FileAttachment/Rect[1 1 9 9]/FS {spec}>>")
@@ -501,7 +501,7 @@ def test_slanted():
     r = redact("slanted", "slanted.pdf", "slanted.out.pdf", "--text", A[0])
     data = bytes_of("slanted.out.pdf")
     check("slanted", b"jane" not in data and b"roe" not in data and b"dear" in data, data[:600])
-    check("slanted: it says what the marks tell", b"slanted text" in r.stderr, r.stderr)
+    check("slanted: the mark tells nothing", b"enough to guess" not in r.stderr, r.stderr)
 
 
 def test_page_end():

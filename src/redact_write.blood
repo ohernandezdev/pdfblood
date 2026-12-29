@@ -102,6 +102,10 @@ pub struct Redactor {
     marked: Vec<PageArea> = []
     /// Letters that went where nothing could be set anew: on scans, which show them, and in slanted text.
     kept_places: u64 = 0
+    /// Pages on which something goes, from the first pass.
+    changed_on: Map<u64, bool> = []
+    /// Pages on which something keeps a measure of what went.
+    measured_on: Vec<u64> = []
     /// The end of the page before, and places of texts that go on over the end of a page: known when all pages are read.
     ends: PageEnds = PageEnds {}
     over: Vec<PageSpot> = []
@@ -198,6 +202,7 @@ pub fn Redactor.begin_writing(mut r: Redactor) {
     r.bare.clear()
     r.marked.clear()
     r.kept_places = 0
+    r.measured_on.clear()
     for i in 0..r.fonts.len() {
         r.fonts[i].number = 0
         r.fonts[i].stream = 0
@@ -599,6 +604,26 @@ pub fn Redactor.box_entry(mut r: Redactor, mut doc: Document, dict: u32, key: st
     r.numbers_entry(mut doc, dict, key, 4, mut out)
 }
 
+/// The box of a form. One that is as wide as a line that was set anew is as wide as that is now. `m` leads from the form to the page.
+@inline(never)
+priv fn Redactor.fitted_entry(mut r: Redactor, mut doc: Document, form: u32, s: Scene, m: Matrix, mut out: Vec<u8>) {
+    let sides = doc.get(form, "BBox")
+    if s.plan.bands.len() > 0 && rectangle(mut doc, sides) is .Some(b) && m.inverse() is .Some(back) && std.f64.abs(m.b) + std.f64.abs(m.c) < 0.0001 {
+        let g = s.page.geometry
+        let up = g.height + g.y_shift
+        let p = at_matrix(m, b.x0, b.y0)
+        let q = at_matrix(m, b.x1, b.y1)
+        let box = g.output(std.f64.min(p.x, q.x), std.f64.min(p.y, q.y), std.f64.max(p.x, q.x), std.f64.max(p.y, q.y))
+        if box_around(s.page, s.plan, box) is .Some(new) {
+            let t = at_matrix(back, new.x0 - g.x_shift, up - new.y0)
+            let u = at_matrix(back, new.x1 - g.x_shift, up - new.y1)
+            put_sides(mut out, "BBox", Box4 { x0: fine(std.f64.min(t.x, u.x)), y0: fine(std.f64.min(t.y, u.y)), x1: fine(std.f64.max(t.x, u.x)), y1: fine(std.f64.max(t.y, u.y)) })
+            return
+        }
+    }
+    r.box_entry(mut doc, form, "BBox", mut out)
+}
+
 /// The group of a page or form: how it is mixed with what lies under it.
 @inline(never)
 pub fn Redactor.group_entry(mut r: Redactor, mut doc: Document, dict: u32, mut out: Vec<u8>) {
@@ -985,7 +1010,7 @@ pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, m
     if pen.drew {
         let body: Vec<u8> = []
         put(mut body, "/Type/XObject/Subtype/Form")
-        r.box_entry(mut doc, object, "BBox", mut body)
+        r.fitted_entry(mut doc, object, s, inner, mut body)
         r.numbers_entry(mut doc, object, "Matrix", 6, mut body)
         r.group_entry(mut doc, object, mut body)
         r.layer_entry(mut doc, object, mut body)

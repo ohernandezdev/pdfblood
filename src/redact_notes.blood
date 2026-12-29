@@ -187,7 +187,10 @@ priv fn Redactor.link(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     let body: Vec<u8> = []
     put(mut body, "<</Type/Annot/Subtype/Link")
     let moved = rect
-    if band_under(s, box) is .Some(i) {
+    let shift = if s.plan.bands.len() > 0 && band_under(s, box) is .None { shift_beside(s.page, s.plan, box) } else { 0.0 }
+    if shift != 0.0 && g.matrix.b == 0.0 {
+        moved = Box4 { x0: fine(rect.x0 + shift / g.matrix.a), y0: rect.y0, x1: fine(rect.x1 + shift / g.matrix.a), y1: rect.y1 }
+    } else if band_under(s, box) is .Some(i) {
         // it goes along with its words
         let b = s.plan.bands[i]
         let new = Box4 { x0: b.moved(box.x0), y0: box.y0, x1: b.moved(box.x1), y1: box.y1 }
@@ -290,7 +293,20 @@ pub fn Redactor.place(mut r: Redactor, mut doc: Document, value: u32, mut out: V
     put_ref(mut out, r.page_numbers[i.to_u64()])
     let kind = doc.item(h, 1)
     if is_listed(doc.objs.bytes(kind), "XYZ Fit FitH FitV FitR FitB FitBH FitBV") {
-        put_name(mut out, doc.objs.bytes(kind))
+        let name = doc.objs.bytes(kind).to_vec()
+        if r.changed_on.contains(i.to_u64()) && is_listed(name.view_of(), "XYZ FitV FitBV FitR") {
+            // how far from the left edge it is can be where the ink of a first letter began
+            let top = doc.item(h, if same_bytes(name.view_of(), "XYZ") { 3 } else { 5 })
+            put(mut out, "/XYZ null")
+            if doc.objs.number(top) is .Some(v) && is_listed(name.view_of(), "XYZ FitR") {
+                put_number(mut out, v)
+            } else {
+                put_null(mut out)
+            }
+            put(mut out, " 0]")
+            return true
+        }
+        put_name(mut out, name.view_of())
         for k in 2..std.num.min(doc.objs.array_len(h), 6) {
             let n = doc.item(h, k)
             if doc.objs.number(n) is .Some(v) {

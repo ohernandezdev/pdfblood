@@ -71,6 +71,9 @@ pub fn Redactor.plan_scene(mut r: Redactor, mut s: Scene, mut doc: Document, sto
         }
     }
     s.plan = make_plan(s.page, s.trace, gone, words, areas, r.look)
+    if s.plan.measured {
+        note_page(mut r.measured_on, index)
+    }
     s.index()
     r.note_pieces(mut s, gone, index, what)
 }
@@ -172,7 +175,7 @@ priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
 pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
     let marks: Vec<HideMark> = []
     for m in s.plan.marks {
-        marks.push(HideMark { box: m.box, label: m.label.clone(), cut: m.cut })
+        marks.push(HideMark { box: m.box, label: m.label.clone(), cut: m.cut, corners: m.corners })
     }
     for m in s.found {
         marks.push(HideMark { box: grown_box(m.box, 0.5), label: "" })
@@ -185,6 +188,7 @@ pub fn Scene.all_marks(s: Scene) -> Vec<HideMark> {
 pub fn Redactor.note_marks(mut r: Redactor, marks: Vec<HideMark>, s: Scene, index: u64) {
     for m in marks {
         r.marked.push(PageArea { page: index, box: m.box })
+        r.changed_on.insert(index, true)
     }
     r.kept_places += s.plan.kept
 }
@@ -288,11 +292,25 @@ pub fn Redactor.put_marks(mut r: Redactor, marks: Vec<HideMark>, g: PageGeometry
         }
         let a = at_matrix(back, m.box.x0 - g.x_shift, up - m.box.y0)
         let b = at_matrix(back, m.box.x1 - g.x_shift, up - m.box.y1)
+        let start = out.len()
         put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
         for v in [std.f64.min(a.x, b.x), std.f64.min(a.y, b.y), std.f64.abs(b.x - a.x), std.f64.abs(b.y - a.y)] {
             put_number(mut out, fine(v))
         }
         put(mut out, " re f\n")
+        if m.corners is .Some(c) {
+            // the box was written in vain
+            out.truncate(start)
+            put(mut out, if m.label.len() > 0 { "q 0.85 g" } else { "q 0 g" })
+            for k in 0u64..4 {
+                let q = at_matrix(back, c[k].x - g.x_shift, up - c[k].y)
+                put_number(mut out, fine(q.x))
+                put_number(mut out, fine(q.y))
+                put(mut out, if k == 0 { " m" } else { " l" })
+            }
+            put(mut out, " f\nQ\n")
+            continue
+        }
         if m.label.len() > 0 {
             let text = m.label
             // the longer side runs along the line

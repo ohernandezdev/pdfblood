@@ -201,13 +201,76 @@ def table(v):
     return "".join(put(x, y, t, 10) for y, row in ((700, ("Client", "Town", "Sum")), (684, (v, "Dayton", "12.50")), (668, ("Ann Other", "Tacoma", "7.10"))) for x, t in zip((60, 200, 300), row))
 
 
+def leading_dots(v):
+    end = 72 + helvetica(v, 12)
+    n = int((520 - end) / helvetica(".", 12))
+    return put(72, 700, v) + put(520 - n * helvetica(".", 12), 700, "." * n) + put(526, 700, "7") + put(72, 684, "Summary") + put(526, 684, "9")
+
+
+def two_lines(v):
+    words = f"The account of {v} was closed by the bank in May after the last letter came back from the town of Dayton".split()
+    lines, now = [], []
+    for w in words:
+        if helvetica(" ".join([*now, w]), 12) > 400:
+            lines.append(now)
+            now = []
+        now.append(w)
+    lines.append(now)
+    out = ""
+    for k, line in enumerate(lines):
+        gap = (400 - sum(helvetica(w, 12) for w in line)) / (len(line) - 1) if k + 1 < len(lines) else helvetica(" ", 12)
+        x = 72
+        for w in line:
+            out += put(x, 700 - 14 * k, w)
+            x += helvetica(w, 12) + gap
+    return out
+
+
+def in_a_group(v):
+    m = page_doc("/G gs /Fm Do", resources="/XObject<</Fm {fm}>>/ExtGState<</G<</ca .5>>>>")
+    m.add("fm", f"<</Type/XObject/Subtype/Form/BBox[72 696 {72 + helvetica(f'Seen {v} today', 12):.2f} 712]/Group<</S/Transparency>>/Resources<</Font<</H {{helv}}>>>>>>", put(72, 700, f"Seen {v} today").encode())
+    return m
+
+
+def link_behind(v):
+    a = 72 + helvetica(f"Seen {v} and ", 12)
+    m = page_doc(put(72, 700, f"Seen {v} and here"), more="/Annots[{link}]")
+    m.add("link", f"<</Type/Annot/Subtype/Link/Rect[{a:.2f} 698 {a + helvetica('here', 12):.2f} 712]/Border[0 0 0]/A<</S/URI/URI(http://x.example/)>>>>")
+    return m
+
+
+def bookmark_of(v):
+    m = page_doc(put(72, 700, v, 18), catalog="/Outlines {list}")
+    m.add("list", "<</Type/Outlines/First {one}/Last {one}/Count 1>>")
+    m.add("one", f"<</Title({shown(v)})/Parent {{list}}/Dest[{{page}}/XYZ {72 + ord(v[0]) % 7 / 10:.2f} 718 0]>>")
+    return m
+
+
 LAYOUTS = {
     "a line": lambda v: put(72, 700, f"Dear {v}, thank you for coming"), "in the middle": lambda v: put(306 - helvetica(f"In re {v}", 14) / 2, 700, f"In re {v}", 14),
     "at the right edge": lambda v: put(540 - helvetica(v, 12), 700, v) + put(540 - helvetica("Dayton, Ohio", 12), 684, "Dayton, Ohio") + put(540 - helvetica("Page 3 of 7", 12), 668, "Page 3 of 7"), "word by word": words_apart, "justified by word spacing": justified,
     "justified by numbers in TJ": lambda v: justified(v, True), "squeezed letter by letter": squeezed, "errors carried along (Word)": carried_errors, "before a raised number": raised, "in a table": table,
     "underlined, with a shade": lambda v: put(72, 700, f"Signed {v} today") + f"{72 + helvetica('Signed ', 12):.3f} 698 {helvetica(v, 12):.3f} .6 re f {72 + helvetica(f'Signed {v} ', 12):.3f} 698 {helvetica('today', 12):.3f} .6 re f\n",
-    "two in a line": lambda v: put(72, 700, f"Between {v} and {v[::-1].title()} it was said"), "slanted (said)": lambda v: f"BT /H 12 Tf .866 .5 -.5 .866 100 300 Tm (Seen {shown(v)} there) Tj ET\n",
-    "on a scan (said)": lambda v: "q 612 0 0 792 0 0 cm /Im Do Q 3 Tr " + put(72, 700, f"Seen {v} there"),
+    "four blanks behind it": lambda v: put(72, 700, f"Name: {v}    DOB: 1980"),
+    "a gap behind it": lambda v: put(72, 700, f"Name: {v}") + put(72 + helvetica(f"Name: {v}", 12) + 16, 700, "DOB: 1980"),
+    "a highlight": lambda v: f"1 1 0 rg {72 + helvetica('Seen ', 12) - .1:.3f} 697 {helvetica(v, 12) - .05:.3f} 14 re f 0 g\n" + put(72, 700, f"Seen {v} today"),
+    "a highlight of the line": lambda v: f"1 1 0 rg 72 697 {helvetica(f'Seen {v} today', 12):.3f} 14 re f 0 g\n" + put(72, 700, f"Seen {v} today"),
+    "a shade with a margin": lambda v: f".9 g 68 694 {helvetica(v, 12) + 8:.3f} 20 re f 0 g\n" + put(72, 700, v),
+    "a frame": lambda v: f"{72 + helvetica('Seen ', 12) - 4:.3f} 694 {helvetica(v, 12) + 8:.3f} 20 re S\n" + put(72, 700, f"Seen {v}") + put(72 + helvetica(f"Seen {v}", 12) + 9, 700, "today"),
+    "a frame of four lines": lambda v: (lambda a, b: f"{a:.3f} 694 m {b:.3f} 694 l S {a:.3f} 714 m {b:.3f} 714 l S {a:.3f} 694 m {a:.3f} 714 l S {b:.3f} 694 m {b:.3f} 714 l S\n")(68, 76 + helvetica(v, 12)) + put(72, 700, v),
+    "a rule behind it": lambda v: put(72, 700, f"Name: {v}") + f"{72 + helvetica(f'Name: {v}', 12) + 3:.3f} 699 m 540 699 l S\n",
+    "leading dots": lambda v: leading_dots(v), "one line at the right edge": lambda v: put(540 - helvetica(v, 12), 700, v),
+    "two lines, justified": lambda v: two_lines(v),
+    "fitted by Tz": lambda v: (lambda t: f"BT /H 12 Tf {38000 / helvetica(t, 12):.4f} Tz 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 72 660 Td (12) Tj ET\n")(f"The patient {v} was admitted on Monday night to the ward"),
+    "Tw left over": lambda v: (lambda t: f"BT {(460 - helvetica(t, 12)) / 9:.4f} Tw /H 12 Tf 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 300 30 Td (12) Tj ET\n")(f"The patient {v} was admitted on Monday night"),
+    "a picture behind it": lambda v: put(72, 700, f"Seen {v}") + f"q 9 0 0 9 {72 + helvetica(f'Seen {v} ', 12):.3f} 700 cm /Im Do Q\n" + put(72 + helvetica(f"Seen {v} ", 12) + 12, 700, "ok"),
+    "a short line behind it": lambda v: put(72, 700, f"Seen {v}") + f"{72 + helvetica(f'Seen {v}', 12) + 4:.3f} 702 m {72 + helvetica(f'Seen {v}', 12) + 16:.3f} 702 l S\n",
+    "a clipping box": lambda v: f"q 70 690 {helvetica(f'Seen {v} today', 12) + 4:.3f} 24 re W n\n" + put(72, 700, f"Seen {v} today") + "Q\n",
+    "a group": lambda v: in_a_group(v), "a link behind it": lambda v: link_behind(v), "a bookmark": lambda v: bookmark_of(v),
+    "vertical": lambda v: f"BT /H 12 Tf 0 -1 1 0 300 700 Tm (Seen {shown(v)} today) Tj ET\n",
+    "a line below begins at its end": lambda v: put(72, 700, f"Seen {v}") + put(72 + helvetica(f"Seen {v}", 12), 684, "today"),
+    "two in a line": lambda v: put(72, 700, f"Between {v} and {v[::-1].title()} it was said"), "slanted": lambda v: f"BT /H 12 Tf .866 .5 -.5 .866 100 300 Tm (Seen {shown(v)} there) Tj ET\n",
+    "on a scan": lambda v: "q 612 0 0 792 0 0 cm /Im Do Q 3 Tr " + put(72, 700, f"Seen {v} there"),
 }
 
 
@@ -230,19 +293,21 @@ def bits(kind, layout, n, pool, *args):
     def one(job):
         i, v = job
         name = f"w{abs(hash((kind, layout))) % 10**8}-{i}"
-        m = page_doc(LAYOUTS[layout](v), resources="/XObject<</Im {im}>>" if "scan" in layout else "")
-        if "scan" in layout:
+        made_page = LAYOUTS[layout](v)
+        m = made_page if not isinstance(made_page, str) else page_doc(made_page, resources="/XObject<</Im {im}>>" if "scan" in layout or "picture" in layout else "")
+        if "scan" in layout or "picture" in layout:
             m.add("im", "<</Type/XObject/Subtype/Image/Width 61/Height 79/BitsPerComponent 8/ColorSpace/DeviceGray>>", bytes(61 * 79))
         m.write(f"{name}.pdf")
         r = made.run("redact", f"{name}.pdf", "--text", v, *(["--text", v[::-1].title()] if "two" in layout else []), "-o", f"{name}.out.pdf", *args)
         digest = hashlib.sha256((made.WORK / f"{name}.out.pdf").read_bytes()).hexdigest() if r.returncode in (0, 6) else f"status {r.returncode} {i}"
         for end in (".pdf", ".out.pdf"):
             (made.WORK / f"{name}{end}").unlink(missing_ok=True)
-        return digest
-    classes = {}
-    for d in pool.map(one, enumerate(people(kind, n))):
+        return digest, b"enough to guess" in r.stderr
+    classes, said = {}, True
+    for d, told in pool.map(one, enumerate(people(kind, n))):
         classes[d] = classes.get(d, 0) + 1
-    return math.log2(n) - sum(c / n * math.log2(c) for c in classes.values()), len(classes)
+        said = said and told
+    return math.log2(n) - sum(c / n * math.log2(c) for c in classes.values()), said
 
 
 def main():
@@ -262,9 +327,9 @@ def main():
             for layout in LAYOUTS:
                 line = []
                 for kind in ("names", "numbers", "dates"):
-                    b, classes = bits(kind, layout, o.people, pool)
-                    line.append(f"{kind} {b:.2f}")
-                    if b > 0 and "(said)" not in layout:
+                    b, said = bits(kind, layout, o.people, pool)
+                    line.append(f"{kind} {b:.2f}{' said' if said else ''}")
+                    if b > 0 and not said:
                         problems.append(f"bits {layout} {kind}")
                 print(f"  {layout:32} {'   '.join(line)}")
             for args in (["--mark", "label"], ["--keep-places"]):
