@@ -6,26 +6,28 @@ namespace pdfblood
 const PIECE_LETTERS: u64 = 6
 const PIECE_SHARE: f64 = 0.4
 
-/// Where the fields of reports begin on a page: by the count of characters in a line that is one string, and by the place on the page.
+/// Where the fields of reports begin on a page: by the count of characters in a line that is one string, with where that string begins, and by the
+/// place on the page.
 pub struct FieldEdges {
-    counts: Map<u32, u32> = []
+    counts: Map<u64, u32> = []
     /// In tenths of a point.
     places: Map<i64, u32> = []
 }
 
 /// The places of characters in the strings that show them, and which other lines have a field begin there.
 @inline(never)
-pub fn field_edges(page: PageContent, mut within: Vec<u32>) -> FieldEdges {
+pub fn field_edges(page: PageContent, mut within: Vec<u64>) -> FieldEdges {
     let out = FieldEdges {}
     within = Vec.with_capacity(page.chars.len())
     let show: u32 = 0xffffffff
-    let count: u32 = 0
+    let count: u64 = 0
     let blanks: u64 = 0
     for i in 0..page.chars.len() {
         let own = show_of(page, i)
         if own != show {
             show = own
-            count = 0
+            // lines of one report begin at one place
+            count = std.f64.round(std.f64.max(page.chars[i].x0, 0.0) * 2.0).to_u64() << 32
             blanks = 0
         }
         within.push(count)
@@ -45,8 +47,8 @@ pub fn field_edges(page: PageContent, mut within: Vec<u32>) -> FieldEdges {
 }
 
 /// Whether a field of a report begins with a character: so it does in other lines.
-priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u32>, i: u64) -> bool {
-    if within[i] > 0 && (f.counts.lookup(within[i]) ?? 0) >= 1 {
+priv fn FieldEdges.begins(f: FieldEdges, page: PageContent, within: Vec<u64>, i: u64) -> bool {
+    if within[i] & 0xffffffff > 0 && (f.counts.lookup(within[i]) ?? 0) >= 1 {
         return true
     }
     let x = std.f64.round(page.chars[i].x0 * 10.0).to_i64()
@@ -73,9 +75,13 @@ pub fn Wanted.piece_index(w: Wanted) -> Map<u64, Vec<(u32, u32)>> {
             continue
         }
         for p in 0..n - PIECE_LETTERS + 1 {
-            let key = beginning(t.letters.view_of(), p, PIECE_LETTERS)
+            let key = beginning(t.letters.view_of()[p..], 0, PIECE_LETTERS)
             let list = out.remove(key) ?? []
-            list.push((k.to_u32(), p.to_u32()))
+            // a text of one letter again and again has the same row everywhere
+            let n = list.len()
+            if !(n >= 4 && list[n - 4].0 == k.to_u32()) {
+                list.push((k.to_u32(), p.to_u32()))
+            }
             out.insert(key, list)
         }
     }
@@ -94,7 +100,7 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: Lette
     if index.len() == 0 {
         return
     }
-    let within: Vec<u32> = []
+    let within: Vec<u64> = []
     let fields = field_edges(page, mut within)
     // for each text where its last piece ended, so that each is seen once
     let done: Map<u32, u64> = []
@@ -153,7 +159,7 @@ pub fn Wanted.each_piece(w: Wanted, page: PageContent, order: Vec<u32>, l: Lette
 }
 
 /// Whether something ends a field right before a character: the string and a gap, stars, or the beginning of a column of a report.
-priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fields: FieldEdges, within: Vec<u32>) -> bool {
+priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fields: FieldEdges, within: Vec<u64>) -> bool {
     let own = order[k].to_u64()
     if k == 0 || order[k - 1] >= MARK_PIECE {
         return !w.apart
@@ -175,7 +181,7 @@ priv fn is_cut_before(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, fie
 }
 
 /// The same behind one; `next` is the place of the next letter.
-priv fn is_cut_behind(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, next: u64, fields: FieldEdges, within: Vec<u32>) -> bool {
+priv fn is_cut_behind(w: Wanted, page: PageContent, order: Vec<u32>, k: u64, next: u64, fields: FieldEdges, within: Vec<u64>) -> bool {
     if k + 1 < order.len() && order[k + 1] < MARK_PIECE {
         let text = char_text(page, order[k + 1].to_u64())
         if is_mask(text) || same_bytes(text, ".") && k + 2 < order.len() && order[k + 2] < MARK_PIECE && same_bytes(char_text(page, order[k + 2].to_u64()), ".") {
