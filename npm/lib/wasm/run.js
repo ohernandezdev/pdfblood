@@ -206,6 +206,8 @@ module.exports = (place) => {
       among.add(this)
       this.gaveWay = false
       this.stopped = false
+      /** @type {Uint8Array | null} what it printed when it was given up: here it is over by then, or never began */
+      this.report = null
       /** @type {{ out: Uint8Array, said: Said[], status: number } | null} */
       this.done = null
       this.at = 0
@@ -219,7 +221,10 @@ module.exports = (place) => {
       // the folder for new files has one name inside
       const args = [...this.args]
       const folder = this.into
-      if (folder !== null) args[args.lastIndexOf('-o') + 1] = '/out'
+      if (folder !== null) {
+        const at = args.lastIndexOf('-o') + 1
+        args[at] = `/out${/** @type {string} */ (args[at]).slice(folder.length)}`
+      }
       const given = files.of(args)
       if (this.input !== null) given.push(['-', this.input])
       if (this.fonts !== null) {
@@ -320,6 +325,7 @@ module.exports = (place) => {
     if (strict && missing.length > 0) throw new PartialError(missing)
   }
 
-  const runs = { Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
+  // passwords have no place here
+  const runs = { linesOf: null, Run, findProgram, setConcurrency, onAbort, take, keep () {}, letGo () {}, folders: new Set(), pathOf, readSource, async sameFile () {}, memory, tell, textOf: (/** @type {Uint8Array} */ bytes) => decoder.decode(bytes), bytesFrom: (/** @type {string} */ text) => encoder.encode(text), nowhere: '/none', atOnce: AHEAD }
   return { runs, node: { fs: files, os: { tmpdir: () => '' }, path } }
 }

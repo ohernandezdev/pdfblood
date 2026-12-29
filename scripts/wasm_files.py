@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 
-EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, readForm, fillForm, fromHtml, findProgram, setConcurrency,
+EXPORTS = """open, read, merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, findProgram, setConcurrency,
   PdfbloodError, PasswordError, UsageError, OutputExistsError, PartialError"""
 MODULES = ["messages.js", "scripts.js", "document.js", "edit.js", "wasm/run.js", "wasm/core.js"]
 # what scripts/wasm.sh asks the linker for

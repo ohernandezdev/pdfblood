@@ -521,6 +521,86 @@ export interface ImageOptions extends RunOptions {
 export function extractImages(source: Source, options: ImageOptions & ToDirectory): Promise<ImageFile[]>
 export function extractImages(source: Source, options?: ImageOptions & ToMemory): Promise<ImageData[]>
 
+export interface CompressOptions extends RunOptions {
+  /** Lets pictures lose detail: `'screen'` for about 150 pixels an inch, `'print'` for 300. `'archive'` changes no picture and packs everything as
+   * well as it can, which takes longer. Without it nothing that is seen or read is lost. */
+  for?: 'screen' | 'print' | 'archive' | undefined
+  /** The best pictures with which the file is not larger: `'5MB'`, `'800KB'`, or bytes. When it cannot be had safely the error says how small the file gets. */
+  maxSize?: string | number | undefined
+  /** Writes an encrypted file without its encryption. Else it stays encrypted, with the password that was given. */
+  decrypt?: boolean | undefined
+  /** Goes on with a signed file, whose signatures do not hold afterwards. */
+  breakSignatures?: boolean | undefined
+}
+
+export interface BytesByKind {
+  pictures: number
+  fonts: number
+  /** Of the pages. */
+  content: number
+  /** All else. */
+  other: number
+}
+
+/** What was done. */
+export interface Compressed {
+  pages: number
+  bytesBefore: number
+  bytes: number
+  bytesBeforeByKind: BytesByKind
+  bytesByKind: BytesByKind
+  /** The new file needs the password, as the old one does. */
+  encrypted?: true
+  /** Missing when no picture lost anything. */
+  picturesWithLessDetail?: {
+    count: number
+    pixelsPerInch: [least: number, most: number]
+    /** Of JPEG. */
+    quality?: [least: number, most: number]
+  }
+  /** What was left out, or is different otherwise. */
+  notes: string[]
+}
+
+export interface CompressedFile extends Compressed {
+  path: string
+}
+
+export interface CompressedData extends Compressed {
+  data: Bytes
+}
+
+/** A smaller PDF, never a larger one. `dryRun` writes nothing and tells what would come of it. */
+export function compress(source: Source, options: CompressOptions & ToFile & { dryRun?: false | undefined }): Promise<CompressedFile>
+export function compress(source: Source, options: CompressOptions & ToBytes & { dryRun: true }): Promise<Compressed>
+export function compress(source: Source, options?: CompressOptions & ToBytes & { dryRun?: false | undefined }): Promise<CompressedData>
+
+export type Permission = 'print' | 'copy' | 'change' | 'notes' | 'forms' | 'pages'
+
+export interface EncryptOptions extends RunOptions {
+  /** Opens the new file, and nobody gets in without it. At most 127 bytes of UTF-8. */
+  password: string
+  /** A second one, for who may change the permissions. */
+  ownerPassword?: string | undefined
+  /** What readers are asked to allow. This is a request and no protection: who can open the file can do everything with it. */
+  allow?: 'all' | 'none' | Iterable<Permission> | undefined
+  /** Goes on with a signed file, whose signatures do not hold afterwards. */
+  breakSignatures?: boolean | undefined
+}
+
+/** A PDF that opens only with a password, encrypted with AES-256. A file that needs a password already has to go through `decrypt` first. */
+export function encrypt(source: Source, options: EncryptOptions & ToFile): Promise<string>
+export function encrypt(source: Source, options: EncryptOptions & ToBytes): Promise<Bytes>
+
+export interface DecryptOptions extends RunOptions {
+  /** Goes on with a signed file, whose signatures do not hold afterwards. */
+  breakSignatures?: boolean | undefined
+}
+
+/** A PDF that opens without a password, of one whose password you have. */
+export function decrypt(source: Source, options: DecryptOptions & ToFile): Promise<string>
+export function decrypt(source: Source, options?: DecryptOptions & ToBytes): Promise<Bytes>
+
 /** The fields of a form with their values and what they take. */
 export function readForm(source: Source, options?: RunOptions): Promise<Form>
 

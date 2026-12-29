@@ -15,6 +15,9 @@ NAME = "pdfblood.exe" if os.name == "nt" else "pdfblood"
 # without it, a program without a console would show one for a moment
 FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# how long the second process may take to end after the first, in seconds, when what it says is wanted
+TELLS_WITHIN = 10
+
 _found: Optional[str] = None
 
 
@@ -69,14 +72,66 @@ def environment(password: Optional[str]) -> Dict[str, str]:
     return env
 
 
-class Running:
-    """The program at work on one file. Its output is read as it comes; what it says on standard error is kept."""
+class Secret:
+    """Passwords on their way to standard input, where nobody else can see them: each a line, before the file if that goes there too.
 
-    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str]) -> None:
+    No exception holds them, not even through the variables of its frames: what is wrong with one is kept in `problem`, and whoever
+    has this raises it."""
+
+    def __init__(self, *passwords: "Tuple[Optional[str], str, str, bool]") -> None:
+        """Each with what it is called, its option of the command, and whether a file gets it."""
+        self.lines = bytearray()
+        self.options: List[str] = []
+        self.problem: Optional[Exception] = None
+        for password, what, option, new in passwords:
+            if password is None or (password == "" and not new):
+                continue
+            self.problem = self.problem or self._add(password, what, new)
+            self.options += [option, "-"]
+
+    def _add(self, password: str, what: str, new: bool) -> Optional[Exception]:
+        if not isinstance(password, str):
+            return TypeError(f"{what} is a string")
+        if not password:
+            return UsageError(f"{what} is empty", "usage")
+        if "\n" in password or "\r" in password:
+            return UsageError(f"{what} has a line break, which no password can have here", "usage")
+        try:
+            # as in the environment: bytes that are no UTF-8 can only be those of an old file
+            line = password.encode("utf-8", "strict" if new else "surrogateescape")
+        except UnicodeEncodeError:
+            return UsageError(f"{what} has a character that UTF-8 does not have", "usage")
+        # behind the mark that the program takes off, so that it takes off no other
+        self.lines += b"\xef\xbb\xbf" + line + b"\n"
+        return None
+
+    def __repr__(self) -> str:
+        return "<passwords>"
+
+    def send(self, pipe: int) -> None:
+        with memoryview(self.lines) as left:
+            sent = 0
+            while sent < len(left):
+                sent += os.write(pipe, left[sent:])
+
+    def forget(self) -> None:
+        self.lines[:] = bytes(len(self.lines))
+
+
+class Running:
+    """The program at work on one file. Its output is read as it comes; what it says on standard error is kept.
+
+    With `told` its whole output is read into that list, whatever happens here meanwhile, also when it is ended."""
+
+    def __init__(self, arguments: Sequence[str], data: Optional[bytes], password: Optional[str], secret: Optional[Secret] = None, told: Optional[List[bytes]] = None) -> None:
+        self._told = told
+        self._teller: Optional[threading.Thread] = None
+        if secret is not None and not secret.options:
+            secret = None
         try:
             self.process = subprocess.Popen(
                 [find_program(), *arguments],
-                stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                stdin=subprocess.DEVNULL if data is None and secret is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=environment(password),
@@ -90,24 +145,31 @@ class Running:
         # it did not take all of its input
         self.cut = False
         try:
-            self._begin(data)
+            self._begin(data, secret)
         except BaseException:
             # nobody has it yet who could end it
             self.stop()
             raise
 
-    def _begin(self, data: Optional[bytes]) -> None:
+    def _begin(self, data: Optional[bytes], secret: Optional[Secret]) -> None:
         assert self.process.stdout is not None and self.process.stderr is not None
         self.output: IO[bytes] = self.process.stdout
         self._errors: List[bytes] = []
         # a pipe that nobody reads would stop the program once it is full
         self._reader = threading.Thread(target=_drain, args=(self.process.stderr, self._errors), daemon=True)
         self._reader.start()
-        if data is not None:
+        if self._told is not None:
+            teller = threading.Thread(target=_drain, args=(self.process.stdout, self._told), daemon=True)
+            teller.start()
+            self._teller = teller
+        if data is not None or secret is not None:
             assert self.process.stdin is not None
             # the program reads all of it before it writes anything
             try:
-                self.process.stdin.write(data)
+                if secret is not None:
+                    secret.send(self.process.stdin.fileno())
+                if data is not None:
+                    self.process.stdin.write(data)
                 self.process.stdin.close()
             except OSError as error:
                 # Only a broken pipe, for which Windows has another number. A time limit of the caller is an `OSError` too: `TimeoutError`.
@@ -122,8 +184,12 @@ class Running:
 
     def finish(self) -> Tuple[bytes, bytes, int]:
         """The rest of the output, what was said on standard error, and the exit status."""
-        rest = self.output.read()
-        self.output.close()
+        if self._teller is not None and self._told is not None:
+            self._teller.join()
+            rest = b"".join(self._told)
+        else:
+            rest = self.output.read()
+            self.output.close()
         self._reader.join()
         status = self.process.wait()
         if self.cut and status in (0, 6):
@@ -134,7 +200,7 @@ class Running:
         """Ends it, whatever it is doing. Safe to call twice, and after `finish`."""
         if self.process.poll() is None:
             self.process.kill()
-        for pipe in (self.process.stdin, self.process.stdout):
+        for pipe in (self.process.stdin, self.process.stdout if self._teller is None else None):
             try:
                 if pipe is not None:
                     pipe.close()
@@ -143,7 +209,8 @@ class Running:
                 pass
         # its second process sees within milliseconds that the first is gone; then the thread that reads its errors ends too
         self.process.wait()
-
+        if self._teller is not None:
+            self._teller.join(TELLS_WITHIN)
 
     def __del__(self) -> None:
         # an exception can come between the start of the program and the line that keeps it

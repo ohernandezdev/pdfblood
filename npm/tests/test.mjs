@@ -748,6 +748,247 @@ test('what is encrypted or damaged', async () => {
   await assert.rejects(pdfblood.merge([ten, Buffer.from('no PDF')]), { code: 'invalid_pdf' })
 })
 
+// ---- Whole files anew ----
+
+const SECRET = 'geheim ñ und lang genug'
+const OWNER = 'the owner of it all'
+const permissions = (pdf) => /\/P (-?\d+)/.exec(pdf.toString('latin1'))?.[1]
+
+test('compress', async () => {
+  const ten = path.join(folder, 'ten.pdf')
+  const data = manyPages(10)
+  fs.writeFileSync(ten, data)
+  const picture = one('E1-inline-grey.pdf')
+  let n = 0
+  for (const [name, options, args] of [
+    [ten, {}, []], [ten, { for: 'archive' }, ['--for', 'archive']], [picture, { for: 'screen' }, ['--for', 'screen']], [ten, { maxSize: '5MB', for: 'print' }, ['--max-size', '5MB', '--for', 'print']],
+    [ten, { maxSize: 100_000 }, ['--max-size', '100000']]
+  ]) {
+    const { input, output, ...want } = camel(json('compress', name, ...args, '-o', `want${++n}.pdf`, '--json'))
+    const bytes = fs.readFileSync(path.join(folder, `want${n}.pdf`))
+    assert.deepEqual(await pdfblood.compress(name, options), { ...want, data: bytes })
+    assert.deepEqual(await pdfblood.compress(fs.readFileSync(name), options), { ...want, data: bytes })
+    const to = path.join(folder, `got${n}.pdf`)
+    assert.deepEqual(await pdfblood.compress(name, { ...options, output: to }), { ...want, path: to })
+    assert.deepEqual(fs.readFileSync(to), bytes)
+    assert.deepEqual(await pdfblood.compress(name, { ...options, dryRun: true }), want)
+    assert.equal(bytes.length, want.bytes)
+  }
+  const small = await pdfblood.compress(data)
+  assert(small.bytes < small.bytesBefore && small.bytesBefore === data.length)
+  assert.deepEqual(await texts(small.data), Array.from({ length: 10 }, (_, i) => line(i + 1)))
+  // the memory belongs to the caller
+  new Uint8Array(small.data.buffer).fill(0)
+  assert.deepEqual(fs.readFileSync(ten), data, 'a source was changed')
+  const output = path.join(folder, 'got1.pdf')
+  await assert.rejects(pdfblood.compress(ten, { output }), OutputExistsError)
+  assert.equal((await pdfblood.compress(ten, { output: pathToFileURL(output), overwrite: true })).path, output)
+  await assert.rejects(pdfblood.compress(ten, { maxSize: 300 }), (error) => error.code === 'limit_exceeded' && /it still has \d+/.test(error.message))
+  for (const wrong of [{ for: 'web' }, { maxSize: 'big' }, { maxSize: 0 }, { maxSize: -1 }, { maxSize: 10, for: 'archive' }, { dryRun: true, output: 'x.pdf' }]) {
+    await assert.rejects(pdfblood.compress(ten, wrong), (error) => error instanceof UsageError && !error.message.includes('--'), JSON.stringify(wrong))
+  }
+  // a file with a password keeps it
+  const locked = await pdfblood.encrypt(ten, { password: SECRET })
+  await assert.rejects(pdfblood.compress(locked), { name: 'PasswordError', message: 'the document needs a password' })
+  const still = await pdfblood.compress(locked, { password: SECRET })
+  assert.equal(still.encrypted, true)
+  assert.match(still.notes.join(), /opens with the password that was given/)
+  await assert.rejects(open(still.data), PasswordError)
+  const opened = await pdfblood.compress(locked, { password: SECRET, decrypt: true })
+  assert.deepEqual([opened.encrypted, (await texts(opened.data)).length], [undefined, 10])
+})
+
+test('encrypt and decrypt', async () => {
+  const two = one('A8-two-pages.pdf')
+  const want = await texts(two)
+  const plain = await pdfblood.decrypt(two)
+  assert.deepEqual(plain, command(['decrypt', two, '-o', '-']))
+  assert.deepEqual(await texts(plain), want)
+  let n = 0
+  for (const source of [two, fs.readFileSync(two), new Uint8Array(fs.readFileSync(two)).buffer, pathToFileURL(two)]) {
+    for (const ownerPassword of [undefined, OWNER]) {
+      const output = path.join(folder, `locked${++n}.pdf`)
+      assert.equal(await pdfblood.encrypt(source, { password: SECRET, ownerPassword, output }), output)
+      for (const locked of [output, fs.readFileSync(output), await pdfblood.encrypt(source, { password: SECRET, ownerPassword })]) {
+        await assert.rejects(open(locked), PasswordError)
+        const pdf = await open(locked, { password: SECRET })
+        assert.equal(await pdf.pages[0].extractText(), want[0])
+        await pdf.close()
+        for (const password of ownerPassword ? [SECRET, ownerPassword] : [SECRET]) {
+          assert.deepEqual(await texts(await pdfblood.decrypt(locked, { password })), want)
+          const to = path.join(folder, `open${++n}.pdf`)
+          assert.equal(await pdfblood.decrypt(locked, { password, output: to }), to)
+          assert.deepEqual(await texts(to), want)
+        }
+        await assert.rejects(pdfblood.decrypt(locked, { password: 'other' }), { name: 'PasswordError', code: 'encrypted', message: 'the password does not open the document' })
+        await assert.rejects(pdfblood.decrypt(locked), { name: 'PasswordError', message: 'the document needs a password' })
+        await assert.rejects(pdfblood.encrypt(locked, { password: 'other' }), PasswordError)
+      }
+    }
+  }
+  // every letter goes in as it is, also at the edges
+  for (const password of [' blanks ', '-', '--force', '"quoted" \\ $HOME %PATH% `x`', '文書 пароль', '\u{1f511}'.repeat(8), 'x'.repeat(127), '#1']) {
+    assert.deepEqual(await texts(await pdfblood.decrypt(await pdfblood.encrypt(two, { password }), { password })), want, password)
+  }
+  // what readers are asked
+  for (const [allow, option] of [['none', 'none'], ['all', 'all'], [['print', 'copy'], 'print,copy'], [new Set(['forms']), 'forms'], [[], 'none']]) {
+    const like = command(['encrypt', two, '--allow', option, '-o', '-'], { PDFBLOOD_PASSWORD: SECRET })
+    assert.equal(permissions(await pdfblood.encrypt(two, { password: SECRET, allow })), permissions(like), option)
+  }
+  for (const wrong of [undefined, {}, { password: '' }, { password: 'a\nb' }, { password: 'a\rb' }, { password: 'a\0b' }, { password: 'half \ud83d' }, { password: 'x'.repeat(128) }, { password: SECRET, ownerPassword: '' },
+    { password: SECRET, allow: ['prnt'] }, { password: SECRET, ownerPassword: SECRET, allow: 'none' }]) await assert.rejects(pdfblood.encrypt(two, wrong), UsageError, JSON.stringify(wrong))
+  for (const wrong of [null, 5, Buffer.from('x')]) await assert.rejects(pdfblood.encrypt(two, { password: wrong }), TypeError)
+  // that of the environment is not ours
+  process.env.PDFBLOOD_PASSWORD = SECRET
+  try {
+    await assert.rejects(pdfblood.encrypt(two, {}), UsageError)
+    await assert.rejects(pdfblood.decrypt(path.join(folder, 'locked1.pdf')), PasswordError)
+  } finally {
+    delete process.env.PDFBLOOD_PASSWORD
+  }
+  const told = []
+  await pdfblood.encrypt(two, { password: '1234', onWarning: (m) => told.push(m) })
+  assert(told.length === 1 && !told[0].partial && told[0].text.includes('easy to guess') && !told[0].text.includes('1234'))
+})
+
+test('a password is seen by nobody', async () => {
+  const two = one('A8-two-pages.pdf')
+  const real = childProcess.spawn
+  const seen = []
+  const written = []
+  childProcess.spawn = (program, args, options) => {
+    seen.push(inspect([args, options], { depth: null, maxArrayLength: null, maxStringLength: null }))
+    const child = real(program, args, options)
+    if (child.stdin) {
+      const write = child.stdin.write
+      child.stdin.write = function (data, ...rest) {
+        if (data instanceof Uint8Array && Buffer.from(data).includes('geheim')) written.push(data)
+        return write.call(this, data, ...rest)
+      }
+    }
+    if (LINUX && child.pid) for (const file of ['cmdline', 'environ']) seen.push(fs.readFileSync(`/proc/${child.pid}/${file}`, 'latin1'))
+    return child
+  }
+  const onWarning = (m) => seen.push(inspect(m))
+  try {
+    const output = path.join(folder, 'locked.pdf')
+    const both = { password: SECRET, ownerPassword: `${OWNER} geheim`, onWarning }
+    seen.push(inspect(await pdfblood.encrypt(two, { ...both, output })))
+    const locked = await pdfblood.encrypt(fs.readFileSync(two), both)
+    assert(!locked.includes('geheim'))
+    for (const source of [output, locked]) {
+      await pdfblood.decrypt(source, { password: SECRET, onWarning })
+      seen.push(inspect(await pdfblood.compress(source, { password: SECRET, onWarning }), { depth: null }))
+    }
+    const wrong = [
+      pdfblood.encrypt(two, { ...both, output }), pdfblood.encrypt(locked, both), pdfblood.encrypt(path.join(folder, 'none.pdf'), both), pdfblood.encrypt(Buffer.from('no PDF'), both), pdfblood.encrypt(two, { password: `${SECRET}\n` }),
+      pdfblood.encrypt(two, { password: `${SECRET}\ud800` }), pdfblood.encrypt(two, { password: `${SECRET}\t` }), pdfblood.encrypt(two, { password: SECRET.repeat(9) }), pdfblood.encrypt(two, { ...both, allow: 'x' }), pdfblood.encrypt(two, { ...both, maxMemory: 'x' }),
+      pdfblood.decrypt(locked, { password: `${SECRET}!` }), pdfblood.compress(locked, { password: `${SECRET}!` }), pdfblood.compress(locked, { password: SECRET, maxSize: 9 }), pdfblood.decrypt(locked, { password: SECRET, signal: AbortSignal.timeout(1) }),
+      pdfblood.encrypt(two, { ...both, output: path.join(folder, 'no', 'folder.pdf') })
+    ]
+    for (const result of await Promise.allSettled(wrong)) if (result.status === 'rejected') seen.push(inspect(result.reason, { depth: null, showHidden: true }), String(result.reason.stack))
+  } finally {
+    childProcess.spawn = real
+  }
+  assert(seen.length > 40)
+  for (const text of seen) assert(!text.includes('geheim'), text)
+  // and the memory that they went through is empty, and nobody else's
+  assert(written.length > 10)
+  for (const data of written) assert(data.every((byte) => byte === 0) && data.buffer.byteLength === data.length)
+})
+
+test('a call that fails leaves no new file', async () => {
+  const two = one('A8-two-pages.pdf')
+  const locked = await pdfblood.encrypt(manyPages(3, 2), { password: SECRET, ...quiet })
+  const output = path.join(folder, 'new.pdf')
+  const boom = new Error('boom')
+  const calls = [
+    // something is missing, which is said when the file is complete
+    [() => pdfblood.decrypt(locked, { password: SECRET, output, overwrite: true, strict: true }), PartialError],
+    [() => pdfblood.decrypt(locked, { password: SECRET, output, overwrite: true, onWarning () { throw boom } }), boom],
+    [() => pdfblood.encrypt(two, { password: '1234', output, overwrite: true, onWarning () { throw boom } }), boom],
+    [() => pdfblood.compress(locked, { password: SECRET, output, overwrite: true, onWarning () { throw boom } }), boom],
+    [async () => {
+      const control = new AbortController()
+      return await pdfblood.encrypt(two, { password: '1234', output, overwrite: true, signal: control.signal, onWarning () { control.abort(boom); throw boom } })
+    }, boom]
+  ]
+  for (const there of [false, true]) {
+    for (const [call, why] of calls) {
+      if (there) fs.writeFileSync(output, 'what was there')
+      await assert.rejects(call(), typeof why === 'function' ? why : (error) => error === why)
+      assert(!fs.existsSync(output))
+    }
+  }
+  // the file that a link leads to
+  if (!WINDOWS) {
+    const far = path.join(folder, 'far.pdf')
+    fs.writeFileSync(far, 'x')
+    fs.symlinkSync(far, output)
+    await assert.rejects(calls[0][0](), PartialError)
+    assert(!fs.existsSync(far))
+    fs.unlinkSync(output)
+  }
+  // but without `strict` it is there, and one that was never replaced stays
+  assert.equal(await pdfblood.decrypt(locked, { password: SECRET, output, ...quiet }), output)
+  const before = fs.readFileSync(output)
+  await assert.rejects(pdfblood.decrypt(locked, { password: SECRET, output, strict: true }), OutputExistsError)
+  await assert.rejects(pdfblood.decrypt(locked, { password: 'other', output, overwrite: true }), PasswordError)
+  await assert.rejects(pdfblood.compress(locked, { password: SECRET, output, overwrite: true, maxSize: 1 }), { code: 'limit_exceeded' })
+  assert.deepEqual(fs.readFileSync(output), before)
+  if (!WINDOWS) assert.equal(await pdfblood.decrypt(locked, { password: SECRET, output: '/dev/null', ...quiet }), '/dev/null')
+})
+
+test('a call that is given up leaves no new file', async () => {
+  const before = left()
+  const source = path.join(folder, 'source.pdf')
+  fs.writeFileSync(source, manyPages(30))
+  const locked = path.join(folder, 'locked.pdf')
+  await pdfblood.encrypt(source, { password: SECRET, output: locked })
+  const bytes = { [source]: fs.readFileSync(source), [locked]: fs.readFileSync(locked) }
+  const calls = [
+    (options) => pdfblood.encrypt(source, { password: SECRET, ownerPassword: OWNER, ...options }), (options) => pdfblood.encrypt(bytes[source], { password: SECRET, ...options }),
+    (options) => pdfblood.decrypt(locked, { password: SECRET, ...options }), (options) => pdfblood.decrypt(bytes[locked], { password: SECRET, ...options }),
+    async (options) => (await pdfblood.compress(locked, { password: SECRET, ...options })).path, async (options) => (await pdfblood.compress(bytes[source], options)).path
+  ]
+  const reason = new Error('enough')
+  const count = { done: 0, stopped: 0 }
+  const attempt = async (call, number, wait) => {
+    const output = path.join(folder, `out${number}.pdf`)
+    const replaces = number % 2 === 1
+    if (replaces) fs.writeFileSync(output, 'old')
+    const control = new AbortController()
+    const got = call({ output, overwrite: replaces, signal: control.signal }).then((path) => path, (error) => error)
+    await wait()
+    control.abort(reason)
+    const result = await got
+    if (result === output) {
+      count.done++
+      assert.equal(fs.readFileSync(output, 'latin1').slice(0, 5), '%PDF-')
+    } else {
+      assert.equal(result, reason)
+      count.stopped++
+      assert(!fs.existsSync(output) || fs.readFileSync(output, 'latin1') === 'old', `${call} left a file`)
+    }
+    fs.rmSync(output, { force: true })
+  }
+  // in the middle of it
+  let number = 0
+  for (let round = 0; round < 40; round++) await Promise.all(calls.map((call) => attempt(call, ++number, () => sleep(Math.random() * 25))))
+  // when the program has ended long ago, and nobody has heard of it
+  for (const call of calls) {
+    for (let i = 0; i < 2; i++) {
+      await attempt(call, ++number, async () => {
+        for (const end = Date.now() + 1000; left() === before && LINUX && Date.now() < end;) await sleep(0)
+        busy(60)
+      })
+    }
+  }
+  assert(count.done > 5 && count.stopped > 50, JSON.stringify(count))
+  await nothingLeft(before)
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['locked.pdf', 'source.pdf', 'temporary'])
+})
+
 // ---- Giving up, and what is left behind ----
 
 test('a signal', async () => {

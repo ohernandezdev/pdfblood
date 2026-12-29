@@ -35,10 +35,13 @@ const ABOUT_PAGES = /^pages? [0-9][^:]*: /
 /** @typedef {{ kind: string, code: ErrorCode | null, text: string }} Said one line of the program */
 
 // options of the command, as they are called here; what stands in quotes comes from a file
-const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force)(?![\w-])/g
+const OPTION = /"[^"]*"|(?<![^ (])--(crop|max-memory|max-bytes|find|pages|by|keep|drop|every|ranges|bookmarks|links|min-size|font|flatten|paper|margin|base|allow|force|for|max-size|decrypt|break-signatures)(?![\w-])/g
+/** Those that are switched on @type {Record<string, string>} */
+const SWITCHES = { force: 'overwrite: true', decrypt: 'decrypt: true', 'break-signatures': 'breakSignatures: true' }
 
 /** @param {string} text */
-const inOurWords = (text) => text.replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets').replace(OPTION, (all, name) => name === undefined ? all : name === 'force' ? 'overwrite: true' : camel(name))
+const inOurWords = (text) => text.replace('pdfblood form FILE lists them', 'readForm lists them').replace('--allow DIR lets', '`allow` lets')
+  .replace('opens without one. pdfblood encrypt gives it one', 'opens without one. `encrypt` gives it one').replace(OPTION, (all, name) => name === undefined ? all : SWITCHES[name] ?? camel(name))
 
 /** @param {string} name */
 const camel = (name) => name.replace(/[-_]([a-z])/g, (_, letter) => letter.toUpperCase())
@@ -63,6 +66,8 @@ function errorOf (code, text, page = null) {
   if (code === 'encrypted') {
     text = text.replace('the document needs a password (set PDFBLOOD_PASSWORD)', 'the document needs a password')
       .replace('the password in PDFBLOOD_PASSWORD does not open the document', 'the password does not open the document')
+      .replace('the document needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD', 'the document needs a password')
+      .replace('the password that was given does not open the document', 'the password does not open the document')
     return new PasswordError(text, code, page)
   }
   text = inOurWords(text)

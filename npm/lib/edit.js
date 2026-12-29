@@ -1,7 +1,7 @@
-// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms; from HTML; and `read`.
+// New files from old ones: merge, split, rotate, select pages, take out images, read and fill forms, compress, encrypt, decrypt; from HTML; and `read`.
 // Each function is one run of the program. A source is never changed.
 'use strict'
-const { UsageError, errorOfAll, messagesOf, fromJson } = require('./messages.js')
+const { PdfbloodError, UsageError, errorOfAll, messagesOf, fromJson } = require('./messages.js')
 const { waitsForScripts } = require('./scripts.js')
 
 const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts are not run: what they would show is missing. Finish the HTML first, ' +
@@ -17,7 +17,7 @@ const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts 
  * @param {ReturnType<typeof import('./run.js')>} runs
  * @param {(pages: PageSpec) => string} pagesOf
  */
-module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere }, pagesOf) => {
+module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere, linesOf }, pagesOf) => {
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
   class Call {
     /** @param {RunOptions} options @param {import('./core').Read[]} sources @param {() => void} release gives back its place among the programs */
@@ -35,6 +35,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       this.explain = null
       /** Whether the warnings of a run that gave nothing are its reasons. */
       this.reasons = false
+      /** @type {Uint8Array | null} lines with passwords, for standard input */
+      this.secret = null
     }
 
     /** A path in the folder, which nobody else can look into. @param {string} name */
@@ -93,12 +95,13 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
       return await this.hold(data, `bytes-${number + 1}.pdf`)
     }
 
-    /** Runs it once. `lost` is the kind of line with which the program says that something is missing; `into`: the folder for what it makes.
-     * @param {string[]} args @param {{ lost?: string | undefined, writes?: boolean, into?: string }} [how] */
-    async run (args, { lost, writes = false, into } = {}) {
+    /** Runs it once. `lost` is the kind of line with which the program says that something is missing; `into`: the folder for what it makes;
+     * `told` gets what it printed, also when the call was given up.
+     * @param {string[]} args @param {{ lost?: string | undefined, writes?: boolean, into?: string | undefined, told?: (report: Uint8Array | null) => void }} [how] */
+    async run (args, { lost, writes = false, into, told } = {}) {
       const { signal, password, maxMemory } = this.options
       signal?.throwIfAborted()
-      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release })
+      const run = new Run([...args, ...memory(this.options)], { input: this.input, password, writes, fonts: this.fonts, into: into ?? null, most: maxMemory, release: this.release, secret: this.secret, tells: told !== undefined })
       const forget = onAbort(signal, () => { run.stop() })
       let done
       try {
@@ -108,6 +111,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         throw error
       } finally {
         forget()
+        told?.(run.report)
       }
       signal?.throwIfAborted()
       if (this.folder !== null) {
@@ -245,6 +249,115 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     return await several(options, 'images', source, args, 'images', 'path')
   }
 
+  // ---- Whole files anew ----
+
+  /** Removes the new file of a call that did not end well. @param {string} file @param {number} bytes its size, by which it is known */
+  async function takeBack (file, bytes) {
+    for (let tries = 1; ; tries++) {
+      try {
+        // where a link stood, the file is where that leads to
+        const real = await fs.promises.realpath(file)
+        const stat = await fs.promises.lstat(real)
+        if (stat.isFile() && stat.size === bytes) await fs.promises.unlink(real)
+        return
+      } catch (error) {
+        const { code } = /** @type {{ code?: string }} */ (error)
+        if (code === 'ENOENT') return
+        // Windows does not remove what another program looks into
+        if (tries === 10) return tell([{ partial: true, code: 'io_error', text: `the new file '${file}' could not be removed (${code})` }], [], {})
+        await new Promise((resolve) => { setTimeout(resolve, 10 * tries) })
+      }
+    }
+  }
+
+  /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
+   * given up, no matter when, there is no new file.
+   * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
+   * @param {string[]} args @param {boolean} [reports] whether what it tells is wanted beside bytes @returns {Promise<{ data: any, report: any }>} */
+  async function anew (command, source, options, passwords, args, reports = false) {
+    const { output, overwrite } = options
+    const file = output === undefined ? null : pathOf(output, 'output')
+    const full = file === null ? null : path.resolve(file)
+    const secret = linesOf === null ? null : linesOf(passwords.map(([words, what, , isNew]) => [words, what, isNew]))
+    const names = passwords.filter(([words]) => words !== undefined && words !== '').flatMap(([, , option]) => [option, '-'])
+    const dry = args.includes('--dry-run')
+    /** @type {any} */
+    let report = null
+    const told = (/** @type {Uint8Array | null} */ text) => {
+      // one line, and whole only with its end
+      if (text === null || text.at(-1) !== 10) return
+      try {
+        report = fromJson(textOf(text))
+      } catch { /* said below, unless something else is wrong */ }
+    }
+    try {
+      return await calling(options, [source], async (call) => {
+        call.secret = secret
+        const all = [command, await call.source(), ...names, ...args]
+        if (full === null && !reports) {
+          const { out, messages } = await call.run([...all, '-o', '-'])
+          return { value: { data: out, report }, messages }
+        }
+        const into = full === null && !dry ? await call.place('new') : undefined
+        if (into !== undefined) await fs.promises.mkdir(into, { recursive: true })
+        const to = dry ? [] : ['-o', full ?? path.join(/** @type {string} */ (into), 'new.pdf')]
+        const { out, messages } = await call.run([...all, ...to, '--json', ...(overwrite ? ['--force'] : [])], { writes: full !== null, into, told })
+        report ??= fromJson(textOf(out))
+        return { value: { data: into === undefined ? null : await fs.promises.readFile(path.join(into, 'new.pdf')), report }, messages }
+      })
+    } catch (error) {
+      if (full !== null && report !== null) await takeBack(full, report.bytes)
+      throw error
+    } finally {
+      secret?.fill(0)
+    }
+  }
+
+  /** @param {string} what */
+  function needsLocks (what) {
+    if (linesOf === null) throw new PdfbloodError(`${what} is not part of the WebAssembly version: it takes the pdfblood program, in Node.js, Bun or Deno`, 'unsupported_feature')
+  }
+
+  /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
+  async function compress (source, options = {}) {
+    const { password, for: purpose, maxSize, decrypt: unlocks, breakSignatures, dryRun, ...rest } = options
+    if (password !== undefined && password !== '') needsLocks('compress with a password')
+    if (dryRun && rest.output !== undefined) throw new UsageError('dryRun writes nothing: leave out output', 'usage')
+    if (purpose === 'archive' && maxSize !== undefined) throw new UsageError("for: 'archive' changes no picture, so it cannot promise a size: leave out for or maxSize", 'usage')
+    /** @type {string[]} */
+    const args = []
+    if (purpose !== undefined) args.push('--for', String(purpose))
+    if (maxSize !== undefined) args.push('--max-size', String(maxSize))
+    if (unlocks) args.push('--decrypt')
+    if (breakSignatures) args.push('--break-signatures')
+    if (dryRun) args.push('--dry-run')
+    const { data, report: { input, output, ...report } } = await anew('compress', source, rest, [[password, 'the password', '--password-file', false]], args, true)
+    if (data !== null) report.data = data
+    else if (!dryRun) report.path = pathOf(rest.output, 'output')
+    return report
+  }
+
+  /** @param {Source} source @param {any} options @returns {Promise<any>} */
+  async function encrypt (source, options) {
+    needsLocks('encrypt')
+    const { password, ownerPassword, allow, breakSignatures, ...rest } = options ?? {}
+    if (password === undefined) throw new UsageError('encrypt takes a password', 'usage')
+    /** @type {string[]} */
+    const args = []
+    if (allow !== undefined) args.push('--allow', typeof allow === 'string' ? allow : [...allow].join(',') || 'none')
+    if (breakSignatures) args.push('--break-signatures')
+    const { data } = await anew('encrypt', source, rest, [[password, 'the password', '--password-file', true], [ownerPassword, 'ownerPassword', '--owner-password-file', true]], args)
+    return data ?? pathOf(rest.output, 'output')
+  }
+
+  /** @param {Source} source @param {any} [options] @returns {Promise<any>} */
+  async function decrypt (source, options = {}) {
+    needsLocks('decrypt')
+    const { password, breakSignatures, ...rest } = options
+    const { data } = await anew('decrypt', source, rest, [[password, 'the password', '--password-file', false]], breakSignatures ? ['--break-signatures'] : [])
+    return data ?? pathOf(rest.output, 'output')
+  }
+
   /** @param {Source} source @param {RunOptions} [options] */
   async function readForm (source, options = {}) {
     return await calling(options, [source], async (call) => {
@@ -327,5 +440,5 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     })
   }
 
-  return { merge, rotate, selectPages, split, extractImages, readForm, fillForm, fromHtml, read }
+  return { merge, rotate, selectPages, split, extractImages, compress, encrypt, decrypt, readForm, fillForm, fromHtml, read }
 }

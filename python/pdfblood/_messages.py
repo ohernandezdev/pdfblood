@@ -63,11 +63,22 @@ ABOUT_PAGES = re.compile(r"pages? [0-9][^:]*: ")
 PASSWORD_WORDS = {
     "the document needs a password (set PDFBLOOD_PASSWORD)": "the document needs a password",
     "the password in PDFBLOOD_PASSWORD does not open the document": "the password does not open the document",
+    "the document needs a password: put it into a file for --password-file, or into the environment variable PDFBLOOD_PASSWORD": "the document needs a password",
+    "the password that was given does not open the document": "the password does not open the document",
 }
 
 
 # what the command says to do, in the words of this package
-OUR_WORDS = {"pdfblood form FILE lists them": "read_form lists them", "(--allow DIR lets a folder in)": "(`allow` lets a folder in)"}
+OUR_WORDS = {
+    "pdfblood form FILE lists them": "read_form lists them",
+    "(--allow DIR lets a folder in)": "(`allow` lets a folder in)",
+    "opens without one. pdfblood encrypt gives it one": "opens without one. `encrypt` gives it one",
+    "--break-signatures goes on all the same": "break_signatures=True goes on all the same",
+    "--decrypt writes it": "decrypt=True writes it",
+    "--for takes": "for_ takes",
+    "--max-size takes": "max_size takes",
+    "--allow takes none, all, or": "allow takes none, all, or",
+}
 
 
 def parse(errors: bytes, status: int, lost: str = "error") -> List[Message]:

@@ -1,5 +1,5 @@
 // What the types of `pdfblood/wasm` promise and refuse, with those of a browser and none of Node.js. Only compiled, never run.
-import { extractImages, fromHtml, merge, open, split } from 'pdfblood/wasm'
+import { compress, extractImages, fromHtml, merge, open, split } from 'pdfblood/wasm'
 import type { Bytes, Table } from 'pdfblood/wasm'
 
 export async function browser (file: File): Promise<void> {
@@ -10,6 +10,8 @@ export async function browser (file: File): Promise<void> {
   void [new Response(body), new Blob([body]), tables]
   for (const part of await split(made)) part.data.byteLength.toFixed()
   for (const image of await extractImages(made)) image.data?.byteLength.toFixed()
+  const small: Bytes = (await compress(made, { for: 'screen' })).data
+  void small
   // @ts-expect-error there are no files here
   await open('a.pdf')
   // @ts-expect-error a page has no such setting

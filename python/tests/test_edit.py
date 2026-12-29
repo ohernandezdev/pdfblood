@@ -5,9 +5,14 @@ import io
 import json
 import os
 import pathlib
+import random
+import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import traceback
 import unittest
 import warnings
 import zlib
@@ -59,6 +64,16 @@ def form() -> bytes:
 def texts(source: pdfblood.Source) -> "list[str]":
     with pdfblood.open(source) as pdf:
         return [page.extract_text() for page in pdf.pages]
+
+
+SECRET = "geheim ñ und lang genug"
+OWNER = "the owner of it all"
+
+
+def permissions(pdf: bytes) -> bytes:
+    found = re.search(rb"/P (-?\d+)", pdf)
+    assert found
+    return found[1]
 
 
 def line(n: int) -> str:
@@ -240,6 +255,211 @@ class Test(unittest.TestCase):
         for words in ("at most 20", 'no field "nam"', "fixed", "days"):
             self.assertIn(words, str(caught.exception))
         self.assertFalse(out.exists())
+
+    # ---- Whole files anew ----
+
+    def test_compress(self) -> None:
+        ten, picture = str(self.ten), case("E1-inline-grey.pdf")
+        for n, (name, options, arguments) in enumerate([
+            (ten, {}, []), (ten, {"for_": "archive"}, ["--for", "archive"]), (picture, {"for_": "screen"}, ["--for", "screen"]),
+            (ten, {"max_size": "5MB", "for_": "print"}, ["--max-size", "5MB", "--for", "print"]), (ten, {"max_size": 100_000}, ["--max-size", "100000"]),
+        ]):  # fmt: skip
+            with self.subTest(options):
+                want = json.loads(self.command("compress", name, *arguments, "-o", f"want{n}.pdf", "--json"))
+                del want["input"], want["output"]
+                data = (self.folder / f"want{n}.pdf").read_bytes()
+                self.assertEqual(pdfblood.compress(name, **options), {**want, "data": data})
+                self.assertEqual(pdfblood.compress(pathlib.Path(name).read_bytes(), **options), {**want, "data": data})
+                to = self.folder / f"got{n}.pdf"
+                self.assertEqual(pdfblood.compress(name, to, **options), {**want, "output": to})
+                self.assertEqual(to.read_bytes(), data)
+                self.assertEqual(pdfblood.compress(name, dry_run=True, **options), want)
+        with self.assertRaises(pdfblood.OutputExistsError):
+            pdfblood.compress(ten, to)
+        pdfblood.compress(ten, str(to), overwrite=True)
+        with self.assertRaisesRegex(pdfblood.PdfbloodError, r"it still has \d+") as caught:
+            pdfblood.compress(ten, max_size=300)
+        self.assertEqual(caught.exception.code, "limit_exceeded")
+        for wrong in ({"for_": "web"}, {"max_size": "big"}, {"max_size": 0}, {"max_size": 10, "for_": "archive"}, {"dry_run": True, "output": "x.pdf"}):
+            with self.subTest(wrong), self.assertRaises(pdfblood.UsageError) as refused:
+                pdfblood.compress(ten, **wrong)
+            self.assertNotIn("--", str(refused.exception))
+        # a file with a password keeps it
+        locked = pdfblood.encrypt(ten, password=SECRET)
+        with self.assertRaisesRegex(pdfblood.PasswordError, "^the document needs a password$"):
+            pdfblood.compress(locked)
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "opens with the password that was given"):
+            still = pdfblood.compress(locked, password=SECRET)
+        self.assertIs(still["encrypted"], True)
+        with self.assertRaises(pdfblood.PasswordError):
+            pdfblood.open(still["data"])
+        opened = pdfblood.compress(locked, password=SECRET, decrypt=True)
+        self.assertNotIn("encrypted", opened)
+        self.assertEqual(len(texts(opened["data"])), 10)
+
+    def test_encrypt_and_decrypt(self) -> None:
+        two = pathlib.Path(case("A8-two-pages.pdf"))
+        want = texts(two)
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "was not encrypted"):
+            self.assertEqual(pdfblood.decrypt(two), self.command("decrypt", str(two), "-o", "-"))
+        n = 0
+        for source in (str(two), two, two.read_bytes(), io.BytesIO(two.read_bytes())):
+            for owner in (None, OWNER):
+                n += 1
+                file = self.folder / f"locked{n}.pdf"
+                self.assertEqual(pdfblood.encrypt(source, file, password=SECRET, owner_password=owner), file)
+                for locked in (file, file.read_bytes(), pdfblood.encrypt(source, password=SECRET, owner_password=owner)):
+                    with self.assertRaises(pdfblood.PasswordError):
+                        pdfblood.open(locked)
+                    for password in (SECRET, owner) if owner else (SECRET,):
+                        self.assertEqual(texts(pdfblood.decrypt(locked, password=password)), want)
+                        n += 1
+                        to = self.folder / f"open{n}.pdf"
+                        self.assertEqual(pdfblood.decrypt(locked, str(to), password=password), to)
+                        self.assertEqual(texts(to), want)
+                    with self.assertRaisesRegex(pdfblood.PasswordError, "^the password does not open the document$"):
+                        pdfblood.decrypt(locked, password="other")
+                    with self.assertRaisesRegex(pdfblood.PasswordError, "^the document needs a password$"):
+                        pdfblood.decrypt(locked)
+                    with self.assertRaises(pdfblood.PasswordError):
+                        pdfblood.encrypt(locked, password="another one that is long")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for password in (" blanks ", "-", "--force", "\"quoted\" \\ $HOME %PATH% `x`", "文書 пароль", "\U0001f511" * 8, "x" * 127, "#1"):
+                self.assertEqual(texts(pdfblood.decrypt(pdfblood.encrypt(two, password=password), password=password)), want, password)
+        for allow, option in (("none", "none"), ("all", "all"), (["print", "copy"], "print,copy"), ({"forms"}, "forms"), ([], "none")):
+            like = self.command("encrypt", str(two), "--allow", option, "-o", "-", PDFBLOOD_PASSWORD=SECRET)
+            self.assertEqual(permissions(pdfblood.encrypt(two, password=SECRET, allow=allow)), permissions(like), option)
+        for wrong in ({"password": ""}, {"password": None}, {"password": "a\nb"}, {"password": "a\rb"}, {"password": "half \ud83d"}, {"password": SECRET, "owner_password": ""}, {"password": SECRET, "allow": ["prnt"]},
+                      {"password": SECRET, "owner_password": SECRET, "allow": "none"}):  # fmt: skip
+            with self.subTest(wrong), self.assertRaises(pdfblood.UsageError):
+                pdfblood.encrypt(two, **wrong)
+        for wrong in (5, b"x"):
+            with self.assertRaises(TypeError):
+                pdfblood.encrypt(two, password=wrong)  # type: ignore[call-overload]
+        with self.assertWarnsRegex(pdfblood.PdfbloodWarning, "easy to guess") as told:
+            pdfblood.encrypt(two, password="1234")
+        self.assertEqual(os.path.basename(told.filename), os.path.basename(__file__))
+        # that of the environment is not ours
+        os.environ["PDFBLOOD_PASSWORD"] = SECRET
+        self.addCleanup(os.environ.pop, "PDFBLOOD_PASSWORD", None)
+        with self.assertRaises(pdfblood.PasswordError):
+            pdfblood.decrypt(self.folder / "locked1.pdf")
+
+    def test_a_password_is_seen_by_nobody(self) -> None:
+        two, file = case("A8-two-pages.pdf"), self.folder / "locked.pdf"
+        seen: "list[str]" = []
+        real = subprocess.Popen
+
+        def popen(arguments, **options):  # type: ignore[no-untyped-def]
+            seen.append(repr((arguments, options)))
+            process = real(arguments, **options)
+            if sys.platform == "linux":
+                for name in ("cmdline", "environ"):
+                    seen.append(pathlib.Path(f"/proc/{process.pid}/{name}").read_bytes().decode("latin-1"))
+            return process
+
+        subprocess.Popen = popen  # type: ignore[assignment,misc]
+        self.addCleanup(setattr, subprocess, "Popen", real)
+        both = {"password": SECRET, "owner_password": OWNER + " geheim"}
+        pdfblood.encrypt(two, file, **both)
+        locked = pdfblood.encrypt(pathlib.Path(two).read_bytes(), **both)
+        self.assertNotIn(b"geheim", locked)
+        with warnings.catch_warnings(record=True) as notes:
+            warnings.simplefilter("always")
+            seen.append(repr(pdfblood.compress(locked, password=SECRET)))
+        seen += [str(n.message) for n in notes]
+        for call in (
+            lambda: pdfblood.encrypt(two, file, **both), lambda: pdfblood.encrypt(locked, **both), lambda: pdfblood.encrypt("none.pdf", **both), lambda: pdfblood.encrypt(b"no PDF", **both),
+            lambda: pdfblood.encrypt(two, password=SECRET + "\n"), lambda: pdfblood.encrypt(two, password=SECRET + "\ud800"), lambda: pdfblood.encrypt(two, password=SECRET + "\t"),
+            lambda: pdfblood.encrypt(two, password=SECRET * 9), lambda: pdfblood.encrypt(two, allow="x", **both), lambda: pdfblood.encrypt(two, self.folder / "no" / "folder.pdf", **both),
+            lambda: pdfblood.decrypt(locked, password=SECRET + "!"), lambda: pdfblood.compress(locked, password=SECRET + "!"), lambda: pdfblood.compress(locked, password=SECRET, max_size=9),
+            lambda: pdfblood.compress(locked, password=SECRET, max_size=9, for_="archive"),
+        ):  # fmt: skip
+            try:
+                call()
+            except (pdfblood.PdfbloodError, OSError) as error:
+                # also with the variables of the frames, which some programs write into their logs
+                said = traceback.TracebackException.from_exception(error, capture_locals=True)
+                inside = [frame for frame in said.stack if os.path.dirname(frame.filename).endswith("pdfblood")]
+                seen += [str(said), repr(error)] + [repr(frame.locals) for frame in inside]
+                self.assertTrue(inside)
+                self.assertIsNone(error.__context__)
+            else:
+                self.fail("no exception")
+        self.assertGreater(len(seen), 60)
+        for text in seen:
+            self.assertNotIn("geheim", text)
+
+    def test_a_call_that_fails_leaves_no_new_file(self) -> None:
+        two, out = case("A8-two-pages.pdf"), self.folder / "out.pdf"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            locked = pdfblood.encrypt(many_pages(3, damaged=2), password=SECRET)
+        # warnings are exceptions here, and come when the file is complete
+        for there in (False, True):
+            for call in (
+                lambda: pdfblood.decrypt(locked, out, password=SECRET, overwrite=True),
+                lambda: pdfblood.encrypt(two, out, password="1234", overwrite=True),
+                lambda: pdfblood.compress(locked, out, password=SECRET, overwrite=True),
+            ):
+                if there:
+                    out.write_bytes(b"what was there")
+                with self.assertRaises(pdfblood.PdfbloodWarning):
+                    call()
+                self.assertFalse(out.exists())
+        with self.assertWarns(pdfblood.PartialWarning):
+            pdfblood.decrypt(locked, out, password=SECRET)
+        before = out.read_bytes()
+        for call, why in ((lambda: pdfblood.decrypt(locked, out, password=SECRET), pdfblood.OutputExistsError), (lambda: pdfblood.decrypt(locked, out, password="other", overwrite=True), pdfblood.PasswordError)):
+            with self.assertRaises(why):
+                call()
+            self.assertEqual(out.read_bytes(), before)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "there are no such signals")
+    def test_a_call_that_is_interrupted_leaves_no_new_file(self) -> None:
+        class Enough(Exception):
+            pass
+
+        def enough(*_: object) -> None:
+            raise Enough
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, enough))
+        source = many_pages(30)
+        locked = pdfblood.encrypt(source, password=SECRET)
+        file = self.folder / "locked.pdf"
+        file.write_bytes(locked)
+        calls = [
+            lambda out, over: pdfblood.encrypt(source, out, password=SECRET, owner_password=OWNER, overwrite=over),
+            lambda out, over: pdfblood.encrypt(self.ten, out, password=SECRET, overwrite=over),
+            lambda out, over: pdfblood.decrypt(file, out, password=SECRET, overwrite=over),
+            lambda out, over: pdfblood.compress(locked, out, password=SECRET, decrypt=True, overwrite=over)["output"],
+        ]
+        done = stopped = 0
+        for n in range(240):
+            out = self.folder / f"out{n}.pdf"
+            if n // 4 % 2:
+                out.write_bytes(b"old")
+            finished = False
+            try:
+                # not while a program starts: an exception there is lost inside `subprocess`
+                signal.setitimer(signal.ITIMER_REAL, 0.002 + 0.02 * random.random())
+                calls[n % 4](out, bool(n // 4 % 2))
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                finished = True
+            except Enough:
+                stopped += 1
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if finished:
+                done += 1
+                self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+            elif out.exists():
+                self.assertEqual(out.read_bytes(), b"old", n)
+            if out.exists():
+                out.unlink()
+        self.assertGreater(stopped, 40)
+        self.assertGreater(done, 10)
+        self.assertEqual([name for name in os.listdir(self.folder) if name not in ("locked.pdf", "ten.pdf", "temporary")], [])
 
     # ---- What the caller hears ----
 

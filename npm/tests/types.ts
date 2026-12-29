@@ -1,5 +1,5 @@
 // What the types promise and what they refuse. Only compiled, never run.
-import { extractImages, fillForm, fromHtml, merge, open, PartialError, PasswordError, PdfbloodError, readForm, rotate, selectPages, split } from 'pdfblood'
+import { compress, decrypt, encrypt, extractImages, fillForm, fromHtml, merge, open, PartialError, PasswordError, PdfbloodError, readForm, rotate, selectPages, split } from 'pdfblood'
 import type { Bytes, Message, PDF, Table } from 'pdfblood'
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
@@ -72,6 +72,36 @@ export async function files (): Promise<void> {
     if (image.data !== null) image.width.toFixed()
     else image.error.message.trim()
   }
+}
+
+export async function anew (): Promise<void> {
+  const small = await compress('a.pdf', { for: 'screen', maxSize: '5MB' })
+  is<Same<typeof small.data, Bytes>>()
+  // @ts-expect-error there was no output
+  small.path
+  // @ts-expect-error it is missing when no picture lost anything
+  small.picturesWithLessDetail.count
+  const [least, most]: [number, number] = small.picturesWithLessDetail?.pixelsPerInch ?? [0, 0]
+  void [least, most, small.bytesBefore - small.bytes, small.bytesByKind.fonts, small.notes.join()]
+  const path: string = (await compress('a.pdf', { output: 'b.pdf', password: 'x', decrypt: true })).path
+  const dry = await compress('a.pdf', { dryRun: true })
+  // @ts-expect-error nothing was written
+  dry.data
+  // @ts-expect-error nothing is written, so there is no output
+  await compress('a.pdf', { dryRun: true, output: 'b.pdf' })
+  // @ts-expect-error there are screen, print and archive
+  await compress('a.pdf', { for: 'web' })
+  const locked: Bytes = await encrypt('a.pdf', { password: 'x', ownerPassword: 'y', allow: ['print', 'copy'] })
+  const file: string = await encrypt(locked, { password: 'x', allow: 'none', output: new URL('file:///b.pdf'), overwrite: true })
+  // @ts-expect-error it takes a password
+  await encrypt('a.pdf')
+  // @ts-expect-error also here
+  await encrypt('a.pdf', { output: 'b.pdf' })
+  // @ts-expect-error no such permission
+  await encrypt('a.pdf', { password: 'x', allow: ['read'] })
+  const open: Bytes = await decrypt(locked, { password: 'x' })
+  const same: string = await decrypt('a.pdf', { output: 'b.pdf' })
+  void [path, file, open, same, await decrypt('a.pdf')]
 }
 
 export async function forms (): Promise<void> {
