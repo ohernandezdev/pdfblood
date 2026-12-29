@@ -146,6 +146,15 @@ def main() -> None:
         p = Page(binary, folder, f"<style>{face.replace('axis', 'large')}body{{font-family:'Page Font'}}</style><p>Weight <b>Weight</b></p>", "axis of weight in a large file")
         p.check("the outlines are those of the same font in a small one", len(small) == 2 and p.font_files == small)
 
+        early = tables_of((ROOT / "tests/fonts/axis.ttf").read_bytes())
+        at = early[b"fvar"].index(b"wght")
+        early[b"fvar"] = early[b"fvar"][:at + 4] + struct.pack(">3i", 31456, 65536, 209713) + early[b"fvar"][at + 16:]
+        (folder / "early.ttf").write_bytes(font_of(early))
+        p = Page(binary, folder, "<style>@font-face{font-family:E;src:url(early.ttf)}body{font-family:E}</style><p>Weight", "an axis of weight from 0.48 to 3.2")
+        (folder / "fixed.ttf").write_bytes(font_of({name: data for name, data in early.items() if name not in (b"fvar", b"gvar", b"HVAR")}))
+        fixed = Page(binary, folder, "<style>@font-face{font-family:E;src:url(fixed.ttf)}body{font-family:E}</style><p>Weight", "the font without its axis")
+        p.check("text is as in the font without its axis", len(p.font_files) == 1 and p.font_files == fixed.font_files)
+
         # -apple-system is a font on macOS alone
         absent = "'No Such Font'" if sys.platform == "darwin" else "-apple-system,BlinkMacSystemFont"
         p = Page(binary, folder, f"<style>{face}:root{{--f:{absent},'Page Font',sans-serif}}body{{font-family:var(--f)}}</style><p>Weight", "family through a variable")

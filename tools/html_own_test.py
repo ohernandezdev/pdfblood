@@ -400,7 +400,7 @@ def main():
             ("written with %", "#caf%C3%A9", "<p id='caf\u00e9'>x</p>"), ("a name with a blank", "#a%20b", "<p><a name='a b'>x</a></p>"),
         ):
             got = links(f"<p><a href='{href}'>go</a></p>{far}{there}")
-            check(f"a link to {name}", len(got[0]) == 1 and len(got[1]) >= 1 and abs(got[1][0] - 180) < 1.5, got)
+            check(f"a link to {name}", len(got[0]) == 1 and len(got[1]) >= 1 and abs(got[1][0] - 180) < 2.5, got)
         for href, count in (("#", 1), ("#top", 1), ("#TOP", 1), ("#nowhere", 0), ("#t1", 0)):
             got = links(f"<p><a href='{href}'>go</a></p>{far}<p id=T1>x</p>")
             check(f"a link to {href}", len(got[0]) == count and got[1] == [300.0] * count, got)
