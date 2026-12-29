@@ -16,6 +16,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import traceback
 import zlib
 
@@ -1066,6 +1067,95 @@ def test_lists():
     page_doc(f"BT /H 12 Tf 72 700 Td (Then {first} {last} came. Mr. {last} sat. {first} Smith stood.) Tj ET").write("list.pdf")
     redact("lists: everywhere", "list.pdf", "list.out.pdf", "--text", f"{last}, {first}", "--everywhere")
     check("lists: everywhere", last not in clean("list.out.pdf") and f"{first} Smith" in clean("list.out.pdf"), clean("list.out.pdf"))
+
+
+def lines_of(rows, size=12):
+    """Content with texts at places: (x, y, text)."""
+    return "".join(f"BT /H {size} Tf {x} {y} Td ({t.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}) Tj ET " for x, y, t in rows)
+
+
+def test_exported_names():
+    """One name as programs export it, against all the ways in which papers write it. What cannot be told from somebody else stays, and is told."""
+    exports = {  # what the list says, and whether it has the middle name: 0 no, 1 its letter, 2 all of it
+        "comma": ("{S}, {G}", 0), "comma and letter": ("{SU}, {GU} {m}", 1), "comma, letter and dot": ("{S}, {G} {m}.", 1), "comma and middle name": ("{S}, {G} {M}", 2), "plain": ("{G} {S}", 0), "letter between": ("{G} {m}. {S}", 1), "all three": ("{G} {M} {S}", 2),
+        "no blank": ("{SU},{GU} {m}", 1), "tabs": ("{S}\t{G}\t{m}", 1), "tabs, first name first": ("{G}\t{m}\t{S}", 1), "columns": ("{SU}            {GU}        {m}", 1), "headings": ('"Last Name","First Name","MI"\n"{S}","{G}","{m}"', 1), "headings the other way": ("First,Middle,Last\n{G},{M},{S}", 2),
+        "semicolons": ("ID;Nachname;Vorname;Geburtsdatum\n4711;{S};{G};14.03.1961", 0), "a number and a name": ('Patient ID,Patient Name\n00482917,"{S}, {G} {m}"', 1), "an ending": ("{S} Jr., {G} {m}", 1), "a degree": ("{S}, {G} {m}, MD", 1), "a title": ("Dr. {G} {m}. {S}, Ph.D.", 1), "short name": ("{S}, {G} ({N})", 0), "short name between": ('{G} "{N}" {S}', 0),
+        "a number before it": ("00482917 {SU}, {GU} {m}", 1), "a number behind it": ("{S}, {G} {m} (00482917)", 1), "a date behind it": ("{SU}, {GU} {m}  03/14/1961  M", 1), "a counter": ("12. {S}, {G} {m}.", 1), "mail": ("{G} {S} <{mail}>", 0), "more mails": ("{G} {S} <{mail}>; Maren Oakley <maren@example.org>", 0), "mails with commas": ('"{S}, {G}" <{mail}>, "Oakley, Maren" <maren@example.org>', 0), "several people": ("{S}, {G} {m}; Oakley, Maren", 1),
+    }
+    goes = ("{G} {S}", "{GU} {SU}", "{G} {m}. {S}", "{G} {m} {S}", "{G} {M} {S}", "{S}, {G}", "{S}, {G} {m}.", "{S}, {G} {M}", "{S} {G}", "Mr. {G} {m}. {S}, Jr.", '{G} "{N}" {S}', "{G} ({N}) {S}")
+    stays = ("{g}. {S}", "{S} {g}", "{g}. {m}. {S}", "{S}, {g}.", "{G} and {S}")
+    stays_with_middle = ("{G} X. {S}", "{G} Xaver {S}", "{S}, {G} X", "{S}, {G} Xaver")
+    others = ("{G} Ferngill", "Tomas {S}")
+    for G, M, S, N in (("Quillon", "Arno", "Vexmoor", "Lonny"), ("Brisa", "Lou", "de la Cruz", "Bri"), ("Shea", "Tam", "Talmoor-Oakes", "Shay")):
+        fill = lambda t: t.format(G=G, M=M, S=S, N=N, m=M[0], g=G[0], GU=G.upper(), SU=S.upper(), mail=f"{G.lower()}@example.org")
+        page = lambda ways: page_doc(lines_of([(72, 740 - 50 * i, f"Record {i} of {fill(w)}, seen on Monday.") for i, w in enumerate(ways)]))
+        page(goes).write("ways.pdf")
+        for w in stays + stays_with_middle + others:
+            page([w]).write(f"way{(stays + stays_with_middle + others).index(w)}.pdf")
+        for name, (text, middle) in exports.items():
+            (WORK / "export.txt").write_text(fill(text))
+            r = redact(f"exports: {G}, {name}", "ways.pdf", "ways.out.pdf", "--text-file", "export.txt")
+            left = run("text", "ways.out.pdf").stdout.decode()
+            check(f"exports: {G}, {name}, text", not any(w.lower() in left.lower() for w in (G, S)) and left.count("seen on Monday") == len(goes), (left, r.stderr))
+            if G != "Quillon" and name not in ("comma and letter", "plain"):
+                continue
+            for k, w in enumerate(stays + stays_with_middle + others):
+                doubt = w in stays or w in stays_with_middle and middle
+                gone = w in stays_with_middle and not middle
+                r = redact(f"exports: {G}, {name}, {w}", f"way{k}.pdf", "way.out.pdf", "--text-file", "export.txt", status=6 if doubt else 0)
+                left = run("text", "way.out.pdf").stdout.decode()
+                check(f"exports: {G}, {name}, {w}, text", (S not in left) if gone else fill(w) in left and (not doubt or b"page 1" in r.stderr), (left, r.stderr))
+    # the letter alone in the list, and somebody else's names before and behind a comma or a semicolon
+    for text, given, status in (("Counsel: Adam Smith, John Roe, Mary Lee.", "John Smith", 6), ("Counsel: Adam Smith; John Roe", "John Smith", 6), ("Counsel: A. Smith, John Roe", "John Smith", 6), ("Seen: Rosalind Vexmoor, Quillon Ferngill", "Quillon Vexmoor", 6)):
+        page_doc(lines_of([(72, 700, text)])).write("two.pdf")
+        r = redact(f"two people: {text}", "two.pdf", "two.out.pdf", "--text", given, status=status)
+        check(f"two people: {text}, text", text in run("text", "two.out.pdf").stdout.decode(), r.stderr)
+    for text in ("Patient Smith, John Roe Hospital", "A. Smith, John", "Dr. Smith, John was here", "Counsel: Adam Roe; Smith, John"):
+        page_doc(lines_of([(72, 700, text)])).write("two.pdf")
+        redact(f"one person: {text}", "two.pdf", "two.out.pdf", "--text", "John Smith")
+        check(f"one person: {text}, text", "Smith" not in run("text", "two.out.pdf").stdout.decode(), run("text", "two.out.pdf").stdout)
+
+
+def test_names_in_forms():
+    """The halves of a name with their labels between them, beside or above; and in two fields of a form. Both go; what cannot be told gives status 6."""
+    papers = {
+        "side": [(72, 700, "Last name"), (192, 700, "Vexmoor"), (72, 682, "First name"), (192, 682, "Quillon"), (72, 664, "Middle initial"), (192, 664, "A")], "side, first name first": [(72, 700, "First name"), (192, 700, "Quillon"), (72, 682, "Last name"), (192, 682, "Vexmoor")],
+        "row": [(72, 700, "Last name: Vexmoor"), (232, 700, "First name: Quillon"), (392, 700, "MI: A")], "above": [(72, 700, "Last name"), (232, 700, "First name"), (392, 700, "MI"), (72, 682, "Vexmoor"), (232, 682, "Quillon"), (392, 682, "A")],
+        "above, first name first": [(72, 700, "First name"), (232, 700, "MI"), (292, 700, "Last name"), (72, 682, "Quillon"), (232, 682, "A"), (292, 682, "Vexmoor")], "roster": [(72, 700, "MRN"), (132, 700, "Last name"), (252, 700, "First name"), (72, 682, "0417"), (132, 682, "Vexmoor"), (252, 682, "Quillon"), (72, 664, "0418"), (132, 664, "Talmoor"), (252, 664, "Brisa")],
+        "in a line": [(72, 700, "Last name: Vexmoor First name: Quillon")], "other words": [(72, 700, "Family name"), (72, 682, "Vexmoor"), (72, 664, "Given name"), (72, 646, "Quillon")], "Spanish": [(72, 700, "Apellidos: Vexmoor"), (72, 682, "Nombre: Quillon")],
+    }
+    for name, rows in papers.items():
+        page_doc(lines_of([(72, 740, "Harbour Clinic, registration"), *rows, (72, 300, "Witness here")])).write("intake.pdf")
+        for way in (("--text", "Quillon Vexmoor"), ("--text", "Vexmoor, Quillon A"), ("--text", "VEXMOOR, QUILLON")):
+            r = redact(f"forms: {name}, {way[1]}", "intake.pdf", "intake.out.pdf", *way)
+            left = run("text", "intake.out.pdf").stdout.decode()
+            check(f"forms: {name}, {way[1]}, text", "Vexmoor" not in left and "Quillon" not in left and "Witness here" in left and ("ame" in left or "ombre" in left) and ("Talmoor" in left or name != "roster"), (left, r.stderr))
+    page_doc(lines_of([(72, 700, "Vexmoor"), (200, 700, "0417"), (300, 700, "Quillon"), (72, 300, "Witness here")])).write("intake.pdf")
+    r = redact("forms: no labels", "intake.pdf", "intake.out.pdf", "--text", "Quillon Vexmoor", status=6)
+    # (names of the fields, their titles, words beside them, how far they are from each other; whether both go)
+    fields = {"names": (("LastName", "FirstName"), None, ("", ""), 40, 1), "longer names": (("patient_last_name", "patient_first_name"), None, ("", ""), 240, 1), "titles": (("f1", "f2"), ("Last name", "First name"), ("", ""), 240, 1), "words beside them": (("f1", "f2"), None, ("Last name:", "First name:"), 240, 1),
+              "two people": (("spouse_last", "patient_first"), None, ("", ""), 240, 0), "nothing said": (("f1", "f2"), None, ("", ""), 240, 0)}
+    for name, (names, titles, beside, far, both) in fields.items():
+        m = page_doc(lines_of([(72, 605, beside[0]), (72, 605 - far, beside[1]), (72, 200, "Witness here")]), more="/Annots[{a} {b}]", catalog="/AcroForm<</Fields[{a} {b}]/DR<</Font<</H {helv}>>>>>>")
+        for k, n in enumerate("ab"):
+            box_field(m, n, 140, 600 - far * k, 200, ("Vexmoor", "Quillon")[k], more=f"/T({names[k]})" + (f"/TU({titles[k]})" if titles else ""))
+        m.write("fields.pdf")
+        r = redact(f"fields: {name}", "fields.pdf", "fields.out.pdf", "--text", "VEXMOOR, QUILLON A", status=0 if both else 6)
+        if both:
+            hunt(f"fields: {name}", "fields.out.pdf", ("Vexmoor", "Quillon"))
+        else:
+            check(f"fields: {name}, text", "Vexmoor" in run("text", "fields.out.pdf").stdout.decode(), r.stderr)
+
+
+def test_long_lists():
+    """Ten thousand names on a small file take a second or two, not minutes."""
+    names = "\n".join(f"{chr(65 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}moor, {chr(65 + i * 7 % 26)}{chr(97 + i // 5 % 26)}llon {chr(65 + i % 23)}" for i in range(9_990))
+    (WORK / "long.txt").write_text(names + "\nVexmoor, Quillon A\n")
+    page_doc(lines_of([(72, 700, "Seen today: Quillon Vexmoor, with Brisa Talmoor.")])).write("long.pdf")
+    began = time.monotonic()
+    r = redact("long lists", "long.pdf", "long.out.pdf", "--text-file", "long.txt")
+    took = time.monotonic() - began
+    check("long lists", took < 20 and "Vexmoor" not in run("text", "long.out.pdf").stdout.decode(), (took, r.stderr[:300]))
 
 
 def test_rows_of_names():

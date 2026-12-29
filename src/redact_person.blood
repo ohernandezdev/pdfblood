@@ -15,6 +15,8 @@ pub struct Person {
     parts: Vec<Vec<u32>>
     /// The surname begins with a word that is often written small: `de la Cruz`.
     particle: bool = false
+    /// The list has the surname first, so what a paper has in that order is what was asked for.
+    as_asked: bool = false
 }
 
 /// Somebody who can be the person of the list, or not: another middle name or initial, the first letter alone, a part of the surname, or both words near
@@ -260,11 +262,47 @@ priv fn Person.end(p: Person, l: Letters, to: u64) -> Option<u64> {
     .Some(end)
 }
 
-/// The same for all names that have these two words.
+/// Whether a surname at `i` has a first name of its own before it, and the first name that ends at `to` a surname behind it: `Adam Smith, John Roe` has
+/// no John Smith.
 @inline(never)
-pub fn Wanted.end_of_name(w: Wanted, l: Letters, to: u64, people: Vec<u32>) -> Option<u64> {
+priv fn Person.are_two(p: Person, l: Letters, i: u64, to: u64) -> bool {
+    let n = l.codes.len()
+    if p.as_asked || i == 0 || to >= n || l.signs_at(i) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE) != 0 || l.signs_at(to) & (SIGN_COMMA | SIGN_COLON | SIGN_ELSE | SIGN_WIDE | SIGN_STOP | SIGN_QUOTE) != 0 {
+        return false
+    }
+    let a = l.word_before(i)
+    if !l.is_large_at(a) || is_figure(l.codes[a]) {
+        return false
+    }
+    if i - a == 1 {
+        // `A. Vexmoor, Quillon Ann` can be the first of a list
+        if a == 0 || l.signs_at(a) & SIGN_WIDE != 0 {
+            return false
+        }
+    } else {
+        let word: str = ""
+        for k in a..i {
+            if l.codes[k] >= 128 {
+                return false
+            }
+            word.push_byte(l.codes[k].to_u8())
+        }
+        if l.signs_at(i) & SIGN_STOP != 0 || !is_given(word_hash(word)) {
+            return false
+        }
+    }
+    let e = l.word_end(to)
+    l.word_in(to, e, "and or y e et und") || l.is_large_at(to) && !is_figure(l.codes[to]) && e - to > 1 && !p.has_middle(l, to, e) && !l.word_in(to, e, PERSON_ENDINGS) && !l.word_in(to, e, OTHER_LABELS)
+}
+
+/// The same for all names that have these two words, of which the surname stands at `from`.
+@inline(never)
+pub fn Wanted.end_of_name(w: Wanted, l: Letters, from: u64, to: u64, people: Vec<u32>) -> Option<u64> {
     let best: Option<u64> = .None
     for k in people {
+        if w.people[k.to_u64()].are_two(l, from, to) {
+            continue
+        }
         if w.people[k.to_u64()].end(l, to) is .Some(e) {
             best = .Some(std.num.max(best ?? 0, e))
         }
@@ -370,7 +408,7 @@ pub fn Wanted.each_person(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
             if l.are_labels(b, g.0) {
                 each(i, b, p.text.to_u64())
                 each(g.0, g.1, p.text.to_u64())
-            } else if l.are_endings(b, g.0) && p.end(l, g.1) is .Some(end) {
+            } else if l.are_endings(b, g.0) && !p.are_two(l, i, g.1) && p.end(l, g.1) is .Some(end) {
                 each(i, end, p.text.to_u64())
             }
         }
@@ -399,7 +437,7 @@ pub fn Wanted.each_doubt(w: Wanted, l: Letters, each: (u8, u64, u64, u64) -> ())
         if before is .Some(g) && g.1 < i && p.between(l, g.1, i) == BETWEEN_OTHER {
             each(DOUBT_MIDDLE, who, g.0, b)
         }
-        if behind is .Some(g) && (g.0 == b || l.are_endings(b, g.0)) && p.end(l, g.1) is .None {
+        if behind is .Some(g) && (g.0 == b || l.are_endings(b, g.0)) && !p.are_two(l, i, g.1) && p.end(l, g.1) is .None {
             each(DOUBT_MIDDLE, who, i, g.1)
         }
         let n = l.codes.len()
@@ -520,7 +558,7 @@ pub fn Wanted.doubts_on(w: Wanted, page: PageContent, orders: PageOrders) -> Vec
 
 /// Adds a name in its parts, whose texts are there already: `text` has the first name before the surname, `turned` behind it.
 @inline(never)
-pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32, turned: u32) {
+pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32, turned: u32, as_asked: bool) {
     let given = folded_letters(std.bytes.of_str(one.given).view_of())
     let last = folded_letters(std.bytes.of_str(one.last).view_of())
     if given.len() == 0 || last.len() < 2 || w.people.len() >= 0xffffff {
@@ -533,7 +571,7 @@ pub fn Wanted.add_person(mut w: Wanted, one: ListedName, source: u32, text: u32,
         }
     }
     let who = w.people.len().to_u32()
-    let person = Person { source, text, given, last, middles: [], parts: [], particle: is_in_list(one.last.split(" ")[0], PARTICLES) }
+    let person = Person { source, text, given, last, middles: [], parts: [], particle: is_in_list(one.last.split(" ")[0], PARTICLES), as_asked }
     for m in one.middles {
         let letters = folded_letters(std.bytes.of_str(m).view_of())
         if letters.len() > 0 {
@@ -605,7 +643,7 @@ pub fn Wanted.add_listed(mut w: Wanted, l: ListedText, source: u64, word: str, k
         }
         out.push(text)
         out.push(turned)
-        w.add_person(p, source.to_u32(), text.to_u32(), turned.to_u32())
+        w.add_person(p, source.to_u32(), text.to_u32(), turned.to_u32(), l.reversed)
         for one in [text, turned] {
             if !w.places_of.contains(one.to_u32()) {
                 // it counts what is found within an address, which is not the name itself
