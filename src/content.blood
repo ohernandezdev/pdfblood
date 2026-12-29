@@ -337,12 +337,17 @@ const THROUGH_DARKER: u8 = 16
 
 /// Whether nothing is seen any more of what lies under a fill or a stroke.
 priv fn State.hides(s: State, stroke: bool) -> bool {
+    s.hides_with(stroke, if stroke { s.stroke_dark } else { s.dark })
+}
+
+/// The same for paint that is `dark` or is not.
+priv fn State.hides_with(s: State, stroke: bool, dark: bool) -> bool {
     let own = s.through & (THROUGH_MASK | THROUGH_MIX | (if stroke { THROUGH_STROKE } else { THROUGH_FILL }))
     if own != 0 || s.around & (THROUGH_FILL | THROUGH_MASK | THROUGH_MIX) != 0 {
         return false
     }
     // black over anything is black in such a mixture too
-    (s.through | s.around) & THROUGH_DARKER == 0 || (if stroke { s.stroke_dark } else { s.dark })
+    (s.through | s.around) & THROUGH_DARKER == 0 || dark
 }
 
 /// Everything `q` saves: the CTM, the text parameters and the text position, and what paint looks
@@ -1408,7 +1413,7 @@ priv fn Interpreter.subpath(it: Interpreter, from: u64, to: u64, m: Matrix, pain
 priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, mut page: PageContent, most: u64) {
     if it.is_off() {
         if it.says {
-            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer, time: page.time() })
+            page.drawn.push(ShownPicture { object, matrix: it.state.ctm, seen: Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, over: 0, after: 0, visit: it.visit, op: it.op, clip: 0, hides: false, sheer, darkens: 0, time: page.time() })
         }
         return
     }
@@ -1429,7 +1434,7 @@ priv fn Interpreter.image(it: Interpreter, kind: u8, object: u32, sheer: bool, m
     let high = std.f64.max(low, std.f64.min(y_high, clip.y1))
     if it.says {
         let clear = it.state.paint & PAINT_FILL_CLEAR != 0
-        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides(false), sheer, time: page.time() })
+        page.drawn.push(ShownPicture { object, matrix: m, seen: if clear { Box4 { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } } else { g.output(left, low, right, high) }, over: page.shapes.len().to_u32(), after: page.chars.len().to_u32(), visit: it.visit, op: it.op, clip: it.state.clip, hides: !clear && !it.is_faint() && it.state.hides_with(false, true), sheer, darkens: if it.state.hides_with(false, false) { 0 } else if it.state.dark { 2 } else { 1 }, time: page.time() })
     }
     if it.says && it.state.mask != 0 {
         page.see_through(it.state.mask, g.output(left, low, right, high))

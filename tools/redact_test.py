@@ -716,9 +716,10 @@ SCAN = "q 612 0 0 792 0 0 cm /Im Do Q "
 
 def scan_page(content, more="", resources="", extra=(), noise=None):
     """A page with a scan of 612 by 792 pixels, all of them different from their neighbours."""
-    m = page_doc(content, more=more, resources="/XObject<</Im {im}/One {one}/Clear {clear}/Stencil {stencil}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>/Off<</ca 1/BM/Normal>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>" + resources)
+    m = page_doc(content, more=more, resources="/XObject<</Im {im}/One {one}/Grey {grey}/Clear {clear}/Stencil {stencil}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>/Off<</ca 1/BM/Normal>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>" + resources)
     m.add("im", "<</Type/XObject/Subtype/Image/Width 612/Height 792/BitsPerComponent 8/ColorSpace/DeviceGray>>", noise or NOISE)
     m.add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0")
+    m.add("grey", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\x80")
     m.add("clear", "<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/SMask {soft}>>", b"\0\0")
     m.add("soft", "<</Type/XObject/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\xff\0")
     m.add("stencil", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0")
@@ -738,7 +739,7 @@ def test_covers():
         "round corners": ("0 g 64 650 m 456 650 l 460 650 460 654 460 654 c 460 706 l 460 710 456 710 456 710 c 64 710 l 60 710 60 706 60 706 c 60 654 l 60 650 64 650 64 650 c f", 1),
         "sides that are off by a point": ("0 g 60 650 m 460 651 l 461 710 l 59 709 l h f", 1), "a box that is not closed": ("0 g 60 650 m 460 650 l 460 710 l 60 710 l f", 1),
         "an ellipse": ("0 g 20 680 m 20 760 500 760 500 680 c 500 600 20 600 20 680 c f", 1), "a stroke of a pen": ("0 G 60 w 60 680 m 460 680 l S", 1), "a bent stroke": ("0 G 50 w 1 J 50 670 m 200 690 l 470 675 l S", 1),
-        "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "a stencil in the content": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI Q", 1), "a clear one": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 80> EI Q", 0), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
+        "a picture": ("q 400 0 0 60 60 650 cm /One Do Q", 1), "a stencil": ("q 0 g 400 0 0 60 60 650 cm /Stencil Do Q", 1), "a shading": ("q 60 650 400 60 re W n /S sh Q", 1), "a black picture that multiplies": ("q /Dark gs 400 0 0 60 60 650 cm /One Do Q", 1), "a grey picture that multiplies": ("q /Dark gs 400 0 0 60 60 650 cm /Grey Do Q", 0), "a stencil in the content": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI Q", 1), "a clear one": ("q 0 g 400 0 0 60 60 650 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 80> EI Q", 0), "black that multiplies": ("q /Dark gs 0 g 60 650 400 60 re f Q", 1),
         "two halves": ("0 g 60 650 200 60 re 260 650 200 60 re f", 1), "a form": ("/Box Do", 1), "blocks of ink": ("0 g BT /H 12 Tf 72 672 Td (x) Tj ET 60 650 400 60 re f", 1),
         "half clear": ("q /Half gs 0 g 60 650 400 60 re f Q", 0), "yellow that multiplies": ("q /Dark gs 1 1 0 rg 60 650 400 60 re f Q", 0), "a frame": ("0 g 60 650 400 60 re 62 652 396 56 re f*", 0), "a frame by its turns": ("0 g 60 650 400 60 re 62 652 m 62 708 l 458 708 l 458 652 l h f", 0),
         "clipped away": ("q 0 0 40 40 re W n 0 g 60 650 400 60 re f Q", 0), "beside it": ("0 g 60 500 400 60 re f", 0), "a thin line": ("60 676 400 2 re f", 0),
@@ -746,7 +747,7 @@ def test_covers():
     box = ("Box", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]>>", b"0 g 60 650 400 60 re f")
     for name, (drawn, hides) in over.items():
         text = f"BT /H 14 Tf 72 672 Td (Patient {A[0]}) Tj ET BT /H 12 Tf 72 300 Td (Witness here) Tj ET {drawn} 1 g BT /H 9 Tf 80 690 Td (On top) Tj ET"
-        page_doc(text, resources="/XObject<</Box {Box}/One {one}/Stencil {st}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").add(*box).add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").add("st", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0").write("cover.pdf")
+        page_doc(text, resources="/XObject<</Box {Box}/One {one}/Grey {grey}/Stencil {st}>>/ExtGState<</Half<</ca .5>>/Dark<</BM/Multiply>>>>/Shading<</S<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 612 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[.3]/N 1>>/Extend[true true]>>>>").add(*box).add("grey", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\x80").add("one", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\0").add("st", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 1/ImageMask true>>", b"\0").write("cover.pdf")
         r = redact(f"covers: {name}", "cover.pdf", "cover.out.pdf", "--under-boxes")
         left = run("text", "cover.out.pdf").stdout.decode()
         check(f"covers: {name}, text", ("Jane" not in left) == bool(hides) and "Witness here" in left and "On top" in left, (left, r.stderr))

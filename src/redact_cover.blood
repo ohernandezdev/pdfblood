@@ -403,6 +403,35 @@ priv fn alpha_of_mask(mut doc: Document, mask: u32, raw: Vec<u8>) -> Option<Alph
     }
 }
 
+/// Whether all of a picture in greys or in red, green and blue is black or nearly so.
+@inline(never)
+priv fn is_black_picture(mut doc: Document, object: u32) -> bool {
+    if doc.objs.lookup(object, "Decode") != 0 {
+        return false
+    }
+    let raw: Vec<u8> = if doc.objs.stream_data(object) is .Some(info) { doc.raw_stream(object, info) } else { [] }
+    let made = try recipe_of(mut doc, object, raw, 0, 1)
+    let .Ok(recipe) = move made else { return false }
+    // a number of a table says nothing by itself
+    let space = doc.get(object, "ColorSpace")
+    if doc.objs.kind(space) == .Array && !doc.objs.is_name(doc.item(space, 0), "ICCBased") && !doc.objs.is_name(doc.item(space, 0), "CalGray") && !doc.objs.is_name(doc.item(space, 0), "CalRGB") {
+        return false
+    }
+    let left = MAX_MADE * 2
+    let read = try samples_of(recipe, mut left)
+    let .Ok(s) = move read else { return false }
+    if s.parts != 1 && s.parts != 3 || s.data.len() == 0 {
+        return false
+    }
+    let _ = doc.spend(s.data.len() / 16)
+    for v in s.data {
+        if v > (if s.bits == 8 { 25 } else { 0 }) {
+            return false
+        }
+    }
+    true
+}
+
 /// Notes what a scene hides of what was painted before it.
 @inline(never)
 pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageContent) {
@@ -447,6 +476,12 @@ pub fn Redactor.find_covers(mut r: Redactor, mut doc: Document, page: PageConten
         let d = page.drawn[k]
         if !d.hides || d.seen.x1 - d.seen.x0 < LEAST_COVER || d.seen.y1 - d.seen.y0 < LEAST_COVER {
             continue
+        }
+        if d.darkens != 0 {
+            let stencil = if d.object == 0 { d.sheer } else { doc.objs.boolean(doc.get(d.object, "ImageMask")) ?? false }
+            if if stencil { d.darkens == 1 } else { d.object == 0 || !is_black_picture(mut doc, d.object) } {
+                continue
+            }
         }
         let order = SceneCounts { letters: first.letters + d.after, shapes: first.shapes + d.over, pictures: first.pictures + k.to_u32(), time: first.time + d.time }
         if !r.hides_any(mut doc, d.seen, order) {
