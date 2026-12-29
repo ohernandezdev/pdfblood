@@ -1,0 +1,151 @@
+// What a page about a person adds to what is on it: every full date there is a date of that person, and a name beside a birth
+// date of less than eighteen years ago is that of a minor.
+namespace pdfblood
+
+/// Kinds that say whose page it is: numbers that only a person has, and a birth date.
+priv fn tells_person(x: PiiLexicon, h: PiiHit) -> bool {
+    if h.sure < SURE_MEDIUM {
+        return false
+    }
+    if h.kind == PII_NAME && h.phrase != NO_PHRASE && h.sure == SURE_HIGH {
+        let phrase: str = x.phrases[h.phrase.to_u64()].text.clone()
+        return phrase.contains("patient") || phrase.contains("decedent") || phrase.contains("insured") || phrase.contains("subscriber")
+    }
+    h.kind == PII_SSN || h.kind == PII_ITIN || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID || h.kind == PII_MRN || h.kind == PII_BIRTH || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_HEALTH_PLAN || h.kind == PII_MINOR
+}
+
+/// Whether what was found on a page says that it is about a person.
+pub fn is_about_person(x: PiiLexicon, hits: Vec<PiiHit>) -> bool {
+    for h in hits {
+        if tells_person(x, h) {
+            return true
+        }
+    }
+    false
+}
+
+/// Adds every full date of a page about a person.
+pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let s: PiiSheet = p.sheets[0]
+    let found = false
+    let k: u64 = 0
+    while k < s.tokens.len() {
+        let w = s.tokens[k]
+        k += 1
+        let from = w.from.to_u64()
+        if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+            continue
+        }
+        let .Some(d) = x.date(s.t, from, false) else { continue }
+        hits.push(PiiHit { from: w.from, to: d.to.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+        found = true
+        while k < s.tokens.len() && s.tokens[k].from.to_u64() < d.to {
+            k += 1
+        }
+    }
+    if found {
+        p.settle(mut hits)
+    }
+}
+
+/// Counts of the years of full dates in a file: the year in which most of it was written is told by them.
+pub struct PiiYears {
+    counts: Vec<u32> = Vec.filled(250, 0u32)
+}
+
+pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) {
+    let s: PiiSheet = page.sheets[0]
+    for w in s.tokens {
+        let from = w.from.to_u64()
+        if s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+            if x.date(s.t, from, false) is .Some(d) {
+                let year = s.year_of(x, from, d.to)
+                if year >= 1850 && year < 2100 {
+                    y.counts[year - 1850] += 1
+                }
+            }
+        }
+    }
+    for h in hits {
+        if h.kind == PII_BIRTH {
+            let year = page.sheets[h.sheet()].year_of(x, h.from.to_u64(), h.to.to_u64())
+            if year >= 1850 && year < 2100 && y.counts[year - 1850] > 0 {
+                y.counts[year - 1850] -= 1
+            }
+        }
+    }
+}
+
+/// The year of a date between two places, of two digits as well; 0 for none.
+priv fn PiiSheet.year_of(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u64 {
+    if x.date(s.t, from, true) is .Some(d) && d.year > 0 {
+        return d.year
+    }
+    let i = to
+    let year: u64 = 0
+    let ten: u64 = 1
+    while i > from && is_digit(s.t.norm[i - 1]) {
+        i -= 1
+        year += ten * (s.t.norm[i] - '0').to_u64()
+        ten *= 10
+    }
+    if to - i == 4 { year } else if to - i == 2 && i > from && !is_letter_or_digit(s.t.norm[i - 1]) { if year < 45 { 2000 + year } else { 1900 + year } } else { 0 }
+}
+
+/// The year that most dates have, and of as many the later one; 0 when there are none.
+priv fn PiiYears.usual(y: PiiYears) -> u64 {
+    let best: u64 = 0
+    for i in 0..y.counts.len() {
+        if y.counts[i] > 0 && (best == 0 || y.counts[i] >= y.counts[best - 1850]) {
+            best = 1850 + i
+        }
+    }
+    best
+}
+
+/// Makes minors of the names that stand beside the birth date of one: on its line, the nearest before it.
+pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
+    let now = years.usual()
+    if now == 0 || p.sheets[0].t.boxes.len() == 0 {
+        return
+    }
+    let count = hits.len()
+    for i in 0..count {
+        let h = hits[i]
+        if h.kind != PII_BIRTH || h.sure < SURE_MEDIUM {
+            continue
+        }
+        let year = p.sheets[h.sheet()].year_of(x, h.from.to_u64(), h.to.to_u64())
+        if year == 0 || year > now || now - year > 17 {
+            continue
+        }
+        let own = p.box_of(h, h.from.to_u64())
+        let height = own.bottom - own.top
+        let best: Option<u64> = .None
+        let near: f32 = 1000000.0
+        for j in (if i > 40 { i - 40 } else { 0 })..std.num.min(i + 40, count) {
+            let o = hits[j]
+            if o.kind != PII_NAME && o.kind != PII_MINOR || o.sure < SURE_MEDIUM {
+                continue
+            }
+            let b = p.box_of(o, o.from.to_u64())
+            if std.f32.abs(b.top - own.top) > 0.7 * height {
+                continue
+            }
+            // what stands after it is another person, but for a page that has the names last
+            let far = if b.x0 < own.x0 { own.x0 - b.x0 } else { 4.0 * (b.x0 - own.x0) }
+            if far < near {
+                near = far
+                best = .Some(j)
+            }
+        }
+        if best is .Some(j) {
+            let o = hits[j]
+            hits[j] = PiiHit { from: o.from, to: o.to, kind: PII_MINOR, sure: o.sure, how: o.how, phrase: o.phrase, cells: o.cells }
+        }
+    }
+}
+
+priv fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
+    p.sheets[h.sheet()].t.boxes[k]
+}

@@ -26,6 +26,9 @@ pub const HOW_COLUMN: u16 = 4096
 /// A first name that the census knows.
 pub const HOW_KNOWN: u16 = 8192
 
+/// The page is about a person.
+pub const HOW_PERSON: u16 = 16384
+
 pub const NO_PHRASE: u32 = 0xffffffff
 
 @derive(Copy)
@@ -51,6 +54,10 @@ pub struct PiiSheet {
     steps: u64
     /// The page asks for a birth date, a number of a patient or the like.
     personal: bool
+    /// It speaks of banks, and of doctors.
+    subjects: (bool, bool)
+    /// It speaks of vehicles.
+    vehicles: bool
 }
 
 /// For one page: far above what a form with a thousand cells needs, and some hundredths of a second.
@@ -79,7 +86,17 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     for l in labels {
         personal = personal || l.strength == LABEL_STRONG && (l.kind == PII_BIRTH || l.kind == PII_SSN || l.kind == PII_MRN || l.kind == PII_HEALTH_PLAN || l.kind == PII_MEDICARE || l.kind == PII_MEDICAID || l.kind == PII_DRIVER || l.kind == PII_MINOR)
     }
-    PiiSheet { t, tokens, labels, rows, steps, personal }
+    let subjects = subjects_of(tokens)
+    let vehicles = false
+    for i in 0..labels.len() {
+        let l = labels[i]
+        vehicles = vehicles || l.kind == PII_VIN || l.kind == PII_DRIVER || l.kind == PII_PLATE && l.strength == LABEL_STRONG
+        // what a policy is depends on who speaks of it
+        if l.kind == PII_ACCOUNT && subjects.1 && x.phrases[l.phrase.to_u64()].text.starts_with("policy") {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: l.strength, phrase: l.phrase }
+        }
+    }
+    PiiSheet { t, tokens, labels, rows, steps, personal, subjects, vehicles }
 }
 
 /// The first word that begins at a place or after it.
@@ -475,6 +492,10 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
         return hit(at, end, kind, if right { SURE_HIGH } else { SURE_MEDIUM }, if right { HOW_CHECK } else { HOW_WRONG })
     }
     if kind == PII_PLATE {
+        // the tag of a computer
+        if l.strength == LABEL_WEAK && !s.vehicles {
+            return .None
+        }
         let end = t.plate(at)
         return if end > 0 && t.byte_at(end) != ':' && (clear || l.strength == LABEL_STRONG) && (clear || end - at >= 5) { hit(at, end, kind, if clear { SURE_HIGH } else { SURE_MEDIUM }, 0) } else { .None }
     }
@@ -511,10 +532,13 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     }
     if kind == PII_ADDRESS {
         let k = s.token_at(at)
-        if !clear || k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
+        let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
+        // "City Worcester" in a box of its own
+        let boxed = s.personal && phrase_is_one_of(phrase, PLACE_PHRASES) && s.t.boxes.len() > 0 && s.t.runs[s.t.run_at(at)].from == l.from
+        if !clear && !boxed || k >= s.tokens.len() || s.tokens[k].from.to_u64() > at + 2 {
             return .None
         }
-        if s.address_after(x, k) is .Some(last) {
+        if s.address_after(x, k, phrase) is .Some(last) {
             return hit(at, s.tokens[last].to.to_u64(), kind, if l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
         }
         return .None
@@ -525,7 +549,11 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     // numbers of which each office has its own form
     let form = if kind == PII_ACCOUNT { IdForm { least: 5, most: 34, digits: 4 } } else if kind == PII_MEDICAID { IdForm { least: 6, most: 20, digits: 5 } } else if kind == PII_HEALTH_PLAN { IdForm { least: 5, most: 25, digits: 3 } } else if kind == PII_MRN { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_LICENSE { IdForm { least: 4, most: 20, digits: 3 } } else if kind == PII_DRIVER { IdForm { least: 5, most: 20, digits: 3 } } else if kind == PII_PASSPORT { IdForm { least: 6, most: 9, digits: 6 } } else if kind == PII_VISA { IdForm { least: 8, most: 12, digits: 6 } } else if kind == PII_DEVICE { IdForm { least: 5, most: 60, digits: 3 } } else { return .None }
     let end = t.id_end(at, form)
-    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon {
+    if end == 0 || !clear && (l.strength == LABEL_WEAK || t.figures(at, end).len() < 5) || l.strength == LABEL_WEAK && !way.colon && !(way.cell && s.is_whole_head(l) && (kind == PII_DEVICE || kind == PII_LICENSE || s.personal)) {
+        return .None
+    }
+    // "ID" says little where nobody speaks of health
+    if kind == PII_HEALTH_PLAN && l.strength == LABEL_WEAK && !s.subjects.1 && !s.personal {
         return .None
     }
     if t.has_dots(at, end) {
@@ -542,6 +570,15 @@ pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, a
     hit(at, end, kind, if clear && l.strength == LABEL_STRONG { SURE_HIGH } else { SURE_MEDIUM }, 0)
 }
 
+/// Whether a label is all of its cell.
+priv fn PiiSheet.is_whole_head(s: PiiSheet, l: PiiLabel) -> bool {
+    if s.t.cells.len() == 0 {
+        return false
+    }
+    let c = s.t.cells[s.cell_at(l.from.to_u64())]
+    c.from == l.from && s.t.first_letter(l.to.to_u64(), c.to.to_u64()) is .None
+}
+
 priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
     let phrase: str = x.phrases[l.phrase.to_u64()].text.clone()
     let k = s.token_at(at)
@@ -549,6 +586,9 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
         return .None
     }
     k = s.pass_number(k, s.t.norm.len())
+    if k >= s.tokens.len() {
+        return .None
+    }
     let named = phrase.contains("name") && l.strength == LABEL_STRONG || phrase_is_one_of(phrase, PART_PHRASES)
     let title = phrase_is_one_of(phrase, TITLE_PHRASES)
     if title {
@@ -583,7 +623,9 @@ priv fn PiiSheet.read_name(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLa
         return .None
     }
     let trusted = named && (way.colon || way.cell || way.line) || titled || way.colon && l.strength == LABEL_STRONG
-    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES)
+    // the column of the doctors has their surnames alone, if they are no words
+    let doctor = (way.cell || way.line) && phrase_is_one_of(phrase, DOCTOR_PHRASES) && !x.is_word(s.tokens[first].hash) && (s.tokens[first].form & TOKEN_ALL_CAPITALS == 0 || x.surnames.contains(s.tokens[first].hash))
+    let single = titled || named && phrase_is_one_of(phrase, PART_PHRASES) || doctor
     let .Some(last) = s.name(x, first, NameForm { strict: !trusted, single, comma: !titled }) else { return .None }
     let from = s.tokens[first].from.to_u64()
     let to = s.tokens[last].to.to_u64()
@@ -778,7 +820,7 @@ priv fn PiiSheet.shape(s: PiiSheet, mut hits: Vec<PiiHit>, from: u64, to: u64, k
 /// Finds what its form alone tells. `dates` also gives every full date.
 priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: Vec<PiiHit>) {
     let t: PiiText = s.t
-    let subjects = s.subjects()
+    let subjects = s.subjects
     for k in 0..s.tokens.len() {
         let w = s.tokens[k]
         let from = w.from.to_u64()
@@ -843,7 +885,7 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
             if long == 9 && subjects.0 && t.clear_after(to) && is_routing(t.figures(from, to).view_of()) {
                 s.shape(mut hits, from, to, PII_ROUTING, SURE_MEDIUM, HOW_CHECK)
             }
-            if long == 10 && subjects.1 && t.clear_after(to) && first == '1' && is_npi(t.figures(from, to).view_of()) {
+            if long == 10 && subjects.1 && t.clear_after(to) && first <= '2' && is_npi(t.figures(from, to).view_of()) {
                 s.shape(mut hits, from, to, PII_NPI, SURE_MEDIUM, HOW_CHECK)
             }
             if long <= 3 && long >= 2 {
@@ -1298,6 +1340,9 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     }
     if h.how & HOW_COLUMN != 0 {
         parts.push("like the rest of its column")
+    }
+    if h.how & HOW_PERSON != 0 {
+        parts.push("on a page about a person")
     }
     if h.how & HOW_KNOWN != 0 {
         parts.push("with a common first name")

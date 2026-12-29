@@ -64,18 +64,31 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
     sum
 }
 
-/// Past the number of an entry in a list: `12.` or `3)`.
+/// Past the number of an entry in a list, `12.` or `3)`, and past words that announce the name.
 pub fn PiiSheet.pass_number(s: PiiSheet, k: u64, end: u64) -> u64 {
-    if k + 1 >= s.tokens.len() || s.tokens[k + 1].from.to_u64() >= end {
-        return k
+    let k = k
+    for _ in 0u64..3 {
+        if k + 1 >= s.tokens.len() || s.tokens[k + 1].from.to_u64() >= end {
+            break
+        }
+        let w = s.tokens[k]
+        let sign = s.t.byte_at(w.to.to_u64())
+        let next = s.tokens[k + 1]
+        let number = w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && w.to - w.from <= 4 && (sign == '.' || sign == ')' || sign == ' ' && next.form & TOKEN_CAPITAL != 0)
+        let lead = w.form & TOKEN_LETTERS != 0 && w.form & TOKEN_CAPITAL != 0 && next.form & TOKEN_CAPITAL != 0 && next.from - w.to <= 2 && is_one_of(w.hash, LEAD_WORDS)
+        if !number && !lead {
+            break
+        }
+        k += 1
     }
-    let w = s.tokens[k]
-    let sign = s.t.byte_at(w.to.to_u64())
-    if w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && w.to - w.from <= 4 && (sign == '.' || sign == ')' || sign == ' ' && s.tokens[k + 1].form & TOKEN_CAPITAL != 0) { k + 1 } else { k }
+    k
 }
 
 /// Lines that are a name and nothing else but what a comma, a dash or a bracket parts from it.
 pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    // "Roe, Hiroshi" in a page full of such lines, where the census does not know the first name
+    let listed: u64 = 0
+    let others: Vec<PiiHit> = []
     for c in s.t.cells {
         if c.made {
             continue
@@ -102,12 +115,30 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                     let alone = rest is .None || next == ',' || next == '(' || next == '-' || next == '|' || next == ';' || next == '/' || next == OTHER_SIGN
                     if stop <= to && alone && s.person(x, k, last) >= 3 && s.holds_first_name(x, k, last) {
                         hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
+                        listed += if s.turns(k, last) { 1 } else { 0 }
+                    } else if stop <= to && rest is .None && s.turns(k, last) && s.person(x, k, last) >= 0 && !x.is_word(s.tokens[last].hash) {
+                        others.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
                     }
                 }
             }
             i = to + 1
         }
     }
+    if listed >= 2 * COLUMN_CELLS && listed * 3 >= others.len() {
+        for h in others {
+            hits.push(h)
+        }
+    }
+}
+
+/// Whether the surname comes first, with a comma after it.
+priv fn PiiSheet.turns(s: PiiSheet, k: u64, last: u64) -> bool {
+    for j in k..last {
+        if s.t.norm[s.tokens[j].to.to_u64()] == ',' {
+            return true
+        }
+    }
+    false
 }
 
 priv fn PiiSheet.holds_first_name(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
@@ -173,7 +204,7 @@ pub fn PiiSheet.read_columns(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
 }
 
 /// The figures of a cell that has nothing else in it.
-priv fn PiiText.only_figures(t: PiiText, c: PiiCell) -> Vec<u8> {
+pub fn PiiText.only_figures(t: PiiText, c: PiiCell) -> Vec<u8> {
     let out: Vec<u8> = []
     for i in c.from.to_u64()..c.to.to_u64() {
         let b = t.norm[i]
@@ -281,7 +312,7 @@ const BANK_WORDS: [str; 14] = ["routing", "aba", "bank", "ach", "deposit", "depo
 const HEALTH_WORDS: [str; 14] = ["npi", "provider", "providers", "physician", "physicians", "medicare", "medicaid", "patient", "taxonomy", "clinic", "hospital", "prescriber", "rendering", "dentist"]
 
 /// Whether a page speaks of banks, and whether it speaks of doctors: a number by itself whose check digit is right counts there.
-pub fn PiiSheet.subjects(s: PiiSheet) -> (bool, bool) {
+pub fn subjects_of(tokens: Vec<PiiToken>) -> (bool, bool) {
     let bank: [u64; 14] = [0u64; 14]
     let health: [u64; 14] = [0u64; 14]
     for i in 0u64..14 {
@@ -289,7 +320,7 @@ pub fn PiiSheet.subjects(s: PiiSheet) -> (bool, bool) {
         health[i] = word_hash(HEALTH_WORDS[i])
     }
     let out = (false, false)
-    for w in s.tokens {
+    for w in tokens {
         for i in 0u64..14 {
             if w.hash == bank[i] {
                 out.0 = true

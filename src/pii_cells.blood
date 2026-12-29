@@ -265,7 +265,9 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let ends = s.t.first_letter(l.to.to_u64(), end) is .None
         let beside = s.beside_cell(cell)
         // to its right
-        if ends && beside.1 is .Some(r) {
+        // "No Account" in a row is a reason, not the head of what stands to its right
+        let reason = l.kind == PII_ACCOUNT && !s.is_first(l, cell) && s.t.byte_at(l.to.to_u64()) != ':' && s.t.byte_at(l.to.to_u64()) != '#' && beside.0
+        if ends && !reason && beside.1 is .Some(r) {
             let right = s.t.cells[r]
             if !s.begins_label(s.token_at(right.from.to_u64())) && right.u0 - cell.u1 < 330.0 {
                 found = s.read_cells(x, l, r, right.from.to_u64(), HOW_AFTER, mut hits)
@@ -363,6 +365,15 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         if !found && at > cell.from.to_u64() {
             found = s.read_cells(x, l, c, cell.from.to_u64(), HOW_UNDER, mut hits)
         }
+        if !found && (l.kind == PII_BIRTH || l.kind == PII_DATE) {
+            found = s.read_date_cells(l, c, mut hits)
+        }
+        // an age of less than ninety is no find, and still a row of the column
+        if !found && l.kind == PII_AGE && s.t.only_figures(cell).len() >= 1 && cell.to - cell.from <= 3 {
+            any = true
+            missed = 0
+            continue
+        }
         // "Patient / DOB": the lines of the cell are the parts of its head
         if !found && several {
             let i = cell.from.to_u64()
@@ -394,6 +405,37 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
         }
     }
     any
+}
+
+/// A date whose month, day and year stand in three cells side by side, or in boxes of a form.
+priv fn PiiSheet.read_date_cells(s: PiiSheet, l: PiiLabel, c: u64, mut hits: Vec<PiiHit>) -> bool {
+    let first = s.t.cells[c]
+    if first.to - first.from > 2 || c + 2 >= s.t.cells.len() || l.strength == LABEL_WEAK && !s.personal {
+        return false
+    }
+    let v: [u64; 3] = [0, 0, 0]
+    let end = first.to
+    for k in 0u64..3 {
+        let o = s.t.cells[c + k]
+        if o.made || o.way != first.way || std.f32.abs(o.v0 - first.v0) > 0.5 * first.height || k > 0 && (o.u0 < s.t.cells[c + k - 1].u1 || o.u0 - s.t.cells[c + k - 1].u1 > 5.0 * first.height) {
+            return false
+        }
+        let i = o.from.to_u64()
+        while i < o.to.to_u64() && is_digit(s.t.norm[i]) {
+            v[k] = 10 * v[k] + (s.t.norm[i] - '0').to_u64()
+            i += 1
+        }
+        let n = i - o.from.to_u64()
+        if k < 2 && (n == 0 || n > 2 || i < o.to.to_u64()) || k == 2 && n != 2 && n != 4 || i < o.to.to_u64() && s.t.norm[i] != ' ' {
+            return false
+        }
+        end = i.to_u32()
+    }
+    let fits = v[0] >= 1 && v[1] >= 1 && (v[0] <= 12 && v[1] <= 31 || v[0] <= 31 && v[1] <= 12) && (v[2] < 100 || v[2] >= 1850 && v[2] < 2100)
+    if fits {
+        hits.push(PiiHit { from: first.from, to: end, kind: l.kind, sure: SURE_HIGH, how: HOW_UNDER, phrase: l.phrase })
+    }
+    fits
 }
 
 /// The nearest cell over one, at most `reach` higher.

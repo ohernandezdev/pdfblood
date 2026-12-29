@@ -61,6 +61,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let parts: Vec<PiiPart> = []
     let kept: u64 = 0
     let dates = q.profile == PROFILE_HIPAA && q.wants(PII_DATE)
+    let wants_dates = q.wants(PII_DATE)
     let carried = Carried {}
     for text in q.texts {
         carried.give(x, text)
@@ -71,6 +72,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let spoken: Vec<FileText> = []
     let limited = false
     let open: [Vec<OpenColumn>; 2] = [[], []]
+    let years = PiiYears {}
+    // pages with something of a person on them
+    let about: Map<u64, bool> = Map.new()
     for index in pages {
         let page = read_page(mut doc, mut store, tree.pages[index])
         if doc.wants_more() {
@@ -98,6 +102,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             limited = limited || s.steps == 0 && steps > 0 || s.t.cut
         }
         sheet.fill(values, index, mut hits)
+        years.read(x, sheet, hits)
+        sheet.tell_minors(x, years, mut hits)
         carried.read_words(sheet.sheets[0])
         carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
@@ -159,9 +165,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         if parts[i].sheet is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
             carried.doubt(x, s, mut hits)
+            parts[i].complete(x, s, wants_dates, mut hits, mut about)
         } else if read is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
             carried.doubt(x, s, mut hits)
+            parts[i].complete(x, s, wants_dates, mut hits, mut about)
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip || !q.wants(h.kind) {
@@ -196,6 +204,16 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     }
     doc.rules = rules
     out
+}
+
+/// Adds the dates of a page about a person, and those of the fields that lie on it.
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
+    if part.place == IN_PAGE && is_about_person(x, hits) {
+        about.insert(part.page, true)
+    }
+    if dates && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
+        s.dates_of_person(x, mut hits)
+    }
 }
 
 /// Where the part that stays begins and ends, from the start of the find: the last digits, or the year. Equal when nothing does.
