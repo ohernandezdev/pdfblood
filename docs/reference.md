@@ -712,10 +712,11 @@ How many places that were is said. Some values can be innocent elsewhere: a birt
 `--everywhere` takes them too.
 
 **What lies under a box.** A black box over a name hides it from the eye and from nothing else. With `--under-boxes` everything goes that lies under something opaque: boxes of any colour and size, other shapes, thick strokes, pictures,
-stamps, annotations such as the black square of a viewer, and the places of redactions that were proposed and never carried out. The cover stays as it was drawn, and so does what stands on it. What went is said with page and place, and `covers` in `--json`
+signs that are blocks (■ █), what hides only together, such as strips side by side, a hatch or a scribble, what is painted through a mask that is all white there, stamps, annotations such as the black square of a viewer, and the places of redactions that were proposed and never carried out. The cover stays as it was drawn, and so does what stands on it. What went is said with page and place, and `covers` in `--json`
 lists it; `--dry-run` shows it before anything is written, since a white box can also be the ground of a new line, and a picture can lie over text that belongs to it. Without the option nothing of this goes, and a warning says where such covers are.
-Of what a cover hides in part, letters go of which it hides half or more, pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a note names the pages. What is half clear, or lies on a layer that is off, or is a hidden
-annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
+Of what a cover hides in part, letters go of which it hides half or more (seven tenths where several things do it together), pixels go under its outline, and other drawings stay whole until next to nothing of them is seen; a note names the pages. What is half clear, or lies on a layer that is off, or is a hidden
+annotation covers nothing, and what is mixed with the colours under it covers only when it is black. Of other masks, of paint that is seen through letters, and of other mixtures the program cannot tell whether they hide something: when one lies over text or pictures, a warning names the page, and with the option the status is 6. The same
+goes for letters that are hidden in part and stay. Where drawings alone lie under a cover there is no warning without the option: most charts are made so.
 Parts of pictures that no page shows go always: what a frame cuts off, and what a mask makes transparent.
 
 **What goes besides**
@@ -732,16 +733,23 @@ widths, by the room there is and not by the text, or that of their label, and wh
 Fonts keep only the letters that are still in use, under new numbers. Their names are written anew from a list of known typefaces, and one that is not in it becomes `Font`: a name can stand there too.
 What a font says of the height of its letters is that of the whole font.
 
-`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. Of up to 200 invented names, numbers and
-dates on the same page, all give the same bytes in 44 of 52 ways to set a line: nothing is told, 0 bits. The other eight are those of the table below, and all but the half of a point are said. Of 18 pairs of files from common
-programs that differ in the name alone, 14 came out the same to the byte; in the others the order of drawing commands or a hundredth of a point differs. Some things still tell something:
+`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. What it and other
+measurements say, each with the same page made again with other names:
+
+- 52 ways to set a line by hand, 200 names, numbers and dates each: in 43 all give the same bytes, so nothing is told. Three of the others tell less than half a bit of the 7.6 that a name out of 200 has.
+- 80 layouts from eight programs (Chrome, LibreOffice from HTML and from its own files, Typst, ReportLab, fpdf2, WeasyPrint and pdfblood), 32 names each: in 36 all give the same bytes, most of the others tell between a fifth of a bit and three of five, and the three that tell nearly
+  all say so.
+- 4,000 lines set at random, with up to three other things such as frames, clips, rules, links, fields or leading dots beside the name, eight names each: in 84 of 100 all give the same bytes. In about one of 100 something was told and not said, half a bit or one in most, and two bits or more
+  in 11 of the 4,000, nearly all of them on pages with a line that runs up the page and a note beside it.
+
+So a warning that a width stands in the file can be trusted, and that there is none is no proof that nothing does. Some things still tell something:
 
 | what stays | what it tells |
 |---|---|
 | marks on scans and over letters drawn as shapes, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
-| what stands beside, around or below a removed text and kept its place or its size because of it: a column as wide as what stood in it, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set | the same. Standard error names the pages |
-| a frame, a tag or a picture beside the text, which moves along with the line | at which half of a point it ends, which is less than one bit |
-| where the lines of a paragraph break | a little of how long the text was, one to three bits of ten. Said in a note |
+| what stands beside, around or below a removed text and kept its place or its size because of it: a column or a frame as wide as what stood in it, a rule that ends with the line, things beside a line that runs up the page, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set or that ends at a margin by chance | the same. Standard error names the pages |
+| a frame, a tag, a picture, a note or a field beside the text, which moves along with the line | at which half of a point it ends, which is one bit at most. Not said |
+| where the lines of a paragraph break | roughly how long the text was: one to three bits. That can rule out most names of a short list. Said in a note |
 | how many marks there are, and what the words around them say | nobody can hide that |
 
 **What it cannot do**
@@ -754,7 +762,7 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
 - When a program writes two cells of a table as one string without a blank, as LaTeX does where they touch, the name in it is a part of a longer word: that is said, and `--everywhere` takes it.
 - A piece of a text that a narrow cell, a column of a report, stars or dots cut off goes when it has six letters or figures or more and is not a part of one word alone, such as `536-22-81**`. Less than that is told, and stays.
-- `Mueller` is not `Müller`, but for the lines of a passport (`MUELLER<<JOHANN`). Where such a spelling stands, that is told.
+- `Mueller` is not `Müller`, but for the lines of a passport (`MUELLER<<JOHANN`), and a letter O is no zero. Where such a spelling stands, that is told.
 - In Chinese, Japanese and Korean a name of one or two signs also goes from inside a longer one. How often that was is said.
 - Texts are not looked for in codes that a person has to undo: letters put in the place of others, base 64 beyond the usual, `&nbsp;` or `\u0041` printed on the page.
 - In Khmer and Burmese the signs that hang on letters do not count, as files give them in different ways: a name with other vowels and the same letters goes as well.

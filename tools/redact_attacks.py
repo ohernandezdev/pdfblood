@@ -341,7 +341,7 @@ def bits(kind, layout, n, pool, *args):
         digest = hashlib.sha256((made.WORK / f"{name}.out.pdf").read_bytes()).hexdigest() if r.returncode in (0, 6) else f"status {r.returncode} {i}"
         for end in (".pdf", ".out.pdf"):
             (made.WORK / f"{name}{end}").unlink(missing_ok=True)
-        return digest, b"enough to guess" in r.stderr or b"tells a little of how long" in r.stderr
+        return digest, b"enough to guess" in r.stderr or b"tells roughly how long" in r.stderr
     classes, told_of = {}, {}
     for d, told in pool.map(one, enumerate(people(kind, n))):
         classes[d] = classes.get(d, 0) + 1
