@@ -142,7 +142,7 @@ def names() -> None:
         (30, 660, "Vandermeer Street is a street."), (30, 640, "The Halloran file, ref. HX 77 - 12, is closed.")), lines((30, 700, "vandermeer in small letters"))))
     check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer", "name:Marisol"])
     low = [f["value"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"]
-    check("less sure names", low, ["Vandermeer"])
+    check("less sure names", low, ["Vandermeer", "Halloran"])
     same = finds(path)["findings"]
     check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1, None])
     check("given", [b for b in brief(finds(path, "--text", "Halloran", "--text", "hx7712")) if b.startswith("text")], ["text:Halloran", "text:HX 77 - 12"])
@@ -381,6 +381,59 @@ def output() -> None:
     check("only for pii", r.returncode, 2)
 
 
+def guesses() -> None:
+    """On a page about people nothing is left without a word, and the hipaa profile takes it."""
+    rows = [(30, 700, "Patient Name: Marisol Vandermeer"), (30, 680, "DOB: 03/14/1962"), (30, 660, "MRN: 00482213"), (30, 640, "Phone: (217) 555-0134"),
+            (30, 600, "Tray 6601482 and 219099998 with Halloran were seen on 02/03/2026"), (30, 560, "Total 1,204.50 at 12:45, 35 %")]
+    path = save("guesses.pdf", pages(lines(*rows), lines((30, 700, "Tray 6601482 and 219099998, Halloran"))))
+    sure = finds(path)
+    check("sure ones alone", [f["value"] for f in sure["findings"] if f["page"] == 1], ["Marisol Vandermeer", "03/14/1962", "00482213", "(217) 555-0134", "02/03/2026"])
+    low = [f for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"]
+    check("what no rule knows", [f"{f['type']}:{f['value']}" for f in low if f["page"] == 1], ["id:6601482", "ssn:219099998", "name:Halloran"])
+    check("why", {f["why"] for f in low if f["page"] == 1}, {"no rule knows it, on a page about people"})
+    check("not on a page about nobody", [f["value"] for f in low if f["page"] == 2 and "no rule" in f["why"]], [])
+    look = {l["page"]: l for l in sure["look"]}[1]
+    check("counted", (look["numbers"], look["names"], look["dates"], len(look["boxes"])), (2, 1, 0, 3))
+    taken = [f["value"] for f in finds(path, "--profile", "hipaa")["findings"] if f["page"] == 1 and f["sure"] == "low"]
+    check("hipaa takes them", taken, ["6601482", "219099998", "Halloran"])
+    check("but not when asked for more", [f["value"] for f in finds(path, "--profile", "hipaa", "--sure", "medium")["findings"] if f["sure"] == "low"], [])
+    check("nor does another profile", [f["value"] for f in finds(path, "--profile", "court")["findings"] if f["sure"] == "low"], [])
+    out = WORK / "guesses-out.pdf"
+    for profile, left, words in (("hipaa", False, "2 numbers, 1 name that no rule knows are taken as guesses"), ("all", True, "4 numbers, 1 name that no rule knows stay as they are")):
+        r = subprocess.run([BIN, "redact", str(path), "--profile", profile, "-o", str(out), "--force"], capture_output=True, timeout=60)
+        text = subprocess.run([BIN, "text", str(out), "--pages", "1"], capture_output=True, timeout=60).stdout.decode()
+        check(f"redact, {profile}", (r.returncode, "219099998" in text, "Halloran" in text, "1,204.50" in text), (0, left, left, True))
+        check(f"redact says so, {profile}", words in r.stderr.decode(), True)
+    row = lambda y, *cells: [(x, y, t) for x, t in zip((30, 200, 320, 450), cells)]
+    path = save("nine.pdf", pages(lines(*row(700, "Zyta Quarrel", "03/14/1962", "219099998"), *row(680, "Oswin Tarrant", "07/21/1971", "219099997"), *row(660, "Ilka Brandreth", "11/02/1980", "219099996"), (30, 720, "Name"), (200, 720, "Date of Birth"), (320, 720, "Ref"))))
+    check("nine figures beside a name and a birth date", [f["type"] in ("ssn", "id") and f["sure"] != "low" for v in ("219099998", "219099997", "219099996") for f in finds(path)["findings"] if f["value"] == v], [True] * 3)
+
+
+def dumps() -> None:
+    """Listings of systems, and what else a line's end divides."""
+    def page(name: str, *rows):
+        return brief(finds(save(f"{name}.pdf", pages(lines(*((30, 740 - 14 * i, t) for i, t in enumerate(rows)))))))
+    hl7 = ["MSH|^~\\&|REG|SMCH|SHINE|OK|20261103071658||ADT^A04|Q1|P|2.5.1", "PID|1||9016155^^^SMCH^MR||VANDERMEER^MARISOL||19620314|F|||4100 ORCHARD PARK RD^^SPRINGFIELD^IL^62704||(217)555-0134|||||V861239973|", "219-09-9998|C461737359^OK", "PV1|1|O|LAB||||1234567893^HALLORAN^PIERS"]
+    got = page("hl7wrap", *hl7, *(h.replace("VANDERMEER^MARISOL", "ROE^JANE") for h in hl7))
+    check("a segment over two lines", [v in got for v in ("mrn:9016155", "name:VANDERMEER", "birth_date:19620314", "account:V861239973", "ssn:219-09-9998", "driver_license:C461737359", "npi:1234567893")], [True] * 7)
+    record = ["PROP-OWNER-TYPE 8 P", "PROP-OWNER-NAME-LAST 10-49 QUARREL", "PROP-OWNER-NAME-FIRST 50-79 ZYTA", "PROP-OWNER-CITY 206-235 LIMA", "PROP-OWNER-TAXID 270-278 219099998", "PROP-OWNER-DOB-CCYY 281-284 1962", "PROP-OWNER-DOB-MM 285-286 03", "PROP-OWNER-DOB-DD 287-288 14", "PROP-ACCT-NUMBER 511-530 856926874122", "PROP-CHECK-NUMBER 531-550"]
+    got = page("fields-listed", *record, *record)
+    check("fields by their names", [v in got for v in ("name:QUARREL", "name:ZYTA", "ssn:219099998", "birth_date:1962", "birth_date:03", "birth_date:14", "account:856926874122")], [True] * 7)
+    check("no name of a field is a name", [v for v in got if "PROP" in v or "-" in v], [])
+    got = page("dicom", *["(0008,0090) PN [HALLORAN^PIERS]", "(0010,0010) PN [QUARREL^ZYTA ANN]", "(0010,0020) LO [00732780]", "(0010,0030) DA [19620314]", "(0010,0040) CS [F]", "(0010,2154) SH [217-555-0134]"] * 2)
+    check("elements of DICOM", [v in got for v in ("name:QUARREL", "name:ZYTA ANN", "mrn:00732780", "birth_date:19620314", "phone:217-555-0134")], [True] * 5)
+    csv = ['"C1","Zyta","Quarrel",219099998,1962-03-14,1,', '"C2","Oswin","Tarrant",219099997,1971-07-21,1,', '"C3","Ilka","Brandreth",219099996,1980-11-02,1,']
+    got = page("csv-empty-end", "PersonalID,FirstName,LastName,SSN,DOB,Quality,", *csv)
+    check("records that end with a sign", [v in got for v in ("name:Quarrel", "ssn:219099998", "birth_date:1962-03-14", "ssn:219099996", "birth_date:1980-11-02")], [True] * 5)
+    check("a licence with dashes after DL", page("dl", "DL 41-585-5702 was shown, and flight DL 1837 was late."), ["driver_license:41-585-5702"])
+    check("a passport after PP", page("pp", "PP: R9316966 and see pp 162-177"), ["passport:R9316966"])
+    got = page("abroad", "Teilnehmer: Kiebitzheide 35, 59302 Oelde", "14 rue du Haras, 35310 Mordelles", "Dorpsstraat 12, 3511 AB Utrecht", "Jan 31, 2022 PO Number")
+    check("addresses with the code first", [v for v in got if v.startswith("address")], ["address:Kiebitzheide 35, 59302 Oelde", "address:14 rue du Haras, 35310 Mordelles", "address:Dorpsstraat 12, 3511 AB Utrecht"])
+    got = page("card-form", "Card: [x] Visa [ ] Amex", "Billing address: 5581 E Lincoln Hwy, Fort Wayne, IN 46856-1856")
+    check("a ZIP code under Visa is no visa", got, ["address:5581 E Lincoln Hwy, Fort Wayne, IN 46856-1856"])
+    check("names of a household", page("kin", "Quarrel, Zyta (Spouse) and Tarrant, Oswin (son) came"), ["name:Quarrel, Zyta", "name:Tarrant, Oswin"])
+
+
 def documents() -> None:
     """Pages as people have them, and text that does not run level."""
     def page(name: str, *rows, **kw):
@@ -414,7 +467,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, looks, columns, halves, sentences, again, output, guesses, dumps):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

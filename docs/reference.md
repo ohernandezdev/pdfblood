@@ -511,7 +511,7 @@ take that person's place: it misses things, and takes some for what they are not
 | `--profile NAME` | `all` (default), `hipaa` or `court`: which types, and what of them may stay; see below |
 | `--types LIST` | only these: `ssn`, `itin`, `atin`, `ein`, `card`, `account`, `routing`, `iban`, `medicare`, `medicaid`, `health_plan`, `mrn`, `npi`, `dea`, `license`, `driver_license`, `passport`, `green_card`, `visa`, `mrz`, `vin`, `plate`, `device`, `birth_date`, `date`, `age`, `name`, `minor`, `address`, `phone`, `fax`, `email`, `url`, `ip`, `mac`, `id`. Other usual names, such as `dob` or `credit_card`, work too |
 | `--text WORDS` | a name or other words to find as well, whatever stands between their letters; can be given again. What is given so stays in the history of the shell: `--text-file FILE`, with one on each line, or `-` for standard input, does not |
-| `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted |
+| `--sure LEVEL` | the least that is listed: `low`, `medium` (default) or `high`. The rest is counted. With `--profile hipaa` and without this option guesses are taken too on pages that are clearly about people, see [below](#guesses) |
 | `--show` | values whole |
 | `--pages SPEC` | only these pages, and of the rest of the file only what belongs to them |
 
@@ -522,7 +522,7 @@ take that person's place: it misses things, and takes some for what they are not
 - *The form and the words beside it*: a label before it, over it, at the left of its row, at the head of its column (also when the table goes on on the next page), or that of a form
   field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found by their label.
   The formats of the driver's licences of each state are not checked.
-- Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
+- Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes. Nine figures without dashes that can be one, on the line of a name and a birth date, or of a name on a page about people, get the type `id`; elsewhere on such a page they are a guess.
 - *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
 - *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
   from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing, or numbers of employees or customers on a page that says nothing else of these people. A head for something else (order, invoice, lot, room, case and the like)
@@ -535,15 +535,16 @@ take that person's place: it misses things, and takes some for what they are not
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
   `"repeats": true`.
 - A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
-- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), lists of travelers in EDIFACT, and
-  records whose fields have fixed places and touch.
+- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), lists of travelers in EDIFACT,
+  records whose fields have fixed places and touch, listings of a record by the names of its fields (`OWNER-TAXID 270-278 ...`), and the elements of DICOM (`(0010,0010) PN [...]`). A segment or a record that goes on in the next line is read as one.
+- Addresses with the code before the town (`Dorpsstraat 12, 3511 AB Utrecht`) are found by their form as well.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
 `Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address or a telephone number, and words like the e-mail
 address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
 A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`; but in a file with numbers or birth
-dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` asks for it.
+dates of persons a surname or a first name alone is taken for the person that has it. What is `low` is only counted, and `redact` leaves it where it is, unless `--sure low` or, on [some pages](#guesses), `--profile hipaa` asks for it.
 
 Where a table has a column for surnames and one for first names, both are taken in every row, whatever words they are. The words beside each name are looked at once more: initials, `Jr.`, the other half of a double surname, `de la` and `van der`, and first names and surnames of the lists go with it. Where a word only may be a part of it, the find says so
 (`may be a part of a longer name`).
@@ -577,9 +578,15 @@ A column of numbers of type `id` is named by its head, so that a person can tell
 page 1	look			24 numbers of persons under "Oper. Cred."; a person has to look
 ```
 
-The line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
+<a id="guesses"></a>**On a page about people everything is listed that no rule took.** A page is about people when it has three finds that only people have (a birth date, a licence, a record number and the like) or three others that are sure, a list of five names, or heads for two such things. There every number of five digits and more, every
+date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. The line of type `look` counts them. Most of them are nobody's: they are what the
+program is not sure of, for a person who checks.
+
+With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without being asked for, on pages with three finds that only people have, with heads for two such things, or with names, an address or telephone and an NPI. On 4,756 public pages that made 34 finds more among 57,700. `--sure medium` leaves them out, `--sure low` takes them on all pages.
+
+On other pages the line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
 what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
-what it leaves, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
+what it leaves or takes as a guess, and names the pages. A page without such a line can still have a miss: a name in a sentence, a number of few digits, a date.
 
 **Profiles**, after the official texts as read on 28 December 2026:
 
@@ -643,9 +650,11 @@ Of 100 values fewer than one is given in part. That is on kinds of papers for wh
 | Social Security numbers | 58 % |
 | record numbers 31 %, accounts 26 %, NPI 5 % | 5 to 31 % |
 
+That was counted before the rules learned from these 20 papers. They find most of it now, which says nothing about the next kind of paper. What changed for all papers is that a value on a page about people is seldom left without a word: it is at least a guess, and the page is named.
+
 So on a paper of a kind that you have not tried, expect misses, also of Social Security numbers, and have a person read it. Not every find of type `id` is a licence, a plan or a passport: numbers of
-employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
-so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
+employees and customers get it too. The lines of type `look` help: of 143 made papers with a miss 136 had one. They also stand on most papers about people without a miss (213 of 256),
+and on 287 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
@@ -662,8 +671,8 @@ Writes a new file without what is named. The text itself goes, not only its look
 the file. The new file is then read again and searched. If anything of what was to go is still there, nothing is written and the status is 4. The original is
 never changed. Everything happens on this computer: no network, no log, and no temporary file but the finished output on its way to its name.
 
-**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures. With `--profile` or `--types` it names the pages on which numbers, names or old
-dates that no rule knows stay, and those with a scan or a picture: look at these first, and then at the others.
+**A person has to look at the result.** pdfblood removes what it is told and what it finds. It cannot know what else tells who is meant, and it does not read pictures. With `--profile` or `--types` it names the pages on which numbers, names or
+dates that no rule knows stay, or went as guesses, and those with a scan or a picture: look at these first, and then at the others.
 
 To choose by hand, let `pii` make a list, take lines out of it, and give it back. The list has places, not values:
 
@@ -678,7 +687,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 |---|---|
 | `--text-file FILE` | texts to remove, one on each line, in UTF-8 or UTF-16. Lists with the surname first are understood, see below |
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
-| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
+| `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on, with `hipaa` also [guesses](#guesses) on pages about people; what is less sure is counted and stays |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
 | `--everywhere` | also the places where a value that was found may mean something else, and longer words that hold a given text, see below |
 | `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner of the page before cropping, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |

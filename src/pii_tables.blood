@@ -20,8 +20,86 @@ pub struct ShapedNames {
     known: u64 = 0
 }
 
+/// Adds bare numbers of nine figures that can be a Social Security number and stand in one line with a name and a birth date, or
+/// with a name on a page that is about people: whatever the number is, it is one of that person.
+pub fn PiiPage.numbers_beside_persons(p: PiiPage, about: bool, mut hits: Vec<PiiHit>) -> bool {
+    let s: PiiSheet = p.sheets[0]
+    if s.t.boxes.len() == 0 || s.t.norm.len() > MOST_LISTED {
+        return false
+    }
+    let names: Vec<SmallBox> = []
+    let births: Vec<SmallBox> = []
+    for h in hits {
+        if h.sure < SURE_MEDIUM {
+            continue
+        }
+        if h.kind == PII_NAME || h.kind == PII_MINOR {
+            add_to(mut names, p.box_of(h, h.from.to_u64()))
+        } else if h.kind == PII_BIRTH {
+            add_to(mut births, p.box_of(h, h.from.to_u64()))
+        }
+    }
+    if names.len() == 0 || births.len() == 0 && !about {
+        return false
+    }
+    let taken: Vec<bool> = Vec.filled(s.t.norm.len(), false)
+    for h in hits {
+        for k in h.from.to_u64()..h.to.to_u64() {
+            let at = p.place(h, k)
+            if at < taken.len() && h.sure > SURE_LOW {
+                taken[at] = true
+            }
+        }
+    }
+    let named = levels_of(names)
+    let born = levels_of(births)
+    let added = false
+    for k in 0..s.own {
+        let w = s.tok(k)
+        let from = w.from.to_u64()
+        let to = w.to.to_u64()
+        if to - from != 9 || w.form & TOKEN_LETTERS != 0 || taken[from] || !s.t.clear_before(from) || s.t.byte_at(to) == '.' && is_digit(s.t.byte_at(to + 1)) || s.t.byte_at(to) == '-' {
+            continue
+        }
+        let figures = s.t.figures(from, to)
+        let b = s.t.boxes[from]
+        let near = 0.6 * (b.bottom - b.top)
+        if figures.len() == 9 && ssn_kind(figures.view_of()) is .Some(_) && has_level(named, b.top, near) && (about || has_level(born, b.top, near)) {
+            add_hit(mut hits, PiiHit { from: w.from, to: w.to, kind: PII_ID, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+            added = true
+        }
+    }
+    added
+}
+
+/// What stands between brackets after the name of somebody of a household.
+const KIN_WORDS: str = "spouse wife husband son daughter child mother father parent sister brother self pa dependent partner guardian grandson granddaughter grandmother grandfather nephew niece stepson stepdaughter subscriber"
+
+/// Adds the names that a word for a relative follows: "Keo, Rithy (Spouse)".
+pub fn PiiSheet.names_of_kin(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    for k in 1..s.own {
+        let w = s.tok(k)
+        let at = w.from.to_u64()
+        if at < 3 || s.t.norm[at - 1] != '(' || s.t.norm[at - 2] != ' ' || s.t.byte_at(w.to.to_u64()) != ')' || !is_one_of(w.hash, KIN_WORDS) {
+            continue
+        }
+        let end = s.tok(k - 1).to
+        if end.to_u64() + 2 != at {
+            continue
+        }
+        let first = k
+        while first > 0 && k - first < 5 && s.tok(first - 1).form & TOKEN_DIGITS == 0 && s.tok(first - 1).form & TOKEN_CAPITAL != 0 && (first == k || s.t.norm[s.tok(first).from.to_u64() - 1] == ' ' && s.tok(first).from <= s.tok(first - 1).to + 2 || s.tok(first).from == s.tok(first - 1).to + 1) {
+            first -= 1
+        }
+        let form: u8 = if first < k { s.name_form(x, s.tok(first).from.to_u64(), end.to_u64()) } else { 0 }
+        if form != 0 {
+            add_hit(mut hits, PiiHit { from: s.tok(first).from, to: end, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+        }
+    }
+}
+
 /// Whether the words between two places look like a name: 1 with a comma after the surname, 2 without, 0 not at all.
-priv fn PiiSheet.name_form(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u8 {
+pub fn PiiSheet.name_form(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u8 {
     if to - from < 5 || to - from > 48 || !s.can_be_name(x, from, to) {
         return 0
     }

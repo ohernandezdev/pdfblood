@@ -284,6 +284,67 @@ priv fn PiiSheet.street_before(s: PiiSheet, x: PiiLexicon, city: u64) -> u64 {
     best
 }
 
+/// An address as in much of Europe, its code before the town: "Kiebitzheide 35, 59302 Oelde", "14 rue du Haras, 35310 Mordelles",
+/// "Dorpsstraat 12, 3511 AB Utrecht". `k` is the code; the first and the last word.
+priv fn PiiSheet.abroad(s: PiiSheet, x: PiiLexicon, k: u64) -> Option<(u64, u64)> {
+    let w = s.tok(k)
+    let long = w.to - w.from
+    if long < 4 || long > 5 || w.form & TOKEN_LETTERS != 0 || k < 2 || k + 1 >= s.tokens.len() || w.from < 3 || s.t.norm[w.from.to_u64() - 1] != ' ' || s.t.norm[w.from.to_u64() - 2] != ',' || s.tok(k - 1).to + 2 != w.from {
+        return .None
+    }
+    let town = k + 1
+    if long == 4 {
+        // two capitals after the figures
+        let c = s.tok(town)
+        if c.to - c.from != 2 || c.form & TOKEN_DIGITS != 0 || s.t.norm[c.from.to_u64()] >= 'a' || s.t.norm[c.from.to_u64() + 1] >= 'a' || town + 1 >= s.tokens.len() || s.gap(town) > 1 {
+            return .None
+        }
+        town += 1
+    }
+    let c = s.tok(town)
+    if s.gap(k) > 1 || c.form & TOKEN_CAPITAL == 0 || c.form & TOKEN_DIGITS != 0 || c.to - c.from < 3 {
+        return .None
+    }
+    // back to the begin of the street, with one number of a house in it
+    let start = k
+    let houses: u64 = 0
+    let words: u64 = 0
+    while start > 0 && k - start < 7 {
+        let b = s.tok(start - 1)
+        if x.has(T_MONTH, b.hash) {
+            return .None
+        }
+        let sign = s.t.norm[b.to.to_u64()]
+        if start < k && (sign == ')' || sign == ':' || sign == '.' && b.to - b.from == 1 || s.tok(start).from > b.to + 2 || s.t.norm[b.to.to_u64()] == ',' || s.t.norm[b.to.to_u64()] == '\n' || s.t.norm[b.to.to_u64()] == '\t') {
+            break
+        }
+        if b.form & TOKEN_DIGITS != 0 {
+            if houses > 0 || b.to - b.from > 5 || start < k && k - start < 2 && !(s.tok(start).to - s.tok(start).from == 1) {
+                break
+            }
+            houses += 1
+            start -= 1
+            // "14 rue du Haras": it begins with the number
+            if words > 0 {
+                break
+            }
+            continue
+        }
+        // "7 b"
+        words += if b.to - b.from > 1 { 1 } else { 0 }
+        start -= 1
+    }
+    if houses != 1 || words == 0 {
+        return .None
+    }
+    // more words of the town: "Bad Salzuflen"
+    let last = town
+    while last + 1 < s.tokens.len() && last < town + 2 && s.gap(last) == 0 && s.tok(last + 1).from == s.tok(last).to + 1 && s.tok(last + 1).form & TOKEN_CAPITAL != 0 && s.tok(last + 1).form & TOKEN_DIGITS == 0 && s.tok(last + 1).to - s.tok(last + 1).from > 2 {
+        last += 1
+    }
+    .Some((start, last))
+}
+
 /// Finds all addresses by their form.
 pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let n = s.own
@@ -320,6 +381,11 @@ pub fn PiiSheet.addresses(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             }
             add_hit(mut hits, PiiHit { from: from.to_u32(), to: s.tok(last).to, kind: PII_ADDRESS, sure, how: HOW_FORM, phrase: NO_PHRASE })
             k = last + 1
+            continue
+        }
+        if s.abroad(x, k) is .Some(own) {
+            add_hit(mut hits, PiiHit { from: s.tok(own.0).from, to: s.tok(own.1).to, kind: PII_ADDRESS, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+            k = own.1 + 1
             continue
         }
         if s.zip(k) is .Some(last) {

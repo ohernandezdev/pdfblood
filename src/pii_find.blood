@@ -224,10 +224,16 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         if (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(text, "prenom|prenoms|nome|imie") && !surnames && !travels {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
         }
+        // "pp 162-177" are pages, "PP: R9316966" is a passport
+        if l.kind == PII_PASSPORT && text == "pp" {
+            if t.byte_at(l.to.to_u64()) != ':' {
+                labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
+            }
+        }
         // "DL 1837" is a flight, "AS 1157" under it another one
         if l.kind == PII_DRIVER && text == "dl" {
             let k = first_token(tokens, l.to)
-            if k < tokens.len() && tokens[k].from == l.to + 1 && tokens[k].to - tokens[k].from <= 4 && tokens[k].form & TOKEN_LETTERS == 0 && t.norm[l.to.to_u64()] == ' ' {
+            if k < tokens.len() && tokens[k].from == l.to + 1 && tokens[k].to - tokens[k].from <= 4 && tokens[k].form & TOKEN_LETTERS == 0 && t.norm[l.to.to_u64()] == ' ' && t.byte_at(tokens[k].to.to_u64()) != '-' {
                 labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
             }
         }
@@ -1711,6 +1717,8 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.confirm_foreign(x, mut hits)
     // "Mr" under a head for a first name
     hits.retain { h => !((h.kind == PII_NAME || h.kind == PII_MINOR) && h.to - h.from <= 4 && x.has(T_TITLE, s.token_of(h.from).hash) && s.token_of(h.from).to == h.to) }
+    // "Visa" beside the box for a card, over a ZIP code
+    hits.retain { h => !(h.kind == PII_VISA && h.to - h.from == 10 && s.t.norm[h.from.to_u64() + 5] == '-' && s.t.figures(h.from.to_u64(), h.to.to_u64()).len() == 9) }
     s.find_shapes(x, dates, mut hits)
     s.find_net(mut hits)
     s.find_machine_lines(mut hits)
@@ -1718,6 +1726,7 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     s.signatures(x, mut hits)
     s.names_in_prose(x, mut hits)
     s.born_names(x, mut hits)
+    s.names_of_kin(x, mut hits)
     s.passports_of_countries(x, mut hits)
     s.airline_lines(x, mut hits)
     s.addressees(x, mut hits)
@@ -1731,6 +1740,9 @@ pub struct PiiPage {
     sheets: Vec<PiiSheet>
     /// Columns of numbers of persons in lines with signs between the fields.
     columns: Vec<IdColumn> = []
+    /// What was found before the finds that lie over one another were settled, for `pii_trace`.
+    trace: bool = false
+    raw: Vec<PiiHit> = []
 }
 
 pub fn PiiPage.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiPage {
@@ -1752,6 +1764,9 @@ pub fn PiiPage.search(mut p: PiiPage, x: PiiLexicon, dates: bool, mut open: [Vec
         for h in p.sheets[k].search(x, dates, mut open[k]) {
             add_hit(mut hits, PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells: k == 1 })
         }
+    }
+    if p.trace {
+        p.raw = hits.clone()
     }
     p.settle(mut hits)
     hits
@@ -1792,9 +1807,23 @@ pub fn PiiPage.settle(p: PiiPage, mut hits: Vec<PiiHit>) {
     for i in 0..order.len() {
         let h = order[i]
         let free = true
+        let open = h.from.to_u64()
         for k in h.from.to_u64()..h.to.to_u64() {
             let at = p.place(h, k)
             free = free && !(at < taken.len() && taken[at])
+            open = if free { k + 1 } else { open }
+        }
+        // the code at the end of an address is another find: the street and the town stay one
+        if !free && h.kind == PII_ADDRESS && h.sure >= SURE_MEDIUM && 5 * (open - h.from.to_u64()) >= 3 * (h.to - h.from).to_u64() {
+            let end = open
+            while end > h.from.to_u64() && !is_letter_or_digit(p.sheets[h.sheet()].t.norm[end - 1]) {
+                end -= 1
+            }
+            if end > h.from.to_u64() && p.sheets[h.sheet()].t.figures(h.from.to_u64(), end).len() > 0 {
+                h.to = end.to_u32()
+                order[i].to = h.to
+                free = true
+            }
         }
         if free {
             for k in h.from.to_u64()..h.to.to_u64() {
@@ -1906,6 +1935,9 @@ pub fn hit_words(x: PiiLexicon, h: PiiHit) -> str {
     }
     if h.how & HOW_MAILED != 0 {
         add_to(mut parts, "like an e-mail address of the page")
+    }
+    if h.how == 0 && h.phrase == NO_PHRASE {
+        add_to(mut parts, "no rule knows it, on a page about people")
     }
     if h.how & HOW_NEAR != 0 && h.phrase == NO_PHRASE {
         add_to(mut parts, "beside another number in its cell")

@@ -29,6 +29,9 @@ pub struct IdColumn {
     /// The words over it; empty where there are none, or where they may say something of somebody.
     head: str
     values: u64
+    /// Why the column was not taken, for `pii_trace`.
+    refused: str = ""
+    sample: str = ""
 }
 
 /// A code in a cell: where it is, its letters and digits, and its form.
@@ -515,6 +518,10 @@ priv fn PiiSheet.second_numbers(s: PiiSheet, x: PiiLexicon, plans: Vec<bool>, mu
     }
 }
 
+priv fn PiiSheet.refused_column(s: PiiSheet, head: Vec<PiiCell>, column: Vec<CellCode>, why: str) -> IdColumn {
+    IdColumn { head: s.head_words(head), values: column.len(), refused: why.clone(), sample: s.t.value(column[0].from.to_u64(), column[0].to.to_u64()) }
+}
+
 /// Finds the people of a table whose heads nobody knows: first names and surnames in columns of their own, by lists of names or by
 /// what the columns look like beside birth dates.
 priv fn PiiPage.people_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
@@ -617,6 +624,9 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
     for all in columns {
         let head = p.sheets[1].head_of_codes(p.sheets[1].cell(all[0].cell.to_u64()), free)
         let asks = p.sheets[1].asks_for_codes(x, head)
+        if p.trace && (asks == 0 || p.sheets[1].are_days(all)) {
+            out.push(s1.refused_column(head, all, if asks == 0 { "head of something else" } else { "days" }))
+        }
         if asks == 0 || p.sheets[1].are_days(all) {
             continue
         }
@@ -660,6 +670,9 @@ pub fn PiiPage.id_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: 
         }
         let n = column.len()
         if beside * 10 < n * 7 || twice * 10 > n * (if dated * 10 >= n * 7 && most * 10 >= n * 9 && column[0].letters + column[0].digits >= 8 { 7 } else { 1 }) || rising * 2 > n || yearly * 10 > n * 8 || most * 10 < n * 6 && mixed * 10 < n * 3 {
+            if p.trace {
+                out.push(s1.refused_column(head, column, if beside * 10 < n * 7 { "beside nobody" } else if rising * 2 > n { "one after the other" } else if yearly * 10 > n * 8 { "numbers of cases" } else if most * 10 < n * 6 && mixed * 10 < n * 3 { "of no one form" } else { "twice the same" }))
+            }
             continue
         }
         // figures alone under a head that says nothing can be numbers of anything
