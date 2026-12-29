@@ -1152,6 +1152,39 @@ def test_files():
     check("a split that is stopped", r.returncode == 4 and b"nothing was written" not in r.stderr and b"complete" in r.stderr, (r.returncode, r.stderr))
 
 
+def test_same_instant():
+    """Another program makes the output, or its directory, between two looks of ours. strace has the first look find nothing, as it would then."""
+    for command in (["split", "in.pdf"], ["images", "in.pdf"]):
+        if not WINDOWS:
+            book(2).write("in.pdf")
+            if not os.path.lexists(WORK / "dead"):
+                os.symlink("nowhere", WORK / "dead")
+            r = run(*command, "-o", "dead")
+            check(f"{command[0]} into a link that leads nowhere", r.returncode == 1 and b"leads nowhere" in r.stderr and not (WORK / "nowhere").exists(), r.stderr)
+    tracer = shutil.which("strace")
+
+    def late(path, look, *args):
+        return subprocess.run([tracer, "-f", "-o", os.devnull, "-P", path, "-e", "trace=newfstatat", "-e", f"inject=newfstatat:error=ENOENT:when={look}", BIN, *args], cwd=WORK, capture_output=True, timeout=60)
+
+    # some systems let nobody look into another process, and the names of system calls are those of 64-bit Linux
+    if not tracer or late("in.pdf", 9, "info", "in.pdf").returncode != 0:
+        print("NOT TRIED: an output that is made in the same instant, which needs strace")
+        return
+    turn = ("rotate", "in.pdf", "--by", "90", "-o", "made.pdf")
+    (WORK / "made.pdf").write_bytes(b"mine")
+    r = late("made.pdf", 1, *turn)
+    check("a file made in the same instant", r.returncode == 1 and b"error[output_exists]: made.pdf exists; --force" in r.stderr and (WORK / "made.pdf").read_bytes() == b"mine", r.stderr)
+    for look in (1, 2):
+        (WORK / "made.pdf").write_bytes(b"mine")
+        r = late("made.pdf", look, *turn, "--force")
+        check(f"and with --force, look {look}", r.returncode == 0 and (WORK / "made.pdf").read_bytes()[:5] == b"%PDF-", r.stderr)
+    for command in ("split", "images"):
+        shutil.rmtree(WORK / "made", ignore_errors=True)
+        (WORK / "made").mkdir()
+        r = late("made", 1, command, "in.pdf", "-o", "made")
+        check(f"a directory made in the same instant, {command}", r.returncode == 0 and (command == "images" or len(os.listdir(WORK / "made")) == 2), r.stderr)
+
+
 def test_stopped_split():
     """A split that is stopped leaves complete parts and nothing else."""
     book(1500).write("stop.pdf")

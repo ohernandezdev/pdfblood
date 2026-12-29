@@ -163,6 +163,16 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
     let exact = false
     let direct = false
     let there = try std.sys.Fs.stat_follow_os(reachable(path))
+    if there is .Err(e) && e.kind is .NotFound {
+        if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(own) {
+            if own.kind is .Symlink {
+                // writing through it could create a file anywhere
+                fail write_error("cannot write $shown: it is a link that leads nowhere")
+            }
+            // another program has made it between the two looks: it counts as one that was there before
+            there = try std.sys.Fs.stat_follow_os(reachable(path))
+        }
+    }
     match there {
         .Ok(found) => {
             if found.kind is .Dir {
@@ -187,10 +197,6 @@ pub fn find_destination(path: std.path.OsPath, replace: bool, inputs: Vec<std.sy
         .Err(e) => {
             if !(e.kind is .NotFound) {
                 fail write_problem(shown, e.kind)
-            }
-            // a link whose target is missing: writing through it could create a file anywhere
-            if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(_) {
-                fail write_error("cannot write $shown: it is a link that leads nowhere")
             }
         }
     }
@@ -236,6 +242,21 @@ pub fn find_part(path: std.path.OsPath, temporary: std.path.OsPath, replace: boo
     d
 }
 
+/// Makes a directory that was not there a moment ago. One that another program has made since is as good.
+pub fn make_directory(path: std.path.OsPath, what: str) -> Option<PdfError> needs { std.sys.Fs } {
+    let made = try std.sys.Fs.create_dir_os(reachable(path))
+    let .Err(e) = made else { return .None }
+    if e.kind is .Exists {
+        if (try std.sys.Fs.stat_follow_os(reachable(path))) is .Ok(s) && s.kind is .Dir {
+            return .None
+        }
+        if (try std.sys.Fs.stat_os(reachable(path))) is .Ok(own) && own.kind is .Symlink {
+            return .Some(write_error("cannot write $what: it is a link that leads nowhere"))
+        }
+    }
+    .Some(write_problem(what, e.kind))
+}
+
 /// `name` in the directory of `path`.
 pub fn beside(path: std.path.OsPath, name: str) -> std.path.OsPath {
     match path.parent() {
@@ -248,6 +269,10 @@ pub fn beside(path: std.path.OsPath, name: str) -> std.path.OsPath {
 priv fn real_path(path: std.path.OsPath, shown: str) -> std.path.OsPath needs { std.sys.Fs } fails { PdfError } {
     let own = try std.sys.Fs.stat_os(reachable(path))
     if own is .Ok(s) && !(s.kind is .Symlink) {
+        return path.clone()
+    }
+    // somebody has removed it since the look before this one
+    if own is .Err(e) && e.kind is .NotFound {
         return path.clone()
     }
     if (try path.to_str()) is .Ok(name) {
