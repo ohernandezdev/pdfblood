@@ -4,10 +4,9 @@ From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --di
 and open http://127.0.0.1:8000/. Serve .mjs as JavaScript and .wasm as
 application/wasm. No build step or custom response headers are needed.
 
-Engine files come from pdfblood-0.3 at 1f7135cf6a9ed08f1f2c42ca56665c55791caa9f.
-Run scripts/wasm.sh there with the pinned Blood compiler and wasm-ld.
-Copy npm/wasm/{browser.mjs,core.mjs,pdfblood.wasm}, LICENSE and THIRD_PARTY.md
-into engine/. Keep these five files together.
+The engine is the browser export of pdfblood/wasm from pdfblood@0.3.0.
+From the npm tarball copy wasm/{browser.mjs,core.mjs,pdfblood.wasm},
+LICENSE and THIRD_PARTY.md into engine/. Keep these five files together.
 
 To check the reader, start with an empty browser cache and watch Network.
 No worker, sample or engine should load until a PDF is selected or dropped,
@@ -17,7 +16,7 @@ Expect a readable error for the non-PDF and local results for both PDFs.
 
 The browser demo limits the input to 64 MiB and the engine to 256 MiB.
 Results stay in the page as text. The command examples use the native
-pdfblood 0.2.2 executable. The sample print order is the same PDF used
+pdfblood 0.3.0 executable. The sample print order is the same PDF used
 for the Read, Tables, Links and Pictures examples.
 
 The canonical and social URLs use https://ohernandezdev.github.io/pdfblood/.

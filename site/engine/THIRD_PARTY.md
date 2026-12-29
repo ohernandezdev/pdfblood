@@ -280,7 +280,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-## WHATWG: named character references and single-byte encodings (HTML and Encoding standards)
+## WHATWG: named character references and character encodings (HTML and Encoding standards)
 
 ```text
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
