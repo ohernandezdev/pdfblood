@@ -2,23 +2,25 @@
 
 # pdfblood
 
+**[Try it in your browser](https://ohernandezdev.github.io/pdfblood/)**: your file never leaves the page.
+
 [![npm version](https://img.shields.io/npm/v/pdfblood?style=for-the-badge&labelColor=1a1a1a&color=8a0303&logo=npm&logoColor=white)](https://www.npmjs.com/package/pdfblood)
 [![Written in Blood](https://img.shields.io/badge/written_in-Blood-8a0303?style=for-the-badge&labelColor=1a1a1a&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2U1MzgzYiI%2BPHBhdGggZD0iTTEyIDEuNVM0LjUgMTAgNC41IDE1LjJhNy41IDcuNSAwIDAgMCAxNSAwQzE5LjUwMCAxMCAxMiAxLjUwMCAxMiAxLjUwMHoiLz48L3N2Zz4%3D)](https://github.com/anomalyco/blood)
 [![830 pages a second to Markdown](https://img.shields.io/badge/speed-830_pages%2Fs-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md)
-[![One 7.7 MB binary](https://img.shields.io/badge/binary-7.7_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
+[![One 7.8 MB binary](https://img.shields.io/badge/binary-7.8_MB-c1121f?style=for-the-badge&labelColor=1a1a1a)](docs/benchmark.md#speed-memory-and-size)
 [![Linux, macOS and Windows](https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-444?style=for-the-badge&labelColor=1a1a1a)](#limits)
 [![Agent skill](https://img.shields.io/badge/AI_agents-skill_included-444?style=for-the-badge&labelColor=1a1a1a)](skills/pdfblood/SKILL.md)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-444?style=for-the-badge&labelColor=1a1a1a)](LICENSE)
 
-**Read, edit and fill PDFs: one small program instead of several packages.**
+**Read, edit and make PDFs: one small program instead of several packages.**
 
-Tables and clean Markdown come out of a PDF. Merged, split, turned and filled PDFs come out too. For people, pipelines and
-AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
+Tables and clean Markdown come out of a PDF. HTML goes in, and a PDF comes out, without a browser. Merge, split, turn and fill them too.
+For people, pipelines and AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code, MIT.
 
 <!-- numbers: top -->
 - **Better.** Every table is exact on 59 % of the business pages; the next tool measured gets 41 %.
 - **Faster.** 364 pages to Markdown in 0.44 s, 22 times as fast as the next one. Merges, splits and turns pages 2 to 5 times as fast.
-- **Lighter.** One binary of 7.7 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
+- **Lighter.** One binary of 7.8 MB: no Python, no Java, no models. That Markdown takes 19 MB of memory; the next lightest takes 192 MB.
 <!-- end -->
 
 ## Install
@@ -27,7 +29,7 @@ AI agents. Written in [Blood](https://github.com/anomalyco/blood), our own code,
 
 ```
 Install pdfblood and use it whenever you work with PDFs: to read them, get tables or pictures
-out, merge, split, turn or reorder pages, and fill forms.
+out, merge, split, turn or reorder pages, fill forms, and make PDFs from HTML.
 1. Install it with the first of these that this computer has:
    npm:             npm install -g pdfblood
    pip:             pip install pdfblood
@@ -103,6 +105,79 @@ $ pdfblood links attention-paper.pdf --pages 10 | grep arXiv
 10	link	web	http://arxiv.org/abs/1601.06733	arXiv:1601.06733
 ```
 
+## HTML to PDF
+
+An invoice, a report or a letter from a page of HTML and CSS. No browser, nothing to keep running, nothing from the network: one command for one file.
+
+```console
+$ pdfblood from-html invoice.html -o invoice.pdf
+invoice.pdf: 1 page, 9319 bytes
+```
+
+<img src="https://raw.githubusercontent.com/ohernandezdev/pdfblood/main/docs/invoice.png" alt="The PDF that comes out: an invoice on A5 with a red heading, a table with a red head and four rows, and the page number at the foot" width="380">
+
+<details>
+<summary>The page</summary>
+
+```html
+<!doctype html>
+<html lang="en">
+<title>Invoice 2026-017</title>
+<style>
+  @page { size: A5; margin: 16mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #777 } }
+  body { font: 10pt/1.5 sans-serif; color: #222 }
+  header { display: flex; justify-content: space-between; border-bottom: 3px solid #a00; margin-bottom: 8mm }
+  h1 { font-size: 20pt; margin: 0; color: #a00 }
+  table { width: 100%; border-collapse: collapse }
+  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #ddd }
+  th { background: #a00; color: white } :is(th, td):first-child { text-align: left }
+  .total { font-weight: bold; font-size: 12pt }
+</style>
+<header><h1>Invoice 2026-017</h1><p>Harbour Joinery<br>12 Quay Street, Bergen</header>
+<p>For: Nora Lind, 29 December 2026
+<table>
+  <tr><th>Item<th>Quantity<th>Price<th>Amount
+  <tr><td>Oak shelf, 120 cm<td>2<td>129.50<td>259.00
+  <tr><td>Brackets, black steel<td>4<td>12.00<td>48.00
+  <tr><td>Fitting, by the hour<td>3<td>65.00<td>195.00
+  <tr class="total"><td>Total<td><td><td>502.00
+</table>
+```
+
+</details>
+
+And the table is whole when the PDF is read again:
+
+```console
+$ pdfblood markdown invoice.pdf
+# Invoice 2026-017
+
+Harbour Joinery
+
+12 Quay Street, Bergen
+
+For: Nora Lind, 29 December 2026
+
+| Item | Quantity | Price | Amount |
+| --- | --- | --- | --- |
+| Oak shelf, 120 cm | 2 | 129.50 | 259.00 |
+| Brackets, black steel | 4 | 12.00 | 48.00 |
+| Fitting, by the hour | 3 | 65.00 | 195.00 |
+| Total |  |  | 502.00 |
+
+Page 1 of 1
+```
+
+- **CSS for print:** `@page` with page numbers, table heads that come again on each page, flex, grid, columns, your own fonts, SVG, PNG, JPEG, WebP.
+- **Quick, start included:** that invoice in 8 ms (Chromium 69, WeasyPrint 280). A ledger of 9,000 rows, 265 pages, in 0.12 s and 64 MB of memory
+  (Chromium 3.5 s and 1.9 GB, WeasyPrint 18 s and 965 MB). [How it was measured](docs/benchmark.md)
+- **For screen readers:** `--pdf-ua` writes headings, lists, tables and the words of pictures into the file, and passes veraPDF's check for PDF/UA-1. A page that
+  lacks a title, a language or an `alt` is refused, and told what is missing. We have not tried it with a screen reader.
+- **What it cannot do is said**, with exit status 6 when something is missing from the PDF.
+
+What it does not do: scripts in the page do not run, so render React or a chart to HTML first. Rows of tables and headings are kept whole, where browsers cut them; CSS changes
+that. Devanagari, Khmer and other scripts that need more than their letters in a row are not shaped yet. [What is supported](docs/reference.md#from-html)
+
 ## Edit
 
 | `pdfblood` ... | What it makes |
@@ -163,7 +238,27 @@ print(len(table), "rows, the first company is", table[1][3])
 37 rows, the first company is Maxim Integrated Product
 ```
 
-`merge`, `split`, `fill_form` and `extract_images` are there too: [Python](docs/python.md).
+`merge`, `split`, `fill_form`, `extract_images` and `from_html` are there too: [Python](docs/python.md).
+
+**From TypeScript and JavaScript**, after `npm install pdfblood`: Node.js, Bun and Deno
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('warn-report.pdf')
+let words = 0
+for await (const page of pdf) {
+  words += (await page.extractWords()).length
+}
+console.log(pdf.pageCount, 'pages,', words, 'words')
+```
+
+```text
+16 pages, 7240 words
+```
+
+With types, and `merge`, `fillForm`, `fromHtml` and the rest: [Node.js](docs/node.md). In browsers and Cloudflare Workers the same import runs as WebAssembly, 2.8 MB with
+gzip, bytes in and bytes out: [how](docs/node.md#in-browsers-and-on-the-edge).
 
 The files of all examples are public: `python3 benchmark/files.py` downloads them, and a test compares every output on this
 page with what the program prints.
@@ -200,13 +295,13 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 <!-- numbers: speed -->
 | | | 364 pages | Peak memory | On disk |
 |---|---|---|---|---|
-| Plain text | pdfblood | **0.25 s** | **16 MB** | **7.7 MB** |
+| Plain text | pdfblood | **0.25 s** | **16 MB** | **7.8 MB** |
 |  | PyMuPDF | 0.61 s | 64 MB | 257 MB |
 |  | pdftotext | 0.78 s | 22 MB | part of Poppler |
 |  | pdfplumber | 13 s | 124 MB | 56 MB |
-| Tables | pdfblood | **0.31 s** | **17 MB** | **7.7 MB** |
+| Tables | pdfblood | **0.31 s** | **17 MB** | **7.8 MB** |
 |  | pdfplumber | 14 s | 140 MB | 56 MB |
-| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.7 MB** |
+| Markdown with tables | pdfblood | **0.44 s** | **19 MB** | **7.8 MB** |
 |  | opendataloader | 9.6 s | 1298 MB | 25 MB and Java |
 |  | MarkItDown | 15 s | 192 MB | 192 MB |
 |  | PyMuPDF4LLM | 51 s | 431 MB | 257 MB |
@@ -243,6 +338,8 @@ pdfimages) the start is counted; for the tools in Python, Java and JavaScript it
 
 - No OCR: it names the pages that need it.
 - It does not change the text or the pictures on a page.
+- HTML to PDF: no scripts, no pages from the web, no filters; see [above](#html-to-pdf).
+- In browsers and Workers it works in your thread. 100 MB of memory hold files of some 14 MB, and the first request of a Worker takes longer than the 10 ms of the free plan.
 - New files are not encrypted. Files over 1 GiB are not taken.
 - Forms: no XFA, and scripts are not run.
 - Linux (x86-64, arm64), macOS 15 or later on Apple silicon, Windows 10 or later (x86-64, tested on 11).

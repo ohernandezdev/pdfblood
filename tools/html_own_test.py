@@ -82,6 +82,22 @@ ENCODINGS = [
 ]
 
 
+# pages that do not name their encoding: a sentence or two of each language
+LATIN = ("cp1252", "cp1250", "iso8859-2", "cp1254")
+UNNAMED = [
+    ("cp1252", "Die Straße führt über die Brücke zum Schloß. „Übermorgen“, sagte er, „können wir früh aufbrechen – für zwölf Euro.“"),
+    ("cp1252", "« Où est l’œuvre ? » demanda-t-elle. À l’été, l’élève préféré créa une idée réelle ; ça coûte 5 € déjà."),
+    ("cp1252", "¿Qué pasó ayer? ¡Ánimo! El niño español comió piñones en la montaña. «¿Cómo está usted?»"),
+    ("cp1252", "Þetta er líka þörf á síðu með æði. Människor är födda fria. Hän söi pöydässä äänettömästi. Ações às nações."),
+    ("cp1250", "Wszyscy ludzie rodzą się wolni i równi pod względem swej godności i swych praw. Żółte jabłka leżą na stole późną jesienią."),
+    ("iso8859-2", "Wszyscy ludzie rodzą się wolni i równi pod względem swej godności i swych praw. Żółte jabłka leżą na stole późną jesienią."),
+    ("cp1254", "Bütün insanlar hür, haysiyet ve haklar bakımından eşit doğarlar. Düğün günü çığlık şöyle duyuldu: ağaç, güneş, öğretmen."),
+    ("cp932", "朝の港。船は静かに港を出た。"), ("cp932", "カタカナのテスト"), ("euc-jp", "朝の港。船は静かに港を出た。"), ("gbk", "早晨的港口。船静静地离开了港口。"), ("gbk", "发票"),
+    ("big5", "早晨的港口。船靜靜地離開了港口。人人生而自由，在尊嚴和權利上一律平等。"), ("cp949", "아침 항구. 배가 조용히 떠났다."),
+    ("cp1251", "Судно тихо вышло из порта."), ("koi8-r", "Судно тихо вышло из порта."), ("cp1253", "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι."), ("cp874", "มนุษย์ทั้งหลายเกิดมามีอิสระ"),
+]
+
+
 def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
 
@@ -375,6 +391,13 @@ def main():
         check("bytes that do not show", done.returncode == 0 and "one character" in done.stderr.decode(), done.stderr.decode())
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p>caf\xe9")
         check("no encoding named", done.returncode == 0 and "windows-1252" in done.stderr.decode() and "café" in run(args.binary, "text", folder / "o.pdf").stdout.decode(), done.stderr.decode())
+        # most likely another encoding: said as a loss, but not for languages with Latin letters
+        for codec, text in UNNAMED:
+            foreign = codec not in LATIN
+            for body in (text, "<p>Some words in English that stand before it, as on many pages.</p>" + text):
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>x</title><p>" + body.encode(codec))
+                said = done.stderr.decode()
+                check(f"no encoding named, {codec}: {text[:20]}", done.returncode == (6 if foreign else 0) and "windows-1252" in said and ("may be wrong" in said and "charset=shift_jis" in said) == foreign, (done.returncode, said))
         # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
         wide = []
         for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):

@@ -3,7 +3,7 @@
 An example is a ```console block: lines that start with `$ ` are run in a shell, in a directory with the public
 files of benchmark/files.txt, and the lines under them are what must come out, messages included, as a terminal shows
 them. `[...]` stands for lines left out. A ```python block is run too, and the ```text block after it is what it prints.
-An ```html block is the page that the example after it prints; how many bytes that takes depends on the fonts of the computer.
+An ```html block is the page that the example beside it prints; how many bytes that takes depends on the fonts of the computer.
 A ```ts block and what it prints have to stand in docs/node.md as well, whose examples are run by npm/tests/docs.mjs.
 
   readme_test.py [--binary ./pdfblood]
@@ -65,9 +65,11 @@ def main() -> None:
             if run.returncode != 0 or not matches(shown, printed):
                 wrong.append(f"$ {command if shell else command[-1]}\nstatus {run.returncode}, prints:\n{printed[:2000]}")
 
-        pages = re.findall(r"^```html\n(.*?)^```\n\n```console\n\$ pdfblood from-html (\S+)", text, flags=re.S | re.M)
-        assert len(pages) == text.count("```html\n"), "a page that no example prints"
-        for page, name in pages:
+        # the first page belongs to the first command that makes a PDF, and so on
+        pages = re.findall(r"^```html\n(.*?)^```$", text, flags=re.S | re.M)
+        names = re.findall(r"^\$ pdfblood from-html (\S+)", text, flags=re.M)
+        assert len(pages) == len(names), "a page that no example prints, or a command without its page"
+        for page, name in zip(pages, names):
             (home / "files" / name).write_text(page)
         node = (ROOT / "docs" / "node.md").read_text()
         for example in re.findall(r"^```ts\n.*?^```\n\n```text\n.*?^```$", text, flags=re.S | re.M):

@@ -8,6 +8,9 @@
 # Then scripts/package.sh on Linux takes the program, with the file beside it that names the commit:
 #   PDFBLOOD_DARWIN_ARM64=.../pdfblood-darwin-arm64 scripts/package.sh
 #
+# The npm package holds the WebAssembly module too, which Apple's clang cannot link: PDFBLOOD_WASM names the build/pdfblood.wasm that
+# scripts/wasm.sh made of the same commit on Linux.
+#
 # Needs the pinned Blood (PDFBLOOD_BLOOD_HOME names its folder) and the Xcode command line tools, which bring Python 3.9.
 set -euo pipefail
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "this is for a Mac with Apple silicon" >&2; exit 1; }
@@ -18,9 +21,11 @@ source scripts/env.sh
 commit=$(git rev-parse HEAD)
 [ -z "$(git status --porcelain)" ] || { echo "there are changes that are not in a commit" >&2; exit 1; }
 version=$(python3 -I scripts/package_files.py versions)
+[ -f "${PDFBLOOD_WASM:-}" ] || { echo "PDFBLOOD_WASM has to name the module that scripts/wasm.sh makes on Linux" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p build "$work/native/darwin-arm64"
+mkdir -p build "$work/native/darwin-arm64" "$work/native/wasm"
+cp "$PDFBLOOD_WASM" "$work/native/wasm/pdfblood.wasm"
 # for any Apple processor, and for macOS 15 on whatever macOS it is built
 BLOOD_CPU=generic MACOSX_DEPLOYMENT_TARGET=15.0 blood build -o build/pdfblood-darwin-arm64
 echo "$commit" > build/pdfblood-darwin-arm64.commit
