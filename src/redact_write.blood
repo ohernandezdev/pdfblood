@@ -92,7 +92,7 @@ pub struct Redactor {
     searches: u64 = 0
     /// Finds of a list in whose boxes no letter was, in this pass.
     empty_finds: u64 = 0
-    nothing_in: Vec<u32> = []
+    nothing_in: Vec<u64> = []
     last_lines: LineRuns = LineRuns {}
     /// What the tags say of the letters, what letters look like, and other readings of the last scene.
     tags: TagTexts = TagTexts {}
@@ -478,9 +478,8 @@ priv fn tiles_of(back: Matrix, g: PageGeometry, cell: Box4, wide: f64, high: f64
 /// The areas of a page as they lie on the first cell of a pattern; none when it is drawn more than some times, for then what
 /// is in it stands beside the area as well. `place` leads from the pattern to the page.
 @inline(never)
-priv fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, s: Scene) -> Option<Vec<Box4>> {
+pub fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, g: PageGeometry, areas: Vec<Box4>) -> Option<Vec<Box4>> {
     let out: Vec<Box4> = []
-    let g = s.page.geometry
     let .Some(back) = place.inverse() else { return .Some(out) }
     let sides = doc.get(object, "BBox")
     let .Some(cell) = rectangle(mut doc, sides) else { return .None }
@@ -495,7 +494,7 @@ priv fn areas_in_cell(mut doc: Document, object: u32, place: Matrix, s: Scene) -
     if (all.1 - all.0 + 1.0) * (all.3 - all.2 + 1.0) > MOST_TILES {
         return .None
     }
-    for a in s.plan.areas {
+    for a in areas {
         let c = tiles_of(back, g, cell, wide, high, a)
         let i = c.0
         while i <= c.1 {
@@ -532,7 +531,7 @@ pub fn Redactor.pattern_name(mut r: Redactor, mut doc: Document, mut store: Font
         if !tiling {
             let shading = doc.get(object, "Shading")
             drawn = shading_draws(mut doc, shading)
-        } else if areas_in_cell(mut doc, object, place, s) is .Some(list) {
+        } else if areas_in_cell(mut doc, object, place, s.page.geometry, s.plan.areas) is .Some(list) {
             areas = list
         } else {
             drawn = true
@@ -664,12 +663,20 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
     // a mask lies where it was chosen
     let key: u64 = dict.to_u64()
     if doc.objs.kind(doc.get(dict, "SMask")) == .Dict {
-        for v in [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f] {
-            key = (key ^ (std.f64.round(v * 1000.0) + 4000000000.0).to_i64().to_u64()).wrapping_mul(0x100000001b3)
+        // what goes from it depends on that place, on the page and on what goes there, and on the resources that it may borrow
+        let g = scene.page.geometry
+        let parts: Vec<u8> = []
+        put_ref(mut parts, dict)
+        put_ref(mut parts, resources)
+        for v in [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f, g.width, g.height, g.x_shift, g.y_shift] {
+            put_number(mut parts, fine(v))
         }
         for a in scene.plan.areas {
-            key = (key ^ (std.f64.round(a.x0 * 100.0 + a.y0 * 7.0) + 4000000000.0).to_i64().to_u64()).wrapping_mul(0x100000001b3)
+            for v in [a.x0, a.y0, a.x1, a.y1] {
+                put_number(mut parts, fine(v))
+            }
         }
+        key = std.hash.xxh64(parts.view_of(), 8) | 0x8000000000000000
     }
     if !r.states.contains(key) {
         let value: Vec<u8> = []
@@ -728,7 +735,8 @@ pub fn Redactor.state_name(mut r: Redactor, mut doc: Document, mut store: FontSt
 
 /// The group of a mask. It is read where it lies on the page, so that the same goes from it as from the page.
 priv fn Redactor.mask_group(mut r: Redactor, mut doc: Document, mut store: FontStore, group: u32, resources: u32, ctm: Matrix, scene: Scene) -> u32 {
-    if r.clean_masks.lookup(group) is .Some(known) {
+    // "clean" says that nothing goes from it on a page without areas: with them it is looked at where it lies
+    if scene.plan.areas.len() == 0 && r.clean_masks.lookup(group) is .Some(known) {
         return known
     }
     let body: Vec<u8> = []
@@ -1003,7 +1011,8 @@ priv fn content_of(mut doc: Document, h: u32, mut page: PageContent) -> Vec<u8> 
 
 /// A form as one drawing of it leaves it. 0 when nothing of it is left.
 pub fn Redactor.form(mut r: Redactor, mut doc: Document, mut store: FontStore, mut s: Scene, visit: u32, entry: u32, object: u32, ctm: Matrix) -> u32 {
-    let clean = s.plan.is_empty()
+    // what the tags of this page say of its marks holds for this page
+    let clean = s.plan.is_empty() && s.told.len() == 0
     if clean && r.forms.lookup(object) is .Some(known) {
         return known
     }
@@ -1111,7 +1120,9 @@ pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: 
     if r.dry {
         r.note_hidden(mut doc, s, place != 0)
     }
-    if !r.dry && turn < r.nothing_in.len() && r.nothing_in[turn] == s.page.chars.len().to_u32() + 1 {
+    // told apart by what they say, not by their turn alone
+    let own = std.hash.xxh64(s.page.text.view_of(), place.to_u64()) | 1
+    if !r.dry && turn < r.nothing_in.len() && r.nothing_in[turn] == own {
         return Vec.filled(s.page.chars.len(), 0u32)
     }
     let lines = line_runs(s.page.chars.view_of())
@@ -1145,8 +1156,8 @@ pub fn Redactor.search(mut r: Redactor, mut s: Scene, mut doc: Document, store: 
         for v in out {
             any = any || v != 0
         }
-        // how many letters it has, from 1, or 0 when something was found
-        r.nothing_in.push(if any { 0 } else { s.page.chars.len().to_u32() + 1 })
+        // what it says, as a number, or 0 when something was found
+        r.nothing_in.push(if any { 0 } else { own })
         r.last_lines = move lines
     }
     for v in out {

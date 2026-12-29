@@ -358,7 +358,43 @@ def hunt(name, file, texts):
 def redact(name, source, out, *args, status=0):
     r = run("redact", source, "-o", out, "--force", *args)
     check(f"{name}: status", r.returncode == status, (r.returncode, r.stderr[-300:]))
+    if r.returncode in (0, 6) and (WORK / out).exists():
+        wrong = odd_operators((WORK / out).read_bytes())
+        check(f"{name}: operators", not wrong, wrong[:3])
     return r
+
+
+# how many numbers stand before an operator: some readers give up a page at one that has too few
+NUMBERS = {"cm": 6, "re": 4, "m": 2, "l": 2, "c": 6, "v": 4, "y": 4, "w": 1, "g": 1, "G": 1, "rg": 3, "RG": 3, "k": 4, "K": 4, "Td": 2, "TD": 2, "Tm": 6, "Tc": 1, "Tw": 1, "Tz": 1, "TL": 1, "Ts": 1, "Tr": 1, "h": 0, "f": 0, "S": 0, "n": 0, "W": 0, "q": 0, "Q": 0, "BT": 0, "ET": 0, "EMC": 0}
+
+
+def odd_operators(data):
+    """Operators of the content that have not the numbers they need, and levels that are not closed."""
+    wrong = []
+    for _, v in objects(Pdf(data)):
+        if not hasattr(v, "data") or v.get("Subtype") not in (None, "Form") or "Length1" in v or "FunctionType" in v or v.get("Type") in ("ObjStm", "XRef", "Metadata", "CMap"):
+            continue
+        d = v.data()
+        if not re.search(rb"(^|\s)(q|BT|re|Do|cm)\s", d) or b"begincmap" in d:
+            continue
+        have, levels, texts = 0, 0, 0
+        for t in re.finditer(rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\)|<<.*?>>|<[0-9a-fA-F\s]*>|\[[^\]]*\]|/[^\s/<>\[\]()]*|[-+.\d]+|[A-Za-z'\"*]+[01*]?", d, re.S):
+            t = t[0].decode("latin1")
+            if re.fullmatch(r"[-+]?\d*\.?\d*", t):
+                have += 1
+            elif t[0] in "(</[":
+                continue
+            else:
+                if NUMBERS.get(t, have) != have:
+                    wrong.append((t, have, d[:60]))
+                levels += (t == "q") - (t == "Q")
+                texts += (t == "BT") - (t == "ET")
+                if levels < 0 or texts not in (0, 1):
+                    wrong.append((t, "level", d[:60]))
+                have = 0
+        if levels or texts:
+            wrong.append(("end", levels, texts))
+    return wrong
 
 
 def test_places():
@@ -626,6 +662,36 @@ def test_wrong_type():
     """A value that stands behind --types by mistake is not said again."""
     r = run("redact", "x.pdf", "--types", f"ssn,{A[1]}", "-o", "y.pdf")
     check("wrong type", r.returncode == 2 and A[1].encode() not in r.stderr and b"number 2" in r.stderr, (r.returncode, r.stderr))
+
+
+def test_moved_picture():
+    """A small picture behind a name moves along with the line, and what is drawn after it stays where it was."""
+    a = 72 + helvetica(f"Seen {A[0]} ", 12)
+    m = page_doc(f"BT /H 12 Tf 72 700 Td (Seen {A[0]}) Tj ET q 9 0 0 9 {a:.3f} 700 cm /Im Do Q BT /H 12 Tf 72 660 Td (The next line) Tj ET", resources="/XObject<</Im {im}>>")
+    m.add("im", "<</Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray>>", b"\x80").write("icon.pdf")
+    redact("moved picture", "icon.pdf", "icon.out.pdf", "--text", A[0])
+    check("moved picture: the rest", b"the next line" in bytes_of("icon.out.pdf"), bytes_of("icon.out.pdf")[:600])
+
+
+def test_shared_mask():
+    """A mask that one page only chooses, and another shows under an area; and two pages with areas of the same corner."""
+    im = bytes(range(1, 241))
+    for areas in ((None, "60,80,420,130"), ("60,80,70,84", "60,80,420,130"), ("60,80,420,130", None)):
+        m = Maker().add("root", "<</Type/Catalog/Pages {tree}>>").add("tree", "<</Type/Pages/Count 2/Kids[{p1}{p2}]>>").add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for k in (1, 2):
+            m.add(f"p{k}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{k}}}/Resources<</ExtGState<</G {{g}}>>/Font<</H {{helv}}>>>>>>")
+        m.add("c1", "<<>>", b"/G gs BT /H 12 Tf 72 300 Td (first) Tj ET").add("c2", "<<>>", b"/G gs 0 g 0 0 612 792 re f")
+        m.add("g", "<</Type/ExtGState/SMask<</S/Luminosity/G {group}>>>>")
+        m.add("group", "<</Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im {im}>>/Font<</H {helv}>>>>>>", b"1 g BT /H 12 Tf 72 700 Td (Shown by the mask) Tj ET 72 690 m 80 720 100 660 200 700 c S q 612 0 0 792 0 0 cm /Im Do Q")
+        m.add("im", "<</Type/XObject/Subtype/Image/Width 12/Height 20/BitsPerComponent 8/ColorSpace/DeviceGray>>", im).write("masks.pdf")
+        redact("shared mask", "masks.pdf", "masks.out.pdf", *[x for k, a in enumerate(areas) if a for x in ("--area", f"{k + 1}:{a}")])
+        pdf = Pdf((WORK / "masks.out.pdf").read_bytes())
+        for k in (0, 1):
+            group = pdf.get(pdf.pages[k], "Resources", "ExtGState")
+            group = pdf.get(pdf[list(group.values())[0]], "SMask", "G")
+            drawn = group.data()
+            large = areas[k] == "60,80,420,130"
+            check(f"shared mask {areas}, page {k + 1}", (b"Shown" in drawn) != large and (b" c\n" in drawn) != large, drawn[:300])
 
 
 def test_running_text():

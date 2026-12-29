@@ -164,6 +164,8 @@ pub struct PageContent {
     /// With `Document.says`: the marks that say what their letters read, in the order in which they open, and the code of
     /// each character in its font.
     saids: Vec<SaidMark> = []
+    /// Groups of masks and drawn patterns that it chooses.
+    asides: Vec<AsideUse> = []
     cids: Vec<u32> = []
     /// For each character which string it was shown with, counted.
     shows: Vec<u32> = []
@@ -176,6 +178,16 @@ pub struct PageContent {
 
 /// Marked content with more text than this is not kept: a page has some kilobytes of it at most.
 const MOST_SPOKEN: u64 = 16_777_216
+
+/// A mask or a pattern that some content chooses, kept with `Document.says`: the stream, the resources for one that has none, and
+/// the matrix from which its own counts.
+@derive(Copy)
+pub struct AsideUse {
+    object: u32
+    resources: u32
+    matrix: Matrix
+    pattern: bool
+}
 
 /// Marked content that says what is in it: by itself, or through the tags, which know it by a number.
 pub struct SaidMark {
@@ -381,6 +393,8 @@ pub struct Frame {
     off_marks: u64
     off_forms: u64
     visit: u32 = 0
+    /// The matrix with which it begins: its patterns lie on that.
+    base: Matrix
 }
 
 pub struct Interpreter {
@@ -408,6 +422,7 @@ pub struct Interpreter {
     /// `Document.says`, the form at hand, and the marks that say something and are open: how many were open then, and which
     /// of `PageContent.saids`.
     says: bool = false
+    base: Matrix = Matrix.identity()
     form: u32 = 0
     shown: u32 = 0
     said_open: Vec<(u64, u64)> = []
@@ -948,6 +963,36 @@ pub fn PageContent.wash(mut page: PageContent, area: Box4) {
         page.washes.push(area)
     } else {
         page.washes[n - 1] = union_of(page.washes[n - 1], area)
+    }
+}
+
+/// Notes a mask or pattern, unless it was among the last ones.
+priv fn PageContent.note_aside(mut page: PageContent, one: AsideUse) {
+    let n = page.asides.len()
+    for k in (if n > 16 { n - 16 } else { 0 })..n {
+        let a = page.asides[k]
+        let m = a.matrix
+        let w = one.matrix
+        if a.object == one.object && a.pattern == one.pattern && a.resources == one.resources && m.a == w.a && m.b == w.b && m.c == w.c && m.d == w.d && m.e == w.e && m.f == w.f {
+            return
+        }
+    }
+    page.asides.push(one)
+}
+
+/// Notes the pattern whose name is on the stack, when it is a drawing.
+priv fn Interpreter.note_pattern(mut it: Interpreter, mut doc: Document, resources: u32, mut page: PageContent) {
+    let n = it.operands.len()
+    if !it.says || n == 0 || it.operands[n - 1].kind != OPERAND_NAME {
+        return
+    }
+    let name = it.operands[n - 1]
+    let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
+    let broken = doc.broken_hits
+    let object = doc.resolve(it.resource(mut doc, resources, "Pattern", bytes.view_of()))
+    doc.broken_hits = broken
+    if doc.objs.kind(object) == .Stream {
+        page.note_aside(AsideUse { object, resources, matrix: it.base, pattern: true })
     }
 }
 
@@ -1760,7 +1805,7 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
         it.clip_to_box(mut doc, object)
         it.visits.push(Visit { parent: it.visit, op: it.op, form: object, resources: inner })
     }
-    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit })
+    frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit, base: it.state.ctm })
     let layer = doc.objs.lookup(object, "OC")
     if layer != 0 && !doc.shows(layer) {
         it.off_forms += 1
@@ -1818,7 +1863,7 @@ pub fn read_page_with(mut doc: Document, mut store: FontStore, info: PageRef, tr
         it.streams.push(move main)
         it.checked.push(it.as_written)
         let frames: Vec<Frame> = []
-        frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, states: 0, operands: 0, form: 0, marks: 0, off_marks: 0, off_forms: 0 })
+        frames.push(Frame { data: 0, pos: 0, resources: info.resources, saved: it.state, base: it.state.ctm, states: 0, operands: 0, form: 0, marks: 0, off_marks: 0, off_forms: 0 })
         it.run(mut doc, mut store, mut frames, mut active, mut page)
         // every text object is closed, unless the content was cut short
         if it.garbled || (it.in_text && !it.stop) {
@@ -1910,6 +1955,7 @@ pub fn Interpreter.run(mut it: Interpreter, mut doc: Document, mut store: FontSt
         it.as_written = it.checked[index]
         it.visit = frames[top].visit
         it.form = frames[top].form
+        it.base = frames[top].base
         let pos = it.execute(data.view_of(), frames[top].pos, frames[top].operands, frames[top].states, mut doc, mut store, frames[top].resources, mut page)
         let finished = pos.1 || pos.0 >= data.len()
         std.mem.replace(mut it.streams[index], move data)
@@ -2432,6 +2478,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
                 it.set_colour(stroke, kind)
+                it.note_pattern(mut doc, resources, mut page)
                 it.clear_stack(floor)
             } else if c == 'g' && second == 's' {
                 if have >= 1 {
@@ -2439,7 +2486,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                     if name.kind == OPERAND_NAME {
                         let bytes = it.bytes.view_of()[name.at.to_u64()..name.at.to_u64() + name.len.to_u64()].to_vec()
                         let broken = doc.broken_hits
-                        it.graphics_state(mut doc, resources, bytes.view_of())
+                        it.graphics_state(mut doc, resources, bytes.view_of(), mut page)
                         doc.broken_hits = broken
                         if rules.has(RULE_STATE_FONT) {
                             it.state_font(mut doc, mut store, resources, bytes.view_of(), mut page)
@@ -2467,6 +2514,7 @@ priv fn Interpreter.execute(mut it: Interpreter, d: [u8], from: u64, floor: u64,
                 let stroke = c == 'S'
                 let kind = if stroke { it.state.stroke_space } else { it.state.fill_space }
                 it.set_colour(stroke, kind)
+                it.note_pattern(mut doc, resources, mut page)
                 it.clear_stack(floor)
             } else if c == 'B' && (second == 'M' || second == 'D') && third == 'C' {
                 if second == 'D' && have >= 1 {
@@ -2623,11 +2671,17 @@ pub fn Interpreter.is_off(it: Interpreter) -> bool {
 }
 
 /// The opacity entries of an `/ExtGState`.
-priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8]) {
+priv fn Interpreter.graphics_state(mut it: Interpreter, mut doc: Document, resources: u32, name: [u8], mut page: PageContent) {
     let entry = it.resource(mut doc, resources, "ExtGState", name)
     let dict = doc.resolve(entry)
     if doc.get_number(dict, "LW") is .Some(width) {
         it.state.line_width = std.f64.abs(width)
+    }
+    if it.says {
+        let group = doc.get(doc.get(dict, "SMask"), "G")
+        if doc.objs.kind(group) == .Stream {
+            page.note_aside(AsideUse { object: group, resources, matrix: it.state.ctm, pattern: false })
+        }
     }
     let blend = doc.get(dict, "BM")
     if doc.objs.kind(blend) == .Array {
