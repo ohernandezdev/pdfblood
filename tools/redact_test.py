@@ -889,16 +889,16 @@ def test_drawn_letters():
             r = redact(f"drawn letters: {case}", "drawn.pdf", "drawn.out.pdf", "--text", A[0], *args)
             data = bytes_of("drawn.out.pdf")
             # by the second corner of each, whose height tells the letter
-            corner = lambda d: b" ".join(b"%g" % round(float(v), 2) for v in d.split()[3 if not between.strip() == "S" else 6:][:2])
-            found = [d.split()[3:5] for d in drawn]
-            left = [i for i, d in enumerate(found) if b"%s %s" % (d[0].rstrip("0").rstrip(".").encode(), d[1].rstrip("0").rstrip(".").encode()) in data]
+            numbers = [float(v) for v in re.findall(rb"-?\d+\.?\d*", b"\n".join(v.data() for _, v in objects(Pdf((WORK / "drawn.out.pdf").read_bytes())) if hasattr(v, "data")))]
+            pairs = {(round(a * 5 + k), round(b * 5 + l)) for a, b in zip(numbers, numbers[1:]) for k in (-.3, .3) for l in (-.3, .3)}
+            left = [i for i, d in enumerate(drawn) if (round(float(d.split()[3]) * 5), round(float(d.split()[4]) * 5)) in pairs]
             check(f"drawn letters: {case} {args}", not set(left) & set(name) and b"jane" not in data, (left, r.stderr))
             if "clip" not in case:
                 check(f"drawn letters: {case} {args}, the others", len(left) >= len(letters) - len(name) - 1, (left, r.stderr))
             check(f"drawn letters: {case} {args}, said", b"enough to guess" in r.stderr, r.stderr)
     # letters of a font that says something else, under the text that was recognised
     page_doc(f"BT /X 14 Tf 72 700 Td (Patient {A[0]} seen) Tj ET " + unseen.replace(" today", ""), fonts="/X {x}").add("x", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode {map}>>").add("map", "<<>>", to_unicode([(ord(c), chr(97 + (ord(c) * 7) % 26)) for c in set(line) if c != " "], 2)).write("drawn.pdf")
-    r = redact("drawn letters: a font that says something else", "drawn.pdf", "drawn.out.pdf", "--text", A[0])
+    r = redact("drawn letters: a font that says something else", "drawn.pdf", "drawn.out.pdf", "--text", A[0], status=6)
     data = bytes_of("drawn.out.pdf")
     check("drawn letters: a font that says something else", len(run("text", "drawn.out.pdf").stdout.decode().split()) <= 5 and data.count(b"tj") >= 1, run("text", "drawn.out.pdf").stdout)
     # an unseen text beside visible ones is set anew as before, and tells nothing
@@ -935,6 +935,43 @@ def test_lists():
     page_doc(f"BT /H 12 Tf 72 700 Td (Then {first} {last} came. Mr. {last} sat. {first} Smith stood.) Tj ET").write("list.pdf")
     redact("lists: everywhere", "list.pdf", "list.out.pdf", "--text", f"{last}, {first}", "--everywhere")
     check("lists: everywhere", last not in clean("list.out.pdf") and f"{first} Smith" in clean("list.out.pdf"), clean("list.out.pdf"))
+
+
+def test_halves():
+    """Texts that go on over a page or a column with footnotes, letterheads or a picture between their halves."""
+    def book(*pages):
+        m = page_doc("")
+        m.add("tree", f"<</Type/Pages/Count {len(pages)}/Kids[{' '.join(f'{{q{i}}}' for i in range(len(pages)))}]/MediaBox[0 0 612 792]/Resources<</Font<</H {{helv}}>>>>>>")
+        for i, lines in enumerate(pages):
+            m.add(f"q{i}", f"<</Type/Page/Parent {{tree}}/Contents {{d{i}}}>>").add(f"d{i}", "<<>>", "".join(f"BT /H {z} Tf {x} {y} Td ({t}) Tj ET\n" for x, y, z, t in lines).encode())
+        m.write("halves.pdf")
+    (first, last), number, (two, three) = A[0].split(), A[1], B[0].split()
+    left = lambda: " ".join(run("text", "halves.out.pdf").stdout.decode().split())
+    text = [(72, 720 - 15 * i, 11, "the court then heard the parties and went on") for i in range(20)]
+    foot = [(72, 200 - 12 * i, 8, f"{i + 1} A note at the foot of the page, longer than two lines.") for i in range(6)] + [(300, 60, 10, "17")]
+    head = [(72, 770 - 11 * i, 9, f"Letterhead line {i}") for i in range(5)]
+    for name, one, two, gone in (
+        ("footnotes", f"and so it was said by {first}", f"{last} on the next day", (first, last)), ("a hyphen", f"and so it was said by {two} {three[:4]}-", f"{three[4:]} on the next day", (two, three[4:])),
+        ("a number", f"with the number {number[:7]}", f"{number[7:]} on the card", (number[:6], number[7:])), ("the surname first", f"signed by {last},", f"{first} on the next day", (first, last)),
+    ):
+        book(text + [(72, 400, 11, one)] + foot, head + [(72, 690, 11, two)] + [(x, y - 60, z, t) for x, y, z, t in text])
+        r = redact(f"halves: {name}", "halves.pdf", "halves.out.pdf", "--text", A[0], "--text", number, "--text", B[0])
+        check(f"halves: {name}", not any(g in left() for g in gone) and "A note at the foot" in left() and "Letterhead line 4" in left(), (left(), r.stderr))
+    # columns, and a box between two parts of one
+    column = [(320, 720 - 15 * i, 11, "a second column of the page") for i in range(1, 12)]
+    book([(72, 720 - 15 * i, 11, "a first column of it") for i in range(20)] + [(72, 400, 11, f"said by {first}"), (72, 300, 8, "1 A note."), (72, 290, 8, "2 Another."), (72, 280, 8, "3 A third.")] + [(320, 720, 11, f"{last} on that day")] + column)
+    r = redact("halves: columns", "halves.pdf", "halves.out.pdf", "--text", A[0])
+    check("halves: columns", first not in left() and last not in left() and "3 A third" in left(), (left(), r.stderr))
+    book(text[:8] + [(72, 600, 11, f"and it was said by {first}"), (90, 560, 9, "Figure 3: a picture that stands here"), (90, 548, 9, "with more words under it"), (72, 500, 11, f"{last} on that very day")])
+    r = redact("halves: a figure", "halves.pdf", "halves.out.pdf", "--text", A[0])
+    check("halves: a figure", first not in left() and last not in left() and "Figure 3" in left(), (left(), r.stderr))
+    # halves that stand near each other in no order: they stay, and that is said before all else, with the page and the status; other names are none
+    book([(72, 700, 11, f"{last} on that day"), (300, 500, 11, f"then came {first}")])
+    r = redact("halves: told", "halves.pdf", "halves.out.pdf", "--text", A[0], status=6)
+    check("halves: told", r.stderr.startswith(b"pdfblood: error[unsupported_feature]: 1 removed text can still stand in two halves") and b"page 1" in r.stderr, r.stderr)
+    book(text + [(72, 400, 11, f"and so it was said by {first} Smith")] + foot, head + [(72, 690, 11, f"Anna {last} on the next day")])
+    r = redact("halves: other names", "halves.pdf", "halves.out.pdf", "--text", A[0])
+    check("halves: other names", first in left() and last in left() and b"halves" not in r.stderr, (left(), r.stderr))
 
 
 def scan_of(file):

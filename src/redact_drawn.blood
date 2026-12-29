@@ -5,7 +5,7 @@ namespace pdfblood
 /// No letter is wider or higher than this, in the size of the text that stands over it.
 const LETTER_SPAN: f64 = 2.0
 /// Outlines nearer to each other than this belong to one word, in the same size.
-const OUTLINE_GAP: f64 = 0.1
+const OUTLINE_GAP: f64 = 0.16
 
 /// Whether something that can be read is drawn where a text goes that is not painted itself: outlines, strokes, a pattern with a drawing, or
 /// letters that say something else. `covered` tells for each character whether nobody sees it.
@@ -128,8 +128,7 @@ pub fn Redactor.clear_drawings(mut r: Redactor, mut s: Scene) {
         }
         let level = m.box.x1 - m.box.x0 >= m.box.y1 - m.box.y0 || is_level_line(s.page, m.box)
         let size = if level { m.box.y1 - m.box.y0 } else { m.box.x1 - m.box.x0 }
-        let (before, behind) = next_beside(s.page, m.box, level, size)
-        let box = with_outlines(s.page, m.box, level, size, before, behind)
+        let box = with_outlines(s.page, m.box, level, size)
         s.plan.marks[k].box = box
         if m.scanned is .Some(blank) {
             s.plan.blanks[blank] = box
@@ -139,52 +138,61 @@ pub fn Redactor.clear_drawings(mut r: Redactor, mut s: Scene) {
             let c = s.page.chars[i]
             let w = std.f64.min(c.x1, box.x1) - std.f64.max(c.x0, box.x0)
             let h = std.f64.min(c.bottom, box.y1) - std.f64.max(c.top, box.y0)
-            // of what is seen all that the mark lies on; the letters beside it that are not seen say what stands beside it
-            if w > 0.0 && h > 0.0 && c.shade & CHAR_UNSEEN == 0 && w * h > 0.1 * (c.x1 - c.x0) * (c.bottom - c.top) {
+            let x = (c.x0 + c.x1) * 0.5
+            let y = (c.top + c.bottom) * 0.5
+            // of what is seen all that the mark lies on; of the rest what stands in it
+            let most = if c.shade & CHAR_UNSEEN == 0 { 0.1 } else { 0.5 }
+            if x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1 || w > 0.0 && h > 0.0 && w * h > most * (c.x1 - c.x0) * (c.bottom - c.top) {
                 s.plan.deeds[i] = DEED_DROP
             }
         }
     }
 }
 
-/// A box that goes on along its line with the outlines that touch it.
+/// The box of a mark by the words that the outlines make: it takes those whole that lie mostly in it, and ends before those that do not. The outlines
+/// are not as wide as the text says.
 @inline(never)
-priv fn with_outlines(page: PageContent, box: Box4, level: bool, size: f64, before: f64, behind: f64) -> Box4 {
-    let new = box
-    let gap = OUTLINE_GAP * size
-    for _ in 0..16 {
-        let grown = false
-        for s in page.shapes {
-            let one = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
-            // of the line, and no rule under it
-            let middle = if level { (one.y0 + one.y1) * 0.5 } else { (one.x0 + one.x1) * 0.5 }
-            let inside = if level { middle > box.y0 && middle < box.y1 } else { middle > box.x0 && middle < box.x1 }
-            if !inside || one.x1 - one.x0 > LETTER_SPAN * size || one.y1 - one.y0 > LETTER_SPAN * size {
-                continue
-            }
-            let (from, to) = if level { (one.x0, one.x1) } else { (one.y0, one.y1) }
-            let (a, b) = if level { (new.x0, new.x1) } else { (new.y0, new.y1) }
-            let (first, end) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
-            if from < b + gap && to > b && from < end + behind {
-                grown = true
-                if level {
-                    new.x1 = to
-                } else {
-                    new.y1 = to
-                }
-            }
-            if to > a - gap && from < a && to > first - before {
-                grown = true
-                if level {
-                    new.x0 = from
-                } else {
-                    new.y0 = from
-                }
-            }
-        }
-        if !grown {
-            break
+priv fn with_outlines(page: PageContent, box: Box4, level: bool, size: f64) -> Box4 {
+    let parts: Vec<(f64, f64)> = []
+    for s in page.shapes {
+        let one = Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom }
+        // of the line, and no rule under it
+        let middle = if level { (one.y0 + one.y1) * 0.5 } else { (one.x0 + one.x1) * 0.5 }
+        let inside = if level { middle > box.y0 && middle < box.y1 } else { middle > box.x0 && middle < box.x1 }
+        if inside && one.x1 - one.x0 < LETTER_SPAN * size && one.y1 - one.y0 < LETTER_SPAN * size {
+            parts.push(if level { (one.x0, one.x1) } else { (one.y0, one.y1) })
         }
     }
-    new
+    let (from, to) = if level { (box.x0, box.x1) } else { (box.y0, box.y1) }
+    let (a, b) = (from, to)
+    let words: Vec<(f64, f64)> = []
+    for k in sorted_order(parts.len(), { i, j => parts[i].0 > parts[j].0 }) {
+        let n = words.len()
+        if n > 0 && parts[k].0 < words[n - 1].1 + OUTLINE_GAP * size {
+            words[n - 1].1 = std.f64.max(words[n - 1].1, parts[k].1)
+        } else {
+            words.push(parts[k])
+        }
+    }
+    for w in words {
+        let common = std.f64.min(w.1, to) - std.f64.max(w.0, from)
+        if common <= 0.0 {
+            continue
+        }
+        if common >= 0.5 * (w.1 - w.0) {
+            a = std.f64.min(a, w.0)
+            b = std.f64.max(b, w.1)
+        } else if common > 0.5 * (to - from) {
+            // the line has no gaps: the text says best where the word ends
+            continue
+        } else if w.0 > from {
+            b = std.f64.min(b, w.0 - 0.02 * size)
+        } else {
+            a = std.f64.max(a, w.1 + 0.02 * size)
+        }
+    }
+    if b <= a {
+        return box
+    }
+    if level { Box4 { x0: a, y0: box.y0, x1: b, y1: box.y1 } } else { Box4 { x0: box.x0, y0: a, x1: box.x1, y1: b } }
 }

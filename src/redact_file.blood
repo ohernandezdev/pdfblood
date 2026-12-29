@@ -166,7 +166,9 @@ priv fn Redactor.page_scene(mut r: Redactor, mut doc: Document, mut store: FontS
 
 /// GlyphLooks for texts that began on the page before this one.
 @inline(never)
-priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
+priv fn Redactor.look_over(mut r: Redactor, s: Scene, index: u64) {
+    let page = s.page
+    r.look_for_halves(s, index)
     let new = page_ends(page, r.last_lines)
     for one in r.last_readings {
         new.add_reading(one)
@@ -188,6 +190,59 @@ priv fn Redactor.look_over(mut r: Redactor, page: PageContent, index: u64) {
             }
         }
     }
+    r.take_over(found)
+}
+
+/// Texts whose halves end a page, a column or a box and begin another, whatever stands between.
+@inline(never)
+priv fn Redactor.look_for_halves(mut r: Redactor, s: Scene, index: u64) {
+    if !(r.halves is .Some(_)) {
+        r.halves = .Some(r.wanted.half_index())
+    }
+    let .Some(by) = r.halves else { return }
+    let gone: Vec<bool> = []
+    for d in s.plan.deeds {
+        gone.push(d == DEED_DROP)
+    }
+    let new = r.wanted.halves_of(by, s.page, r.last_lines, gone, [])
+    let boxes: Vec<Box4> = []
+    for c in s.page.chars {
+        // the middle of it, so that it means no other
+        let (x, y) = ((c.x0 + c.x1) * 0.5, (c.top + c.bottom) * 0.5)
+        let (w, h) = (0.2 * (c.x1 - c.x0), 0.2 * (c.bottom - c.top))
+        boxes.push(Box4 { x0: x - w, y0: y - h, x1: x + w, y1: y + h })
+    }
+    let found: Vec<(u64, u64, Box4)> = []
+    if index > 0 {
+        join_halves(r.last_halves, new, true) { first, second, sure =>
+            if sure {
+                for i in first.owners {
+                    found.push((first.text.to_u64(), index - 1, r.last_boxes[i.to_u64()]))
+                }
+                for i in second.owners {
+                    found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+                }
+            }
+        }
+    }
+    join_halves(new, new, false) { first, second, sure =>
+        if sure {
+            for i in first.owners {
+                found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+            }
+            for i in second.owners {
+                found.push((first.text.to_u64(), index, boxes[i.to_u64()]))
+            }
+        }
+    }
+    r.last_halves = new
+    r.last_boxes = boxes
+    r.take_over(found)
+}
+
+/// Keeps places that are to go when the pages are read once more.
+@inline(never)
+priv fn Redactor.take_over(mut r: Redactor, found: Vec<(u64, u64, Box4)>) {
     for f in found {
         let known = for o in r.over {
             if o.page == f.1 && o.box.x0 == f.2.x0 && o.box.y0 == f.2.y0 {
@@ -233,7 +288,7 @@ priv fn Redactor.page(mut r: Redactor, mut doc: Document, mut store: FontStore, 
     r.so_far = PaintedSoFar {}
     let s = r.page_scene(mut doc, mut store, info, index, what)
     if r.dry && r.wanted.texts.len() > 0 {
-        r.look_over(s.page, index)
+        r.look_over(s, index)
     }
     let reader = new_interpreter(Matrix.identity(), doc.limits)
     let active: Vec<u32> = []

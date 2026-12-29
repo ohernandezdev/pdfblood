@@ -675,7 +675,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--dry-run` | says what would go, and writes nothing |
 
 **What counts as the same text.** Case, accents, blanks and signs do not matter: `123-45-6789` also is `123 45 6789`, and `José Núñez` is `JOSE NUNEZ`. A text is found over the end of a line, a column or
-a page, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
+a page, also with footnotes, letterheads or a figure between its halves, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
 whole: `Roe` does not touch `Monroe`, nor `the Roes`; such longer words are counted and told with their pages, and `--everywhere` takes them. In scripts that put no blanks between words, such as Chinese, Japanese, Korean and Thai, a text goes wherever its letters stand.
 Letters that look like others, such as a Cyrillic `а`, count as those. In addresses of mail and pages a name is found as `jroe` and `janeroe` too. What marks in the file say of the letters (`ActualText`, also in pieces) is read as well as the letters. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
 `Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
@@ -715,7 +715,7 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 
 | what stays | what it tells |
 |---|---|
-| marks on scans, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
+| marks on scans and over letters drawn as shapes, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
 | what stands beside, around or below a removed text and kept its place or its size because of it: a column as wide as what stood in it, a text far behind it that no other line explains, a name that was scaled to fill a width, a line that begins where the text ended, a line of which nothing says how it is set | the same. Standard error names the pages |
 | a frame, a tag or a picture beside the text, which moves along with the line | at which half of a point it ends, which is less than one bit |
 | where the lines of a paragraph break | a little of how long the text was, one to three bits of ten. Said in a note |
@@ -724,7 +724,8 @@ programs that differ in the name alone, 14 came out the same to the byte; in the
 **What it cannot do**
 
 - Text in pictures and scans is not read. A text that was recognised in a scan goes with the pixels under it, but only where the recognition was right. Pages with pictures are named: a person has to look.
-- Text drawn as shapes, without letters, is not known as text. `--area` removes it.
+- Text drawn as shapes, without letters, is not known as text. `--area` removes it. When a text that nobody sees stands over the shapes, as programs put it there, the shapes go with it.
+- Halves of a text that stand near each other in no order in which a page goes on are told, with the status 6, and stay.
 - A page with thousands of things that lie over each other is looked at up to a limit. With `--under-boxes` such a file is refused; without it a warning says that not everything was looked at.
 - Small pictures that are written into the content of a page, and not beside it, keep what a frame cuts off from them. Under an area, a removed text or, with `--under-boxes`, a cover they lose their pixels like others.
 - A font can draw other letters than all of its tables say, as some protections against copying do. No table of the file shows that, so such a text is not found.
