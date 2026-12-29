@@ -187,6 +187,7 @@ page with what the program prints.
 | Edits that came out right | **268 of 268** | 240 (qpdf) |
 | Forms filled and flattened without a fault | **48 of 48** | 22 (pdf-lib) |
 | Kinds of picture with the right pixels | **55 of 55** | 48 (pdfimages) |
+| Pages of HTML printed without a visible difference from Chromium | **36 of 44** | 18 (blood-pdf) |
 <!-- end -->
 
 **Speed and memory** you can measure yourself: `python3 benchmark/run.py`. For the native programs (pdfblood, pdftotext, qpdf,

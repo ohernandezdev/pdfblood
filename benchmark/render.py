@@ -192,6 +192,12 @@ def making_pictures() -> str:
     return counted([QUALITY["making"]["shown"][2]], ["pdfblood", "pdfimages", "PyMuPDF", "pypdf"])
 
 
+def making_html() -> str:
+    m = QUALITY["making"]["html"]
+    rivals = " and ".join(f"{name} {version}" for name, version in m["versions"].items())
+    return counted([QUALITY["making"]["shown"][3]], ["pdfblood", *m["versions"]]) + f"\n\nMeasured on {m['date']}, pdfblood at `{m['build']}`, against {rivals}."
+
+
 def making_source() -> str:
     m = QUALITY["making"]
     return f"Measured on {m['date']}, pdfblood at `{m['build']}`, against {', '.join(f'{n} {v}' for n, v in m['versions'].items())}; pictures also against pdfimages (`-png`) and PyMuPDF."
@@ -272,6 +278,7 @@ BLOCKS = {
     "making-edits": making_edits,
     "making-forms": making_forms,
     "making-pictures": making_pictures,
+    "making-html": making_html,
     "making-source": making_source,
     "edit": edit,
     "pictures": pictures,
