@@ -10,16 +10,16 @@ const FIRM_WORDS: [str; 64] = ["gmbh", "ag", "plc", "pvt", "pty", "sarl", "bv", 
 pub const HEAD_PHRASES: [str; 12] = ["last", "first", "middle", "subject", "born", "party", "person", "individual", "date", "from", "to", "through"]
 const PARTY_WORDS: [str; 17] = ["plaintiffs", "defendants", "petitioners", "respondents", "appellant", "appellee", "plaintiff", "defendant", "petitioner", "respondent", "claimant", "debtor", "affiant", "deponent", "declarant", "decedent", "minor"]
 /// Phrases of one word after which a surname alone is a name.
-const TITLE_PHRASES: [str; 7] = ["mr", "mrs", "ms", "miss", "dr", "hon", "honorable"]
+const TITLE_PHRASES: [str; 9] = ["hi", "hello", "mr", "mrs", "ms", "miss", "dr", "hon", "honorable"]
 /// Phrases that ask for one part of a name.
 const PART_PHRASES: [str; 22] = ["forename", "forenames", "last", "first", "middle", "lname", "fname", "last names", "first name", "last name", "middle name", "surname", "family name", "maiden name", "given name", "given names", "mothers maiden name", "your first name and middle initial", "your first name and initial", "employees first name and initial", "spouses first name", "maiden"]
 const DOCTOR_PHRASES: [str; 12] = ["attending", "attending physician", "physician", "surgeon", "pcp", "prescriber", "doctor", "referring physician", "ordering physician", "primary care physician", "physician name", "treating physician"]
 /// Words that stand before a name and are no part of it, and words after it.
 const LEAD_WORDS: [str; 14] = ["name", "or", "and", "i", "thanks", "hi", "hello", "dear", "attn", "attention", "re", "by", "insured", "patient"]
-const TAIL_WORDS: [str; 9] = ["etal", "et", "etux", "ttee", "trustee", "trs", "est", "estate", "dec"]
+const TAIL_WORDS: [str; 10] = ["date", "etal", "et", "etux", "ttee", "trustee", "trs", "est", "estate", "dec"]
 /// Common words that are followed only where a colon stands after them.
 const PROSE_PHRASES: [str; 16] = ["by", "from", "to", "cc", "re", "parent", "child", "member", "son", "daughter", "brother", "sister", "husband", "wife", "beneficiary", "recipient"]
-const CLOSING_PHRASES: [str; 10] = ["sincerely", "respectfully", "respectfully submitted", "very truly yours", "yours truly", "sincerely yours", "regards", "best regards", "kind regards", "signature"]
+const CLOSING_PHRASES: [str; 15] = ["thanks", "thank you", "many thanks", "best", "cheers", "sincerely", "respectfully", "respectfully submitted", "very truly yours", "yours truly", "sincerely yours", "regards", "best regards", "kind regards", "signature"]
 
 @derive(Copy)
 pub struct NameForm {
@@ -291,15 +291,18 @@ pub fn PiiSheet.addressees(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
             k += 1
         }
         if k < s.tokens.len() && s.tokens[k].from.to_u64() < end && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(last) {
-            if s.tokens[last].to.to_u64() <= end && s.t.first_letter(s.tokens[last].to.to_u64(), end) is .None {
+            let to = s.tokens[last].to.to_u64()
+            let tail = last + 1 < s.tokens.len() && is_one_of(s.tokens[last + 1].hash, TAIL_WORDS) || s.t.byte_at(to + 1) == '&'
+            if to <= end && (tail || s.t.first_letter(to, end) is .None) {
                 hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_ABOVE, phrase: NO_PHRASE })
+                s.partner(x, last, end, mut hits)
             }
         }
     }
 }
 
 /// Whether one of these words means something else as well.
-priv fn PiiSheet.holds_word(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
+pub fn PiiSheet.holds_word(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
     for j in k..last + 1 {
         if x.is_word(s.tokens[j].hash) {
             return true
