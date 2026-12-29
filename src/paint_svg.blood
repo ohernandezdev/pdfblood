@@ -708,6 +708,34 @@ priv fn view_fitted(doc: Doc, node: u32, v: Rect, rect: Rect) -> pdfblood.Matrix
     pdfblood.Matrix { a: sx.to_f64(), b: 0.0, c: 0.0, d: sy.to_f64(), e: (x - v.x * sx).to_f64(), f: (y - v.y * sy).to_f64() }
 }
 
+/// Something of the link `node`, or of the one that is painted now when that is 0, stands in `r`, which `m` brings to the pixels around the
+/// drawing. Joined to what the link has already, unless it is `apart`.
+priv fn Painter.reach(mut p: Painter, node: u32, r: Rect, m: pdfblood.Matrix, apart: bool) {
+    let of = if node != 0 { node } else { p.hit_open }
+    if !p.hits_on || of == 0 {
+        return
+    }
+    let to = rect_through(m, r)
+    let x = std.f32.max(to.x, p.hit_box.x)
+    let y = std.f32.max(to.y, p.hit_box.y)
+    let w = std.f32.min(to.x + to.w, p.hit_box.x + p.hit_box.w) - x
+    let h = std.f32.min(to.y + to.h, p.hit_box.y + p.hit_box.h) - y
+    if !(w > 0.0 && h > 0.0) {
+        return
+    }
+    let n = p.hits.len()
+    if n > 0 && p.hits[n - 1].node == of {
+        let a = p.hits[n - 1].rect
+        if !apart || std.f32.abs(a.y - y) < 1.0 {
+            let left = std.f32.min(a.x, x)
+            let top = std.f32.min(a.y, y)
+            p.hits[n - 1].rect = Rect { x: left, y: top, w: std.f32.max(a.x + a.w, x + w) - left, h: std.f32.max(a.y + a.h, y + h) - top }
+            return
+        }
+    }
+    p.hits.push(LinkHit { node: of, rect: Rect { x, y, w, h } })
+}
+
 /// The children of an `<svg>` or `<symbol>` in a viewport of their own.
 priv fn Painter.svg_view(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, rect: Rect, node: u32, z: SvgSpace, cut: bool, mut notes: Notes) needs { std.sys.Fs } {
     let (m, w, h) = view_matrix(doc, node, rect)
@@ -835,7 +863,10 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
             p.clip_in(styles, Rounded { rect: box }, styles.clips[ground.clip.to_u64()])
         }
         if paint.mask != 0 {
+            // nothing in it is a link, nor in patterns and markers
+            let on = std.mem.replace(mut p.hits_on, false)
             p.svg_mask(doc, styles, images, loader, mut fonts, paint.mask, box, z, mut notes)
+            p.hits_on = on
         }
         if grouped {
             let outer = std.mem.replace(mut p.ink, Ink {})
@@ -846,9 +877,19 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.page_matrix = pdfblood.Matrix.identity()
     }
     let inner = SvgSpace { paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, out: m.then(z.out), ..z }
+    let link = p.hit_open
+    if ground.opacity <= 0.0 {
+        p.hit_open = 0
+    } else if tag == TAG_A && link_attr(doc, n) != 0 {
+        p.hit_open = n
+    }
     if shape is .Some(s) {
         if !styles.text(style).hidden {
+            // the whole of it can be clicked, also when only its line is drawn
+            p.reach(0, s.box(), inner.out, false)
+            let on = std.mem.replace(mut p.hits_on, false)
             p.svg_shape(doc, styles, images, loader, mut fonts, s, paint, inner, tag, mut notes)
+            p.hits_on = on
         }
     } else if tag == TAG_G || tag == TAG_A {
         p.svg_children(doc, styles, images, loader, mut fonts, n, inner, mut notes)
@@ -871,10 +912,11 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
     } else if tag == TAG_TEXT {
         p.svg_text(doc, styles, images, loader, mut fonts, n, inner, mut notes)
     } else if tag == TAG_IMAGE {
-        p.svg_image(doc, styles, images, loader, mut fonts, n, z, mut notes)
+        p.svg_image(doc, styles, images, loader, mut fonts, n, inner, mut notes)
     } else if tag == TAG_FOREIGNOBJECT {
-        p.svg_html(doc, styles, images, loader, mut fonts, n, z, mut notes)
+        p.svg_html(doc, styles, images, loader, mut fonts, n, inner, mut notes)
     }
+    p.hit_open = link
     if kept {
         p.end_text()
         if grouped {
@@ -888,6 +930,27 @@ priv fn Painter.svg_node(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.ink.restore()
     }
     p.page_matrix = outside
+}
+
+/// The `<a>` that `n` is in, below `end`; 0 for none.
+priv fn link_above(doc: Doc, n: u32, end: u32) -> u32 {
+    let at = n
+    while at != 0 && at != end {
+        if doc.node(at).tag == TAG_A && link_attr(doc, at) != 0 {
+            return at
+        }
+        at = doc.node(at).parent
+    }
+    0
+}
+
+/// About where letters stand, from the tops of the high ones to the ends of those that hang down.
+priv fn text_box(pages: Pages, x: f32, y: f32, size: f32, from: u32, to: u32) -> Rect {
+    let w: f32 = 0.0
+    for g in pages.glyphs.view_of()[from.to_u64()..to.to_u64()] {
+        w += g.advance
+    }
+    Rect { x, y: y - size * 0.9, w, h: size * 1.12 }
 }
 
 /// HTML inside a drawing (`<foreignObject>`), in a box of its own.
@@ -920,6 +983,8 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
     p.area = Rect { x: 0.0, y: 0.0, w, h }
     p.area_matrix = p.page_matrix
     p.parts += 1
+    // what stands further in has other pixels
+    let on = std.mem.replace(mut p.hits_on, false)
     let links: Vec<u8> = []
     let layers: Vec<LayerKept> = []
     for page in pages.pages {
@@ -928,8 +993,13 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
                 // its opacity and its transforms are those of the element, which are there already
                 p.end_text()
                 p.ink.save()
-                layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix })
+                layers.push(LayerKept { opacity: 1.0, matrix: p.page_matrix, whole: p.whole })
             } else if !(pages.items[k] is .Link { .. }) {
+                if on && pages.items[k] is .Text { x, y, run, from, to, node } {
+                    p.hits_on = true
+                    p.reach(link_above(doc, node, n), text_box(pages, x, y, pages.runs[run.to_u64()].size, from, to), m.then(z.out), true)
+                    p.hits_on = false
+                }
                 p.item(doc, styles, images, loader, mut fonts, pages, k, [], mut links, mut layers, mut notes)
             }
         }
@@ -938,6 +1008,7 @@ priv fn Painter.svg_html(mut p: Painter, doc: Doc, styles: Styles, images: Image
         p.end_layer(mut layers)
     }
     p.end_text()
+    p.hits_on = on
     p.parts -= 1
     p.area = area
     p.area_matrix = area_matrix
@@ -1131,6 +1202,7 @@ priv fn Painter.svg_image(mut p: Painter, doc: Doc, styles: Styles, images: Imag
     p.ink.save()
     p.ink.rectangle(rect)
     p.ink.clip(false)
+    p.reach(0, rect, z.out, false)
     p.picture(images, loader, mut fonts, image, r, mut notes)
     p.ink.restore()
 }
@@ -1657,6 +1729,8 @@ priv struct SvgRun {
     rich: u32
     /// Its letters and gaps are made this much wider (`lengthAdjust`).
     stretch: f32 = 1.0
+    /// The `<a>` inside of the text that it stands in, 0 for none.
+    link: u32 = 0
 }
 
 /// Where the pen of an SVG text is, and the piece of it that is anchored together.
@@ -1681,6 +1755,7 @@ priv struct SvgPen {
     anchor: u8 = 0
     /// The last character was a blank, so the next one does not count.
     blank: bool = true
+    link: u32 = 0
 }
 
 priv fn Painter.svg_text(mut p: Painter, doc: Doc, styles: Styles, images: Images, loader: Loader, mut fonts: Fonts, n: u32, z: SvgSpace, mut notes: Notes) needs { std.sys.Fs } {
@@ -1701,6 +1776,7 @@ priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Ima
     let x0 = pen.x - pen.before()
     let y0 = pen.y
     let left = x0
+    let to = z.out
     if pen.turn != 0.0 {
         p.end_text()
         p.ink.save()
@@ -1708,6 +1784,7 @@ priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Ima
         let m = pdfblood.Matrix { a: std.f32.cos(a).to_f64(), b: std.f32.sin(a).to_f64(), c: 0.0 - std.f32.sin(a).to_f64(), d: std.f32.cos(a).to_f64(), e: x0.to_f64(), f: y0.to_f64() }
         p.ink.transform(m)
         p.page_matrix = m.then(p.page_matrix)
+        to = m.then(z.out)
         x0 = 0.0
         y0 = 0.0
     }
@@ -1716,6 +1793,10 @@ priv fn Painter.flush_text(mut p: Painter, doc: Doc, styles: Styles, images: Ima
         let r = pages.runs[one.run.to_u64()]
         let x = x0 + one.x
         let around = p.page_matrix
+        if one.color & 255 != 0 || one.rich != 0 {
+            let b = text_box(pages, x, y0 + one.y, r.size, r.first, r.last)
+            p.reach(one.link, Rect { w: b.w * one.stretch, ..b }, to, false)
+        }
         if one.stretch != 1.0 {
             p.end_text()
             p.ink.save()
@@ -1788,9 +1869,11 @@ priv fn Painter.rich_glyphs(mut p: Painter, doc: Doc, styles: Styles, images: Im
         }
     }
     let how = SvgStyle { fill_evenodd: false, marker_start: 0, marker_mid: 0, marker_end: 0, ..paint }
+    let on = std.mem.replace(mut p.hits_on, false)
     if s.ops.len() > 0 {
         p.svg_shape(doc, styles, images, loader, mut fonts, s, how, z, TAG_TEXT, mut notes)
     }
+    p.hits_on = on
     p.end_text()
     p.ghostly = true
     p.plain_glyphs(fonts, pages, x, y, run, from, to, BLACK)
@@ -1901,6 +1984,9 @@ priv fn Painter.flush_along(mut p: Painter, doc: Doc, styles: Styles, images: Im
             p.ink.save()
             p.ink.transform(m)
             p.page_matrix = m.then(p.page_matrix)
+            if one.color & 255 != 0 || one.rich != 0 {
+                p.reach(one.link, text_box(pages, 0.0 - w / 2.0, one.y, r.size, a, b), m.then(z.out), false)
+            }
             if one.rich == 0 {
                 p.glyphs(mut fonts, pages, 0.0 - w / 2.0, one.y, r, a, b, one.color)
             } else {
@@ -2077,6 +2163,10 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         rich = 0
     }
     let inner = SvgSpace { depth: z.depth + 1, paint, parent: if z.used { styles.svgs[style.svg.to_u64()] } else { paint }, ..z }
+    let link = pen.link
+    if doc.node(n).tag == TAG_A && link_attr(doc, n) != 0 {
+        pen.link = n
+    }
     let turns = pen.flushed
     let first_run = pen.runs.len()
     let before = pen.width
@@ -2154,6 +2244,7 @@ priv fn Painter.text_node(mut p: Painter, doc: Doc, styles: Styles, images: Imag
         }
         c = node.next
     }
+    pen.link = link
     if turned {
         p.flush_text(doc, styles, images, loader, mut fonts, pages, mut pen, z, mut notes)
         pen.turn = 0.0
@@ -2223,7 +2314,7 @@ priv fn Painter.add_text(mut p: Painter, styles: Styles, mut fonts: Fonts, text:
     let x = pen.push_on(own)
     for o in order {
         let r = first + o.to_u64()
-        pen.runs.push(SvgRun { run: r.to_u32(), x, y: rise + pen.lift, color, rich })
+        pen.runs.push(SvgRun { run: r.to_u32(), x, y: rise + pen.lift, color, rich, link: pen.link })
         for g in pages.runs[r].first.to_u64()..pages.runs[r].last.to_u64() {
             x += pages.glyphs[g].advance
         }

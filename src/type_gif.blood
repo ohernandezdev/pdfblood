@@ -68,7 +68,7 @@ priv fn first_frame(d: [u8], h: GifHead) -> u64 {
     let at = h.blocks
     while at + 1 < d.len() {
         if d[at] == 0x2c {
-            return if at + 11 < d.len() { at } else { 0 }
+            return if at + 10 <= d.len() { at } else { 0 }
         }
         if d[at] == 0x3b {
             return 0
@@ -107,11 +107,13 @@ pub fn read_gif(d: [u8]) -> Option<GifFrame> {
     let own = color_table(flags, at + 10)
     let colors = if own.len() > 0 { own } else { h.colors }
     let start = own.to.to_u64()
-    if start + 1 >= d.len() || colors.len() == 0 || colors.to.to_u64() > d.len() || w == 0 || tall == 0 {
+    if colors.to.to_u64() > d.len() || w == 0 || tall == 0 {
         return .None
     }
-    let palette = d[colors.from.to_u64()..colors.to.to_u64()].to_vec()
-    let known = palette.len() / 3
+    // without any colours nothing of it is seen, which is what some placeholders are
+    let bare = colors.len() == 0
+    let palette: Vec<u8> = if bare { [0u8, 0, 0] } else { d[colors.from.to_u64()..colors.to.to_u64()].to_vec() }
+    let known = if bare { 0 } else { palette.len() / 3 }
     let data: Vec<u8> = []
     let i = start + 1
     while i < d.len() && d[i] != 0 {
@@ -120,9 +122,16 @@ pub fn read_gif(d: [u8]) -> Option<GifFrame> {
         i = end
     }
     let pixels: Vec<u8> = []
-    unpack_gif(data, d[start].to_u32(), w * tall, mut pixels)
+    if start < d.len() {
+        unpack_gif(data, d[start].to_u32(), w * tall, mut pixels)
+    }
     if pixels.len() == 0 {
-        return .None
+        if w * tall > 1 {
+            return .None
+        }
+        // a single place without data is a placeholder too: it is clear
+        pixels.push(255)
+        known = 0
     }
     let clear = clear_color(d, h, at)
     let width = h.width.to_u64()

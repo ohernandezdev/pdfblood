@@ -597,7 +597,7 @@ place of a file that the page uses, not even with `--force`.
 **Encodings.** Pages, style sheets and SVG are read in every encoding that browsers read: UTF-8, UTF-16, the windows, ISO-8859, KOI8 and Macintosh ones,
 IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5 and EUC-KR. A byte order mark counts first, then `<meta charset>` or its older form with
 `http-equiv`, for a style sheet `@charset` and else the encoding of the page, for SVG the XML declaration. A page that names none is UTF-8 when its
-bytes are, else windows-1252, which is said. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
+bytes are, else windows-1252, which is said. Chromium guesses from the letters instead, so it may show another text. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
 the text may be wrong, and the exit status is 6: `<meta charset="shift_jis">` or the like in its head helps. It cannot tell one encoding with Latin letters from another, such as
 windows-1250 for Polish. Bytes that mean nothing in the encoding become `�`; a warning counts them and names the line of the first, and the
 exit status is 6 when they are in the text. A page in an encoding that browsers do not read either is refused with its name and status 4, and nothing is written. Where
@@ -621,7 +621,8 @@ transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 - A box with a `transform` that goes over several pages is turned page by page, each piece around a place in that piece, as in browsers. What then
   sticks out at the end of a page goes on at the top of the next one.
 - Links are links in the PDF too, also those inside the page: to an `id`, to `<a name>`, and with `#` or `#top` to the start. Headings become bookmarks.
-  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither.
+  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither. A link that reaches several pages has an area on each.
+  In an inline SVG the area of a link is the box around what it paints, and an `id` leads to the drawing. SVG files in `<img>` have no links, as in browsers.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
