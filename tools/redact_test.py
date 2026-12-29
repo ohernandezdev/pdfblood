@@ -1017,6 +1017,50 @@ def test_other_ways_to_write():
     check("other ways: a short name", "李明" not in left and b"2 places of a name of one or two signs" in err, (left, err))
 
 
+def test_joined():
+    """Values that no string holds and that readers put together: names of fields, labels of pages, choices, notes, inks; and what stays beside the pages is told."""
+    (first, last), number = A[0].split(), A[1]
+    go = lambda name, m, *texts, status=0: (m.write("joined.pdf"), redact(f"joined: {name}", "joined.pdf", "joined.out.pdf", *[x for t in texts for x in ("--text", t)], status=status))[1]
+    field = lambda m, name, more: m.add(name, f"<</FT/Tx/T{more}/V(x)/Type/Annot/Subtype/Widget/Rect[10 10 90 30]>>")
+    for name, path in (("a name", (first, last)), ("levels", ("form1", first, last, "sign")), ("numbered", (f"{first}[0]", f"{last}[0]")), ("with words", (f"Patient {first}", f"{last} signature")), ("a number", tuple(number.split("-")))):
+        for listed in (True, False):
+            m = page_doc("BT /H 12 Tf 72 700 Td (Nobody here) Tj ET", more="/Annots[{p%d}]" % (len(path) - 1), catalog="/AcroForm<</Fields[%s]>>" % ("{p0}" if listed else ""))
+            for i, part in enumerate(path):
+                up = f"/Parent {{p{i - 1}}}" if i else ""
+                if i + 1 < len(path):
+                    m.add(f"p{i}", f"<</T({part}){up}/Kids[{{p{i + 1}}}]>>")
+                else:
+                    field(m, f"p{i}", f"({part}){up}")
+            r = go(name, m, number if name == "a number" else A[0])
+            data = bytes_of("joined.out.pdf")
+            check(f"joined: {name} {listed}", not (first.lower().encode() in data and last.lower().encode() in data) and number[-4:].encode() not in data and b"nowhere" not in r.stderr, r.stderr)
+            check(f"joined: {name} {listed}, the rest", ("form1" not in path or b"form1" in data) and b"nobody here" in data)
+    for name, label in (("a label", f"/P({number[:-2]})/S/D/St {int(number[-2:])}"), ("a label in letters", f"/P({A[0][:-1]})/S/a/St {ord(A[0][-1]) - 96}")):
+        go(name, page_doc("", catalog=f"/PageLabels<</Nums[0<<{label}>>]>>"), number if name == "a label" else A[0])
+        check(f"joined: {name}", number[:-2].encode() not in bytes_of("joined.out.pdf") and A[0][:-1].lower().encode() not in bytes_of("joined.out.pdf"), bytes_of("joined.out.pdf")[-300:])
+    m = page_doc("", more="/Annots[{f}]", catalog="/AcroForm<</Fields[{f}]>>").add("f", f"<</FT/Ch/T(choice)/Opt[[({first})({last})]]/Type/Annot/Subtype/Widget/Rect[10 10 90 30]>>")
+    go("a choice", m, A[0])
+    check("joined: a choice", last.lower().encode() not in bytes_of("joined.out.pdf"))
+    m = page_doc("", more="/Annots[{n}]").add("n", f"<</Type/Annot/Subtype/Text/Rect[10 10 30 30]/T({first})/Contents({last} came)>>")
+    go("a note", m, A[0])
+    check("joined: a note", last.lower().encode() not in bytes_of("joined.out.pdf"))
+    m = page_doc("/N cs 1 0 scn 0 0 9 9 re f", resources=f"/ColorSpace<</N[/DeviceN[/{first}/{last}]/DeviceCMYK<</FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]/Length 0>>]>>")
+    m = page_doc("", more="/Annots[{n}]").add("n", f"<</Type/Annot/Subtype/Text/Rect[10 10 30 30]/T({A[0]})/Contents(Ask {A[0]})/Subj({A[0]} went)>>")
+    go("a note with whole names", m, A[0])
+    check("joined: a note with whole names", first.lower().encode() not in bytes_of("joined.out.pdf") and last.lower().encode() not in bytes_of("joined.out.pdf"))
+    # what stays in bookmarks and notes is told as on a page
+    book = lambda *t: page_doc("", catalog="/Outlines {o}").add("o", f"<</First {{b0}}/Last {{b{len(t) - 1}}}/Count {len(t)}>>")
+    def marks(*t):
+        m = book(*t)
+        for i, x in enumerate(t):
+            m.add(f"b{i}", f"<</Title({x})/Parent {{o}}{f'/Next {{b{i + 1}}}' if i + 1 < len(t) else ''}{f'/Prev {{b{i - 1}}}' if i else ''}>>")
+        return m
+    r = go("told", marks(A[0], f"{first} M. {last}", f"The {first} {last}s"), A[0])
+    check("joined: told", b"single word" in r.stderr and b"longer word" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
+    r = go("halves", marks(f"File of {first}", f"{last} and others"), A[0], status=6)
+    check("joined: halves", b"two halves" in r.stderr and b"bookmarks" in r.stderr, r.stderr)
+
+
 def scan_of(file):
     return next(samples_of(v) for _, v in objects(Pdf((WORK / file).read_bytes())) if hasattr(v, "data") and v.get("Width") == 612)
 

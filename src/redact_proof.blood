@@ -280,6 +280,8 @@ pub struct ProofResult {
     /// Texts whose two halves stand near each other: the page of the first.
     halves_on: Vec<u64> = []
     halves: u64 = 0
+    /// What stands in bookmarks, notes and other texts beside the pages.
+    outside: OutsideRest = OutsideRest {}
     /// Names in a spelling without accents that was not asked for.
     spelled: u64 = 0
     spelled_on: Vec<u64> = []
@@ -543,9 +545,14 @@ priv fn SyntaxReader.end_line(mut s: SyntaxReader, t: ProofTexts, singly: bool) 
 priv fn ProofTexts.read_syntax(t: ProofTexts, d: [u8], singly: bool) -> str {
     let s = SyntaxReader {}
     let name: Vec<u8> = []
+    // the name right before one: two inks can be somebody's together
+    let before: Vec<u8> = []
     let i: u64 = 0
     while i < d.len() && s.found.len() == 0 {
         let c = d[i]
+        if c != '/' && !is_space(c) {
+            before.clear()
+        }
         if is_space(c) {
             i += 1
         } else if c == '(' {
@@ -602,6 +609,14 @@ priv fn ProofTexts.read_syntax(t: ProofTexts, d: [u8], singly: bool) -> str {
                     s.found = "a name of the file"
                 }
             }
+            if before.len() > 0 && !s.glyphs {
+                before.push(' ')
+                before.push_bytes(name.view_of())
+                if t.whole.is_in(before.view_of()) {
+                    s.found = "names of the file"
+                }
+            }
+            before = name.clone()
             if plain_figures(name.view_of()) is .Some(v) {
                 s.number(t, v)
             }
@@ -894,6 +909,17 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 out.words_on.push(i + 1)
             }
         }
+    }
+    let all = true
+    for j in joined_texts(mut doc, tree, mut all) {
+        if j.says(texts.whole) {
+            out.found.push(if j.kind == JOINED_LABEL { "the label of a page" } else if j.kind == JOINED_FIELD { "the full name of a field" } else if j.kind == JOINED_CHOICE { "a choice of a field" } else { "a note" })
+            break
+        }
+    }
+    out.outside = outside_rest(mut doc, tree, texts.whole, texts.words, mut all)
+    if !all {
+        fail not_searched()
     }
     // every stream, whether anything leads to it or not; and where each lies, for what is between them
     let streams: Vec<(u64, u64)> = []
