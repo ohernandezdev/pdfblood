@@ -53,6 +53,7 @@ irm https://github.com/ohernandezdev/pdfblood/releases/latest/download/install.p
 ```
 
 **Or with what you have:** `pip install pdfblood`, `brew install ohernandezdev/tap/pdfblood` or `npm install -g pdfblood`.
+With Scoop: `scoop bucket add ohernandezdev https://github.com/ohernandezdev/scoop-bucket`, then `scoop install pdfblood`.
 To try it first: `uvx pdfblood read report.pdf` or `npx -y pdfblood read report.pdf`.
 
 ## Read
