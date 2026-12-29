@@ -12,6 +12,10 @@ pub struct Letters {
     /// What the last one was, as it was written, and whether something stood between it and the next.
     last: u8 = LETTER_NONE
     apart: bool = true
+    /// Letters of other scripts are taken for those that they look like.
+    alike: bool = false
+    /// The last one is of a script that puts no blanks between words.
+    dense: bool = false
 }
 
 const LETTER_NONE: u8 = 0
@@ -44,6 +48,60 @@ priv fn plain_of(c: u32) -> str {
         0x131 => "i"
         _ => ""
     }
+}
+
+/// Scripts that write one word behind the other without a blank, or hang small words onto it: in these a text stands wherever
+/// its letters do.
+priv fn is_dense(c: u32) -> bool {
+    c >= 0x0e00 && c <= 0x0eff || c >= 0x1000 && c <= 0x109f || c >= 0x1780 && c <= 0x17ff || c >= 0x2e80 && c <= 0x2fff || c == 0x3005 || c == 0x3007 || c >= 0x3040 && c <= 0x30ff || c >= 0x31f0 && c <= 0x31ff || c >= 0x3400 && c <= 0x4dbf || c >= 0x4e00 && c <= 0x9fff || c >= 0xa960 && c <= 0xa97f || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff
+}
+
+/// The first figure of each script that has its own ten, one behind the other.
+const FIGURES: [u32; 26] = [0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1b50, 0xa620, 0xff10]
+
+/// Letters that look like a Latin one, each before the ones that look like it.
+const ALIKE: str = "aаɑαᴀꭺᎪΑА bʙвᏴΒВ cсϲᴄⲥСϹᏟ dԁᴅᎠ eеҽᴇЕΕᎬ fꜰϝ gɡɢᏀց hһհʜНΗᎻн iіıɩιɪІΙӀ jјϳᴊЈᎫ kкκᴋКΚᏦ lӏʟᏞ mмᴍМΜᎷ nпηɴΝո oоοօᴏОΟՕ pрρᴘРΡᏢ qԛԚ rгʀᎡ sѕꜱЅᏚՏ tтτᴛТΤᎢ uυսᴜ vνѵᴠᏙѴ wԝωᴡԜᎳ xхχХΧ yуγʏҮүУΥ zᴢΖᏃ"
+
+/// The letter that another looks like, or 0.
+@inline(never)
+priv fn latin_look(c: u32) -> u32 {
+    if c < 0x80 {
+        // figures and strokes in the place of letters
+        return if c == '0' { 'o' } else if c == '1' || c == '|' || c == 'I' { 'l' } else { 0 }
+    }
+    let first: u32 = 0
+    for letter in ALIKE.chars() {
+        let v: u32 = letter
+        if v == 32 {
+            first = 0
+        } else if first == 0 {
+            first = v
+        } else if v == c {
+            return first
+        }
+    }
+    0
+}
+
+/// Whether some text has letters that look like others: of another script, or a figure or stroke beside small letters.
+@inline(never)
+priv fn has_alike(text: [u8]) -> bool {
+    let known: Map<u32, bool> = []
+    let before: u32 = 0
+    for letter in std.text.from_utf8_lossy(text).chars() {
+        let v: u32 = letter
+        if v >= 0x80 && !known.contains(v) {
+            if latin_look(v) != 0 {
+                return true
+            }
+            known.insert(v, true)
+        }
+        if (v == '0' || v == '1' || v == '|' || v == 'I') && before >= 'a' && before <= 'z' {
+            return true
+        }
+        before = v
+    }
+    false
 }
 
 /// Adds the letters of `text`, which belong to `owner`.
@@ -84,16 +142,29 @@ pub fn Letters.add(mut l: Letters, text: [u8], owner: u32) {
 }
 
 @inline(never)
-priv fn Letters.one(mut l: Letters, c: u32, owner: u32) {
+priv fn Letters.one(mut l: Letters, given: u32, owner: u32) {
+    let c = given
+    if l.alike {
+        let look = latin_look(c)
+        c = if look != 0 { look } else { c }
+    }
+    if c >= 0x660 {
+        for zero in FIGURES {
+            c = if c >= zero && c <= zero + 9 { '0' + c - zero } else { c }
+        }
+    }
     if is_no_letter(c) {
         l.apart = true
         return
     }
     let low = if c < 0x80 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } } else { pdfblood.fonts.lower_case(c) }
     let kind = if c >= '0' && c <= '9' { LETTER_FIGURE } else if low != c { LETTER_LARGE } else { LETTER_SMALL }
-    let begins = l.apart || l.last == LETTER_NONE || (kind == LETTER_FIGURE) != (l.last == LETTER_FIGURE) || (kind == LETTER_LARGE && l.last == LETTER_SMALL)
+    // a syllable of Korean comes in parts, of which the first begins it
+    let dense = is_dense(low) || low >= 0x1100 && low <= 0x1112
+    let begins = l.apart || dense || l.dense && !(low >= 0x1161 && low <= 0x11ff) || l.last == LETTER_NONE || (kind == LETTER_FIGURE) != (l.last == LETTER_FIGURE) || (kind == LETTER_LARGE && l.last == LETTER_SMALL)
     l.last = kind
     l.apart = false
+    l.dense = dense || low >= 0x1161 && low <= 0x11ff
     let known = plain_of(low)
     if known.len() == 0 {
         l.push(low, owner, begins)
@@ -117,6 +188,7 @@ pub fn Letters.clear(mut l: Letters) {
     l.starts.clear()
     l.last = LETTER_NONE
     l.apart = true
+    l.dense = false
 }
 
 /// One text that has to go.
@@ -138,6 +210,13 @@ pub struct Wanted {
     starts: Map<u64, Vec<u32>> = []
     /// Lengths of beginnings that occur: 1, 2, 3.
     lengths: [bool; 4] = [false, false, false, false]
+    /// Longer words in which one of them stands go too.
+    loose: bool = false
+    /// The names among them as addresses have them (`qvexmoor`), and all by what their letters look like; none or one, each with
+    /// which of `texts` its own are.
+    addresses: Vec<Wanted> = []
+    alike: Vec<Wanted> = []
+    origin: Vec<u32> = []
 }
 
 /// So many figures in a row are the same number wherever they stand.
@@ -230,9 +309,98 @@ priv fn open_brackets(text: [u8]) -> i64 {
     n
 }
 
+/// Makes ready what else the texts can look like. `texts` are they as they were given.
+@inline(never)
+pub fn Wanted.complete(mut w: Wanted, texts: Vec<str>) {
+    let addresses = Wanted {}
+    let alike = Wanted {}
+    for text in texts {
+        let own = folded_letters(std.bytes.of_str(text).view_of())
+        let index = for i in 0..w.texts.len() {
+            if w.texts[i].letters == own {
+                break i.to_u32()
+            }
+        } else {
+            continue
+        }
+        let figures = false
+        for c in own {
+            figures = figures || c >= '0' && c <= '9'
+        }
+        if figures {
+            continue
+        }
+        let l = Letters { alike: true }
+        l.add(std.bytes.of_str(text).view_of(), 0)
+        alike.add_letters(l.codes, index)
+        let words: Vec<Vec<u32>> = []
+        for part in text.split(" ") {
+            let one = folded_letters(std.bytes.of_str(part).view_of())
+            if one.len() > 0 {
+                words.push(one)
+            }
+        }
+        if words.len() < 2 || words.len() > 4 || words[words.len() - 1].len() < 3 {
+            continue
+        }
+        let first = words[0].clone()
+        let last = words[words.len() - 1].clone()
+        let initials: Vec<u32> = []
+        for k in 0..words.len() - 1 {
+            initials.push(words[k][0])
+        }
+        // `quillonvexmoor`, `qvexmoor`, and with all initials; the other way round as well
+        for part in [first.clone(), initials, [first[0]]] {
+            let one = part.clone()
+            one.append_copy(last)
+            addresses.add_letters(one, index)
+            let other = last.clone()
+            other.append_copy(part)
+            addresses.add_letters(other, index)
+        }
+    }
+    w.addresses = if addresses.texts.len() > 0 { [addresses] } else { [] }
+    w.alike = if alike.texts.len() > 0 { [alike] } else { [] }
+}
+
+/// Adds folded letters that stand for the text `index` of another list.
+priv fn Wanted.add_letters(mut w: Wanted, letters: Vec<u32>, index: u32) {
+    if letters.len() < 2 {
+        return
+    }
+    let first = std.num.min(letters.len(), 3)
+    let key = beginning(letters.view_of(), 0, first)
+    let list = w.starts.remove(key) ?? []
+    list.push(w.texts.len().to_u32())
+    w.starts.insert(key, list)
+    w.lengths[first] = true
+    w.texts.push(WantedText { letters: letters.clone(), anywhere: false, label: "", keep: 0 })
+    w.origin.push(index)
+}
+
+/// Whether some text without a blank is an address: of mail, or of a page.
+priv fn is_address(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        if text[i] == '@' || text[i..].starts_with(b"://") || (i == 0 || !is_letter(text[i - 1])) && text[i..].starts_with(b"www.") {
+            return true
+        }
+        // example.org/name
+        if text[i] == '/' && i > 3 && std.bytes.find(text, 0, i, b".") < i {
+            return true
+        }
+    }
+    false
+}
+
 /// Calls `each` with every place in `l` where a wanted text stands: from, to, and which.
 @inline(never)
 pub fn Wanted.each(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
+    w.each_place(l, false, each)
+}
+
+/// The same, or with `inside` those places where one stands in a longer word.
+@inline(never)
+priv fn Wanted.each_place(w: Wanted, l: Letters, inside: bool, each: (u64, u64, u64) -> ()) {
     let n = l.codes.len()
     if w.texts.len() == 0 {
         return
@@ -247,7 +415,11 @@ pub fn Wanted.each(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
             for index in list {
                 let t = w.texts[index.to_u64()]
                 let to = i + t.letters.len()
-                if to > n || !(t.anywhere || l.starts[i] && (to == n || l.starts[to])) {
+                if to > n {
+                    continue
+                }
+                let whole = t.anywhere || l.starts[i] && (to == n || l.starts[to])
+                if whole && inside || !whole && !(inside || w.loose) || !whole && t.letters.len() < 3 {
                     continue
                 }
                 let same = for k in first..t.letters.len() {
@@ -257,8 +429,23 @@ pub fn Wanted.each(w: Wanted, l: Letters, each: (u64, u64, u64) -> ()) {
                 } else {
                     true
                 }
-                if same {
+                // the last part of a syllable of Korean makes another one of it
+                if same && !whole && to < n && l.codes[to] >= 0x1161 && l.codes[to] <= 0x11ff {
+                    continue
+                }
+                if same && whole {
                     each(i, to, index.to_u64())
+                } else if same {
+                    // the longer word
+                    let a = i
+                    let b = to
+                    while a > 0 && !l.starts[a] {
+                        a -= 1
+                    }
+                    while b < n && !l.starts[b] {
+                        b += 1
+                    }
+                    each(a, b, index.to_u64())
                 }
             }
         }
@@ -272,6 +459,9 @@ pub fn Wanted.is_in(w: Wanted, text: [u8]) -> bool {
     l.add(text, 0)
     let found = false
     w.each(l) { _a, _b, _which => found = true }
+    if !found && (w.addresses.len() > 0 && is_address(text) || w.alike.len() > 0 && has_alike(text)) {
+        found = w.cleaned(std.text.from_utf8_lossy(text)) is .Some(_)
+    }
     found
 }
 
@@ -310,6 +500,37 @@ pub fn Wanted.cleaned(w: Wanted, text: str) -> Option<str> {
             }
             for k in a..b {
                 gone[k] = which.to_u32() + 1
+            }
+        }
+    }
+    let bytes = std.bytes.of_str(text)
+    if w.addresses.len() > 0 && is_address(bytes.view_of()) {
+        w.addresses[0].each(l) { from, to, which =>
+            let a = l.owners[from].to_u64()
+            let b = l.owners[to - 1].to_u64() + 1
+            while a > 0 && text[at[a - 1]..at[a]].trim().len() > 0 {
+                a -= 1
+            }
+            while b + 1 < at.len() && text[at[b]..at[b + 1]].trim().len() > 0 {
+                b += 1
+            }
+            if is_address(bytes.view_of()[at[a]..at[b]]) {
+                any = true
+                for k in a..b {
+                    gone[k] = w.addresses[0].origin[which] + 1
+                }
+            }
+        }
+    }
+    if w.alike.len() > 0 && has_alike(bytes.view_of()) {
+        let other = Letters { alike: true }
+        for k in 0..at.len() - 1 {
+            other.add(bytes.view_of()[at[k]..at[k + 1]], k.to_u32())
+        }
+        w.alike[0].each(other) { from, to, which =>
+            any = true
+            for k in other.owners[from].to_u64()..other.owners[to - 1].to_u64() + 1 {
+                gone[k] = w.alike[0].origin[which] + 1
             }
         }
     }
@@ -859,7 +1080,74 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
             }
         }
     }
+    let list = std.num.min(orders.lists.len(), 2)
+    for which in 0..(if w.addresses.len() > 0 { list } else { 0 }) {
+        let order = orders.lists[which]
+        order_letters(page, order, mut l)
+        w.addresses[0].each(l) { from, to, text =>
+            let a = l.owners[from].to_u64()
+            let b = l.owners[to - 1].to_u64() + 1
+            while a > 0 && is_same_word(page, order[a - 1], order[a]) {
+                a -= 1
+            }
+            while b < order.len() && is_same_word(page, order[b - 1], order[b]) {
+                b += 1
+            }
+            let whole: Vec<u8> = []
+            for k in a..b {
+                if order[k] < MARK_PIECE {
+                    whole.push_bytes(char_text(page, order[k].to_u64()))
+                }
+            }
+            if is_address(whole.view_of()) {
+                for k in a..b {
+                    if order[k] < MARK_PIECE {
+                        out[order[k].to_u64()] = w.addresses[0].origin[text] + 1
+                    }
+                }
+            }
+        }
+    }
+    if w.alike.len() > 0 && has_alike(page.text.view_of()) {
+        l.alike = true
+        for order in orders.lists {
+            order_letters(page, order, mut l)
+            w.alike[0].each(l) { from, to, text =>
+                for k in l.owners[from].to_u64()..l.owners[to - 1].to_u64() + 1 {
+                    if order[k] < MARK_PIECE {
+                        out[order[k].to_u64()] = w.alike[0].origin[text] + 1
+                    }
+                }
+            }
+        }
+    }
     out
+}
+
+/// Whether two characters are of one word or address: nothing stands between them, and neither is a blank.
+priv fn is_same_word(page: PageContent, a: u32, b: u32) -> bool {
+    a < MARK_PIECE && b < MARK_PIECE && !is_blank(char_text(page, a.to_u64())) && !is_blank(char_text(page, b.to_u64())) && follows_on(page.chars[a.to_u64()], page.chars[b.to_u64()])
+}
+
+/// How many longer words of a page have a wanted text in them.
+@inline(never)
+pub fn Wanted.inside_on_page(w: Wanted, page: PageContent, orders: PageOrders, least: u64) -> u64 {
+    let l = Letters {}
+    let seen: Map<u32, bool> = []
+    let n: u64 = 0
+    if w.texts.len() == 0 || orders.lists.len() < 2 {
+        return 0
+    }
+    let order = orders.lists[1]
+    order_letters(page, order, mut l)
+    w.each_place(l, true) { from, _to, which =>
+        let first = order[l.owners[from].to_u64()]
+        if w.texts[which].letters.len() >= least && !seen.contains(first) {
+            seen.insert(first, true)
+            n += 1
+        }
+    }
+    n
 }
 
 /// A range of characters with the signs that touch it and go with it.

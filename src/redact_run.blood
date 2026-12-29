@@ -156,6 +156,34 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             }
         }
     }
+    if what.everywhere {
+        // a surname alone, and longer words with it
+        for k in 0..given_texts {
+            let words: Vec<str> = []
+            for part in query.texts[numbers[k]].split(" ") {
+                if part.trim().len() > 0 {
+                    words.push(part.trim().clone())
+                }
+            }
+            let figures = for b in std.bytes.of_str(query.texts[numbers[k]]) {
+                if is_digit(b) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if words.len() >= 2 && words.len() <= 4 && !figures && words[words.len() - 1].char_count() >= 3 {
+                let last = words[words.len() - 1].clone()
+                let bytes = std.bytes.of_str(last)
+                if wanted.add(bytes.view_of(), word, 0) {
+                    let _ = same.add(bytes.view_of(), word, 0)
+                    removed.push(last)
+                }
+            }
+        }
+        wanted.loose = true
+        same.loose = true
+    }
     let search = query.clone()
     if !what.personal {
         search.types = Vec.filled(PII_KINDS, false)
@@ -223,6 +251,8 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     for k in same.texts.len()..removed.len() {
         let _ = same.add(std.bytes.of_str(removed[k]).view_of(), "", 0)
     }
+    wanted.complete(removed)
+    same.complete(removed)
     doc.work_left = std.num.max(doc.work_left, LEAST_WORK) * REDACT_WORK
     let look = MarkStyle { labels: what.labels || what.word.len() > 0, fixed: what.fixed }
     let maker = Redactor.new(wanted.clone(), look, removal.strings)
@@ -311,6 +341,12 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     let marks: u64 = 0
     for one in outcomes {
         marks += one.marks
+    }
+    if what.personal && finds.len() == 0 && unsure == 0 {
+        r.tell("warning", "", "no personal data was found; that does not mean that there is none: a person has to look")
+    }
+    if given is .Some(g) && g.digest.len() == 0 {
+        r.tell("warning", "", "the list of finds does not say of which file it is, so nobody can tell whether it is of this one")
     }
     if unsure > 0 && what.personal {
         r.tell_count("note", "", unsure, "less sure find was", "less sure finds were", " left as they are; pdfblood pii --sure low shows them, and redact --sure low removes them")
@@ -454,6 +490,12 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     }
     if proof.words > 0 {
         r.tell_count("warning", "", proof.words, "single word", "single words", " of the removed texts still ${if proof.words == 1 { "stands" } else { "stand" }} on ${page_words(proof.words_on.view_of())}; name them too if they have to go")
+    }
+    if proof.inside > 0 {
+        r.tell_count("warning", "", proof.inside, "longer word holds", "longer words hold", " a removed text or a name of it, as a plural does, on ${page_words(proof.inside_on.view_of())}; --everywhere takes out those with the text or the surname")
+    }
+    if m.empty_finds > 0 {
+        r.tell_count("warning", "", m.empty_finds, "place of the finds has", "places of the finds have", " no letter on its page, so nothing was removed there")
     }
     if m.nameless + m.doubted > 0 {
         r.status = 6
