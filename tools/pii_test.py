@@ -216,6 +216,7 @@ def halves() -> None:
         return brief(finds(save("half.pdf", pages(lines(*rows)))))
     check("given names under surnames", page((40, 700, "Apellidos / Surnames: ZEPEDA"), (40, 686, "Nombre / Given: EFRAIN"), (40, 660, "DOB: 03/14/1962")), ["name:ZEPEDA", "name:EFRAIN", "birth_date:03/14/1962"])
     check("a surname left of a first name", page((40, 700, "DEFENDANT"), (160, 700, "FIRST NAME"), (280, 700, "MIDDLE NAME"), (40, 686, "LE"), (160, 686, "PATRICK"), (280, 686, "DESMOND")), ["name:LE", "name:PATRICK", "name:DESMOND"])
+    check("a head is no surname", page((40, 700, "QORL"), (160, 700, "FIRST NAME"), (40, 686, "88213"), (160, 686, "PATRICK")), ["name:PATRICK"])
     check("a street of an unknown kind", page((40, 700, "Lives 3272 Copperfield Trace,"), (40, 686, "Kenosha, WI 53159")), ["address:3272 Copperfield Trace, Kenosha, WI 53159"])
     check("a firm before its city", page((40, 700, "Invoice 12345 Acme Partners, Topeka, KS 66679"),), ["address:Topeka, KS 66679"])
     check("a double surname", page((40, 700, "Patient name: NOURA HARBI"), (40, 680, "DOB: 03/14/1962"), (40, 640, "Seen with ABDULAZIZ AL-HARBI today")), ["name:NOURA HARBI", "birth_date:03/14/1962", "name:ABDULAZIZ AL-HARBI"])

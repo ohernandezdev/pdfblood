@@ -306,7 +306,7 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
                     for _ in 0u64..12 {
                         let .Some(q) = s.beside_cell(last).1 else { break }
                         last = s.cell(q)
-                        if std.f32.abs(last.v0 - right.v0) > 0.5 * right.height || !s.is_name_part(x, last) || !s.read_cells(x, l, q, last.from.to_u64(), HOW_AFTER, mut hits) {
+                        if std.f32.abs(last.v0 - right.v0) > 0.5 * right.height || !s.is_name_part(x, last.from, last.to) || !s.read_cells(x, l, q, last.from.to_u64(), HOW_AFTER, mut hits) {
                             break
                         }
                     }
@@ -364,16 +364,16 @@ pub fn PiiSheet.follow_cells(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
     s.other_halves(x, mut hits)
 }
 
-/// Whether a cell is one to three words that can be a first name or a surname, and nothing else.
-priv fn PiiSheet.is_name_part(s: PiiSheet, x: PiiLexicon, c: PiiCell) -> bool {
-    let k = s.token_at(c.from.to_u64())
+/// Whether a line of a cell is one to three words that can be a first name or a surname, and nothing else.
+priv fn PiiSheet.is_name_part(s: PiiSheet, x: PiiLexicon, from: u32, to: u32) -> bool {
+    let k = s.token_at(from.to_u64())
     let words: u64 = 0
     let known = false
-    while k < s.tokens.len() && s.tok(k).from < c.to {
+    while k < s.tokens.len() && s.tok(k).from < to {
         let w = s.tok(k)
         k += 1
         // "LE" and "VAN" are surnames where they stand alone
-        let alone = w.from == c.from && s.end_of(c) == w.to && w.form & TOKEN_CAPITAL != 0
+        let alone = w.from == from && s.end_of(from, to) == w.to && w.form & TOKEN_CAPITAL != 0
         if !alone && x.has(T_PARTICLE, w.hash) || w.to - w.from == 1 && words > 0 {
             continue
         }
@@ -383,17 +383,17 @@ priv fn PiiSheet.is_name_part(s: PiiSheet, x: PiiLexicon, c: PiiCell) -> bool {
         words += 1
         known = known || is_given(w.hash) || is_surname(w.hash) || !x.is_word(w.hash)
     }
-    words >= 1 && words <= 3 && known && c.to - c.from <= 40
+    words >= 1 && words <= 3 && known && to - from <= 40
 }
 
 /// The other half of a name in the cell beside it: a surname left of what stands under "First name", where nothing told
 /// what it is. A name of which one half stays is worse than one that is not found.
 priv fn PiiSheet.other_halves(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
-    // the cells with a name in them
+    // the lines with a name in them
     let named: Map<u64, bool> = Map.new()
     let n = hits.len()
     for h in hits {
-        named.insert(s.cell_at(h.from.to_u64()), true)
+        named.insert(s.t.run_at(h.from.to_u64()), true)
     }
     for i in 0..n {
         let h = hits[i]
@@ -401,70 +401,51 @@ priv fn PiiSheet.other_halves(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiH
             continue
         }
         let phrase = x.said(h.phrase)
-        let first = phrase.contains("first") || phrase.contains("given")
-        if !first || !is_part_phrase(phrase) || phrase.contains("last") {
+        if !(phrase.contains("first") || phrase.contains("given")) || !is_part_phrase(phrase) || phrase.contains("last") {
             continue
         }
-        let own = s.cell_at(h.from.to_u64())
-        let c = s.cell(own)
-        let sides: [Option<u64>; 2] = [s.cell_before(c), s.beside_cell(c).1]
-        let other: Option<u64> = .None
-        for side in sides {
-            if side is .Some(q) {
-                let o = s.cell(q)
-                // to the right stands the surname only in forms that ask for "First name and initial" there
-                if o.u0 > c.u0 && !phrase.contains("initial") {
-                    break
-                }
-                let gap = if o.u0 < c.u0 { c.u0 - o.u1 } else { o.u0 - c.u1 }
-                if std.f32.abs(o.v0 - c.v0) < 0.5 * c.height && gap < 16.0 * c.height {
-                    if named.contains(q) {
-                        // the surname is known already, or a middle name stands there
-                        if !(o.u0 > c.u0) {
-                            break
-                        }
-                    } else if s.is_name_part(x, o) {
-                        other = .Some(q)
-                        break
-                    }
-                }
+        let c = s.t.runs[s.t.run_at(h.from.to_u64())]
+        let high = c.v1 - c.v0
+        // the nearest line of a cell at each side
+        let sides: [(f32, u64); 2] = [(16.0 * high, 0), (16.0 * high, 0)]
+        let found: [bool; 2] = [false, false]
+        if s.steps < s.t.runs.len() {
+            return
+        }
+        s.steps -= s.t.runs.len()
+        for k in 0..s.t.runs.len() {
+            let o = s.t.runs[k]
+            if o.way != c.way || std.f32.abs(o.v0 - c.v0) > 0.5 * high || o.from >= s.t.heads {
+                continue
+            }
+            let side: u64 = if o.u1 <= c.u0 + 0.5 { 0 } else if o.u0 >= c.u1 - 0.5 { 1 } else { continue }
+            let gap = if side == 0 { c.u0 - o.u1 } else { o.u0 - c.u1 }
+            if gap < sides[side].0 {
+                sides[side] = (gap, k)
+                found[side] = true
             }
         }
-        if other is .Some(q) {
-            let o = s.cell(q)
-            named.insert(q, true)
-            add_hit(mut hits, PiiHit { from: o.from, to: s.end_of(o), kind: h.kind, sure: SURE_MEDIUM, how: HOW_UNDER, phrase: h.phrase })
+        // to the right stands the surname only in forms that ask for "First name and initial" there
+        let side: u64 = if found[0] && (named.contains(sides[0].1) || s.is_name_part(x, s.t.runs[sides[0].1].from, s.t.runs[sides[0].1].to)) { 0 } else { 1 }
+        if !found[side] || side == 1 && !phrase.contains("initial") {
+            continue
+        }
+        let k = sides[side].1
+        let o = s.t.runs[k]
+        if !named.contains(k) && s.is_name_part(x, o.from, o.to) {
+            named.insert(k, true)
+            add_hit(mut hits, PiiHit { from: o.from, to: s.end_of(o.from, o.to), kind: h.kind, sure: SURE_MEDIUM, how: HOW_UNDER, phrase: h.phrase })
         }
     }
 }
 
-/// After the last letter of a cell.
-priv fn PiiSheet.end_of(s: PiiSheet, c: PiiCell) -> u32 {
-    let to = c.to.to_u64()
-    while to > c.from.to_u64() && !is_letter_or_digit(s.t.norm[to - 1]) && s.t.norm[to - 1] != OTHER_LETTER {
+/// After the last letter between two places.
+priv fn PiiSheet.end_of(s: PiiSheet, from: u32, end: u32) -> u32 {
+    let to = end.to_u64()
+    while to > from.to_u64() && !is_letter_or_digit(s.t.norm[to - 1]) && s.t.norm[to - 1] != OTHER_LETTER {
         to -= 1
     }
     to.to_u32()
-}
-
-/// The nearest cell to the left on the same line.
-priv fn PiiSheet.cell_before(mut s: PiiSheet, c: PiiCell) -> Option<u64> {
-    let best: Option<u64> = .None
-    let near: f32 = 1000000.0
-    let k = s.first_row(c.v0 - 0.5 * c.height)
-    while k < s.rows.len() && s.steps > 0 {
-        s.steps -= 1
-        let o = s.cell(s.rows[k].to_u64())
-        if o.v0 > c.v0 + 0.5 * c.height {
-            break
-        }
-        if o.way == c.way && o.u1 <= c.u0 + 0.5 && c.u0 - o.u1 < near {
-            near = c.u0 - o.u1
-            best = .Some(s.rows[k].to_u64())
-        }
-        k += 1
-    }
-    best
 }
 
 /// Whether the captions of a page follow their values. In a form with rows of boxes each caption has a value on either side; the
