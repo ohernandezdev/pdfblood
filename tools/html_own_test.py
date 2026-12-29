@@ -497,6 +497,68 @@ def main():
         for style, there in (("visibility:hidden", False), ("opacity:0", False), ("font-size:0", False), ("clip-path:inset(100%)", False), ("display:none", False), ("position:absolute;width:1px;height:1px;overflow:hidden", False), ("color:transparent", True), ("opacity:.5", True)):
             got = links(f"<h1>One<a style='{style}' href='#x'>S</a></h1><h2 id=x>Two <span style='{style}'>more</span></h2><h2 style='{style}'>Three</h2>")
             check(f"bookmarks and {style}", got[2] == ([b"OneS", b"Two more", b"Three"] if there else [b"One", b"Two"]) and len(got[0]) == there, got)
+        # a link has an area on each page that it reaches, also when something around it moves it, and a goal is where its box has come to
+        def areas(body, *more):
+            page = "<!DOCTYPE html><html lang=en><title>T</title><style>@page{size:400px 300px;margin:20px}body{margin:0;font:16px/20px sans-serif}p{margin:0}</style>"
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", *more, data=(page + body).encode())
+            found = json.loads(run(args.binary, "links", "--json", out).stdout)["pages"] if done.returncode == 0 else []
+            return [(p["page"], [round(v / 0.75) for v in x["box"]], x["target"]) for p in found for x in p["links"]], done.stderr.decode()
+
+        def near(got, want):
+            return len(got) == len(want) and all(a[0] == b[0] and all(v is None or abs(u - v) <= 2 for u, v in zip(a[1], b[1])) for a, b in zip(got, want))
+
+        there = "https://e.org/"
+        block = f"<a href='{there}' style='display:block;height:%dpx'>x</a>"
+        # the area of the page goes from 20 to 280 and from 20 to 380
+        for name, body, want in (
+            ("a block", "<div style='height:200px'></div>" + block % 120, [(1, [20, 220, 380, 280]), (2, [20, 20, 380, 80])]),
+            ("three pages", "<div style='height:200px'></div>" + block % 400, [(1, [20, 220, 380, 280]), (2, [20, 20, 380, 280]), (3, [20, 20, 380, 100])]),
+            ("a box that stands anywhere", f"<div style='position:relative;height:400px'><a href='{there}' style='position:absolute;left:40px;top:250px;width:60px;height:30px'>x</a></div>", [(1, [60, 270, 120, 280]), (2, [60, 20, 120, 40])]),
+            ("a line moved over the end", f"<div style='height:235px'></div><div style='transform:translateY(15px)'><p><a href='{there}'>link</a></p></div>", [(1, [20, None, None, 280]), (2, [20, 20, None, None])]),
+            ("a line moved to a later page", f"<p><a href='{there}'>link</a></p><p>x</p>".join(("<div style='transform:translateY(300px)'>", "</div>")), [(2, [20, None, None, None])]),
+        ):
+            got = areas(body)
+            check(f"the area of a link: {name}", near(got[0], want), got)
+        for down, page in ((0, 1), (-30, 1), (300, 2)):
+            got = areas(f"<p><a href='#t'>go</a></p><div style='height:100px'></div><div style='transform:translateY({down}px)'><p id=t>x</p></div>")
+            check(f"a goal moved by {down}", [x[2] for x in got[0]] == [f"#page={page}"], got)
+        got = links("<p><a href='#t'>go</a></p><div style='transform:translateY(400px)'><p id=t>x</p></div>")
+        # 20 + 400 px less the 320 of the first page, and the margin of 40: 140 px of 400
+        check("the height of a moved goal", len(got[1]) == 1 and abs(got[1][0] - 195) < 2, got)
+        # links in a drawing: what they paint can be clicked, in the pixels of the page, and no more than the drawing shows
+        drawing = "<svg width=200 height=100 style='display:block' %s>%s</svg>"
+        shape = "<rect x=10 y=20 width=30 height=40 />"
+        for name, more, inside, want in (
+            ("a shape", "", f"<a href='{there}'>{shape}</a>", [(1, [30, 40, 60, 80])]),
+            ("the older name", "", f"<a xlink:href='{there}'>{shape}</a>", [(1, [30, 40, 60, 80])]),
+            ("another scale", "viewBox='0 0 100 50'", f"<a href='{there}'>{shape}</a>", [(1, [40, 60, 100, 120])]),
+            ("moved in the drawing", "", f"<g transform='translate(50 10)'><a href='{there}'>{shape}</a></g>", [(1, [80, 50, 110, 90])]),
+            ("over its edge", "", f"<a href='{there}'><rect x=180 y=80 width=90 height=90 /></a>", [(1, [200, 100, 220, 120])]),
+            ("two shapes", "", f"<a href='{there}'>{shape}<circle cx=100 cy=50 r=10 /></a>", [(1, [30, 40, 130, 80])]),
+            ("text", "", f"<a href='{there}'><text x=10 y=50 font-size=20>link</text></a>", [(1, [30, None, None, None])]),
+            ("in text", "", f"<text x=10 y=50 font-size=20>a <a href='{there}'>link</a> b</text>", [(1, [None, None, None, None])]),
+            ("HTML in it", "", f"<foreignObject x=10 y=10 width=150 height=60><p><a href='{there}'>link</a></p></foreignObject>", [(1, [30, None, None, None])]),
+            ("nothing seen", "", f"<a href='{there}' opacity=0>{shape}</a><a href='{there}' visibility=hidden>{shape}</a><a href='{there}' display=none>{shape}</a>", []),
+            ("no address", "", f"<a>{shape}</a>", []),
+            ("a pattern", "", f"<defs><pattern id=p width=9 height=9 patternUnits=userSpaceOnUse><a href='{there}'>{shape}</a></pattern></defs><rect width=90 height=90 fill='url(#p)' />", []),
+        ):
+            for tags in ((), ("--pdf-ua",)):
+                got = areas(drawing % (more + " role=img aria-label=d", inside), *tags)
+                check(f"a link in a drawing: {name} {tags}", near(got[0], want) and all(x[2] == there for x in got[0]), got)
+        got = areas("<p><a href='#t'>go</a></p><div style='height:300px'></div>" + drawing % ("", "<g id=t><rect width=9 height=9 /></g>"))
+        check("a goal in a drawing", [x[2] for x in got[0]] == ["#page=2"], got)
+        # small pictures that keep a place: a GIF may have no colours at all, and the only place of one no data
+        for name, data in (
+            ("no colours", "R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="), ("no colours and no end", "R0lGODlhAQABAAAAACwAAAAAAQABAAA="), ("one clear pixel", "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+        ):
+            done, got = by_page(f"<p>q1z <img width=20 height=20 src='data:image/gif;base64,{data}'> q2z</p>")
+            check(f"a GIF with {name}", done.returncode == 0 and not done.stderr and got[0] == ["q1z", "q2z"], done.stderr.decode())
+        done, got = by_page("<p>q1z <img src='data:image/gif;base64,R0lGODlhCgAKAAAAACwAAAAACgAKAAA='></p>")
+        check("a GIF without its data", done.returncode == 6 and b"damaged" in done.stderr, done.stderr.decode())
+        # what is said of a page without an encoding holds for every browser
+        for body in ("caf\u00e9".encode("latin-1"), "\u65e5\u672c\u8a9e\u306e\u30da\u30fc\u30b8".encode("shift_jis")):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", data=b"<!DOCTYPE html><p>" + body)
+            check("no encoding named", b"windows-1252" in done.stderr and b"as browsers do" not in done.stderr, done.stderr.decode())
         # one selector that is not known makes the whole rule for pages invalid
         for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
             done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")
