@@ -71,7 +71,7 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -579,30 +579,39 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
 - `FILE` is a page, or `-` for standard input. `-o -` writes to standard output. An output that exists is replaced only with `--force`.
 - `--paper` is `A3`, `A4`, `A5`, `A6`, `letter`, `legal` or a size such as `210mmx297mm`; `--landscape` turns it; `--margin` takes one to four
   lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
-  margins of about a centimetre.
+  margins of about a centimetre. As in browsers, the area for the text counts in whole points: paper that is not chosen in `@page` is rounded up and its
+  margins down, so `--margin 1cm` leaves 28 points.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
 works everywhere. `--allow DIR` lets in one
 more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
-refused and named: other folders, links that lead out of the folder, and the network, which is never used. The output never takes the
+refused and named: other folders, links that lead out of the folder, and the network, which is never used. So are all files
+of a page in a folder whose name is not UTF-8. The output never takes the
 place of a file that the page uses, not even with `--force`.
 
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
+transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
-  paper, margins included. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of A4 or of `--paper`, less
+  the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
+- Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
+  stands where it does there.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
+- Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
+  names the first such word and the line of the box, and the exit status is 6. `overflow: visible` in `@media print` helps, with
+  `height: auto; max-height: none` where the box is too low, or a wider page. What `overflow: hidden` or `clip` cuts off is not said.
+- After the pages are made, text that is seen without page breaks and is on no page is looked for. It is said in a warning, with exit status 6.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
-- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `text-wrap: balance`. The readings of
+- Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds
@@ -623,9 +632,20 @@ Installed fonts are those of all users and those that you installed for yourself
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
 
-**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG and SVG pictures inside it. A picture in SVG has to hold what it shows, in
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
-supported: GIF, WebP, AVIF, and in SVG filters and `<use>` of another file.
+supported: AVIF, and in SVG filters and `<use>` of another file.
+
+**For screen readers.** `--tagged` writes the structure of the page into the PDF: headings, paragraphs, lists, tables with their head cells, links, quotations,
+code, pictures with their `alt`, fields of forms with their names, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
+borders, heads of tables that come again and pictures with an empty `alt` are marked as decoration. A table that only places things side by side is read cell by
+cell and not told as a table, by the rules that browsers use; `role=presentation` says so for sure.
+
+`--pdf-ua` does the same and makes a PDF/UA-1 file, the standard that laws on accessibility ask for. The page has to have a `<title>`, a language
+(`<html lang="en">`) and an `alt` for each picture. When something lacks, each thing is said with its line, nothing is written and the exit status is 4. Headings are
+numbered by their depth, as the standard has no gaps between levels. The words of an `alt` and the order of the page remain for a person to judge.
+
+A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

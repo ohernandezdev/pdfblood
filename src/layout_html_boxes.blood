@@ -15,6 +15,9 @@ pub struct Around {
 /// nobody reads the eighth part of a line.
 priv const DEEPEST_COLUMNS: u32 = 3
 
+/// Empty elements at the start of a paragraph that are looked at.
+const MOST_IDLE: u64 = 16
+
 /// The paragraph being gathered.
 pub struct Gather {
     /// The box whose children are gathered.
@@ -26,7 +29,11 @@ pub struct Gather {
     open: Vec<Inline> = []
     /// Floats and boxes out of the flow before any inline content: they join the paragraph if one follows.
     early: Vec<u32> = []
+    /// Empty inline elements of another font before any inline content: they have their part in the height of the line, if one follows.
+    idle: Vec<Inline> = []
     used: bool = false
+    /// Something stands between the text so far and what follows: letters do not move for each other over it.
+    apart: bool = false
     /// The last character is a blank that swallows further ones.
     blank: bool = true
     /// For `capitalize`.
@@ -166,6 +173,10 @@ priv fn only_blanks(doc: Doc, styles: Styles, node: u32) -> bool {
     true
 }
 
+priv fn is_blank_text(doc: Doc, node: u32) -> bool {
+    doc.nodes[node.to_u64()].kind == .Text && blank_bytes(doc.text_of(node))
+}
+
 /// The box of an element, without its children and not yet joined to a parent.
 pub fn Layout.make(mut l: Layout, doc: Doc, styles: Styles, images: Images, node: u32, around: Around, item: bool) -> u32 {
     let n = doc.nodes[node.to_u64()]
@@ -284,7 +295,7 @@ priv fn is_first_legend(doc: Doc, node: u32) -> bool {
 /// The box begins a stacking context, or is painted out of the order of the text.
 pub fn makes_layer(styles: Styles, st: Style) -> bool {
     let ground = styles.ground(st)
-    st.position != .Static || ground.opacity < 1.0 || ground.transform_count > 0
+    st.position != .Static || ground.is_layer()
 }
 
 priv fn span_of(doc: Doc, node: u32, name: u32, most: i64) -> u32 {
@@ -321,6 +332,11 @@ pub fn Layout.make_whole(mut l: Layout, doc: Doc, styles: Styles, images: Images
     let inside = Around { holder: if holds { b } else { around.holder }, depth: around.depth + 1, columns: around.columns }
     let kids = shown_children(doc, styles, node)
     l.fill(doc, styles, images, mut fonts, mut notes, b, kids, inside)
+    let n = doc.nodes[node.to_u64()]
+    if n.tag == TAG_DETAILS && n.space == .Html && box.kind == .Block && kids.len() > 0 && !doc.has_attr(node, ATTR_OPEN) {
+        // what is folded away leaves an empty box, which keeps the margin of the summary apart from what follows
+        l.join(b, l.add(LayBox { kind: .Block, flags: LAY_ROOT, text: box.text }))
+    }
     b
 }
 
@@ -463,7 +479,8 @@ pub fn Layout.fill_table(mut l: Layout, doc: Doc, styles: Styles, images: Images
     let kind = l.boxes[b.to_u64()].kind
     let i: u64 = 0
     while i < kids.len() {
-        if only_blanks(doc, styles, kids[i]) {
+        // between rows and cells blanks count for nothing, whatever `white-space` says
+        if only_blanks(doc, styles, kids[i]) || is_blank_text(doc, kids[i]) {
             i += 1
             continue
         }
@@ -567,6 +584,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
             l.tell(g.box, c)
             g.inlines.push(Inline { kind: if out { InlineKind.Out } else { InlineKind.Float }, at: g.text.len().to_u32(), node, box: c })
             g.floats = g.floats || !out
+            g.apart = true
         }
         return
     }
@@ -583,6 +601,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         }
         if n.tag == TAG_WBR {
             if g.used {
+                g.apart = true
                 g.push_text("\u{200b}", st.text)
             }
             return
@@ -592,6 +611,7 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         if edges || g.used || l.all || l.wanted(node) {
             l.begin(styles, mut fonts, mut notes, mut g)
             g.inlines.push(Inline { at: g.text.len().to_u32(), ..open })
+            g.apart = g.apart || stands_apart(styles, st, if styles.text(st).rtl { RIGHT } else { LEFT })
             g.push_text(bidi_start(styles, st), st.text)
             g.shows = g.shows || edges
         }
@@ -608,7 +628,10 @@ pub fn Layout.gather(mut l: Layout, doc: Doc, styles: Styles, images: Images, mu
         let _ = try g.open.pop()
         if g.used {
             g.push_text(bidi_end(st), st.text)
+            g.apart = g.apart || stands_apart(styles, st, if styles.text(st).rtl { LEFT } else { RIGHT })
             g.inlines.push(Inline { kind: .Close, at: g.text.len().to_u32(), node, style: open.style, text: st.text })
+        } else if st.text != l.boxes[g.box.to_u64()].text && kids.len() == 0 && g.idle.len() < MOST_IDLE {
+            g.idle.push(open)
         }
         return
     }
@@ -685,6 +708,12 @@ pub fn Layout.mend_table(mut l: Layout, table: u32) {
     }
 }
 
+/// Whether an inline element keeps the text on one of its sides away from its own: by an edge, or as it stands higher or lower.
+priv fn stands_apart(styles: Styles, st: Style, side: u64) -> bool {
+    let b = styles.box(st)
+    st.align != .Baseline || styles.edge(st).width[side] != 0.0 || !(b.margin[side] == ZERO) || !(b.padding[side] == ZERO)
+}
+
 priv fn has_side_edges(styles: Styles, st: Style) -> bool {
     if st.box == 0 && st.edge == 0 {
         return false
@@ -728,6 +757,11 @@ pub fn Layout.begin(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes: 
         l.tell(g.box, c)
     }
     g.early.clear()
+    for o in g.idle {
+        g.inlines.push(o)
+        g.inlines.push(Inline { kind: .Close, ..o })
+    }
+    g.idle.clear()
     for i in 0..g.open.len() {
         let o = g.open[i]
         g.inlines.push(Inline { cut: true, at: g.text.len().to_u32(), ..o })
@@ -752,11 +786,12 @@ pub fn Gather.cover(mut g: Gather, from: u32, text: u32) {
         return
     }
     let n = g.spans.len()
-    if n > 0 && g.spans[n - 1].text == text {
+    if n > 0 && g.spans[n - 1].text == text && !g.apart {
         g.spans[n - 1].to = to
     } else {
-        g.spans.push(TextSpan { from, to, text })
+        g.spans.push(TextSpan { from, to, text, apart: g.apart })
     }
+    g.apart = false
 }
 
 /// The text of a node: white space collapsed, letters transformed.
@@ -803,7 +838,13 @@ pub fn Gather.add_text(mut g: Gather, styles: Styles, bytes: [u8], node: u32, st
             i += 1
             continue
         }
-        plain.push(c)
+        // and all up to the next byte that may mean something else
+        let end = i
+        while end < bytes.len() && bytes[end] > ' ' && bytes[end] != 0xc2 {
+            end += 1
+        }
+        plain.push_bytes(bytes[i - 1..end])
+        i = end
         g.blank = false
         g.shows = true
     }
@@ -878,6 +919,7 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
             }
         }
     }
+    g.idle.clear()
     g.text.clear()
     g.plain.clear()
     g.langs.clear()
@@ -885,6 +927,7 @@ pub fn Layout.finish(mut l: Layout, styles: Styles, mut fonts: Fonts, mut notes:
     g.spans.clear()
     g.inlines.clear()
     g.used = false
+    g.apart = false
     g.blank = true
     g.word_start = true
     g.shows = false
@@ -913,6 +956,7 @@ priv fn Layout.make_head(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
             let from = h.text.len().to_u32()
             let piece = g.text.view_of()[done.to_u64()..to.to_u64()]
             h.text.push_bytes(piece)
+            h.apart = h.apart || s.apart && done == s.from
             h.cover(from, head.text_for(styles, s.text))
             for c in piece {
                 start = start || c == '\n' || c == 0xbc
@@ -953,6 +997,7 @@ priv fn Layout.make_head(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
                 }
             }
             start = plain.len() > 0 && plain[plain.len() - 1] == ' '
+            h.apart = h.apart || span < g.spans.len() && g.spans[span].apart && g.spans[span].from == i.at
             h.cover(at, text)
             done = i.to
             while span < g.spans.len() && g.spans[span].to <= done {
@@ -998,7 +1043,7 @@ pub fn Layout.paragraph(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
         l.know_dots(styles, mut fonts, mut notes, box.text)
     }
     for s in g.spans {
-        spans.push(TextSpan { from: s.from + from, to: s.to + from, text: s.text })
+        spans.push(TextSpan { from: s.from + from, to: s.to + from, text: s.text, apart: s.apart })
         if g.tabs || hyphens {
             l.know_marks(styles, mut fonts, mut notes, s.text)
         }
@@ -1121,7 +1166,8 @@ pub fn Layout.know_face(mut l: Layout, styles: Styles, mut fonts: Fonts, mut not
         // a plain number is taken times the size in whole 64ths, here the nearest one
         snap(bounded(style.line_factor.to_f64() * std.f64.round(style.size.to_f64() * 64.0) / 64.0))
     } else {
-        snap(bounded(style.line_height.to_f64()))
+        // a length is the nearest one too, and not cut
+        std.f64.round(bounded(style.line_height.to_f64()) * 64.0) / 64.0
     }
     // the part above the baseline is rounded down to a whole pixel
     // after half of it is cut to 64ths, so that a line a hair lower than its text does not lose a pixel
@@ -1200,7 +1246,7 @@ pub fn Layout.know_marks(mut l: Layout, styles: Styles, mut fonts: Fonts, mut no
 /// The margin that an element has above and below when no style says otherwise, in parts of its font size; 0 for none.
 priv fn default_margin(tag: u32) -> f32 {
     match tag {
-        TAG_P | TAG_UL | TAG_OL | TAG_DL | TAG_MENU | TAG_BLOCKQUOTE | TAG_PRE | TAG_FIGURE | TAG_H3 => 1.0
+        TAG_P | TAG_UL | TAG_OL | TAG_DL | TAG_MENU | TAG_DIR | TAG_BLOCKQUOTE | TAG_PRE | TAG_LISTING | TAG_PLAINTEXT | TAG_XMP | TAG_H3 => 1.0
         TAG_H1 => 0.67
         TAG_H2 => 0.83
         TAG_H4 => 1.33
@@ -1218,43 +1264,93 @@ pub fn Layout.drop_margins(mut l: Layout, doc: Doc, styles: Styles) {
         if l.boxes[b].kind != .Cell && (node == 0 || doc.nodes[node.to_u64()].tag != TAG_BODY) {
             continue
         }
-        for pass in 0..2 {
-            if pass == 1 && l.boxes[b].kind != .Cell {
-                break
-            }
-            let at = b.to_u32()
-            loop {
-                // the first or last box in the flow, and what is first or last in that
-                let next: u32 = 0
-                let c = l.boxes[at.to_u64()].first
-                while c != 0 {
-                    if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
-                        next = c
-                        if pass == 0 {
-                            break
-                        }
-                    }
-                    c = l.boxes[c.to_u64()].next
-                }
-                if next == 0 || l.boxes[next.to_u64()].kind != .Block || l.boxes[next.to_u64()].node == 0 {
-                    break
-                }
-                let box = l.boxes[next.to_u64()]
-                let st = styles.list[box.style.to_u64()]
-                let own = styles.box(st).margin[if pass == 0 { TOP } else { BOTTOM }]
-                let usual = default_margin(doc.nodes[box.node.to_u64()].tag) * styles.text(st).size
-                if usual > 0.0 && own.kind == .Fixed && own.part == 0.0 && std.f32.abs(own.px - usual) < 0.02 {
-                    l.boxes[next.to_u64()].flags = box.flags | if pass == 0 { LAY_NO_TOP } else { LAY_NO_BOTTOM }
-                } else if own != ZERO {
-                    break
-                }
-                if box.flags & LAY_ROOT != 0 {
-                    break
-                }
-                at = next
-            }
+        l.drop_at_edge(doc, styles, b.to_u32(), true)
+        if l.boxes[b].kind == .Cell {
+            l.drop_at_edge(doc, styles, b.to_u32(), false)
         }
     }
+}
+
+/// Drops the default margins that meet at the top edge of `b`, or at its lower one: of the first box in it, of what is first in that,
+/// and past boxes that margins go through.
+priv fn Layout.drop_at_edge(mut l: Layout, doc: Doc, styles: Styles, b: u32, top: bool) {
+    let at = b
+    loop {
+        let kids: Vec<u32> = []
+        let c = l.boxes[at.to_u64()].first
+        while c != 0 {
+            if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 {
+                kids.push(c)
+            }
+            c = l.boxes[c.to_u64()].next
+        }
+        let into: u32 = 0
+        for i in 0..kids.len() {
+            let k = kids[if top { i } else { kids.len() - 1 - i }]
+            let box = l.boxes[k.to_u64()]
+            if box.kind != .Block || box.node == 0 {
+                break
+            }
+            let through = l.is_hollow(styles, k, 0)
+            let stays = l.drop_default(doc, styles, k, top)
+            if through {
+                let _ = l.drop_default(doc, styles, k, !top)
+                continue
+            }
+            // a margin that stays covers those inside it
+            if !stays && box.flags & LAY_ROOT == 0 {
+                into = k
+            }
+            break
+        }
+        if into == 0 {
+            return
+        }
+        at = into
+    }
+}
+
+/// Drops one margin of a box if it is the default one; true for another one that stays.
+priv fn Layout.drop_default(mut l: Layout, doc: Doc, styles: Styles, b: u32, top: bool) -> bool {
+    let box = l.boxes[b.to_u64()]
+    let st = styles.list[box.style.to_u64()]
+    let own = styles.box(st).margin[if top { TOP } else { BOTTOM }]
+    let tag = doc.nodes[box.node.to_u64()].tag
+    // measured in Chromium: at the lower edge only paragraphs and text kept as it is lose theirs, not lists and headings
+    let usual = if top || tag is TAG_P | TAG_PRE | TAG_LISTING | TAG_PLAINTEXT | TAG_XMP { default_margin(tag) * styles.text(st).size } else { 0.0 }
+    if usual > 0.0 && own.kind == .Fixed && own.part == 0.0 && std.f32.abs(own.px - usual) < 0.02 {
+        l.boxes[b.to_u64()].flags = l.boxes[b.to_u64()].flags | if top { LAY_NO_TOP } else { LAY_NO_BOTTOM }
+        return false
+    }
+    own != ZERO
+}
+
+/// Nothing in a box keeps its upper margin from its lower one.
+priv fn Layout.is_hollow(l: Layout, styles: Styles, b: u32, depth: u32) -> bool {
+    let box = l.boxes[b.to_u64()]
+    if box.kind != .Block || box.para != 0 || box.flags & LAY_ROOT != 0 || depth > 20 {
+        return false
+    }
+    if box.style != 0 {
+        let st = styles.list[box.style.to_u64()]
+        let size = styles.box(st)
+        let e = borders_of(styles, st)
+        let p = paddings_of(styles, st, 0.0)
+        if e.top + e.bottom + p.top + p.bottom > 0.0 || size.padding[TOP].has_part() || size.padding[BOTTOM].has_part() {
+            return false
+        }
+        if !(size.height.kind == .Auto || size.height.kind == .Fixed && size.height.px == 0.0) || !(size.min_height.kind == .Auto || size.min_height == ZERO) {
+            return false
+        }
+    }
+    let c = box.first
+    while c != 0 {
+        if l.boxes[c.to_u64()].flags & (LAY_FLOAT | LAY_OUT) == 0 && !l.is_hollow(styles, c, depth + 1) {
+            return false
+        }
+        c = l.boxes[c.to_u64()].next
+    }
+    true
 }
 
 /// The boxes of the whole document, or of the element `part` alone. Returns the box of the root element, 0 for an empty document.

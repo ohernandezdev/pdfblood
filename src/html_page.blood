@@ -12,6 +12,12 @@ pub struct PageOptions {
     fixed_margin: bool = false
     /// The folder of the page, where relative addresses begin.
     folder: str = ""
+    /// That folder has a name that is not UTF-8: nothing in it can be read, and `folder` is empty.
+    nameless: bool = false
+    /// How much larger than on paper the area of the pages is; see `LayoutOptions.zoom`.
+    zoom: f32 = 1.0
+    /// Makes the tags of the structure.
+    tags: bool = false
     /// More folders that may be read.
     allowed: Vec<str> = []
 }
@@ -35,22 +41,10 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     }
     // scripts are not run, so what stands in for them shows
     let doc = parse_html_seeded(text, false, std.sys.Fs.temp_seed("pdfblood").1)
-    let loader = Loader.new(options.folder, options.allowed)
+    let loader = Loader.new(options.folder, options.nameless, options.allowed)
     let info = DocInfo {}
     let css = Css.new()
-    let first_notes = notes.clone()
-    let width = options.width
-    let height = options.height
-    let rules = read_sheets(mut doc, options, width, height, mut css, mut loader, mut info, mut notes)
-    // media queries look at the sheet of paper, which the sheets themselves may set: then they are read once more
-    if !options.fixed_paper && rules.asks_size {
-        rules.paper_of_page(css, mut width, mut height)
-        if width != options.width || height != options.height {
-            notes = first_notes
-            css = Css.new()
-            rules = read_sheets(mut doc, options, width, height, mut css, mut loader, mut info, mut notes)
-        }
-    }
+    let rules = read_sheets(mut doc, options, mut css, mut loader, mut info, mut notes)
     let images = Images {}
     let fonts = Fonts.new()
     let problems: Vec<(str, Notes)> = []
@@ -77,16 +71,40 @@ pub fn prepare(input: [u8], options: PageOptions, mut notes: Notes) -> ReadyPage
     ReadyPage { doc, styles, images, loader, fonts, info }
 }
 
-/// Reads the default sheet and those of the page, for a sheet of paper of this size.
-priv fn read_sheets(mut doc: Doc, options: PageOptions, width: f32, height: f32, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) -> Rules needs { std.sys.Fs } {
+/// Browsers count the paper and the margins that are chosen for printing in whole points, the paper rounded up and each margin down.
+/// Lengths in `@page` stay as they are.
+priv fn whole_paper(length: f32) -> f32 {
+    std.f32.ceil(length * 0.75 - 0.001) / 0.75
+}
+
+priv fn whole_margin(length: f32) -> f32 {
+    std.f32.floor(length * 0.75 + 0.001) / 0.75
+}
+
+test "paper and margins in whole points" {
+    // A4 with the usual margins is 720 pixels wide
+    assert std.f32.abs(whole_paper(793.7008) - 2.0 * whole_margin(DEFAULT_MARGIN) - 720.0) < 0.001
+    assert whole_paper(600.0) == 600.0 && whole_margin(40.0) == 40.0
+    assert std.f32.abs(whole_margin(38.4) - DEFAULT_MARGIN) < 0.0001
+    assert std.f32.abs(whole_margin(75.59) - 74.666664) < 0.0001
+}
+
+/// Reads the default sheet and those of the page.
+priv fn read_sheets(mut doc: Doc, options: PageOptions, mut css: Css, mut loader: Loader, mut info: DocInfo, mut notes: Notes) -> Rules needs { std.sys.Fs } {
     let rules = Rules.new(doc.quirks)
-    rules.paper_width = options.width
-    rules.paper_height = options.height
+    rules.true_width = options.width
+    rules.true_height = options.height
+    rules.paper_width = whole_paper(options.width)
+    rules.paper_height = whole_paper(options.height)
     rules.paper_fixed = options.fixed_paper
-    rules.paper_margin = options.margin
+    for side in 0u64..4 {
+        rules.paper_margin[side] = whole_margin(options.margin[side])
+    }
     rules.margin_fixed = options.fixed_margin
-    rules.media_width = width
-    rules.media_height = height
+    // Media queries see the paper that is chosen for printing, less the margins that are; what `@page` says comes too late, as in browsers.
+    rules.media_width = std.f32.max(rules.paper_width - rules.paper_margin[RIGHT] - rules.paper_margin[LEFT], 1.0)
+    rules.media_height = std.f32.max(rules.paper_height - rules.paper_margin[TOP] - rules.paper_margin[BOTTOM], 1.0)
+    rules.zoom = options.zoom
     rules.add_sheet(DEFAULT_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
     if doc.quirks {
         rules.add_sheet(QUIRKS_SHEET, "", 0, 0, ORIGIN_BROWSER, "", mut css, mut doc.atoms, mut loader, mut notes)
@@ -94,6 +112,21 @@ priv fn read_sheets(mut doc: Doc, options: PageOptions, width: f32, height: f32,
     info = DocInfo {}
     read_head(mut doc, mut rules, mut css, mut loader, mut info, mut notes)
     rules
+}
+
+/// Lays out a page that `prepare` made ready. Where it has to be printed smaller, and has lengths that are parts of the page, it is made
+/// ready once more for the larger area.
+pub fn lay_out_ready(input: [u8], options: PageOptions, mut ready: ReadyPage, mut notes: Notes) -> Pages needs { std.sys.Fs, std.sys.Env } {
+    let l = lay_out_with(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes, LayoutOptions { stops: ready.styles.asks_view, tags: options.tags })
+    if l.wanted_zoom > 1.0 {
+        let zoom = l.wanted_zoom
+        // what there is to say was said the first time
+        let said = Notes {}
+        ready = prepare(input, PageOptions { zoom: zoom.to_f32(), ..options.clone() }, mut said)
+        ready.fonts.prepare(ready.doc, ready.styles)
+        l = lay_out_with(ready.doc, ready.styles, ready.images, mut ready.fonts, mut notes, LayoutOptions { zoom, tags: options.tags })
+    }
+    std.mem.replace(mut l.out, Pages {})
 }
 
 /// The most pictures in SVG that get their styles; a drawing can name others.

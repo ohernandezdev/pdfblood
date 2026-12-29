@@ -17,7 +17,7 @@ pub enum PartKind {
     Is, Not, Has,
     /// `a` first token, `b` count of tokens.
     Lang,
-    Root, Empty, Link, Checked, Disabled, Enabled, Optional, Required,
+    Root, Empty, Link, Checked, Disabled, Enabled, Optional, Required, Vacant,
     /// True for nothing on paper, such as `:hover`.
     Never,
     /// The element that a `:has()` is about.
@@ -45,7 +45,7 @@ const ATTR_ANY_CASE: u32 = 8
 
 /// Which box of the element a selector is about.
 @derive(Copy, Eq)
-pub enum Aspect { Itself, Before, After, Marker, FirstLine, FirstLetter, BarInner, BarTrack, BarValue, MeterInner, MeterTrack, MeterGood, MeterFair, MeterPoor, Other }
+pub enum Aspect { Itself, Before, After, Marker, FirstLine, FirstLetter, BarInner, BarTrack, BarValue, MeterInner, MeterTrack, MeterGood, MeterFair, MeterPoor, Placeholder, Inner, Other }
 
 @derive(Copy)
 pub struct Selector {
@@ -247,6 +247,7 @@ priv fn Selectors.read_one(mut s: Selectors, css: Css, range: Span, parent: u32,
                             W_WEBKIT_PROGRESS_VALUE => .BarValue
                             W_WEBKIT_METER_INNER_ELEMENT => .MeterInner
                             W_WEBKIT_METER_BAR => .MeterTrack
+                            ATTR_PLACEHOLDER | W_WEBKIT_INPUT_PLACEHOLDER => .Placeholder
                             W_WEBKIT_METER_OPTIMUM_VALUE => .MeterGood
                             W_WEBKIT_METER_SUBOPTIMUM_VALUE => .MeterFair
                             W_WEBKIT_METER_EVEN_LESS_GOOD_VALUE => .MeterPoor
@@ -405,7 +406,8 @@ priv fn Selectors.read_pseudo(mut s: Selectors, css: Css, name: Token, r: Span, 
             s.groups.push(Span {})
             return .Some(Part { kind: .Not, a: s.groups.len().to_u32() - 1 })
         }
-        W_VISITED | W_ACTIVE | W_HOVER | W_FOCUS | W_FOCUS_VISIBLE | W_FOCUS_WITHIN | ATTR_TARGET | W_READ_ONLY | W_READ_WRITE | W_PLACEHOLDER_SHOWN => .Never
+        W_VISITED | W_ACTIVE | W_HOVER | W_FOCUS | W_FOCUS_VISIBLE | W_FOCUS_WITHIN | ATTR_TARGET | W_READ_ONLY | W_READ_WRITE => .Never
+        W_PLACEHOLDER_SHOWN => .Vacant
         W_INDETERMINATE | W_DEFAULT | W_VALID | W_INVALID | W_IN_RANGE | W_OUT_OF_RANGE | W_USER_VALID | W_USER_INVALID | W_HOST | W_FULLSCREEN | W_LEFT | W_RIGHT | W_FIRST | W_BLANK => .Never
         _ => return .None
     }
@@ -578,6 +580,8 @@ pub struct Facts {
     counted: Map<u64, u32>
     /// The answers of `:has(...)`, by group and node: many selectors ask for the same ancestors again and again.
     held: Map<u64, bool>
+    /// What an element's place decides counts as fitting: a selector that fails even so fits none of its kin.
+    hopeful: bool = false
 }
 
 /// About two seconds of work. A page of 10,000 elements with 1,000 rules needs a few millions.
@@ -700,6 +704,14 @@ pub fn Facts.matches(mut f: Facts, doc: Doc, css: Css, s: Selectors, sel: Select
     f.fit(doc, css, s, sel.first, sel.last, n, 0) == FITS
 }
 
+/// Whether a selector may fit some element that is kin to `n`.
+pub fn Facts.may_match(mut f: Facts, doc: Doc, css: Css, s: Selectors, sel: Selector, n: u32) -> bool {
+    f.hopeful = true
+    let found = f.matches(doc, css, s, sel, n)
+    f.hopeful = false
+    found || f.budget == 0
+}
+
 priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, last: u32, n: u32, anchor: u32) -> u8 {
     let i = first.to_u64()
     while i < last.to_u64() {
@@ -730,6 +742,9 @@ priv fn Facts.fit(mut f: Facts, doc: Doc, css: Css, s: Selectors, first: u32, la
                 return if r == FAILS_BESIDE { FAILS } else { r }
             }
             .Next | .Later => {
+                if f.hopeful {
+                    return FITS
+                }
                 let at = element_before(doc, n)
                 if at == 0 {
                     return FAILS_BESIDE
@@ -815,6 +830,9 @@ priv fn Facts.any_of(mut f: Facts, doc: Doc, css: Css, s: Selectors, group: u32,
 
 priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n: u32, anchor: u32) -> bool {
     let node = doc.nodes[n.to_u64()]
+    if f.hopeful && p.kind is .Nth | .Empty | .Has | .Not | .Anchor {
+        return true
+    }
     match p.kind {
         .Tag => if node.space == .Html { node.tag == p.a } else { node.tag == p.b }
         .Class => {
@@ -868,6 +886,7 @@ priv fn Facts.simple(mut f: Facts, doc: Doc, css: Css, s: Selectors, p: Part, n:
         .Disabled => is_control(node.tag) && doc.has_attr(n, ATTR_DISABLED)
         .Enabled => is_control(node.tag) && !doc.has_attr(n, ATTR_DISABLED)
         .Required => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && doc.has_attr(n, ATTR_REQUIRED)
+        .Vacant => is_vacant(doc, n)
         .Optional => (node.tag == TAG_INPUT || node.tag == TAG_SELECT || node.tag == TAG_TEXTAREA) && !doc.has_attr(n, ATTR_REQUIRED)
         .Anchor => n == anchor
         _ => false

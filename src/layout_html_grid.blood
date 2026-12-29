@@ -966,7 +966,8 @@ pub fn Layout.grid(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         let v = l.frags[x.frag.to_u64()].base.to_f64()
         if x.r0 < base_row {
             base_row = x.r0
-            base = if is_set(v) { frame.top() + x.y + v } else { UNSET }
+            // without text its lower edge
+            base = frame.top() + x.y + if is_set(v) { v } else { l.high(x.frag) }
         }
     }
     let c = l.boxes[b.to_u64()].first
@@ -1099,10 +1100,12 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
         let tries: u64 = 0
         loop {
             let push = false
+            let edge = false
             let made: Vec<(u64, u32)> = []
             if tries == 0 && foot > 0.0 && l.only_edge_over(s, top, ends[r] - rows[r], foot, ask.inset) {
                 // its content has room but the edge below it has not: all of it goes on
                 push = true
+                edge = true
                 l.wish = UNSET
             }
             for k in from..if push { from } else { at } {
@@ -1112,7 +1115,7 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
                 if l.leaves_page(s, x.frag, y, foot, ask.inset) || l.boxes[x.box.to_u64()].flags & LAY_FORCED != 0 {
                     let old = l.high(x.frag)
                     let own = Ask { room: x.w, w: x.w, paged: true, y, inset: ask.inset }
-                    if l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, y, ask.inset) && y + old > l.page_end(s, y, ask.inset) + CLOSE {
+                    if tries == 0 && l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, y, ask.inset) && y + old > l.page_end(s, y, ask.inset) + CLOSE {
                         // it is stretched to the height of its area, and that may not be cut
                         push = true
                         l.wish = y
@@ -1121,8 +1124,11 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
                     let f = l.lay(s, x.box, own)
                     if l.push {
                         l.push = false
-                        push = true
-                        break
+                        if tries == 0 {
+                            push = true
+                            break
+                        }
+                        f = l.lay_here(s, x.box, own, x.frag)
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)
@@ -1132,7 +1138,8 @@ pub fn Layout.page_grid(mut l: Layout, s: Styles, ask: Ask, mut items: Vec<GridI
             }
             tries += 1
             if push && tries < 2 {
-                if r == 0 && !l.is_held(s, ask.y, ask.inset) {
+                // an edge above the rows may stay behind by itself, as in browsers, but not when it is the edge below that has no room
+                if r == 0 && !l.is_held(s, ask.y, ask.inset) && (edge || frame.top() <= CLOSE || l.page_between(s, ask.y, top)) {
                     l.push = true
                     return 0.0
                 }

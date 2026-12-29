@@ -156,6 +156,13 @@ pub fn Layout.set_height(mut l: Layout, s: Styles, b: u32, f: u32, h: f64, ask: 
         l.frags.push(Frag { h, flags: frag.flags | if over { FRAG_BROKEN } else { 0 }, ..frag })
         return (l.frags.len() - 1).to_u32()
     }
+    if ask.paged && frag.flags & FRAG_BROKEN != 0 {
+        // what the pages have cut stays cut
+        let again = l.lay(s, b, Ask { h, ..ask })
+        if !std.mem.replace(mut l.push, false) {
+            return again
+        }
+    }
     l.lay(s, b, Ask { h, paged: false, ..ask })
 }
 
@@ -381,14 +388,18 @@ pub fn Layout.flex(mut l: Layout, s: Styles, b: u32, ask: Ask) -> u32 {
         }
     }
     let base = UNSET
+    let based = false
     for k in 0..items.len() {
         let x = items[k]
         let own = l.style(s, x.box)
         let moved = relative_shift(s, own, room, tall, rtl)
         l.put(x.frag, frame.left() + x.x + moved.w, frame.top() + x.y + moved.h)
         let own_base = l.frags[x.frag.to_u64()].base.to_f64()
-        if !is_set(base) && is_set(own_base) && k < lines[0].to {
-            base = frame.top() + x.y + own_base
+        // that of the items that share one on the first line, else that of its first item, which without text is its lower edge
+        let shares = x.place == .Baseline && !column
+        if k < lines[0].to && (k == 0 || !based && shares) {
+            based = shares
+            base = frame.top() + x.y + if is_set(own_base) { own_base } else { l.high(x.frag) }
         }
     }
     l.out_of_flow_items(s, b, frame, room, content_h, column, back, main_place(it.justify_content, column, back, rtl))
@@ -519,6 +530,10 @@ pub fn Layout.flex_item(mut l: Layout, s: Styles, c: u32, column: bool, back: bo
     } else {
         let basis = own.basis
         let v = if basis.kind == .Auto { l.asked_height(s, c, box.height, tall, frame) } else if basis.kind == .MaxContent { UNSET } else { l.asked_height(s, c, basis, tall, frame) }
+        if !l.endless && !is_set(tall) && basis.kind == .Fixed && basis.px == 0.0 && basis.part == 0.0 {
+            // on paper browsers show all of an item that begins with no height in a column without one
+            v = UNSET
+        }
         let w = l.column_item_width(s, x, room, wraps)
         x.cross = w
         let most = l.asked_height(s, c, box.max_height, tall, frame)
@@ -694,7 +709,9 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                     let f = l.lay(s, x.box, own)
                     if l.push {
                         // an item that a margin keeps from the start of the container goes over by itself, without that margin
-                        if before == 0 && y <= CLOSE && !l.is_held(s, ask.y, ask.inset) {
+                        // the edge above it may stay behind by itself, as in browsers, but not when it is the edge below that has no room
+                        let alone = frame.top() > CLOSE && !l.page_between(s, ask.y, strip + y) && !l.only_edge_over(s, strip + y, old, foot, ask.inset)
+                        if before == 0 && y <= CLOSE && !alone && !l.is_held(s, ask.y, ask.inset) {
                             return 0.0
                         }
                         // with those above that are not to be parted from it
@@ -713,9 +730,9 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                             floor = back
                             continue
                         }
-                        y = l.next_start(s, strip + y, ask.inset) - strip
-                        f = l.lay(s, x.box, Ask { y: strip + y, ..own })
-                        l.push = false
+                        let (g, at) = l.lay_somewhere(s, x.box, Ask { y: l.next_start(s, strip + y, ask.inset), ..own })
+                        f = g
+                        y = at - strip
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)
@@ -783,7 +800,7 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                 if l.leaves_page(s, x.frag, strip + y, if crosses { foot } else { 0.0 }, ask.inset) && !push || forced {
                     let own = Ask { paged: true, y: strip + y, inset: ask.inset, ..l.item_ask(s, x, column, room, tall) }
                     let old = l.high(x.frag)
-                    if x.y - line.at <= CLOSE && l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, strip + y, ask.inset) && strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE {
+                    if tries == 0 && x.y - line.at <= CLOSE && l.style(s, x.box).break_inside == .Avoid && !l.is_held(s, strip + y, ask.inset) && strip + y + old > l.page_end(s, strip + y, ask.inset) + CLOSE {
                         // it is stretched to the height of the line, and that may not be cut
                         push = true
                         l.wish = strip + y
@@ -793,15 +810,18 @@ pub fn Layout.page_items(mut l: Layout, s: Styles, b: u32, ask: Ask, mut items: 
                     let down = 0.0
                     if l.push {
                         l.push = false
-                        if x.y - line.at <= CLOSE {
+                        if tries == 0 && x.y - line.at <= CLOSE {
                             push = true
                             break
                         }
-                        // a margin keeps it from the start of the line: it goes over by itself, without that margin
-                        let to = l.next_start(s, own.y, ask.inset)
-                        down = to - own.y
-                        f = l.lay(s, x.box, Ask { y: to, ..own })
-                        l.push = false
+                        if x.y - line.at <= CLOSE {
+                            f = l.lay_here(s, x.box, own, x.frag)
+                        } else {
+                            // a margin keeps it from the start of the line: it goes over by itself, without that margin
+                            let (g, to) = l.lay_somewhere(s, x.box, Ask { y: l.next_start(s, own.y, ask.inset), ..own })
+                            f = g
+                            down = to - own.y
+                        }
                     }
                     if l.high(f) < old {
                         f = l.set_height(s, x.box, f, old, own)

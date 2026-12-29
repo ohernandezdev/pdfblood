@@ -1,0 +1,892 @@
+// The structure of a tagged PDF, from the elements of a page. One walk through the document in its order gives `Tags`: what screen readers
+// and other programs see. Elements that mean nothing (`<div>`, `<span>`, `<b>`) make no tag; text that stands loose in them gets a paragraph.
+//
+// What is only decoration has no tag: `aria-hidden`, pictures with an empty `alt`, `role=presentation`, signs of icon fonts.
+namespace pdfblood.html
+
+/// What the walk keeps for each tag, beside the tag itself.
+@derive(Copy)
+priv struct TagState {
+    /// The paragraph that loose text goes into, or the body of an item; 0 when the next text begins one.
+    open: u32 = 0
+    /// Blocks stand in it, so that loose text needs paragraphs here too.
+    mixed: bool = false
+    /// The language that holds in it, as an atom.
+    lang: u32 = 0
+}
+
+/// An element whose children are being walked through.
+@derive(Copy)
+priv struct TagFrame {
+    node: u32
+    /// The tag that its children go into, and the one its own start and end count for.
+    at: u32
+    outer: u32
+    link: u32
+    block: bool
+    /// The number of the row group for rows inside.
+    group: u32
+}
+
+/// Names of attributes that few pages have, as atoms; 0 when the page has none of the kind.
+priv struct AriaNames {
+    role: u32
+    hidden: u32
+    label: u32
+    named: u32
+    level: u32
+    title: u32
+    abbr: u32
+    headers: u32
+}
+
+pub struct TagMaker {
+    tags: Tags = Tags {}
+    /// By node: the `Content` tag of a text or picture, and the `Link` tag it is in. 0 for none.
+    content: Vec<u32> = []
+    links: Vec<u32> = []
+    states: Vec<TagState> = []
+    /// Languages as they stand in `Tags.words`: the atom and the place.
+    langs: Vec<(u32, u32)> = []
+    /// Elements by their `id`, once some element is named by others.
+    ids: Map<Vec<u8>, u32> = Map.new()
+    ids_ready: bool = false
+    /// The `<label>` for the element with this `id`.
+    labels: Map<Vec<u8>, u32> = Map.new()
+}
+
+/// Tables larger than this in cells are taken as they are.
+priv const MOST_REGULAR: u64 = 20_000_000
+
+/// The most text that is read out for one picture.
+priv const LONGEST_ALT: u64 = 4000
+
+priv fn is_block_box(d: Display) -> bool {
+    !(d is .None | .Contents | .Inline | .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable)
+}
+
+/// Text of nothing but white space.
+priv fn no_words(text: [u8]) -> bool {
+    for c in text {
+        if !is_blank(c) {
+            return false
+        }
+    }
+    true
+}
+
+/// Nothing but signs for private use, as fonts of icons have them: there is nothing to read.
+priv fn only_icons(text: [u8]) -> bool {
+    let any = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if is_blank(c) {
+            i += 1
+            continue
+        }
+        // U+E000 to U+F8FF
+        if i + 2 < text.len() && (c == 0xee || c == 0xef && text[i + 1] < 0xa4) {
+            any = true
+            i += 3
+            continue
+        }
+        return false
+    }
+    any
+}
+
+pub fn TagMaker.new(nodes: u64) -> TagMaker {
+    let m = TagMaker { content: Vec.filled(nodes, 0), links: Vec.filled(nodes, 0) }
+    m.tags.list.push(TagNode { role: .Content, parent: 0 })
+    m.states.push(TagState {})
+    m
+}
+
+priv fn TagMaker.add(mut m: TagMaker, parent: u32, tag: TagNode) -> u32 {
+    let n = m.tags.list.len().to_u32()
+    m.tags.list.push(TagNode { parent, ..tag })
+    m.states.push(TagState { lang: m.states[parent.to_u64()].lang })
+    let last = m.tags.list[parent.to_u64()].last
+    if last == 0 {
+        m.tags.list[parent.to_u64()].first = n
+    } else {
+        m.tags.list[last.to_u64()].next = n
+    }
+    m.tags.list[parent.to_u64()].last = n
+    n
+}
+
+priv fn TagMaker.role(m: TagMaker, tag: u32) -> Role {
+    m.tags.list[tag.to_u64()].role
+}
+
+/// Puts words where a tag can name them.
+priv fn TagMaker.word(mut m: TagMaker, text: str) -> u32 {
+    if text.len() == 0 {
+        return 0
+    }
+    m.tags.words.push(text.clone())
+    m.tags.words.len().to_u32()
+}
+
+/// A language as a PDF may name it, such as `pt-BR`; 0 when the page has something else there.
+priv fn TagMaker.language(mut m: TagMaker, doc: Doc, atom: u32) -> u32 {
+    for l in m.langs {
+        if l.0 == atom {
+            return l.1
+        }
+    }
+    let at = m.word(language_name(std.text.from_utf8_lossy(doc.atoms.name(atom))))
+    m.langs.push((atom, at))
+    at
+}
+
+/// The name of a language if it is one in form (BCP 47): letters first, then parts of letters and digits; empty else.
+pub fn language_name(text: str) -> str {
+    let out: str = ""
+    let part: u64 = 0
+    let first = true
+    for c in std.bytes.of_str(text.trim()) {
+        if c == '-' || c == '_' {
+            if part == 0 {
+                return ""
+            }
+            out.push("-")
+            part = 0
+            first = false
+            continue
+        }
+        if !(is_letter(c) || !first && is_figure(c)) || part == 8 {
+            return ""
+        }
+        part += 1
+        out.push(std.text.from_utf8_lossy([c]))
+    }
+    if part == 0 || first && part < 2 { "" } else { out }
+}
+
+/// Where a block goes that stands in `at`.
+priv fn TagMaker.block_parent(mut m: TagMaker, at: u32) -> u32 {
+    match m.role(at) {
+        // an item has one body for all that is in it
+        .Item => {
+            if m.states[at.to_u64()].open == 0 {
+                let body = m.add(at, TagNode { role: .Body, parent: 0 })
+                m.states[at.to_u64()].open = body
+            }
+            m.states[at.to_u64()].open
+        }
+        .List => {
+            let item = m.add(at, TagNode { role: .Item, parent: 0 })
+            m.block_parent(item)
+        }
+        .Table => {
+            let row = m.add(at, TagNode { role: .Row, parent: 0 })
+            m.block_parent(row)
+        }
+        .Row => m.add(at, TagNode { role: .Cell, parent: 0 })
+        _ => at
+    }
+}
+
+/// Where text goes that stands in `at`.
+priv fn TagMaker.text_parent(mut m: TagMaker, at: u32) -> u32 {
+    let to = at
+    if m.role(at) is .List | .Table | .Row {
+        // text that is loose there keeps together
+        if m.states[at.to_u64()].open == 0 {
+            let made = m.block_parent(at)
+            m.states[at.to_u64()].open = made
+        }
+        to = m.states[at.to_u64()].open
+    } else {
+        to = m.block_parent(at)
+    }
+    if m.role(to) is .Document | .Article | .Section | .Block | .Quotation | .Note || m.states[to.to_u64()].mixed {
+        if m.states[to.to_u64()].open == 0 {
+            let made = m.add(to, TagNode { role: .Paragraph, parent: 0 })
+            m.states[to.to_u64()].open = made
+        }
+        return m.states[to.to_u64()].open
+    }
+    to
+}
+
+/// A block begins or ends in `at`: text after it does not go on with that before.
+priv fn TagMaker.cut(mut m: TagMaker, at: u32) {
+    let role = m.role(at)
+    if role == .Item {
+        let body = m.states[at.to_u64()].open
+        if body != 0 {
+            m.states[body.to_u64()].open = 0
+        }
+    } else {
+        m.states[at.to_u64()].open = 0
+    }
+}
+
+/// The first word of `role`, in small letters.
+priv fn role_word(value: [u8]) -> str {
+    let from: u64 = 0
+    while from < value.len() && is_blank(value[from]) {
+        from += 1
+    }
+    let to = from
+    while to < value.len() && !is_blank(value[to]) {
+        to += 1
+    }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(value[from..to]))
+}
+
+/// White space as one blank, none at the ends, and not without an end.
+priv fn neat(text: [u8]) -> str {
+    let out: Vec<u8> = []
+    for c in text {
+        if !is_blank(c) {
+            out.push(c)
+        } else if out.len() > 0 && out[out.len() - 1] != ' ' {
+            out.push(' ')
+        }
+        if out.len() >= LONGEST_ALT && c < 0x80 {
+            break
+        }
+    }
+    std.text.from_utf8_lossy(out).trim()
+}
+
+/// Finds elements by their `id`, and labels by the fields they are for; once, and only for pages that ask.
+priv fn TagMaker.find_names(mut m: TagMaker, doc: Doc) {
+    if m.ids_ready {
+        return
+    }
+    m.ids_ready = true
+    let label_for = doc.atoms.find("for")
+    for i in 1..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if node.kind != .Element || node.b == 0 {
+            continue
+        }
+        if doc.has_attr(i.to_u32(), ATTR_ID) {
+            let id: Vec<u8> = doc.attr(i.to_u32(), ATTR_ID).to_vec()
+            if !m.ids.contains(id) {
+                m.ids.insert(id, i.to_u32())
+            }
+        }
+        if node.tag == TAG_LABEL && label_for != 0 && doc.has_attr(i.to_u32(), label_for) {
+            let id: Vec<u8> = doc.attr(i.to_u32(), label_for).to_vec()
+            if !m.labels.contains(id) {
+                m.labels.insert(id, i.to_u32())
+            }
+        }
+    }
+}
+
+/// What a field is called: by its own words, by a label that is for it or stands around it, or by its title.
+priv fn TagMaker.field_name(mut m: TagMaker, doc: Doc, n: u32, label: str, title: str) -> str {
+    if label.len() > 0 {
+        return label.clone()
+    }
+    let named: u32 = 0
+    if doc.has_attr(n, ATTR_ID) {
+        m.find_names(doc)
+        let id: Vec<u8> = doc.attr(n, ATTR_ID).to_vec()
+        named = m.labels.get(id) ?? 0
+    }
+    // no label is further away than a few elements
+    let up = doc.node(n).parent
+    for _ in 0..8 {
+        if named != 0 || up == 0 {
+            break
+        }
+        if doc.node(up).tag == TAG_LABEL {
+            named = up
+        }
+        up = doc.node(up).parent
+    }
+    if named == 0 {
+        return title.clone()
+    }
+    words_in(doc, named)
+}
+
+/// The words of an element, but not those in fields.
+priv fn words_in(doc: Doc, n: u32) -> str {
+    let words: Vec<u8> = []
+    let at = doc.node(n).first
+    let steps: u64 = 0
+    while at != 0 && words.len() < LONGEST_ALT && steps < LONGEST_ALT {
+        steps += 1
+        let field = doc.node(at).kind == .Element && field_of(doc, at) != .None
+        words.push_bytes(doc.text_of(at))
+        at = if doc.node(at).first != 0 && !field { doc.node(at).first } else { doc.after(at, n) }
+    }
+    neat(words)
+}
+
+/// The words of the elements whose `id` stand in the list `ids`, as `aria-labelledby` names them.
+priv fn TagMaker.words_named(mut m: TagMaker, doc: Doc, ids: [u8]) -> str {
+    m.find_names(doc)
+    let out: str = ""
+    let from: u64 = 0
+    // a page could name long lists again and again
+    let count: u64 = 0
+    while from < ids.len() && count < 8 {
+        let to = from
+        while to < ids.len() && !is_blank(ids[to]) {
+            to += 1
+        }
+        if to > from {
+            count += 1
+            let id: Vec<u8> = ids[from..to].to_vec()
+            if m.ids.lookup(id) is .Some(n) {
+                out.push(if out.len() > 0 { " " } else { "" })
+                out.push(words_in(doc, n))
+            }
+        }
+        from = to + 1
+    }
+    out
+}
+
+/// Some element inside is a block.
+priv fn holds_block(doc: Doc, styles: Styles, n: u32) -> bool {
+    let at = doc.node(n).first
+    while at != 0 {
+        let node = doc.node(at)
+        let shown = styles.of_node[at.to_u64()] != 0
+        if shown && node.kind == .Element && node.space == .Html && is_block_box(styles.of(at).display) {
+            return true
+        }
+        at = if node.first != 0 && shown { node.first } else { doc.after(at, n) }
+    }
+    false
+}
+
+/// What an `<svg>` is called: its first `<title>`, and whether it has text of its own.
+priv fn drawing_words(doc: Doc, n: u32) -> (str, bool) {
+    let title: str = ""
+    let text = false
+    let at = doc.node(n).first
+    while at != 0 {
+        let node = doc.node(at)
+        let down = node.first
+        if node.kind == .Element && node.tag == TAG_TITLE {
+            if title.len() == 0 && node.first != 0 {
+                title = neat(doc.text_of(node.first))
+            }
+            down = 0
+        } else if node.kind == .Element && node.tag is TAG_DESC | TAG_STYLE | TAG_DEFS | TAG_SCRIPT {
+            down = 0
+        } else if node.kind == .Text && !no_words(doc.text_of(at)) {
+            text = true
+        }
+        at = if down != 0 { down } else { doc.after(at, n) }
+    }
+    (title, text)
+}
+
+/// Whether a table holds data. Others only place things side by side, as mails and old pages have them, and their cells are read one after
+/// the other. The rules are those that browsers go by: signs of meaning first, then what the table looks like.
+priv fn is_data_table(doc: Doc, styles: Styles, names: AriaNames, n: u32) -> bool {
+    if doc.has_attr(n, ATTR_SUMMARY) && doc.attr(n, ATTR_SUMMARY).len() > 0 || doc.attr(n, ATTR_RULES).len() > 0 {
+        return true
+    }
+    let rows: u64 = 0
+    let cells: u64 = 0
+    // by side, how many cells have a line there
+    let lines: [u64; 4] = [0; 4]
+    let filled: u64 = 0
+    // rows with a background of their own, by turns
+    let turns: u64 = 0
+    let before: u32 = 0
+    let own = styles.ground(styles.of(n)).color
+    let at = doc.node(n).first
+    while at != 0 {
+        let node = doc.node(at)
+        let down = node.first
+        let shown = styles.of_node[at.to_u64()] != 0
+        if node.kind == .Element && shown {
+            match node.tag {
+                TAG_CAPTION | TAG_THEAD | TAG_TFOOT | TAG_TH | TAG_COL | TAG_COLGROUP => return true
+                TAG_TR => {
+                    rows += 1
+                    let color = styles.ground(styles.of(at)).color
+                    if rows > 1 && color != before {
+                        turns += 1
+                    }
+                    before = color
+                    if rows >= 20 {
+                        return true
+                    }
+                }
+                TAG_TD => {
+                    if doc.has_attr(at, ATTR_SCOPE) || names.headers != 0 && doc.has_attr(at, names.headers) || names.abbr != 0 && doc.has_attr(at, names.abbr) {
+                        return true
+                    }
+                    cells += 1
+                    let st = styles.of(at)
+                    if st.edge != 0 {
+                        let e = styles.edge(st)
+                        for side in 0..4 {
+                            lines[side] += if e.width[side] > 0.0 { 1 } else { 0 }
+                        }
+                    }
+                    let color = styles.ground(st).color
+                    filled += if color & 0xff != 0 && color != own { 1 } else { 0 }
+                    // what is inside does not count
+                    down = 0
+                }
+                _ => {}
+            }
+        }
+        at = if down != 0 && shown { down } else { doc.after(at, n) }
+    }
+    // half of the cells are enough: lines under the rows, a frame, a colour
+    let most = std.num.max(std.num.max(lines[0], lines[1]), std.num.max(lines[2], lines[3]))
+    cells > 1 && (most * 2 >= cells || filled * 2 >= cells || rows > 2 && turns + 1 >= rows)
+}
+
+/// Makes the tags of a page.
+pub fn make_tags(doc: Doc, styles: Styles) -> TagMaker {
+    let m = TagMaker.new(doc.nodes.len())
+    let names = AriaNames {
+        role: doc.atoms.find("role"), hidden: doc.atoms.find("aria-hidden"), label: doc.atoms.find("aria-label"), named: doc.atoms.find("aria-labelledby"), level: doc.atoms.find("aria-level"),
+        title: doc.atoms.find("title"), abbr: doc.atoms.find("abbr"), headers: doc.atoms.find("headers"),
+    }
+    let root = m.add(0, TagNode { role: .Document, parent: 0 })
+    let stack: Vec<TagFrame> = []
+    let n = doc.node(0).first
+    let at = root
+    let link: u32 = 0
+    let group: u32 = 0
+    while n != 0 {
+        let node = doc.node(n)
+        let down = false
+        if styles.of_node[n.to_u64()] != 0 {
+            if node.kind == .Text {
+                m.text(doc, styles, n, at, link)
+            } else if node.kind == .Element {
+                if node.tag == TAG_HTML {
+                    m.states[root.to_u64()].lang = styles.text(styles.of(n)).lang
+                }
+                let f = m.element(doc, styles, names, n, at, link, group)
+                if f.at != 0 && node.first != 0 {
+                    stack.push(f)
+                    at = f.at
+                    link = f.link
+                    group = f.group
+                    down = true
+                } else if f.block && f.outer != 0 {
+                    m.cut(f.outer)
+                }
+            }
+        }
+        if down {
+            n = node.first
+            continue
+        }
+        while n != 0 && doc.node(n).next == 0 {
+            n = doc.node(n).parent
+            if stack.len() == 0 {
+                n = 0
+                break
+            }
+            if stack[stack.len() - 1].node == n {
+                let f = stack[stack.len() - 1]
+                stack.truncate(stack.len() - 1)
+                if m.role(f.at) == .Table && doc.node(n).tag == TAG_TABLE {
+                    m.make_regular(f.at)
+                }
+                if f.block {
+                    m.cut(f.outer)
+                }
+                at = f.outer
+                link = if stack.len() > 0 { stack[stack.len() - 1].link } else { 0 }
+                group = if stack.len() > 0 { stack[stack.len() - 1].group } else { 0 }
+            }
+        }
+        n = if n != 0 { doc.node(n).next } else { 0 }
+    }
+    m
+}
+
+priv fn TagMaker.text(mut m: TagMaker, doc: Doc, styles: Styles, n: u32, at: u32, link: u32) {
+    let text = doc.text_of(n)
+    if text.len() == 0 || only_icons(text) {
+        return
+    }
+    if no_words(text) {
+        // a blank between two words of a paragraph counts, one between two blocks does not
+        let role = m.role(at)
+        let open = m.states[at.to_u64()].open
+        if role is .List | .Table | .Row | .Document | .Article | .Section | .Block | .Quotation | .Note && open == 0 || role == .Item && open == 0 || m.states[at.to_u64()].mixed && open == 0 {
+            return
+        }
+    }
+    let to = m.text_parent(at)
+    let lang = styles.text(styles.of(n)).lang
+    if lang != m.states[to.to_u64()].lang {
+        let name = m.language(doc, lang)
+        if name != 0 {
+            to = m.add(to, TagNode { role: .Span, parent: 0, node: n, lang: name })
+            m.states[to.to_u64()].lang = lang
+        }
+    }
+    m.content[n.to_u64()] = m.add(to, TagNode { role: .Content, parent: 0, node: n })
+    m.links[n.to_u64()] = link
+}
+
+/// A picture that is called `name`; without one it lacks something, which `check_tags` tells.
+priv fn TagMaker.figure(mut m: TagMaker, n: u32, to: u32, name: str, role: Role) {
+    let alt = m.word(name)
+    let f = m.add(to, TagNode { role, parent: 0, node: n, alt })
+    m.content[n.to_u64()] = m.add(f, TagNode { role: .Content, parent: 0, node: n })
+}
+
+/// Makes the tag of an element, if it has one. In the frame that comes back `at` is where its children go, 0 when nothing in it is walked
+/// through.
+priv fn TagMaker.element(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaNames, n: u32, at: u32, inside: u32, rows: u32) -> TagFrame {
+    let node = doc.node(n)
+    let st = styles.of(n)
+    let link = inside
+    let group = rows
+    let block = is_block_box(st.display) || st.position is .Absolute | .Fixed || st.float != .None
+    let none = TagFrame { node: n, at: 0, outer: at, link, block, group }
+    m.links[n.to_u64()] = link
+    if names.hidden != 0 && same_letters(doc.attr(n, names.hidden), "true") {
+        return none
+    }
+    if node.tag == TAG_HTML || node.tag == TAG_BODY {
+        return TagFrame { at, block: true, ..none }
+    }
+    let role = if names.role != 0 { role_word(doc.attr(n, names.role)) } else { "" }
+    let plain = role is "presentation" | "none"
+    let label = if names.label != 0 { neat(doc.attr(n, names.label)) } else { "" }
+    if names.named != 0 && doc.has_attr(n, names.named) {
+        let other = m.words_named(doc, doc.attr(n, names.named))
+        label = if other.len() > 0 { other } else { label }
+    }
+    if block {
+        m.cut(at)
+        if m.role(at) is .Cell | .HeadCell | .Body | .Link | .Caption | .Label {
+            m.states[at.to_u64()].mixed = true
+        }
+    }
+    let lang = styles.text(st).lang
+    // pictures
+    let made = node.tag is TAG_BEFORE | TAG_AFTER | TAG_MARKER | TAG_LETTER
+    if node.space == .Svg {
+        let (title, text) = drawing_words(doc, n)
+        let name = if label.len() > 0 { label } else { title }
+        if !plain {
+            let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+            if name.len() == 0 && text && role != "img" {
+                // its own words are read
+                if m.role(to) is .Document | .Article | .Section | .Block | .Quotation | .Note {
+                    to = m.add(to, TagNode { role: .Paragraph, parent: 0, node: n })
+                }
+                m.content[n.to_u64()] = m.add(to, TagNode { role: .Content, parent: 0, node: n })
+            } else {
+                m.figure(n, to, name, .Figure)
+            }
+        }
+        return none
+    }
+    if node.image != 0 || node.tag == TAG_IMG && node.first == 0 {
+        let alt = neat(doc.attr(n, ATTR_ALT))
+        let title = if names.title != 0 { neat(doc.attr(n, names.title)) } else { "" }
+        let name = if label.len() > 0 { label } else if alt.len() > 0 { alt } else { title }
+        if !plain && !made && !(name.len() == 0 && doc.has_attr(n, ATTR_ALT)) {
+            let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+            m.figure(n, to, name, .Figure)
+        }
+        return none
+    }
+    if node.space == .MathMl {
+        if node.tag == TAG_MATH {
+            let name = if label.len() > 0 { label } else { neat(doc.attr(n, doc.atoms.find("alttext"))) }
+            if name.len() > 0 {
+                let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+                let alt = m.word(name)
+                return TagFrame { at: m.add(to, TagNode { role: .Formula, parent: 0, node: n, alt }), ..none }
+            }
+        }
+        return TagFrame { at, ..none }
+    }
+    let field = if node.space == .Html { field_of(doc, n) } else { Field.None }
+    if field != .None {
+        let title = if names.title != 0 { neat(doc.attr(n, names.title)) } else { "" }
+        let name = m.field_name(doc, n, label, title)
+        let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+        let alt = m.word(name)
+        let f = m.add(to, TagNode { role: .Field, parent: 0, node: n, alt, field, on: doc.has_attr(n, ATTR_CHECKED) })
+        if lang != m.states[to.to_u64()].lang {
+            m.tags.list[f.to_u64()].lang = m.language(doc, lang)
+            m.states[f.to_u64()].lang = lang
+        }
+        if field is .Check | .Radio | .Range | .Color {
+            m.content[n.to_u64()] = m.add(f, TagNode { role: .Content, parent: 0, node: n })
+        }
+        return TagFrame { at: f, ..none }
+    }
+    let own: u32 = 0
+    let kind = m.role(at)
+    match node.tag {
+        TAG_MARKER => {
+            if st.bullet == .Open || st.bullet == .Closed {
+                // the triangle of a `<details>`: it cannot be opened on paper
+                return none
+            }
+            let to = if kind == .Item && m.states[at.to_u64()].open == 0 { m.add(at, TagNode { role: .Label, parent: 0, node: n }) } else { m.text_parent(at) }
+            // a disc or a square has no text of its own
+            if st.bullet != .None {
+                m.content[n.to_u64()] = m.add(to, TagNode { role: .Content, parent: 0, node: n })
+                return none
+            }
+            return TagFrame { at: to, block: false, ..none }
+        }
+        TAG_A => {
+            if doc.has_attr(n, ATTR_HREF) && !plain {
+                let around = block || holds_block(doc, styles, n)
+                let to = if around { m.block_parent(at) } else { m.text_parent(at) }
+                own = m.add(to, TagNode { role: .Link, parent: 0, node: n, alt: m.word(label) })
+                link = own
+                m.links[n.to_u64()] = own
+                if around {
+                    m.cut(at)
+                    block = true
+                }
+            }
+        }
+        _ => {}
+    }
+    if own == 0 && !plain {
+        let wanted: Option<Role> = match role {
+            "heading" => .Some(.Heading)
+            "list" => .Some(.List)
+            "listitem" => .Some(.Item)
+            "img" => .Some(.Figure)
+            "paragraph" => .Some(.Paragraph)
+            "blockquote" => .Some(.Quotation)
+            "code" => .Some(.Code)
+            "article" => .Some(.Article)
+            "region" => .Some(.Section)
+            "note" | "doc-footnote" | "doc-endnote" => .Some(.Note)
+            "caption" => .Some(.Caption)
+            _ => match node.tag {
+                TAG_H1 | TAG_H2 | TAG_H3 | TAG_H4 | TAG_H5 | TAG_H6 => .Some(.Heading)
+                TAG_P | TAG_PRE | TAG_LISTING => .Some(.Paragraph)
+                TAG_UL | TAG_OL | TAG_MENU | TAG_DIR | TAG_DL => .Some(.List)
+                TAG_LI | TAG_DT | TAG_DD => .Some(.Item)
+                TAG_BLOCKQUOTE => .Some(.Quotation)
+                TAG_ARTICLE => .Some(.Article)
+                TAG_SECTION | TAG_NAV | TAG_ASIDE => .Some(.Section)
+                TAG_FIGURE => .Some(.Block)
+                TAG_FIGCAPTION | TAG_CAPTION => .Some(.Caption)
+                TAG_Q => .Some(.Quote)
+                TAG_CODE | TAG_KBD | TAG_SAMP | TAG_TT => .Some(.Code)
+                TAG_TABLE => .Some(.Table)
+                TAG_TR => .Some(.Row)
+                TAG_TD | TAG_TH => .Some(.Cell)
+                TAG_THEAD | TAG_TBODY | TAG_TFOOT => {
+                    // rows know their group: no cell reaches out of it
+                    group = n
+                    .None
+                }
+                _ => .None
+            }
+        }
+        if wanted is .Some(r) {
+            own = m.semantic(doc, styles, names, n, at, r, label, block, group)
+        }
+    }
+    if own != 0 {
+        if lang != m.states[at.to_u64()].lang {
+            m.tags.list[own.to_u64()].lang = m.language(doc, lang)
+        }
+        m.states[own.to_u64()].lang = lang
+        if m.role(own) == .Figure {
+            // it is read by its name, whatever it is made of
+            m.states[own.to_u64()].mixed = false
+        }
+        return TagFrame { at: own, link, block, group, ..none }
+    }
+    TagFrame { at, link, block, group, ..none }
+}
+
+/// The tag for an element that means `role`; 0 when it cannot be that where it stands.
+priv fn TagMaker.semantic(mut m: TagMaker, doc: Doc, styles: Styles, names: AriaNames, n: u32, at: u32, role: Role, label: str, block: bool, group: u32) -> u32 {
+    let node = doc.node(n)
+    let kind = m.role(at)
+    match role {
+        .Heading => {
+            let level = (doc.number_attr(n, names.level) ?? if node.tag >= TAG_H1 && node.tag <= TAG_H6 { (node.tag - TAG_H1 + 1).to_i64() } else { 2 })
+            // PDF 1.7 has no more than six
+            let to = m.block_parent(at)
+            m.add(to, TagNode { role, parent: 0, node: n, level: std.num.max(std.num.min(level, 6), 1).to_u8() })
+        }
+        .List => {
+            // a list may stand in a list
+            let to = if kind == .List { at } else { m.block_parent(at) }
+            m.add(to, TagNode { role, parent: 0, node: n, ordered: node.tag == TAG_OL, bullet: styles.of(n).bullet })
+        }
+        .Item => {
+            let list = at
+            if kind != .List {
+                // one that stands alone, or beside others that do
+                let last = m.tags.list[at.to_u64()].last
+                let to = m.block_parent(at)
+                last = m.tags.list[to.to_u64()].last
+                list = if last != 0 && m.role(last) == .List && m.tags.list[last.to_u64()].node == 0 { last } else { m.add(to, TagNode { role: .List, parent: 0 }) }
+            }
+            if node.tag == TAG_DT || node.tag == TAG_DD {
+                // terms and what they mean: one item for the terms side by side and all that is said of them
+                let last = m.tags.list[list.to_u64()].last
+                let has = last != 0 && m.role(last) == .Item
+                if node.tag == TAG_DT {
+                    let item = if has && m.states[last.to_u64()].open == 0 { last } else { m.add(list, TagNode { role: .Item, parent: 0 }) }
+                    return m.add(item, TagNode { role: .Label, parent: 0, node: n })
+                }
+                let item = if has { last } else { m.add(list, TagNode { role: .Item, parent: 0 }) }
+                let body = m.block_parent(item)
+                m.states[body.to_u64()].mixed = m.states[body.to_u64()].mixed || m.tags.list[body.to_u64()].first != 0
+                m.states[body.to_u64()].open = 0
+                return body
+            }
+            m.add(list, TagNode { role, parent: 0, node: n })
+        }
+        .Table => {
+            if !is_data_table(doc, styles, names, n) {
+                return 0
+            }
+            let to = m.block_parent(at)
+            m.add(to, TagNode { role, parent: 0, node: n })
+        }
+        .Row => if kind == .Table { m.add(at, TagNode { role, parent: 0, node: n, rows: group }) } else { 0 }
+        .Cell => {
+            if kind != .Row {
+                return 0
+            }
+            let columns = std.num.min(std.num.max(doc.number_attr(n, ATTR_COLSPAN) ?? 1, 1), 1000).to_u32()
+            let rows = std.num.min(std.num.max(doc.number_attr(n, ATTR_ROWSPAN) ?? 1, 0), 65534).to_u32()
+            let head = node.tag == TAG_TH
+            let scope = HeadScope.None
+            if head {
+                let said = role_word(doc.attr(n, ATTR_SCOPE))
+                scope = match said {
+                    "col" | "colgroup" => .Column
+                    "row" | "rowgroup" => .Row
+                    _ => .None
+                }
+            }
+            m.add(at, TagNode { role: if head { .HeadCell } else { .Cell }, parent: 0, node: n, columns, rows, scope })
+        }
+        .Caption => {
+            if node.tag == TAG_CAPTION && kind != .Table {
+                return 0
+            }
+            let to = if kind == .Table { at } else { m.block_parent(at) }
+            m.add(to, TagNode { role, parent: 0, node: n })
+        }
+        .Figure => {
+            let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+            m.add(to, TagNode { role, parent: 0, node: n, alt: m.word(label) })
+        }
+        .Quote | .Code => {
+            // code as a block of its own is a paragraph
+            let to = if block { m.block_parent(at) } else { m.text_parent(at) }
+            if block && m.role(to) is .Document | .Article | .Section | .Block | .Quotation | .Note {
+                to = m.add(to, TagNode { role: .Paragraph, parent: 0 })
+            }
+            m.add(to, TagNode { role, parent: 0, node: n })
+        }
+        _ => {
+            let to = m.block_parent(at)
+            m.add(to, TagNode { role, parent: 0, node: n })
+        }
+    }
+}
+
+/// Makes all rows of a table equally wide, as readers want them: no cell reaches out of its group of rows, and a row that is too short
+/// gets an empty cell. Head cells learn what they are the head of.
+priv fn TagMaker.make_regular(mut m: TagMaker, table: u32) {
+    let rows: Vec<u32> = []
+    let r = m.tags.list[table.to_u64()].first
+    while r != 0 {
+        if m.role(r) == .Row {
+            rows.push(r)
+        }
+        r = m.tags.list[r.to_u64()].next
+    }
+    // rows left in the group, from each one on
+    let left: Vec<u32> = Vec.filled(rows.len(), 1)
+    let i = rows.len()
+    while i > 1 {
+        i -= 1
+        if m.tags.list[rows[i].to_u64()].rows == m.tags.list[rows[i - 1].to_u64()].rows {
+            left[i - 1] = left[i] + 1
+        }
+    }
+    // by column: how many rows a cell from above still takes
+    let busy: Vec<u32> = []
+    let widths: Vec<u32> = []
+    let work: u64 = 0
+    for k in 0..rows.len() {
+        let c: u64 = 0
+        let heads: u64 = 0
+        let cells: u64 = 0
+        let cell = m.tags.list[rows[k].to_u64()].first
+        while cell != 0 {
+            let t = m.tags.list[cell.to_u64()]
+            while c < busy.len() && busy[c] > 0 {
+                c += 1
+            }
+            let high = if t.rows == 0 { left[k] } else { std.num.min(t.rows, left[k]) }
+            // no wider than the room beside a cell from above
+            let wide: u32 = 0
+            while wide < t.columns && (c >= busy.len() || busy[c] == 0) {
+                if c >= busy.len() {
+                    busy.push(0)
+                }
+                busy[c] = high
+                c += 1
+                wide += 1
+            }
+            work += wide.to_u64()
+            m.tags.list[cell.to_u64()].columns = wide
+            m.tags.list[cell.to_u64()].rows = high
+            heads += if t.role == .HeadCell { 1 } else { 0 }
+            cells += 1
+            cell = t.next
+        }
+        let used: u32 = 0
+        for j in 0..busy.len() {
+            if busy[j] > 0 {
+                used += 1
+                busy[j] -= 1
+            }
+        }
+        work += busy.len()
+        widths.push(used)
+        // a head cell in a row of heads is for its column, one before data for its row
+        let across = heads == cells
+        cell = m.tags.list[rows[k].to_u64()].first
+        while cell != 0 {
+            let t = m.tags.list[cell.to_u64()]
+            if t.role == .HeadCell && t.scope == .None {
+                m.tags.list[cell.to_u64()].scope = if across { .Column } else { .Row }
+            }
+            cell = t.next
+        }
+        if work > MOST_REGULAR {
+            return
+        }
+    }
+    let most = busy.len().to_u32()
+    for k in 0..rows.len() {
+        if widths[k] < most {
+            let _ = m.add(rows[k], TagNode { role: .Cell, parent: 0, columns: most - widths[k] })
+        }
+    }
+}

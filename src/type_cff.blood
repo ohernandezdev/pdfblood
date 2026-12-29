@@ -712,6 +712,20 @@ priv fn put_dict_number(mut out: Vec<u8>, v: u64) {
     out.push_u32_be(v.to_u32())
 }
 
+/// The width from which those of the glyphs of a part are counted.
+priv fn Cff.near_width(c: Cff, d: [u8], part: u64) -> f64 {
+    let t = c.parts[part].dict
+    let i = t.at
+    while i < t.at + t.len {
+        let e = dict_entry(d, i, t.at + t.len)
+        if e.op == 21 && e.count > 0 {
+            return e.values[0]
+        }
+        i = e.to
+    }
+    0.0
+}
+
 /// A font of the glyphs `glyphs`, in this order, where the number of a glyph is also its CID. None when one cannot be written.
 pub fn Cff.subset(c: Cff, d: [u8], glyphs: [u32], name: str) -> Option<Vec<u8>> {
     let programs: Vec<u8> = []
@@ -719,6 +733,20 @@ pub fn Cff.subset(c: Cff, d: [u8], glyphs: [u32], name: str) -> Option<Vec<u8>> 
     let parts: Vec<u64> = []
     let select: Vec<u8> = []
     for g in glyphs {
+        if g & BLANK != 0 {
+            // the width counts from the usual one of the part, as a number of 16 bits and as many behind the point
+            let k = if parts.len() == 0 { 0 } else { select[0].to_u64() }
+            if parts.len() == 0 {
+                parts.push(0)
+            }
+            let width = std.f64.round(((g ^ BLANK).to_f64() - c.near_width(d, parts[k])) * 65536.0)
+            programs.push(255)
+            programs.push_u32_be(std.f64.clamp(width, -2147483648.0, 2147483647.0).to_i64().to_u32())
+            programs.push(14)
+            ends.push(programs.len().to_u32())
+            select.push(k.to_u8())
+            continue
+        }
         let before = programs.len()
         if !c.flatten(d, g, mut programs) {
             if g == 0 || c.glyphs.item(d, g).len == 0 {

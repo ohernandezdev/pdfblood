@@ -48,6 +48,9 @@ PLACES = """() => {
 
 # Where we differ on purpose, or know why. They count as differences all the same.
 KNOWN = {
+    "paged/net/pulled-block": "a child pulled up over the end of the page: the browser places it and what follows 10 px, the padding of the box, elsewhere",
+    "paged/net/columns-flex-foot": "a row in low columns: the browser leaves the first column empty",
+    "paged/net/float-span-rows": "a cell over several rows that is higher than a page: its empty rows go to the next page as a whole, so there is one page more",
     "paged/whole/edge-low-line": "letters higher than their line: the browser shows their upper rim at the foot of the page before as well",
     "paged/whole/gap-10-180-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
     "paged/whole/gap-10-190-columns": "columns that end with a table: the browser leaves the gap below its last row out when it balances them",
@@ -73,7 +76,6 @@ KNOWN = {
     "paged/edges/empty-forced-column-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
     "paged/edges/empty-forced-own-column-first": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
     "paged/edges/empty-forced-own-column-after": "a break before an empty box at the start of a grid or a flex column: the browser makes one empty page more",
-    "paged/columns/nested-low-two": "columns inside columns: the browser shares the last page between them in another way, with as many pages",
     "paged/columns/nested-text": "columns inside columns: the browser leaves a single line of a paragraph in a low column, against `orphans`",
     "paged/high/grid-row-top": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",
     "paged/high/columns-row-top": "columns that fill the page: the browser carries the lower padding over to the next one",
@@ -81,11 +83,8 @@ KNOWN = {
     "paged/high/columns-block-top": "columns that fill the page: the browser carries the lower padding over to the next one",
     "paged/high/grid-lines-top": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",
     "paged/high/columns-lines-top": "columns that fill the page: the browser carries the lower padding over to the next one",
-    "paged/high/grid-row-mid": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",
     "paged/high/columns-row-mid": "columns that fill the page: the browser carries the lower padding over to the next one",
-    "paged/high/grid-block-mid": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",
     "paged/high/columns-block-mid": "columns that fill the page: the browser carries the lower padding over to the next one",
-    "paged/high/grid-lines-mid": "a grid whose first row does not fit: the browser parts it from the upper border of the grid, we do not",
     "paged/high/columns-lines-mid": "columns that fill the page: the browser carries the lower padding over to the next one",
     "paged/columns/inline-block-high": "a box in a line of a column that goes on over the page: what follows stands below its end here, beside it in the browser",
     "paged/floats/negative-margin": "a float that goes to the next page: the browser pulls it off that page by its negative margin, we do not",
@@ -93,8 +92,6 @@ KNOWN = {
     "columns/ellipsis": "the browser gives the room of the whole text, although an ellipsis stands for the end of it",
     "paged/breaks/forced-right": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
     "paged/breaks/break-left": "the browser takes left and right for a plain page break; we leave a page empty, as the standard says",
-    "paged/breaks/pulled-over-the-end-root": "pulled above the top of its page: we keep it on its page, where it is off the paper; the browser cuts it off",
-    "paged/breaks/pulled-over-the-end-no-over": "pulled above the top of its page: we keep it on its page, the browser paints it on the one before",
     "paged/breaks/lower-edge-flex": "a row of a fixed height with its lower padding over the end of the page: the browser moves all of it, we only the padding",
 }
 
@@ -124,6 +121,8 @@ def record(chromium: str, font: str, only: str = "") -> None:
                 continue
             page.set_content(html.replace("<style>", "<style>" + face, 1))
             page.evaluate("document.fonts.ready.then(() => 0)")
+            # fields keep the width that they had before the font came until they are laid out anew
+            page.evaluate("document.body.style.display='none';document.body.offsetHeight;document.body.style.display=''")
             result[name] = printed(page) if name.startswith("paged/") else page.evaluate(PLACES)
         browser.close()
     if only and EXPECTED.exists():

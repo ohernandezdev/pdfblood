@@ -108,9 +108,9 @@ cellpadding cellspacing color face size lang dir hidden rel media charset conten
 viewBox preserveAspectRatio d x y x1 y1 x2 y2 cx cy r rx ry fx fy fr points transform gradientUnits gradientTransform spreadMethod
 offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits
 refX refY orient dx dy rotate textLength lengthAdjust startOffset xml:space xml:lang fill stroke target srcset sizes label selected
-checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
+title checked disabled placeholder rows cols encoding frame rules hspace vspace char charoff scope text vlink alink topmargin leftmargin
 rightmargin bottommargin marginwidth marginheight compact span summary cite datetime required link bordercolor data poster style
-systemLanguage requiredExtensions low high optimum"""
+systemLanguage requiredExtensions low high optimum multiple"""
 FAMILIES = "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded"
 
 # The words of CSS that the code knows: properties, those with no effect on paper, keywords and functions, colours.
@@ -162,7 +162,7 @@ overflow-scrolling font-smoothing osx-font-smoothing backface-visibility image-r
 interpolation-mode speak content-visibility container container-type container-name scrollbar-width scrollbar-color
 scrollbar-gutter overflow-anchor zoom behavior line-clamp box-orient supported-color-schemes field-sizing enable-background
 high-contrast-adjust -webkit-progress-inner-element -webkit-progress-bar -webkit-progress-value -webkit-meter-inner-element -webkit-meter-bar -webkit-meter-optimum-value
--webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy"""
+-webkit-meter-suboptimum-value -webkit-meter-even-less-good-value text-rendering overflow-style text-stroke animation-timeline view-transition-name nav-index ime-mode math-style text-decoration-skip-ink text-decoration-skip font-smooth font-synthesis-weight font-optical-sizing-settings page-policy -webkit-input-placeholder"""
 WORDS = """non-scaling-stroke fill-box stroke-box view-box markers inherit initial unset revert revert-layer none auto normal contents block inline inline-block flow-root flow list-item inline-flex
 inline-grid inline-table table-row-group table-header-group table-footer-group table-row table-cell table-column table-column-group
 table-caption static relative absolute fixed sticky both visible hidden collapse scroll avoid always avoid-page avoid-column

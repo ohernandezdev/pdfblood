@@ -1,0 +1,227 @@
+// GIF, as logos in old letters and mails still come: the first picture of the file, which is what stands on paper.
+namespace pdfblood.html
+
+@derive(Copy)
+pub struct GifHead {
+    /// The whole picture; the first frame can be a part of it.
+    width: u32
+    height: u32
+    /// Where the blocks begin, and the colours for all frames.
+    blocks: u64
+    colors: pdfblood.html.Span
+}
+
+pub struct GifFrame {
+    /// One byte for each place of the whole picture: an index of `palette`.
+    samples: Vec<u8>
+    /// Three bytes for each colour.
+    palette: Vec<u8>
+    /// 0 for each place that is clear, else 255; empty when nothing is.
+    alpha: Vec<u8> = []
+    /// Something of it could not be read and stays clear.
+    partial: bool = false
+}
+
+priv const MOST_CODES: u64 = 4096
+priv const NO_CODE: u64 = 0xffff
+
+priv fn little(d: [u8], at: u64) -> u32 {
+    if at + 2 > d.len() { 0 } else { d[at].to_u32() | (d[at + 1].to_u32() << 8) }
+}
+
+priv fn color_table(flags: u8, at: u64) -> pdfblood.html.Span {
+    let from = at.to_u32()
+    Span { from, to: from + if flags & 0x80 != 0 { 3u32 << ((flags & 7) + 1) } else { 0 } }
+}
+
+pub fn gif_head(d: [u8]) -> Option<GifHead> {
+    if d.len() < 14 || !std.bytes.eq(d[0..4], b"GIF8") || d[5] != 'a' {
+        return .None
+    }
+    let colors = color_table(d[10], 13)
+    let h = GifHead { width: little(d, 6), height: little(d, 8), blocks: colors.to.to_u64(), colors }
+    let at = first_frame(d, h)
+    if at == 0 {
+        return .None
+    }
+    // some programs left the size of the whole at nothing or too small
+    h.width = std.num.max(h.width, little(d, at + 1) + little(d, at + 5))
+    h.height = std.num.max(h.height, little(d, at + 3) + little(d, at + 7))
+    let places = h.width.to_u64() * h.height.to_u64()
+    if places == 0 || places > MOST_PIXELS {
+        return .None
+    }
+    .Some(h)
+}
+
+/// The place behind a row of data blocks.
+priv fn after_blocks(d: [u8], from: u64) -> u64 {
+    let at = from
+    while at < d.len() && d[at] != 0 {
+        at += 1 + d[at].to_u64()
+    }
+    at + 1
+}
+
+/// Where the first frame begins, with its ten bytes; 0 when there is none.
+priv fn first_frame(d: [u8], h: GifHead) -> u64 {
+    let at = h.blocks
+    while at + 1 < d.len() {
+        if d[at] == 0x2c {
+            return if at + 11 < d.len() { at } else { 0 }
+        }
+        if d[at] == 0x3b {
+            return 0
+        }
+        // an extension, or a zero too many between the blocks
+        at = if d[at] == 0x21 { after_blocks(d, at + 2) } else { at + 1 }
+    }
+    0
+}
+
+/// The colour that is clear in the first frame, or 256.
+priv fn clear_color(d: [u8], h: GifHead, frame: u64) -> u32 {
+    let found: u32 = 256
+    let at = h.blocks
+    while at + 1 < frame {
+        if d[at] == 0x21 {
+            if d[at + 1] == 0xf9 && at + 7 < frame && d[at + 2] >= 4 {
+                found = if d[at + 3] & 1 == 1 { d[at + 6].to_u32() } else { 256 }
+            }
+            at = after_blocks(d, at + 2)
+        } else {
+            at += 1
+        }
+    }
+    found
+}
+
+pub fn read_gif(d: [u8]) -> Option<GifFrame> {
+    let h = gif_head(d)?
+    let at = first_frame(d, h)
+    let left = little(d, at + 1).to_u64()
+    let top = little(d, at + 3).to_u64()
+    let w = little(d, at + 5).to_u64()
+    let tall = little(d, at + 7).to_u64()
+    let flags = d[at + 9]
+    let own = color_table(flags, at + 10)
+    let colors = if own.len() > 0 { own } else { h.colors }
+    let start = own.to.to_u64()
+    if start + 1 >= d.len() || colors.len() == 0 || colors.to.to_u64() > d.len() || w == 0 || tall == 0 {
+        return .None
+    }
+    let palette = d[colors.from.to_u64()..colors.to.to_u64()].to_vec()
+    let known = palette.len() / 3
+    let data: Vec<u8> = []
+    let i = start + 1
+    while i < d.len() && d[i] != 0 {
+        let end = std.num.min(i + 1 + d[i].to_u64(), d.len())
+        data.push_bytes(d[i + 1..end])
+        i = end
+    }
+    let pixels: Vec<u8> = []
+    unpack_gif(data, d[start].to_u32(), w * tall, mut pixels)
+    if pixels.len() == 0 {
+        return .None
+    }
+    let clear = clear_color(d, h, at)
+    let width = h.width.to_u64()
+    let height = h.height.to_u64()
+    let out = GifFrame { samples: Vec.filled(width * height, 0), palette, partial: pixels.len() < w * tall }
+    let alpha: Vec<u8> = Vec.filled(width * height, 0)
+    let seen: u64 = 0
+    // rows stand in order, or every eighth first and then those between
+    let y: u64 = 0
+    let step: u64 = if flags & 0x40 != 0 { 8 } else { 1 }
+    let first: u64 = 0
+    let from: u64 = 0
+    while from < pixels.len() {
+        while y >= tall && step > 1 {
+            // the rows from 4, then from 2, then from 1; the step halves after the second time
+            step = if first == 0 { 8 } else { step / 2 }
+            first = if first == 0 { 4 } else { first / 2 }
+            y = first
+        }
+        for x in 0..std.num.min(w, pixels.len() - from) {
+            let c = pixels[from + x]
+            if left + x < width && top + y < height && c.to_u32() != clear && c.to_u64() < known {
+                let to = (top + y) * width + left + x
+                out.samples[to] = c
+                alpha[to] = 255
+                seen += 1
+            }
+        }
+        from += w
+        y += step
+    }
+    if seen < width * height {
+        out.alpha = move alpha
+    }
+    .Some(out)
+}
+
+/// The codes of a frame: like those of LZW in PDF, but from the low bits up, and a code becomes longer one later.
+priv fn unpack_gif(data: [u8], least: u32, want: u64, mut out: Vec<u8>) {
+    if least < 1 || least > 11 {
+        return
+    }
+    let clear: u64 = 1u64 << least
+    // of each code: the one before its last byte, that byte, its first one and how many it has
+    let before: Vec<u32> = Vec.filled(MOST_CODES, 0)
+    let last: Vec<u8> = Vec.filled(MOST_CODES, 0)
+    let first: Vec<u8> = Vec.filled(MOST_CODES, 0)
+    let count: Vec<u32> = Vec.filled(MOST_CODES, 1)
+    for i in 0..clear {
+        last[i] = (i & 255).to_u8()
+        first[i] = (i & 255).to_u8()
+    }
+    let next = clear + 2
+    let width = least + 1
+    let previous = NO_CODE
+    let bits: u64 = 0
+    let ready: u32 = 0
+    let at: u64 = 0
+    while out.len() < want {
+        while ready < width {
+            if at >= data.len() {
+                return
+            }
+            bits |= data[at].to_u64() << ready
+            ready += 8
+            at += 1
+        }
+        let code = bits & ((1u64 << width) - 1)
+        bits >>= width
+        ready -= width
+        if code == clear {
+            next = clear + 2
+            width = least + 1
+            previous = NO_CODE
+            continue
+        }
+        if code == clear + 1 || code > next || code == next && (previous == NO_CODE || next >= MOST_CODES) || code > clear && previous == NO_CODE {
+            return
+        }
+        if previous != NO_CODE && next < MOST_CODES {
+            before[next] = previous.to_u32()
+            first[next] = first[previous]
+            last[next] = if code == next { first[previous] } else { first[code] }
+            count[next] = count[previous] + 1
+            next += 1
+            if next == 1u64 << width && width < 12 {
+                width += 1
+            }
+        }
+        // from its last byte to its first
+        let n = count[code].to_u64()
+        let base = out.len()
+        out.resize_u8(base + n, 0)
+        let c = code
+        for k in 0..n {
+            out[base + n - 1 - k] = last[c]
+            c = before[c].to_u64()
+        }
+        previous = code
+    }
+    out.truncate(want)
+}
