@@ -564,6 +564,12 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
         pdfblood.put(mut body, "/A<</S/URI/URI")
         pdfblood.put_string(mut body, ascii_url(t.url).view_of())
         pdfblood.put(mut body, ">>")
+    } else if t.node == 0 {
+        if pages.pages.len() == 0 {
+            return
+        }
+        pdfblood.put(mut body, "/Dest")
+        put_place(mut body, pages, numbers, Spot { node: 0, page: 0, x: 0.0, y: 0.0, level: 0 })
     } else {
         let found: Option<Spot> = .None
         for s in pages.spots {
@@ -588,10 +594,10 @@ pub fn Painter.link(mut p: Painter, doc: Doc, styles: Styles, pages: Pages, rect
             let of = pages.tags.list[tag.to_u64()]
             if p.link_node != of.node || of.node == 0 {
                 p.link_node = of.node
-                p.link_words = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, of.node, false) }
+                p.link_words = if of.alt != 0 { pages.tags.words[(of.alt - 1).to_u64()].clone() } else { words_of(doc, styles, pages.seen, of.node, false) }
                 if p.link_words.len() == 0 {
                     // a sign of the style sheet, as beside headings; else where it leads
-                    p.link_words = words_of(doc, styles, of.node, true)
+                    p.link_words = words_of(doc, styles, pages.seen, of.node, true)
                 }
                 if p.link_words.len() == 0 {
                     p.link_words = if t.url.len() > 0 { t.url.clone() } else { std.text.from_utf8_lossy(doc.attr(of.node, ATTR_HREF)) }
@@ -638,7 +644,7 @@ priv fn shortened(text: str) -> str {
 }
 
 /// The words of an element as they are shown, with blanks as one. What a style sheet puts before and after them counts only `with_made`.
-priv fn words_of(doc: Doc, styles: Styles, node: u32, with_made: bool) -> str {
+priv fn words_of(doc: Doc, styles: Styles, seen: Vec<bool>, node: u32, with_made: bool) -> str {
     let out = std.bytes.Bytes.new()
     let n = doc.node(node).first
     let blank = false
@@ -646,7 +652,7 @@ priv fn words_of(doc: Doc, styles: Styles, node: u32, with_made: bool) -> str {
     while n != 0 {
         let e = doc.node(n)
         let made = e.tag == TAG_MARKER || !with_made && (e.tag == TAG_BEFORE || e.tag == TAG_AFTER)
-        if e.kind == .Text && styles.of_node[n.to_u64()] != 0 {
+        if e.kind == .Text && styles.of_node[n.to_u64()] != 0 && n.to_u64() < seen.len() && seen[n.to_u64()] {
             let shown: Vec<u8> = []
             transform_text(doc.text_of(n), styles.text(styles.of(n)).transform, doc.atoms.name(styles.text(styles.of(n)).lang), mut start, mut shown)
             for c in shown {
@@ -663,7 +669,9 @@ priv fn words_of(doc: Doc, styles: Styles, node: u32, with_made: bool) -> str {
         } else if e.tag == TAG_BR {
             blank = out.len() > 0
         }
-        n = if e.first != 0 && !made { e.first } else { doc.after(n, node) }
+        // of an element in a line the clearness is in its colours, and in no layer
+        let clear = e.kind == .Element && styles.ground(styles.of(n)).opacity <= 0.0
+        n = if e.first != 0 && !made && !clear { e.first } else { doc.after(n, node) }
         // a title is a line, not a chapter
         if out.len() > 1000 {
             break
@@ -702,7 +710,7 @@ pub fn Painter.write_outline(mut p: Painter, doc: Doc, styles: Styles, pages: Pa
         if s.level == 0 || s.page.to_u64() >= numbers.len() {
             continue
         }
-        let title = words_of(doc, styles, s.node, false)
+        let title = words_of(doc, styles, pages.seen, s.node, false)
         if title.len() == 0 {
             continue
         }

@@ -386,6 +386,31 @@ def main():
         ):
             done, got = by_page(body)
             check(f"a sized picture in {name}", done.returncode == 0 and sorted(got[0]) == ["q1z", "q2z", "q3z"], (got, done.stderr.decode()))
+        # links and bookmarks: where they lead, their size on a page that is made smaller, and nothing that is not seen
+        def links(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", *more, data=("<!DOCTYPE html><style>@page{size:600px 400px;margin:40px}body{margin:0;font:16px/20px sans-serif}p,h1,h2{margin:0;font-size:16px}</style>" + body).encode())
+            data = b"".join(unpacked(out.read_bytes()))
+            boxes = [[float(v) for v in m.split()] for m in re.findall(rb"/Subtype/Link[^>]*?/Rect\[([^\]]*)\]", data)]
+            tops = [float(m) for m in re.findall(rb"/Dest\[\d+ 0 R/XYZ [-\d.]+ ([-\d.]+) 0\]", data)]
+            return boxes, tops, re.findall(rb"/Title\(([^)]*)\)", data), done.stderr.decode()
+        far = "<div style='height:100px'></div>"
+        # 40 px of margin, a line of 20 and 100 more: 240 px or 180 points from below
+        for name, href, there in (
+            ("the name of an anchor", "#t", "<p><a name=t></a>x</p>"), ("in capitals", "#T1", "<p><A NAME=T1>x</A></p>"), ("before a heading", "#t", "<a name=t></a><h2>x</h2>"), ("an id first", "#t", "<p id=t>x</p><p><a name=t>y</a></p>"),
+            ("written with %", "#caf%C3%A9", "<p id='caf\u00e9'>x</p>"), ("a name with a blank", "#a%20b", "<p><a name='a b'>x</a></p>"),
+        ):
+            got = links(f"<p><a href='{href}'>go</a></p>{far}{there}")
+            check(f"a link to {name}", len(got[0]) == 1 and len(got[1]) >= 1 and abs(got[1][0] - 180) < 1.5, got)
+        for href, count in (("#", 1), ("#top", 1), ("#TOP", 1), ("#nowhere", 0), ("#t1", 0)):
+            got = links(f"<p><a href='{href}'>go</a></p>{far}<p id=T1>x</p>")
+            check(f"a link to {href}", len(got[0]) == count and got[1] == [300.0] * count, got)
+        # 1,040 px in the room for 520 is as small as a page gets: two thirds
+        wide = "<div style='position:relative;width:1040px;height:40px'><a href='http://a.b/' style='position:absolute;left:120px;top:0;width:60px;height:30px'>x</a></div>"
+        got = links(wide)
+        check("a link on a smaller page", len(got[0]) == 1 and all(abs(a - b) < 0.6 for a, b in zip(got[0][0], [30 + 60, 270 - 15, 30 + 90, 270])), got)
+        for style, there in (("visibility:hidden", False), ("opacity:0", False), ("font-size:0", False), ("clip-path:inset(100%)", False), ("display:none", False), ("position:absolute;width:1px;height:1px;overflow:hidden", False), ("color:transparent", True), ("opacity:.5", True)):
+            got = links(f"<h1>One<a style='{style}' href='#x'>S</a></h1><h2 id=x>Two <span style='{style}'>more</span></h2><h2 style='{style}'>Three</h2>")
+            check(f"bookmarks and {style}", got[2] == ([b"OneS", b"Two more", b"Three"] if there else [b"One", b"Two"]) and len(got[0]) == there, got)
         # one selector that is not known makes the whole rule for pages invalid
         for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
             done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")
