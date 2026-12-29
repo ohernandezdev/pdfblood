@@ -642,7 +642,7 @@ priv fn with_raised(page: PageContent, move lines: LineRuns) -> LineRuns {
                 if h.direction != s.direction || off > 200.0 {
                     break
                 }
-                if h.line != s.line && s.size <= RAISED_SIZE * h.size && off <= RAISED_BY * h.size && off < nearest && s.start >= h.start - 0.5 * h.size && s.start <= h.end + 0.5 * h.size && stands_free(page, lines, s, h) {
+                if h.line != s.line && s.size <= RAISED_SIZE * h.size && off <= RAISED_BY * h.size && off < nearest && s.end >= h.start - 0.5 * h.size && s.start <= h.end + 0.5 * h.size && stands_free(page, lines, s, h) {
                     nearest = off
                     host[i] = j
                     any = true
@@ -975,6 +975,12 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     plan.bands.push(band)
 }
 
+/// Letters that stand closer than their widths by more than this part of their size do so for what they are, not to fill
+/// a line.
+const TIGHT: f64 = 0.02
+/// A blank that is shown narrower than the font has it by more than this is not one of a line that was made to fit.
+const LOOSE_BLANK: f64 = 0.1
+
 /// Lays out the characters `a..b` of `list` from 0 on: where each begins, and the marks. How long it gets.
 @inline(never)
 priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u64, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle, wide: f64, mut places: Vec<f64>, mut marks: Vec<(f64, f64, u64)>) -> f64 {
@@ -991,6 +997,16 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         false
     }
     let word_gap = if has_blanks { LETTER_GAP_WITH_BLANKS } else { LETTER_GAP }
+    // by how much all letters stand closer than their widths, in sizes: that is done to make a line fit
+    let common = 1000000000.0f64
+    for k in a + 1..b {
+        let i = list[k].to_u64()
+        let p = list[k - 1].to_u64()
+        if gone[i] == 0 && gone[p] == 0 && !is_blank(char_text(page, i)) && !is_blank(char_text(page, p)) {
+            common = std.f64.min(common, (origin_of(page.chars[p], trace[p]) + advance_of(page.chars[p]) - origin_of(page.chars[i], trace[i])) / em_of(page.chars[i]))
+        }
+    }
+    common = if common > 1.0 { 0.0 } else { std.f64.max(common, 0.0) }
     for k in a..b {
         let i = list[k].to_u64()
         let c = page.chars[i]
@@ -1034,9 +1050,9 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         if before < b && gone[list[before].to_u64()] == 0 {
             let p = list[before].to_u64()
             let back = at - origin_of(page.chars[p], trace[p])
-            // an accent over the letter before, the letter drawn once more, or a raised one over a lowered one
+            // an accent over the letter before, the letter drawn once more hardly beside it, or a raised one over a lowered one
             let stacked = at < end - 0.2 * advance_of(c) && std.f64.abs(line_place(c).2 - line_place(page.chars[p]).2) > 0.1 * em_of(c)
-            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i) || stacked) {
+            if !is_gap && (advance_of(c) < 0.01 * em_of(c) || is_drawn_again(page, p, i) && back <= 0.4 * advance_of(c) || stacked) {
                 places[k] = places[before] + back
                 pen = std.f64.max(pen, places[k] + advance_of(c))
                 end = std.f64.max(end, at + advance_of(c))
@@ -1045,6 +1061,17 @@ priv fn lay_line(page: PageContent, trace: Vec<Trace>, list: [u32], a: u64, b: u
         }
         if before < b && !blank && !is_gap && at - end > word_gap * em_of(c) {
             pen += USUAL_BLANK * em_of(c)
+        } else if before < b && gone[list[before].to_u64()] == 0 {
+            let p = list[before].to_u64()
+            // the letter before as it stands, not the end of one that was drawn over it
+            let wide = advance_of(page.chars[p])
+            let over = origin_of(page.chars[p], trace[p]) + wide - at - common * em_of(c)
+            if !blank && over > (if is_gap { LOOSE_BLANK } else { TIGHT }) * em_of(c) {
+                // letters that join, or that the font gives more room than they are shown with
+                pen = places[before] + wide - std.f64.min(std.f64.round(over / em_of(c) * 100.0) * 0.01 * em_of(c), wide)
+            } else if blank && !is_gap && over > LOOSE_BLANK * em_of(c) {
+                pen -= std.f64.max(wide - USUAL_BLANK * em_of(c), 0.0)
+            }
         }
         places[k] = pen
         pen += advance_of(c)

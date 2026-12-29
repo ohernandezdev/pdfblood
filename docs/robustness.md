@@ -37,8 +37,12 @@ they must give, which are the picture that went in or what libjpeg-turbo and Ope
 
 ## Redaction
 
-`redact` writes only after it has read its own output again and found nothing of what was removed: in the text of the pages, in every string and name, and in the bytes of every stream and of the file, also backwards, as hexadecimal
-figures and in UTF-16. Else it ends with status 4 and leaves no file. Content that cannot be read is left out, not copied, and status 6 says so. `tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
+`redact` writes only after it has read its own output again and found nothing of what was removed. The proof has no list of places where a text may hide. It goes through all that is written, whatever it belongs to: every name, string, number and remark,
+every stream after its filters, runs of numbers and of strings that spell something together, and the bytes between. It looks for the text as it is, backwards, as hexadecimal figures, in base64 and in UTF-16. What it lets pass, it lets pass by value: a word of the PDF
+format, or codes that count up. When something is found the status is 4 and there is no file. Content that cannot be read is left out, not copied, and status 6 says so.
+
+`tools/redact_proof_test.py` puts a text into an object chosen at random, under keys and in kinds of objects that no reader knows too, in all these ways of writing, and fails when the proof does not see it. With `--redact` it does so before `redact`, and fails when the text is still there after it.
+`tools/redact_fuzz.py` damages files that say a name in every known place. It fails on a crash, on a
 file that is not whole, when the name is still in it, and when a message says it.
 
 ## Pages of HTML

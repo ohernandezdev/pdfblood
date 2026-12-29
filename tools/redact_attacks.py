@@ -184,6 +184,11 @@ def justified(v, by_numbers=False):
     return above + f"BT /H 12 Tf {gap - helvetica(' ', 12):.5f} Tw 72 700 Td ({shown(' '.join(words))}) Tj ET\n"
 
 
+def squeezed(v):
+    line = f"The account of {v} was closed by the bank in May, AV To, and that is all of it"
+    return f"BT /H 12 Tf {(380 - helvetica(line, 12)) / len(line):.5f} Tc 72 700 Td ({shown(line)}) Tj ET\n"
+
+
 def raised(v):
     out, x = "", 72
     for t, size, up in (("Paid to ", 12, 0), (v, 12, 0), ("12", 7, 5), (" by the bank", 12, 0)):
@@ -199,7 +204,7 @@ def table(v):
 LAYOUTS = {
     "a line": lambda v: put(72, 700, f"Dear {v}, thank you for coming"), "in the middle": lambda v: put(306 - helvetica(f"In re {v}", 14) / 2, 700, f"In re {v}", 14),
     "at the right edge": lambda v: put(540 - helvetica(v, 12), 700, v) + put(540 - helvetica("Dayton, Ohio", 12), 684, "Dayton, Ohio") + put(540 - helvetica("Page 3 of 7", 12), 668, "Page 3 of 7"), "word by word": words_apart, "justified by word spacing": justified,
-    "justified by numbers in TJ": lambda v: justified(v, True), "errors carried along (Word)": carried_errors, "before a raised number": raised, "in a table": table,
+    "justified by numbers in TJ": lambda v: justified(v, True), "squeezed letter by letter": squeezed, "errors carried along (Word)": carried_errors, "before a raised number": raised, "in a table": table,
     "underlined, with a shade": lambda v: put(72, 700, f"Signed {v} today") + f"{72 + helvetica('Signed ', 12):.3f} 698 {helvetica(v, 12):.3f} .6 re f {72 + helvetica(f'Signed {v} ', 12):.3f} 698 {helvetica('today', 12):.3f} .6 re f\n",
     "two in a line": lambda v: put(72, 700, f"Between {v} and {v[::-1].title()} it was said"), "slanted (said)": lambda v: f"BT /H 12 Tf .866 .5 -.5 .866 100 300 Tm (Seen {shown(v)} there) Tj ET\n",
     "on a scan (said)": lambda v: "q 612 0 0 792 0 0 cm /Im Do Q 3 Tr " + put(72, 700, f"Seen {v} there"),

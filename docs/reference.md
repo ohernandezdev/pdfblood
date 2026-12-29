@@ -533,6 +533,7 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 | `--text WORDS` | one text; can be given again. It stays in the history of the shell and other users of the computer can see it while the command runs: a file or `-` does neither |
 | `--profile NAME`, `--types LIST`, `--sure LEVEL` | personal data as [pii](#pii) finds it, from `medium` on; what is less sure is counted and stays |
 | `--from FINDS.json` | the finds of `pii --json`, or what you left of them. A list of another file is refused |
+| `--everywhere` | with the two before: also the places where a value that was found may mean something else, see below |
 | `--area PAGE:X0,TOP,X1,BOTTOM` | a box in points from the upper left corner, in the coordinates of `words`; `2-5:0,0,612,60` for several pages |
 | `--mark black`, `label` or a word | black (default), the kind such as `[SSN]`, or your word in all of them |
 | `--keep-last N` | 1 to 4 figures or letters at the end of each text stay |
@@ -543,6 +544,11 @@ pdfblood redact chart.pdf --from finds.json -o clean.pdf
 a page, over fields and notes, letter by letter, on slanted lines, and hidden under other things. A name of two to four words is found with the last word first too (`Roe, Jane`). Words count only
 whole: `Roe` does not touch `Monroe`. A number of six figures or more goes also from inside a longer one. **Other forms of a name are not found by `--text`**: give `J. Roe`, `Jane M. Roe` and
 `Roe` by themselves. When single words of a removed text still stand somewhere, that is said, with the pages.
+Signs around a text go with it when they belong to nothing else: the brackets of `(555) 010-0199`, a `#` before a number.
+
+**What was personal once is personal everywhere.** With `--profile` and `--types`, a value that was found in one place, such as a number behind its label, goes from every other place too, where nothing says what it is.
+How many places that were is said. Some values can be innocent elsewhere: a birth date that is also the date of a letter, or a surname that is also a word. These stay, and standard error says how many there are, on which pages, and that
+`--everywhere` takes them too.
 
 **What goes besides**
 
@@ -553,10 +559,19 @@ whole: `Roe` does not touch `Monroe`. A number of six figures or more goes also 
   uses. All that was there is named on standard error. Encryption goes as well.
 - *In bookmarks, page labels and names of layers*: only the text; the rest of them stays.
 
-**What the rest could tell.** The place of the next word says how wide a removed name was, often enough to pick it out of a list ([Bland, Iyer and Levchenko, 2022](https://arxiv.org/abs/2206.02285)). So a line where something goes is set anew: marks have one of two widths that do
-not follow the text, or that of their label, and what follows moves up to them. Fonts keep only the letters that are still in use, under new numbers and without their old names, and what a font says of the
-height of its letters is that of the whole font. Two files that differ only in the name that was removed give the same bytes, in our tests with files made for it and in 15 of 18 pairs from common programs; in the others the order of drawing commands or a hundredth of a point differs.
-Three things still tell something, and pdfblood says so when they occur: with `--keep-places`, on scans and in slanted text the marks are as wide as the text was. How many marks there are and what the sentences around them say, nobody can hide.
+**What the rest could tell.** The place of the next word says how wide a removed name was, often enough to pick it out of a list ([Bland, Iyer and Levchenko, 2022](https://arxiv.org/abs/2206.02285)). So a line where something goes is set anew: marks have one of three
+widths, by the room there is and not by the text, or that of their label, and what follows moves up to them. What is set to the right or in the middle stays so, and in a table each cell is set by itself: what stands in the others does not move.
+Fonts keep only the letters that are still in use, under new numbers. Their names are written anew from a list of known typefaces, and one that is not in it becomes `Font`: a name can stand there too.
+What a font says of the height of its letters is that of the whole font.
+
+`tools/redact_attacks.py` tries what is known to bring a text back: to take a mark away, to read under it, in older versions of the file, in thumbnails, in rows of a picture that are not shown, behind the end of its data, and to measure the gap. Of up to 300 invented names, numbers and
+dates on the same page, all give the same bytes, in twelve ways to set a line: nothing is told, 0 bits. Some things still tell something:
+
+| what stays | what it tells |
+|---|---|
+| marks in slanted text, on scans, and with `--keep-places` | they are as wide as the text was. That is enough to pick a name out of 300. pdfblood says so when it occurs |
+| where the lines of a paragraph break, and columns that a program made as wide as what stood in them | about how long the text was: neither is changed |
+| how many marks there are, and what the words around them say | nobody can hide that |
 
 **What it cannot do**
 
@@ -565,6 +580,7 @@ Three things still tell something, and pdfblood says so when they occur: with `-
 - Letters whose font does not say what they are cannot be compared. They are counted, their pages named, and the status is 6.
 - A text under an `--area` goes from that place only. Name it with `--text-file` too when it stands elsewhere.
 - The new file has no tags, so screen readers have less to go by.
+- A text that is found nowhere is said in a warning, by its number in the list. The file is written all the same, and the status is 0.
 - When common words are removed, those that stay can come to stand beside each other and read like a removed text. Then nothing is written, for the proof cannot tell. Removing the texts in two runs, one after the other, helps.
 
 **Exit status**: 0 when the file was written; 6 when it was written but something has to be looked at, such as letters without a name or content that could not be read; 4 when it was not written. Standard error and `notes` in `--json` say why. `--json` gives

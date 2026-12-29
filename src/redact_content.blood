@@ -482,6 +482,33 @@ pub fn LineBand.moved(b: LineBand, x: f64) -> f64 {
     best
 }
 
+/// Whether a rule goes on past the ends of a line, by itself or in other pieces, as those of a table do.
+@inline(never)
+priv fn reaches_past(page: PageContent, rule: Box4, line: Box4, some: f64) -> bool {
+    if rule.y1 - rule.y0 > 3.0 {
+        return false
+    }
+    let from = rule.x0
+    let to = rule.x1
+    for _ in 0..64 {
+        let grown = false
+        for s in page.shapes {
+            if std.f64.abs(s.top - rule.y0) < 0.3 && std.f64.abs(s.bottom - rule.y1) < 0.3 && s.x0 <= to + 0.5 && s.x1 >= from - 0.5 && (s.x0 < from || s.x1 > to) {
+                from = std.f64.min(from, s.x0)
+                to = std.f64.max(to, s.x1)
+                grown = true
+            }
+        }
+        if from < line.x0 - some || to > line.x1 + some {
+            return true
+        }
+        if !grown {
+            break
+        }
+    }
+    false
+}
+
 /// What becomes of a subpath: none when it goes, else its new box when it moves.
 priv enum PathDeed {
     Stays,
@@ -490,7 +517,7 @@ priv enum PathDeed {
 }
 
 @inline(never)
-priv fn path_deed(plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64) -> PathDeed {
+priv fn path_deed(page: PageContent, plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64) -> PathDeed {
     for a in plan.areas {
         // a thin rule at the edge of the area is outside
         let box = s.box
@@ -507,12 +534,15 @@ priv fn path_deed(plan: ScenePlan, s: SubPath, patterned: bool, mut reached: u64
         if s.box.y1 < b.old.y0 - 0.3 * size || s.box.y0 > b.old.y1 + 0.3 * size {
             continue
         }
+        if reaches_past(page, s.box, b.old, 0.3 * size) {
+            continue
+        }
         for gone in b.gone {
             if box_holds(grown_box(gone, 0.3 * size), s.box) {
                 return .Goes
             }
         }
-        // an underline or a shade that ends within the line; the rules of a table reach past it
+        // an underline or a shade that ends within the line
         if s.box.x0 >= b.old.x0 - 0.3 * size && s.box.x1 <= b.old.x1 + 0.3 * size && s.box.y0 >= b.old.y0 - 0.3 * size && s.box.y1 <= b.old.y1 + 0.3 * size {
             let x0 = b.moved(s.box.x0)
             let x1 = b.moved(s.box.x1)
@@ -540,7 +570,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
     if clip != 0 {
         // the outline of what is clipped may stay: it is not seen, but it could be the outline of what is gone
         let spoiled = for sub in subs {
-            if !sub.simple && !(path_deed(s.plan, sub, false, mut r.reached) is .Stays) {
+            if !sub.simple && !(path_deed(s.page, s.plan, sub, false, mut r.reached) is .Stays) {
                 break true
             }
         } else {
@@ -565,7 +595,7 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str) {
     } else {
         let fills = name != "S" && name != "s"
         for sub in subs {
-            match path_deed(s.plan, sub, fills && p.levels[t].pattern_drawn, mut r.reached) {
+            match path_deed(s.page, s.plan, sub, fills && p.levels[t].pattern_drawn, mut r.reached) {
                 .Stays => kept.push_bytes(path.view_of()[sub.from..sub.to])
                 .Goes => r.shapes_gone += 1
                 .Moves(box) => {

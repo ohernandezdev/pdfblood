@@ -707,6 +707,23 @@ def test_raised():
     check("raised: twins", made[0] == made[1])
 
 
+def test_rules():
+    """A raised number that stands before a removed text, rules between cells that hardly leave a gap, and a rule below the row that is drawn in pieces: all stay in their places, and columns do too."""
+    name = A[0]
+    pieces = "".join(f"{a} 694 {b - a} .7 re f\n" for a, b in zip((40, 80, 130, 200, 300), (80, 130, 200, 300, 400)))
+    upright = "".join(f"{x} 694 .7 20 re f\n" for x in (40, 199.6, 300, 400))
+    content = f"BT /H 7 Tf 60 705 Td (53) Tj ET\nBT /H 10 Tf {60 + helvetica('53', 7):.3f} 700 Td ({name}) Tj ET\nBT /H 10 Tf 201 700 Td (Paid in May) Tj ET\nBT /H 10 Tf 302 700 Td (all) Tj ET\n"
+    page_doc(pieces + upright + content).write("rules.pdf")
+    redact("rules", "rules.pdf", "rules.out.pdf", "--text", name)
+    out = json.loads(run("chars", "rules.out.pdf", "--json").stdout)["pages"][0]["chars"]
+    at = {c["text"]: c["x0"] for c in reversed(out)}
+    check("rules: the next cells stay", abs(at["P"] - 201) < 0.3 and abs(at["a"] - 201 - helvetica("P", 10)) < 0.3, at)
+    mark = re.search(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of("rules.out.pdf"))
+    check("rules: the mark is not over the number", mark and float(mark[1]) >= at["3"] + helvetica("3", 7) - 0.3, (mark and mark[0], at))
+    rules = {tuple(round(float(v), 1) for v in m) for m in re.findall(rb"([\d.]+) 694 ([\d.]+) 0?\.7 re", bytes_of("rules.out.pdf"))}
+    check("rules: the pieces of the rule stay", {(40.0, 40.0), (80.0, 50.0), (130.0, 70.0), (200.0, 100.0), (300.0, 100.0)} <= rules, rules)
+
+
 def test_kept():
     """What has nothing to do with the texts stays: symbols by their names, and layers that begin in one level and end in another."""
     m = page_doc("q /OC /A BDC q 0 0 9 9 re f Q EMC /OC /B BDC Q q 20 0 9 9 re f EMC Q /Pattern cs /P1 scn 0 0 200 200 re f",
