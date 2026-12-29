@@ -627,6 +627,21 @@ def test_long():
     check("long", data.count(b"lorem ipsum") >= 700 and b"at the end" in data and b"jane" not in data, len(data))
 
 
+def test_monospace():
+    """In a face of one width a blank is as wide as a letter, and parts no columns; and a mark never lies over what stays."""
+    lines = ["Age: 99", "Account # 63462151699", "MAC Address: 9D:FE:B6:81:5F:E5", "The end is here"]
+    m = page_doc("\n".join(f"BT /C 12 Tf 45 {700 - 20 * i} Td ({t}) Tj ET" for i, t in enumerate(lines)), fonts="/C {cour}")
+    m.add("cour", "<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>")
+    m.write("mono.pdf")
+    redact("monospace", "mono.pdf", "mono.out.pdf", "--text", "99", "--text", "63462151699", "--text", "9D:FE:B6:81:5F:E5")
+    marks = sorted({tuple(map(float, m)) for m in re.findall(rb"q 0 g ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re", bytes_of("mono.out.pdf"))}, key=lambda m: -m[1])
+    ends = [45 + 7.2 * len(t) for t in ("Age: ", "Account # ", "MAC Address: ")]
+    check("monospace", len(marks) == 3 and all(abs(m[0] - e) < 0.5 for m, e in zip(marks, ends)), (marks, ends))
+    page_doc("BT /H 36 Tf 50 700 Td [(ce)-139(va)-139(vous)-139(permettre)-139(de)] TJ ET").write("narrow.pdf")
+    redact("narrow blanks", "narrow.pdf", "narrow.out.pdf", "--text", "permettre")
+    check("narrow blanks", b"permettre" not in bytes_of("narrow.out.pdf"), "")
+
+
 def test_mirrored():
     """Letters in a mirror, as on the back of a sheet: the mark lies where they stood."""
     for a, d in ((-12, 12), (12, -12), (-12, -12)):

@@ -658,6 +658,8 @@ priv fn step_between(a: Char, b: Char) -> (f64, f64) {
 /// A letter that begins so far inside the one before it, in sizes, is of another text: that of the next column, where this
 /// one is too long for its own. No pair of letters is kerned as much.
 const OVERLAP: f64 = 0.15
+/// The narrowest gap between words, where it is wider by as much than that between the letters before it.
+const NARROW_BLANK: f64 = 0.09
 
 /// The letters of a page in one of its orders. A gap of a sixth of the size parts words, as nobody spaces letters so far
 /// but in titles and boxes, whose letters are found all the same. The owners are places in `order`.
@@ -665,6 +667,8 @@ const OVERLAP: f64 = 0.15
 pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
     l.clear()
     let have = false
+    // the gap between the two characters before
+    let usual = 0.0
     let last: Char = if page.chars.len() > 0 { page.chars[0] } else { return }
     for k in 0..order.len() {
         let i = order[k]
@@ -687,6 +691,11 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
                 l.apart = l.apart || dx * dx + dy * dy > 0.5625
             } else if c.direction != last.direction || std.f64.abs(b.2 - a.2) > SAME_LINE * em_of(c) || b.0 - a.1 > em_of(c) / 6.0 || a.1 - b.0 > OVERLAP * em_of(c) {
                 l.apart = true
+            } else {
+                // a narrow blank counts where the letters before it stand close
+                let gap = (b.0 - a.1) / std.f64.max(em_of(c), 0.1)
+                l.apart = l.apart || gap > NARROW_BLANK && gap > usual + NARROW_BLANK
+                usual = std.f64.max(gap, 0.0)
             }
         }
         let text: [u8] = page.text.view_of()[c.at.to_u64()..c.at.to_u64() + c.len.to_u64()]
@@ -778,6 +787,17 @@ priv fn WantedText.with_signs(t: WantedText, page: PageContent, order: Vec<u32>,
         brackets += open_brackets(std.bytes.of_str(sign).view_of())
     }
     (a, b)
+}
+
+/// Whether a character is no letter and no blank.
+priv fn is_only_sign(text: [u8]) -> bool {
+    for c in std.text.from_utf8_lossy(text).chars() {
+        let v: u32 = c
+        if !is_no_letter(v) || v <= 32 {
+            return false
+        }
+    }
+    text.len() > 0
 }
 
 /// Whether one character follows another without a gap: `(` and what stands in it.

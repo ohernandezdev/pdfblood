@@ -131,16 +131,19 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns) -> LineE
         let end: f64 = 0.0
         let before: u64 = 0
         let blank = false
+        // by how much one blank between two words is wider than usual, in a face whose letters all have one width
+        let extra: f64 = 0.0
         let apart = e.starts.len() > 0 && e.starts[e.starts.len() - 1].2 == r.line && e.starts[e.starts.len() - 1].3 == r.direction
         for k in r.from.to_u64()..r.to.to_u64() + 1 {
             let last = k == r.to.to_u64()
             let i = if last { 0 } else { lines.members[k].to_u64() }
             if !last && is_blank(char_text(page, i)) {
+                extra = if blank { 0.0 } else { std.f64.max(advance_of(page.chars[i]) - USUAL_BLANK * em_of(page.chars[i]), 0.0) }
                 blank = true
                 continue
             }
             let at: f64 = if last { 0.0 } else { origin_of(page.chars[i], trace[i]) }
-            if open && (last || at - end > WIDE_GAP * em_of(page.chars[i]) || !blank && at - end > PLACED_GAP * em_of(page.chars[i]) && !is_one_text(trace, before, i)) {
+            if open && (last || at - end - extra > WIDE_GAP * em_of(page.chars[i]) || !blank && at - end > PLACED_GAP * em_of(page.chars[i]) && !is_one_text(trace, before, i)) {
                 e.starts.push((start, r.base, r.line, r.direction))
                 e.apart.push(apart)
                 e.ends.push((end, r.base, r.line, r.direction))
@@ -157,6 +160,7 @@ priv fn edges_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns) -> LineE
             end = at + advance_of(page.chars[i])
             before = i
             blank = false
+            extra = 0.0
         }
     }
     e
@@ -220,6 +224,8 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
     let gaps: Vec<(f64, u64, bool)> = []
     let before: u64 = 0
     let blank = false
+    let blanks: u64 = 0
+    let wide: f64 = 0.0
     let end: f64 = 0.0
     let begun = false
     for k in r.from.to_u64()..r.to.to_u64() {
@@ -227,16 +233,23 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         let c = page.chars[i]
         if is_blank(char_text(page, i)) {
             blank = true
+            blanks += 1
+            wide = advance_of(c)
             continue
         }
         let at = origin_of(c, trace[i])
         let gap = (at - end) / std.f64.max(em_of(c), 0.1)
+        if blanks == 1 {
+            // letters of one width have blanks as wide as they are: what counts is by how much this one is stretched
+            gap += USUAL_BLANK - std.f64.max(wide / std.f64.max(em_of(c), 0.1), USUAL_BLANK)
+        }
         let placed = !blank && begun && !is_one_text(trace, before, i)
         if begun && (gap > LETTER_GAP || placed && (gap > WORD_TOUCH || gap < 0.0 - WORD_TOUCH)) {
             gaps.push((gap, k, placed))
         }
         before = i
         blank = false
+        blanks = 0
         end = if begun { std.f64.max(end, at + advance_of(c)) } else { at + advance_of(c) }
         begun = true
     }
@@ -536,7 +549,15 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
             let last = n + 1 == cells.len()
             let end = if last { to } else { cells[n + 1] }
             let next = if last { limit } else { origin_of(page.chars[lines.members[end].to_u64()], trace[lines.members[end].to_u64()]) }
-            plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, next, look)
+            // where the cell before it ends
+            let floor = -1000000000.0f64
+            for k in (if n == 0 { cells[n] } else { cells[n - 1] })..cells[n] {
+                let i = lines.members[k].to_u64()
+                if !is_blank(char_text(page, i)) {
+                    floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+                }
+            }
+            plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look)
         }
     }
 }
@@ -596,7 +617,7 @@ priv fn ScenePlan.stay(mut plan: ScenePlan, page: PageContent, list: Vec<u32>, g
 
 /// Sets a part of a line anew. `limit` is where the next thing in the line begins.
 @inline(never)
-priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, labels: Vec<str>, edges: LineEdges, r: LineRun, opens: bool, limit: f64, look: MarkStyle) {
+priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, labels: Vec<str>, edges: LineEdges, r: LineRun, opens: bool, floor: f64, limit: f64, look: MarkStyle) {
     let a: u64 = 0
     let b = list.len()
     // blanks at the ends have no part in it
@@ -644,7 +665,14 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     if !opens && edge_at(edges.starts, old_start, r) is .None {
         // a cell whose column is set to the right or in the middle
         if edge_at(edges.ends, old_end, r) is .Some(e) {
-            start = e - length
+            for wide in MARK_WIDTHS {
+                if e - length > floor {
+                    break
+                }
+                marks.clear()
+                length = lay_line(page, trace, list, a, b, gone, labels, look, wide, mut places, mut marks)
+            }
+            start = std.f64.max(e - length, std.f64.min(floor, old_start))
         } else if edge_at(edges.middles, (old_start + old_end) * 0.5, r) is .Some(m) {
             start = m - length * 0.5
         }
