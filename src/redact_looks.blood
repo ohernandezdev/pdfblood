@@ -73,16 +73,28 @@ priv fn look_key(mut doc: Document, f: Font) -> Option<u64> {
     for key in ["FontFile2", "FontFile3", "FontFile"] {
         program = if program == 0 { doc.number_of(doc.objs.lookup(descriptor, key)) } else { program }
     }
-    let about = doc.number_of(doc.objs.lookup(holder, "FontDescriptor"))
-    let list = doc.get(f.dict, "DescendantFonts")
-    let below = if !f.composite { 1 } else { doc.number_of(if doc.objs.kind(list) == .Array { doc.objs.item(list, 0) } else { doc.objs.lookup(f.dict, "DescendantFonts") }) }
-    if program == 0 || about == 0 || below == 0 || f.drawn {
+    if program == 0 || f.drawn {
         return .None
     }
     let parts: Vec<u8> = []
     put_ref(mut parts, program)
-    put_ref(mut parts, about)
-    put_ref(mut parts, below)
+    put_int(mut parts, doc.get_int(descriptor, "Flags") ?? 0)
+    if f.composite {
+        let (registry, ordering) = collection_of(mut doc, holder)
+        for word in [registry, ordering, doc.objs.bytes(doc.get(holder, "Subtype")).to_vec(), doc.objs.bytes(doc.get(holder, "Encoding")).to_vec()] {
+            parts.push('/')
+            parts.push_bytes(word)
+        }
+        // which glyph each number stands for
+        if doc.objs.kind(doc.get(holder, "CIDToGIDMap")) == .Stream {
+            let number = doc.number_of(doc.objs.lookup(holder, "CIDToGIDMap"))
+            if number == 0 {
+                return .None
+            }
+            put_ref(mut parts, number)
+        }
+    }
+    parts.push('/')
     parts.push_bytes(doc.objs.bytes(doc.get(f.dict, "Subtype")))
     // the name of a composite font says nothing of its letters; that of others does without the tag of the subset
     if !f.composite {
