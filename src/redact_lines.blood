@@ -121,8 +121,8 @@ priv struct LineEdges {
     things: Vec<Box4> = []
     down: Vec<(f64, f64, f64)> = []
     across: Vec<(f64, f64, f64)> = []
-    /// Where a text ends and the next one of its line begins that was placed by itself, with no blank between them, and
-    /// the line; in the order of the lines.
+    /// Where a text ends and the next one of its line begins that was placed by itself, or further away than a blank is wide,
+    /// with no blank between them, and the line; in the order of the lines.
     joints: Vec<(f64, f64, u32)> = []
 }
 
@@ -249,7 +249,7 @@ priv fn LineEdges.find_joints(mut e: LineEdges, page: PageContent, trace: Vec<Tr
                 continue
             }
             let at = origin_of(page.chars[i], trace[i])
-            if open && at - end > WORD_TOUCH * em_of(page.chars[i]) && !is_one_text(trace, before, i) {
+            if open && at - end > (if is_one_text(trace, before, i) { PLACED_GAP } else { WORD_TOUCH }) * em_of(page.chars[i]) {
                 e.joints.push((end, at, r.line))
             }
             end = at + advance_of(page.chars[i])
@@ -629,8 +629,8 @@ priv fn with_stretched(page: PageContent, move lines: LineRuns) -> LineRuns {
 @inline(never)
 priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineRun, e: LineEdges, gone: Vec<u32>) -> Vec<u64> {
     let out: Vec<u64> = [r.from.to_u64()]
-    // the gaps between words, in sizes, what stands behind each, and whether it was placed by itself
-    let gaps: Vec<(f64, u64, bool)> = []
+    // the gaps between words, in sizes, what stands behind each, whether it was placed by itself, and whether no blank stands there
+    let gaps: Vec<(f64, u64, bool, bool)> = []
     // where the text before each of them ends
     let ends: Vec<f64> = []
     // what stands behind a rule
@@ -662,7 +662,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         } else if begun && gap <= WIDE_GAP && gone[i] != 0 && gone[i] == gone[before] {
             // words of one text that goes: where they part would tell how long they are
         } else if begun && (gap > LETTER_GAP || placed && (gap > WORD_TOUCH || gap < 0.0 - WORD_TOUCH)) {
-            gaps.push((gap, k, placed))
+            gaps.push((gap, k, placed, !blank))
             ends.push(end)
         }
         before = i
@@ -681,7 +681,8 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         let at = origin_of(page.chars[i], trace[i])
         if g.0 <= WIDE_GAP {
             // a text that fills its cell to the edge has hardly any gap behind it: then the head has to say it
-            if g.2 && (is_column(e, at, r, g.0 <= PLACED_GAP) || is_joint(e, ends[n], at, r.line)) {
+            let next = if n + 1 < gaps.len() { gaps[n + 1].1 } else { r.to.to_u64() }
+            if g.2 && (is_column(e, at, r, g.0 <= PLACED_GAP) || g.0 > PLACED_GAP && is_shared(page, trace, lines, e, g.1, next, r)) || g.3 && is_joint(e, ends[n], at, r.line) {
                 out.push(g.1)
             }
             continue
@@ -713,6 +714,28 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         return order.map { i => out[i] }
     }
     out
+}
+
+/// Whether the end or the middle of a part of a line is that of two others near it.
+@inline(never)
+priv fn is_shared(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: LineEdges, from: u64, to: u64, r: LineRun) -> bool {
+    let first = lines.members[from].to_u64()
+    let start = origin_of(page.chars[first], trace[first])
+    let end = start
+    for k in from..to {
+        let i = lines.members[k].to_u64()
+        if !is_blank(char_text(page, i)) {
+            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+        }
+    }
+    let n: u64 = 0
+    for i in 0..e.starts.len() {
+        let s = e.starts[i]
+        if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.1 - r.base) < 12.0 * r.size && (std.f64.abs(e.ends[i].0 - end) < SAME_EDGE || std.f64.abs(e.middles[i].0 - (start + end) * 0.5) < SAME_EDGE) {
+            n += if e.apart[i] { 2 } else { 1 }
+        }
+    }
+    n >= 2
 }
 
 /// Whether a part of a line stands where it does by itself, and not by what stands before it: other lines near it begin, end or have
