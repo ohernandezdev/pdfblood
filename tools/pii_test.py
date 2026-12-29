@@ -151,6 +151,48 @@ def names() -> None:
     check("nothing given is repeated", "Halloran" in out + err, False)
 
 
+def tables() -> None:
+    """Heads as reports, claim forms and rolls have them."""
+    people = [("Vandermeer, Marisol", "03/14/1931", "D1234567"), ("Van Houten, Pieter J", "11/02/1948", "K7654321"), ("Okonkwo, Ayodele", "07/29/1966", "P2468135")]
+    def table(heads, rows, top=700, step=14):
+        xs = (40, 200, 330)
+        return [(x, top + up, t) for up, line in heads for x, t in zip(xs, line) if t] + [(x, top - step * (i + 1), t) for i, r in enumerate(rows) for x, t in zip(xs, r) if t]
+    want = [f"{k}:{v}" for r in people for k, v in zip(("name", "birth_date", "driver_license"), r)]
+    def page(*parts):
+        return brief(finds(save("table.pdf", pages(*(lines(*p) for p in parts)))))
+    check("heads in one line", page(table([(0, ("Name", "DOB", "Driver's License #/State"))], people)), want)
+    check("heads in two lines", page(table([(11, ("", "Date of", "Driver")), (0, ("Name", "Birth", "License No."))], people)), want)
+    check("a line of dashes", page([*table([(14, ("Name", "Birth date", "DL No."))], people), *((x, 700, "-" * 16) for x in (40, 200, 330))]), want)
+    check("who gave it before it", page(table([(0, ("Name", "Sex/DOB", "DL State/No."))], [(a, "F " + b, "Ohio " + c) for a, b, c in people])), want)
+    # a column goes on over the page, past what stands at its foot
+    many = [(f"Roe, Jane {chr(65 + i)}", f"03/{i + 1:02}/1931", f"D12345{i:02}") for i in range(26)]
+    more = [(a, b.replace("/1931", "/1932"), c.replace("D", "F")) for a, b, c in many[:9]]
+    foot = [(40, 200, "Codes: A active, C closed, M moved to another county of the state"), (40, 186, "See the notes for the meaning of each column of this list")]
+    two = page([*table([(0, ("Name", "DOB", "DL No."))], many), *foot], [(40, 750, "County Register"), (400, 750, "Page 2 of 2"), *table([], more)])
+    check("a table over two pages", [sum(v.startswith(k) for v in two) for k in ("name:", "birth_date:", "driver_license:")], [35, 35, 35])
+    # a value broken anywhere in a narrow cell is given whole
+    check("narrow cells", page([(40, 700, "Name"), (110, 700, "Member ID"), (200, 700, "E-mail"), (40, 686, "Marisol"), (40, 675, "Vandermeer"), (110, 686, "XYZ1234567"), (110, 675, "89"), (200, 686, "mvandermeer"), (200, 675, "@example.com")]),
+          ["name:Marisol Vandermeer", "health_plan:XYZ1234567 89", "email:mvandermeer @example.com"])
+    check("months, days and years in their boxes", page([(40, 700, "Patient's birth date"), (40, 688, "MM"), (70, 688, "DD"), (100, 688, "YY"), (40, 676, "03"), (70, 676, "14"), (100, 676, "1931")]), ["birth_date:03 14 1931"])
+    # who is a minor
+    check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
+    check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
+    # what is nobody's
+    check("sizes, sums and places", page([(40, 700, "Lowest"), (120, 700, "Middle"), (200, 700, "Highest"), (40, 686, "Fourth"), (120, 686, "Second"), (200, 686, "Third"), (40, 650, "Patient ID"), (120, 650, "Fee"), (40, 636, "158.00"), (120, 636, "88.40"),
+          (40, 600, "Glucose 95.8 mg/dL 70-99"), (40, 580, "Figure 6P-13. Temporary Road"), (40, 560, "Hurricane Idalia hit Puerto Rico and Sebastian Inlet, FL")]), [])
+
+
+def again() -> None:
+    """What was found with a label stands elsewhere without one: a birth date in another spelling, an address, a telephone number."""
+    path = save("again.pdf", pages(lines((30, 750, "Patient name: Marisol Vandermeer"), (30, 730, "Date of birth: 04/07/1981"), (30, 710, "Admitted: 05/02/2024"), (30, 690, "Phone: (217) 555-0134"), (30, 670, "Address: 4100 Orchard Park Road")),
+                                      lines((30, 750, "M. Vandermeer 4-7-81 came"), (30, 730, "seen April 7, 1981 and 1981-04-07"), (30, 710, "Statement date: 04/07/1981"), (30, 690, "on 5/2/24 again"), (30, 670, "2175550134 rang"))))
+    second = [(f["type"], f["value"], f["sure"], f.get("repeats", False)) for f in finds(path, "--sure", "low")["findings"] if f["page"] == 2]
+    check("again", second, [("name", "M. Vandermeer", "medium", True), ("birth_date", "4-7-81", "medium", True), ("date", "April 7, 1981", "high", False), ("birth_date", "1981-04-07", "medium", True), ("date", "04/07/1981", "medium", False), ("date", "5/2/24", "medium", False), ("phone", "2175550134", "medium", True)])
+    court = [(f["value"], f["sure"], f.get("repeats", False)) for f in finds(path, "--sure", "low", "--profile", "court")["findings"] if f["page"] == 2]
+    check("again, for a court", court, [("4-7-81", "medium", True), ("April 7, 1981", "medium", True), ("1981-04-07", "medium", True), ("04/07/1981", "low", True)])
+    check("the first ones are no repeats", any(f.get("repeats") for f in finds(path)["findings"] if f["page"] == 1), False)
+
+
 def output() -> None:
     path = save("output.pdf", pages(lines((30, 750, "SSN: 219-09-9998"), (30, 730, "Patient name: Marisol Vandermeer")), lines((30, 750, "Nothing here"))))
     plain = "page 1\tssn\t***-**-9998\thigh\tafter \"ssn\"\npage 1\tname\tM*** V***\thigh\tafter \"patient name\"\n"
@@ -162,6 +204,9 @@ def output() -> None:
     check("hidden in JSON", ("219-09" in hidden, "Marisol" in hidden, json.loads(hidden)["values"]), (False, False, "hidden"))
     unseen = save("unseen.pdf", pages(b"3 Tr " + lines((30, 750, "SSN: 219-09-9998")) + b" 0 Tr " + lines((30, 700, "seen"))))
     check("unseen", [f.get("unseen") for f in finds(unseen)["findings"]], [True])
+    picture = b"q %s 0 0 %s 40 500 cm BI /W 2 /H 2 /BPC 8 /CS /G ID \x00\xff\xff\x00 EI Q "
+    small = finds(save("picture.pdf", pages(lines((30, 750, "SSN: 219-09-9998")) + b" " + picture % (b"150", b"20") + picture % (b"9", b"9"))))
+    check("a small picture is named", [(u["why"], [[round(v) for v in b] for b in u["boxes"]]) for u in small["unread"]], [("picture", [[40, 272, 190, 292]])])
     broken = save("broken.pdf", pages(lines((30, 750, "SSN: 219-09-9998"))).replace(b" Tj ET", b" Tj (cut ")[:-40])
     check("damage is said", "error" in finds(broken, status=6), True)
     for args in (["--types", "nonsense"], ["--profile", "gdpr"], ["--sure", "very"], ["--text", " "], ["--csv"], ["--text-file", "nowhere.txt"]):
@@ -204,7 +249,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

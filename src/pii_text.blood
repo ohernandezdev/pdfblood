@@ -227,13 +227,15 @@ priv fn PiiText.close_run(mut t: PiiText, from: u64, box: Box4, way: u8) {
     }
 }
 
-/// Whether a word only fills room: a line to write on, or the dots that lead to a figure.
+/// Whether a word only fills room: a line to write on, the dots that lead to a figure, a rule of dashes.
 priv fn only_leads(t: [u8]) -> bool {
     if t.len() < 3 {
         return false
     }
+    // a rule of dashes under the heads of a list
+    let dashes =  (t[0] == '-' || t[0] == '=' || t[0] == '*')
     for b in t {
-        if b != '_' && b != '.' {
+        if b != '_' && b != '.' && !(dashes && b == t[0]) {
             return false
         }
     }
@@ -298,7 +300,10 @@ pub fn page_pii_text(page: PageContent, all: Rules) -> PiiText {
             if only_leads(words.text.view_of()[w.at..w.at + w.len]) {
                 // what comes after it belongs to what stands before it
                 last = box
-                reach.x1 = std.f64.max(reach.x1, box.x1)
+                let first = words.text[w.at]
+                if first == '_' || first == '.' {
+                    reach.x1 = std.f64.max(reach.x1, box.x1)
+                }
                 continue
             }
             let inside = k < comb_end && k > line.from
@@ -874,7 +879,7 @@ priv fn PiiText.is_next_row(t: PiiText, rows: PiiRows, over: Vec<u32>, below: Ve
     let before = if over[upper] != NO_CELL { r.v0 - t.runs[over[upper].to_u64()].v0 } else { 0.0 }
     let after = if below[lower] != NO_CELL { t.runs[below[lower].to_u64()].v0 - s.v0 } else { 0.0 }
     // the head of a short table stands as far over its first row as the rows are apart
-    let headed = begins && before > 0.0 && std.f32.abs(before - own) < 0.08 * own && s.v0 > r.v1 + 0.45 * (r.v1 - r.v0)
+    let headed = begins && before > 0.0 && std.f32.abs(before - own) < 0.08 * own && s.v0 > r.v1 + 0.45 * (r.v1 - r.v0) && !t.is_rest(r, s)
     let closer = std.f32.max(before, after) > 1.15 * own && !headed && !t.keeps_pace(below, lower, own)
     if s.v0 > r.v1 + LINE_GAP * (r.v1 - r.v0) {
         return !closer || t.neighbours(rows, upper, rows.row[lower]).0 == 0
@@ -1166,7 +1171,31 @@ priv fn PiiText.is_cut(t: PiiText, upper: u64, lower: u64, wide: f32, side: f32)
             return false
         }
     }
-    r.u1 - r.u0 > wide - 1.6 * letter
+    r.u1 - r.u0 > wide - 1.6 * letter && !t.is_alike(r, s)
+}
+
+/// Whether a line looks like the rest of the one over it: it begins small, is much shorter, or that one ends in the middle.
+priv fn PiiText.is_rest(t: PiiText, r: PiiRun, s: PiiRun) -> bool {
+    let end = t.norm[r.to.to_u64() - 1]
+    let head = t.norm[s.from.to_u64()]
+    head >= 'a' && head <= 'z' || head == '@' || end == '-' || end == '@' || end == '.' || end == '_' || end == '/' || end == '&' || end == ',' || 2 * (s.to - s.from) < r.to - r.from
+}
+
+/// Whether two lines have letters and digits at the same places: two numbers of one kind and not one that was cut.
+priv fn PiiText.is_alike(t: PiiText, r: PiiRun, s: PiiRun) -> bool {
+    if r.to - r.from != s.to - s.from {
+        return false
+    }
+    let digits = false
+    for i in 0..(r.to - r.from).to_u64() {
+        let a = t.norm[r.from.to_u64() + i]
+        let b = t.norm[s.from.to_u64() + i]
+        if is_digit(a) != is_digit(b) {
+            return false
+        }
+        digits = digits || is_digit(a)
+    }
+    digits
 }
 
 /// Signs between which a word that is too long for its cell can be cut.

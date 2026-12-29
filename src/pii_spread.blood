@@ -45,6 +45,8 @@ pub struct Carried {
     heads: std.SecureMap<u64, u32> = carry_map()
     next_head: Vec<u32> = []
     known: std.SecureMap<u64, u32> = carry_map()
+    /// Days that a label said something about, and 1 where one of them was a birth date, else 2.
+    days: std.SecureMap<u64, u32> = carry_map()
     /// How often the file writes a word in small letters, and how often with a capital.
     lower: std.SecureMap<u64, u32> = carry_map()
     upper: std.SecureMap<u64, u32> = carry_map()
@@ -244,6 +246,22 @@ pub fn Carried.learn(mut c: Carried, x: PiiLexicon, page: PiiPage, hits: Vec<Pii
         }
         if h.kind == PII_NAME || h.kind == PII_MINOR {
             c.add_name(x, s, h.from.to_u64(), h.to.to_u64(), h.kind, h.sure == SURE_HIGH || h.how & HOW_BEFORE != 0 || h.phrase != NO_PHRASE && phrase_is_one_of(x.phrases[h.phrase.to_u64()].text, TITLE_PHRASES), .Some((part, i.to_u32())))
+        } else if h.kind == PII_BIRTH || h.kind == PII_DATE && h.how & (HOW_AFTER | HOW_UNDER) != 0 {
+            let day = x.day_of(s.t, h.from.to_u64(), h.to.to_u64())
+            if day > 0 && c.days.len() < MOST_CARRIED && carried_at(c.days, day) != 1 {
+                c.days.insert(day, if h.kind == PII_BIRTH { 1 } else { 2 })
+            }
+        } else if h.kind == PII_ADDRESS || h.kind == PII_URL || h.kind == PII_IP || h.kind == PII_PHONE || h.kind == PII_FAX {
+            // a ZIP code, a town or an extension stands in many places
+            let packed = s.t.small(h.from.to_u64(), h.to.to_u64())
+            let digits: u64 = 0
+            for b in packed {
+                digits += if is_digit(b) { 1 } else { 0 }
+            }
+            let whole = if h.kind == PII_ADDRESS { packed.len() >= 10 && is_digit(packed[0]) && digits < packed.len() } else if h.kind == PII_URL { packed.len() >= 10 } else if h.kind == PII_IP { digits >= 7 } else { digits >= 10 }
+            if whole {
+                let _ = c.add_value(s.t, h.from.to_u64(), h.to.to_u64(), h.kind, false)
+            }
         } else if h.kind <= PII_DEVICE && h.how & (HOW_AFTER | HOW_UNDER | HOW_CHECK | HOW_FORM) != 0 {
             let packed = s.t.small(h.from.to_u64(), h.to.to_u64())
             let digits: u64 = 0
@@ -251,7 +269,7 @@ pub fn Carried.learn(mut c: Carried, x: PiiLexicon, page: PiiPage, hits: Vec<Pii
                 digits += if is_digit(b) { 1 } else { 0 }
             }
             // shorter ones stand everywhere by chance
-            if packed.len() >= 6 && digits >= 4 {
+            if packed.len() >= 6 && digits >= 5 {
                 let _ = c.add_value(s.t, h.from.to_u64(), h.to.to_u64(), h.kind, false)
             }
         }
@@ -286,7 +304,7 @@ priv fn PiiSheet.is_word(s: PiiSheet, k: u64, w: CarriedWord) -> bool {
 
 /// Looks for all that is carried in one text, and adds it to its finds. `origins` gets the names that the new ones repeat.
 pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
-    if c.values.len() == 0 && c.names.len() == 0 {
+    if c.values.len() == 0 && c.names.len() == 0 && c.days.len() == 0 {
         return
     }
     let found: Vec<PiiHit> = []
@@ -323,6 +341,16 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 next = c.next_head[next.to_u64() - 1]
                 if s.value_end(k, v) is .Some(to) {
                     found.push(PiiHit { from: w.from, to: to.to_u32(), kind: v.kind, sure: if v.given { SURE_HIGH } else { SURE_MEDIUM }, how: if v.given { HOW_GIVEN } else { HOW_SAME }, phrase: NO_PHRASE, cells })
+                }
+            }
+        }
+        if c.days.len() > 0 && s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+            // the same day, however it is written
+            if x.date(s.t, from, false) is .Some(d) {
+                let kind = carried_at(c.days, x.day_of(s.t, from, d.to))
+                if kind > 0 {
+                    // what another label says of it counts more, and an ordinary day comes back by chance
+                    found.push(PiiHit { from: w.from, to: d.to.to_u32(), kind: if kind == 1 { PII_BIRTH } else { PII_DATE }, sure: if kind == 1 && !s.is_other_date(from) { SURE_MEDIUM } else { SURE_LOW }, how: HOW_SAME, phrase: NO_PHRASE, cells })
                 }
             }
         }
@@ -371,6 +399,37 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
             }
         }
     }
+}
+
+/// Where dates of other events are not asked for: makes a birth date again of what a label takes for another date, and a guess
+/// where that label says so clearly.
+pub fn Carried.births_under_labels(c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>) {
+    for i in 0..hits.len() {
+        let h = hits[i]
+        let s: PiiSheet = page.sheets[h.sheet()]
+        if h.kind == PII_DATE && carried_at(c.days, x.day_of(s.t, h.from.to_u64(), h.to.to_u64())) == 1 {
+            hits[i] = PiiHit { from: h.from, to: h.to, kind: PII_BIRTH, sure: if h.how & HOW_UNDER != 0 || s.is_other_date(h.from.to_u64()) && std.bytes.find_byte(s.t.norm.view_of(), h.from.to_u64() - std.num.min(h.from.to_u64(), 3), h.from.to_u64(), ':') < h.from.to_u64() { SURE_LOW } else { SURE_MEDIUM }, how: HOW_SAME, phrase: NO_PHRASE, cells: h.cells }
+        }
+    }
+}
+
+/// Whether a label for something else than a birth stands right before a date on its line.
+priv fn PiiSheet.is_other_date(s: PiiSheet, from: u64) -> bool {
+    let k = s.label_from(from)
+    if k == 0 {
+        return false
+    }
+    let l = s.labels[k - 1]
+    let to = l.to.to_u64()
+    if l.kind == PII_BIRTH || to > from || from - to > 24 {
+        return false
+    }
+    for i in to..from {
+        if is_digit(s.t.norm[i]) || s.t.norm[i] == '\n' || s.t.norm[i] == CELL_END {
+            return false
+        }
+    }
+    l.kind == PII_DATE || l.kind == LABEL_OTHER
 }
 
 /// The end of a value that begins with word `k`, whatever signs stand between its letters.

@@ -207,7 +207,7 @@ priv fn PiiSheet.whole_value(s: PiiSheet, x: PiiLexicon, h: PiiHit, end: u64) ->
         k += 1
     }
     // a second number of about the same length is another one
-    if numbers && last - next + 2 >= to - h.from.to_u64() && s.t.norm[to - 1] != '-' && s.t.byte_at(to) != '-' {
+    if numbers && last - next + 1 >= to - h.from.to_u64() && s.t.norm[to - 1] != '-' && s.t.byte_at(to) != '-' {
         return to
     }
     last
@@ -442,6 +442,14 @@ priv fn PiiSheet.follow_column(mut s: PiiSheet, x: PiiLexicon, l: PiiLabel, way:
                 found = i < cell.to.to_u64() && s.read_cell(x, l, c, i, HOW_UNDER, false, mut hits)
             }
         }
+        // "Sex/DOB" over "F 03/14/1962", "Name / MRN" over "Roe, Jane 448210": one of the words of the cell
+        if !found && (several || l.kind == PII_BIRTH) && l.kind != PII_NAME && l.kind != PII_MINOR && l.kind != PII_ADDRESS && cell.to - cell.from <= 60 {
+            let k = s.token_at(cell.from.to_u64()) + 1
+            while !found && k < s.tokens.len() && s.tokens[k].from < cell.to {
+                found = s.t.clear_before(s.tokens[k].from.to_u64()) && s.tokens[k].form & TOKEN_DIGITS != 0 && s.read_cell(x, l, c, s.tokens[k].from.to_u64(), HOW_UNDER, false, mut hits)
+                k += 1
+            }
+        }
         if found {
             missed = 0
             any = true
@@ -495,6 +503,9 @@ priv fn PiiSheet.asks_for_date(s: PiiSheet, c: PiiCell) -> bool {
 
 /// A date whose month, day and year stand in three cells side by side, or in boxes of a form.
 priv fn PiiSheet.read_date_cells(s: PiiSheet, l: PiiLabel, c: u64, mut hits: Vec<PiiHit>) -> bool {
+    if c >= s.t.cells.len() {
+        return false
+    }
     // the head can begin over the day
     let c = c
     for _ in 0u64..2 {

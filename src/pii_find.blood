@@ -488,8 +488,49 @@ priv fn PiiText.is_sum(t: PiiText, from: u64, to: u64) -> bool {
     n >= 1 && n <= 2 && (i + 1 + n == to || t.norm[i + 1 + n] == ' ' || t.norm[i + 1 + n] == '\n')
 }
 
-/// Reads at a place what a label says is there.
+/// The number after the name of who gave it: "Ohio RT284719", "MEX G12345678", "Blue River Health Plan W844226117". At most
+/// `most` words with capitals and without digits stand before it, on its line; 0 for none.
+priv fn PiiSheet.past_giver(s: PiiSheet, at: u64, most: u64) -> u64 {
+    let k = s.token_at(at)
+    let from = k
+    while k < s.tokens.len() && k < from + most {
+        let w = s.tokens[k]
+        if w.form & TOKEN_CAPITAL == 0 || w.form & TOKEN_DIGITS != 0 || s.begins_label(k) || s.gap(k) != 0 {
+            return 0
+        }
+        k += 1
+        if k < s.tokens.len() && s.tokens[k].form & TOKEN_DIGITS != 0 {
+            return s.tokens[k].from.to_u64()
+        }
+    }
+    0
+}
+
+/// Reads at a place what a label says is there, or right after the state, the country or the insurer that gave the number.
 pub fn PiiSheet.read(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
+    if l.kind == PII_HEALTH_PLAN && phrase_is_one_of(x.phrases[l.phrase.to_u64()].text, INSURER_PHRASES) {
+        // the word says who pays; only a long number after the name is that of a member
+        let next = s.past_giver(at, 7)
+        let from = if is_digit(s.t.byte_at(at)) || next == 0 { at } else { next }
+        let end = s.t.id_end(from, IdForm { least: 8, most: 20, digits: 7 })
+        return if (way.colon || way.cell || way.line) && end > 0 && (s.personal || s.subjects.1) && s.t.phone(from, false) is .None && !s.t.is_sum(from, end) { hit(from, end, PII_HEALTH_PLAN, SURE_MEDIUM, 0) } else { .None }
+    }
+    if s.read_at(x, l, way, at) is .Some(h) {
+        return .Some(h)
+    }
+    if l.kind == PII_DRIVER || l.kind == PII_PASSPORT || l.kind == PII_VISA || l.kind == PII_PLATE {
+        let next = s.past_giver(at, 3)
+        if next > 0 {
+            return s.read_at(x, l, way, next)
+        }
+    }
+    .None
+}
+
+/// Labels that name who pays, and not the number.
+const INSURER_PHRASES: [str; 15] = ["insurance", "2nd insurance", "second insurance", "primary insurance", "secondary insurance", "other insurance", "payer", "payor", "coverage", "health plan", "insurance carrier", "primary payer", "secondary payer", "insurance plan", "insurance company"]
+
+priv fn PiiSheet.read_at(s: PiiSheet, x: PiiLexicon, l: PiiLabel, way: AfterLabel, at: u64) -> Option<PiiHit> {
     let t: PiiText = s.t
     let kind = l.kind
     let clear = way.colon || way.cell || way.line || s.says_number(l)
@@ -1121,6 +1162,24 @@ priv fn in_address(b: u8) -> bool {
 
 const TOP_DOMAINS: [str; 14] = ["com", "org", "net", "gov", "edu", "us", "io", "info", "biz", "mil", "co", "me", "health", "law"]
 
+/// The start of the line of a cell that ends at a place, when it is one word of small letters and digits, as in an address.
+priv fn PiiText.small_line_before(t: PiiText, end: u64) -> Option<u64> {
+    if t.home.len() == 0 {
+        return .None
+    }
+    let from = end
+    while from > 0 && end - from < 64 && (t.norm[from - 1] >= 'a' && t.norm[from - 1] <= 'z' || is_digit(t.norm[from - 1]) || t.norm[from - 1] == '.' || t.norm[from - 1] == '_' || t.norm[from - 1] == '-') {
+        from -= 1
+    }
+    let first = from == 0 || t.norm[from - 1] == '\n' || t.norm[from - 1] == CELL_END
+    // the next line is no longer than this one, which reached the side of the cell
+    let next = end + 1
+    while next < t.norm.len() && t.norm[next] > ' ' {
+        next += 1
+    }
+    if first && end - from >= 4 && t.norm[from] >= 'a' && t.boxes[end - 1].x1 - t.boxes[from].x0 > 0.6 * (t.boxes[next - 1].x1 - t.boxes[end + 1].x0) { .Some(from) } else { .None }
+}
+
 /// E-mail and web addresses, and those of devices on a net.
 priv fn PiiSheet.find_net(s: PiiSheet, mut hits: Vec<PiiHit>) {
     let t: PiiText = s.t
@@ -1135,6 +1194,10 @@ priv fn PiiSheet.find_net(s: PiiSheet, mut hits: Vec<PiiHit>) {
                     from -= 1
                 } else if c == '\n' && from > 1 && (t.norm[from - 2] == '.' || t.norm[from - 2] == '_') {
                     from -= 2
+                } else if c == '\n' && t.small_line_before(from - 1) is .Some(start) {
+                    // an address that a narrow cell cuts: mvander, meer@example.com
+                    from = start
+                    break
                 } else {
                     break
                 }
@@ -1473,6 +1536,11 @@ priv fn PiiPage.joined(p: PiiPage, hits: Vec<PiiHit>) -> Vec<PiiHit> {
 /// Where a letter of a find is in the text by lines.
 priv fn PiiPage.place(p: PiiPage, h: PiiHit, k: u64) -> u64 {
     if h.cells { p.sheets[1].t.home[k].to_u64() } else { k }
+}
+
+/// Whether nothing speaks for a find but that the same was found elsewhere.
+pub fn PiiHit.repeats(h: PiiHit) -> bool {
+    h.how & HOW_SAME != 0 && h.how & (HOW_FORM | HOW_CHECK | HOW_AFTER | HOW_UNDER | HOW_NEAR | HOW_BEFORE | HOW_SIGNED | HOW_GIVEN | HOW_ABOVE | HOW_MAILED | HOW_COLUMN | HOW_KNOWN | HOW_PERSON) == 0
 }
 
 /// Why a find is one, in words of ours.

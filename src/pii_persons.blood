@@ -176,25 +176,41 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             }
         }
     }
+    // for each such number the nearest name, one before it rather than one after it
+    let nearest: Map<u32, (f32, u64)> = Map.new()
+    let young_at: Vec<bool> = Vec.filled(hits.len(), false)
     for i in 0..hits.len() {
         let h = hits[i]
-        if h.kind != PII_NAME || h.sure < SURE_MEDIUM {
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM {
             continue
         }
         let t: PiiSheet = p.sheets[h.sheet()]
-        let young = t.says_young(h.to.to_u64())
-        if !young && heads.len() > 0 {
+        young_at[i] = t.says_young(h.to.to_u64())
+        if heads.len() > 0 {
             let b = p.box_of(h, h.from.to_u64())
-            young = s.is_young_row(heads, b)
+            if s.is_young_row(heads, b) is .Some(c) {
+                let u = s.t.cells[c.to_u64()].u0
+                let far = if b.x0 < u { u - b.x0 } else { 4.0 * (b.x0 - u) }
+                let old = nearest.lookup(c) ?? (1000000.0, 0)
+                if far < old.0 {
+                    nearest.insert(c, (far, i))
+                }
+            }
         }
-        if young {
+    }
+    for one in nearest.values() {
+        young_at[one.1] = true
+    }
+    for i in 0..hits.len() {
+        let h = hits[i]
+        if young_at[i] {
             hits[i] = PiiHit { from: h.from, to: h.to, kind: PII_MINOR, sure: h.sure, how: h.how, phrase: h.phrase, cells: h.cells }
         }
     }
 }
 
-/// Whether the cell under one of the heads on the line of a box is a number under eighteen.
-priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> bool {
+/// The cell under one of the heads on the line of a box, when it is a number under eighteen.
+priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> Option<u32> {
     let high = b.bottom - b.top
     let k = s.first_row(b.top - 0.5 * high)
     while k < s.rows.len() {
@@ -211,12 +227,12 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
                 let d = s.t.only_figures(c)
                 let own = s.t.norm[c.from.to_u64()]
                 if d.len() == 1 || d.len() == 2 && d[0] == 1 && d[1] < 8 || c.to - c.from <= 2 && own == 'K' {
-                    return true
+                    return .Some(s.rows[k - 1])
                 }
             }
         }
     }
-    false
+    .None
 }
 
 /// "Jayden Roe, 9,", "Jayden Roe (age 9)", "Jayden Roe, a 9-year-old": an age under eighteen right after a name.

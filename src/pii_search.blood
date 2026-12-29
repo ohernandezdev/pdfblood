@@ -48,6 +48,52 @@ priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, num
             out.unread.push(UnreadPlace { page: number, box: .Some(image.box), why: if image.share >= PAGE_SHARE { "scan" } else { "picture" } })
         }
     }
+    for box in small_pictures(page) {
+        let known = false
+        for b in boxes {
+            known = known || b.x0 <= box.x0 + 1.0 && b.y0 <= box.y0 + 1.0 && b.x1 >= box.x1 - 1.0 && b.y1 >= box.y1 - 1.0
+        }
+        if !known {
+            out.unread.push(UnreadPlace { page: number, box: .Some(box), why: "picture" })
+        }
+    }
+}
+
+/// Pictures of a page that are listed at most, and the least size in points in which a word can be read.
+const MOST_PICTURES: u64 = 200
+const PICTURE_WIDE: f64 = 24.0
+const PICTURE_HIGH: f64 = 6.0
+
+/// The pictures that are large enough for a word, those that touch as one: a scanned signature, a number pasted in as a picture.
+priv fn small_pictures(page: PageContent) -> Vec<Box4> {
+    let out: Vec<Box4> = []
+    let frame = page.geometry.box
+    for picture in page.images {
+        let seen = Box4 { x0: std.f64.max(picture.seen.x0, frame.x0), y0: std.f64.max(picture.seen.y0, frame.y0), x1: std.f64.min(picture.seen.x1, frame.x1), y1: std.f64.min(picture.seen.y1, frame.y1) }
+        if !(seen.x1 > seen.x0 && seen.y1 > seen.y0) {
+            continue
+        }
+        if out.len() > 0 {
+            let last = out[out.len() - 1]
+            if seen.x0 <= last.x1 + 1.0 && seen.x1 >= last.x0 - 1.0 && seen.y0 <= last.y1 + 1.0 && seen.y1 >= last.y0 - 1.0 {
+                out[out.len() - 1] = union_of(last, seen)
+                continue
+            }
+        }
+        if out.len() >= 20 * MOST_PICTURES {
+            break
+        }
+        out.push(seen)
+    }
+    out.retain { b =>
+        let wide = b.x1 - b.x0
+        let high = b.y1 - b.y0
+        std.f64.max(wide, high) >= PICTURE_WIDE && std.f64.min(wide, high) >= PICTURE_HIGH
+    }
+    if out.len() > MOST_PICTURES {
+        out.truncate(MOST_PICTURES)
+    }
+    out
 }
 
 /// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page. `pages`
@@ -165,11 +211,11 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         if parts[i].sheet is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
             carried.doubt(x, s, mut hits)
-            parts[i].complete(x, s, wants_dates, mut hits, mut about)
+            parts[i].complete(x, carried, s, wants_dates, mut hits, mut about)
         } else if read is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
             carried.doubt(x, s, mut hits)
-            parts[i].complete(x, s, wants_dates, mut hits, mut about)
+            parts[i].complete(x, carried, s, wants_dates, mut hits, mut about)
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip || !q.wants(h.kind) {
@@ -207,12 +253,15 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
-priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
     if part.place == IN_PAGE && is_about_person(x, hits) {
         about.insert(part.page, true)
     }
     if dates && (part.place == IN_PAGE || part.place == IN_FIELD) && about.contains(part.page) {
         s.dates_of_person(x, mut hits)
+    }
+    if !dates {
+        carried.births_under_labels(x, s, mut hits)
     }
 }
 
@@ -253,7 +302,7 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
     let t: PiiText = s.t
     let from = h.from.to_u64()
     let to = h.to.to_u64()
-    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone() }
+    let f = Finding { kind: h.kind, value: t.value(from, to), sure: h.sure, why: hit_words(x, h), place: part.place, page: part.page, object: part.object, path: part.path.clone(), repeats: h.repeats() }
     let stays = kept_part(t, h, q)
     if stays.0 < stays.1 {
         f.rest = t.value(stays.0, stays.1)
