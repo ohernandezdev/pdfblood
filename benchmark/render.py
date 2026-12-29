@@ -21,6 +21,11 @@ EDIT = {"merge": "Merge into one", "split": "Split into pages", "rotate": "Turn 
 WAITS = "??"
 
 
+def program_size() -> float:
+    """MB of the Linux program that is out now, where it is noted by itself, else of the one that was measured."""
+    return SPEED["program"]["mb"] if "program" in SPEED else one("pdfblood", "markdown")["installed_mb"]
+
+
 def rows(task: str) -> list[dict]:
     """The results of one task, fastest first; tools that failed on a file come last, whatever their time."""
     return sorted((r for r in SPEED["results"] if r["task"] == task), key=lambda r: (bool(r["failed"]), r["seconds"]))
@@ -84,7 +89,7 @@ def top() -> str:
         f"- **Better.** Every table is exact on {share(tables['pdfblood'][0], '%')} of the business pages; the next tool measured gets {next_best}.",
         f"- **Faster.** {ours['pages']} pages to Markdown in {took}, {times(fast['seconds'] / ours['seconds'])} as fast as the next one. Merges, splits and turns "
         f"pages {edit_lead()} as fast.",
-        f"- **Lighter.** One binary of {number(ours['installed_mb'])} MB: no Python, no Java, no models. That Markdown takes {number(ours['peak_mb'])} MB of memory; "
+        f"- **Lighter.** One binary of {number(program_size())} MB: no Python, no Java, no models. That Markdown takes {number(ours['peak_mb'])} MB of memory; "
         f"the next lightest takes {number(light['peak_mb'])} MB.",
     ])
 
@@ -201,7 +206,8 @@ def speed(full: bool) -> str:
         for i, r in enumerate(group):
             time = bold(seconds(r["seconds"]), r is whole[0]) if not r["failed"] else f"failed on {len(r['failed'])} files"
             memory = bold(f"{number(r['peak_mb'])} MB", r["peak_mb"] == min(x["peak_mb"] for x in whole))
-            size = "part of Poppler" if r["installed_mb"] is None else f"{number(r['installed_mb'])} MB" + (" and Java" if r["engine"] == "opendataloader" else "")
+            megabytes = program_size() if r["engine"] == "pdfblood" and not full else r["installed_mb"]
+            size = "part of Poppler" if megabytes is None else f"{number(megabytes)} MB" + (" and Java" if r["engine"] == "opendataloader" else "")
             size = bold(size, r["installed_mb"] is not None and r["installed_mb"] == min(x["installed_mb"] for x in whole if x["installed_mb"]))
             more = f" {r['pages'] / r['seconds']:.0f} | {r['version']} |" if full else ""
             lines.append(f"| {title if i == 0 else ''} | {r['engine']} | {time} | {memory} | {size} |{more}")
@@ -301,7 +307,7 @@ def badges(text: str) -> str:
     """The numbers in the pictures on top of the README, which cannot stand in a block of their own."""
     text = re.sub(r"!\[[^\]]*\]\((\S*/demo\.gif)\)", rf"![{animation()}](\g<1>)", text)
     ours = one("pdfblood", "markdown")
-    pages, size = int(ours["pages"] / ours["seconds"] / 10) * 10, number(ours["installed_mb"])
+    pages, size = int(ours["pages"] / ours["seconds"] / 10) * 10, number(program_size())
     text = re.sub(r"\[!\[\d+ pages a second to Markdown\]\((.*?)speed-\d+_", rf"[![{pages} pages a second to Markdown](\g<1>speed-{pages}_", text)
     return re.sub(r"\[!\[One [\d.]+ MB binary\]\((.*?)binary-[\d.]+_", rf"[![One {size} MB binary](\g<1>binary-{size}_", text)
 
