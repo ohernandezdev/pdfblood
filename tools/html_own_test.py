@@ -313,6 +313,13 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
+        wide = []
+        for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<p style='font:{look} sans-serif'>{letters.replace(' ', '')}".encode())
+            row = run(args.binary, "words", folder / "o.pdf").stdout.decode().split("\t")
+            wide.append(float(row[3]) - float(row[1]))
+        check("small capitals", abs(wide[0] - wide[1]) < 0.05 and abs(wide[2] - wide[3]) < 0.05, wide)
         # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
         good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
         out = folder / "tagged.pdf"
