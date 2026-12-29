@@ -311,11 +311,14 @@ select('#editReplay').onclick = () => {
 const commands = all('#choices button')
 const panels = all('#panes > div')
 const action = select('#action').getContext('2d')
+const invoice = select('.stage img')
 const lines = panels.map(el => el.querySelector('code').textContent)
 let chosen = -1
 let showing = -1
 function command(index,t) {
   if (showing !== index) {
+    invoice.hidden = index !== 10
+    action.canvas.hidden = !invoice.hidden
     showing = index
     panels.forEach((pane,i) => {
       pane.hidden = i !== index
@@ -329,6 +332,10 @@ function command(index,t) {
   const p = ease((t-lines[index].length/28)/.6)
   code.classList.toggle('typing',typed.length < lines[index].length)
   panel.lastElementChild.style.visibility = p === 1 ? '' : 'hidden'
+  if (!invoice.hidden) {
+    invoice.style.clipPath = 'inset(0 0 ' + (1-p)*100 + '%)'
+    return
+  }
   if (index>=2 && index<=4) return pages(action,index-2,p)
   const c = action
   c.clearRect(0,0,570,450)
