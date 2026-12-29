@@ -1033,6 +1033,16 @@ def test_lists():
     check("lists: everywhere", last not in clean("list.out.pdf") and f"{first} Smith" in clean("list.out.pdf"), clean("list.out.pdf"))
 
 
+def test_rows_of_names():
+    """Two rows of a table begin with one first name: that of the second row is no part of the name in the first."""
+    rows = [("Zimmerman, Ingrid", "106"), (f"{A[0]}", "96"), (f"{A[0].split()[0]} Theodore Wojcik", "97"), ("1,204.55", "")]
+    page_doc("".join(f"BT /H 12 Tf {x} {700 - 22 * i} Td ({t}) Tj ET " for i, row in enumerate(rows) for x, t in zip((42, 176), row))).write("rows.pdf")
+    for given in (A[0], ", ".join(reversed(A[0].split()))):
+        redact("rows of names", "rows.pdf", "rows.out.pdf", "--text", given)
+        left = run("text", "rows.out.pdf").stdout.decode()
+        check(f"rows of names: {given}", f"{A[0].split()[0]} Theodore" in left and A[0] not in left, left)
+
+
 def test_headings():
     """The first line of a list that has others behind it can be a heading, and that is said; one that stands alone, or is given by itself, is a text."""
     page_doc(f"BT /H 12 Tf 72 700 Td (Client {A[0]} came) Tj ET").write("head.pdf")
