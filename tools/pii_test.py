@@ -140,11 +140,11 @@ def names() -> None:
     path = save("names.pdf", pages(lines(
         (30, 750, "Patient Name: Marisol Q. Vandermeer"), (30, 730, "Ms. Vandermeer came with M. Vandermeer and VANDERMEER, MARISOL."), (30, 700, "It was Vander-"), (30, 688, "meer who said so. Marisol left."),
         (30, 660, "Vandermeer Street is a street."), (30, 640, "The Halloran file, ref. HX 77 - 12, is closed.")), lines((30, 700, "vandermeer in small letters"))))
-    check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer"])
+    check("names", brief(finds(path)), ["name:Marisol Q. Vandermeer", "name:Vandermeer", "name:M. Vandermeer", "name:VANDERMEER, MARISOL", "name:Vander- meer", "name:Marisol"])
     low = [f["value"] for f in finds(path, "--sure", "low")["findings"] if f["sure"] == "low"]
-    check("less sure names", low, ["Marisol", "Vandermeer"])
+    check("less sure names", low, ["Vandermeer"])
     same = finds(path)["findings"]
-    check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1])
+    check("same as the first", [f.get("same_as") for f in same], [None, None, 1, 1, 1, None])
     check("given", [b for b in brief(finds(path, "--text", "Halloran", "--text", "hx7712")) if b.startswith("text")], ["text:Halloran", "text:HX 77 - 12"])
     out, err = run(path, "--text-file", "-", "--json", given="Halloran\r\n\r\nNobody Here\r\n".encode("utf-16"))
     check("given in a file", [f["type"] for f in json.loads(out)["findings"] if f["type"] == "text"], ["text"])
@@ -174,12 +174,35 @@ def tables() -> None:
     check("narrow cells", page([(40, 700, "Name"), (110, 700, "Member ID"), (200, 700, "E-mail"), (40, 686, "Marisol"), (40, 675, "Vandermeer"), (110, 686, "XYZ1234567"), (110, 675, "89"), (200, 686, "mvandermeer"), (200, 675, "@example.com")]),
           ["name:Marisol Vandermeer", "health_plan:XYZ1234567 89", "email:mvandermeer @example.com"])
     check("months, days and years in their boxes", page([(40, 700, "Patient's birth date"), (40, 688, "MM"), (70, 688, "DD"), (100, 688, "YY"), (40, 676, "03"), (70, 676, "14"), (100, 676, "1931")]), ["birth_date:03 14 1931"])
+    # heads for groups of columns, captions under their values, what stands before a birth date
+    check("a head over a group", page([(200, 712, "PASSPORT"), *table([(0, ("Name", "Country", "Number"))], [(a, "MEX", "G1234567" + str(i)) for i, (a, b, c) in enumerate(people)])]), [v for i, r in enumerate(people) for v in (f"name:{r[0]}", f"passport:G1234567{i}")])
+    check("born", page([(40, 700, "1. ROE, Jane - b. 02/20/1992, Canada. Passport: GA123456; visa 70054429")]), ["name:ROE, Jane", "birth_date:02/20/1992", "passport:GA123456", "visa:70054429"])
+    check("no names", page([(40, 700, "font-family: Arial"), (40, 680, "Middle: Large")]), [])
+    check("a long number in the box of the year", page([(40, 700, "Birth date"), (40, 688, "03"), (70, 688, "14"), (100, 688, "1" * 40)]), [])
+    # columns with little more than a blank between them; surnames that are heads as well; words before a head
+    path = save("close.pdf", pages(lines(*((x, y, t) for y, r in zip((700, 678, 656, 634, 612), (("Subject", "Patient name", "Birth date"), ("101-001", "B. Ashdown", "14MAR1961"), ("101-002", "T. Kilbride", "02NOV1975"), ("101-003", "R. Novotny", "30JUL1948"), ("101-004", "E. Yarborough", "09JAN1990"))) for x, t in zip((40, 83, 157), r))).replace(b"/F1 10 Tf", b"/F1 8.6 Tf")).replace(b"/BaseFont /Helvetica", b"/BaseFont /Courier"))
+    check("close columns", brief(finds(path)), [v for n, d in (("B. Ashdown", "14MAR1961"), ("T. Kilbride", "02NOV1975"), ("R. Novotny", "30JUL1948"), ("E. Yarborough", "09JAN1990")) for v in (f"name:{n}", f"birth_date:{d}")])
+    check("surnames that are heads", page([(40, 700, "Address: 77 Hill Race Way"), (40, 680, "Address: 4 Judge Page Lane, Akron, OH 44302"), (40, 660, "Patient name: Marisol Race"), (40, 640, "Patient name: Theodore Guest  Sex: M")]), ["address:77 Hill Race Way", "address:4 Judge Page Lane, Akron, OH 44302", "name:Marisol Race", "name:Theodore Guest"])
+    check("words before a head", page([(40, 700, "Debit account no."), (200, 700, "295507714112"), (40, 680, "R03 No Account"), (200, 680, "017918010092430"), (40, 660, "Spouse phone"), (200, 660, "217 555 0134")]), ["account:295507714112", "phone:217 555 0134"])
+    # a number ends with its line, whatever short thing stands under it, so that its other places are the same number
+    for label, kind, value in (("MRN", "mrn", "MR5113020"), ("Account no.", "account", "295507714112"), ("License No.", "license", "MD0045512"), ("Member ID", "health_plan", "XYZ123456789")):
+        for under in ("A", "Ward", "Room 4", "Female", "4"):
+            check(f"{label} over {under}", page([(72, 700, f"{label}: {value}"), (72, 686, under), (72, 640, f"The file {value} was closed.")]), [f"{kind}:{value}"] * 2)
     # who is a minor
     check("pupils", page([(40, 700, "Name"), (200, 700, "Age"), (300, 700, "Guardian"), (40, 686, "Roe, Tobias"), (200, 686, "9"), (300, 686, "Jane Roe")]), ["minor:Roe, Tobias", "name:Jane Roe"])
     check("a birth date of a child", page([(40, 720, "Visit of 05/02/2026"), (40, 700, "Name"), (200, 700, "DOB"), (40, 686, "Roe, Tobias"), (200, 686, "03/14/2017")]), ["date:05/02/2026", "minor:Roe, Tobias", "birth_date:03/14/2017"])
     # what is nobody's
     check("sizes, sums and places", page([(40, 700, "Lowest"), (120, 700, "Middle"), (200, 700, "Highest"), (40, 686, "Fourth"), (120, 686, "Second"), (200, 686, "Third"), (40, 650, "Patient ID"), (120, 650, "Fee"), (40, 636, "158.00"), (120, 636, "88.40"),
           (40, 600, "Glucose 95.8 mg/dL 70-99"), (40, 580, "Figure 6P-13. Temporary Road"), (40, 560, "Hurricane Idalia hit Puerto Rico and Sebastian Inlet, FL")]), [])
+
+
+def sentences() -> None:
+    """Names in sentences: both words known to be names and nothing else, and what is a street, a firm or a place."""
+    def page(*rows):
+        return brief(finds(save("prose.pdf", pages(lines(*((40, 700 - 20 * i, t) for i, t in enumerate(rows)))))))
+    check("known names", page("We met Theodore Vandermeer at noon, and later Jennifer Halloran, MD, came too."), ["name:Theodore Vandermeer", "name:Jennifer Halloran, MD"])
+    check("a line of capitals", page("TRANSFER TO JENNIFER HALLORAN CONFIRMATION 88213"), ["name:JENNIFER HALLORAN"])
+    check("streets, firms, places", page("The Jennifer Halloran Foundation and Halloran Pharmaceuticals moved to Theodore Halloran Boulevard.", "Virginia Beach and Santa Monica were in the way of the storm."), [])
 
 
 def again() -> None:
@@ -249,7 +272,7 @@ def documents() -> None:
     check("a number over three fields", [b["type"] + ":" + b["value"] for b in finds(path)["findings"] if b["in"] == "field"], ["ssn:219", "ssn:09", "ssn:9998", "name:Marisol Vandermeer"])
 
 
-for part in (layouts, profiles, elsewhere, names, documents, tables, again, output):
+for part in (layouts, profiles, elsewhere, names, documents, tables, sentences, again, output):
     part()
 print("\n".join("FAILED " + f for f in failures))
 print(f"{checks} checks, {len(failures)} failed")

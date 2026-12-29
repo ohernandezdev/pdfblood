@@ -34,8 +34,8 @@ priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, num
     let boxes: Vec<Box4> = []
     for a in seen.areas {
         let why: str = if a.reason == REASON_UNDECODABLE { "undecodable" } else if a.reason == REASON_DRAWN { "drawn_text" } else if a.reason == REASON_DAMAGED { "damaged" } else if seen.kind == "scan" || a.reason == REASON_LAYER { "scan" } else { "picture" }
-        boxes.push(a.box)
-        out.unread.push(UnreadPlace { page: number, box: .Some(a.box), why })
+        add_to(mut boxes, a.box)
+        add_to(mut out.unread, UnreadPlace { page: number, box: .Some(a.box), why })
     }
     for image in seen.large {
         let known = false
@@ -43,9 +43,9 @@ priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, num
             known = known || b.x0 <= image.box.x0 + 1.0 && b.y0 <= image.box.y0 + 1.0 && b.x1 >= image.box.x1 - 1.0 && b.y1 >= image.box.y1 - 1.0
         }
         if !known {
-            boxes.push(image.box)
+            add_to(mut boxes, image.box)
             // a picture as large as the page with text over it is a scan that has been read once
-            out.unread.push(UnreadPlace { page: number, box: .Some(image.box), why: if image.share >= PAGE_SHARE { "scan" } else { "picture" } })
+            add_to(mut out.unread, UnreadPlace { page: number, box: .Some(image.box), why: if image.share >= PAGE_SHARE { "scan" } else { "picture" } })
         }
     }
     for box in small_pictures(page) {
@@ -54,7 +54,7 @@ priv fn look_for_unread(mut doc: Document, page: PageContent, info: PageRef, num
             known = known || b.x0 <= box.x0 + 1.0 && b.y0 <= box.y0 + 1.0 && b.x1 >= box.x1 - 1.0 && b.y1 >= box.y1 - 1.0
         }
         if !known {
-            out.unread.push(UnreadPlace { page: number, box: .Some(box), why: "picture" })
+            add_to(mut out.unread, UnreadPlace { page: number, box: .Some(box), why: "picture" })
         }
     }
 }
@@ -83,7 +83,7 @@ priv fn small_pictures(page: PageContent) -> Vec<Box4> {
         if out.len() >= 20 * MOST_PICTURES {
             break
         }
-        out.push(seen)
+        add_to(mut out, seen)
     }
     out.retain { b =>
         let wide = b.x1 - b.x0
@@ -94,6 +94,30 @@ priv fn small_pictures(page: PageContent) -> Vec<Box4> {
         out.truncate(MOST_PICTURES)
     }
     out
+}
+
+/// The year in which the file says that it was made or changed; 0 for none.
+priv fn made_year(mut doc: Document) -> u64 {
+    if doc.info == 0 {
+        return 0
+    }
+    let info = doc.resolve(doc.info)
+    if doc.objs.kind(info) != .Dict {
+        return 0
+    }
+    let h = doc.get(info, "CreationDate")
+    let text: [u8] = doc.objs.bytes(h)
+    let year: u64 = 0
+    let n: u64 = 0
+    for i in 0..std.num.min(text.len(), 12) {
+        if n < 4 && is_digit(text[i]) {
+            year = 10 * year + (text[i] - '0').to_u64()
+            n += 1
+        } else if n > 0 {
+            break
+        }
+    }
+    if n == 4 && year >= 1990 && year < 2100 { year } else { 0 }
 }
 
 /// Everything in the document that the query asks for: page by page in the order of reading, then what is in no page. `pages`
@@ -118,7 +142,9 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
     let spoken: Vec<FileText> = []
     let limited = false
     let open: [Vec<OpenColumn>; 2] = [[], []]
-    let years = PiiYears {}
+    let years = PiiYears { made: made_year(mut doc) }
+    // whether the file has numbers of persons, and is no report
+    let persons = false
     // pages with something of a person on them
     let about: Map<u64, bool> = Map.new()
     for index in pages {
@@ -137,7 +163,7 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         }
         if page_problem(page, .None) is .Some(e) {
             out.said.add(index + 1, PageNote.error(e))
-            out.problems.push(e)
+            add_to(mut out.problems, e)
         }
         // what stands under what is work as well
         let steps = std.num.min(SHEET_STEPS, doc.work_left / STEP_WORK)
@@ -151,20 +177,24 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
         years.read(x, sheet, hits)
         sheet.tell_minors(x, years, mut hits)
         carried.read_words(sheet.sheets[0])
-        carried.learn(x, sheet, hits, parts.len().to_u32())
+        persons = persons || is_of_persons(x, sheet, hits)
         kept += sheet.size()
-        parts.push(PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
+        // what is followed is chosen when all words of the file are known; only a page that is not kept has to say it now
+        if kept > KEPT_TEXTS {
+            carried.learn(x, sheet, hits, parts.len().to_u32())
+        }
+        add_to(mut parts, PiiPart { sheet: if kept <= KEPT_TEXTS { .Some(move sheet) } else { .None }, hits, place: IN_PAGE, page: index })
     }
     let all = pages.len() >= tree.pages.len()
     let texts = file_texts(mut doc, tree, pages)
     for u in texts.unread {
-        out.unread.push(u.clone())
+        add_to(mut out.unread, u.clone())
     }
     if texts.limited {
-        out.problems.push(PdfError.new(.LimitExceeded, "the file holds more text outside its pages than is searched; some of it was not looked at"))
+        add_to(mut out.problems, PdfError.new(.LimitExceeded, "the file holds more text outside its pages than is searched; some of it was not looked at"))
     }
     for t in texts.list {
-        spoken.push(t.clone())
+        add_to(mut spoken, t.clone())
     }
     for f in spoken {
         if !all && f.page == NO_PAGE {
@@ -186,36 +216,55 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             let value = PiiSheet.new(x, string_pii_text(std.bytes.of_str(f.text).view_of()), 0)
             let label: str = labels.lookup(f.object) ?? f.label
             if read_field(x, label, value) is .Some(h) {
-                hits.push(PiiHit { from: h.from + skip.to_u32(), to: h.to + skip.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
+                add_hit(mut hits, PiiHit { from: h.from + skip.to_u32(), to: h.to + skip.to_u32(), kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase })
                 sheet.settle(mut hits)
             }
         }
-        carried.learn(x, sheet, hits, parts.len().to_u32())
         kept += sheet.size()
         if kept > 2 * KEPT_TEXTS && hits.len() == 0 {
             continue
         }
-        parts.push(PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
+        add_to(mut parts, PiiPart { sheet: .Some(move sheet), hits, place: f.place, page: f.page, object: f.object, path: f.path.clone(), skip, before: f.before })
+    }
+    let report = !persons && pages.len() >= REPORT_PAGES
+    carried.persons = persons && !report
+    for i in 0..parts.len() {
+        if parts[i].sheet is .Some(s) {
+            let hits = parts[i].hits.clone()
+            carried.doubt(x, s, report, mut hits)
+            carried.learn(x, s, hits, i.to_u32())
+        }
     }
     // which find of the list each hit is, for those that follow it
     let numbers: Map<u64, u64> = Map.new()
+    let columns: Vec<KnownColumn> = []
+    let seen: Map<u64, bool> = Map.new()
     let follows: Vec<(u64, u64)> = []
     for i in 0..parts.len() {
         let read: Option<PiiPage> = .None
         if parts[i].sheet is .None {
             read = .Some(read_sheet(mut doc, mut store, x, tree.pages[parts[i].page]))
         }
-        let origins: Map<(u32, bool), (u32, u32)> = Map.new()
+        let origins: Map<u64, u64> = Map.new()
         let hits = parts[i].hits.clone()
         let first = hits.clone()
         if parts[i].sheet is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
-            carried.doubt(x, s, mut hits)
-            parts[i].complete(x, carried, s, wants_dates, mut hits, mut about)
+            carried.doubt(x, s, report, mut hits)
+            parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
         } else if read is .Some(s) {
             carried.spread(x, s, mut hits, mut origins)
-            carried.doubt(x, s, mut hits)
-            parts[i].complete(x, carried, s, wants_dates, mut hits, mut about)
+            carried.doubt(x, s, report, mut hits)
+            parts[i].complete(x, carried, years, s, wants_dates, mut hits, mut about)
+        }
+        if !report && parts[i].place == IN_PAGE {
+            let sure = persons || is_about_people(hits)
+            let least = std.num.max(q.least, q.kept)
+            if parts[i].sheet is .Some(s) {
+                s.look(x, years, hits, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
+            } else if read is .Some(s) {
+                s.look(x, years, hits, parts[i].page, least, sure, mut columns, mut seen, mut out.look)
+            }
         }
         for h in hits {
             if h.from.to_u64() < parts[i].skip || !q.wants(h.kind) {
@@ -227,8 +276,8 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
             }
             let f = if parts[i].sheet is .Some(s) { finding_of(x, s, h, parts[i], q) } else if read is .Some(s) { finding_of(x, s, h, parts[i], q) } else { continue }
             let number = out.list.len() + 1
-            if h.how & HOW_SAME != 0 && origins.lookup((h.from, h.cells)) is .Some(o) {
-                follows.push((number - 1, (o.0.to_u64() << 32) | o.1.to_u64()))
+            if h.how & HOW_SAME != 0 && origins.lookup(origin_key(h.from, h.cells)) is .Some(o) {
+                add_to(mut follows, (number - 1, o))
             }
             for n in 0..first.len() {
                 if first[n].from == h.from && first[n].to == h.to && first[n].cells == h.cells {
@@ -236,24 +285,31 @@ pub fn find_personal(mut doc: Document, tree: PageTree, pages: Vec<u64>, q: PiiQ
                     break
                 }
             }
-            out.list.push(f)
+            add_to(mut out.list, f)
         }
     }
     for f in follows {
         out.list[f.0].follows = numbers.lookup(f.1) ?? 0
     }
+    if report {
+        out.quiet_heads(q.least)
+    }
     if limited || carried.steps == 0 {
-        out.problems.push(PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
+        add_to(mut out.problems, PdfError.new(.LimitExceeded, "a page has more text or cells, or the file more names, than are compared; some places may be missing"))
     }
     for e in file_problems(doc, tree) {
-        out.problems.push(e.clone())
+        add_to(mut out.problems, e.clone())
     }
     doc.rules = rules
     out
 }
 
 /// Adds the dates of a page about a person, and those of the fields that lie on it.
-priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
+priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, years: PiiYears, s: PiiPage, dates: bool, mut hits: Vec<PiiHit>, mut about: Map<u64, bool>) {
+    if part.place == IN_PAGE {
+        // names that were found only now, by what other pages say
+        s.tell_minors(x, years, mut hits)
+    }
     if part.place == IN_PAGE && is_about_person(x, hits) {
         about.insert(part.page, true)
     }
@@ -263,6 +319,66 @@ priv fn PiiPart.complete(part: PiiPart, x: PiiLexicon, carried: Carried, s: PiiP
     if !dates {
         carried.births_under_labels(x, s, mut hits)
     }
+}
+
+/// A file of so many pages without a number of a person is a report.
+const REPORT_PAGES: u64 = 20
+/// Pages on which a value has to stand at the same place to be a running head.
+const HEAD_PAGES: u32 = 5
+
+/// Whether a page has numbers or birth dates of persons, or names its patient.
+priv fn is_of_persons(x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) -> bool {
+    let births: u64 = 0
+    for h in hits {
+        if h.sure != SURE_HIGH || !tells_person(x, h) {
+            continue
+        }
+        if h.kind != PII_BIRTH {
+            return true
+        }
+        births += if is_digit(page.sheets[h.sheet()].t.norm[h.from.to_u64()]) { 1 } else { 0 }
+    }
+    // one can be the date in the margin of a leaflet
+    births > 1
+}
+
+/// In a report, what only repeats and stands at the same place of page after page is its running head: a guess, and not said again
+/// for each of them. In papers about persons the running head is the patient, and stays.
+priv fn Findings.quiet_heads(mut f: Findings, least: u8) {
+    let places: Map<u64, u32> = Map.new()
+    let keys: Vec<u64> = []
+    for one in f.list {
+        let key: u64 = 0
+        if one.repeats && one.place == IN_PAGE && one.boxes.len() > 0 {
+            let b = one.boxes[0]
+            // left and right pages have it on either side: only its height counts
+            key = std.hash.xxh64(std.bytes.of_str(std.text.lower(one.value)).view_of(), one.kind.to_u64() + 64 * std.f64.round(std.f64.max(std.f64.min(b.y0, 100000.0), 0.0) / 4.0).to_u64())
+            places.insert(key, (places.lookup(key) ?? 0) + 1)
+        }
+        add_to(mut keys, key)
+    }
+    // the new number of each find that stays
+    let number: Vec<u64> = [0]
+    let list: Vec<Finding> = []
+    let old: Vec<u64> = []
+    for i in 0..f.list.len() {
+        let one = f.list[i].clone()
+        if keys[i] != 0 && (places.lookup(keys[i]) ?? 0) >= HEAD_PAGES {
+            one.sure = SURE_LOW
+        }
+        if one.sure < least {
+            f.unsure += 1
+            add_to(mut number, 0)
+            continue
+        }
+        add_to(mut old, one.follows)
+        add_to(mut list, one)
+        add_to(mut number, list.len())
+    }
+    for i in 0..list.len() {
+        list[i].follows = number[old[i]]
+    }
+    f.list = list
 }
 
 /// Where the part that stays begins and ends, from the start of the find: the last digits, or the year. Equal when nothing does.
@@ -309,10 +425,10 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
     }
     if h.kind == PII_MINOR && profile_rest(q.profile, h.kind) == REST_INITIALS {
         for k in s.token_at(from)..s.tokens.len() {
-            if s.tokens[k].to.to_u64() > to {
+            if s.tok(k).to.to_u64() > to {
                 break
             }
-            let head = t.norm[s.tokens[k].from.to_u64()]
+            let head = t.norm[s.tok(k).from.to_u64()]
             f.rest.push(if f.rest.len() > 0 { " " } else { "" })
             f.rest.push(if head == OTHER_LETTER { "_." } else { "${std.text.from_utf8_lossy([head])}." })
         }
@@ -336,7 +452,7 @@ priv fn finding_of(x: PiiLexicon, page: PiiPage, h: PiiHit, part: PiiPart, q: Pi
     let first = if part.skip < t.number.len() { t.number[part.skip].to_u64() } else { 0 }
     for g in gone {
         if g.0 < g.1 {
-            f.spans.push((t.number[g.0].to_u64() - first + part.before, t.number[g.1 - 1].to_u64() + 1 - first + part.before))
+            add_to(mut f.spans, (t.number[g.0].to_u64() - first + part.before, t.number[g.1 - 1].to_u64() + 1 - first + part.before))
         }
     }
     f

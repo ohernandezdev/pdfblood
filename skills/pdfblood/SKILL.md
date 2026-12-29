@@ -34,8 +34,8 @@ pdfblood markdown --jsonl DIR        # many files: one JSON record per page
 pdfblood pii FILE                    # personal data: type, place, how sure; values half hidden
 ```
 
-`pii` finds numbers, dates, addresses and names that a label announces; names that stand only in a sentence it does not find. Put
-the names you know, one on each line, into a file for `--text-file`, not into the command. It lists scans and pictures as `unread`: say that somebody has to look at
+`pii` finds numbers, dates, addresses and names that a label announces; names that stand only in a sentence it finds when they are usual ones, and misses others. So read
+the text first (`pdfblood text FILE`), note who is named, and give those names, one on each line, in a file or on standard input: `--text-file FILE` or `--text-file -`, not in the command. It lists scans and pictures as `unread`: say that somebody has to look at
 those. Never tell the user that a file is free of personal data or meets a law.
 
 To take texts or personal data out of a file for good:

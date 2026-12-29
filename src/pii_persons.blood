@@ -3,12 +3,12 @@
 namespace pdfblood
 
 /// Kinds that say whose page it is: numbers that only a person has, and a birth date.
-priv fn tells_person(x: PiiLexicon, h: PiiHit) -> bool {
+pub fn tells_person(x: PiiLexicon, h: PiiHit) -> bool {
     if h.sure < SURE_MEDIUM {
         return false
     }
     if h.kind == PII_NAME && h.phrase != NO_PHRASE && h.sure == SURE_HIGH {
-        let phrase: str = x.phrases[h.phrase.to_u64()].text.clone()
+        let phrase: str = x.said(h.phrase)
         return phrase.contains("patient") || phrase.contains("decedent") || phrase.contains("insured") || phrase.contains("subscriber")
     }
     h.kind == PII_SSN || h.kind == PII_ITIN || h.kind == PII_MEDICARE || h.kind == PII_MEDICAID || h.kind == PII_MRN || h.kind == PII_BIRTH || h.kind == PII_DRIVER || h.kind == PII_PASSPORT || h.kind == PII_HEALTH_PLAN || h.kind == PII_CARD || h.kind == PII_GREEN_CARD || h.kind == PII_VISA || h.kind == PII_MINOR
@@ -30,16 +30,16 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
     let found = false
     let k: u64 = 0
     while k < s.tokens.len() {
-        let w = s.tokens[k]
+        let w = s.tok(k)
         k += 1
         let from = w.from.to_u64()
-        if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+        if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             continue
         }
         let .Some(d) = x.date(s.t, from, false) else { continue }
-        hits.push(PiiHit { from: w.from, to: d.to.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+        add_hit(mut hits, PiiHit { from: w.from, to: d.to.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
         found = true
-        while k < s.tokens.len() && s.tokens[k].from.to_u64() < d.to {
+        while k < s.tokens.len() && s.tok(k).from.to_u64() < d.to {
             k += 1
         }
     }
@@ -48,16 +48,22 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
     }
 }
 
+/// The year of a file that has no date but birth dates: whoever is a child by it was one when the file was made, unless the
+/// file is younger than this program.
+const LEAST_YEAR: u64 = 2026
+
 /// Counts of the years of full dates in a file: the year in which most of it was written is told by them.
 pub struct PiiYears {
     counts: Vec<u32> = Vec.filled(250, 0u32)
+    /// The year in which the file says it was made; 0 for none.
+    made: u64 = 0
 }
 
 pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<PiiHit>) {
     let s: PiiSheet = page.sheets[0]
     for w in s.tokens {
         let from = w.from.to_u64()
-        if s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+        if s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             if x.date(s.t, from, false) is .Some(d) {
                 let year = s.year_of(x, from, d.to)
                 if year >= 1850 && year < 2100 {
@@ -77,7 +83,7 @@ pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<Pi
 }
 
 /// The year of a date between two places, of two digits as well; 0 for none.
-priv fn PiiSheet.year_of(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u64 {
+pub fn PiiSheet.year_of(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u64 {
     if x.date(s.t, from, true) is .Some(d) && d.year > 0 {
         return d.year
     }
@@ -104,17 +110,40 @@ priv fn PiiYears.usual(y: PiiYears) -> u64 {
             best = 1850 + i
         }
     }
+    // birth dates without a label are counted as well: a later year that is not much rarer is that of the paper
+    if best > 0 {
+        let most = y.counts[best - 1850]
+        for i in best - 1850..y.counts.len() {
+            if y.counts[i] * 3 >= most {
+                best = 1850 + i
+            }
+        }
+    }
     best
+}
+
+/// The year of the paper.
+pub fn PiiYears.now(y: PiiYears) -> u64 {
+    let told = y.usual()
+    if told > 0 { told } else if y.made > 2001 { y.made } else { LEAST_YEAR }
 }
 
 /// Makes minors of the names that stand beside the birth date of one: on its line, the nearest before it.
 pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits: Vec<PiiHit>) {
     p.tell_young(x, mut hits)
-    let now = years.usual()
-    if now == 0 || p.sheets[0].t.boxes.len() == 0 {
+    // a list of nothing but birth dates is as old as its file
+    let now = years.now()
+    if p.sheets[0].t.boxes.len() == 0 {
         return
     }
     let count = hits.len()
+    let older: u64 = 0
+    for h in hits {
+        if h.kind == PII_BIRTH {
+            let year = p.sheets[h.sheet()].year_of(x, h.from.to_u64(), h.to.to_u64())
+            older += if year > 0 && year + 18 < now { 1 } else { 0 }
+        }
+    }
     for i in 0..count {
         let h = hits[i]
         if h.kind != PII_BIRTH || h.sure < SURE_MEDIUM {
@@ -130,11 +159,13 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
         let near: f32 = 1000000.0
         for j in (if i > 40 { i - 40 } else { 0 })..std.num.min(i + 40, count) {
             let o = hits[j]
-            if o.kind != PII_NAME && o.kind != PII_MINOR || o.sure < SURE_MEDIUM {
+            if o.kind != PII_NAME && o.kind != PII_MINOR || o.sure < SURE_MEDIUM || is_of_grown(x, o) {
                 continue
             }
             let b = p.box_of(o, o.from.to_u64())
-            if std.f32.abs(b.top - own.top) > 0.7 * height {
+            // or right over it in the same cell
+            let over = own.top - b.top
+            if std.f32.abs(over) > 0.7 * height && !(over > 0.0 && over < 1.7 * height && std.f32.abs(b.x0 - own.x0) < height) {
                 continue
             }
             // what stands after it is another person, but for a page that has the names last
@@ -144,11 +175,38 @@ pub fn PiiPage.tell_minors(p: PiiPage, x: PiiLexicon, years: PiiYears, mut hits:
                 best = .Some(j)
             }
         }
+        // in a list of grown people a late day in a row without a name is one of another event
+        if best is .None && older >= 4 && year + 6 >= now && h.how & HOW_UNDER != 0 {
+            hits[i] = PiiHit { from: h.from, to: h.to, kind: PII_DATE, sure: SURE_MEDIUM, how: h.how, phrase: h.phrase, cells: h.cells }
+        }
         if best is .Some(j) {
             let o = hits[j]
             hits[j] = PiiHit { from: o.from, to: o.to, kind: PII_MINOR, sure: o.sure, how: o.how, phrase: o.phrase, cells: o.cells }
+            // first and last name in two columns
+            if is_part_of_name(x, o) {
+                let line = p.box_of(o, o.from.to_u64()).top
+                for m in (if j > 3 { j - 3 } else { 0 })..std.num.min(j + 4, count) {
+                    let q = hits[m]
+                    if q.kind == PII_NAME && is_part_of_name(x, q) && std.f32.abs(p.box_of(q, q.from.to_u64()).top - line) < 0.5 * height {
+                        hits[m] = PiiHit { from: q.from, to: q.to, kind: PII_MINOR, sure: q.sure, how: q.how, phrase: q.phrase, cells: q.cells }
+                    }
+                }
+            }
         }
     }
+}
+
+/// "Parent/Guardian Name", "Coach": whoever stands under it is not the child.
+priv fn is_of_grown(x: PiiLexicon, h: PiiHit) -> bool {
+    if h.phrase == NO_PHRASE {
+        return false
+    }
+    let phrase: str = x.said(h.phrase)
+    phrase.contains("guardian") || phrase.contains("parent") || phrase.contains("mother") || phrase.contains("father") || phrase.contains("coach") || phrase.contains("contact")
+}
+
+priv fn is_part_of_name(x: PiiLexicon, h: PiiHit) -> bool {
+    h.phrase != NO_PHRASE && is_part_phrase(x.said(h.phrase))
 }
 
 /// Makes minors of the names beside an age of less than eighteen, or beside a grade of a school: in the column of a table that
@@ -161,45 +219,47 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
     let heads: Vec<PiiCell> = []
     for l in s.labels {
         if l.kind == PII_AGE && heads.len() < 20 {
-            let c = s.t.cells[s.cell_at(l.from.to_u64())]
+            let c = s.cell(s.cell_at(l.from.to_u64()))
             // "age 16" in a sentence is no head
             if c.to - c.from <= 16 {
-                heads.push(c)
+                add_to(mut heads, c)
             }
         }
     }
     for w in s.tokens {
         if (w.hash == word_hash("grade") || w.hash == word_hash("gr")) && heads.len() < 20 {
-            let c = s.t.cells[s.cell_at(w.from.to_u64())]
+            let c = s.cell(s.cell_at(w.from.to_u64()))
             if c.to - c.from <= 12 {
-                heads.push(c)
+                add_to(mut heads, c)
             }
         }
     }
     // for each such number the nearest name, one before it rather than one after it
-    let nearest: Map<u32, (f32, u64)> = Map.new()
+    let nearest: Map<u64, u64> = Map.new()
+    let distance: Map<u64, u64> = Map.new()
     let young_at: Vec<bool> = Vec.filled(hits.len(), false)
     for i in 0..hits.len() {
         let h = hits[i]
-        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM {
+        if h.kind != PII_NAME && h.kind != PII_MINOR || h.sure < SURE_MEDIUM || is_of_grown(x, h) {
             continue
         }
         let t: PiiSheet = p.sheets[h.sheet()]
-        young_at[i] = t.says_young(h.to.to_u64())
+        young_at[i] = t.says_young(h.from.to_u64(), h.to.to_u64())
         if heads.len() > 0 {
             let b = p.box_of(h, h.from.to_u64())
             if s.is_young_row(heads, b) is .Some(c) {
-                let u = s.t.cells[c.to_u64()].u0
+                let u = s.cell(c.to_u64()).u0
                 let far = if b.x0 < u { u - b.x0 } else { 4.0 * (b.x0 - u) }
-                let old = nearest.lookup(c) ?? (1000000.0, 0)
-                if far < old.0 {
-                    nearest.insert(c, (far, i))
+                let old = distance.lookup(c.to_u64()) ?? float_key(1000000.0)
+                if float_key(far) < old {
+                    nearest.insert(c.to_u64(), i)
+                    distance.insert(c.to_u64(), float_key(far))
                 }
             }
         }
     }
     for one in nearest.values() {
-        young_at[one.1] = true
+        young_at[one] = true
     }
     for i in 0..hits.len() {
         let h = hits[i]
@@ -214,7 +274,7 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
     let high = b.bottom - b.top
     let k = s.first_row(b.top - 0.5 * high)
     while k < s.rows.len() {
-        let c = s.t.cells[s.rows[k].to_u64()]
+        let c = s.cell(s.rows[k].to_u64())
         k += 1
         if c.v0 > b.top + 0.5 * high {
             break
@@ -236,15 +296,15 @@ priv fn PiiSheet.is_young_row(s: PiiSheet, heads: Vec<PiiCell>, b: SmallBox) -> 
 }
 
 /// "Jayden Roe, 9,", "Jayden Roe (age 9)", "Jayden Roe, a 9-year-old": an age under eighteen right after a name.
-priv fn PiiSheet.says_young(s: PiiSheet, to: u64) -> bool {
+priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
     let k = s.token_at(to)
     for j in k..std.num.min(k + 4, s.tokens.len()) {
-        let w = s.tokens[j]
+        let w = s.tok(j)
         if w.from.to_u64() > to + 14 || w.form & TOKEN_CAPITAL != 0 {
             return false
         }
         if w.form & TOKEN_DIGITS == 0 {
-            if is_one_of(w.hash, ["age", "aged", "a", "is", "ages"]) {
+            if is_one_of(w.hash, "age aged a is ages") {
                 continue
             }
             return false
@@ -257,13 +317,81 @@ priv fn PiiSheet.says_young(s: PiiSheet, to: u64) -> bool {
         // a number by itself says nothing: a word for age before it, years after it, or commas and brackets around it
         let before = s.t.norm[w.from.to_u64() - 1]
         let after = s.t.byte_at(w.to.to_u64())
-        let named = j > k && (s.tokens[j - 1].hash == word_hash("age") || s.tokens[j - 1].hash == word_hash("aged"))
-        let years = j + 1 < s.tokens.len() && s.tokens[j + 1].from - w.to <= 2 && is_one_of(s.tokens[j + 1].hash, ["year", "years", "yr", "yrs", "yo"])
-        return named || years || j == k && before == '(' && after == ')'
+        let named = j > k && (s.tok(j - 1).hash == word_hash("age") || s.tok(j - 1).hash == word_hash("aged"))
+        let years = j + 1 < s.tokens.len() && s.tok(j + 1).from - w.to <= 2 && is_one_of(s.tok(j + 1).hash, "year years yr yrs yo")
+        // "Liam Miller, 8" where the page is about children
+        // but "Barlow, Joel, 8" is a line of an index
+        let listed = s.schools && std.bytes.find_byte(s.t.norm.view_of(), from, to, ',') >= to && j == k && before == ' ' && s.t.byte_at(to) == ',' && after < ' '
+        return named || years || listed || j == k && (before == '(' && after == ')' || (s.schools || s.children) && before == '-' && w.from.to_u64() == to + 1 && after < ' ')
     }
     false
 }
 
 priv fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
     p.sheets[h.sheet()].t.boxes[k]
+}
+
+/// Three-letter codes of ICAO for the countries that most travelers of the United States come from, and names of countries.
+const COUNTRY_WORDS: str = "usa gbr can mex fra deu ita esp prt nld bel che aut irl swe nor dnk fin pol cze svk hun rou bgr grc tur ukr rus blr ltu lva est hrv srb svn bih alb mda geo arm aze kaz uzb chn twn hkg jpn kor prk ind pak bgd lka npl phl vnm tha mys sgp idn khm lao mmr aus nzl bra arg chl col per ven ecu bol pry ury gtm hnd slv nic cri pan cub dom hti jam tto bhs brb guy sur egy mar dza tun lby sdn eth eri som ken uga tza rwa cmr nga gha civ sen mli bfa ner tgo ben lbr sle gin gmb cod cog ago moz zmb zwe mwi zaf nam bwa isr jor lbn syr irq irn sau are kwt qat bhr omn yem afg mexico canada france germany italy spain portugal netherlands belgium switzerland austria ireland sweden norway denmark finland poland czechia hungary romania bulgaria greece turkey ukraine russia china taiwan japan korea india pakistan bangladesh nepal philippines vietnam thailand malaysia singapore indonesia cambodia australia brazil argentina chile colombia peru venezuela ecuador bolivia paraguay uruguay guatemala honduras salvador nicaragua panama cuba haiti jamaica egypt morocco algeria tunisia ethiopia eritrea somalia kenya uganda tanzania rwanda cameroon nigeria ghana senegal liberia angola mozambique zambia zimbabwe israel jordan lebanon syria iraq iran british canadian mexican french german italian spanish brazilian indian chinese japanese korean"
+
+/// Numbers in the form of a passport right after a country, where the page speaks of travel papers: "JPN - TA1697273", "U.S. 712833340".
+pub fn PiiSheet.passports_of_countries(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    if !s.travels {
+        return
+    }
+    let countries: Map<u64, bool> = Map.new()
+    fill_words(mut countries, COUNTRY_WORDS, true)
+    for k in 1..s.own {
+        let w = s.tok(k)
+        let long = w.to - w.from
+        if long < 7 || long > 9 || w.form & TOKEN_DIGITS == 0 || !s.t.clear_after(w.to.to_u64()) {
+            continue
+        }
+        let digits = s.t.figures(w.from.to_u64(), w.to.to_u64()).len()
+        let p = s.tok(k - 1)
+        let short = p.hash == word_hash("s") && k > 1 && s.tok(k - 2).hash == word_hash("u")
+        if digits < 6 || w.from - p.to > 4 || !(short || countries.contains(p.hash) && p.form & TOKEN_CAPITAL != 0) {
+            continue
+        }
+        add_hit(mut hits, PiiHit { from: w.from, to: w.to, kind: PII_PASSPORT, sure: SURE_MEDIUM, how: HOW_BORN, phrase: NO_PHRASE })
+    }
+}
+
+/// Names right before a birth date: "ROE, Jane - b. 02/20/1992", "Jane Roe, DOB 02/20/1992", "Jane Roe (born 1 May 1960)".
+pub fn PiiSheet.born_names(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let count = hits.len()
+    for i in 0..count {
+        let h = hits[i]
+        if h.kind != PII_BIRTH || h.sure < SURE_HIGH || h.from == 0 {
+            continue
+        }
+        let last = s.token_at(h.from.to_u64())
+        // over the words for birth
+        while last > 0 && is_one_of(s.tok(last - 1).hash, "b born dob d o birth date of") {
+            last -= 1
+        }
+        if last == 0 || h.from - s.tok(last - 1).to > 22 {
+            continue
+        }
+        last -= 1
+        let clean = true
+        for j in s.tok(last).to.to_u64()..s.tokens[last + 1].from.to_u64() {
+            let b = s.t.norm[j]
+            clean = clean && (b == ' ' || b == ',' || b == '-' || b == '(' || b == '.' || b == OTHER_SIGN || b == '\n' && s.t.home.len() > 0)
+        }
+        if !clean {
+            continue
+        }
+        let k = last
+        while k > 0 && last - k < NAME_WORDS && s.gap(k - 1) == 0 && s.tok(k - 1).form & TOKEN_DIGITS == 0 {
+            k -= 1
+        }
+        while k < last {
+            if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: true, single: false, comma: true }) is .Some(end) && end == last {
+                add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_BORN, phrase: NO_PHRASE })
+                break
+            }
+            k += 1
+        }
+    }
 }

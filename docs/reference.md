@@ -450,22 +450,36 @@ take that person's place: it misses things, and takes some for what they are not
 
 - *A check digit*: cards (known networks, Luhn), routing numbers, NPI, DEA, VIN, IBAN, and the lines at the foot of passports, visas and identity cards. A wrong
   check digit after a clear label is still listed, and said.
-- *The form and the words beside it*: a label before it, over it, at the head of its column (also when the table goes on on the next page), or that of a form
-  field. Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found only by their label.
+- *The form and the words beside it*: a label before it, over it, at the left of its row, at the head of its column (also when the table goes on on the next page), or that of a form
+  field. Heads of columns are read with their usual short forms (`Pt`, `Acct`, `Mbr`), over two or three lines, and with two things in one head (`DL #/State`). Numbers that every office forms in its own way (accounts, records, licences, plates, serial numbers) are found only by their label.
   The formats of the driver's licences of each state are not checked.
 - Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
-- Dates count when a label says whose they are (birth, admission, discharge, death, service and the like); with `hipaa` every other full date is listed as `low`. Ages count from 90.
+- *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
+- Dates count when a label says whose they are (birth, admission, discharge, death, service and the like), and all full dates on a page that has a number, a birth date or the like of a person; with `hipaa`
+  every other full date is listed as `low`. Ages count from 90.
+- What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
+  `"repeats": true`.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
-`Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address, and words like the e-mail
-address beside them. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
-A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, and a first name alone are `low`. **A name that stands only in a sentence is not
-found**: give the names you know with `--text-file`. All names are proposals.
+`Dear Mr.`, the lines under a letter, `/s/`, the parties at the head of a case, an author in the metadata, the line over a postal address or a telephone number, and words like the e-mail
+address beside them; and from lines and columns that hold nothing but names, which lists of names help to tell: first names of the US census of 1990 and of children born in New York City since 2011, and the 20,000 most usual surnames of the census of 2010. From there it is followed through the whole file: in full either way round, with initials, in capitals, cut at the end of a line, and the surname alone.
+A surname that is also a word (`Brown`, `May`), a surname that only a doubtful place gave, a first name alone, and a name whose words the file also writes in small letters are `low`.
+
+**A name in a sentence is found only when lists of names know it**: a first name and a surname that are no other words, with nothing beside them that makes a street, a firm or a place of them; on a page about
+a person one of the two is enough. `my neighbour Hiroshi, who called` and names that the lists do not have are missed. Whoever knows the names, a person or an agent that has read the file, gives
+them, one on each line, and they are found everywhere, in all the forms above:
+
+```sh
+pdfblood text letter.pdf                                   # read it, and note who is named
+pdfblood pii letter.pdf --text-file names.txt              # or: ... | pdfblood pii letter.pdf --text-file -
+```
+
+A name is that of a minor where the file says so (`minor child:`, `Jane Roe, a minor`), under the head of a list of pupils or children, and beside an age, a grade or a birth date of less than 18 years ago. All names are proposals.
 
 **Where it looks**: the pages, with text that is invisible, outside the page or on layers that are off; values and defaults of form fields; notes, bookmarks, the information
-dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, pictures and
-attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
+dictionary and XMP; alternate text and ActualText; links and scripts; attached files that are text; and every other string that the catalog leads to. Scans, all pictures in which a word has room
+(24 by 6 points) and attached files of other kinds are listed as `unread`: their text cannot be read here, and a person has to look.
 
 **Profiles**, after the official texts as read on 28 December 2026:
 
@@ -474,8 +488,7 @@ attached files of other kinds are listed as `unread`: their text cannot be read 
   can tell an age over 89. The rule lets states and some three-digit ZIP codes stay; here the whole address is listed. Fingerprints, voices and photographs of faces are not recognised: pictures are listed as `unread`.
   The rule also asks that nobody knows of another way to tell who is meant (164.514(b)(2)(ii)); no program can say that.
 - `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, of which the last four digits stay;
-  birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. A minor is known only where the file says so
-  (`minor child:`, `Jane Roe, a minor`). The exemptions of 5.2(b) and what a court orders are not known to the program.
+  birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
 **`--json`** gives one object, `{"profile", "sha256", "values", "findings", "unread", "less_sure"}`; with several files one line for each, with `file`.
@@ -493,14 +506,25 @@ attached files of other kinds are listed as `unread`: their text cannot be read 
 | `object`, `path`, `remove` | elsewhere: the object, the keys down to the text (none for the data of a stream), and which of its characters have to go, from and to. `/Contents/ActualText/2` of a page is the third string in its marked content |
 | `keeps` | what the profile lets stand, such as the last four digits |
 | `same_as` | the find whose name this repeats |
+| `repeats` | nothing at this place speaks for it but that the same was found elsewhere |
 | `unseen` | nobody sees it on the page |
 
 The same value is listed once for each place, so a form field is there twice: as text of the field and on the page. `--jsonl` prints one record per page, with `findings`
 and `unread` in `result`, and one with `"page": null` for the rest of the file. The exit status does not depend on whether something was found.
 
-**How well it works.** On 200 made documents with 8,760 invented values in tables, forms, sentences and boxes, whose random part was not looked at before, 99.3 % were found under their type: those with a check digit
-at 98.6 % or more, names after a label at 95.3 %, the others at 97 % or more. The labels and layouts were made by the author of the rules, so other documents will do worse. In 4,756 pages of public documents one number with a check digit was
-false, and about one name in 80 pages (counted by eye). `tools/pii_make.py` makes such documents and counts.
+**How well it works.** Counted on 221 made documents of 55 kinds (claim forms, rolls, statements, court and travel papers) with 20,170 invented values. They were drawn with other programs than ours from public forms, and nobody
+who wrote the rules has seen them; only their totals were looked at while the rules were made. Found whole and under their type:
+
+| | |
+|---|---|
+| SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
+| routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
+| dates 95 %, licences 95 %, names 94 %, devices 94 %, VIN 93 %, addresses 92 %, e-mail 90 %, birth dates 88 % (the rest of them as another date) | |
+| ages over 89: 75 %, visa numbers 75 %, passport numbers 65 %, numbers of health plans 50 %, minors 42 % (half of the others as a name), driver's licences 20 % | weak: whether they are found depends on the paper |
+| all | 90 % |
+
+Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers: look at the pages yourself. In 4,756 pages of public documents no number with
+a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
 

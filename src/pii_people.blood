@@ -8,17 +8,17 @@ const COLUMN_CELLS: u64 = 3
 
 /// Words that begin the names of places.
 /// Words that end them.
-const WATER_WORDS: [str; 22] = ["inlet", "beach", "river", "sound", "bay", "island", "islands", "harbor", "creek", "springs", "valley", "hills", "lake", "peninsula", "gulf", "pass", "canyon", "mountain", "mountains", "airport", "hurricane", "storm"]
-const PLACE_WORDS: [str; 16] = ["san", "santa", "saint", "st", "sainte", "nova", "fort", "mount", "port", "lake", "los", "las", "rio", "puerto", "cape", "isle"]
+const WATER_WORDS: str = "inlet beach river sound bay island islands harbor creek springs valley hills lake peninsula gulf pass canyon mountain mountains airport hurricane storm"
+const PLACE_WORDS: str = "san santa saint st sainte nova fort mount port lake los las rio puerto cape isle"
 
 /// Whether a word is a first name and hardly anything else: 2; one that is also a word, a month or a place: 1; none: 0.
 pub fn PiiLexicon.first_name(x: PiiLexicon, h: u64) -> u8 {
-    if !x.given.contains(h) { 0 } else if x.is_word(h) { 1 } else { 2 }
+    if !is_given(h) { 0 } else if x.is_word(h) { 1 } else { 2 }
 }
 
 /// Whether a word of a name is one of the language, a month, a place or a kind of street as well.
 pub fn PiiLexicon.is_word(x: PiiLexicon, h: u64) -> bool {
-    x.no_name.contains(h) || x.common.contains(h) || x.months.contains(h) || x.states.contains(h) || x.streets.contains(h)
+    x.has(T_NO_NAME, h) || x.has(T_COMMON, h) || x.has(T_MONTH, h) || x.has(T_STATE, h) || x.has(T_STREET, h)
 }
 
 /// What speaks for the words `k` to `last` being a person, less what speaks against it. A first name and a surname of the census
@@ -28,9 +28,9 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
     let first = false
     let words: u64 = 0
     for j in k..last + 1 {
-        let w = s.tokens[j]
+        let w = s.tok(j)
         let long = w.to - w.from
-        if x.endings.contains(w.hash) && j > k {
+        if x.has(T_ENDING, w.hash) && j > k {
             sum += 1
             continue
         }
@@ -39,7 +39,7 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
             sum += if words > 0 { 1 } else { 0 }
             continue
         }
-        if x.particles.contains(w.hash) {
+        if x.has(T_PARTICLE, w.hash) {
             continue
         }
         words += 1
@@ -59,11 +59,11 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
         } else if name == 1 && !first {
             first = true
             sum += 1
-        } else if x.surnames.contains(w.hash) {
+        } else if is_surname(w.hash) {
             sum += if x.is_word(w.hash) { 1 } else { 2 }
         } else if name == 2 {
             sum += 1
-        } else if x.no_name.contains(w.hash) || x.states.contains(w.hash) || is_one_of(w.hash, FIRM_WORDS) {
+        } else if x.has(T_NO_NAME, w.hash) || x.has(T_STATE, w.hash) || is_one_of(w.hash, FIRM_WORDS) {
             sum -= 3
         }
     }
@@ -74,12 +74,12 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
 pub fn PiiSheet.pass_number(s: PiiSheet, k: u64, end: u64) -> u64 {
     let k = k
     for _ in 0u64..3 {
-        if k + 1 >= s.tokens.len() || s.tokens[k + 1].from.to_u64() >= end {
+        if k + 1 >= s.tokens.len() || s.tok(k + 1).from.to_u64() >= end {
             break
         }
-        let w = s.tokens[k]
+        let w = s.tok(k)
         let sign = s.t.byte_at(w.to.to_u64())
-        let next = s.tokens[k + 1]
+        let next = s.tok(k + 1)
         let number = w.form & TOKEN_LETTERS == 0 && w.form & TOKEN_DIGITS != 0 && w.to - w.from <= 4 && (sign == '.' || sign == ')' || sign == ' ' && next.form & TOKEN_CAPITAL != 0)
         let lead = w.form & TOKEN_LETTERS != 0 && w.form & TOKEN_CAPITAL != 0 && next.form & TOKEN_CAPITAL != 0 && next.from - w.to <= 2 && is_one_of(w.hash, LEAD_WORDS)
         if !number && !lead {
@@ -108,36 +108,36 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             let k = s.token_at(i)
             let own = prose
             prose = to - i >= PROSE_LETTERS.to_u64()
-            if k < s.tokens.len() && s.tokens[k].from.to_u64() < to {
+            if k < s.tokens.len() && s.tok(k).from.to_u64() < to {
                 let begin = k
                 k = s.pass_number(k, to)
                 // "Name Brooklyn Barrow" in a box
-                let led = k > begin && is_one_of(s.tokens[k - 1].hash, ["name", "patient", "insured"])
-                while k + 1 < s.tokens.len() && x.titles.contains(s.tokens[k].hash) && s.tokens[k].to.to_u64() < to {
+                let led = k > begin && is_one_of(s.tok(k - 1).hash, "name patient insured")
+                while k + 1 < s.tokens.len() && x.has(T_TITLE, s.tok(k).hash) && s.tok(k).to.to_u64() < to {
                     k += 1
                 }
-                if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
-                    let stop = s.tokens[last].to.to_u64()
+                if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
+                    let stop = s.tok(last).to.to_u64()
                     let rest = s.t.first_letter(stop, to)
                     let after = s.t.byte_at(stop)
                     let next = if after == ' ' || after == '.' { s.t.byte_at(stop + 1) } else { after }
-                    let tail = last + 1 < s.tokens.len() && is_one_of(s.tokens[last + 1].hash, TAIL_WORDS)
+                    let tail = last + 1 < s.tokens.len() && is_one_of(s.tok(last + 1).hash, TAIL_WORDS)
                     let alone = rest is .None || tail || next == ',' || next == '(' || next == '-' || next == '&' || next == '|' || next == ';' || next == '/' || next == OTHER_SIGN
-                    if stop <= to && alone && (s.person(x, k, last) >= (if own { 5 } else { 3 }) && s.holds_first_name(x, k, last) || led && rest is .None && last > k && !s.holds_word(x, k, last)) {
-                        hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
+                    if stop <= to && alone && (s.person(x, k, last) >= (if own { 5 } else { 3 }) && s.holds_first_name(x, k, last) || (led || s.personal && s.holds_surname(k, last)) && rest is .None && last > k && !s.holds_word(x, k, last)) {
+                        add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
                         listed += if s.turns(k, last) { 1 } else { 0 }
                         s.partner(x, last, to, mut hits)
-                    } else if stop <= to && rest is .None && s.turns(k, last) && s.person(x, k, last) >= 0 && !x.is_word(s.tokens[last].hash) {
-                        others.push(PiiHit { from: s.tokens[k].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+                    } else if stop <= to && rest is .None && s.turns(k, last) && s.person(x, k, last) >= 0 && !x.is_word(s.tok(last).hash) {
+                        add_to(mut others, PiiHit { from: s.tok(k).from, to: s.tok(last).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
                     }
                 }
             }
             i = to + 1
         }
     }
-    if listed >= 2 * COLUMN_CELLS && listed * 3 >= others.len() {
+    if listed >= 2 * COLUMN_CELLS && listed * 3 >= others.len() || s.personal && listed >= 1 && listed + others.len() >= COLUMN_CELLS {
         for h in others {
-            hits.push(h)
+            add_hit(mut hits, h)
         }
     }
 }
@@ -145,15 +145,15 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
 /// "ROE JANE & JOHN": the first name of a second person on the line.
 pub fn PiiSheet.partner(s: PiiSheet, x: PiiLexicon, last: u64, end: u64, mut hits: Vec<PiiHit>) {
     let k = last + 1
-    if k < s.tokens.len() && s.tokens[k].hash == word_hash("and") {
+    if k < s.tokens.len() && s.tok(k).hash == word_hash("and") {
         k += 1
-    } else if s.t.byte_at(s.tokens[last].to.to_u64() + 1) != '&' {
+    } else if s.t.byte_at(s.tok(last).to.to_u64() + 1) != '&' {
         return
     }
-    if k < s.tokens.len() && s.tokens[k].to.to_u64() <= end && s.tokens[k].form & TOKEN_CAPITAL != 0 && s.tokens[k].from - s.tokens[last].to <= 5 {
+    if k < s.tokens.len() && s.tok(k).to.to_u64() <= end && s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(k).from - s.tok(last).to <= 5 {
         let to = if s.name(x, k, NameForm { strict: true, single: true, comma: false }) is .Some(j) { j } else { return }
-        if s.tokens[to].to.to_u64() <= end {
-            hits.push(PiiHit { from: s.tokens[k].from, to: s.tokens[to].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
+        if s.tok(to).to.to_u64() <= end {
+            add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(to).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_KNOWN, phrase: NO_PHRASE })
         }
     }
 }
@@ -161,20 +161,61 @@ pub fn PiiSheet.partner(s: PiiSheet, x: PiiLexicon, last: u64, end: u64, mut hit
 /// Whether the surname comes first, with a comma after it.
 priv fn PiiSheet.turns(s: PiiSheet, k: u64, last: u64) -> bool {
     for j in k..last {
-        if s.t.norm[s.tokens[j].to.to_u64()] == ',' {
+        if s.t.norm[s.tok(j).to.to_u64()] == ',' {
             return true
         }
     }
     false
 }
 
+/// "Hiroshi Underhill": a surname that the census knows, beside a word that it does not.
+priv fn PiiSheet.holds_surname(s: PiiSheet, k: u64, last: u64) -> bool {
+    is_surname(s.tok(last).hash) || s.t.byte_at(s.tok(k).to.to_u64()) == ',' && is_surname(s.tok(k).hash)
+}
+
 priv fn PiiSheet.holds_first_name(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> bool {
     for j in k..last + 1 {
-        if x.first_name(s.tokens[j].hash) == 2 {
+        if x.first_name(s.tok(j).hash) == 2 {
             return true
         }
     }
     false
+}
+
+/// Whether words in a sentence are a first name and a surname that the censuses know and that mean nothing else, and what stands
+/// beside them makes no street, firm or place of them.
+priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> bool {
+    let end = last
+    while end > first && x.has(T_ENDING, s.tok(end).hash) {
+        end -= 1
+    }
+    let long = s.tok(end).to - s.tok(end).from
+    // on a page about a person the first name is enough, where the other word is none of the language
+    if end == first || !is_surname(s.tok(end).hash) && !(s.personal && long > 3) || x.is_word(s.tok(end).hash) || long < 3 {
+        return false
+    }
+    for j in first..end + 1 {
+        if is_one_of(s.tok(j).hash, PLACE_WORDS) || is_one_of(s.tok(j).hash, WATER_WORDS) {
+            return false
+        }
+    }
+    // "Martin Luther King Boulevard", "the Jane Roe Foundation"
+    if last + 1 < s.tokens.len() && s.gap(last) <= 1 && s.t.byte_at(s.tok(last).to.to_u64()) == ' ' && s.tok(last + 1).form & TOKEN_CAPITAL != 0 && !s.begins_label(last + 1) {
+        // in a line of capitals that says nothing, if the word is one of the language and none for a street or a firm
+        let next = s.tok(last + 1)
+        let plain = next.form & TOKEN_ALL_CAPITALS != 0 && s.tok(end).form & TOKEN_ALL_CAPITALS != 0 && (x.has(T_NO_NAME, next.hash) || next.form & TOKEN_DIGITS != 0) && !x.has(T_STREET, next.hash) && !is_one_of(next.hash, FIRM_WORDS)
+        if !plain {
+            return false
+        }
+    }
+    if first > 0 && s.gap(first - 1) == 0 && s.t.byte_at(s.tok(first - 1).to.to_u64()) == ' ' {
+        let p = s.tok(first - 1)
+        // the number of a house, or one more word of a longer title
+        if p.form & TOKEN_DIGITS != 0 && p.form & TOKEN_LETTERS == 0 || p.form & TOKEN_CAPITAL != 0 && p.to - p.from > 3 && !x.has(T_TITLE, p.hash) && !x.is_word(p.hash) {
+            return false
+        }
+    }
+    true
 }
 
 /// Names in sentences: a first name of the census and a capitalised word after it. A guess, as it can be a street or a ship.
@@ -183,12 +224,12 @@ pub fn PiiSheet.names_in_prose(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>
     while k < s.own {
         let first = k
         k += 1
-        if s.tokens[first].form & TOKEN_CAPITAL == 0 || x.first_name(s.tokens[first].hash) != 2 {
+        if s.tok(first).form & TOKEN_CAPITAL == 0 || x.first_name(s.tok(first).hash) != 2 {
             continue
         }
         if s.name(x, first, NameForm { strict: true, single: false, comma: false }) is .Some(last) {
             if s.person(x, first, last) >= 3 {
-                hits.push(PiiHit { from: s.tokens[first].from, to: s.tokens[last].to, kind: PII_NAME, sure: SURE_LOW, how: HOW_KNOWN, phrase: NO_PHRASE })
+                add_hit(mut hits, PiiHit { from: s.tok(first).from, to: s.tok(last).to, kind: PII_NAME, sure: if s.is_full_name(x, first, last) { SURE_MEDIUM } else { SURE_LOW }, how: HOW_KNOWN, phrase: NO_PHRASE })
             }
             k = last + 1
         }
@@ -208,11 +249,11 @@ pub fn PiiSheet.read_columns(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         let at = c
         loop (n: u64 = 0) {
             seen[at] = true
-            let cell = s.t.cells[at]
-            column.push(at.to_u32())
+            let cell = s.cell(at)
+            add_to(mut column, at.to_u32())
             let under = s.cell_under(cell.way, cell.v1 - 0.3 * cell.height, cell.u0, cell.u1, 60.0)
             let .Some(next) = under else { break }
-            let o = s.t.cells[next]
+            let o = s.cell(next)
             let level = std.f32.abs(o.u0 - cell.u0) < 0.8 * cell.height || std.f32.abs(o.u1 - cell.u1) < 0.8 * cell.height || std.f32.abs(o.u0 + o.u1 - cell.u0 - cell.u1) < 1.6 * cell.height
             if seen[next] || !level || o.to - o.from > 80 || n > 5000 {
                 break
@@ -225,7 +266,7 @@ pub fn PiiSheet.read_columns(mut s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHi
         }
         // the entries of a list are the lines of one cell
         for i in column {
-            s.judge_list(x, s.t.cells[i.to_u64()], mut hits)
+            s.judge_list(x, s.cell(i.to_u64()), mut hits)
         }
     }
 }
@@ -236,7 +277,7 @@ pub fn PiiText.only_figures(t: PiiText, c: PiiCell) -> Vec<u8> {
     for i in c.from.to_u64()..c.to.to_u64() {
         let b = t.norm[i]
         if is_digit(b) {
-            out.push(b - '0')
+            add_to(mut out, b - '0')
         } else if b != ' ' && b != '-' && b != '\n' {
             return []
         }
@@ -249,35 +290,49 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
     let ten: Vec<(u32, bool)> = []
     let named: Vec<(u64, u64)> = []
     let known: u64 = 0
+    // cells of one word, those that are first names, and how many of these mean nothing else
+    let words: u64 = 0
+    let singles: Vec<u64> = []
+    let plain: u64 = 0
     // "Jane Roe, Akron" in half of the cells says what the comma is for in all of them
     let towns: u64 = 0
     for i in column {
-        let c = s.t.cells[i.to_u64()]
+        let c = s.cell(i.to_u64())
         let k = s.pass_number(s.token_at(c.from.to_u64()), c.to.to_u64())
-        if k < s.tokens.len() && x.first_name(s.tokens[k].hash) == 2 && s.name(x, k, NameForm { strict: false, single: false, comma: false }) is .Some(last) {
-            towns += if s.t.byte_at(s.tokens[last].to.to_u64()) == ',' && s.tokens[last].to < c.to { 1 } else { 0 }
+        if k < s.tokens.len() && x.first_name(s.tok(k).hash) == 2 && s.name(x, k, NameForm { strict: false, single: false, comma: false }) is .Some(last) {
+            towns += if s.t.byte_at(s.tok(last).to.to_u64()) == ',' && s.tok(last).to < c.to { 1 } else { 0 }
         }
     }
     let form = NameForm { strict: false, single: false, comma: towns * 3 < column.len() }
     for i in column {
-        let c = s.t.cells[i.to_u64()]
+        let c = s.cell(i.to_u64())
         let d = s.t.only_figures(c)
         if d.len() == 9 {
-            nine.push((i, is_routing(d.view_of())))
+            add_to(mut nine, (i, is_routing(d.view_of())))
         } else if d.len() == 10 {
-            ten.push((i, is_npi(d.view_of())))
+            add_to(mut ten, (i, is_npi(d.view_of())))
         } else if d.len() == 0 {
             let end = c.to.to_u64()
             let k = s.token_at(c.from.to_u64())
-            if k >= s.tokens.len() || s.tokens[k].from.to_u64() >= end {
+            if k >= s.tokens.len() || s.tok(k).from.to_u64() >= end {
                 continue
             }
             k = s.pass_number(k, end)
-            if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, form) is .Some(last) {
-                let stop = s.tokens[last].to.to_u64()
+            // one word, a first name
+            let only = k + 1 >= s.tokens.len() || s.tok(k + 1).from.to_u64() >= end || s.tok(k + 1).to - s.tok(k + 1).from == 1 && (k + 2 >= s.tokens.len() || s.tok(k + 2).from.to_u64() >= end)
+            if only && s.tok(k).form & TOKEN_CAPITAL != 0 && s.tok(k).form & TOKEN_DIGITS == 0 {
+                words += 1
+                let sort = x.first_name(s.tok(k).hash)
+                if sort > 0 {
+                    add_to(mut singles, k)
+                    plain += if sort == 2 { 1 } else { 0 }
+                }
+            }
+            if s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, form) is .Some(last) {
+                let stop = s.tok(last).to.to_u64()
                 let rest = s.t.first_letter(stop, end) is .Some(p) && s.t.byte_at(stop) != ',' && s.t.byte_at(stop) != ' '
                 if stop <= end && !rest && s.person(x, k, last) >= 0 {
-                    named.push((k, last))
+                    add_to(mut named, (k, last))
                     known += if s.person(x, k, last) >= 3 { 1 } else { 0 }
                 }
             }
@@ -290,17 +345,23 @@ priv fn PiiSheet.judge_column(s: PiiSheet, x: PiiLexicon, column: Vec<u32>, mut 
         }
         if right >= COLUMN_CELLS && right * 10 >= list.0.len() * 8 {
             for one in list.0 {
-                let c = s.t.cells[one.0.to_u64()]
+                let c = s.cell(one.0.to_u64())
                 if s.t.first_letter(c.from.to_u64(), c.to.to_u64()) is .Some(from) {
-                    hits.push(PiiHit { from: from.to_u32(), to: c.to, kind: list.1, sure: if one.1 { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_COLUMN | (if one.1 { HOW_CHECK } else { HOW_WRONG }), phrase: NO_PHRASE })
+                    add_hit(mut hits, PiiHit { from: from.to_u32(), to: c.to, kind: list.1, sure: if one.1 { SURE_HIGH } else { SURE_MEDIUM }, how: HOW_COLUMN | (if one.1 { HOW_CHECK } else { HOW_WRONG }), phrase: NO_PHRASE })
                 }
             }
+        }
+    }
+    // a column of first names, such as those of children or of people whose surnames stand beside them
+    if singles.len() > COLUMN_CELLS && singles.len() * 10 >= words * 7 && words * 10 >= column.len() * 6 && plain * 10 >= singles.len() * 7 {
+        for k in singles {
+            add_hit(mut hits, PiiHit { from: s.tok(k).from, to: s.tok(k).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
         }
     }
     // a column of names: most cells are such words, and enough of them known ones
     if named.len() >= COLUMN_CELLS && named.len() * 10 >= column.len() * 6 && known * 10 >= named.len() * 4 {
         for n in named {
-            hits.push(PiiHit { from: s.tokens[n.0].from, to: s.tokens[n.1].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+            add_hit(mut hits, PiiHit { from: s.tok(n.0).from, to: s.tok(n.1).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
         }
     }
 }
@@ -317,11 +378,11 @@ priv fn PiiSheet.judge_list(s: PiiSheet, x: PiiLexicon, c: PiiCell, mut hits: Ve
         if to > i {
             lines += 1
             let k = s.pass_number(s.token_at(i), to)
-            if k < s.tokens.len() && s.tokens[k].from.to_u64() < to && s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
-                let stop = s.tokens[last].to.to_u64()
+            if k < s.tokens.len() && s.tok(k).from.to_u64() < to && s.tok(k).form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
+                let stop = s.tok(last).to.to_u64()
                 let sum = s.person(x, k, last)
                 if stop <= to && sum >= 0 && (s.t.first_letter(stop, to) is .None || s.t.byte_at(stop) == ',' || s.t.byte_at(stop) == ' ' && !is_letter_or_digit(s.t.byte_at(stop + 1))) {
-                    named.push((k, last))
+                    add_to(mut named, (k, last))
                     known += if sum >= 3 { 1 } else { 0 }
                 }
             }
@@ -330,32 +391,15 @@ priv fn PiiSheet.judge_list(s: PiiSheet, x: PiiLexicon, c: PiiCell, mut hits: Ve
     }
     if named.len() >= COLUMN_CELLS && named.len() * 10 >= lines * 8 && known * 10 >= named.len() * 4 {
         for n in named {
-            hits.push(PiiHit { from: s.tokens[n.0].from, to: s.tokens[n.1].to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
+            add_hit(mut hits, PiiHit { from: s.tok(n.0).from, to: s.tok(n.1).to, kind: PII_NAME, sure: SURE_MEDIUM, how: HOW_COLUMN, phrase: NO_PHRASE })
         }
     }
 }
 
-const BANK_WORDS: [str; 14] = ["routing", "aba", "bank", "ach", "deposit", "deposits", "checking", "savings", "transit", "wire", "rdfi", "odfi", "dfi", "banking"]
-const HEALTH_WORDS: [str; 14] = ["npi", "provider", "providers", "physician", "physicians", "medicare", "medicaid", "patient", "taxonomy", "clinic", "hospital", "prescriber", "rendering", "dentist"]
+const BANK_WORDS: str = "routing aba bank ach deposit deposits checking savings transit wire rdfi odfi dfi banking"
+const HEALTH_WORDS: str = "npi provider providers physician physicians medicare medicaid patient taxonomy clinic hospital prescriber rendering dentist"
 
 /// Whether a page speaks of banks, and whether it speaks of doctors: a number by itself whose check digit is right counts there.
 pub fn subjects_of(tokens: Vec<PiiToken>) -> (bool, bool) {
-    let bank: [u64; 14] = [0u64; 14]
-    let health: [u64; 14] = [0u64; 14]
-    for i in 0u64..14 {
-        bank[i] = word_hash(BANK_WORDS[i])
-        health[i] = word_hash(HEALTH_WORDS[i])
-    }
-    let out = (false, false)
-    for w in tokens {
-        for i in 0u64..14 {
-            if w.hash == bank[i] {
-                out.0 = true
-            }
-            if w.hash == health[i] {
-                out.1 = true
-            }
-        }
-    }
-    out
+    (says_one_of(tokens, BANK_WORDS), says_one_of(tokens, HEALTH_WORDS))
 }
