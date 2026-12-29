@@ -46,6 +46,8 @@ priv struct LookFace {
     compact_names: Option<pdfblood.fonts.CffNames> = Option.None
     /// Drawn glyphs that draw nothing, by their code.
     hollow: Vec<bool> = []
+    /// How many of its codes are said to be the hyphen at the end of a line.
+    soft: u32 = 0
 }
 
 pub struct GlyphLooks {
@@ -357,6 +359,22 @@ priv fn LookFace.outline(l: LookFace, glyph: u32) -> Option<bool> {
     .Some(t.len > 10 && pdfblood.fonts.i16_at(d, t.at + 6) > pdfblood.fonts.i16_at(d, t.at + 2) && pdfblood.fonts.i16_at(d, t.at + 8) > pdfblood.fonts.i16_at(d, t.at + 4))
 }
 
+/// Codes of one font that can be a hyphen at the end of a line: upright, slanted, and one more.
+const MOST_SOFT: u32 = 3
+
+/// Whether all codes have one shape, as in the font that programs use for the text under a scan: the shape says nothing, and what a code stands for all.
+priv fn LookFace.has_one_shape(l: LookFace) -> bool {
+    if l.table.len() < 256 {
+        return false
+    }
+    for k in 33u64..128 {
+        if l.table[2 * k] != l.table[64] || l.table[2 * k + 1] != l.table[65] {
+            return false
+        }
+    }
+    true
+}
+
 /// Whether a text is none: blanks, controls, private signs, the sign for what is unknown, or nothing at all.
 priv fn no_text(text: str) -> bool {
     for c in text.chars() {
@@ -430,7 +448,13 @@ pub fn GlyphLooks.of(mut l: GlyphLooks, mut doc: Document, f: Font, cid: u32, te
         }
         // `(cid:12)` is what a character is called that its font does not name
         let nameless = text.len() > 6 && text[0] == '(' && text[1] == 'c' && text[4] == ':'
-        if !any && (nameless && (draws ?? true) || no_text(words) && (draws ?? false)) {
+        // the hyphen at the end of a line is known as what it is, unless a font calls all kinds of signs so
+        let soft = words == "\u{ad}"
+        if soft {
+            l.list[face.to_u64()].soft += 1
+            soft = l.list[face.to_u64()].soft <= MOST_SOFT
+        }
+        if !any && !soft && (nameless && (draws ?? true) || no_text(words) && (draws ?? false) && !l.list[face.to_u64()].has_one_shape()) {
             out.unnamed = true
             for c in words.chars() {
                 let v: u32 = c
