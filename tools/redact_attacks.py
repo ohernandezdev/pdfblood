@@ -291,7 +291,7 @@ LAYOUTS = {
     "a wave under it": lambda v: put(72, 700, f"Seen {v} today") + wave(72 + helvetica("Seen ", 12), 72 + helvetica(f"Seen {v}", 12)),
     "a clipped wave under it": lambda v: put(72, 700, f"Seen {v} today") + f"q {72 + helvetica('Seen ', 12):.3f} 694 {helvetica(v, 12):.3f} 6 re W n " + wave(72, 90 + helvetica(f"Seen {v}", 12)) + "Q\n",
     "a table without rules": lambda v: "".join(put(x, y, t, 10) for y, row in ((700, ("Client", "Town")), (684, (v, "Dayton")), (668, ("Al Ng", "Tacoma")), (652, ("Jo Poe", "Bend"))) for x, t in zip((60, 60 + max(helvetica(v, 10), 32) + 12), row)),
-    "a tiny picture behind it": lambda v: put(72, 700, f"Seen {v} ok") + f"q 1 0 0 1 {72 + helvetica(f'Seen {v} ', 12) - 1:.3f} 701 cm /Im Do Q\n",
+    "a tiny picture behind it": lambda v: put(72, 700, f"Seen {v} ok") + (lambda x: f"q {x:.3f} 701 1 1 re W n q 1 0 0 1 {x:.3f} 701 cm /Im Do Q Q\n")(72 + helvetica(f"Seen {v} ", 12) - 1),
     "a name fitted to a width": lambda v: (lambda z: put(72, 700, v, round(z, 4)) + put(72, 600, "Guest of the day"))(200 / helvetica(v, 1)),
     "one row of a table with rules": lambda v: (lambda a, b, c: put(76, 700, v) + put(b + 4, 700, "Dayton") + "".join(f"{x:.3f} 694 m {x:.3f} 716 l S\n" for x in (a, b, c)) + "".join(f"{a} {y} m {c:.3f} {y} l S\n" for y in (694, 716)))(72, 80 + helvetica(v, 12), 130 + helvetica(v, 12)),
     "a line through it": lambda v: put(72, 700, f"Seen {v} today") + f"{72 + helvetica('Seen ', 12):.3f} 703.5 {helvetica(v, 12):.3f} .7 re f\n",
