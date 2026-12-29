@@ -162,8 +162,8 @@ priv fn ByteSearch.finds(s: ByteSearch, d: [u8], syntax: bool, drawn: bool, raw:
     false
 }
 
-@inline(never)
 /// Whether each letter is the next after the one before it; they stand at `from` and every `step` bytes behind.
+@inline(never)
 priv fn counts_up(d: [u8], from: u64, step: u64) -> bool {
     let i = from + step
     while i < d.len() {
@@ -763,13 +763,13 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
                 marks.push(m.box)
             }
         }
-        orders.part_at(page, marks)
-        let said = for v in texts.whole.on_page(page, orders) {
-            if v != 0 {
-                break true
-            }
-        } else {
-            false
+        orders.part_at(page, marks.clone())
+        let said = false
+        for v in texts.whole.on_page(page, orders) {
+            said = said || v != 0
+        }
+        if marks.len() > 0 {
+            said = said || texts.whole.is_among_marks(page, orders)
         }
         if said {
             out.found.push("page ${i + 1}")
@@ -836,10 +836,83 @@ pub fn prove(mut data: Vec<u8>, texts: ProofTexts, pages: u64, bare: Vec<PageAre
     out
 }
 
+/// The content of a page without the strings that it shows. Those are read with the page, where a word can stand in pieces:
+/// "(Rose) Tj" with "(nberg) Tj" behind it says no Rose. All others stay, as those of marked content do.
+@inline(never)
+priv fn without_shown(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // the strings since the last operator, as places in `out`
+    let strings: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        let start = i
+        if c == '(' {
+            let deep: u64 = 0
+            while i < d.len() {
+                if d[i] == '\\' {
+                    i += 1
+                } else if d[i] == '(' {
+                    deep += 1
+                } else if d[i] == ')' {
+                    deep -= 1
+                    if deep == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            i = std.num.min(i + 1, d.len())
+            strings.push((out.len(), out.len() + i - start))
+        } else if c == '<' && i + 1 < d.len() && d[i + 1] != '<' {
+            while i < d.len() && d[i] != '>' {
+                i += 1
+            }
+            i = std.num.min(i + 1, d.len())
+            strings.push((out.len(), out.len() + i - start))
+        } else if c == '<' {
+            i += 2
+        } else if c == '%' {
+            while i < d.len() && d[i] != '\n' && d[i] != '\r' {
+                i += 1
+            }
+        } else if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '\'' || c == '"' {
+            while i < d.len() && (d[i] >= 'A' && d[i] <= 'Z' || d[i] >= 'a' && d[i] <= 'z' || d[i] == '\'' || d[i] == '"' || d[i] == '*') {
+                i += 1
+            }
+            let word = d[start..i]
+            if word.len() == 2 && word[0] == 'T' && (word[1] == 'j' || word[1] == 'J') || word.len() == 1 && (c == '\'' || c == '"') {
+                for place in strings {
+                    let (from, to) = place
+                    for k in from..to {
+                        out[k] = ' '
+                    }
+                }
+            } else if word.len() == 2 && word[0] == 'I' && word[1] == 'D' {
+                // the data of a picture, up to its end
+                while i < d.len() && !(d[i - 1] <= ' ' && d[i] == 'E' && i + 1 < d.len() && d[i + 1] == 'I' && (i + 2 == d.len() || d[i + 2] <= ' ')) {
+                    i += 1
+                }
+            }
+            strings.clear()
+        } else if c == '/' {
+            i += 1
+            while i < d.len() && d[i] > ' ' && !(d[i] == '/' || d[i] == '(' || d[i] == '<' || d[i] == '>' || d[i] == '[' || d[i] == ']' || d[i] == '%') {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+        out.push_bytes(d[start..std.num.min(i, d.len())])
+    }
+    out
+}
+
 /// Searches one stream: what in it says something that was removed.
 @inline(never)
 priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: FontStore, h: u32, d: [u8], read_there: bool) -> Option<str> {
-    if !is_written(d) {
+    // the strings of a page can have any bytes in them
+    if !read_there && !is_written(d) {
         let font = is_font_data(d)
         return if (if font { t.uncounted.finds(d, false, false, true) } else { t.bytes.finds(d, false, false, true) }) || !font && t.read_runs(d) || font && t.uncounted.patterns.len() > 0 && t.read_runs(d) { .Some("a stream of the file") } else { .None }
     }
@@ -847,7 +920,7 @@ priv fn ProofTexts.reads_stream(t: ProofTexts, mut doc: Document, mut store: Fon
     if said.len() > 0 {
         return .Some(said)
     }
-    if t.bytes.finds(d, true, true, false) {
+    if t.bytes.finds(d, true, true, false) && (!read_there || t.bytes.finds(without_shown(d).view_of(), true, true, false)) {
         return .Some("a stream of the file")
     }
     // content that brings its own fonts is read by itself, wherever it is used

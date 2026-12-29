@@ -361,6 +361,39 @@ pub fn PageOrders.part_at(mut o: PageOrders, page: PageContent, marks: Vec<Box4>
     }
 }
 
+/// Whether a wanted text is still there with marks between its letters. Whole words that come to stand on both sides of a
+/// mark say nothing, but letters one by one are what is left of a text that was not removed whole.
+@inline(never)
+pub fn Wanted.is_among_marks(w: Wanted, page: PageContent, orders: PageOrders) -> bool {
+    let found = false
+    for order in orders.lists {
+        // bold letters can be the same one drawn some times
+        let copies: Vec<(u32, u32)> = []
+        let list: Vec<u32> = []
+        // how many marks stand before each
+        let marks: Vec<u32> = []
+        let n: u32 = 0
+        for i in without_copies(page, order, mut copies) {
+            if i == MARK_PIECE {
+                n += 1
+            } else {
+                list.push(i)
+                marks.push(n)
+            }
+        }
+        if n == 0 {
+            continue
+        }
+        let l = Letters {}
+        order_letters(page, list, mut l)
+        w.each(l) { from, to, _text =>
+            let between = (marks[l.owners[to - 1].to_u64()] - marks[l.owners[from].to_u64()]).to_u64()
+            found = found || between >= 3 || between + 1 >= to - from
+        }
+    }
+    found
+}
+
 /// Whether the way from one character to the next, along a line or straight down, leads through a box.
 @inline(never)
 priv fn is_between(a: Char, b: Char, marks: Vec<Box4>) -> bool {
@@ -710,6 +743,34 @@ pub fn order_letters(page: PageContent, order: Vec<u32>, mut l: Letters) {
     }
 }
 
+/// An order without the letters that are drawn a second time in nearly the same place. `copies` gets those that stand
+/// closer than two letters that follow each other can: the first and the other.
+@inline(never)
+priv fn without_copies(page: PageContent, order: Vec<u32>, mut copies: Vec<(u32, u32)>) -> Vec<u32> {
+    let single: Vec<u32> = []
+    for i in order {
+        let m = single.len()
+        let again = false
+        if i < MARK_PIECE {
+            for k in (if m > 3 { m - 3 } else { 0 })..m {
+                let one = single[k]
+                if one >= MARK_PIECE || again || !is_drawn_again(page, one.to_u64(), i.to_u64()) {
+                    continue
+                }
+                again = true
+                let (a, b, _) = line_place(page.chars[one.to_u64()])
+                if std.f64.abs(line_place(page.chars[i.to_u64()]).0 - a) < 0.5 * (b - a) {
+                    copies.push((one, i))
+                }
+            }
+        }
+        if !again {
+            single.push(i)
+        }
+    }
+    single
+}
+
 /// For each character of the page the wanted text it belongs to, from 1, or 0. Letters drawn twice in one place, as some
 /// programs do for bold faces and shadows, are read once.
 @inline(never)
@@ -720,28 +781,13 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
     }
     let l = Letters {}
     let single: Vec<u32> = []
+    let copies: Vec<(u32, u32)> = []
     for which in 0u64..orders.lists.len() + 1 {
         if which < orders.lists.len() {
             order_letters(page, orders.lists[which], mut l)
         } else {
             // across the page once more, without what is drawn a second time
-            for i in orders.lists[1] {
-                let m = single.len()
-                if i >= MARK_PIECE {
-                    single.push(i)
-                    continue
-                }
-                let again = for k in (if m > 3 { m - 3 } else { 0 })..m {
-                    if single[k] < MARK_PIECE && is_drawn_again(page, single[k].to_u64(), i.to_u64()) {
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if !again {
-                    single.push(i)
-                }
-            }
+            single = without_copies(page, orders.lists[1], mut copies)
             if single.len() == orders.lists[1].len() {
                 break
             }
@@ -757,6 +803,13 @@ pub fn Wanted.on_page(w: Wanted, page: PageContent, orders: PageOrders) -> Vec<u
                 }
             }
         }
+    }
+    // a letter that goes takes those with it that are drawn over it
+    for pair in copies {
+        let (one, other) = pair
+        let which = std.num.max(out[one.to_u64()], out[other.to_u64()])
+        out[one.to_u64()] = which
+        out[other.to_u64()] = which
     }
     out
 }

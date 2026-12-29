@@ -362,6 +362,104 @@ priv fn between_edges(e: LineEdges, middle: f64, r: LineRun) -> Option<f64> {
     best
 }
 
+/// Gives texts that are drawn over each other runs of their own, as that of a cell which is too long and goes on under the
+/// next one: letter by letter they would be one line that nobody wrote.
+@inline(never)
+priv fn with_apart(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, gone: Vec<u32>) -> LineRuns {
+    let out = LineRuns {}
+    for r in lines.runs {
+        let from = r.from.to_u64()
+        let to = r.to.to_u64()
+        let hit = false
+        for k in from..to {
+            hit = hit || gone[lines.members[k].to_u64()] != 0
+        }
+        // each text: its first character, its number of letters, where it begins and ends
+        let texts: Vec<(u64, u64, f64, f64)> = []
+        let of: Vec<u64> = []
+        if hit && r.direction != 4 {
+            for k in from..to {
+                let i = lines.members[k].to_u64()
+                let (a, b, _) = line_place(page.chars[i])
+                let which = texts.len()
+                for t in 0..std.num.min(texts.len(), 12) {
+                    let at = texts.len() - 1 - t
+                    if is_one_text(trace, texts[at].0, i) {
+                        which = at
+                        break
+                    }
+                }
+                if which == texts.len() {
+                    texts.push((i, 0, a, b))
+                }
+                let old = texts[which]
+                texts[which] = (old.0, old.1 + if is_blank(char_text(page, i)) { 0 } else { 1 }, std.f64.min(old.2, a), std.f64.max(old.3, b))
+                of.push(which)
+            }
+        }
+        // the layer of each: the first in which it has room
+        let ends: Vec<f64> = []
+        let layers: Vec<u64> = []
+        for n in 0..texts.len() {
+            let t = texts[n]
+            let layer: u64 = 0
+            if ends.len() == 0 {
+                ends.push(t.3)
+            } else {
+                let size = em_of(page.chars[t.0])
+                while layer < ends.len() && ends[layer] > t.2 + 0.5 * size {
+                    layer += 1
+                }
+                // short ones are accents and raised figures; a text drawn once more goes with the first
+                if t.1 < 3 || layer == ends.len() && is_shadow(page, lines, from, to, trace, t.0) {
+                    layer = 0
+                }
+                if layer == ends.len() {
+                    ends.push(t.3)
+                } else {
+                    ends[layer] = std.f64.max(ends[layer], t.3)
+                }
+            }
+            layers.push(layer)
+        }
+        for layer in 0..std.num.max(ends.len(), 1) {
+            let one = r
+            one.from = out.members.len().to_u32()
+            if ends.len() > 1 {
+                one.start = 1000000000.0
+                one.end = -1000000000.0
+            }
+            for k in from..to {
+                if ends.len() <= 1 || layers[of[k - from]] == layer {
+                    out.members.push(lines.members[k])
+                    if ends.len() > 1 {
+                        let (a, b, _) = line_place(page.chars[lines.members[k].to_u64()])
+                        one.start = std.f64.min(one.start, a)
+                        one.end = std.f64.max(one.end, b)
+                    }
+                }
+            }
+            one.to = out.members.len().to_u32()
+            if one.to > one.from {
+                out.runs.push(one)
+            }
+        }
+    }
+    out
+}
+
+/// Whether the first letter of a text lies over the same one of another text of its run.
+@inline(never)
+priv fn is_shadow(page: PageContent, lines: LineRuns, from: u64, to: u64, trace: Vec<Trace>, i: u64) -> bool {
+    for k in from..to {
+        let j = lines.members[k].to_u64()
+        if j != i && !is_one_text(trace, i, j) && is_drawn_again(page, j, i) {
+            return true
+        }
+    }
+    false
+}
+
 /// Whether a line is stretched to its edge: one gap between all its words, however wide. Those are no cells. Columns
 /// whose texts are all as long as each other have one gap as well, and begin at even steps.
 @inline(never)
@@ -738,7 +836,7 @@ priv fn stands_free(page: PageContent, lines: LineRuns, s: LineRun, h: LineRun) 
 /// Sets the lines anew in which something goes, among the characters of `list`.
 @inline(never)
 priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, list: Vec<u32>, gone: Vec<u32>, labels: Vec<str>, look: MarkStyle) {
-    let lines = with_stretched(page, with_raised(page, line_runs_of(page.chars.view_of(), list)))
+    let lines = with_stretched(page, with_apart(page, trace, with_raised(page, line_runs_of(page.chars.view_of(), list)), gone))
     let edges = edges_of(page, trace, lines, gone)
     for r in lines.runs {
         let from = r.from.to_u64()

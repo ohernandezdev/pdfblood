@@ -724,6 +724,58 @@ def test_rules():
     check("rules: the pieces of the rule stay", {(40.0, 40.0), (80.0, 50.0), (130.0, 70.0), (200.0, 100.0), (300.0, 100.0)} <= rules, rules)
 
 
+def test_copies():
+    """Letters drawn two or four times to look bold go with all their copies, and the proof reads them between marks too."""
+    name = A[0]
+    for times in (2, 4):
+        for order in ("letter by letter", "word by word"):
+            places, x = [], 72
+            for c in name + " x":
+                places.append((x, c))
+                x += helvetica(c, 12) + 0.8
+            shifts = [(0.3 * k, 0.2 * (k % 2)) for k in range(times)]
+            pairs = [(p, d) for p in places for d in shifts] if order == "letter by letter" else [(p, d) for d in shifts for p in places]
+            page_doc("".join(f"BT /H 12 Tf {a + dx:.2f} {600 + dy:.2f} Td ({c}) Tj ET\n" for (a, c), (dx, dy) in pairs)).write("copies.pdf")
+            redact(f"copies, {times}, {order}", "copies.pdf", "copies.out.pdf", "--text", name)
+            left = [c["text"] for c in json.loads(run("chars", "copies.out.pdf", "--json").stdout)["pages"][0]["chars"] if c["text"].strip()]
+            check(f"copies, {times}, {order}: only the rest stays", left == ["x"] * times, left)
+
+
+def test_overprint():
+    """A text that is too long for its cell and goes on under the next one: each is a line of its own."""
+    page_doc(f"BT /H 10 Tf 40 700 Td (Ackermann XXXXXXXXXXXXXXXXXXXXXXXXXXXX) Tj ET\nBT /H 10 Tf 150 700 Td (No. ) Tj ET\nBT /H 10 Tf 170 700 Td ({A[1]}) Tj ET\nBT /H 10 Tf 330 700 Td (55.55) Tj ET\n").write("over.pdf")
+    redact("overprint", "over.pdf", "over.out.pdf", "--text", A[1])
+    marks = set(re.findall(rb"q 0 g ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ re", bytes_of("over.out.pdf")))
+    check("overprint: one mark", len(marks) == 1 and abs(float(next(iter(marks))[0]) - 170) < 3, marks)
+    chars = json.loads(run("chars", "over.out.pdf", "--json").stdout)["pages"][0]["chars"]
+    check("overprint: the last cell stays", any(c["text"] == "5" and abs(c["x0"] - 330) < 0.3 for c in chars), chars)
+
+
+def test_kerned():
+    """A word that is a part of a longer one which stays, drawn in pieces, is no reason to refuse."""
+    page_doc("BT /H 12 Tf 72 700 Td (Mr Rose met ) Tj [(Mr Rose)10(nberg)-250(and)] TJ ET").write("kerned.pdf")
+    redact("kerned", "kerned.pdf", "kerned.out.pdf", "--text", "Rose")
+    check("kerned: the longer name stays", b"Rosenberg" in run("text", "kerned.out.pdf").stdout, run("text", "kerned.out.pdf").stdout)
+    # the same where strings have bytes in them that no text has
+    page_doc("BT /H 12 Tf 72 700 Td (Mr Rose met " + "\\001\\002\\003\\004" * 40 + ") Tj [(Mr Rosenberg)-250(and)] TJ ET").write("kerned.pdf")
+    redact("kerned, odd bytes", "kerned.pdf", "kerned.out.pdf", "--text", "Rose", status=6)
+    check("kerned, odd bytes: the longer name stays", b"Rosenberg" in run("text", "kerned.out.pdf").stdout, run("text", "kerned.out.pdf").stdout)
+
+
+def test_lying():
+    """A font that says other letters than it shows: the name cannot be found by what the font says, and the proof does not let the file pass."""
+    rest = "".join(f"BT /H 12 Tf 72 {680 - i * 12} Td (This is a line of the rest of the letter) Tj ET\n" for i in range(40))
+    for how, encoding, said in (("other letters", "/WinAnsiEncoding", lambda c: chr(33 + c * 7 % 90)), ("blanks", "/WinAnsiEncoding", lambda c: " "), ("other glyphs", "<</Type/Encoding/Differences[74/X 97/x 110/y 101/z]>>", None)):
+        m = page_doc(f"BT /L 12 Tf 72 700 Td (Seen {A[0]} there) Tj ET\n{rest}", fonts="/L {lying}")
+        m.add("lying", f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding{encoding}{'/ToUnicode {said}' if said else ''}>>")
+        if said:
+            m.add("said", "<<>>", to_unicode([(c, said(c)) for c in range(32, 127)], 2))
+        m.write("lying.pdf")
+        (WORK / "lying.out.pdf").unlink(missing_ok=True)
+        redact(f"a font that says {how}", "lying.pdf", "lying.out.pdf", "--text", A[0], status=4)
+        check(f"a font that says {how}: no file", not (WORK / "lying.out.pdf").exists())
+
+
 def test_kept():
     """What has nothing to do with the texts stays: symbols by their names, and layers that begin in one level and end in another."""
     m = page_doc("q /OC /A BDC q 0 0 9 9 re f Q EMC /OC /B BDC Q q 20 0 9 9 re f EMC Q /Pattern cs /P1 scn 0 0 200 200 re f",
