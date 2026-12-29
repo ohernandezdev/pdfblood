@@ -30,6 +30,8 @@ pub struct MarkStyle {
     labels: bool = false
     /// Everything stays where it was, and the gap says how wide the text was.
     fixed: bool = false
+    /// The box that all of it is drawn in, when it is a small one.
+    around: Option<Box4> = Option.None
 }
 
 /// The origin of a character along its line.
@@ -119,8 +121,8 @@ priv struct LineEdges {
     things: Vec<Box4> = []
     down: Vec<(f64, f64, f64)> = []
     across: Vec<(f64, f64, f64)> = []
-    /// Where a text ends and the next one of its line begins that was placed by itself, with no blank between them, and
-    /// the line; in the order of the lines.
+    /// Where a text ends and the next one of its line begins that was placed by itself, or further away than a blank is wide,
+    /// with no blank between them, and the line; in the order of the lines.
     joints: Vec<(f64, f64, u32)> = []
 }
 
@@ -247,7 +249,7 @@ priv fn LineEdges.find_joints(mut e: LineEdges, page: PageContent, trace: Vec<Tr
                 continue
             }
             let at = origin_of(page.chars[i], trace[i])
-            if open && at - end > WORD_TOUCH * em_of(page.chars[i]) && !is_one_text(trace, before, i) {
+            if open && at - end > (if is_one_text(trace, before, i) { PLACED_GAP } else { WORD_TOUCH }) * em_of(page.chars[i]) {
                 e.joints.push((end, at, r.line))
             }
             end = at + advance_of(page.chars[i])
@@ -331,6 +333,68 @@ priv fn edge_at(list: Vec<(f64, f64, u32, u8)>, held: Vec<bool>, at: f64, r: Lin
     best
 }
 
+/// What a part of a line is held by when it is set anew.
+const LINE_START: u8 = 0
+const LINE_END: u8 = 1
+const LINE_MIDDLE: u8 = 2
+
+/// How a text stands in the narrowest box around it, a drawn one, the space between two rules, or that of a field: at its left side, at its right side or in
+/// the middle, and the place of that. None where there is no box, or where it does not say.
+@inline(never)
+priv fn LineEdges.hold_in_box(e: LineEdges, page: PageContent, around: Option<Box4>, c: Char, from: f64, to: f64, size: f64) -> Option<(u8, f64)> {
+    let y = (c.top + c.bottom) * 0.5
+    let some = 0.3 * size
+    let pad = 1.5 * size
+    // the box, and whether it is wider than the text and its margins
+    let left: Option<f64> = .None
+    let right: Option<f64> = .None
+    let best = 0.8 * page.geometry.width
+    let boxes: Vec<Box4> = []
+    if around is .Some(b) {
+        boxes.push(b)
+    }
+    for s in page.shapes {
+        if s.x0 < from + some && s.x1 > to - some && s.top < y && s.bottom > y && s.x1 - s.x0 < best {
+            boxes.push(Box4 { x0: s.x0, y0: s.top, x1: s.x1, y1: s.bottom })
+        }
+    }
+    let near = -1000000000.0f64
+    let far = 1000000000.0f64
+    for d in e.down {
+        if d.1 <= y && d.2 >= y {
+            if d.0 < from + some && d.0 > near {
+                near = d.0
+            }
+            if d.0 > to - some && d.0 < far {
+                far = d.0
+            }
+        }
+    }
+    if near > -1000000.0 && far < 1000000.0 {
+        boxes.push(Box4 { x0: near, y0: c.top, x1: far, y1: c.bottom })
+    }
+    for b in boxes {
+        // one that fits the text closely goes with it
+        if b.x1 - b.x0 < best && b.x1 - b.x0 > 2.0 && !(from - b.x0 < pad && b.x1 - to < pad) {
+            best = b.x1 - b.x0
+            left = .Some(b.x0)
+            right = .Some(b.x1)
+        }
+    }
+    let .Some(x0) = left else { return .None }
+    let .Some(x1) = right else { return .None }
+    if std.f64.abs(from - x0 - (x1 - to)) < 1.0 {
+        return .Some((LINE_MIDDLE, (x0 + x1) * 0.5))
+    }
+    if from - x0 < pad {
+        return .Some((LINE_START, from))
+    }
+    if x1 - to < pad {
+        return .Some((LINE_END, to))
+    }
+    .None
+}
+
 /// How a part of a line is set, by how many other lines share its start, its end or its middle: 1 for the start, 2 for the
 /// end, 0 when neither says it. A line that is as long as this one shares all three, and says nothing.
 @inline(never)
@@ -359,6 +423,10 @@ priv fn setting_of(e: LineEdges, start: f64, end: f64, page_middle: f64, r: Line
     }
     if begin + finish + centred == 0 {
         return if alike { 1 } else { 0 }
+    }
+    if begin > 0 && finish > 0 && std.f64.abs(middle - page_middle) < 1.0 {
+        // it goes from one margin to the other
+        return 1
     }
     if begin >= finish && begin >= centred { 1 } else if finish > centred { 2 } else { 0 }
 }
@@ -561,8 +629,8 @@ priv fn with_stretched(page: PageContent, move lines: LineRuns) -> LineRuns {
 @inline(never)
 priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineRun, e: LineEdges, gone: Vec<u32>) -> Vec<u64> {
     let out: Vec<u64> = [r.from.to_u64()]
-    // the gaps between words, in sizes, what stands behind each, and whether it was placed by itself
-    let gaps: Vec<(f64, u64, bool)> = []
+    // the gaps between words, in sizes, what stands behind each, whether it was placed by itself, and whether no blank stands there
+    let gaps: Vec<(f64, u64, bool, bool)> = []
     // where the text before each of them ends
     let ends: Vec<f64> = []
     // what stands behind a rule
@@ -594,7 +662,7 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         } else if begun && gap <= WIDE_GAP && gone[i] != 0 && gone[i] == gone[before] {
             // words of one text that goes: where they part would tell how long they are
         } else if begun && (gap > LETTER_GAP || placed && (gap > WORD_TOUCH || gap < 0.0 - WORD_TOUCH)) {
-            gaps.push((gap, k, placed))
+            gaps.push((gap, k, placed, !blank))
             ends.push(end)
         }
         before = i
@@ -613,7 +681,8 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         let at = origin_of(page.chars[i], trace[i])
         if g.0 <= WIDE_GAP {
             // a text that fills its cell to the edge has hardly any gap behind it: then the head has to say it
-            if g.2 && (is_column(e, at, r, g.0 <= PLACED_GAP) || is_line_joint(e, ends[n], at, r.line)) {
+            let next = if n + 1 < gaps.len() { gaps[n + 1].1 } else { r.to.to_u64() }
+            if g.2 && (is_column(e, at, r, g.0 <= PLACED_GAP) || g.0 > PLACED_GAP && is_shared(page, trace, lines, e, g.1, next, r)) || g.3 && is_line_joint(e, ends[n], at, r.line) {
                 out.push(g.1)
             }
             continue
@@ -645,6 +714,28 @@ priv fn cells_of(page: PageContent, trace: Vec<Trace>, lines: LineRuns, r: LineR
         return order.map { i => out[i] }
     }
     out
+}
+
+/// Whether the end or the middle of a part of a line is that of two others near it.
+@inline(never)
+priv fn is_shared(page: PageContent, trace: Vec<Trace>, lines: LineRuns, e: LineEdges, from: u64, to: u64, r: LineRun) -> bool {
+    let first = lines.members[from].to_u64()
+    let start = origin_of(page.chars[first], trace[first])
+    let end = start
+    for k in from..to {
+        let i = lines.members[k].to_u64()
+        if !is_blank(char_text(page, i)) {
+            end = std.f64.max(end, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
+        }
+    }
+    let n: u64 = 0
+    for i in 0..e.starts.len() {
+        let s = e.starts[i]
+        if s.3 == r.direction && s.2 != r.line && std.f64.abs(s.1 - r.base) < 12.0 * r.size && (std.f64.abs(e.ends[i].0 - end) < SAME_EDGE || std.f64.abs(e.middles[i].0 - (start + end) * 0.5) < SAME_EDGE) {
+            n += if e.apart[i] { 2 } else { 1 }
+        }
+    }
+    n >= 2
 }
 
 /// Whether a part of a line stands where it does by itself, and not by what stands before it: other lines near it begin, end or have
@@ -781,16 +872,25 @@ priv fn with_joined(page: PageContent, trace: Vec<Trace>, move lines: LineRuns, 
     lines
 }
 
+/// Whether a spacing is one that was reckoned to make a line fit: hardly any line has it, and it is no half or whole point.
+priv fn is_fitted(count: Map<i64, u64>, v: f64) -> bool {
+    std.f64.abs(v * 2.0 - std.f64.round(v * 2.0)) > 0.002 && (count.lookup(spacing_key(v)) ?? 0) <= 3
+}
+
 /// Finds lines whose letters were stretched to fit, as no other line is: how much they were says how long all of it was.
 @inline(never)
 priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trace>, lines: LineRuns, gone: Vec<u32>) {
     // how many lines have each stretch
     let count: Map<i64, u64> = []
     let sizes: Map<i64, u64> = []
+    let words: Map<i64, u64> = []
+    let letters: Map<i64, u64> = []
     for r in lines.runs {
         let i = lines.members[r.from.to_u64()].to_u64()
         let key = std.f64.round(trace[i].stretch * 5000.0).to_i64()
         count.insert(key, (count.lookup(key) ?? 0) + 1)
+        words.insert(spacing_key(trace[i].word), (words.lookup(spacing_key(trace[i].word)) ?? 0) + 1)
+        letters.insert(spacing_key(trace[i].apart), (letters.lookup(spacing_key(trace[i].apart)) ?? 0) + 1)
         let size = std.f64.round(trace[i].em * 100.0).to_i64()
         sizes.insert(size, (sizes.lookup(size) ?? 0) + 1)
     }
@@ -807,6 +907,12 @@ priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trac
             let i = lines.members[k].to_u64()
             let key = std.f64.round(trace[i].stretch * 5000.0).to_i64()
             let chosen = std.f64.abs(trace[i].stretch * 200.0 - std.f64.round(trace[i].stretch * 200.0)) < 0.002
+            if is_fitted(words, trace[i].word) {
+                plan.fitted_words.insert(spacing_key(trace[i].word), true)
+            }
+            if is_fitted(letters, trace[i].apart) {
+                plan.fitted_letters.insert(spacing_key(trace[i].apart), true)
+            }
             // the next line can have it as well, where nobody set it back
             if !chosen && (count.lookup(key) ?? 0) <= 3 && trace[i].stretch > 0.3 && trace[i].stretch < 3.0 {
                 fitted.insert(key, true)
@@ -1366,57 +1472,81 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     let places: Vec<f64> = Vec.filled(b, 0.0f64)
     // marks, as ranges, with the character they begin at and their word
     let marks: Vec<(f64, f64, u64)> = []
-    let length = 0.0
-    for wide in MARK_WIDTHS {
-        marks.clear()
-        length = lay_line(page, trace, list, a, b, gone, labels, look, edges, plan.loosened, wide, mut places, mut marks)
-        if old_start + length <= limit {
-            break
-        }
+    // where the line stands among the others: what it is held by, and the place of that
+    let held = LINE_START
+    let hold = old_start
+    let in_box: Option<(u8, f64)> = if r.direction == 0 && !plan.slanted { edges.hold_in_box(page, look.around, page.chars[first], old_start + g.x_shift, old_end + g.x_shift, size) } else { .None }
+    if in_box is .Some(h) {
+        in_box = .Some((h.0, h.1 - g.x_shift))
     }
-    // where the line stands among the others
-    let start = old_start
-    let page_middle = if r.direction == 0 { (g.box.x0 + g.box.x1) * 0.5 - g.x_shift } else { -1000000000.0 }
+    let page_middle = if r.direction == 0 && !plan.slanted { (g.box.x0 + g.box.x1) * 0.5 - g.x_shift } else { -1000000000.0 }
     let setting = setting_of(edges, old_start, old_end, if opens { page_middle } else { -1000000000.0 }, r)
     if !opens && setting != 1 {
         // a cell whose column is set to the right or in the middle
         if edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
-            for wide in MARK_WIDTHS {
-                if e - length > floor {
-                    break
-                }
-                marks.clear()
-                length = lay_line(page, trace, list, a, b, gone, labels, look, edges, plan.loosened, wide, mut places, mut marks)
-            }
-            start = std.f64.max(e - length, std.f64.min(floor, old_start))
+            held = LINE_END
+            hold = e
         } else if edge_at(edges.middles, edges.held, (old_start + old_end) * 0.5, r) is .Some(m) {
-            start = m - length * 0.5
+            held = LINE_MIDDLE
+            hold = m
+        } else if in_box is .Some(h) {
+            held = h.0
+            hold = h.1
         }
     }
     if opens && setting != 1 {
         let middle = (old_start + old_end) * 0.5
         if setting == 2 && edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
-            start = e - length
+            held = LINE_END
+            hold = e
+        } else if in_box is .Some(h) {
+            held = h.0
+            hold = h.1
         } else if std.f64.abs(middle - page_middle) < 1.0 {
-            start = page_middle - length * 0.5
+            held = LINE_MIDDLE
+            hold = page_middle
+            // it can also begin at a margin, and be as long as this by chance
+            plan.measured = plan.measured || is_margin(old_start)
         } else if edge_at(edges.middles, edges.held, middle, r) is .Some(m) {
-            start = m - length * 0.5
+            held = LINE_MIDDLE
+            hold = m
         } else if edge_at(edges.ends, edges.held, old_end, r) is .Some(e) {
-            start = e - length
+            held = LINE_END
+            hold = e
         } else if between_edges(edges, middle, r) is .Some(m) {
-            start = m - length * 0.5
+            held = LINE_MIDDLE
+            hold = m
         } else {
             // nothing on the page says how it is set: a margin that somebody would choose does
             let by_start = is_margin(old_start) || plan.slanted && gone[first] == 0
+            if by_start && !plan.slanted && r.direction == 0 && is_margin(g.width - old_end) {
+                // one of the two is so by chance, which depends on how long the text was
+                plan.measured = true
+            }
             if by_start {
-                start = old_start
+                hold = old_start
             } else if r.direction == 0 && is_margin(g.width - old_end) {
-                start = old_end - length
+                held = LINE_END
+                hold = old_end
             } else {
-                start = std.f64.round(old_start / LONE_GRID) * LONE_GRID
+                hold = std.f64.round(old_start / LONE_GRID) * LONE_GRID
                 plan.measured = true
             }
         }
+    }
+    // how wide the marks can be: that goes by what holds the line, not by where the text began
+    let length = 0.0
+    let start = hold
+    for wide in MARK_WIDTHS {
+        marks.clear()
+        length = lay_line(page, trace, list, a, b, gone, labels, look, edges, plan.loosened, wide, mut places, mut marks)
+        start = if held == LINE_START { hold } else if held == LINE_END { hold - length } else { hold - length * 0.5 }
+        if (held == LINE_END || start + length <= limit) && (held == LINE_START || start > floor) {
+            break
+        }
+    }
+    if held == LINE_END && start <= floor {
+        start = std.f64.max(start, std.f64.min(floor, old_start))
     }
     // The places that a line is measured from carry small errors that depend on what stood before them. It moves by less
     // than anyone sees, and they are gone.
