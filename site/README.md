@@ -71,7 +71,7 @@ An empty input should clear the download. Reset should restore the invoice.
 
 ## The press
 
-The left side slows down the layout for the eye. The source lines come
+The animated sheet slows down the layout for the eye. The source lines come
 from the same invoice as the editor, and the print is docs/invoice.png.
 Keep the row boundaries in press.js in sync when replacing that image.
 

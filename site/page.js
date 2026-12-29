@@ -160,11 +160,19 @@ let pending = false
 function clearPreview() {
   if (download.href) URL.revokeObjectURL(download.href)
   download.removeAttribute('href')
-  download.hidden = preview.hidden = true
+  download.hidden = true
+  // Keep the last sheet in place during a burst of keystrokes. The
+  // previous download is revoked immediately, before the next print.
+  preview.setAttribute('aria-busy','true')
   back.disabled = next.disabled = true
   select('#number').textContent = ''
   pdfTask?.destroy()
   pdfTask = null
+}
+
+function previewFailed() {
+  preview.hidden = true
+  printed.textContent += ' Preview unavailable. Download to view the PDF.'
 }
 
 async function drawPage(number, task = pdfTask) {
@@ -184,13 +192,14 @@ async function drawPage(number, task = pdfTask) {
     preview.width = canvas.width
     preview.height = canvas.height
     preview.getContext('2d').drawImage(canvas,0,0)
+    preview.removeAttribute('aria-busy')
     preview.hidden = false
     pageNumber = number
     select('#number').textContent = number + ' / ' + doc.numPages
     back.disabled = number === 1
     next.disabled = number === doc.numPages
   } catch {
-    if (task === pdfTask) printed.textContent += ' Preview unavailable. Download to view the PDF.'
+    if (task === pdfTask) previewFailed()
   }
 }
 back.onclick = () => drawPage(pageNumber - 1)
@@ -222,7 +231,7 @@ function printLatest() {
       pdfTask = openPreview(data.bytes)
       drawPage(1)
     } catch {
-      printed.textContent += ' Preview unavailable. Download to view the PDF.'
+      previewFailed()
     }
   })
 }
@@ -232,8 +241,10 @@ function update(delayMs) {
   pending = false
   clearPreview()
   if (!html.value.includes('<')) {
+    preview.hidden = true
     printed.textContent = 'Start with an HTML tag like <h1>Invoice</h1>.'
   } else if (html.value.length > 500000) {
+    preview.hidden = true
     printed.textContent = 'This HTML is too large for the demo. Try a shorter page.'
   } else {
     printed.textContent = 'Making a PDF…'
