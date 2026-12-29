@@ -121,6 +121,37 @@ priv fn Scene.sheen_hidden(s: Scene, visit: u32, op: u32) -> bool {
     false
 }
 
+/// Whether all that is seen of a path lies within a text that goes and the room for a line under it.
+@inline(never)
+priv fn Scene.lies_under_gone(s: Scene, visit: u32, op: u32, box: Box4) -> bool {
+    let k = s.shape_from(visit, op).to_u64()
+    let seen = box
+    if k < s.page.painted.len() && clips_of(s.page, s.page.painted[k].clip) is .Some(list) {
+        for d in list {
+            if d.points.len() == 0 {
+                continue
+            }
+            let low = Box4 { x0: 1000000000.0, y0: 1000000000.0, x1: -1000000000.0, y1: -1000000000.0 }
+            for q in d.points {
+                low = union_of(low, Box4 { x0: q.x, y0: q.y, x1: q.x, y1: q.y })
+            }
+            seen = Box4 { x0: std.f64.max(seen.x0, low.x0), y0: std.f64.max(seen.y0, low.y0), x1: std.f64.min(seen.x1, low.x1), y1: std.f64.min(seen.y1, low.y1) }
+        }
+    }
+    if seen.x1 - seen.x0 < 2.0 {
+        return false
+    }
+    for b in s.plan.bands {
+        let size = b.old.y1 - b.old.y0
+        for g in b.gone {
+            if box_holds(grown_box(g, 0.35 * size), seen) {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Prepares what the writing looks up.
 @inline(never)
 pub fn Scene.index(mut s: Scene) {
@@ -133,7 +164,7 @@ pub fn Scene.index(mut s: Scene) {
         }
     }
     s.shadows = s.shadow_boxes()
-    if s.plan.covers.len() > 0 {
+    if s.plan.covers.len() + s.plan.bands.len() > 0 {
         for _ in 0..s.visits.len() {
             s.paints.push([])
         }
@@ -725,7 +756,12 @@ priv fn Scribe.paint(mut p: Scribe, mut r: Redactor, s: Scene, name: str, op: u3
         for sub in subs {
             all = .Some(if all is .Some(b) { union_of(b, sub.box) } else { sub.box })
         }
-        let shift = if s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 { shift_beside(s.page, s.plan, b) } else { 0.0 }
+        // a line of many pieces under a text that goes, such as a wave: what clipping leaves of it is as wide as that was
+        if s.plan.bands.len() > 0 && all is .Some(b) && subs.len() > 0 && s.lies_under_gone(p.visit, op, b) {
+            r.shapes_gone += subs.len()
+            return
+        }
+        let shift = if s.plan.bands.len() > 0 && all is .Some(b) && s.plan.areas.len() == 0 { shift_beside(s.page, s.plan, b, false) } else { 0.0 }
         for sub in subs {
             if shift != 0.0 {
                 let moved = p.moved_path(g, path.view_of()[sub.from..sub.to], sub.box, Box4 { x0: sub.box.x0 + shift, y0: sub.box.y0, x1: sub.box.x1 + shift, y1: sub.box.y1 })
@@ -1851,7 +1887,7 @@ priv fn Scribe.put_drawing(mut p: Scribe, s: Scene, number: u32) {
     if s.plan.bands.len() > 0 {
         let g = s.page.geometry
         let box = g.output(min4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), min4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d), max4(m.e, m.e + m.a, m.e + m.c, m.e + m.a + m.c), max4(m.f, m.f + m.b, m.f + m.d, m.f + m.b + m.d))
-        shift = shift_beside(s.page, s.plan, box)
+        shift = shift_beside(s.page, s.plan, box, true)
     }
     let top = p.top()
     let new = Matrix { a: m.a, b: m.b, c: m.c, d: m.d, e: std.f64.round((m.e + shift) * 100.0) * 0.01, f: m.f }

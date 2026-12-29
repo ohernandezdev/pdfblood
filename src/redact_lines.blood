@@ -922,7 +922,8 @@ priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trac
             }
             // a size that no other line has and nobody would choose
             let size = trace[i].em
-            if gone[i] == 0 && !is_blank(char_text(page, i)) && (sizes.lookup(std.f64.round(size * 100.0).to_i64()) ?? 0) <= 1 && std.f64.abs(size * 20.0 - std.f64.round(size * 20.0)) > 0.1 {
+            // the mark of a text that went whole is as high as it was
+            if !is_blank(char_text(page, i)) && (sizes.lookup(std.f64.round(size * 100.0).to_i64()) ?? 0) <= 1 && std.f64.abs(size * 20.0 - std.f64.round(size * 20.0)) > 0.1 {
                 plan.measured = true
             }
         }
@@ -1341,11 +1342,51 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
                     floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
                 }
             }
+            plan.measured = plan.measured || next < 1000000.0 && tells_by_column(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r, next)
             plan.running = plan.running || cells.len() == 1 && is_running(edges, r)
             plan.measured = plan.measured || tells_below(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r)
             plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look)
         }
     }
+}
+
+/// Whether a text that goes was the longest of its column and the next one begins right behind it: then that column can stand where it does because of the text.
+@inline(never)
+priv fn tells_by_column(page: PageContent, trace: Vec<Trace>, list: [u32], gone: Vec<u32>, e: LineEdges, r: LineRun, next: f64) -> bool {
+    let start: Option<f64> = .None
+    let end = 0.0
+    let last = false
+    for i in list {
+        let k = i.to_u64()
+        if is_blank(char_text(page, k)) {
+            continue
+        }
+        let at = origin_of(page.chars[k], trace[k])
+        start = .Some(start ?? at)
+        end = std.f64.max(end, at + advance_of(page.chars[k]))
+        last = gone[k] != 0
+    }
+    let .Some(from) = start else { return false }
+    if !last || next - end > 2.5 * r.size || next - end < 0.0 {
+        return false
+    }
+    // others of the same column, all of them shorter, and one more line in which the next column begins there
+    let others = false
+    let column = false
+    for k in 0..e.starts.len() {
+        let s = e.starts[k]
+        if s.3 != r.direction || s.2 == r.line || std.f64.abs(s.1 - r.base) > 40.0 * r.size {
+            continue
+        }
+        column = column || std.f64.abs(s.0 - next) < SAME_EDGE
+        if std.f64.abs(s.0 - from) < SAME_EDGE && e.ends[k].0 < next {
+            if e.ends[k].0 >= end - 0.5 {
+                return false
+            }
+            others = true
+        }
+    }
+    others && column
 }
 
 /// Whether a line is full and the text goes on in the one below: as many words stand in it as there was room for.
