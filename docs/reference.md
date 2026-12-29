@@ -525,14 +525,17 @@ take that person's place: it misses things, and takes some for what they are not
 - Social Security numbers that are never given are not listed; an SSN without a label counts when it is written with dashes.
 - *The rest of its column*: where most cells of a column have a right check digit for a routing number or an NPI, or are names, the column needs no head.
 - *A column that no rule knows*: codes of letters and figures or of one length, no two alike, each on the line of a name or a birth date, are numbers of these persons, whatever the head says. Nobody can tell
-  from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing. A head for something else (order, invoice, lot, room, case and the like)
+  from that whether they are licences, plans or passports: they get the type `id`, `medium`, or `low` where they are figures alone under a head that says nothing, or numbers of employees or customers on a page that says nothing else of these people. A head for something else (order, invoice, lot, room, case and the like)
   keeps its column out. Such columns are named among the places where a person has to look. In the same way first names by themselves under one another, each beside a surname or a birth date, are found as names or minors.
+- *A column that was read in part*: where most of a column are names, or numbers of one kind, the rest of it goes with them. Under a head for a day (`Effective Date`, `TERM DT`) every way to write one counts, such as `031426`, `03/2026` or `March 14`.
+- *A table that nothing known supports*, because its heads are in another language or a code and no list has the names: words with capitals beside birth dates, Social Security numbers or e-mail addresses are names; without them they are
+  guesses (`low`), and the page is named as one where a person has to look. The usual heads for names and birth dates are also known in Spanish, French, Italian, German, Portuguese, Dutch, Polish and the Nordic languages.
 - Dates count when a label says whose they are (birth, admission, discharge, death, service and the like), and all full dates on a page that has a number, a birth date or the like of a person; with `hipaa`
-  every other full date is listed as `low`. Ages count from 90.
+  also those of a column beside names, and every other full date is listed as `low`. Ages count from 90.
 - What a label told is looked for in the rest of the file, where nothing announces it: numbers of five digits and more, telephones and addresses however they are divided, and a birth date in any spelling. Such a find has
   `"repeats": true`.
 - A number ends with its line, unless a dash at the end of the line says that it goes on: what stands under a record number is something else.
-- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), and
+- Exports are read as well: heads without blanks (`SUBSCRNBR`, `dateOfBirth`), lines with a comma, a stroke or another sign between the fields, the segments of X12 (`NM1*IL*1*...`) and HL7 (`PID|1|...`), lists of travelers in EDIFACT, and
   records whose fields have fixed places and touch.
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
@@ -584,7 +587,7 @@ what it leaves, and names the pages. A page without such a line can still have a
   22 December 2026). All types, since the list ends with "any other unique identifying number, characteristic, or code". Of dates the year may stay, but for birth dates, whose year
   can tell an age over 89. The rule lets states and some three-digit ZIP codes stay; here the whole address is listed. Fingerprints, voices and photographs of faces are not recognised: pictures are listed as `unread`.
   The rule also asks that nobody knows of another way to tell who is meant (164.514(b)(2)(ii)); no program can say that.
-- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, of which the last four digits stay;
+- `court`: [Rule 5.2(a) of the Federal Rules of Civil Procedure](https://www.law.cornell.edu/rules/frcp/rule_5.2). Social Security and other taxpayer numbers, cards, accounts and IBAN, and numbers of type `id`, which can be any of these; the last four digits stay;
   birth dates, of which the year stays; names of minors, of which the initials stay; and the lines at the foot of passports, which hold a birth date. The exemptions of 5.2(b) and what a court orders are not known to the program.
 - `all`: all types, and nothing stays.
 
@@ -628,8 +631,19 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 | driver's licences | 20 % | 97 %, most of them under another type |
 | all | 92 % | 97 % |
 
-Of 100 values fewer than one is given in part. On 48 further papers, made from 24 other public forms and layouts of exports that nobody who wrote the rules has seen, 86 % was found whole and under its type and 89 % at all, and in 27 of the 48
-nothing was missed; the program before the rules for columns and exports found 78 % there. So expect a miss in every second paper of such a kind. Not every find of type `id` is a licence, a plan or a passport: numbers of
+Of 100 values fewer than one is given in part. That is on kinds of papers for which the rules were made.
+
+**On papers of other kinds it finds less.** On 20 papers made last, each of a kind that was not used before (3,291 values), 72 % was found whole and under its type and 80 % at all, and in none of the 20 was everything found:
+
+| | found at all |
+|---|---|
+| visas, immigration and Medicare numbers, VIN, plates, telephones, e-mail | 100 % |
+| dates 95 %, passports 92 %, birth dates 85 %, driver's licences 85 % | 85 to 95 % |
+| minors 78 %, names 76 %, addresses 63 %, health plans 62 % | 62 to 78 % |
+| Social Security numbers | 58 % |
+| record numbers 31 %, accounts 26 %, NPI 5 % | 5 to 31 % |
+
+So on a paper of a kind that you have not tried, expect misses, also of Social Security numbers, and have a person read it. Not every find of type `id` is a licence, a plan or a passport: numbers of
 employees and customers get it too. The lines of type `look` help: of 138 made papers with a miss 101 had one, and of 177 without a miss 38;
 so had 21 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.

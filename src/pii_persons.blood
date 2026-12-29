@@ -53,6 +53,15 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         let w = s.tok(k)
         k += 1
         let from = w.from.to_u64()
+        let day = s.day_by_form(x, k - 1)
+        if day > 0 {
+            add_hit(mut hits, PiiHit { from: w.from, to: day.to_u32(), kind: PII_DATE, sure: SURE_MEDIUM, how: HOW_PERSON, phrase: NO_PHRASE })
+            found = true
+            while k < s.tokens.len() && s.tok(k).from.to_u64() < day {
+                k += 1
+            }
+            continue
+        }
         if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             continue
         }
@@ -68,6 +77,9 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         found = true
     }
     if found {
+        p.settle(mut hits)
+    }
+    if p.days_under_heads(x, mut hits) {
         p.settle(mut hits)
     }
 }
@@ -101,10 +113,29 @@ pub fn PiiPage.births_in_columns(p: PiiPage, x: PiiLexicon, years: PiiYears, mut
         if (h.kind == PII_NAME || h.kind == PII_MINOR) && h.sure >= SURE_MEDIUM {
             add_to(mut named, p.box_of(h, h.from.to_u64()))
         }
+        // a profile that lists every full date has it here as a guess
+        if h.kind == PII_DATE && h.sure == SURE_LOW {
+            continue
+        }
         for k in h.from.to_u64()..h.to.to_u64() {
             let at = p.place(h, k)
             if at < taken.len() {
                 taken[at] = true
+            }
+        }
+    }
+    if named.len() < FEW_DATES && p.sheets.len() > 1 && s.t.norm.len() <= MOST_LISTED {
+        // where no list knows the names, two columns that look like them stand for them
+        let free: Vec<bool> = []
+        for t in taken {
+            free.push(!t)
+        }
+        for c in p.sheets[1].pair_by_shape(x, free) {
+            add_to(mut named, p.sheets[1].t.boxes[c.from.to_u64()])
+        }
+        if named.len() < FEW_DATES {
+            for l in p.sheets[1].shaped_names(x, free).lines {
+                add_to(mut named, p.sheets[1].t.boxes[l.0.to_u64()])
             }
         }
     }
@@ -229,7 +260,7 @@ priv fn PiiPage.day_box(p: PiiPage, d: (u32, u32, u64, bool)) -> SmallBox {
 
 /// The year of eight figures read as month, day and year, as year, month and day, or as day, month and year; 0 when they are no day.
 pub fn PiiText.packed_year(t: PiiText, from: u64, to: u64, way: u64) -> u64 {
-    if to != from + 8 {
+    if to != from + 8 || to > t.norm.len() {
         return 0
     }
     let part = [0u64, 0, 0, 0]
@@ -596,7 +627,7 @@ pub fn PiiPage.box_of(p: PiiPage, h: PiiHit, k: u64) -> SmallBox {
 }
 
 /// Three-letter codes of ICAO for the countries that most travelers of the United States come from, and names of countries.
-const COUNTRY_WORDS: str = "usa gbr can mex fra deu ita esp prt nld bel che aut irl swe nor dnk fin pol cze svk hun rou bgr grc tur ukr rus blr ltu lva est hrv srb svn bih alb mda geo arm aze kaz uzb chn twn hkg jpn kor prk ind pak bgd lka npl phl vnm tha mys sgp idn khm lao mmr aus nzl bra arg chl col per ven ecu bol pry ury gtm hnd slv nic cri pan cub dom hti jam tto bhs brb guy sur egy mar dza tun lby sdn eth eri som ken uga tza rwa cmr nga gha civ sen mli bfa ner tgo ben lbr sle gin gmb cod cog ago moz zmb zwe mwi zaf nam bwa isr jor lbn syr irq irn sau are kwt qat bhr omn yem afg mexico canada france germany italy spain portugal netherlands belgium switzerland austria ireland sweden norway denmark finland poland czechia hungary romania bulgaria greece turkey ukraine russia china taiwan japan korea india pakistan bangladesh nepal philippines vietnam thailand malaysia singapore indonesia cambodia australia brazil argentina chile colombia peru venezuela ecuador bolivia paraguay uruguay guatemala honduras salvador nicaragua panama cuba haiti jamaica egypt morocco algeria tunisia ethiopia eritrea somalia kenya uganda tanzania rwanda cameroon nigeria ghana senegal liberia angola mozambique zambia zimbabwe israel jordan lebanon syria iraq iran british canadian mexican french german italian spanish brazilian indian chinese japanese korean"
+pub const COUNTRY_WORDS: str = "usa gbr can mex fra deu ita esp prt nld bel che aut irl swe nor dnk fin pol cze svk hun rou bgr grc tur ukr rus blr ltu lva est hrv srb svn bih alb mda geo arm aze kaz uzb chn twn hkg jpn kor prk ind pak bgd lka npl phl vnm tha mys sgp idn khm lao mmr aus nzl bra arg chl col per ven ecu bol pry ury gtm hnd slv nic cri pan cub dom hti jam tto bhs brb guy sur egy mar dza tun lby sdn eth eri som ken uga tza rwa cmr nga gha civ sen mli bfa ner tgo ben lbr sle gin gmb cod cog ago moz zmb zwe mwi zaf nam bwa isr jor lbn syr irq irn sau are kwt qat bhr omn yem afg mexico canada france germany italy spain portugal netherlands belgium switzerland austria ireland sweden norway denmark finland poland czechia hungary romania bulgaria greece turkey ukraine russia china taiwan japan korea india pakistan bangladesh nepal philippines vietnam thailand malaysia singapore indonesia cambodia australia brazil argentina chile colombia peru venezuela ecuador bolivia paraguay uruguay guatemala honduras salvador nicaragua panama cuba haiti jamaica egypt morocco algeria tunisia ethiopia eritrea somalia kenya uganda tanzania rwanda cameroon nigeria ghana senegal liberia angola mozambique zambia zimbabwe israel jordan lebanon syria iraq iran british canadian mexican french german italian spanish brazilian indian chinese japanese korean"
 
 /// The parts of a line of travel papers as airlines print them, with strokes between them: a passport with who gave it, the birth
 /// date, whether man or woman, the last day and the name, "P/PHL/P7944144R/PHL/13APR87/M/11APR30/BAUTISTA/RODEL"; and a visa,
@@ -671,7 +702,7 @@ priv fn PiiSheet.passenger(s: PiiSheet, x: PiiLexicon, one: (u64, u64), two: (u6
 }
 
 /// Whether a day such as 13APR87 stands at a place.
-priv fn PiiText.is_short_day(t: PiiText, x: PiiLexicon, at: u64) -> bool {
+pub fn PiiText.is_short_day(t: PiiText, x: PiiLexicon, at: u64) -> bool {
     at + 7 <= t.norm.len() && is_digit(t.norm[at]) && is_digit(t.norm[at + 1]) && is_digit(t.norm[at + 5]) && is_digit(t.norm[at + 6]) && x.has(T_MONTH, word_hash(std.text.lower(t.value(at + 2, at + 5))))
 }
 

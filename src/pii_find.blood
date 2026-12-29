@@ -145,16 +145,16 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
     for w in tokens {
         vins = vins || w.to - w.from == 17 && w.form & (TOKEN_DIGITS | TOKEN_LETTERS) == TOKEN_DIGITS | TOKEN_LETTERS && vin_check(t.packed(w.from.to_u64(), w.to.to_u64()).view_of()).1
     }
-    let clubs = says_one_of(tokens, "guardian guardians kindergarten daycare childcare camp camper campers preschool grade youth")
+    let clubs = says_one_of(tokens, "guardian guardians kindergarten daycare childcare camp camper campers preschool grade youth troop scout scouts girls boys cub")
     // a student or a player beside a parent is a child
     let parents = false
     for l in labels {
-        parents = parents || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "parent|parents|parent name|parents name|parent guardian|guardian name|mother|father|mothers name|fathers name")
+        parents = parents || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "parent|parents|parent name|parents name|name of parent|name of guardian|parent guardian|guardian name|legal guardian|mother|father|mothers name|fathers name")
     }
     schools = schools || parents
     let surnames = false
     for l in labels {
-        surnames = surnames || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "surname|surnames|family|family name|last|last name|last names|apellido|apellidos")
+        surnames = surnames || l.kind == PII_NAME && phrase_is_one_of(x.said(l.phrase), "surname|surnames|family|family name|last|last name|last names|apellido|apellidos|nom de famille|cognome|cognomi|nachname|familienname|zuname|achternaam|sobrenome|efternamn|efternavn|etternavn|nazwisko")
     }
     for i in 0..labels.len() {
         let l = labels[i]
@@ -177,6 +177,15 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         // the certificate of an insured person
         if (insured && l.kind == PII_LICENSE && x.said(l.phrase).starts_with("cert") || (insured || subjects.1 && says_insurance) && l.kind == LABEL_OTHER && phrase_is_one_of(x.said(l.phrase), "contract no|carrier id|carrier id no|benefit id|benefits id|card id|card id no")) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_HEALTH_PLAN, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // "Marca, modelo y placas del vehiculo" asks for three things: the plate says itself what it is
+        if l.kind == PII_PLATE && l.strength == LABEL_STRONG {
+            let k = first_token(tokens, l.from)
+            for j in (if k > 4 { k - 4 } else { 0 })..k {
+                if tokens[j].to + 40 > l.from && is_one_of(tokens[j].hash, "marca modelo make model year") && std.bytes.find_byte(t.norm.view_of(), tokens[j].to.to_u64(), l.from.to_u64(), CELL_END) >= l.from.to_u64() && std.bytes.find_byte(t.norm.view_of(), tokens[j].to.to_u64(), l.from.to_u64(), '\t') >= l.from.to_u64() {
+                    labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
+                }
+            }
         }
         // the document of a traveler, and the license of a driver
         let text: str = x.said(l.phrase)
@@ -204,8 +213,23 @@ pub fn PiiSheet.new(x: PiiLexicon, move t: PiiText, steps: u64) -> PiiSheet {
         if travels && l.kind == PII_CARD && text == "visa" {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_VISA, strength: LABEL_STRONG, phrase: l.phrase }
         }
-        if schools && (l.kind == PII_NAME) && (text.contains("student") || text.contains("child") || text.contains("pupil") || text.contains("camper") || phrase_is_one_of(text, "athlete|player|scholar|youth|player name") || clubs && phrase_is_one_of(text, "participant|attendee|enrollee|participant name")) {
+        if schools && (l.kind == PII_NAME) && (text.contains("student") || text.contains("child") || text.contains("pupil") || text.contains("camper") || phrase_is_one_of(text, "athlete|player|scholar|youth|player name") || clubs && phrase_is_one_of(text, "participant|attendee|enrollee|participant name") || parents && phrase_is_one_of(text, "name of participant|participants name")) {
             labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_MINOR, strength: l.strength, phrase: l.phrase }
+        }
+        // "N° de visa / Visa or resident permit number"
+        if travels && l.kind == PII_LICENSE && phrase_is_one_of(text, "permit no|permit|permit number|resident permit no") {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: PII_VISA, strength: LABEL_STRONG, phrase: l.phrase }
+        }
+        // "Prénom" is a head where the family name or travel papers are asked for as well
+        if (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(text, "prenom|prenoms|nome|imie") && !surnames && !travels {
+            labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
+        }
+        // "DL 1837" is a flight, "AS 1157" under it another one
+        if l.kind == PII_DRIVER && text == "dl" {
+            let k = first_token(tokens, l.to)
+            if k < tokens.len() && tokens[k].from == l.to + 1 && tokens[k].to - tokens[k].from <= 4 && tokens[k].form & TOKEN_LETTERS == 0 && t.norm[l.to.to_u64()] == ' ' {
+                labels[i] = PiiLabel { from: l.from, to: l.to, kind: LABEL_OTHER, strength: LABEL_WEAK, phrase: l.phrase }
+            }
         }
         // what a policy is depends on who speaks of it
         if l.kind == PII_ACCOUNT && (subjects.1 || insured) && x.said(l.phrase).starts_with("policy") {
@@ -662,7 +686,7 @@ priv fn PiiSheet.is_profession(s: PiiSheet, from: u64, to: u64) -> bool {
 }
 
 /// The end of a month and a year at a place, 0 for none.
-priv fn PiiText.month_year(t: PiiText, at: u64) -> u64 {
+pub fn PiiText.month_year(t: PiiText, at: u64) -> u64 {
     let g = t.digits(at, SEP_SLASH)
     if g.n < 2 || g.len(0) > 2 || g.len(1) != 4 || g.n > 2 && g.sep[2] == SEP_SLASH || t.byte_at(g.from[1].to_u64() - 1) != '/' {
         return 0
@@ -1337,6 +1361,9 @@ priv fn PiiSheet.find_shapes(s: PiiSheet, x: PiiLexicon, dates: bool, mut hits: 
                 s.shape(mut hits, from, d.to, PII_DATE, SURE_LOW, HOW_FORM)
             }
         }
+        if dates && s.day_by_form(x, k) > 0 {
+            s.shape(mut hits, from, s.day_by_form(x, k), PII_DATE, SURE_LOW, HOW_FORM)
+        }
         if w.form & TOKEN_LETTERS == 0 && long != 11 {
             continue
         }
@@ -1644,6 +1671,33 @@ priv fn weight(h: PiiHit) -> u64 {
     (h.sure.to_u64() << 40) | (rank << 32) | (h.to - h.from).to_u64()
 }
 
+/// Heads for names in other languages, whose other heads nobody knows here: what stands under them can be the next head.
+const FOREIGN_HEADS: str = "cognome|cognomi|nome|nominativo|nachname|familienname|zuname|vorname|vornamen|achternaam|voornaam|voornamen|sobrenome|efternamn|fornamn|efternavn|etternavn|fornavn|nazwisko|imie|prenom|prenoms|nom de famille"
+
+/// Takes out names under such a head of which no word is a name in any list. Those of a column of names come back with it.
+priv fn PiiSheet.confirm_foreign(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
+    let any = false
+    for l in s.labels {
+        any = any || (l.kind == PII_NAME || l.kind == PII_MINOR) && phrase_is_one_of(x.said(l.phrase), FOREIGN_HEADS)
+    }
+    // a birth date under its own head says that somebody is there
+    for h in hits {
+        any = any && h.kind != PII_BIRTH
+    }
+    if !any {
+        return
+    }
+    hits.retain { h =>
+        let known = !(h.kind == PII_NAME || h.kind == PII_MINOR) || h.phrase == NO_PHRASE || !phrase_is_one_of(x.said(h.phrase), FOREIGN_HEADS)
+        let k = s.token_at(h.from.to_u64())
+        while !known && k < s.tokens.len() && s.tok(k).from < h.to {
+            known = is_given(s.tok(k).hash) || is_surname(s.tok(k).hash)
+            k += 1
+        }
+        known
+    }
+}
+
 /// Everything in one text, with what lies over one another.
 pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Vec<OpenColumn>) -> Vec<PiiHit> {
     let hits: Vec<PiiHit> = []
@@ -1654,6 +1708,9 @@ pub fn PiiSheet.search(mut s: PiiSheet, x: PiiLexicon, dates: bool, mut open: Ve
     } else {
         s.follow_lines(x, mut hits, mut open)
     }
+    s.confirm_foreign(x, mut hits)
+    // "Mr" under a head for a first name
+    hits.retain { h => !((h.kind == PII_NAME || h.kind == PII_MINOR) && h.to - h.from <= 4 && x.has(T_TITLE, s.token_of(h.from).hash) && s.token_of(h.from).to == h.to) }
     s.find_shapes(x, dates, mut hits)
     s.find_net(mut hits)
     s.find_machine_lines(mut hits)
