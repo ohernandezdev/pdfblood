@@ -481,7 +481,15 @@ priv fn PiiText.part_columns(mut t: PiiText) {
             }
         }
     }
-    widths.sort_by { p, q => if p < q { std.Ordering.Less } else if p > q { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let raw = widths.clone()
+    widths.clear()
+    let keys: Vec<u64> = []
+    for w in raw {
+        keys.push(float_key(w))
+    }
+    for i in places_by(keys) {
+        widths.push(raw[i.to_u64()])
+    }
     // the blank that words are set with here, as many are just as wide; 0 where they are stretched to fill the lines
     let blank = t.even_blank(widths)
     // in a dense table most gaps are those between its columns, so that the middle one says nothing of the blanks
@@ -504,7 +512,15 @@ priv fn PiiText.part_columns(mut t: PiiText) {
                 list.push(rows.order[k])
             }
         }
-        list.sort_by { p, q => if t.runs[p.to_u64()].u0 < t.runs[q.to_u64()].u0 { std.Ordering.Less } else { std.Ordering.Greater } }
+        keys.clear()
+        for k in list {
+            keys.push(float_key(t.runs[k.to_u64()].u0))
+        }
+        let across = places_by(keys)
+        for k in 0..across.len() {
+            across[k] = list[across[k].to_u64()]
+        }
+        list = across
         for k in 0..list.len() {
             let run = t.runs[list[k].to_u64()]
             v = run.v0
@@ -801,9 +817,65 @@ priv fn rulings_of(page: PageContent) -> Rulings {
             }
         }
     }
-    out.level.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
-    out.upright.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    out.level = sorted_rules(out.level)
+    out.upright = sorted_rules(out.upright)
     out
+}
+
+priv fn sorted_rules(list: Vec<(f32, f32, f32)>) -> Vec<(f32, f32, f32)> {
+    let keys: Vec<u64> = []
+    for r in list {
+        keys.push(float_key(r.0))
+    }
+    let out: Vec<(f32, f32, f32)> = []
+    for i in places_by(keys) {
+        out.push(list[i.to_u64()])
+    }
+    out
+}
+
+/// A number whose order among others is that of a length.
+pub fn float_key(v: f32) -> u64 {
+    // no negative zero
+    let b = (v + 0.0).to_bits()
+    (if b >> 31 != 0 { ~b } else { b | 0x80000000 }).to_u64()
+}
+
+/// The places of a list from the least key to the greatest; equal ones stay in their order. All that is sorted here goes
+/// through it, so that its code is there once.
+@inline(never)
+pub fn places_by(keys: Vec<u64>) -> Vec<u32> {
+    let n = keys.len()
+    let from: Vec<u32> = []
+    for i in 0..n {
+        from.push(i.to_u32())
+    }
+    let into: Vec<u32> = Vec.filled(n, 0u32)
+    let wide: u64 = 1
+    while wide < n {
+        let start: u64 = 0
+        while start < n {
+            let middle = std.num.min(start + wide, n)
+            let end = std.num.min(middle + wide, n)
+            let a = start
+            let b = middle
+            for k in start..end {
+                if a < middle && (b >= end || keys[from[a].to_u64()] <= keys[from[b].to_u64()]) {
+                    into[k] = from[a]
+                    a += 1
+                } else {
+                    into[k] = from[b]
+                    b += 1
+                }
+            }
+            start = end
+        }
+        let last = from
+        from = into
+        into = last
+        wide *= 2
+    }
+    from
 }
 
 /// The first of a sorted list at `least` or after it.
@@ -870,15 +942,11 @@ priv struct PiiRows {
 
 priv fn PiiText.rows(t: PiiText) -> PiiRows {
     let n = t.runs.len()
-    let order: Vec<u32> = []
-    for i in 0..n {
-        order.push(i.to_u32())
+    let keys: Vec<u64> = []
+    for r in t.runs {
+        keys.push((r.way.to_u64() << 32) | float_key(r.v0 + r.v1))
     }
-    order.sort_by { a, b =>
-        let p = t.runs[a.to_u64()]
-        let q = t.runs[b.to_u64()]
-        if p.way != q.way { p.way.cmp(q.way) } else if p.v0 + p.v1 < q.v0 + q.v1 { std.Ordering.Less } else if p.v0 + p.v1 > q.v0 + q.v1 { std.Ordering.Greater } else { a.cmp(b) }
-    }
+    let order = places_by(keys)
     let out = PiiRows { row: Vec.filled(n, 0u32), order: [], first: [] }
     let middle: f32 = 0.0
     let way: u8 = 255
@@ -1181,7 +1249,9 @@ priv fn PiiText.cut_sides(t: PiiText, cells: Vec<PiiCell>, first_of: Vec<u32>, b
         let key = side_key(c)
         side.insert(key, std.f32.max(side.lookup(key) ?? c.u1, c.u1))
     }
-    let all: Map<i64, (u32, u32)> = Map.new()
+    // of each column its lines, and those that reach the side
+    let all: Map<i64, f32> = Map.new()
+    let ends: Map<i64, f32> = Map.new()
     for c in 0..cells.len() {
         let key = side_key(cells[c])
         let edge = side.lookup(key) ?? 0.0
@@ -1189,15 +1259,18 @@ priv fn PiiText.cut_sides(t: PiiText, cells: Vec<PiiCell>, first_of: Vec<u32>, b
         while below[k] != NO_CELL {
             let r = t.runs[k]
             let letter = (r.u1 - r.u0) / (r.to - r.from).to_f32()
-            let old = all.lookup(key) ?? (0, 0)
-            all.insert(key, (old.0 + 1, old.1 + (if r.u1 > edge - 1.6 * letter { 1 } else { 0 })))
+            all.insert(key, (all.lookup(key) ?? 0.0) + 1.0)
+            if r.u1 > edge - 1.6 * letter {
+                ends.insert(key, (ends.lookup(key) ?? 0.0) + 1.0)
+            }
             k = below[k].to_u64()
         }
     }
     let out: Map<i64, f32> = Map.new()
     for c in cells {
         let key = side_key(c)
-        if all.lookup(key) is .Some(n) && n.0 >= 3 && n.1 * 10 >= n.0 * 8 {
+        let n = all.lookup(key) ?? 0.0
+        if n >= 3.0 && (ends.lookup(key) ?? 0.0) * 10.0 >= n * 8.0 {
             out.insert(key, side.lookup(key) ?? 0.0)
         }
     }

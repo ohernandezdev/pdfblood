@@ -8,8 +8,8 @@ const COLUMN_CELLS: u64 = 3
 
 /// Words that begin the names of places.
 /// Words that end them.
-const WATER_WORDS: [str; 22] = ["inlet", "beach", "river", "sound", "bay", "island", "islands", "harbor", "creek", "springs", "valley", "hills", "lake", "peninsula", "gulf", "pass", "canyon", "mountain", "mountains", "airport", "hurricane", "storm"]
-const PLACE_WORDS: [str; 16] = ["san", "santa", "saint", "st", "sainte", "nova", "fort", "mount", "port", "lake", "los", "las", "rio", "puerto", "cape", "isle"]
+const WATER_WORDS: str = "inlet beach river sound bay island islands harbor creek springs valley hills lake peninsula gulf pass canyon mountain mountains airport hurricane storm"
+const PLACE_WORDS: str = "san santa saint st sainte nova fort mount port lake los las rio puerto cape isle"
 
 /// Whether a word is a first name and hardly anything else: 2; one that is also a word, a month or a place: 1; none: 0.
 pub fn PiiLexicon.first_name(x: PiiLexicon, h: u64) -> u8 {
@@ -18,7 +18,7 @@ pub fn PiiLexicon.first_name(x: PiiLexicon, h: u64) -> u8 {
 
 /// Whether a word of a name is one of the language, a month, a place or a kind of street as well.
 pub fn PiiLexicon.is_word(x: PiiLexicon, h: u64) -> bool {
-    x.no_name.contains(h) || x.common.contains(h) || x.months.contains(h) || x.states.contains(h) || x.streets.contains(h)
+    x.has(T_NO_NAME, h) || x.has(T_COMMON, h) || x.has(T_MONTH, h) || x.has(T_STATE, h) || x.has(T_STREET, h)
 }
 
 /// What speaks for the words `k` to `last` being a person, less what speaks against it. A first name and a surname of the census
@@ -30,7 +30,7 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
     for j in k..last + 1 {
         let w = s.tokens[j]
         let long = w.to - w.from
-        if x.endings.contains(w.hash) && j > k {
+        if x.has(T_ENDING, w.hash) && j > k {
             sum += 1
             continue
         }
@@ -39,7 +39,7 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
             sum += if words > 0 { 1 } else { 0 }
             continue
         }
-        if x.particles.contains(w.hash) {
+        if x.has(T_PARTICLE, w.hash) {
             continue
         }
         words += 1
@@ -63,7 +63,7 @@ pub fn PiiSheet.person(s: PiiSheet, x: PiiLexicon, k: u64, last: u64) -> i64 {
             sum += if x.is_word(w.hash) { 1 } else { 2 }
         } else if name == 2 {
             sum += 1
-        } else if x.no_name.contains(w.hash) || x.states.contains(w.hash) || is_one_of(w.hash, FIRM_WORDS) {
+        } else if x.has(T_NO_NAME, w.hash) || x.has(T_STATE, w.hash) || is_one_of(w.hash, FIRM_WORDS) {
             sum -= 3
         }
     }
@@ -112,8 +112,8 @@ pub fn PiiSheet.names_alone(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
                 let begin = k
                 k = s.pass_number(k, to)
                 // "Name Brooklyn Barrow" in a box
-                let led = k > begin && is_one_of(s.tokens[k - 1].hash, ["name", "patient", "insured"])
-                while k + 1 < s.tokens.len() && x.titles.contains(s.tokens[k].hash) && s.tokens[k].to.to_u64() < to {
+                let led = k > begin && is_one_of(s.tokens[k - 1].hash, "name patient insured")
+                while k + 1 < s.tokens.len() && x.has(T_TITLE, s.tokens[k].hash) && s.tokens[k].to.to_u64() < to {
                     k += 1
                 }
                 if s.tokens[k].form & TOKEN_CAPITAL != 0 && s.name(x, k, NameForm { strict: false, single: false, comma: true }) is .Some(last) {
@@ -186,7 +186,7 @@ priv fn PiiSheet.holds_first_name(s: PiiSheet, x: PiiLexicon, k: u64, last: u64)
 /// beside them makes no street, firm or place of them.
 priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64) -> bool {
     let end = last
-    while end > first && x.endings.contains(s.tokens[end].hash) {
+    while end > first && x.has(T_ENDING, s.tokens[end].hash) {
         end -= 1
     }
     let long = s.tokens[end].to - s.tokens[end].from
@@ -203,7 +203,7 @@ priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64)
     if last + 1 < s.tokens.len() && s.gap(last) <= 1 && s.t.byte_at(s.tokens[last].to.to_u64()) == ' ' && s.tokens[last + 1].form & TOKEN_CAPITAL != 0 && !s.begins_label(last + 1) {
         // in a line of capitals that says nothing, if the word is one of the language and none for a street or a firm
         let next = s.tokens[last + 1]
-        let plain = next.form & TOKEN_ALL_CAPITALS != 0 && s.tokens[end].form & TOKEN_ALL_CAPITALS != 0 && (x.no_name.contains(next.hash) || next.form & TOKEN_DIGITS != 0) && !x.streets.contains(next.hash) && !is_one_of(next.hash, FIRM_WORDS)
+        let plain = next.form & TOKEN_ALL_CAPITALS != 0 && s.tokens[end].form & TOKEN_ALL_CAPITALS != 0 && (x.has(T_NO_NAME, next.hash) || next.form & TOKEN_DIGITS != 0) && !x.has(T_STREET, next.hash) && !is_one_of(next.hash, FIRM_WORDS)
         if !plain {
             return false
         }
@@ -211,7 +211,7 @@ priv fn PiiSheet.is_full_name(s: PiiSheet, x: PiiLexicon, first: u64, last: u64)
     if first > 0 && s.gap(first - 1) == 0 && s.t.byte_at(s.tokens[first - 1].to.to_u64()) == ' ' {
         let p = s.tokens[first - 1]
         // the number of a house, or one more word of a longer title
-        if p.form & TOKEN_DIGITS != 0 && p.form & TOKEN_LETTERS == 0 || p.form & TOKEN_CAPITAL != 0 && p.to - p.from > 3 && !x.titles.contains(p.hash) && !x.is_word(p.hash) {
+        if p.form & TOKEN_DIGITS != 0 && p.form & TOKEN_LETTERS == 0 || p.form & TOKEN_CAPITAL != 0 && p.to - p.from > 3 && !x.has(T_TITLE, p.hash) && !x.is_word(p.hash) {
             return false
         }
     }
@@ -396,27 +396,10 @@ priv fn PiiSheet.judge_list(s: PiiSheet, x: PiiLexicon, c: PiiCell, mut hits: Ve
     }
 }
 
-const BANK_WORDS: [str; 14] = ["routing", "aba", "bank", "ach", "deposit", "deposits", "checking", "savings", "transit", "wire", "rdfi", "odfi", "dfi", "banking"]
-const HEALTH_WORDS: [str; 14] = ["npi", "provider", "providers", "physician", "physicians", "medicare", "medicaid", "patient", "taxonomy", "clinic", "hospital", "prescriber", "rendering", "dentist"]
+const BANK_WORDS: str = "routing aba bank ach deposit deposits checking savings transit wire rdfi odfi dfi banking"
+const HEALTH_WORDS: str = "npi provider providers physician physicians medicare medicaid patient taxonomy clinic hospital prescriber rendering dentist"
 
 /// Whether a page speaks of banks, and whether it speaks of doctors: a number by itself whose check digit is right counts there.
 pub fn subjects_of(tokens: Vec<PiiToken>) -> (bool, bool) {
-    let bank: [u64; 14] = [0u64; 14]
-    let health: [u64; 14] = [0u64; 14]
-    for i in 0u64..14 {
-        bank[i] = word_hash(BANK_WORDS[i])
-        health[i] = word_hash(HEALTH_WORDS[i])
-    }
-    let out = (false, false)
-    for w in tokens {
-        for i in 0u64..14 {
-            if w.hash == bank[i] {
-                out.0 = true
-            }
-            if w.hash == health[i] {
-                out.1 = true
-            }
-        }
-    }
-    out
+    (says_one_of(tokens, BANK_WORDS), says_one_of(tokens, HEALTH_WORDS))
 }

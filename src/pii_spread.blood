@@ -112,7 +112,7 @@ priv fn Carried.add_name(mut c: Carried, x: PiiLexicon, s: PiiSheet, from: u64, 
     while k < s.tokens.len() && s.tokens[k].to.to_u64() <= to {
         let w = s.tokens[k]
         k += 1
-        if x.particles.contains(w.hash) || x.endings.contains(w.hash) && words.len() > 1 || x.titles.contains(w.hash) && words.len() == 0 {
+        if x.has(T_PARTICLE, w.hash) || x.has(T_ENDING, w.hash) && words.len() > 1 || x.has(T_TITLE, w.hash) && words.len() == 0 {
             continue
         }
         let head = s.t.norm[w.from.to_u64()]
@@ -196,7 +196,7 @@ priv fn Carried.is_common(c: Carried, h: u64) -> bool {
 priv fn Carried.is_plain(c: Carried, x: PiiLexicon, s: PiiSheet, k: u64, last: u64) -> bool {
     for j in k..last + 1 {
         let w = s.tokens[j]
-        if w.to - w.from > 2 && !c.is_common(w.hash) && !x.particles.contains(w.hash) || x.first_name(w.hash) == 2 {
+        if w.to - w.from > 2 && !c.is_common(w.hash) && !x.has(T_PARTICLE, w.hash) || x.first_name(w.hash) == 2 {
             return false
         }
     }
@@ -227,7 +227,7 @@ pub fn Carried.doubt(c: Carried, x: PiiLexicon, page: PiiPage, report: bool, mut
                 let w = s.tokens[k]
                 k += 1
                 words += 1
-                plain = plain && w.form & TOKEN_DIGITS == 0 && (x.streets.contains(w.hash) || is_one_of(w.hash, COMPASS_WORDS) || c.is_common(w.hash))
+                plain = plain && w.form & TOKEN_DIGITS == 0 && (x.has(T_STREET, w.hash) || is_one_of(w.hash, COMPASS_WORDS) || c.is_common(w.hash))
             }
             if plain && words > 0 {
                 hits[i].sure = SURE_LOW
@@ -316,8 +316,13 @@ priv fn PiiSheet.is_word(s: PiiSheet, k: u64, w: CarriedWord) -> bool {
     own.to - own.from == 1 && (head == w.first || head + 32 == w.first) && own.form & TOKEN_CAPITAL != 0
 }
 
+/// The place of a find, as a number.
+pub fn origin_key(from: u32, cells: bool) -> u64 {
+    from.to_u64() * 2 + (if cells { 1 } else { 0 })
+}
+
 /// Looks for all that is carried in one text, and adds it to its finds. `origins` gets the names that the new ones repeat.
-pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
+pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Vec<PiiHit>, mut origins: Map<u64, u64>) {
     if c.values.len() == 0 && c.names.len() == 0 && c.days.len() == 0 {
         return
     }
@@ -331,7 +336,7 @@ pub fn Carried.spread(mut c: Carried, x: PiiLexicon, page: PiiPage, mut hits: Ve
     page.settle(mut hits)
 }
 
-priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<(u32, bool), (u32, u32)>) {
+priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: bool, mut found: Vec<PiiHit>, mut origins: Map<u64, u64>) {
     let n = s.tokens.len()
     for k in 0..s.own {
         let w = s.tokens[k]
@@ -358,7 +363,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
                 }
             }
         }
-        if c.days.len() > 0 && s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+        if c.days.len() > 0 && s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             // the same day, however it is written
             if x.date(s.t, from, false) is .Some(d) {
                 let kind = carried_at(c.days, x.day_of(s.t, from, d.to))
@@ -401,7 +406,7 @@ priv fn Carried.spread_over(mut c: Carried, x: PiiLexicon, s: PiiSheet, cells: b
             if best is .Some(h) {
                 found.push(PiiHit { from: h.from, to: h.to, kind: h.kind, sure: h.sure, how: h.how, phrase: h.phrase, cells })
                 if c.names[which.to_u64()].origin is .Some(o) {
-                    origins.insert((h.from, cells), o)
+                    origins.insert(origin_key(h.from, cells), (o.0.to_u64() << 32) | o.1.to_u64())
                 }
             }
         } else {
@@ -541,7 +546,7 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
             matched += 1
             written += if p.to - p.from > 1 { 1 } else { 0 }
             from = j - 1
-        } else if !initial && !(x.particles.contains(p.hash) && p.form & TOKEN_CAPITAL == 0) {
+        } else if !initial && !(x.has(T_PARTICLE, p.hash) && p.form & TOKEN_CAPITAL == 0) {
             break
         }
         j -= 1
@@ -570,12 +575,12 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
     let relative = false
     if matched == 0 && capital && k > 0 && s.gap(k - 1) == 0 && s.t.norm[s.tokens[k - 1].to.to_u64()] == ' ' {
         let p = s.tokens[k - 1]
-        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.titles.contains(p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || (name.clear || c.persons) && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
+        if p.to - p.from > 2 && p.form & TOKEN_CAPITAL != 0 && p.form & TOKEN_DIGITS == 0 && !x.is_word(p.hash) && !x.has(T_TITLE, p.hash) && !name.holds(p.hash) && !is_one_of(p.hash, LEAD_WORDS) && !is_one_of(p.hash, FIRM_WORDS) && !s.begins_label(k - 1) && (x.first_name(p.hash) == 2 || (name.clear || c.persons) && !c.is_common(p.hash) && !c.is_common(name.surname.hash)) {
             relative = true
             from = k - 1
         }
     }
-    let titled = from > 0 && x.titles.contains(s.tokens[from - 1].hash) && s.tokens[from - 1].form & TOKEN_CAPITAL != 0 && s.beside(from - 1)
+    let titled = from > 0 && x.has(T_TITLE, s.tokens[from - 1].hash) && s.tokens[from - 1].form & TOKEN_CAPITAL != 0 && s.beside(from - 1)
     // on a page a name has capitals; in the name of a file or an address it often has none
     let sure = if written > 0 && (capital || s.t.boxes.len() == 0) {
         SURE_MEDIUM
@@ -585,11 +590,11 @@ priv fn PiiSheet.around(s: PiiSheet, c: Carried, x: PiiLexicon, k: u64, last: u6
     } else if matched > 0 || titled || relative {
         SURE_MEDIUM
     } else {
-        let next = last + 1 < n && s.gap(last) == 0 && (x.streets.lookup(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
-        let own = c.persons && !next && name.given.len() > 0 && name.surname.long > 2 && !x.no_name.contains(name.surname.hash) && !c.is_common(name.surname.hash) && !s.begins_sentence(from) && s.tokens[last].form & TOKEN_WORD != 0
+        let next = last + 1 < n && s.gap(last) == 0 && (x.street_word(s.tokens[last + 1].hash) == .Some(true) || is_one_of(s.tokens[last + 1].hash, FIRM_WORDS)) && s.tokens[last + 1].form & TOKEN_CAPITAL != 0
+        let own = c.persons && !next && name.given.len() > 0 && name.surname.long > 2 && !x.has(T_NO_NAME, name.surname.hash) && !c.is_common(name.surname.hash) && !s.begins_sentence(from) && s.tokens[last].form & TOKEN_WORD != 0
         if own {
             SURE_MEDIUM
-        } else if next || !name.clear || c.is_common(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.common.contains(name.surname.hash) || x.no_name.contains(name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
+        } else if next || !name.clear || c.is_common(name.surname.hash) || name.surname.long < 3 || name.surname.long < 5 && w.form & TOKEN_ALL_CAPITALS != 0 && !s.all_capitals(from) || x.has(T_COMMON, name.surname.hash) || x.has(T_NO_NAME, name.surname.hash) { SURE_LOW } else { SURE_MEDIUM }
     }
     // the parent of a child has its surname, and is none
     let kind: u8 = if name.kind == PII_MINOR && (relative || titled) { PII_NAME } else { name.kind }

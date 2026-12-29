@@ -33,7 +33,7 @@ pub fn PiiPage.dates_of_person(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>)
         let w = s.tokens[k]
         k += 1
         let from = w.from.to_u64()
-        if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+        if !s.t.clear_before(from) || !(w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             continue
         }
         let .Some(d) = x.date(s.t, from, false) else { continue }
@@ -63,7 +63,7 @@ pub fn PiiYears.read(mut y: PiiYears, x: PiiLexicon, page: PiiPage, hits: Vec<Pi
     let s: PiiSheet = page.sheets[0]
     for w in s.tokens {
         let from = w.from.to_u64()
-        if s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.months.contains(w.hash)) {
+        if s.t.clear_before(from) && (w.form & TOKEN_DIGITS != 0 && is_digit(s.t.norm[from]) && w.to - w.from <= 9 || x.has(T_MONTH, w.hash)) {
             if x.date(s.t, from, false) is .Some(d) {
                 let year = s.year_of(x, from, d.to)
                 if year >= 1850 && year < 2100 {
@@ -235,7 +235,8 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
     }
     // for each such number the nearest name, one before it rather than one after it
-    let nearest: Map<u32, (f32, u64)> = Map.new()
+    let nearest: Map<u64, u64> = Map.new()
+    let distance: Map<u64, u64> = Map.new()
     let young_at: Vec<bool> = Vec.filled(hits.len(), false)
     for i in 0..hits.len() {
         let h = hits[i]
@@ -249,15 +250,16 @@ priv fn PiiPage.tell_young(p: PiiPage, x: PiiLexicon, mut hits: Vec<PiiHit>) {
             if s.is_young_row(heads, b) is .Some(c) {
                 let u = s.t.cells[c.to_u64()].u0
                 let far = if b.x0 < u { u - b.x0 } else { 4.0 * (b.x0 - u) }
-                let old = nearest.lookup(c) ?? (1000000.0, 0)
-                if far < old.0 {
-                    nearest.insert(c, (far, i))
+                let old = distance.lookup(c.to_u64()) ?? float_key(1000000.0)
+                if float_key(far) < old {
+                    nearest.insert(c.to_u64(), i)
+                    distance.insert(c.to_u64(), float_key(far))
                 }
             }
         }
     }
     for one in nearest.values() {
-        young_at[one.1] = true
+        young_at[one] = true
     }
     for i in 0..hits.len() {
         let h = hits[i]
@@ -302,7 +304,7 @@ priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
             return false
         }
         if w.form & TOKEN_DIGITS == 0 {
-            if is_one_of(w.hash, ["age", "aged", "a", "is", "ages"]) {
+            if is_one_of(w.hash, "age aged a is ages") {
                 continue
             }
             return false
@@ -316,7 +318,7 @@ priv fn PiiSheet.says_young(s: PiiSheet, from: u64, to: u64) -> bool {
         let before = s.t.norm[w.from.to_u64() - 1]
         let after = s.t.byte_at(w.to.to_u64())
         let named = j > k && (s.tokens[j - 1].hash == word_hash("age") || s.tokens[j - 1].hash == word_hash("aged"))
-        let years = j + 1 < s.tokens.len() && s.tokens[j + 1].from - w.to <= 2 && is_one_of(s.tokens[j + 1].hash, ["year", "years", "yr", "yrs", "yo"])
+        let years = j + 1 < s.tokens.len() && s.tokens[j + 1].from - w.to <= 2 && is_one_of(s.tokens[j + 1].hash, "year years yr yrs yo")
         // "Liam Miller, 8" where the page is about children
         // but "Barlow, Joel, 8" is a line of an index
         let listed = s.schools && std.bytes.find_byte(s.t.norm.view_of(), from, to, ',') >= to && j == k && before == ' ' && s.t.byte_at(to) == ',' && after < ' '
@@ -365,7 +367,7 @@ pub fn PiiSheet.born_names(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) {
         }
         let last = s.token_at(h.from.to_u64())
         // over the words for birth
-        while last > 0 && is_one_of(s.tokens[last - 1].hash, ["b", "born", "dob", "d", "o", "birth", "date", "of"]) {
+        while last > 0 && is_one_of(s.tokens[last - 1].hash, "b born dob d o birth date of") {
             last -= 1
         }
         if last == 0 || h.from - s.tokens[last - 1].to > 22 {

@@ -112,17 +112,57 @@ pub struct PiiLexicon {
     before: Vec<u32> = []
     /// Short forms of words in the heads of columns, by the word they stand for.
     short: Map<u64, u64> = Map.new()
-    /// Words that make a row of capitalised words no name, and words that are names but are words as well.
-    no_name: Map<u64, bool> = Map.new()
-    common: Map<u64, bool> = Map.new()
-    streets: Map<u64, bool> = Map.new()
-    states: Map<u64, bool> = Map.new()
-    months: Map<u64, u8> = Map.new()
-    particles: Map<u64, bool> = Map.new()
-    endings: Map<u64, bool> = Map.new()
-    titles: Map<u64, bool> = Map.new()
-    /// Places of two words.
-    places: Map<u64, bool> = Map.new()
+    /// What is known of a word: `T_NO_NAME` and the others, and the number of a month from `MONTH_SHIFT` on.
+    topics: Map<u64, u32> = Map.new()
+}
+
+/// Words that make a row of capitalised words no name, and words that are names but are words as well.
+pub const T_NO_NAME: u32 = 1
+pub const T_COMMON: u32 = 2
+pub const T_STREET: u32 = 4
+/// A word for a street that is nothing else.
+pub const T_PLAIN: u32 = 8
+pub const T_STATE: u32 = 16
+/// The two letters of a state.
+pub const T_CODE: u32 = 32
+pub const T_MONTH: u32 = 64
+pub const T_PARTICLE: u32 = 128
+pub const T_ENDING: u32 = 256
+pub const T_TITLE: u32 = 512
+/// A place of two words, by `pair_hash`.
+pub const T_PLACE: u32 = 1024
+const MONTH_SHIFT: u32 = 16
+
+@inline(never)
+priv fn PiiLexicon.topic(x: PiiLexicon, h: u64) -> u32 {
+    x.topics.lookup(h) ?? 0
+}
+
+@inline(never)
+pub fn PiiLexicon.has(x: PiiLexicon, topic: u32, h: u64) -> bool {
+    x.topic(h) & topic != 0
+}
+
+/// Whether a word is one for a street, and whether it is nothing else.
+pub fn PiiLexicon.street_word(x: PiiLexicon, h: u64) -> Option<bool> {
+    let t = x.topic(h)
+    if t & T_STREET != 0 { .Some(t & T_PLAIN != 0) } else { .None }
+}
+
+/// Whether a word is a state, and whether it is its two letters.
+pub fn PiiLexicon.state_word(x: PiiLexicon, h: u64) -> Option<bool> {
+    let t = x.topic(h)
+    if t & T_STATE != 0 { .Some(t & T_CODE != 0) } else { .None }
+}
+
+/// The number of a month.
+pub fn PiiLexicon.month_word(x: PiiLexicon, h: u64) -> Option<u8> {
+    let t = x.topic(h)
+    if t & T_MONTH != 0 { .Some((t >> MONTH_SHIFT).to_u8()) } else { .None }
+}
+
+pub fn PiiLexicon.learn_topic(mut x: PiiLexicon, h: u64, topic: u32) {
+    x.topics.insert(h, x.topic(h) | topic)
 }
 
 /// A label in the text, `from` its first letter `to` after its last, the number word after it included.
@@ -212,9 +252,9 @@ pub fn PiiLexicon.new() -> PiiLexicon {
         }
     }
     // "Child's Last Name", "Parent's first name"
-    for whose in ["childs", "students", "minors", "campers", "players", "participants", "patients", "employees", "parents", "guardians", "mothers", "fathers", "spouses", "applicants", "members", "drivers", "insureds", "subscribers"] {
+    for whose in "childs students minors campers players participants patients employees parents guardians mothers fathers spouses applicants members drivers insureds subscribers".split(" ") {
         let young = whose == "childs" || whose == "minors"
-        for part in ["last name", "first name", "middle name", "given name", "surname", "legal last name", "legal first name"] {
+        for part in "last name|first name|middle name|given name|surname|legal last name|legal first name".split("|") {
             x.add_phrase(if young { PII_MINOR } else { PII_NAME }, LABEL_STRONG, "$whose $part")
         }
     }
@@ -381,7 +421,7 @@ priv fn last_label(list: Vec<PiiLabel>) -> Option<PiiLabel> {
 }
 
 /// Words that share the head of a box with a number: whose it is, and what else is written there.
-const COMPANION_WORDS: [str; 35] = ["state", "st", "country", "province", "type", "class", "group", "id", "no", "number", "cert", "certificate", "exp", "expiration", "issuer", "issuing", "jurisdiction", "lot", "model", "make", "asset", "case", "file", "driver", "suffix", "plan", "code", "ref", "sex", "gender", "age", "race", "engraving", "sfx", "suffix no"]
+const COMPANION_WORDS: str = "state st country province type class group id no number cert certificate exp expiration issuer issuing jurisdiction lot model make asset case file driver suffix plan code ref sex gender age race engraving sfx"
 
 /// Whether two words are the two sides of a stroke or an ampersand.
 priv fn is_joined(t: PiiText, a: PiiToken, b: PiiToken) -> bool {
