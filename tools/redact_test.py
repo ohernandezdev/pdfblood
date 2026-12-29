@@ -756,6 +756,20 @@ def test_crowded_field():
     check("crowded field: the rest of the value stays", said.count(line) >= 12, said[:400])
 
 
+def test_clipped():
+    """Another edition of a page that a form's box or a clipping path leaves out: the name goes from it, and no mark lies over what is seen."""
+    seen = "The clerk of the town read all of it"
+    for how in ("box", "path"):
+        for args in ((), ("--keep-places",)):
+            m = page_doc(f"BT /H 12 Tf 72 700 Td ({seen}) Tj ET\nq {'72 100 200 50 re W n ' if how == 'path' else ''}/Old Do Q\n", resources="/XObject<</Old {old}>>")
+            m.add("old", f"<</Type/XObject/Subtype/Form/BBox[{'72 100 272 150' if how == 'box' else '0 0 612 792'}]/Resources<</Font<</H {{helv}}>>>>>>", f"BT /H 12 Tf 90 700 Td (of {A[0]} and more) Tj ET BT /H 12 Tf 80 120 Td (Figure of {A[0]}) Tj ET".encode())
+            m.write("clipped.pdf")
+            redact(f"clipped by a {how} {args}", "clipped.pdf", "clipped.out.pdf", "--text", A[0], *args)
+            marks = {float(y) for y in re.findall(rb"q 0 g [\d.]+ ([\d.]+) [\d.]+ [\d.]+ re", bytes_of("clipped.out.pdf"))}
+            check(f"clipped by a {how} {args}: a mark only where it was seen", len(marks) == 1 and max(marks) < 200, marks)
+            check(f"clipped by a {how} {args}: the rest stays", seen.lower().encode() in bytes_of("clipped.out.pdf").lower())
+
+
 def test_overprint():
     """A text that is too long for its cell and goes on under the next one: each is a line of its own."""
     page_doc(f"BT /H 10 Tf 40 700 Td (Ackermann XXXXXXXXXXXXXXXXXXXXXXXXXXXX) Tj ET\nBT /H 10 Tf 150 700 Td (No. ) Tj ET\nBT /H 10 Tf 170 700 Td ({A[1]}) Tj ET\nBT /H 10 Tf 330 700 Td (55.55) Tj ET\n").write("over.pdf")

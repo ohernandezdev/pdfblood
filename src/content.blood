@@ -296,6 +296,8 @@ pub struct Trace {
     x: f64
     y: f64
     size: f64
+    /// All of it lies outside of what clipping leaves: nobody sees it.
+    cut: bool
 }
 
 /// One reading of a stream: the page's, or a form's each time it is drawn.
@@ -580,7 +582,9 @@ priv fn Interpreter.glyphs(mut it: Interpreter, font: Font, m: Matrix, data: [u8
                 font: s.font,
             })
             if it.traces {
-                it.trace.push(Trace { visit: it.visit, op: it.op, item: it.op_item, from: at.to_u32(), to: end.to_u32(), cid: glyph.cid, lx, ly, width: glyph.width, x: e, y: f, size: s.size * th })
+                let clip = it.clips[s.clip.to_u64()]
+                let cut = x_high <= clip.x0 || x_low >= clip.x1 || y_high <= clip.y0 || y_low >= clip.y1
+                it.trace.push(Trace { visit: it.visit, op: it.op, item: it.op_item, from: at.to_u32(), to: end.to_u32(), cid: glyph.cid, lx, ly, width: glyph.width, x: e, y: f, size: s.size * th, cut })
             }
         }
         if font.vertical {
@@ -1584,6 +1588,21 @@ priv fn Interpreter.draw(mut it: Interpreter, mut doc: Document, mut frames: Vec
     it.enter(mut doc, object, resources, mut frames, mut active, mut page)
 }
 
+/// Narrows the clip to the box of a form.
+priv fn Interpreter.clip_to_box(mut it: Interpreter, mut doc: Document, form: u32) {
+    let sides = doc.get(form, "BBox")
+    if it.clips.len() >= MAX_CLIPS {
+        return
+    }
+    let .Some(b) = rectangle(mut doc, sides) else { return }
+    let m = it.state.ctm
+    let old = it.clips[it.state.clip.to_u64()]
+    let (ax, bx, cx, dx) = (m.a * b.x0 + m.c * b.y0 + m.e, m.a * b.x1 + m.c * b.y0 + m.e, m.a * b.x0 + m.c * b.y1 + m.e, m.a * b.x1 + m.c * b.y1 + m.e)
+    let (ay, by, cy, dy) = (m.b * b.x0 + m.d * b.y0 + m.f, m.b * b.x1 + m.d * b.y0 + m.f, m.b * b.x0 + m.d * b.y1 + m.f, m.b * b.x1 + m.d * b.y1 + m.f)
+    it.state.clip = it.clips.len().to_u32()
+    it.clips.push(Box4 { x0: std.f64.max(min4(ax, bx, cx, dx), old.x0), y0: std.f64.max(min4(ay, by, cy, dy), old.y0), x1: std.f64.min(max4(ax, bx, cx, dx), old.x1), y1: std.f64.min(max4(ay, by, cy, dy), old.y1) })
+}
+
 /// Starts on a form's own stream; `resources` serve one that has none.
 pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, resources: u32, mut frames: Vec<Frame>, mut active: Vec<u32>, mut page: PageContent) {
     if active.contains(object) {
@@ -1626,6 +1645,7 @@ pub fn Interpreter.enter(mut it: Interpreter, mut doc: Document, object: u32, re
     it.state.ctm = matrix.then(saved.ctm)
     let visit = it.visits.len().to_u32()
     if it.traces {
+        it.clip_to_box(mut doc, object)
         it.visits.push(Visit { parent: it.visit, op: it.op, form: object, resources: inner })
     }
     frames.push(Frame { data, pos: 0, resources: inner, saved, states: it.states.len(), operands: it.operands.len(), form: object, marks: it.marks, off_marks: it.off_marks.len(), off_forms: it.off_forms, visit })
