@@ -34,6 +34,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       this.fonts = null
       /** @type {((text: string) => string) | null} puts a message into the words of this library */
       this.explain = null
+      /** Whether the warnings of a run that gave nothing are its reasons. */
+      this.reasons = false
     }
 
     /** A path in the folder, which nobody else can look into. @param {string} name */
@@ -96,9 +98,15 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
       }
       if (this.explain !== null) for (const one of done.said) one.text = this.explain(one.text)
       // 6: something is missing, and the messages say what
-      if ((done.status !== 0 && done.status !== 6) || (done.status === 6 && done.out.length === 0)) throw errorOfAll(done.said, done.status, done.signal)
+      if ((done.status !== 0 && done.status !== 6) || (done.status === 6 && done.out.length === 0)) throw errorOfAll(this.reasons ? withReasons(done.said) : done.said, done.status, done.signal)
       return { out: done.out, messages: messagesOf(done.said, lost) }
     }
+  }
+
+  /** Why a page was refused, inside the error and not beside it. @param {import('./messages').Said[]} said */
+  function withReasons (said) {
+    const reasons = said.filter((m) => m.kind === 'warning').map((m) => m.text).join('; ')
+    return said.map((m) => m.kind === 'error' && reasons !== '' ? { ...m, text: m.text.replace('; nothing was written', (all) => `: ${reasons}${all}`).replace("'--tagged'", "'tagged'") } : m)
   }
 
   /** What a file holds, given as bytes or as text. @param {unknown} data @param {string} what @returns {Uint8Array} */
@@ -250,7 +258,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
   /** @param {string | Uint8Array | { file: string | URL }} page @param {RunOptions & Output & import('./index').HtmlOptions} [options] */
   async function fromHtml (page, options = {}) {
     if (typeof page === 'string' && !page.includes('<')) throw new TypeError("fromHtml takes the page itself, and this has no tag in it; a file is given as { file: 'page.html' }")
-    const { paper, landscape, margin, base, allow, files, fonts } = options
+    const { paper, landscape, margin, tagged, pdfUa, base, allow, files, fonts } = options
     /** @type {Source} */
     const source = typeof page === 'string' ? encoder.encode(page) : 'file' in page ? page.file : page
     if (files !== undefined && base !== undefined) throw new UsageError('fromHtml takes one of base and files', 'usage')
@@ -259,6 +267,8 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     if (paper !== undefined) args.push('--paper', paper)
     if (landscape) args.push('--landscape')
     if (margin !== undefined) args.push('--margin', margin)
+    if (tagged) args.push('--tagged')
+    if (pdfUa) args.push('--pdf-ua')
     // A page that is not a file has no folder. Without one that the caller names it gets none, not the one this process
     // happens to be in.
     const lost = base === undefined && files === undefined && !(typeof page === 'object' && 'file' in page)
@@ -269,6 +279,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, turn, pathOf, readSource, me
     const more = []
     return await write(options, async (call) => {
       const file = await call.source(source)
+      call.reasons = Boolean(pdfUa)
       // a page is a hundred times smaller than what it takes to print it, so to look at it costs nothing
       const text = call.input ?? await fs.promises.readFile(file)
       if (waitsForScripts(textOf(text))) more.push({ partial: true, code: null, text: FINISH_FIRST })

@@ -64,6 +64,7 @@ pdfblood from-html page.html -o OUT.pdf              # --paper letter, --landsca
 - Write HTML and CSS for print: `@page { size: A4; margin: 20mm }`, page numbers with `@bottom-center { content: counter(page) }`,
   `break-before: page`, tables with `<thead>`, which is repeated on each page. Flex, grid, SVG and `@font-face` work.
 - Scripts do not run and nothing comes from the network: put style sheets, pictures and fonts beside the page, or in `data:` addresses.
+- When the PDF is for the public or an authority, add `--tagged` for screen readers, or `--pdf-ua`, which refuses a page without a title, a language or an `alt` and says so.
 - Read what standard error says. A `warning` names something that is missing from the PDF (status 6), a `note` something that looks different.
   Then check the result with `pdfblood read OUT.pdf`, and look at it if you can.
 

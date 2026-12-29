@@ -366,6 +366,8 @@ invoice.pdf 1 [['Oak shelf', '129.50'], ['Brackets', '12.00']]
 
 - A string is the path of a page; the page itself is given as bytes. Escape what you put into it: `html.escape(name)`.
 - `paper="letter"`, `landscape=True` and `margin="20mm"` win over the `@page` rules of the page.
+- `tagged=True` writes the structure of the page into the PDF, for screen readers. `pdf_ua=True` also keeps to PDF/UA-1, the standard that laws on
+  accessibility ask for; a page that lacks what this needs, such as a `<title>`, is refused, and the exception says what.
 - Pictures, fonts and style sheets are read from the folder of the page and below it, and from the folders of `allow`. For a page given as
   bytes that folder is `base`, or the current directory: name an empty one when the page comes from somebody you do not trust.
 - Nothing comes from the network, and scripts do not run. What is missing from the PDF is a `PartialWarning`, what only looks different a

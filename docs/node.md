@@ -308,6 +308,8 @@ await pdf.close()
 
 - A string is the page itself. A file is `fromHtml({ file: 'invoice.html' })`.
 - `paper: 'letter'`, `landscape: true` and `margin: '20mm'` win over the `@page` rules of the page.
+- `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
+  PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
 - Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
   `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
 - What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
@@ -451,7 +453,8 @@ There is no browser to start, no page to open and nothing to close: `setContent`
 | `timeout: 5000` | `signal: AbortSignal.timeout(5000)` |
 | `page.addStyleTag({ content })` | a `<style>` in the page |
 | `page.emulateMediaType('screen')` | not there: `@media print` holds |
-| `scale`, `tagged`, `omitBackground` | not there |
+| `tagged: true`, which it is without it | `tagged: true`; not without it |
+| `scale`, `omitBackground` | not there |
 | `page.evaluate`, `waitForSelector`, `click`, `screenshot` | not there: [finish the HTML first](#pages-that-need-javascript) |
 
 ## Errors and warnings

@@ -42,6 +42,8 @@ class _Run:
         self.password = password
         self.input: Optional[bytes] = None
         self.folder: Optional[str] = None
+        # whether the warnings of a run that gave nothing are its reasons
+        self.reasons = False
 
     def __enter__(self) -> "_Run":
         return self
@@ -86,8 +88,16 @@ class _Run:
             messages = [m._replace(text=m.text.replace(inside, "")) for m in messages]
         # 6: something is missing, and the messages say what
         if status not in (0, 6) or (status == 6 and not out):
-            raise error_of_all(messages, status)
+            raise error_of_all(_with_reasons(messages) if self.reasons else messages, status)
         return out, messages
+
+
+def _with_reasons(messages: List[Message]) -> List[Message]:
+    """Why a page was refused, inside the error and not beside it."""
+    reasons = "; ".join(m.text for m in messages if m.kind == "warning")
+    if not reasons:
+        return messages
+    return [m._replace(text=m.text.replace("; nothing was written", f": {reasons}; nothing was written").replace("'--tagged'", "'tagged'")) if m.kind == "error" else m for m in messages]
 
 
 def _end(running: Running) -> None:
@@ -327,14 +337,14 @@ def fill_form(
 @overload
 def from_html(
     source: Source, output: None = None, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> bytes: ...  # fmt: skip
 
 
 @overload
 def from_html(
     source: Source, output: StrPath, *, paper: Optional[str] = None, landscape: bool = False, margin: Optional[str] = None,
-    base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
+    tagged: bool = False, pdf_ua: bool = False, base: Optional[StrPath] = None, allow: Union[StrPath, Iterable[StrPath]] = (), overwrite: bool = False,
 ) -> pathlib.Path: ...  # fmt: skip
 
 
@@ -345,6 +355,8 @@ def from_html(
     paper: Optional[str] = None,
     landscape: bool = False,
     margin: Optional[str] = None,
+    tagged: bool = False,
+    pdf_ua: bool = False,
     base: Optional[StrPath] = None,
     allow: Union[StrPath, Iterable[StrPath]] = (),
     overwrite: bool = False,
@@ -354,7 +366,10 @@ def from_html(
     `paper` is `"A4"`, `"letter"` or `"210mmx297mm"`, and `margin` one to four lengths as in CSS, `"20mm 15mm"`; both win over the
     `@page` rules of the page. Pictures, fonts and style sheets are read from the folder of the page and below it, or from `base`
     for a page given as bytes (without it, the current directory), and from the folders of `allow`. Nothing comes from the
-    network, and scripts do not run."""
+    network, and scripts do not run.
+
+    `tagged` writes the structure of the page into the PDF, for screen readers. `pdf_ua` does the same and keeps to the standard
+    PDF/UA-1: a page that lacks what this needs, such as a title, is refused, and the exception says why."""
     if isinstance(source, str) and source.lstrip("\ufeff \t\r\n").startswith("<"):
         raise TypeError("from_html takes the path of a page; give the page itself as bytes: page.encode()")
     arguments: List[str] = []
@@ -364,9 +379,14 @@ def from_html(
         arguments.append("--landscape")
     if margin is not None:
         arguments += ["--margin", margin]
+    if tagged:
+        arguments.append("--tagged")
+    if pdf_ua:
+        arguments.append("--pdf-ua")
     if base is not None:
         arguments += ["--base", os.path.abspath(base)]
     for folder in [allow] if isinstance(allow, (str, os.PathLike)) else allow:
         arguments += ["--allow", os.path.abspath(folder)]
     with _Run(None) as run:
+        run.reasons = pdf_ua
         return _write(run, ["from-html", run.source(source), *arguments], output, overwrite, lost="warning")

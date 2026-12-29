@@ -17,6 +17,11 @@ const plain = (value) => value instanceof Uint8Array ? digest(value) : Array.isA
 
 const SHEET = '<!doctype html><title>t</title><link rel="stylesheet" href="css/a.css"><h1>Zoë €</h1><img src="logo.png"><table border=1><tr><td>17<td>Ωμέγα</table><p class="own">Weight'
 
+// the same small picture without loss and with, some of it transparent
+const LOSSLESS = 'UklGRlQAAABXRUJQVlA4TEcAAAAvF8ADELkyRPQ/dlH/6H+ASNumDu7f8eDhKChuG0nNbfaYv3wK2rZhsUtpdwKQSElJScmLEDEA8QtIIhzA11AwAZAw8AAAAAA='
+const LOSSY = 'UklGRsQAAABXRUJQVlA4WAoAAAAQAAAAFwAADwAAQUxQSB8AAAABL6AgbQMWVtNuRASSdJAFgyjEEkvzN+qO6H+kA/AZAFZQOCB+AAAAMAQAnQEqGAAQAD6dSpxJpaSioTAIALATiWwAnTKEcDeAAS4FxqDZwJoAAP7+kWlp7+KswBNx6bSH6VKwiNmj5XnWxo/Z78LdBNJTREIHvjOfc678pf/aS77hhkuu+zywO0UBDVQbwe3/zKNkprTzdd+5pj/sixjf9RU3gogA'
+const TAGS = `<!doctype html><html lang="en"><title>t</title><h1>One</h1><h3>Two</h3><ul><li>a<li>b</ul><table><tr><th>h<tr><td>d</table><a href="https://example.com">x</a><img alt="words" src="data:image/webp;base64,${LOSSLESS}"><img alt="" src="b.webp">`
+
 /** Pages with boxes of two kinds inside one another, twice so many. @param {number} times */
 function nested (times) {
   const kinds = ['<div style="display:flex">', '<div style="display:grid">', '<table><td>', '<div style="columns:2">', '<span style="display:inline-block">', '<fieldset>', '<ul><li>']
@@ -68,7 +73,9 @@ export const CALLS = {
     const options = { onWarning: (m) => { said.push([m.partial, m.text]) } }
     const given = { 'css/a.css': '.own { font-family: "Pdfblood Test"; background: url(../logo.png) } h1::after { content: " 17" }', 'logo.png': files['logo.png'] }
     return [await lib.fromHtml(SHEET, { files: given, fonts: [files['font.ttf']], ...options }), await lib.fromHtml(SHEET, { fonts: [], paper: 'A5', landscape: true, margin: '10mm 20mm', ...options }),
-      await lib.fromHtml(files['page.html'], { fonts: [], ...options })]
+      await lib.fromHtml(files['page.html'], { fonts: [], ...options }),
+      await Promise.all([{}, { tagged: true }, { pdfUa: true }].map((one) => lib.fromHtml(TAGS, { files: { 'b.webp': Uint8Array.from(atob(LOSSY), (c) => c.charCodeAt(0)) }, fonts: [], ...one, ...options }))),
+      await lib.fromHtml(SHEET, { fonts: [], pdfUa: true, ...options }).catch((error) => [error.name, error.code, error.message])]
   },
   async nesting (lib) {
     const out = []

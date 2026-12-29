@@ -539,6 +539,10 @@ export interface HtmlOptions {
   landscape?: boolean | undefined
   /** One to four lengths as in CSS: `'20mm 15mm'`. */
   margin?: string | undefined
+  /** Writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links, words of pictures. */
+  tagged?: boolean | undefined
+  /** The same, and the file keeps to the standard PDF/UA-1. A page that lacks what this needs, such as a title, is refused, and the error says why. */
+  pdfUa?: boolean | undefined
   /** The folder where relative addresses begin. Files in it and below it can be read. A page that is not a file has none without this. */
   base?: string | URL | undefined
   /** More folders that the page may read files from. */

@@ -13,6 +13,7 @@ import process from 'node:process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
+import zlib from 'node:zlib'
 import { form, line, links, manyPages } from './files.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -640,6 +641,16 @@ test('forms', async () => {
   assert(!fs.existsSync(none))
 })
 
+/** Whether a PDF has these words in its objects, which are packed. */
+function holds (pdf, words) {
+  for (let at = pdf.indexOf('stream\n'); at >= 0; at = pdf.indexOf('stream\n', at + 7)) {
+    try {
+      if (zlib.inflateSync(pdf.subarray(at + 7), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).includes(words)) return true
+    } catch { /* it is not packed this way */ }
+  }
+  return pdf.includes(words)
+}
+
 test('from HTML', async () => {
   const site = path.join(folder, 'site')
   fs.mkdirSync(site)
@@ -654,6 +665,12 @@ test('from HTML', async () => {
     const { width, height } = await pdf.pages[0].size()
     assert.deepEqual([Math.round(width), Math.round(height)], [595, 420])
   })
+  // for screen readers; a page that lacks what the standard asks for is refused, with the reasons in the error
+  assert.deepEqual([made, await pdfblood.fromHtml(page, { tagged: true })].map((pdf) => holds(pdf, '/StructTreeRoot')), [false, true])
+  assert.ok((await pdfblood.fromHtml(page.replace('<!doctype html>', '<!doctype html><html lang=en>'), { pdfUa: true })).includes('pdfuaid'))
+  await assert.rejects(pdfblood.fromHtml('<p>x', { pdfUa: true, output: path.join(folder, 'refused.pdf') }), (error) => error instanceof PdfbloodError && error.code === 'unsupported_feature' &&
+    /^this page cannot be a PDF\/UA file as it is: .*title.*; .*language.*; nothing was written\. 'tagged' writes/.test(error.message))
+  assert.ok(!fs.existsSync(path.join(folder, 'refused.pdf')))
   // a path is never taken for a page
   await assert.rejects(pdfblood.fromHtml(file), TypeError)
   await assert.rejects(pdfblood.fromHtml({ file: path.join(folder, 'no such page.html') }), { code: 'ENOENT' })
