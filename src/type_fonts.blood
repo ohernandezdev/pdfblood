@@ -24,6 +24,10 @@ pub struct Fonts {
     /// What fonts take off punctuation: font, character, advance and move.
     halves: Vec<(u32, u32, i32, i32)> = []
     other: pdfblood.fonts.Shaper = pdfblood.fonts.Shaper.new()
+    /// The plan by which text was shaped last.
+    last_plan: u64 = 0
+    ready: Ready = Ready {}
+    joints: Vec<Joint> = []
     break_space: pdfblood.BreakSpace
     bidi: pdfblood.BidiSpace
     /// Buffers of `shape`: the characters of a paragraph, where each begins, and what is known of each.
@@ -83,6 +87,7 @@ pub fn Fonts.add_faces(mut f: Fonts, faces: Vec<FontFace>, loader: Loader, mut n
 pub fn Fonts.prepare(mut f: Fonts, doc: Doc, styles: Styles) {
     f.settled = true
     f.choices.clear()
+    f.ready = Ready {}
     for t in styles.texts {
         let known = false
         for (atom, _) in f.languages {
@@ -113,6 +118,7 @@ pub fn Fonts.take_back(mut f: Fonts, move k: KnownStyles) {
     f.families = families
     f.languages = languages
     f.choices = choices
+    f.ready = Ready {}
 }
 
 /// The name by which a family is looked up.
@@ -124,7 +130,7 @@ priv fn plain_family(n: FamilyName) -> str {
 }
 
 /// The choice of fonts for a TextStyle.
-priv fn Fonts.choice(mut f: Fonts, styles: Styles, text: u32) -> u32 {
+pub fn Fonts.choice(mut f: Fonts, styles: Styles, text: u32) -> u32 {
     let i = text.to_u64()
     while f.choices.len() <= i {
         f.choices.push(0)
@@ -145,7 +151,7 @@ priv fn Fonts.choice(mut f: Fonts, styles: Styles, text: u32) -> u32 {
     f.choices[i] - 1
 }
 
-priv fn Fonts.main(mut f: Fonts, choice: u32) -> pdfblood.fonts.FontUse needs { std.sys.Fs } {
+pub fn Fonts.main(mut f: Fonts, choice: u32) -> pdfblood.fonts.FontUse needs { std.sys.Fs } {
     for (c, use) in f.mains {
         if c == choice {
             return use
@@ -171,6 +177,9 @@ pub struct FontMetrics {
     underline_thickness: f32
     strike: f32
     strike_thickness: f32
+    /// The widths of a usual letter and of the widest one: browsers measure the columns of fields in forms with them.
+    average: f32
+    widest: f32
 }
 
 /// The size in which text is measured: whole 64ths of a pixel, rounded down, as FreeType gives it to browsers. 10 pt are not
@@ -204,6 +213,7 @@ pub fn Fonts.metrics(mut f: Fonts, styles: Styles, text: u32) -> FontMetrics nee
         }
     }
     let zero = face.glyph(open.data, '0')
+    let average = if face.average > 0 { face.average.to_f32() * em } else { x_height }
     // a line a tenth of the size thick, as browsers draw it when nothing else is said
     let thickness = std.f32.max(1.0, size / 10.0)
     FontMetrics {
@@ -217,6 +227,8 @@ pub fn Fonts.metrics(mut f: Fonts, styles: Styles, text: u32) -> FontMetrics nee
         underline_thickness: thickness,
         strike: std.f32.ceil(ascent / 3.0 + std.f32.floor(thickness / 2.0)),
         strike_thickness: thickness,
+        average: std.f32.max(average, std.f32.round(average)),
+        widest: std.f32.max(average, std.f32.round((face.x_max - face.x_min).to_f32() * em)),
     }
 }
 
@@ -235,6 +247,8 @@ pub struct TextSpan {
     to: u32
     /// An index in `Styles.texts`.
     text: u32
+    /// Something stands between it and the piece before, so that no letter moves for that one.
+    apart: bool = false
 }
 
 /// The base direction of a paragraph; `Auto` takes that of its first strong character (`unicode-bidi: plaintext`).
@@ -258,6 +272,10 @@ pub const BREAK_CHARACTER: u8 = 8
 /// text, and the control characters of `unicode-bidi` where they are needed. Breaks follow `white-space`, `word-break` and
 /// `line-break` of the styles; `nowrap` pieces have none inside. Control characters get glyphs with no width.
 pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to: u32, spans: [TextSpan], base: BaseDirection, mut breaks: Vec<u8>, mut notes: Notes) -> bool needs { std.sys.Fs } {
+    if base == .LeftToRight && f.shape_ready(styles, mut pages, from, to, spans, mut breaks) {
+        return false
+    }
+    let first_run = pages.runs.len()
     f.read_text(pages.text.view_of()[from.to_u64()..to.to_u64()], from, spans)
     let n = f.chars.len()
     let rtl = false
@@ -292,6 +310,7 @@ pub fn Fonts.shape(mut f: Fonts, styles: Styles, mut pages: Pages, from: u32, to
         f.shape_piece(styles, mut pages, i, j, end, text, object || ends_run(f.chars[i]), 1.0)
         i = j
     }
+    f.join_spans(styles, mut pages, first_run, spans)
     f.report_missing(mut notes)
     rtl
 }
@@ -323,7 +342,7 @@ priv fn Fonts.read_text(mut f: Fonts, text: [u8], from: u32, spans: [TextSpan]) 
 }
 
 /// The character at `i` and its length in bytes.
-priv fn decode(d: [u8], i: u64) -> (u32, u64) {
+pub fn decode(d: [u8], i: u64) -> (u32, u64) {
     let a = d[i].to_u32()
     if a < 0x80 {
         return (a, 1)
@@ -385,7 +404,7 @@ priv fn Fonts.find_scripts(mut f: Fonts, mut notes: Notes) {
 }
 
 /// Where lines may end, in the terms of the interface.
-priv fn Fonts.find_breaks(mut f: Fonts, styles: Styles, spans: [TextSpan], from: u32, to: u32, mut breaks: Vec<u8>) {
+pub fn Fonts.find_breaks(mut f: Fonts, styles: Styles, spans: [TextSpan], from: u32, to: u32, mut breaks: Vec<u8>) {
     let n = f.chars.len()
     breaks.clear()
     breaks.resize_u8((to - from).to_u64() + 1, 0)
@@ -451,7 +470,7 @@ priv fn Fonts.is_chinese(f: Fonts, lang: u32) -> bool {
     false
 }
 
-priv fn Fonts.break_options(f: Fonts, t: TextStyle) -> u32 {
+pub fn Fonts.break_options(f: Fonts, t: TextStyle) -> u32 {
     pdfblood.BREAK_KANA | (if f.is_chinese(t.lang) { pdfblood.BREAK_CHINESE } else { 0 }) | if t.word_break == .KeepAll { pdfblood.BREAK_KEEP_ALL } else if t.word_break == .BreakAll { pdfblood.BREAK_ALL } else { 0 }
 }
 
@@ -471,7 +490,7 @@ priv fn joins_before(a: u32, c: u32) -> bool {
 }
 
 /// Chooses a font for every character: that of its style when it can, for a mark that of its letter.
-priv fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs { std.sys.Fs } {
+pub fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs { std.sys.Fs } {
     f.uses.clear()
     let n = f.chars.len()
     let span: u32 = 0xffffffff
@@ -521,7 +540,8 @@ priv fn Fonts.find_fonts(mut f: Fonts, styles: Styles, spans: [TextSpan]) needs 
             f.uses.push(main)
             continue
         }
-        if !emoji && has_or_makes(f.set, main.font, c) {
+        // letters that join are left to the choice, which asks whether a font can do that
+        if !emoji && pdfblood.fonts.manner_of(info.script) != .Arabic && has_or_makes(f.set, main.font, c) {
             f.uses.push(if f.set.glyph(main.font, c) != 0 { f.set.font_for(choice, c, info.script, false) } else { main })
             continue
         }
@@ -569,7 +589,7 @@ priv fn Fonts.shape_piece(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64
 }
 
 /// Shapes `part` and appends the glyphs in the order of the text.
-priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, font: u32, script: u8, rtl: bool, style: TextStyle, size: f32) {
+pub fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, font: u32, script: u8, rtl: bool, style: TextStyle, size: f32) {
     let wanted: Vec<pdfblood.fonts.Wanted> = []
     if !style.kerning {
         wanted.push(pdfblood.fonts.Wanted { tag: 0x6b65726e, value: 0 })
@@ -598,6 +618,7 @@ priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, 
     let k = font.to_u64()
     let em = size / f.set.open[k].layout.face.units.to_f32()
     let plan = f.set.open[k].layout.plan(f.set.open[k].data, script, languages, rtl, wanted)
+    f.last_plan = plan
     f.shaper.shape(f.set.open[k].data, mut f.set.open[k].layout, f.part, f.part_ats, pdfblood.fonts.RunKind { plan, rtl })
     let n = f.shaper.slots.len()
     // the character of `part` that a glyph belongs to
@@ -651,7 +672,7 @@ priv fn Fonts.shape_part_glyphs(mut f: Fonts, styles: Styles, mut pages: Pages, 
     }
 }
 
-/// Small capitals of a font that has none: capitals at seven tenths of the size, as browsers make them. False when the font has its own.
+/// Small capitals of a font that has none: capitals at seven tenths of the size, in whole pixels, as browsers make them. False when the font has its own.
 priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i: u64, j: u64, end: u32, text: u32) -> bool needs { std.sys.Fs } {
     let k = f.uses[i].font.to_u64()
     if f.set.open[k].layout.has_feature(f.set.open[k].data, f.scripts[i], 0x736d6370) {
@@ -659,6 +680,9 @@ priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i:
     }
     let all = styles.texts[text.to_u64()].caps == .AllSmall
     let turkish = f.is_turkish(styles.texts[text.to_u64()].lang)
+    let size = styles.texts[text.to_u64()].size
+    // under one, or the text would come here again
+    let lower = if size >= 1.0 { std.f32.min(std.f32.floor(size * 0.7 + 0.5) / size, 0.99999994) } else { 0.7 }
     let a = i
     while a < j {
         let small = all || is_small(f.chars[a])
@@ -672,7 +696,7 @@ priv fn Fonts.make_small_caps(mut f: Fonts, styles: Styles, mut pages: Pages, i:
             }
         }
         // a scale of just under one keeps the text from coming here again
-        f.shape_piece(styles, mut pages, a, b, if b < j { f.ats[b] } else { end }, text, false, if small { 0.7 } else { 0.99999994 })
+        f.shape_piece(styles, mut pages, a, b, if b < j { f.ats[b] } else { end }, text, false, if small { lower } else { 0.99999994 })
         a = b
     }
     true
@@ -711,6 +735,14 @@ priv fn Fonts.report_missing(mut f: Fonts, mut notes: Notes) {
         notes.add(.Lost, why, "", line)
     }
     f.set.failures.clear()
+    for script in f.set.unjoined {
+        // of a script that we do not shape at all this is said already
+        if !f.said.contains(script.to_u32()) {
+            f.said.push(script.to_u32())
+            notes.add(.Lost, "no font here joins the letters of the script ${pdfblood.fonts.script_name(script)}, so they stand alone", "", 0)
+        }
+    }
+    f.set.unjoined.clear()
     if f.set.missing.len() == 0 {
         return
     }

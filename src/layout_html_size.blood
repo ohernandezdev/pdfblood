@@ -173,6 +173,11 @@ pub fn Layout.own_height(l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -
     if is_set(ask.h) { ask.h } else if ask.bare || st.box == 0 { UNSET } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
 }
 
+/// Whether the box got its height from what is around it, and not from its style.
+pub fn Layout.is_stretched(l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> bool {
+    is_set(ask.h) && !is_set(l.own_height(s, b, Ask { h: UNSET, ..ask }, frame))
+}
+
 /// `v` within the minimum and maximum width of the box.
 pub fn Layout.clamp_width(mut l: Layout, s: Styles, b: u32, v: f64, room: f64, frame: Frame) -> f64 {
     let st = l.style(s, b)
@@ -232,7 +237,8 @@ pub fn Layout.content_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     l.least[i] = 0.0
     l.most[i] = 0.0
     let box = l.boxes[i]
-    let inner = match box.kind {
+    let field = if box.style != 0 { s.box(l.style(s, b)).field.to_f64() } else { 0.0 - 1.0 }
+    let inner = if field >= 0.0 { Widths { least: field, most: field } } else { match box.kind {
         .Picture => l.picture_widths(s, b)
         .Flex => l.flex_widths(s, b)
         .Grid => l.grid_widths(s, b)
@@ -243,7 +249,7 @@ pub fn Layout.content_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
             let w = l.wide(l.lay(s, b, Ask { room: 0.0 }))
             Widths { least: w, most: w }
         } else if box.para != 0 { l.paragraph_widths(s, box.para) } else { l.block_widths(s, b) }
-    }
+    } }
     // a table answers for its whole box: its borders depend on how they collapse
     let around = if box.kind == .Table { 0.0 } else { l.frame(s, b, UNSET).across() }
     let least = snap_up(inner.least) + around
@@ -264,36 +270,78 @@ pub fn Layout.outer_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
 /// `outer_widths` without the margins.
 pub fn Layout.limited_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     let st = l.style(s, b)
-    if st.box == 0 {
+    let kind = l.boxes[b.to_u64()].kind
+    if st.box == 0 && kind != .Picture {
         return l.content_widths(s, b)
     }
     let box = s.box(st)
     let frame = l.frame(s, b, UNSET)
-    let kind = l.boxes[b.to_u64()].kind
+    // as wide as there is room, so that it asks for none
+    let sizeless = kind == .Picture && l.is_only_shape(s, b)
+    let shape = sizeless && !(box.width.kind is .Fixed | .Math)
     let out = Widths {}
     let own = if box.width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.width, UNSET, frame) }
-    if is_set(own) && kind != .Table {
+    if !is_set(own) && box.width.kind == .Auto && box.ratio > 0.0 && !(kind is .Table | .Picture) {
+        let h = l.asked_height(s, b, box.height, UNSET, frame)
+        own = if is_set(h) { l.ratio_width(s, b, h, frame) } else { UNSET }
+    }
+    // a table is never narrower than its content
+    let floor = if kind == .Table { l.content_widths(s, b).least } else { 0.0 }
+    if is_set(own) {
         out = Widths { least: own, most: own }
     } else {
         out = l.content_widths(s, b)
-        if kind == .Table && is_set(own) {
-            let w = std.f64.max(own, out.least)
-            out = Widths { least: w, most: w }
-        }
-        if kind == .Picture && (box.width.has_part() || box.max_width.has_part()) {
-            // a picture that is a part of its container can be made as small as that needs
-            out.least = frame.across()
-        }
     }
-    let most = if box.max_width.kind == .None || box.max_width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.max_width, UNSET, frame) }
+    if shape {
+        out = Widths { least: frame.across(), most: frame.across() }
+    }
+    if kind == .Picture && (box.width.has_part() || box.max_width.has_part()) || box.yields && box.width.has_part() {
+        // a picture or field that is a part of its container, or at most one, can be made as small as that needs (css-sizing-3, 5.2.2)
+        out.least = frame.across()
+    }
+    if box.width.kind == .Auto && box.ratio > 0.0 && kind != .Table || shape {
+        let (low, high) = l.ratio_limits(s, b, UNSET, frame)
+        out = Widths { least: std.f64.max(std.f64.min(out.least, high), low), most: std.f64.max(std.f64.min(out.most, high), low) }
+    }
+    let most = if box.max_width.kind == .None || shape && !(box.max_width.kind is .Fixed | .Math) { UNSET } else if box.max_width.kind == .FitContent { l.content_widths(s, b).most } else { l.asked_width(s, b, box.max_width, UNSET, frame) }
     if is_set(most) {
         out = Widths { least: std.f64.min(out.least, most), most: std.f64.min(out.most, most) }
     }
-    let least = if box.min_width.kind == .Auto || box.min_width.kind == .FitContent { UNSET } else { l.asked_width(s, b, box.min_width, UNSET, frame) }
+    // the part of a minimum that nobody knows yet counts as nothing, the rest of it does
+    let least = if box.min_width.kind == .Auto || box.min_width.kind == .FitContent || sizeless && !(box.min_width.kind is .Fixed | .Math) { UNSET } else { l.asked_width(s, b, box.min_width, if box.min_width.has_part() { 0.0 } else { UNSET }, frame) }
     if is_set(least) {
         out = Widths { least: std.f64.max(out.least, least), most: std.f64.max(out.most, least) }
     }
-    out
+    Widths { least: std.f64.max(out.least, floor), most: std.f64.max(out.most, floor) }
+}
+
+/// The width that a box with `aspect-ratio` gets from the height `h`: not below its content, unless that may be cut (css-sizing-4, 5.1).
+pub fn Layout.ratio_width(mut l: Layout, s: Styles, b: u32, h: f64, frame: Frame) -> f64 {
+    let st = l.style(s, b)
+    let w = l.across_ratio(s, st, l.clamp_height(s, b, h, UNSET, frame), frame)
+    if s.box(st).min_width.kind != .Auto || !(st.overflow_x is .Visible | .Clip) || !(st.overflow_y is .Visible | .Clip) {
+        return w
+    }
+    std.f64.max(w, l.content_widths(s, b).least)
+}
+
+/// The least and the largest width that the limits of its height leave to a box that keeps a ratio.
+pub fn Layout.ratio_limits(l: Layout, s: Styles, b: u32, tall: f64, frame: Frame) -> (f64, f64) {
+    let st = l.style(s, b)
+    let r = l.ratio_of(s, b)
+    let inside = s.box(st).border_box && l.boxes[b.to_u64()].kind != .Picture
+    let low = l.asked_height(s, b, s.box(st).min_height, tall, frame)
+    let high = l.asked_height(s, b, s.box(st).max_height, tall, frame)
+    let edges = if inside { 0.0 } else { frame.down() }
+    let around = if inside { 0.0 } else { frame.across() }
+    let a = if is_set(low) { snap(bounded((low - edges) * r)) + around } else { 0.0 }
+    (a, std.f64.max(if is_set(high) { snap(bounded((high - edges) * r)) + around } else { FARTHEST }, a))
+}
+
+/// A picture that has a shape but no size, and nothing said of its height.
+pub fn Layout.is_only_shape(l: Layout, s: Styles, b: u32) -> bool {
+    let pic = l.pictures[l.boxes[b.to_u64()].extra.to_u64()]
+    pic.width == 0.0 && pic.height == 0.0 && l.ratio_of(s, b) > 0.0 && !is_set(l.asked_height(s, b, s.box(l.style(s, b)).height, UNSET, Frame { border: Sides {}, padding: Sides {} }))
 }
 
 /// Of a box with block children.
@@ -342,6 +390,17 @@ pub fn inline_edge(s: Styles, i: Inline, room: f64) -> f64 {
     if (i.kind == .Open) != s.text(st).rtl { m.left + p.left + e.left } else { m.right + p.right + e.right }
 }
 
+/// `box-decoration-break: clone` on an element inside a line.
+pub fn is_cloned(s: Styles, i: Inline) -> bool {
+    let st = s.list[i.style.to_u64()]
+    st.edge != 0 && s.edge(st).cloned
+}
+
+/// What such an element takes at the beginning (`Open`) or the end of a line that cuts it; 0 for all others.
+pub fn edge_again(s: Styles, i: Inline, kind: InlineKind, room: f64) -> f64 {
+    if i.kind is .Open | .Close && is_cloned(s, i) { inline_edge(s, Inline { kind, cut: false, ..i }, room) } else { 0.0 }
+}
+
 /// Of a paragraph: the widest piece that no break cuts, and the widest line when only forced breaks cut.
 pub fn Layout.paragraph_widths(mut l: Layout, s: Styles, para: u32) -> Widths {
     let w = l.widths_of(s, para)
@@ -370,7 +429,7 @@ priv fn Layout.widths_of(mut l: Layout, s: Styles, para: u32) -> Widths {
     for r in p.first_run.to_u64()..p.last_run.to_u64() {
         let run = l.out.runs[r]
         let t = s.texts[run.text.to_u64()]
-        let anywhere = t.wrap == .Anywhere || t.word_break == .BreakWord
+        let anywhere = (t.wrap == .Anywhere || t.word_break == .BreakWord) && !(t.space is .Pre | .NoWrap)
         let collapses = !(t.space is .Pre | .PreWrap | .BreakSpaces)
         for g in run.first.to_u64()..run.last.to_u64() {
             let glyph = l.out.glyphs[g]
@@ -494,7 +553,7 @@ pub fn Layout.ratio_of(l: Layout, s: Styles, b: u32) -> f64 {
 
 pub fn Layout.picture_widths(mut l: Layout, s: Styles, b: u32) -> Widths {
     let frame = l.frame(s, b, UNSET)
-    let size = l.picture_size(s, b, Ask { room: UNSET }, frame)
+    let size = l.picture_size(s, b, Ask { room: UNSET, bare: true }, frame)
     Widths { least: size.w - frame.across(), most: size.w - frame.across() }
 }
 
@@ -504,7 +563,7 @@ pub struct BoxSize {
     h: f64
 }
 
-/// The border box of a picture: CSS 2.2, 10.3.2, 10.6.2 and the table of 10.4.
+/// The border box of a picture: CSS 2.2, 10.3.2, 10.6.2 and the table of 10.4. With `ask.bare` as if nothing were said of its width.
 pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Frame) -> BoxSize {
     let st = l.style(s, b)
     let box = s.box(st)
@@ -512,8 +571,9 @@ pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fr
     let ratio = l.ratio_of(s, b)
     let fx = frame.across()
     let fy = frame.down()
-    let w = if is_set(ask.w) { ask.w } else if box.width.kind is .Fixed | .Math { l.asked_width(s, b, box.width, ask.room, frame) } else { UNSET }
+    let w = if is_set(ask.w) { ask.w } else if !ask.bare && (box.width.kind is .Fixed | .Math || !l.is_only_shape(s, b)) { l.asked_width(s, b, box.width, ask.room, frame) } else { UNSET }
     let h = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, box.height, ask.tall, frame) }
+    let free_w = is_set(ask.w) || ask.bare
     let fixed_w = is_set(w)
     let fixed_h = is_set(h)
     let cw = w - fx
@@ -539,6 +599,10 @@ pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fr
                 ch = 150.0
             }
         }
+        if ratio > 0.0 && cw > 0.0 && std.f64.abs(ratio - pic.ratio) > 0.000001 {
+            // another shape than its own
+            ch = cw / ratio
+        }
     } else if !fixed_w {
         cw = if ratio > 0.0 { ch * ratio } else if pic.width > 0.0 { pic.width } else if pic.svg { 300.0 } else { 0.0 }
     } else if !fixed_h {
@@ -546,8 +610,8 @@ pub fn Layout.picture_size(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fr
     }
     // the limits, of the content box
     let far = FARTHEST
-    let most_w = if is_set(ask.w) || !(box.max_width.kind is .Fixed | .Math) { UNSET } else { l.asked_width(s, b, box.max_width, ask.room, frame) }
-    let least_w = if is_set(ask.w) || !(box.min_width.kind is .Fixed | .Math) { UNSET } else { l.asked_width(s, b, box.min_width, ask.room, frame) }
+    let most_w = if free_w { UNSET } else { l.asked_width(s, b, box.max_width, ask.room, frame) }
+    let least_w = if free_w || !(box.min_width.kind is .Fixed | .Math) && l.is_only_shape(s, b) { UNSET } else { l.asked_width(s, b, box.min_width, ask.room, frame) }
     let most_h = if is_set(ask.h) { UNSET } else { l.asked_height(s, b, box.max_height, ask.tall, frame) }
     let least_h = if is_set(ask.h) { UNSET } else { l.asked_height(s, b, box.min_height, ask.tall, frame) }
     let w0 = if is_set(least_w) { least_w - fx } else { 0.0 }

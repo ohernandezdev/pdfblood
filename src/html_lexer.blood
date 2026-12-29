@@ -1,5 +1,5 @@
-// Pieces of HTML text: character references, the end of raw text, and the bytes of a file as UTF-8.
-// After the tokenization chapter of the HTML standard (13.2.5) and the Encoding standard.
+// Pieces of HTML text: character references and the end of raw text.
+// After the tokenization chapter of the HTML standard (13.2.5).
 namespace pdfblood.html
 
 @inline
@@ -220,163 +220,6 @@ pub fn script_end(d: [u8], from: u64) -> u64 {
     d.len()
 }
 
-// ---------------------------------------------------------------- the bytes of a file
-
-/// What a label of an encoding names: see ENCODING_KINDS. None for a word that names no encoding.
-pub fn encoding_kind(label: [u8]) -> Option<u8> {
-    let a: u64 = 0
-    let b = label.len()
-    while a < b && is_blank(label[a]) {
-        a += 1
-    }
-    while b > a && is_blank(label[b - 1]) {
-        b -= 1
-    }
-    for i in 0..ENCODING_LABELS.len() {
-        if same_letters(label[a..b], ENCODING_LABELS[i]) {
-            return .Some(ENCODING_KINDS[i])
-        }
-    }
-    .None
-}
-
-/// The value of `charset=` in the first 1024 bytes of a page, where a `<meta>` must have it; empty when there is none.
-priv fn declared_charset(d: [u8]) -> (u64, u64) {
-    let most = std.num.min(d.len(), 1024)
-    let i: u64 = 0
-    while i < most {
-        if d[i] == '<' && i + 4 <= most && d[i + 1] == '!' && d[i + 2] == '-' && d[i + 3] == '-' {
-            // a comment declares nothing
-            i = std.num.min(std.bytes.find(d, i + 2, d.len(), "-->"), most)
-            continue
-        }
-        if d[i] == '<' && i + 6 < most && same_letters(d[i + 1..i + 5], "meta") {
-            let end = std.bytes.find_byte(d, i, d.len(), '>')
-            let k = i + 5
-            while k + 7 < end {
-                if same_letters(d[k..k + 7], "charset") {
-                    let v = k + 7
-                    while v < end && is_blank(d[v]) {
-                        v += 1
-                    }
-                    if v < end && d[v] == '=' {
-                        v += 1
-                        while v < end && (is_blank(d[v]) || d[v] == '"' || d[v] == '\'') {
-                            v += 1
-                        }
-                        let to = v
-                        while to < end && !is_blank(d[to]) && d[to] != '"' && d[to] != '\'' && d[to] != ';' && d[to] != '/' {
-                            to += 1
-                        }
-                        return (v, to)
-                    }
-                }
-                k += 1
-            }
-        }
-        i += 1
-    }
-    (0, 0)
-}
-
-/// The text of a file as UTF-8 with line feeds only, and whether its encoding was one we can read. The encoding is that of a byte
-/// order mark, else `given` (a kind; from the page that includes a style sheet), else the one the file declares, else UTF-8 when
-/// that is what the bytes are, else windows-1252, which browsers take too.
-pub fn decode_text(d: [u8], given: Option<u8>, css: bool, mut known: bool) -> Vec<u8> {
-    known = true
-    let from: u64 = 0
-    let kind: u8 = 0
-    if d.len() >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf {
-        from = 3
-    } else if d.len() >= 2 && d[0] == 0xff && d[1] == 0xfe {
-        from = 2
-        kind = 1
-    } else if d.len() >= 2 && d[0] == 0xfe && d[1] == 0xff {
-        from = 2
-        kind = 2
-    } else {
-        let label: Option<u8> = given
-        if css {
-            if d.len() > 10 && d[0..10].eq("@charset \"") {
-                label = encoding_kind(d[10..std.bytes.find_byte(d, 10, d.len(), '"')])
-            }
-        } else if label.is_none() {
-            let place = declared_charset(d)
-            if place.1 > place.0 {
-                label = encoding_kind(d[place.0..place.1])
-            }
-        }
-        // a file whose declaration could be read as ASCII is not in UTF-16
-        let said = label ?? 0
-        kind = if said == 1 || said == 2 { 0 } else { said }
-        if kind == 0 && !std.bytes.is_valid_utf8(d) && label.is_none() {
-            kind = WINDOWS_1252
-        }
-        if kind == 255 {
-            known = false
-            kind = if std.bytes.is_valid_utf8(d) { 0 } else { WINDOWS_1252 }
-        }
-    }
-    let body = d[from..]
-    let out: Vec<u8> = Vec.with_capacity(body.len() + 16)
-    if kind == 1 || kind == 2 {
-        let i: u64 = 0
-        while i + 1 < body.len() {
-            let unit = utf16_unit(body, i, kind == 2)
-            i += 2
-            if unit >= 0xd800 && unit < 0xdc00 && i + 1 < body.len() {
-                let low = utf16_unit(body, i, kind == 2)
-                if low >= 0xdc00 && low < 0xe000 {
-                    unit = 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
-                    i += 2
-                }
-            }
-            let _ = out.push_scalar(if unit >= 0xd800 && unit < 0xe000 { 0xfffd } else { unit })
-        }
-    } else if kind >= 16 {
-        let page = 256 * (kind.to_u64() - 16)
-        for c in body {
-            if c < 0x80 {
-                out.push(c)
-            } else {
-                let p = page + 2 * (c.to_u64() - 0x80)
-                let _ = out.push_scalar(SINGLE_BYTE[p].to_u32() * 256 + SINGLE_BYTE[p + 1].to_u32())
-            }
-        }
-    } else if std.bytes.is_valid_utf8(body) {
-        out.push_bytes(body)
-    } else {
-        out.push_str(std.text.from_utf8_lossy(body))
-    }
-    one_line_end(mut out)
-    out
-}
-
-priv fn utf16_unit(d: [u8], i: u64, big: bool) -> u32 {
-    if big { d[i].to_u32() * 256 + d[i + 1].to_u32() } else { d[i + 1].to_u32() * 256 + d[i].to_u32() }
-}
-
-/// Line ends of any kind become line feeds.
-priv fn one_line_end(mut d: Vec<u8>) {
-    let at = std.bytes.find_byte(d, 0, d.len(), '\r')
-    let to = at
-    let n = d.len()
-    while at < n {
-        let c = d[at]
-        at += 1
-        if c == '\r' {
-            d[to] = '\n'
-            if at < n && d[at] == '\n' {
-                at += 1
-            }
-        } else {
-            d[to] = c
-        }
-        to += 1
-    }
-    d.truncate(to)
-}
-
 priv fn decoded(s: str) -> str {
     let out: Vec<u8> = []
     let d = std.bytes.of_str(s)
@@ -397,17 +240,6 @@ test "character references" {
     assert decoded("&") == "&"
     let out: Vec<u8> = []
     assert push_reference("&copy=1", 0, true, mut out) == 1
-}
-
-test "encodings of files" {
-    let known = true
-    assert decode_text(b"a\r\nb\rc", .None, false, mut known).view_of().eq("a\nb\nc")
-    assert decode_text(b"\xe9", .None, false, mut known).view_of().eq("\u{e9}")
-    assert decode_text(b"<meta charset=iso-8859-2>\xb1", .None, false, mut known).view_of().eq("<meta charset=iso-8859-2>\u{105}")
-    assert decode_text(b"\xff\xfeA\x00", .None, false, mut known).view_of().eq("A")
-    assert known
-    let _ = decode_text(b"<meta charset='shift_jis'>\x82\xa0", .None, false, mut known)
-    assert !known
 }
 
 test "the end of a script" {

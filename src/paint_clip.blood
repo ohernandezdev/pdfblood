@@ -1,0 +1,127 @@
+// Boxes that are cut out by a shape (`clip-path`), and how layers are put on what lies below (`mix-blend-mode`).
+namespace pdfblood.html
+
+/// Lets only what lies in the shape of a box be painted from here on. `rect` is its border box.
+pub fn Painter.clip_shape(mut p: Painter, doc: Doc, styles: Styles, rect: Rect, s: Style, shape: ClipShape) {
+    if shape.kind == .Node {
+        let to = pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: rect.x.to_f64(), f: rect.y.to_f64() }
+        p.svg_clip(doc, styles, shape.node, Rect { x: 0.0, y: 0.0, w: rect.w, h: rect.h }, SvgSpace { w: rect.w, h: rect.h }, to)
+        return
+    }
+    let edge = styles.edge(s)
+    let by = if shape.part == .Border { [0.0f32, 0.0, 0.0, 0.0] } else { edge.width }
+    if shape.part == .Content {
+        for i in 0u64..4 {
+            by[i] += styles.resolve(styles.box(s).padding[i], rect.w) ?? 0.0
+        }
+    }
+    let whole = corners(styles, rect, edge, 0).inside(by)
+    p.clip_in(styles, whole, shape)
+}
+
+/// Whether `inset()` leaves nothing of the box `rect`: a usual way to hide what is for screen readers.
+pub fn Styles.clips_all(styles: Styles, shape: ClipShape, rect: Rect) -> bool {
+    if shape.kind != .Inset || shape.count < 4 {
+        return false
+    }
+    let by: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0u64..4 {
+        by[i] = styles.resolve(styles.clip_sizes[shape.from.to_u64() + i], if i % 2 == 0 { rect.h } else { rect.w }) ?? 0.0
+    }
+    by[LEFT] + by[RIGHT] >= rect.w || by[TOP] + by[BOTTOM] >= rect.h
+}
+
+/// The same in a box that is known.
+pub fn Painter.clip_in(mut p: Painter, styles: Styles, whole: Rounded, shape: ClipShape) {
+    let r = whole.rect
+    let v: [Size] = if shape.kind == .Path { [] } else { styles.clip_sizes.view_of()[shape.from.to_u64()..(shape.from + shape.count).to_u64()] }
+    match shape.kind {
+        .Inset => {
+            let by: [f32; 4] = [0.0f32, 0.0, 0.0, 0.0]
+            for i in 0u64..4 {
+                by[i] = styles.resolve(v[i], if i % 2 == 0 { r.h } else { r.w }) ?? 0.0
+            }
+            // more than all is nothing
+            let some = by[LEFT] + by[RIGHT] < r.w && by[TOP] + by[BOTTOM] < r.h
+            let c = Rounded { rect: if some { Rect { x: r.x + by[LEFT], y: r.y + by[TOP], w: r.w - by[LEFT] - by[RIGHT], h: r.h - by[TOP] - by[BOTTOM] } } else { Rect { w: 0.0, h: 0.0, ..r } } }
+            if v.len() == 12 && some {
+                for i in 0u64..4 {
+                    c.rx[i] = std.f32.max(0.0, styles.resolve(v[4 + i], r.w) ?? 0.0)
+                    c.ry[i] = std.f32.max(0.0, styles.resolve(v[8 + i], r.h) ?? 0.0)
+                }
+                c = c.fitting()
+            }
+            p.ink.rounded(c)
+        }
+        .Circle | .Ellipse => {
+            let x = styles.resolve(v[2], r.w) ?? 0.0
+            let y = styles.resolve(v[3], r.h) ?? 0.0
+            let near_x = std.f32.min(std.f32.abs(x), std.f32.abs(r.w - x))
+            let near_y = std.f32.min(std.f32.abs(y), std.f32.abs(r.h - y))
+            let far_x = std.f32.max(std.f32.abs(x), std.f32.abs(r.w - x))
+            let far_y = std.f32.max(std.f32.abs(y), std.f32.abs(r.h - y))
+            let rx: f32 = 0.0
+            let ry: f32 = 0.0
+            if shape.kind == .Circle {
+                // parts are those of the slanted line, as if the box were a square with that one
+                let part = std.f32.sqrt((r.w * r.w + r.h * r.h) / 2.0)
+                rx = if shape.reach[0] == 1 { std.f32.min(near_x, near_y) } else if shape.reach[0] == 2 { std.f32.max(far_x, far_y) } else { styles.resolve(v[0], part) ?? 0.0 }
+                ry = rx
+            } else {
+                rx = if shape.reach[0] == 1 { near_x } else if shape.reach[0] == 2 { far_x } else { styles.resolve(v[0], r.w) ?? 0.0 }
+                ry = if shape.reach[1] == 1 { near_y } else if shape.reach[1] == 2 { far_y } else { styles.resolve(v[1], r.h) ?? 0.0 }
+            }
+            if rx > 0.0 && ry > 0.0 {
+                let path = SvgPath {}
+                path.ellipse(r.x + x, r.y + y, rx, ry)
+                p.ink.path(path)
+            } else {
+                p.ink.rectangle(Rect {})
+            }
+        }
+        .Polygon => {
+            let path = SvgPath {}
+            for i in 0..v.len() / 2 {
+                let x = r.x + (styles.resolve(v[2 * i], r.w) ?? 0.0)
+                let y = r.y + (styles.resolve(v[2 * i + 1], r.h) ?? 0.0)
+                if i == 0 {
+                    path.move_to(x, y)
+                } else {
+                    path.line_to(x, y)
+                }
+            }
+            path.close()
+            p.ink.path(path)
+        }
+        .Path => {
+            let path = read_path(styles.words.view_of()[shape.from.to_u64()..(shape.from + shape.count).to_u64()])
+            if path.ops.len() == 0 {
+                p.ink.rectangle(Rect {})
+            } else {
+                p.ink.path(path.turned(pdfblood.Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: r.x.to_f64(), f: r.y.to_f64() }))
+            }
+        }
+        _ => p.ink.rounded(whole)
+    }
+    p.ink.clip(shape.odd)
+}
+
+/// How what is painted next meets what is there.
+pub fn Painter.blend(mut p: Painter, mode: u8) {
+    if mode == 0 {
+        return
+    }
+    let num: u32 = 0
+    for (k, n) in p.blends {
+        if k == mode {
+            num = n
+        }
+    }
+    if num == 0 {
+        num = p.w.reserve()
+        p.w.add(num, std.bytes.of_str("<</BM/${BLEND_NAMES[(mode - 1).to_u64()].1}>>"))
+        p.blends.push((mode, num))
+    }
+    p.ink.name(.State, num)
+    p.ink.word("gs")
+}

@@ -6,13 +6,16 @@ expected pages and texts, and that broken arguments and refused files are told.
 """
 import argparse
 import json
+import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from processes import BIN, ROOT, WINDOWS, interrupt, may_link  # noqa: E402
@@ -51,8 +54,94 @@ WANT = {
 }
 
 
+def unpacked(data):
+    # the streams of a PDF as they are before packing
+    for part in re.findall(rb"stream\r?\n(.*?)endstream", data, re.S):
+        try:
+            yield zlib.decompressobj().decompress(part)
+        except zlib.error:
+            pass
+
+
+# text of a language that uses the encoding: the name that Python has for it, then those of the web
+ENCODINGS = [
+    ("cp1250", ("windows-1250", "x-cp1250"), "Příliš žluťoučký kůň úpěl"), ("cp1251", ("windows-1251", "cp1251"), "Съешь ещё этих мягких булок"),
+    ("cp1252", ("windows-1252", "iso-8859-1", "latin1", "us-ascii"), "Où est l’œuvre – déjà à 5 €?"), ("cp1253", ("windows-1253",), "Ξεσκεπάζω την ψυχοφθόρα"),
+    ("cp1254", ("windows-1254", "iso-8859-9"), "Pijamalı hasta yağız şoföre"), ("cp1255", ("windows-1255",), "דג סקרן שט בים"),
+    ("cp1256", ("windows-1256",), "نص حكيم له سر"), ("cp1257", ("windows-1257",), "Įlinkdama fechtuotojo špaga"),
+    ("cp1258", ("windows-1258",), "Tiêng Viêt đe"), ("iso8859-2", ("iso-8859-2", "latin2"), "Zażółć gęślą jaźń"),
+    ("iso8859-3", ("iso-8859-3",), "Eĥoŝanĝo ĉiuĵaŭde"), ("iso8859-4", ("iso-8859-4",), "Ķiršu ēna"), ("iso8859-5", ("iso-8859-5",), "Съешь ещё этих"),
+    ("iso8859-6", ("iso-8859-6",), "نص حكيم"), ("iso8859-7", ("iso-8859-7", "greek"), "Ξεσκεπάζω"), ("iso8859-8", ("iso-8859-8", "iso-8859-8-i"), "דג סקרן"),
+    ("iso8859-10", ("iso-8859-10",), "Kæmi ný öxi"), ("iso8859-13", ("iso-8859-13",), "Įlinkdama"), ("iso8859-14", ("iso-8859-14",), "Ŵŷ ḟada"),
+    ("iso8859-15", ("iso-8859-15", "l9"), "Où est l'œuvre à 5 €"), ("iso8859-16", ("iso-8859-16",), "Gheață și țară"),
+    ("koi8-r", ("koi8-r", "koi"), "Съешь ещё этих"), ("koi8-u", ("koi8-u",), "Жебракують філософи ґ є ї"), ("mac-roman", ("macintosh", "x-mac-roman"), "Où est l’œuvre?"),
+    ("mac-cyrillic", ("x-mac-cyrillic",), "Съешь ещё этих"), ("cp866", ("ibm866", "cp866"), "Съешь ещё этих"), ("cp874", ("windows-874", "tis-620"), "เป็นมนุษย์สุดประเสริฐ"),
+    ("cp932", ("shift_jis", "sjis", "windows-31j", "x-sjis"), "請求書 株式会社カタカナ ①㈱ ﾊﾝｶｸ 表示ソ"), ("euc-jp", ("euc-jp",), "請求書 いろはにほへと ﾊﾝｶｸ 表示"),
+    ("iso2022-jp", ("iso-2022-jp",), "請求書 いろはにほへと 表示"), ("gbk", ("gb2312", "gbk", "x-gbk", "gb_2312-80"), "发票 视野无限广 窗外有蓝天 繁體"),
+    ("gb18030", ("gb18030",), "发票 € ㇀ 𠀀 ½ ê"), ("big5", ("big5", "big5-hkscs"), "發票 視野無限廣 許功蓋"), ("cp949", ("euc-kr", "ks_c_5601-1987", "windows-949"), "청구서 키스의 고유조건은 뷁 漢字"),
+]
+
+
+# pages that do not name their encoding: a sentence or two of each language
+LATIN = ("cp1252", "cp1250", "iso8859-2", "cp1254")
+UNNAMED = [
+    ("cp1252", "Die Straße führt über die Brücke zum Schloß. „Übermorgen“, sagte er, „können wir früh aufbrechen – für zwölf Euro.“"),
+    ("cp1252", "« Où est l’œuvre ? » demanda-t-elle. À l’été, l’élève préféré créa une idée réelle ; ça coûte 5 € déjà."),
+    ("cp1252", "¿Qué pasó ayer? ¡Ánimo! El niño español comió piñones en la montaña. «¿Cómo está usted?»"),
+    ("cp1252", "Þetta er líka þörf á síðu með æði. Människor är födda fria. Hän söi pöydässä äänettömästi. Ações às nações."),
+    ("cp1250", "Wszyscy ludzie rodzą się wolni i równi pod względem swej godności i swych praw. Żółte jabłka leżą na stole późną jesienią."),
+    ("iso8859-2", "Wszyscy ludzie rodzą się wolni i równi pod względem swej godności i swych praw. Żółte jabłka leżą na stole późną jesienią."),
+    ("cp1254", "Bütün insanlar hür, haysiyet ve haklar bakımından eşit doğarlar. Düğün günü çığlık şöyle duyuldu: ağaç, güneş, öğretmen."),
+    ("cp932", "朝の港。船は静かに港を出た。"), ("cp932", "カタカナのテスト"), ("euc-jp", "朝の港。船は静かに港を出た。"), ("gbk", "早晨的港口。船静静地离开了港口。"), ("gbk", "发票"),
+    ("big5", "早晨的港口。船靜靜地離開了港口。人人生而自由，在尊嚴和權利上一律平等。"), ("cp949", "아침 항구. 배가 조용히 떠났다."),
+    ("cp1251", "Судно тихо вышло из порта."), ("koi8-r", "Судно тихо вышло из порта."), ("cp1253", "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι."), ("cp874", "มนุษย์ทั้งหลายเกิดมามีอิสระ"),
+]
+
+
 def run(binary, *args, data=None):
     return subprocess.run([binary, *map(str, args)], input=data, capture_output=True, timeout=60)
+
+
+def wrong_widths(data):
+    """Compares the widths that the fonts of a file of ours have in the PDF with those in the TrueType files in it. Returns those that
+    differ by more than a thousandth of the size, the most that PDF/UA and PDF/A allow, and how many were compared."""
+    objects = {}
+    streams = {}
+    for m in re.finditer(rb"(\d+) 0 obj\s*(<<.*?>>)\s*stream\r?\n", data, re.S):
+        inside = data[m.end():m.end() + int(re.search(rb"/Length (\d+)", m[2])[1])]
+        streams[int(m[1])] = zlib.decompress(inside) if b"/FlateDecode" in m[2] else inside
+        if b"/ObjStm" in m[2]:
+            body = streams[int(m[1])]
+            first = int(re.search(rb"/First (\d+)", m[2])[1])
+            heads = [int(x) for x in body[:first].split()]
+            ends = heads[3::2] + [len(body) - first]
+            for number, start, end in zip(heads[::2], heads[1::2], ends):
+                objects[number] = body[first + start:first + end]
+    wrong, count = [], 0
+    for head in objects.values():
+        if b"/Type0" not in head:
+            continue
+        body = objects[int(re.search(rb"/DescendantFonts\[(\d+) 0 R", head)[1])]
+        if b"/CIDFontType2" not in body:
+            continue
+        # behind the glyphs with a text stand the parts that some are made of
+        used = [int(x, 16) for x in re.findall(rb"\n<(\w{4})><", streams[int(re.search(rb"/ToUnicode (\d+) 0 R", head)[1])]) if x != b"0000"]
+        descriptor = objects[int(re.search(rb"/FontDescriptor (\d+) 0 R", body)[1])]
+        font = streams[int(re.search(rb"/FontFile2 (\d+) 0 R", descriptor)[1])]
+        tables = {font[12 + 16 * i:16 + 16 * i]: int.from_bytes(font[20 + 16 * i:24 + 16 * i], "big") for i in range(font[5])}
+        em = int.from_bytes(font[tables[b"head"] + 18:tables[b"head"] + 20], "big")
+        usual = re.search(rb"/DW ([\d.]+)", body)
+        widths = dict.fromkeys(used, float(usual[1]) if usual else 1000.0)
+        for start, row in re.findall(rb"(\d+)\[([^\]]*)\]", body.split(b"/W[")[1]):
+            widths.update(enumerate(map(float, row.split()), int(start)))
+        for glyph in used:
+            width = widths[glyph]
+            at = tables[b"hmtx"] + 4 * glyph
+            own = int.from_bytes(font[at:at + 2], "big") * 1000 / em
+            count += 1
+            if abs(width - own) > 1:
+                wrong.append((glyph, width, own))
+    return wrong, count
 
 
 def main():
@@ -74,6 +163,8 @@ def main():
             if done.returncode:
                 continue
             check(name, json.loads(done.stdout)["bytes"] == out.stat().st_size, "the size told is not that of the file")
+            wrong, count = wrong_widths(out.read_bytes())
+            check(f"widths in {name}", not wrong and count > 0, (count, wrong[:5]))
             text = run(args.binary, "text", out).stdout.decode()
             at = 0
             for t in texts:
@@ -121,7 +212,12 @@ def main():
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().split()
         check("words that stay", sorted(text) == ["cat", "the", "three", "two"], text)
         check("missing picture", done.returncode == 6 and "'pic/a?cat.png' was not loaded" in done.stderr.decode(), done.stderr.decode())
-        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 6), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
+        # what stands in fields of forms and on buttons, once each
+        page = b"<input value=one><input placeholder=two><input value=three placeholder=no><input type=password value=no><input type=hidden value=no><input type=submit value=four><button>five</button><textarea>six</textarea><textarea placeholder=seven></textarea><input type=checkbox value=no checked><input type=radio value=no>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
+        text = run(args.binary, "text", folder / "o.pdf").stdout.decode().replace("\u2022", "").split()
+        check("fields of forms", done.returncode == 0 and sorted(text) == ["five", "four", "one", "seven", "six", "three", "two"], (text, done.stderr.decode()))
+        for page, status in ((b"<p>x<input>", 0), (b"<p>x<input value=y>", 0), (b"<p>x<iframe src=a.html></iframe>", 6), (b"<p>x<canvas></canvas><script>1</script>", 0),
                              (b"<p>x<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>", 6)):
             done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
             check(page.decode(), done.returncode == status, f"exit {done.returncode}: {done.stderr.decode()}")
@@ -215,6 +311,28 @@ def main():
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
         text = run(args.binary, "text", folder / "o.pdf").stdout.decode().strip()
         check("quotes", done.returncode == 0 and not done.stderr and text == "A „b ‚c‘“ «d» “e”", (done.returncode, text, done.stderr.decode()))
+        # a folder whose name is no UTF-8, where the system lets one be: its files are not looked for where the program runs
+        try:
+            odd = folder / os.fsdecode(b"f\xffx")
+            odd.mkdir()
+        except (OSError, UnicodeError):
+            odd = None
+        if odd:
+            for place in (odd, folder / "here"):
+                place.mkdir(exist_ok=True)
+                (place / "p.css").write_text("p::after{content:'%s'}" % ("own" if place == odd else "foreign"))
+                (place / "p.html").write_text("<link rel=stylesheet href=p.css><p>x")
+            shutil.copy(folder / "here" / "p.html", folder / "here" / os.fsdecode(b"n\xff.html"))
+            for page, more, shown in ((odd / "p.html", [], "x"), (odd / "p.html", ["--base", "."], "xforeign"), (os.fsdecode(b"n\xff.html"), [], "xforeign")):
+                done = subprocess.run([str(pathlib.Path(args.binary).resolve()), "from-html", str(page), "-o", str(folder / "o.pdf"), "--force", *more], capture_output=True, cwd=folder / "here", timeout=60)
+                text = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+                check(f"folder without a name {more}", text == shown and done.returncode == (6 if shown == "x" else 0) and (shown != "x" or "not UTF-8" in done.stderr.decode()), (done.returncode, text, done.stderr.decode()))
+            check("--base without a name", run(args.binary, "from-html", folder / "here" / "p.html", "--base", odd, "-o", folder / "o.pdf", "--force").returncode == 2, "exit status")
+        # text in drawings that runs to the left stays inside, and a raised word along a path is there
+        page = "<meta charset=utf-8><svg width=300 height=90><text x=290 y=20 direction=rtl>\u05e9\u05dc\u05d5\u05dd</text><path id=p d='M9 80H290'/><text><textPath href=#p>On <tspan dy=-9>raised</tspan> <tspan dy=9>back</tspan></textPath></text></svg>"
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page.encode())
+        flat = "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+        check("directions in drawings", done.returncode == 0 and not done.stderr and "\u05dc" in flat and sorted("Onraisedback") == sorted(c for c in flat if c < "\x80"), (flat, done.stderr.decode()))
         # a first letter in something hidden that also holds a drawing
         page = b"<style>p::first-letter{color:red}</style><p><template>&<svg></svg></template>y"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=page)
@@ -230,6 +348,158 @@ def main():
         deep = "<svg width=90 height=90><foreignObject width=90 height=90>" * 12 + "in"
         done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=deep.encode())
         check("drawings in drawings", done.returncode == 6 and "deep" in done.stderr.decode(), (done.returncode, done.stderr.decode()))
+        # a page in an old encoding gives the very file that it gives in UTF-8: title, bookmark, link, words for a picture and all, however the
+        # encoding is named
+        shape = ('<!DOCTYPE html>%s<title>T %s</title><style>p::before{content:"%s "}</style><h1>H %s</h1><p id="%s">%s <a href="#%s">to %s</a>'
+                 '<img alt="A %s" width=9 height=9 src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">')
+        ways = ("<meta charset=%s>", "<meta charset='%s' />", '<META content="text/html; charset=%s" http-equiv=Content-Type>', "<!-- <meta charset=big5> --><meta name=x content='charset=koi8-r'><meta http-equiv=\"content-type\" content='text/html;charset=\"%s\"'>",
+                "<!--" + "x" * 1500 + "--><script>'<meta charset=koi8-r>'</script><link title='<meta charset=big5>'><meta charset=%s>")
+        for codec, labels, text in ENCODINGS:
+            plain = run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=(shape % (("",) + (text,) * 8)).encode())
+            check(f"{codec} in UTF-8", plain.returncode in (0, 6) and plain.stdout[:5] == b"%PDF-", plain.stderr.decode()[-300:])
+            for n, (label, way) in enumerate([(label, ways[0]) for label in labels] + [(labels[0], way) for way in ways]):
+                page = (shape % ((way % (label.upper() if n % 2 else label),) + (text,) * 8)).encode(codec)
+                done = run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=page)
+                check(f"{codec} as {label}, way {n}", done.stdout == plain.stdout and done.stderr.replace(b"pdfblood: note: scripts are not run (line 1)\n", b"") == plain.stderr, (done.returncode, len(done.stdout), len(plain.stdout), done.stderr.decode()[-300:]))
+            # style sheets: with a name of their own, and in the encoding of the page; and a drawing
+            want = run(args.binary, "from-html", "-", "-o", "-", data=f"<style>b::after{{content:'{text}'}}</style><b></b><i></i><u></u><img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='20'><text y='15'>{text}</text></svg>\">".encode())
+            (inside / "own.css").write_bytes(f'@charset "{labels[0]}";b::after{{content:\'{text}\'}}'.encode(codec))
+            (inside / "near.css").write_bytes(f"b::after{{content:'{text}'}}".encode(codec))
+            (inside / "both.css").write_text("@import 'near.css';")
+            (inside / "p.svg").write_bytes(f"<?xml version='1.0' encoding='{labels[0]}'?><svg xmlns='http://www.w3.org/2000/svg' width='300' height='20'><text y='15'>{text}</text></svg>".encode(codec))
+            for name, sheet, head in (("own", "own", ""), ("page", "near", f"<meta charset={labels[0]}>"), ("page, by another sheet", "both", f"<meta charset={labels[0]}>")):
+                (inside / "index.html").write_text(f"{head}<link rel=stylesheet href={sheet}.css><b></b><i></i><u></u><img src=p.svg>")
+                done = run(args.binary, "from-html", inside / "index.html", "-o", "-")
+                check(f"a style sheet in {codec}, named by {name}", done.stdout == want.stdout, (done.returncode, len(done.stdout), len(want.stdout), done.stderr.decode()[-300:]))
+        for codec in ("utf-16-le", "utf-16-be", "utf-8"):
+            mark = "\ufeff".encode(codec)
+            page = shape % (("<meta charset=koi8-r>",) + ("Ünï 漢 😀",) * 8)
+            done = [run(args.binary, "from-html", "-", "-o", "-", "--tagged", data=d) for d in (mark + page.encode(codec), page.replace("koi8-r", "utf-8").encode())]
+            check(f"a byte order mark of {codec}", done[0].stdout == done[1].stdout and done[0].stdout, done[0].stderr.decode()[-300:])
+        # an encoding that nobody knows: no file, and its name; but plain UTF-8 under a strange name is what it is
+        for name, body, status in (("x-klingon", b"caf\xe9", 4), ("iso-2022-kr", b"\x1b$)C\x0e0!\x0f", 4), ("utf-7", b"+AGE-", 4), ("hz-gb-2312", b"~{VPND~}", 4), ("x-klingon", "café".encode(), 0), ("x\x07\n", b"\xff", 4)):
+            (folder / "none.pdf").unlink(missing_ok=True)
+            done = run(args.binary, "from-html", "-", "-o", folder / "none.pdf", data=b"<meta charset='" + name.encode() + b"'><p>" + body)
+            said = done.stderr.decode()
+            check(f"the encoding {name!r}", done.returncode == status and (folder / "none.pdf").exists() == (status == 0) and (status == 0 or name.strip("\x07\n") in said and "nothing was written" in said and said.count("\n") == 1), (done.returncode, said))
+        # bytes that mean nothing are shown as browsers show them, and counted
+        for label, body, shown, count in (("utf-8", b"a\xffb\xe6\xbcc", "a\ufffdb\ufffdc", 2), ("shift_jis", b"\x82\xa0\x82<b>x</b>\xfd", "あ\ufffdx\ufffd", 2), ("gb18030", b"\x81\x30a", "\ufffd0a", 1), ("euc-kr", b"\xb0\xa1\xb0", "가\ufffd", 1), ("windows-1253", b"\xaa", "\ufffd", 1)):
+            done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<meta charset=" + label.encode() + b">\n\n<p>" + body)
+            said, text = done.stderr.decode(), "".join(run(args.binary, "text", folder / "o.pdf").stdout.decode().split())
+            check(f"bytes that are not {label}", done.returncode == 6 and text == shown and ("one character" if count == 1 else f"{count} characters") in said and "(line 3)" in said, (done.returncode, text, said))
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!-- \xff --><meta charset=utf-8><p>x")
+        check("bytes that do not show", done.returncode == 0 and "one character" in done.stderr.decode(), done.stderr.decode())
+        done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<p>caf\xe9")
+        check("no encoding named", done.returncode == 0 and "windows-1252" in done.stderr.decode() and "café" in run(args.binary, "text", folder / "o.pdf").stdout.decode(), done.stderr.decode())
+        # most likely another encoding: said as a loss, but not for languages with Latin letters
+        for codec, text in UNNAMED:
+            foreign = codec not in LATIN
+            for body in (text, "<p>Some words in English that stand before it, as on many pages.</p>" + text):
+                done = run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=b"<!DOCTYPE html><title>x</title><p>" + body.encode(codec))
+                said = done.stderr.decode()
+                check(f"no encoding named, {codec}: {text[:20]}", done.returncode == (6 if foreign else 0) and "windows-1252" in said and ("may be wrong" in said and "charset=shift_jis" in said) == foreign, (done.returncode, said))
+        # small capitals that the font lacks are capitals in whole pixels: 6 at a size of 9, where seven tenths would be 6.3
+        wide = []
+        for look, letters in (("small-caps 9px", "hello there"), ("6px", "HELLO THERE"), ("small-caps 14px", "hello there"), ("10px", "HELLO THERE")):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<p style='font:{look} sans-serif'>{letters.replace(' ', '')}".encode())
+            row = run(args.binary, "words", folder / "o.pdf").stdout.decode().split("\t")
+            wide.append(float(row[3]) - float(row[1]))
+        check("small capitals", abs(wide[0] - wide[1]) < 0.05 and abs(wide[2] - wide[3]) < 0.05, wide)
+        # the structure for screen readers: only when it is asked for, and PDF/UA only when nothing lacks
+        good = b"<!DOCTYPE html><html lang=en><title>A title</title><h1>One</h1><h3>Three</h3><ul><li>a<li>b</ul><p>t <a href='http://x.y/'>link</a></p><img alt='a dot' width=9 height=9 src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>"
+        out = folder / "tagged.pdf"
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", data=good)
+        check("no tags unless asked for", done.returncode == 0 and b"StructTreeRoot" not in out.read_bytes() and b"pdfuaid" not in out.read_bytes())
+        done = run(args.binary, "from-html", "-", "-o", out, "--force", "--pdf-ua", data=good)
+        said = done.stderr.decode()
+        check("PDF/UA", done.returncode == 0 and b"<pdfuaid:part>1<" in out.read_bytes() and b"<rdf:li xml:lang=\"x-default\">A title<" in out.read_bytes() and "numbered by their depth" in said, said)
+        out.unlink()
+        done = run(args.binary, "from-html", "-", "-o", out, "--pdf-ua", data=b"<html lang='en, id'><p>x</p>\n<svg width=9 height=9></svg>")
+        said = done.stderr.decode()
+        check("what PDF/UA lacks", done.returncode == 4 and not out.exists() and "no title" in said and "language" in said and "(line 2)" in said and "nothing was written" in said, said)
+        done = run(args.binary, "from-html", "-", "-o", out, "--tagged", data=b"<p>x</p><svg width=9 height=9></svg>")
+        check("tags without all that", done.returncode == 0 and out.exists() and not done.stderr, done.stderr.decode())
+        # what is not on the paper does not count, every link has words, and rows are equally long
+        def tagged(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", "--pdf-ua", *more, data=b"<!DOCTYPE html><html lang=en><title>T</title>" + body)
+            data = out.read_bytes() if done.returncode == 0 else b""
+            return done, data + b"".join(unpacked(data))
+        done, data = tagged(b"<style>.s{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}</style><h1 class=s></h1><h1 hidden>Site</h1><h2>Bill</h2><p>x</p>")
+        check("PDF/UA: a heading that is not on the paper", b"/S/H1" in data and b"/S/H2" not in data, done.stderr.decode())
+        done, data = tagged(b"<style>.s::before{content:'#'}</style><p id=q><a class=s href='#q'></a>Text <a href='#q'><svg width=9 height=9 aria-hidden=true><path d='M0 0h9v9'/></svg></a></p>")
+        check("PDF/UA: a link whose words the style sheet makes", b"/Contents(#)" in data and b"/Contents()" not in data, done.stderr.decode())
+        done, data = tagged(b"<table border=1><tr><td colspan=2 rowspan=2>a<tr></tr><tr><td>c<td>d</table>")
+        check("PDF/UA: a row without cells", data.count(b"/S/TR") == 2 and b"/RowSpan" not in data, done.stderr.decode())
+        # what is turned over several pages: each page turns its own piece, and what sticks out of a page goes on the next one
+        def by_page(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", *more, data=("<!DOCTYPE html><style>@page{size:400px 300px;margin:50px}body{margin:0;font:16px/20px sans-serif}p{margin:0}</style>" + body).encode())
+            return done, [re.findall(r"\bq\d+z\b", x) for x in run(args.binary, "text", out).stdout.decode().split("\f")]
+        lines = "".join(f"<p>q{i}z</p>" for i in range(24))
+        for name, style, want in (
+            ("smaller", "scale(.5);transform-origin:0 0", [(0, 7), (7, 17), (17, 24)]),
+            ("smaller to the end", "scale(.5);transform-origin:100% 100%", [(0, 7), (7, 17), (17, 24)]),
+            ("lower", "translateY(20px)", [(0, 6), (6, 16), (16, 24)]),
+            ("higher", "translateY(-20px)", [(0, 8), (8, 18), (18, 24)]),
+            ("moved to the side", "translateX(9px)", [(0, 7), (7, 17), (17, 24)]),
+        ):
+            done, got = by_page(f"<div style='height:60px'></div><div style='width:200px;transform:{style}'>{lines}</div>")
+            check(f"turned over pages: {name}", done.returncode == 0 and got[:3] == [[f"q{i}z" for i in range(a, b)] for a, b in want], (got, done.stderr.decode()))
+        done, got = by_page(f"<div style='height:60px'></div><div style='width:200px;transform:scale(1.5);transform-origin:0 0'>{lines}</div>")
+        check("turned over pages: larger", done.returncode == 0 and {w for x in got for w in x} == {f"q{i}z" for i in range(24)}, (got, done.stderr.decode()))
+        done, got = by_page("<p>q0z</p><p style='transform:translateY(-300px)'>q1z</p>")
+        check("moved off the first page", done.returncode == 0 and got[0] == ["q0z"], (got, done.stderr.decode()))
+        # text that the author made invisible is not missing, and layers in a line do not meet the text of margin boxes
+        done, got = by_page(f"{lines}<p><b style='font-size:0'>q90z</b></p><div style='overflow:hidden;height:20px'><i style='font-size:0'>q91z</i></div>")
+        check("text of size 0", done.returncode == 0 and not done.stderr, done.stderr.decode())
+        for style in ("mix-blend-mode:multiply", "isolation:isolate", "clip-path:inset(0)"):
+            done, got = by_page(f"<style>@page{{@bottom-center{{content:'page ' counter(page)}}}}</style><p>q1z <s style='{style}'>q2z</s></p>")
+            check(f"margin boxes and {style}", done.returncode == 0 and got[0] == ["q1z", "q2z"], (done.returncode, got, done.stderr.decode()))
+        done, got = by_page("<div style='display:block'><table style='display:block'><thead></thead><tr><td><div style='opacity:.5'>q1z</div></table></div>")
+        check("rows after an empty head", got[0] == ["q1z"], got)
+        # a column may be narrower than what is in it, and what stands beside it stays
+        words = " ".join(f"q{i}z" for i in range(40))
+        for cut in ("overflow:hidden", ""):
+            done, got = by_page(f"<div style='display:grid;grid-template-columns:1fr 1fr;{cut}'><div style='min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{words}</div><div style='min-width:0'>{words.replace('q', 'q1')}</div></div>")
+            check(f"a grid with min-width 0 {cut}", done.returncode == 0 and {f"q1{i}z" for i in range(40)} <= {w for x in got for w in x}, (got, done.stderr.decode()))
+        # a picture that is at most as wide as its column does not push the others away
+        picture = "<img width=1200 height=300 style='max-width:100%;height:auto' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"300\"/>'>"
+        cards = f"<div>{picture}<p>q1z</p></div><div><p>q2z</p></div><div><p>q3z</p></div>"
+        for name, body in (
+            ("a grid", f"<div style='display:grid;grid-template-columns:repeat(3,1fr);overflow:hidden'>{cards}</div>"),
+            ("a row", f"<style>.f>*{{flex:1}}</style><div class=f style='display:flex;overflow:hidden'>{cards}</div>"),
+            ("a table", f"<div style='overflow:hidden'><table><tr><td>{picture}<td>q1z<td>q2z<td>q3z</table></div>"),
+        ):
+            done, got = by_page(body)
+            check(f"a sized picture in {name}", done.returncode == 0 and sorted(got[0]) == ["q1z", "q2z", "q3z"], (got, done.stderr.decode()))
+        # links and bookmarks: where they lead, their size on a page that is made smaller, and nothing that is not seen
+        def links(body, *more):
+            done = run(args.binary, "from-html", "-", "-o", out, "--force", *more, data=("<!DOCTYPE html><style>@page{size:600px 400px;margin:40px}body{margin:0;font:16px/20px sans-serif}p,h1,h2{margin:0;font-size:16px}</style>" + body).encode())
+            data = b"".join(unpacked(out.read_bytes()))
+            boxes = [[float(v) for v in m.split()] for m in re.findall(rb"/Subtype/Link[^>]*?/Rect\[([^\]]*)\]", data)]
+            tops = [float(m) for m in re.findall(rb"/Dest\[\d+ 0 R/XYZ [-\d.]+ ([-\d.]+) 0\]", data)]
+            return boxes, tops, re.findall(rb"/Title\(([^)]*)\)", data), done.stderr.decode()
+        far = "<div style='height:100px'></div>"
+        # 40 px of margin, a line of 20 and 100 more: 240 px or 180 points from below
+        for name, href, there in (
+            ("the name of an anchor", "#t", "<p><a name=t></a>x</p>"), ("in capitals", "#T1", "<p><A NAME=T1>x</A></p>"), ("before a heading", "#t", "<a name=t></a><h2>x</h2>"), ("an id first", "#t", "<p id=t>x</p><p><a name=t>y</a></p>"),
+            ("written with %", "#caf%C3%A9", "<p id='caf\u00e9'>x</p>"), ("a name with a blank", "#a%20b", "<p><a name='a b'>x</a></p>"),
+        ):
+            got = links(f"<p><a href='{href}'>go</a></p>{far}{there}")
+            check(f"a link to {name}", len(got[0]) == 1 and len(got[1]) >= 1 and abs(got[1][0] - 180) < 2.5, got)
+        for href, count in (("#", 1), ("#top", 1), ("#TOP", 1), ("#nowhere", 0), ("#t1", 0)):
+            got = links(f"<p><a href='{href}'>go</a></p>{far}<p id=T1>x</p>")
+            check(f"a link to {href}", len(got[0]) == count and got[1] == [300.0] * count, got)
+        # 1,040 px in the room for 520 is as small as a page gets: two thirds
+        wide = "<div style='position:relative;width:1040px;height:40px'><a href='http://a.b/' style='position:absolute;left:120px;top:0;width:60px;height:30px'>x</a></div>"
+        got = links(wide)
+        check("a link on a smaller page", len(got[0]) == 1 and all(abs(a - b) < 0.6 for a, b in zip(got[0][0], [30 + 60, 270 - 15, 30 + 90, 270])), got)
+        for style, there in (("visibility:hidden", False), ("opacity:0", False), ("font-size:0", False), ("clip-path:inset(100%)", False), ("display:none", False), ("position:absolute;width:1px;height:1px;overflow:hidden", False), ("color:transparent", True), ("opacity:.5", True)):
+            got = links(f"<h1>One<a style='{style}' href='#x'>S</a></h1><h2 id=x>Two <span style='{style}'>more</span></h2><h2 style='{style}'>Three</h2>")
+            check(f"bookmarks and {style}", got[2] == ([b"OneS", b"Two more", b"Three"] if there else [b"One", b"Two"]) and len(got[0]) == there, got)
+        # one selector that is not known makes the whole rule for pages invalid
+        for page, left in ((":nth(2)", True), (":first, :nth(2)", True), (":foo", True), (":first, .a", True), (":first", False), ("/**/ :FIRST", False)):
+            done, got = by_page(f"<style>@page {page} {{margin:0}}</style><p>q1z</p>")
+            check(f"@page {page}", ("not understood" in done.stderr.decode()) == left, done.stderr.decode())
         # a page that asks for more paper than there may be is refused, also when only painting finds out
         page = b"<style>{()}:first-child,:is(a){();margin-top:max(1e30px)</style><v style='display:flex'><x><v style='display:flex'><m><svg>"
         done = run(args.binary, "from-html", "-", "-o", folder / "long.pdf", data=page)
@@ -263,6 +533,38 @@ def main():
             run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=b"<p>x")
             info = run(args.binary, "info", folder / "o.pdf").stdout.decode()
             check(" ".join(extra) or "A4", size in info, info)
+
+        def places(html, *extra):
+            run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", *extra, data=("<!DOCTYPE html><meta charset=utf-8>" + html).encode())
+            pages = json.loads(run(args.binary, "words", "--json", folder / "o.pdf").stdout)["pages"]
+            return {w["text"]: (w["x0"] / 0.75, w["bottom"] / 0.75) for p in pages for w in p["words"]}
+
+        # paper that no rule names counts in whole points, as in browsers: A4 is 596 wide, and a margin of a centimetre 28; in rules it is as it is
+        ends = "<style>%sbody{margin:0}p{margin:0;text-align:right}</style><p>%s</p><div style='position:fixed;right:0'>\u00e9</div>"
+        flow = places(ends % ("", "e"))
+        # the area is 720.01 pixels wide: text has 721, what stands against the page 720
+        check("A4 as an option", abs(flow["e"][0] - flow["\u00e9"][0] - 1) < 0.02, flow)
+        check("the usual margins", places("<style>body{margin:0}</style>e") == places("<style>body{margin:0}</style>e", "--margin", "1cm"))
+        named = places(ends % ("@page{size:a4}", "e"))
+        check("A4 in a rule", abs(flow["e"][0] - named["e"][0] - 1) < 0.02, (flow, named))
+        # letters are kerned over the ends of elements, but not over an edge
+        whole = places("To, Av. end")
+        for apart in ("T<i style='font-style:normal'>o</i>, A<a>v</a>. end", "<b style='font-weight:400;color:red'>T</b>o, <a>Av</a>. end"):
+            check("kerning over elements", abs(places(apart)["end"][0] - whole["end"][0]) < 0.02, (places(apart), whole))
+        # a missing picture keeps 16 pixels for the sign of browsers; its words, or its title, are in a box of their own
+        found = places("<style>body{margin:0}</style><img src=no.png alt=one width=300> two<br><img src=no.png title=three><br><img src=no.png alt=''>four<br><img src=no.png>five<br><img>six")
+        begins = {k: round(v[0] - found["four"][0], 1) for k, v in found.items()}
+        check("places of missing pictures", begins["one"] == begins["three"] == begins["five"] == 16 and begins["six"] == 0 and begins["two"] < 100, begins)
+        # balanced lines inside of balanced lines are not tried again and again
+        deep = "a word or two " * 9
+        for _ in range(30):
+            deep = f"<span style='display:inline-block;max-width:95%'>a word or two {deep}</span>"
+        begun = time.monotonic()
+        run(args.binary, "from-html", "-", "-o", folder / "o.pdf", "--force", data=f"<div style='text-wrap:balance'>{deep}</div>".encode())
+        check("balance in balance", time.monotonic() - begun < 5, time.monotonic() - begun)
+        # words in the margins stand around the area in whole pixels
+        page = places("<style>@page{size:400.5px 300.5px;margin:40.3px;@bottom-right-corner{content:'c';text-align:left}@bottom-left{content:'l'}}body{margin:0}</style>b")
+        check("margin boxes", abs(page["c"][0] - page["l"][0] - 320) < 0.02, page)
         for wrong in (["a.html"], ["a.html", "-o"], ["-o", "x.pdf"], ["a", "b", "-o", "c"], ["a", "-o", "b", "--paper", "huge"], ["a", "-o", "b", "--margin", "9in"], ["a", "-o", "b", "--what"]):
             check(" ".join(wrong), run(args.binary, "from-html", *wrong).returncode == 2, "exit status")
     for f in failures:

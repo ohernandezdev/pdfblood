@@ -6,7 +6,8 @@ One version goes out in six places, all made from one commit: GitHub, npm, PyPI,
 
 1. **Set the version** in `src/cli.blood`, `package.blood`, `npm/package.json`, `python/pdfblood/__init__.py` and the README. The scripts
    stop when they do not agree. Merge to `main` and push.
-2. **On a Mac** with Apple silicon, from that commit: `scripts/package_mac.sh`. It builds the program, and installs and tries it in every
+2. **On a Mac** with Apple silicon, from that commit: `PDFBLOOD_WASM=FILE scripts/package_mac.sh`, where FILE is the `build/pdfblood.wasm` that
+   `scripts/wasm.sh` makes on Linux. It builds the program, and installs and tries it in every
    way. On Windows: build `pdfblood.exe` from that commit. Bring both here, each with its `.commit` file.
 3. **On Linux:**
 
@@ -71,6 +72,8 @@ on npm or PyPI cannot be replaced or used again, only followed by another.
 
 The PyPI token is typed or pasted at twine's own prompt, which does not show it. It is in no file, argument, variable or log, and twine is
 told to look into no settings and no keyring. Do not put it into a command or an environment variable instead.
+
+`pdfblood-wasm.tar.gz` holds the WebAssembly module as it was built. The check makes that part of the package `pdfblood` from it, as it makes the others from the programs.
 
 ## Once
 
@@ -157,5 +160,7 @@ or 11 without administrator rights:
    `pip uninstall`; `uvx pdfblood --version`.
 4. `npm install -g pdfblood` from the same server, in cmd and in PowerShell: a file name with blanks and accents, the exit
    status of a file that does not exist (3), Ctrl+C during a long run, and `npm uninstall -g pdfblood`.
+   Then in a project, `npm install pdfblood`, with `npm\tests\test.mjs` and `files.mjs` beside its `package.json`:
+   `$env:PDFBLOOD_MODULE = "pdfblood"; $env:PDFBLOOD_CASES = "...\tests\cases"; node test.mjs`. The same on a Mac.
 5. `scoop install .\pdfblood.json`, `winget validate` and `winget install --manifest build\release\winget`, once the release is out.
 6. What SmartScreen and Defender say of a program that is not signed, downloaded with a browser and with `install.ps1`.

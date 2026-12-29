@@ -1,0 +1,103 @@
+// What the types promise and what they refuse. Only compiled, never run.
+import { extractImages, fillForm, fromHtml, merge, open, PartialError, PasswordError, PdfbloodError, readForm, rotate, selectPages, split } from 'pdfblood'
+import type { Bytes, Message, PDF, Table } from 'pdfblood'
+
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+const is = <T extends true>(): T | void => {}
+
+export async function results (pdf: PDF): Promise<void> {
+  is<Same<Awaited<ReturnType<PDF['pages'][number]['extractTables']>>, (string | null)[][][]>>()
+  const page = pdf.page(1)
+  const table: Table | null = await page.extractTable()
+  // @ts-expect-error there may be no table
+  table.length
+  const cell = table?.[0]?.[0]
+  // @ts-expect-error a cell may be missing
+  cell.trim()
+  const before: number | null = await page.continuesPage()
+  // @ts-expect-error these are not numbers yet
+  page.size().width
+  // @ts-expect-error nobody changes the pages
+  pdf.pages.push(page)
+  // @ts-expect-error nor their number
+  page.pageNumber = 3
+  void before
+  for (const one of (await pdf.info()).pages) {
+    // @ts-expect-error of a page that could not be read there is no width
+    one.width.toFixed()
+    if (one.width !== undefined) one.height.toFixed()
+    else one.error.message.trim()
+  }
+  for (const link of await page.links()) {
+    if (link.kind === 'page') is<Same<typeof link.toPage, number | null>>()
+    else link.target.trim()
+    // @ts-expect-error a link that leads nowhere has no target
+    link.target.trim()
+    // @ts-expect-error only bookmarks have a level
+    link.level
+  }
+  const { pages, bookmarks } = await pdf.links()
+  for (const one of pages) {
+    if (one.links) one.links.length.toFixed()
+    else one.error.message.trim()
+  }
+  bookmarks?.[0]?.level.toFixed()
+  // @ts-expect-error there are web, all and none
+  await page.extractMarkdown({ links: 'some' })
+  await using again = await open('a.pdf')
+  void again
+}
+
+export async function files (): Promise<void> {
+  const path: string = await merge(['a.pdf', { source: new Uint8Array(1), pages: [1, 2] }, new URL('file:///a.pdf')], { output: 'b.pdf' })
+  const data: Buffer = await merge(['a.pdf'])
+  void new Response(await rotate('a.pdf', 90))
+  void new Response(await fromHtml('<p>'))
+  // @ts-expect-error a path is no data
+  const wrong: Buffer = await merge(['a.pdf'], { output: 'b.pdf' })
+  // @ts-expect-error without an output there is nothing to overwrite
+  await merge(['a.pdf'], { overwrite: true })
+  // @ts-expect-error 45 degrees
+  await rotate('a.pdf', 45)
+  // @ts-expect-error one of keep and drop
+  await selectPages('a.pdf', {})
+  // @ts-expect-error not both
+  await selectPages('a.pdf', { keep: 1, drop: 2 })
+  void [path, data, wrong]
+  for (const part of await split('a.pdf', { ranges: ['1-3', [4, 9]] })) is<Same<typeof part.data, Bytes>>()
+  for (const part of await split('a.pdf', { directory: 'x' })) part.path.trim()
+  for (const image of await extractImages('a.pdf')) {
+    // @ts-expect-error it may be one that could not be read
+    image.data.length
+    if (image.data !== null) image.width.toFixed()
+    else image.error.message.trim()
+  }
+}
+
+export async function forms (): Promise<void> {
+  const form = await readForm('a.pdf')
+  for (const field of form.fields) {
+    if (field.type === 'text') field.multiline.valueOf()
+    else if (field.type === 'radio' || field.type === 'checkbox') field.allowed.join()
+    else if (field.type === 'signature') is<Same<typeof field.value, null>>()
+    // @ts-expect-error a list takes several values, a combo one
+    else if (field.type === 'list') field.value.trim()
+  }
+  await fillForm('a.pdf', form)
+  await fillForm('a.pdf', { name: 'Ada', agree: true, count: 3, days: ['Mon'], none: null })
+  // @ts-expect-error a value of a value
+  await fillForm('a.pdf', { name: { first: 'Ada' } })
+  await fromHtml({ file: 'a.html' }, { allow: ['x', new URL('file:///y')], margin: '1cm' })
+  // @ts-expect-error there is no such option
+  await fromHtml('<p>', { scale: 2 })
+}
+
+export function errors (error: unknown): Message[] {
+  if (error instanceof PartialError) return error.messages
+  if (error instanceof PasswordError) is<Same<typeof error.page, number | null>>()
+  if (error instanceof PdfbloodError) {
+    // @ts-expect-error not one of the codes
+    if (error.code === 'no such code') return []
+  }
+  return []
+}

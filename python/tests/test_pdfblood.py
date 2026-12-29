@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 import warnings
+from typing import Callable
 
 import pdfblood
 
@@ -135,6 +136,33 @@ class Test(unittest.TestCase):
             self.assertIn(pdf.pages[0].extract_table(), tables)
         with pdfblood.open(many_pages(1)) as pdf:
             self.assertIsNone(pdf.pages[0].extract_table())
+
+    def test_links(self) -> None:
+        import_from = pathlib.Path(__file__).resolve().parents[2] / "tools"
+        if not import_from.is_dir():
+            self.skipTest("the files are made by the tools of the repository")
+        sys.path.insert(0, str(import_from))
+        try:
+            from links_test import samples
+        finally:
+            sys.path.remove(str(import_from))
+        with pdfblood.open(samples()[0]) as pdf:
+            links = pdf.pages[0].links
+            self.assertEqual({k: links[0][k] for k in ("from", "kind", "target", "text")}, {"from": "link", "kind": "web", "target": "https://example.com/a?b=c#d", "text": "web"})
+            self.assertEqual(pdf.pages[1].links, [])
+            whole = pdf.links()
+            self.assertEqual(whole["pages"][0]["links"], links)
+            self.assertEqual([mark["text"] for mark in whole["bookmarks"]], ["One", "Below\nit"])
+            page = pdf.pages[0]
+            self.assertIn("[web](https://example.com/a?b=c#d)", page.extract_markdown())
+            self.assertIn("](#page=2)", page.extract_markdown(links="all"))
+            self.assertNotIn("](", page.extract_markdown(links="none"))
+            self.assertIn("](#page=2)", pdf.extract_markdown(links="all"))
+            self.assertEqual(page.crop((0, 0, 1, 1)).links, [])
+            with self.assertRaises(pdfblood.UsageError):
+                page.extract_markdown(links="some")
+        with pdfblood.open(samples()[0], pages=[2]) as pdf:
+            self.assertNotIn("bookmarks", pdf.links())
 
     def test_compat(self) -> None:
         name = case("M1-two-columns.pdf")
@@ -402,7 +430,157 @@ class Test(unittest.TestCase):
                 else:
                     os.environ["PDFBLOOD_BINARY"] = old
 
+    def stand_in(self, folder: str, script: str) -> None:
+        """A program that opens every file, and does something else for the rest."""
+        info = '{"encrypted":false,"page_count":3,"pages":[{"page":1,"width":1.0,"height":1.0,"rotation":0,"has_text":true}]}'
+        program = pathlib.Path(folder, "pdfblood")
+        program.write_text(f"#!/bin/sh\ncase \"$*\" in \"info --json --pages 1\"*) echo '{info}'; exit 0;; esac\n{script}\n")
+        program.chmod(0o755)
+        os.environ["PDFBLOOD_BINARY"] = str(program)
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for the program")
+    def test_output_that_breaks_off(self) -> None:
+        """What the program did not finish is no result."""
+        page = '{"file":"a","page":2,"result":"text","error":null}'
+        name = case("A1-statement.pdf")
+        old = os.environ.get("PDFBLOOD_BINARY")
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                # half of the JSON, or nothing, though it says that all is well
+                for script in ("printf '{\"pages\":[{\"pa'", "exit 0"):
+                    self.stand_in(folder, script)
+                    with pdfblood.open(name) as pdf:
+                        for call in (pdf.info, pdf.inspect, pdf.links):
+                            with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                                call()
+                            self.assertEqual(caught.exception.code, "internal_error")
+                    with self.assertRaises(pdfblood.PdfbloodError):
+                        pdfblood.read_form(name)
+                with pdfblood.open(name) as pdf, self.assertRaises(pdfblood.PdfbloodError):
+                    pdf.extract_markdown()
+                # the last page is there, and then it fails: what it had to say about the file is missing
+                for end in ("exit 7", "kill -9 $$"):
+                    self.stand_in(folder, f"echo '{page}'; {end}")
+                    with self.subTest(end), pdfblood.open(name) as pdf, self.assertRaises(pdfblood.PdfbloodError):
+                        pdf.pages[1].extract_text()
+                # something is missing, and it does not say what
+                self.stand_in(folder, f"case \"$*\" in *--jsonl*) echo '{page}';; *) echo text;; esac; exit 6")
+                for call in (lambda pdf: pdf.extract_markdown(), lambda pdf: pdf.pages[1].extract_text()):
+                    with pdfblood.open(name) as pdf, self.assertWarns(pdfblood.PartialWarning):
+                        call(pdf)
+                # it took a part of the file, and made something of that
+                self.stand_in(folder, "exec 0<&-; sleep 0.1; echo '{\"fields\":[]}'")
+                with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                    pdfblood.read_form(b"x" * 3_000_000)
+                self.assertEqual(caught.exception.code, "io_error")
+            finally:
+                if old is None:
+                    del os.environ["PDFBLOOD_BINARY"]
+                else:
+                    os.environ["PDFBLOOD_BINARY"] = old
+
+    def test_whether_a_table_goes_on_is_not_known(self) -> None:
+        """When the tables of a page cannot be read, or those of the page before."""
+
+        def rules(bad: int) -> bytes:
+            def stream(data: bytes) -> bytes:
+                return b"<</Length %d>>stream\n%s\nendstream" % (len(data), data)
+
+            pages = [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]/Contents %d 0 R>>" % (5 if n == bad else 6) for n in (1, 2)]
+            objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>", *pages, stream(b"0 0 1 1 re S " * 4_000_000), stream(b"BT ET")]
+            return b"%PDF-1.7\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (n, body) for n, body in enumerate(objects, 1)) + b"trailer\n<</Size 7/Root 1 0 R>>\n%%EOF\n"
+
+        warnings.simplefilter("ignore")
+        with pdfblood.open(rules(2)) as pdf:
+            with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                pdf.pages[1].continues_page
+            self.assertEqual((caught.exception.code, caught.exception.page), ("limit_exceeded", 2))
+        with pdfblood.open(rules(1)) as pdf:
+            self.assertIsNone(pdf.pages[1].continues_page)
+            self.assertTrue([m for m in pdf.messages if m.kind == "error" and m.text.startswith("page 1: the table search")], pdf.messages)
+
+    def test_file_becomes_another_one(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a.pdf")
+            pathlib.Path(path).write_bytes(many_pages(3))
+            with pdfblood.open(path) as pdf:
+                self.assertEqual(pdf.pages[0].extract_text(), "page 1 of the file")
+                pathlib.Path(path + ".new").write_bytes(many_pages(5))
+                os.replace(path + ".new", path)
+                for call in (lambda: pdf.pages[1].extract_text(), pdf.info, pdf.extract_markdown):
+                    with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                        call()
+                    self.assertEqual(caught.exception.code, "io_error")
+                # whatever is wrong with the other one
+                for other in (many_pages(1), b"no PDF"):
+                    pathlib.Path(path).write_bytes(other)
+                    for call in (lambda: pdf.pages[2].extract_text(), pdf.inspect):
+                        with self.assertRaises(pdfblood.PdfbloodError) as caught:
+                            call()
+                        self.assertEqual(caught.exception.code, "io_error")
+
+    @unittest.skipUnless(os.path.exists("/dev/zero"), "no such device")
+    def test_device_without_an_end(self) -> None:
+        with self.assertRaises(pdfblood.PdfbloodError) as caught:
+            pdfblood.open("/dev/zero", max_memory="64M")
+        self.assertEqual(caught.exception.code, "limit_exceeded")
+
+    def test_words_of_the_errors(self) -> None:
+        if os.name != "nt":
+            with self.assertRaises(pdfblood.UsageError):
+                pdfblood.open(case("A3-invoice.pdf"), compat="x" * 3_000_000)
+        with self.assertRaises(pdfblood.UsageError) as caught:
+            pdfblood.fill_form(case("N1-filled-form.pdf"), {"zzz": 1})
+        self.assertNotIn("FILE", str(caught.exception))
+        with self.assertWarns(pdfblood.PartialWarning) as told:
+            pdfblood.from_html(b"<img src='file:///x/y.png'>", base=str(CASES))
+        self.assertNotIn("DIR", str(told.warning))
+
     # ---- What is left behind ----
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "looks into /proc, and needs setitimer")
+    def test_interrupted_while_the_bytes_go_in(self) -> None:
+        """By Ctrl-C, or by a time limit of the caller: `TimeoutError` is an `OSError`, as a broken pipe is."""
+        import signal
+
+        def raising(error: BaseException) -> "Callable[..., None]":
+            def handler(*_: object) -> None:
+                raise error
+
+            return handler
+
+        # more than a pipe holds, for a program that never reads it
+        big = b"x" * 5_000_000
+        old_program, old_handler = os.environ.get("PDFBLOOD_BINARY"), signal.getsignal(signal.SIGALRM)
+        pipes = len(os.listdir("/proc/self/fd"))
+        with tempfile.TemporaryDirectory() as folder:
+            program = pathlib.Path(folder, "pdfblood")
+            program.write_text(f"#!/bin/sh\necho $$ >> '{folder}/pids'\nexec sleep 60\n")
+            program.chmod(0o755)
+            os.environ["PDFBLOOD_BINARY"] = str(program)
+            try:
+                for error in (KeyboardInterrupt(), TimeoutError("late"), ValueError("mine")):
+                    for call in (pdfblood.open, pdfblood.read_form, lambda data: pdfblood.split(data)):
+                        with self.subTest(type(error)), self.assertRaises(type(error)) as caught:
+                            signal.signal(signal.SIGALRM, raising(error))
+                            signal.setitimer(signal.ITIMER_REAL, 0.15)
+                            call(big)
+                        self.assertIs(caught.exception, error)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, old_handler)
+                if old_program is None:
+                    del os.environ["PDFBLOOD_BINARY"]
+                else:
+                    os.environ["PDFBLOOD_BINARY"] = old_program
+            pids = pathlib.Path(folder, "pids").read_text().split()
+            alive = [pid for pid in pids if os.path.exists(f"/proc/{pid}")]
+            for pid in alive:
+                os.kill(int(pid), 9)
+            self.assertEqual((len(pids), alive), (9, []))
+        del caught
+        gc.collect()
+        self.assertEqual(len(os.listdir("/proc/self/fd")), pipes)
 
     def left(self) -> int:
         if not sys.platform.startswith("linux"):

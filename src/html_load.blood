@@ -8,6 +8,10 @@ pub struct Resource {
     name: str = ""
     /// The type a `data:` address gives, else empty.
     media: str = ""
+    /// The encoding that a `data:` address gives.
+    charset: Option<u8> = Option.None
+    /// For a style sheet the encoding that it was read in: those that it names have the same unless they say otherwise.
+    kind: u8 = 0
     bytes: Vec<u8> = []
     /// A file that is only read when somebody needs it, which `bytes` is then empty for.
     path: str = ""
@@ -22,8 +26,13 @@ pub struct Loader {
     known: Map<str, u32>
     /// The files among them: the output may not take the place of one.
     pub files: Vec<std.sys.Stat> = []
+    /// The encoding of the page.
+    page_kind: u8 = 0
     /// The page has its base on the network.
     remote: bool = false
+    /// The folder of the page has a name that is not UTF-8. Its files are refused, as those outside of it are: they must not be looked for
+    /// in the folder where the program happens to run.
+    nameless: bool = false
     /// What is read stands in a picture, which has to hold all it needs, as in browsers.
     in_picture: bool = false
     /// The most bytes that all of them may take.
@@ -47,12 +56,20 @@ pub fn Loader.name(l: Loader, resource: u32) -> view str from { l } {
     l.list[resource.to_u64()].name
 }
 
-/// A loader for a page in `folder`, which may read `more` folders too. `folder` is empty for the one the program runs in.
-pub fn Loader.new(folder: str, more: Vec<str>) -> Loader needs { std.sys.Fs } {
-    let l = Loader { known: Map.new() }
-    let page = real_path(if folder.len() == 0 { "." } else { folder })
-    l.list[0].folder = page.clone()
-    l.allowed.push(page)
+/// A loader for a page in `folder`, which may read `more` folders too. `folder` is empty for the one the program runs in, or when it is
+/// `nameless`.
+pub fn Loader.new(folder: str, nameless: bool, more: Vec<str>) -> Loader needs { std.sys.Fs } {
+    let l = Loader { known: Map.new(), nameless }
+    let place: str = if folder.len() == 0 { "." } else { folder }
+    if !nameless && (try std.path.resolve(place)) is .Err(_) && (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(place))) is .Ok(_) {
+        // it is there, and some folder above it is the one without a name
+        l.nameless = true
+    }
+    if !l.nameless {
+        let page = real_path(place)
+        l.list[0].folder = page.clone()
+        l.allowed.push(page)
+    }
     for m in more {
         l.allowed.push(real_path(m))
     }
@@ -257,6 +274,10 @@ priv fn Loader.find(mut l: Loader, address: [u8], base: u32, loss: NoteKind, fil
             notes.add(loss, "$shown was not loaded: there is no access to the network", file, line)
             return 0
         }
+        if l.nameless && !std.path.OsPath.from_str(whole).is_absolute_in(std.path.host_flavor()) {
+            notes.add(loss, "$shown was not loaded: the folder of the page has a name that is not UTF-8 (--base DIR names another)", file, line)
+            return 0
+        }
         let real = try std.path.resolve(whole)
         match real {
             .Err(_) => {
@@ -340,7 +361,17 @@ priv fn data_resource(url: [u8]) -> Resource {
     let base64 = head.len() >= 7 && same_letters(head[head.len() - 7..], ";base64")
     let end = std.bytes.find_byte(head, 0, head.len(), ';')
     let plain = unescaped(body)
-    Resource { name: "a data: address", media: std.text.from_utf8_lossy(head[0..end]), bytes: if base64 { base64_bytes(plain) } else { plain } }
+    let charset: Option<u8> = .None
+    let at = end
+    while at < head.len() {
+        let next = std.bytes.find_byte(head, at + 1, head.len(), ';')
+        let part = head[at + 1..next]
+        if part.len() > 8 && same_letters(part[0..8], "charset=") {
+            charset = encoding_kind(part[8..])
+        }
+        at = next
+    }
+    Resource { name: "a data: address", charset, media: std.text.from_utf8_lossy(head[0..end]), bytes: if base64 { base64_bytes(plain) } else { plain } }
 }
 
 test "paths on Windows" {

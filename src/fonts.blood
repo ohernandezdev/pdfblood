@@ -259,9 +259,21 @@ pub fn Font.push_text(f: Font, cid: u32, mut out: Vec<u8>) {
     push_cid(mut out, cid)
 }
 
+/// Marks the count of a vertical table.
+const VERTICAL_TABLE: u64 = 0x8000_0000
+
+/// The u16 of a CID in a horizontal table.
+priv fn collection_unit(chunk: u64, from: u64, cid: u32) -> u32 {
+    if cid.to_u64() >= cid_blob_word(chunk, from).to_u64() {
+        return 0
+    }
+    let at = from + 4 + 2 * cid.to_u64()
+    (cid_blob_byte(chunk, at).to_u32() << 8) | cid_blob_byte(chunk, at + 1).to_u32()
+}
+
 /// A collection's CID to Unicode table, read where it lies: a count, one u16 per CID, then the
-/// longer entries.
-priv fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
+/// longer entries. That of vertical text has only what is not like the horizontal one.
+pub fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec<u8>) -> bool {
     let chunk = table[0]
     let from = table[1]
     let size = table[2]
@@ -269,19 +281,36 @@ priv fn push_collection(table: [u64; 3], cid: u32, fallbacks: bool, mut out: Vec
         return false
     }
     let count = cid_blob_word(chunk, from).to_u64()
-    if cid.to_u64() >= count || 4 + 2 * count + 4 > size {
-        return false
+    let unit: u32 = 0
+    // where the longer entries begin, behind their count
+    let p: u64 = 0
+    if count & VERTICAL_TABLE != 0 {
+        // what is not like the horizontal table, by CID
+        count &= VERTICAL_TABLE - 1
+        p = 8 + 4 * count + 4
+        let low: u64 = 0
+        let high = count
+        while low < high {
+            let mid = (low + high) / 2
+            if cid_blob_word(chunk, from + 8 + 4 * mid) >> 16 <= cid {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let change = if low > 0 { cid_blob_word(chunk, from + 8 + 4 * (low - 1)) } else { 0 }
+        unit = if low > 0 && change >> 16 == cid { change & 0xffff } else { collection_unit(chunk, cid_blob_word(chunk, from + 4).to_u64(), cid) }
+    } else {
+        p = 4 + 2 * count + 4
+        unit = collection_unit(chunk, from, cid)
     }
-    let at = from + 4 + 2 * cid.to_u64()
-    let unit = (cid_blob_byte(chunk, at).to_u32() << 8) | cid_blob_byte(chunk, at + 1).to_u32()
-    if unit == 0 {
+    if p > size || unit == 0 {
         return false
     }
     if unit != 0xffff {
         push_utf8(mut out, unit)
         return true
     }
-    let p = 4 + 2 * count + 4
     loop (i: u64 = p) {
         if i + 3 > size {
             return false
@@ -457,7 +486,8 @@ pub fn encoding_names(mut doc: Document, dict: u32) -> (Vec<Vec<u8>>, bool) {
     }
     if doc.objs.kind(encoding) == .Dict {
         let differences = doc.get(encoding, "Differences")
-        f.differences(mut doc, differences, mut names, false)
+        let listed: Vec<bool> = Vec.filled(256, false)
+        f.differences(mut doc, differences, mut names, mut listed, false)
     }
     (names, based)
 }
@@ -498,8 +528,8 @@ priv fn Font.set_from_name(mut f: Font, code: u64, name: [u8], zapf: bool) {
     }
 }
 
-/// `/Differences`: a code followed by the names of it and the codes after it.
-priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: Vec<Vec<u8>>, zapf: bool) {
+/// `/Differences`: a code followed by the names of it and the codes after it. `listed` gets the codes that are in it.
+priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: Vec<Vec<u8>>, mut listed: Vec<bool>, zapf: bool) {
     let n = doc.objs.array_len(array)
     let _ = doc.spend(ENTRY_WORK * n)
     let code: i64 = 0
@@ -510,6 +540,7 @@ priv fn Font.differences(mut f: Font, mut doc: Document, array: u32, mut names: 
                 let name = doc.objs.bytes(item).to_vec()
                 f.set_from_name(code.to_u64(), name.view_of(), zapf)
                 names[code.to_u64()] = name
+                listed[code.to_u64()] = true
             }
             code += 1
         } else if doc.objs.int(item) is .Some(v) {
@@ -588,6 +619,8 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
             }
         }
     }
+    // the codes whose glyphs the file names itself. Without a base encoding the program of the font has its own for the rest
+    let listed = Vec.filled(256, table != 0 && !doc.objs.is_null(base) || doc.objs.is_name(base, "StandardEncoding"))
     if doc.objs.kind(encoding) == .Dict {
         let differences = doc.get(encoding, "Differences")
         if type3 && doc.objs.is_null(base) {
@@ -596,7 +629,7 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
                 names[code] = []
             }
         }
-        f.differences(mut doc, differences, mut names, zapf)
+        f.differences(mut doc, differences, mut names, mut listed, zapf)
     }
     if !has_encoding && standard is .None {
         let program = doc.get(descriptor, "FontFile")
@@ -625,13 +658,35 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
     }
     if doc.objs.kind(to_unicode) == .Stream {
         f.to_unicode(mut doc, to_unicode)
+        // a symbolic TrueType font draws what its program has at the code, whatever the encoding says, and the names of the
+        // glyphs of a Type 3 font are only labels
+        let named = has_encoding && !type3 && !(truetype && (doc.get_int(descriptor, "Flags") ?? 0) & 4 != 0) && doc.rules.has(RULE_CAPITALS)
+        let capitals: Vec<(u64, Piece)> = []
+        let fits = true
         for code in 0u64..256 {
             if f.unicode.find(code.to_u32()) is .Some(piece) {
+                let before = f.codes[code]
+                let drawn = f.single_char(code) ?? 0
                 let from = f.pool.len()
                 for i in piece.0..piece.0 + piece.1 {
                     f.pool.push(f.unicode.pool[i])
                 }
                 f.codes[code] = f.piece_of(from)
+                if named && listed[code] {
+                    let typed = f.single_char(code) ?? 0
+                    let same = small_letter(typed) == small_letter(drawn)
+                    if same && typed != drawn && typed == small_letter(drawn) {
+                        capitals.push((code, before))
+                    }
+                    fits = fits && (same || !(plain_letter(typed) || plain_letter(drawn)))
+                }
+            }
+        }
+        // text set in capitals: the map has what was typed, the page shows the capital. Where any other letter does not fit the
+        // encoding, the codes were given out in another way, and it does not say what is drawn
+        if capitals.len() > 0 && fits && (!truetype || names_choose(mut doc, descriptor)) {
+            for (code, piece) in capitals {
+                f.codes[code] = piece
             }
         }
         if f.unicode.odd {
@@ -670,6 +725,43 @@ priv fn Font.load_simple(mut f: Font, mut doc: Document, dict: u32, descriptor_o
         f.standard_widths(mut doc, descriptor_owner, index, names)
     } else {
         f.declared_widths(mut doc, descriptor_owner, descriptor, type3, estimate)
+    }
+}
+
+priv fn plain_letter(c: u32) -> bool {
+    c >= 0x41 && c <= 0x5a || c >= 0x61 && c <= 0x7a
+}
+
+/// Whether the encoding chooses the glyphs of a TrueType font: its program needs a table by Unicode for that. With another one
+/// the codes choose them.
+priv fn names_choose(mut doc: Document, descriptor: u32) -> bool {
+    let program = doc.get(descriptor, "FontFile2")
+    if doc.objs.kind(program) != .Stream {
+        // the viewer takes a font of its own, by the encoding
+        return true
+    }
+    // no text is lost with a program that cannot be read
+    let (broken, limits) = (doc.broken_hits, doc.limit_hits)
+    let data = stream_bytes(mut doc, program)
+    doc.broken_hits = broken
+    doc.limit_hits = limits
+    let read: u64 = 0
+    let by_unicode = truetype_glyph_chars(data.view_of(), true, mut read).len() > 0
+    let _ = doc.spend(ENTRY_WORK * read)
+    by_unicode
+}
+
+/// The small letter of a capital that the encodings of simple fonts have; any other character is its own.
+priv fn small_letter(c: u32) -> u32 {
+    if c >= 0x41 && c <= 0x5a || c >= 0xc0 && c <= 0xde && c != 0xd7 {
+        return c + 32
+    }
+    match c {
+        0x152 => 0x153
+        0x160 => 0x161
+        0x178 => 0xff
+        0x17d => 0x17e
+        _ => c
     }
 }
 

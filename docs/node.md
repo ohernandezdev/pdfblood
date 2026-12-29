@@ -1,0 +1,736 @@
+# Node.js, TypeScript and JavaScript
+
+`npm install pdfblood` gives the command `pdfblood` and a library with types, for Node.js 18 or later, Bun and Deno. It works with `import` and
+`require`, and has no dependencies. In browsers, Cloudflare Workers and other edge runtimes the same import gives the same functions
+[as WebAssembly](#in-browsers-and-on-the-edge). The types need TypeScript 5.0 or later; `await using` came with 5.2.
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('inbox/invoice.pdf')
+const [table] = await pdf.page(1).extractTables()
+await pdf.close()
+
+const [, ...rows] = table ?? []
+const items = rows.filter(([item]) => item).map(([item, quantity, price]) => ({ item, quantity: Number(quantity), price: Number(price) }))
+console.log(JSON.stringify(items.slice(0, 2), null, 1))
+```
+
+```text
+[
+ {
+  "item": "1 Super Kite",
+  "quantity": 2,
+  "price": 20
+ },
+ {
+  "item": "2 Turbo Flyer",
+  "quantity": 5,
+  "price": 40
+ }
+]
+```
+
+- [Opening](#opening), [pages](#pages) and large files
+- [Text, tables and Markdown](#text-tables-and-markdown), [links](#links), [what needs OCR](#what-needs-ocr), [for agents](#for-agents)
+- [New files](#new-files): merge, split, rotate, select pages, images
+- [Forms](#forms)
+- [HTML to PDF](#html-to-pdf), [pages that need JavaScript](#pages-that-need-javascript), [coming from Puppeteer](#coming-from-puppeteer)
+- [Errors and warnings](#errors-and-warnings)
+- [On a server](#on-a-server): routes, many files at once
+- [Where it runs](#where-it-runs): Next.js, AWS Lambda, Docker, bundles, Electron, Deno
+- [In browsers and on the edge](#in-browsers-and-on-the-edge): Cloudflare Workers, Vite, webpack
+- [Speed](#speed), beside other packages
+- [How it works](#how-it-works)
+
+What each result holds, and how pdfblood decides, is in the [reference](reference.md): the library gives what the command gives, with names such as
+`needsOcr` for `needs_ocr`.
+
+## Opening
+
+`open` takes a path, a `file:` URL, a `Buffer`, a `Uint8Array` or an `ArrayBuffer`.
+
+```ts
+import { readFile } from 'node:fs/promises'
+import { open } from 'pdfblood'
+
+const pdf = await open(await readFile('server-energy.pdf'))
+console.log(pdf.pageCount, pdf.encrypted)
+await pdf.close()
+```
+
+```text
+1 false
+```
+
+| Option | |
+|---|---|
+| `pages: [1, 5]` | only these pages, numbered from 1 |
+| `password` | for an encrypted file; the command's `PDFBLOOD_PASSWORD` is not looked at |
+| `signal` | an `AbortSignal`: stops the work, and what waits for it is rejected with its reason |
+| `maxMemory: '512M'` | the most memory that reading this file may take |
+| `strict`, `onWarning` | see [errors and warnings](#errors-and-warnings) |
+| `compat: 'pdfplumber'` | what pdfplumber gives, where pdfblood by default gives [something better](reference.md#behaviour-and---compat-pdfplumber) |
+
+All functions below take `password`, `signal`, `maxMemory`, `strict` and `onWarning` too. Call `close()` when you are done, or write
+`await using pdf = await open(...)`. A program that forgets it ends all the same.
+
+- `open` copies the bytes that it is given before it returns, so the memory is yours again in the next statement, also without `await`. The other functions read them where they are: leave them as they are
+  until the call is over.
+- A path is read again when more is asked for. When there is another file by then, that is an error with the code `io_error`, and never a mixture of both.
+- A named pipe or a device is read once, up to `maxMemory` and at most 1 GB. A pipe waits until somebody writes, so give a path from a stranger a `signal`.
+
+## Pages
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('warn-report.pdf')
+let words = 0
+for await (const page of pdf) {
+  words += (await page.extractWords()).length
+}
+console.log(pdf.pageCount, 'pages,', words, 'words')
+```
+
+```text
+16 pages, 7240 words
+```
+
+A page is only a number until something is asked of it. `for await` goes through a file of any length in order, with one run of the program for each kind
+of result, or a few when [others wait](#on-a-server). It reads some 256 KB of results ahead of you and not more, and leaves nothing running when you
+`break`, `return` or throw.
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('warn-report.pdf')
+const first = pdf.page(1)
+const { width, height, rotation } = await first.size()
+console.log(width, height, rotation)
+console.log(await first.crop([0, 0, width, 50]).extractText())
+await pdf.close()
+```
+
+```text
+792 612 0
+WARN Report*
+Summary by Received Date
+```
+
+`pdf.pages` is an array of all pages, and `Promise.all(pdf.pages.map((page) => page.extractText()))` works: that takes one or two runs of the program.
+`crop` takes `[x0, top, x1, bottom]`, in points from the top left corner. One that is not inside the page is refused when text or tables are asked of it.
+
+## Text, tables and Markdown
+
+| Of a page | |
+|---|---|
+| `extractText({ layout: true })` | the text in reading order; with `layout`, laid out as on the page |
+| `extractWords()`, `extractChars()` | with their boxes: `{ text, x0, x1, top, bottom }` |
+| `extractTables()` | each a list of rows, each a list of cells; a cell is a string, or `null` where there is none, as under a heading over several columns |
+| `extractTable()` | the largest table, or `null` |
+| `continuesPage()` | the page before, when the first table goes on from there; nothing is joined for you. An error when the tables of the page cannot be read, and a warning when those of the page before cannot |
+| `extractMarkdown()` | headings, paragraphs, lists, tables and links to the web; `pdf.extractMarkdown()` gives the whole file |
+| `links()` | where its links and buttons lead, see [links](#links) |
+
+pdfplumber's settings are options here: `extractWords({ xTolerance: 2 })`, `extractTables({ verticalStrategy: 'lines' })`.
+
+```ts
+import { open, type Table } from 'pdfblood'
+
+const pdf = await open('warn-report.pdf')
+const joined: Table[] = []
+for await (const page of pdf) {
+  const tables = await page.extractTables()
+  if (tables[0] && await page.continuesPage()) joined.at(-1)?.push(...tables.shift() ?? [])
+  joined.push(...tables)
+}
+await pdf.close()
+console.log(joined.length, 'tables, the first with', joined[0]?.length, 'rows')
+```
+
+```text
+2 tables, the first with 634 rows
+```
+
+## Links
+
+`page.links()` lists where the links and buttons of a page lead, with the text under them and their boxes; `pdf.links()` has all pages and the
+bookmarks. Nothing is opened, and a target is what somebody wrote into the file: look at it before you use it.
+
+```ts
+import { open } from 'pdfblood'
+
+const pdf = await open('bert-paper.pdf', { pages: [5, 6] })
+for await (const page of pdf) {
+  for (const link of await page.links()) if (link.kind === 'web') console.log(link.text, '->', link.target)
+}
+await pdf.close()
+```
+
+```text
+https://gluebenchmark.com/faq -> https://gluebenchmark.com/faq
+https://gluebenchmark.com/leaderboard -> https://gluebenchmark.com/leaderboard
+```
+
+In Markdown, links to the web, mail addresses and telephones are `[text](target)`. `extractMarkdown({ links: 'all' })` adds those to pages of the file, and
+`links: 'none'` leaves all out; `read` takes the same option. The fields and kinds are in the [reference](reference.md#links), here with names such as `toPage`.
+
+## What needs OCR
+
+pdfblood does no OCR; it says which pages need it. `pdf.inspect()` looks at every page, `page.inspect()` at one, and with `{ look: true }` also
+inside the pictures.
+
+```ts
+import { open } from 'pdfblood'
+
+for (const name of ['inbox/invoice.pdf', 'inbox/annual-report-scan.pdf']) {
+  const pdf = await open(name)
+  for (const page of (await pdf.inspect()).pages) {
+    console.log(name, page.page, page.kind, page.ocrAreas?.map((area) => area.reason))
+  }
+  await pdf.close()
+}
+```
+
+```text
+inbox/invoice.pdf 1 text []
+inbox/annual-report-scan.pdf 1 scan [ 'unread_picture' ]
+```
+
+## For agents
+
+`read` gives a file as Markdown of at most 25,000 bytes: what does not fit is an outline, and `pages` or `find` give the rest. It is the body of a
+tool for a language model. Text of the file never looks like a message of pdfblood.
+
+```ts
+import { read } from 'pdfblood'
+
+const found = await read('attention-paper.pdf', { find: 'label smoothing', maxBytes: 4000 })
+console.log(found.split('\n').slice(0, 2).join('\n'))
+```
+
+```text
+<!-- attention-paper.pdf, 15 pages -->
+<!-- page 8, lines with matches -->
+```
+
+## New files
+
+With `output` the file is written and its path comes back; without it the PDF comes back as a `Buffer`. A file that is there already is
+replaced only with `overwrite: true`. Pages are a number, a list of numbers, or what the command takes: `'1-3,8-'`, and `'z-1'` for all of them
+backwards.
+
+```ts
+import { extractImages, merge, open, rotate, selectPages, split } from 'pdfblood'
+
+const both = await merge(['server-energy.pdf', { source: 'warn-report.pdf', pages: '1-2' }])
+const turned = await rotate(both, 90, { pages: 1 })
+console.log(await selectPages(turned, { keep: [3, 1], output: 'short.pdf' }))
+const pdf = await open('short.pdf')
+console.log(await Promise.all(pdf.pages.map(async (page) => (await page.size()).rotation)))
+await pdf.close()
+
+const parts = await split('attention-paper.pdf', { bookmarks: true, directory: 'chapters', onWarning() {} })
+console.log(parts[1])
+
+for (const image of await extractImages('attention-paper.pdf', { pages: '1-3' })) {
+  if (image.data) console.log(image.format, image.width, image.height, 'on page', image.places[0]?.page, image.data.length === image.bytes)
+}
+```
+
+```text
+short.pdf
+[ 0, 90 ]
+{
+  firstPage: 2,
+  lastPage: 5,
+  bytes: 396932,
+  title: 'Introduction',
+  path: 'chapters/attention-paper-02-05.pdf'
+}
+png 1520 2239 on page 3 true
+```
+
+| Function | Options |
+|---|---|
+| `merge(sources)` | a source with only some of its pages is `{ source, pages }` |
+| `rotate(source, 90 \| 180 \| 270)` | `pages` |
+| `selectPages(source, { keep })` | these pages, in this order; or `drop`, all but these |
+| `split(source)` | one PDF for each page; `every: 4`, `ranges: ['1-3', [4, 9]]` or `bookmarks: true` for other parts |
+| `extractImages(source)` | `pages`, `minSize: 100` or `[200, 50]` |
+
+`split` and `extractImages` take a `directory` instead of `output`, and give a list with the `path` of each file, or its `data`. When a `signal` ends them, the files that
+were complete by then stay in the directory; an `output` is there whole or not at all. What is left out of a new file, such as links to pages that are not in it, is said to `onWarning`.
+
+## Forms
+
+```ts
+import { fillForm, readForm } from 'pdfblood'
+
+const { fields } = await readForm('medicare-forms.pdf')
+for (const field of fields.slice(8, 11)) console.log(field.name, '|', field.type, '|', field.value, '|', field.label)
+
+const filled = await fillForm('medicare-forms.pdf', { RadioButton6: 'Off', RadioButton7: 'Female', 'City 1': 'Bergen' })
+console.log((await readForm(filled)).fields.slice(8, 11).map((field) => field.value))
+
+try {
+  await fillForm('medicare-forms.pdf', { City: 'Bergen' })
+} catch (error) {
+  console.log(String(error))
+}
+```
+
+```text
+RadioButton7 | radio | Off | Female
+Street Address 1 | text | null | Street address (or P.O. Box - include apartment number)
+City 1 | text | null | City
+[ 'Female', null, 'Bergen' ]
+UsageError: there is no field "City"; did you mean "City 1" or "City 2" or "City 3"?; nothing was written: a value was not accepted
+```
+
+A checkbox takes `true` and `false` too, a list of several values an array. What `readForm` gave, with other values in it, is taken as well.
+All values are accepted, or nothing is written and the error names each that was not. `flatten: true` makes the fields part of the page, and
+`font: 'font.ttf'`, or its bytes, helps where the fonts of the form do not have a letter. Values never stand among the arguments of a process.
+
+## HTML to PDF
+
+`fromHtml` makes a PDF from a page of HTML and CSS, without a browser: an invoice, a report, a letter.
+
+```ts
+import { fromHtml, open } from 'pdfblood'
+
+const escape = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+const items: [string, number][] = [['Oak shelf <large>', 129.5], ['Brackets', 12]]
+
+const invoice = await fromHtml(`<!doctype html><title>Invoice 17</title>
+  <style>
+    @page { size: A5; margin: 20mm 15mm; @bottom-right { content: counter(page) " / " counter(pages) } }
+    td { border: 1px solid; padding: 4px }
+  </style>
+  <h1>Invoice 17</h1>
+  <table>${items.map(([name, price]) => `<tr><td>${escape(name)}<td>${price.toFixed(2)}`).join('')}</table>`)
+
+const pdf = await open(invoice)
+console.log(await pdf.page(1).extractTable())
+await pdf.close()
+```
+
+```text
+[ [ 'Oak shelf <large>', '129.50' ], [ 'Brackets', '12.00' ] ]
+```
+
+- A string is the page itself. A file is `fromHtml({ file: 'invoice.html' })`.
+- `paper: 'letter'`, `landscape: true` and `margin: '20mm'` win over the `@page` rules of the page.
+- `tagged: true` writes the structure of the page into the PDF, for screen readers: headings, lists, tables, links and the `alt` of pictures. `pdfUa: true` also keeps to
+  PDF/UA-1, the standard that laws on accessibility ask for. A page that lacks what this needs, such as a `<title>`, is refused, and the error says what.
+- Pictures, fonts and style sheets are read from the folder of the file and below it. A string has no folder: name one with `base`, and more with
+  `allow`. So a page that somebody else wrote reaches none of your files unless you say so.
+- What you have as bytes or as text needs no folder: `files: { 'style.css': css, 'images/logo.png': logo }` takes the place of `base`, with the names
+  that the page uses.
+- Nothing comes from the network. Fetch what the page needs first, and give it as `files`.
+- The fonts installed on the computer decide how a page without `@font-face` looks. Servers have few: `fonts: [bytes]` takes the place of those of
+  the computer, so that a page looks the same everywhere. The page names them by their families; `fonts: []` leaves the one that is built in.
+
+What CSS is supported is in the [reference](reference.md#from-html).
+
+### Pages that need JavaScript
+
+Scripts do not run. A page that a script would build is blank, and `fromHtml` warns of it. Finish the HTML first, which is what the frameworks do
+for servers anyway:
+
+**React**
+
+```tsx
+import { renderToStaticMarkup } from 'react-dom/server'
+import { fromHtml } from 'pdfblood'
+
+function Invoice({ number, items }: { number: number, items: string[] }) {
+  return <html><body><h1>Invoice {number}</h1><ul>{items.map((item) => <li key={item}>{item}</li>)}</ul></body></html>
+}
+
+await fromHtml('<!doctype html>' + renderToStaticMarkup(<Invoice number={17} items={['Oak shelf']} />), { output: 'react.pdf' })
+```
+
+**Vue**
+
+```ts
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { fromHtml } from 'pdfblood'
+
+const app = createSSRApp({ data: () => ({ items: ['Oak shelf'] }), template: '<h1>Invoice 17</h1><ul><li v-for="item in items">{{ item }}</li></ul>' })
+await fromHtml(await renderToString(app), { output: 'vue.pdf' })
+```
+
+The styles of a `.vue` file are not in that string: add the style sheet that your build wrote.
+
+**Svelte**, with `css: 'injected'` in the options of the compiler, so that `head` holds the styles
+
+```ts
+import { render } from 'svelte/server'
+import { fromHtml } from 'pdfblood'
+import Invoice from './Invoice.svelte'
+
+const { head, body } = render(Invoice, { props: { items: ['Oak shelf'] } })
+await fromHtml(`<!doctype html><head>${head}</head><body>${body}</body>`, { output: 'svelte.pdf' })
+```
+
+**Charts** as SVG stay sharp, and their text can be searched. ECharts and Vega write it without a browser:
+
+```ts
+import * as echarts from 'echarts'
+import { fromHtml } from 'pdfblood'
+
+const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 300 })
+chart.setOption({ xAxis: { data: ['Jan', 'Feb', 'Mar'] }, yAxis: {}, series: [{ type: 'bar', data: [120, 200, 150] }] })
+const svg = chart.renderToSVGString()
+chart.dispose() // or its timers keep the process alive
+
+await fromHtml(`<h1>Sales</h1>${svg}`, { output: 'echarts.pdf' })
+```
+
+```ts
+import * as vega from 'vega'
+import { compile } from 'vega-lite'
+import { fromHtml } from 'pdfblood'
+
+const { spec } = compile({
+  data: { values: [{ month: 'Jan', sales: 120 }, { month: 'Feb', sales: 200 }] },
+  mark: 'bar',
+  encoding: { x: { field: 'month', type: 'ordinal', sort: null }, y: { field: 'sales', type: 'quantitative' } }
+})
+const svg = await new vega.View(vega.parse(spec), { renderer: 'none' }).toSVG()
+await fromHtml(`<h1>Sales</h1>${svg}`, { output: 'vega.pdf' })
+```
+
+D3 needs a document to draw in, and a small one is enough:
+
+```ts
+import * as d3 from 'd3'
+import { parseHTML } from 'linkedom'
+import { fromHtml } from 'pdfblood'
+
+const { document } = parseHTML('<!doctype html><body></body>')
+const data = [120, 200, 150]
+const height = d3.scaleLinear([0, 200], [0, 100])
+d3.select(document.body).append('svg').attr('width', 300).attr('height', 100)
+  .selectAll('rect').data(data).join('rect')
+  .attr('x', (_, i) => i * 100).attr('y', (d) => 100 - height(d)).attr('width', 90).attr('height', height).attr('fill', 'steelblue')
+await fromHtml(document.body.innerHTML, { output: 'd3.pdf' })
+```
+
+Chart.js draws only on a canvas, so it gives a picture. Make it twice as large as it is shown:
+
+```ts
+import { createCanvas } from '@napi-rs/canvas'
+import { Chart, registerables } from 'chart.js'
+import { fromHtml } from 'pdfblood'
+
+Chart.register(...registerables)
+const canvas = createCanvas(1200, 600)
+const chart = new Chart(canvas as unknown as HTMLCanvasElement, {
+  type: 'bar',
+  data: { labels: ['Jan', 'Feb'], datasets: [{ label: 'Sales', data: [120, 200] }] },
+  options: { animation: false, responsive: false, font: { size: 24 } }
+})
+const picture = canvas.toDataURL('image/png')
+chart.destroy()
+await fromHtml(`<h1>Sales</h1><img src="${picture}" width="600">`, { output: 'chartjs.pdf' })
+```
+
+**Tailwind:** build the style sheet first, `npx @tailwindcss/cli -i in.css -o out.css`, and put it into a `<style>` of the page. The script from
+Tailwind's CDN does nothing here.
+
+**What does not work:** pages that load their data in the browser, web components that draw themselves, `<canvas>`, maps, and anything behind
+`useEffect` or `onMounted`. When you cannot get at the finished HTML, a browser is the right tool.
+
+### Coming from Puppeteer
+
+There is no browser to start, no page to open and nothing to close: `setContent` and `pdf` are one call.
+
+| Puppeteer | Here |
+|---|---|
+| `page.setContent(html)`, then `page.pdf()` | `await fromHtml(html)` |
+| `page.goto('file:///...')` | `fromHtml({ file })` |
+| `page.goto('https://...')` | get the HTML yourself, `await (await fetch(url)).text()`, and its style sheets and pictures; or keep Puppeteer |
+| `path: 'a.pdf'` | `output: 'a.pdf'`, and `overwrite: true` for a file that is there |
+| `format: 'A4'`; Letter without it | `paper: 'A4'`, which it is without it; `paper: 'letter'` |
+| `width`, `height` | `paper: '210mmx297mm'` |
+| `landscape: true` | the same |
+| `margin: { top, right, bottom, left }`; none without it | `margin: '20mm 15mm 20mm 15mm'`; about a centimetre without it, `margin: '0'` for none |
+| `preferCSSPageSize: true` | always so, unless you give `paper` |
+| `printBackground: true` | always so |
+| `displayHeaderFooter`, `headerTemplate`, `footerTemplate` | CSS: `@page { @top-center { content: "Acme" } @bottom-right { content: counter(page) " / " counter(pages) } }` |
+| `pageRanges: '1-3'` | `selectPages(pdf, { keep: '1-3' })` |
+| `outline: true` | always so: the headings are the bookmarks |
+| `timeout: 5000` | `signal: AbortSignal.timeout(5000)` |
+| `page.addStyleTag({ content })` | a `<style>` in the page |
+| `page.emulateMediaType('screen')` | not there: `@media print` holds |
+| `tagged: true`, which it is without it | `tagged: true`; not without it |
+| `scale`, `omitBackground` | not there |
+| `page.evaluate`, `waitForSelector`, `click`, `screenshot` | not there: [finish the HTML first](#pages-that-need-javascript) |
+
+## Errors and warnings
+
+| Error | When |
+|---|---|
+| `PdfbloodError` | the file is not a PDF, too damaged or too big; `code` says which, `page` where |
+| `PasswordError` | it is encrypted, and the password is missing or wrong |
+| `UsageError` | a setting, a page number, a box or the value of a field does not fit |
+| `OutputExistsError` | there is a file already where the output is to go |
+| `PartialError` | something is missing, and you asked for `strict` |
+
+All are `PdfbloodError`. A file that is not there gives the error of Node.js, with the code `ENOENT`; one that goes away after `open` is `io_error`.
+
+A call gives its whole result or an error, never a part as if that were all. After a signal the error is the reason of the signal, and after `close()` one with the
+code `closed`, also when the result was nearly there.
+
+What can be read of a damaged file is given, and what is missing is never passed over in silence: it is a warning of the process
+(`process.on('warning')`), or yours with `onWarning`. That also gets what is only good to know, with `partial: false`; the program says this after its last
+page, so a loop can miss some of it. With `strict: true` something missing is an error. Then too a file named by `output` is there.
+
+```ts
+import { fromHtml, open, PdfbloodError } from 'pdfblood'
+
+try {
+  await open(Buffer.from('this is not a PDF'))
+} catch (error) {
+  if (error instanceof PdfbloodError) console.log(error.code, '-', error.message)
+}
+
+await fromHtml('<h1>Hello</h1><img src="logo.png">', { onWarning: ({ partial, text }) => console.log(partial, '-', text) })
+```
+
+```text
+invalid_pdf - not a PDF: it has no objects
+true - 'logo.png' was not loaded: no such file: the page has no folder; `base` names one (line 1)
+```
+
+## On a server
+
+A PDF is the body of a `Response` as it is. With [Hono](https://hono.dev), Next.js and everything else that speaks `Request` and `Response`:
+
+<!-- then:
+const is = async (response: Response | Promise<Response>, words: string) => { const got = Buffer.from(await (await response).arrayBuffer()).toString('latin1'); if (!got.startsWith(words)) throw new Error(got.slice(0, 300)) }
+await is(app.request('/invoices/17'), '%PDF-')
+await is(app.request('/membership', { method: 'POST', body: '{"city":"Bergen"}' }), '%PDF-')
+const { readFile } = await import('node:fs/promises')
+await is(app.request('/tables', { method: 'POST', body: await readFile('inbox/invoice.pdf') }), '[[["ITEM DESCRIPTION"')
+await is(app.request('/tables', { method: 'POST', body: 'x' }), '{"error":"not a PDF')
+-->
+```ts
+import { fillForm, fromHtml, open, PdfbloodError } from 'pdfblood'
+import { Hono } from 'hono'
+
+const app = new Hono()
+const type = { 'Content-Type': 'application/pdf' }
+
+// an invoice from HTML
+app.get('/invoices/:id', async (c) => {
+  const pdf = await fromHtml(`<h1>Invoice ${Number(c.req.param('id'))}</h1>`, { signal: c.req.raw.signal })
+  return new Response(pdf, { headers: type })
+})
+
+// a filled form
+app.post('/membership', async (c) => {
+  const { city } = await c.req.json<{ city: string }>()
+  return new Response(await fillForm('medicare-forms.pdf', { 'City 1': city }, { flatten: true }), { headers: type })
+})
+
+// the tables of a file that somebody sends
+app.post('/tables', async (c) => {
+  try {
+    const pdf = await open(await c.req.arrayBuffer(), { signal: AbortSignal.timeout(10_000), maxMemory: '512M' })
+    const tables = []
+    for await (const page of pdf) tables.push(...await page.extractTables())
+    await pdf.close()
+    return c.json(tables)
+  } catch (error) {
+    if (error instanceof PdfbloodError) return c.json({ error: error.message }, 422)
+    throw error
+  }
+})
+
+export default app
+```
+
+With Express:
+
+<!-- then:
+const server = app.listen(0, '127.0.0.1', async () => {
+  const { port } = server.address() as { port: number }
+  const response = await fetch(`http://127.0.0.1:${port}/invoices/17`)
+  if (response.headers.get('content-type') !== 'application/pdf' || (await response.arrayBuffer()).byteLength < 500) throw new Error('no PDF')
+  server.close()
+})
+-->
+```ts
+import express from 'express'
+import { fromHtml } from 'pdfblood'
+
+const app = express()
+app.get('/invoices/:id', async (request, response) => {
+  const pdf = await fromHtml(`<h1>Invoice ${Number(request.params.id)}</h1>`)
+  response.type('application/pdf').send(pdf)
+})
+```
+
+**Many at once.** Ask for as much as you like. At most as many programs run at the same time as there are processors, or 2 when there is one; the other calls wait
+for their turn, and a `signal` ends the wait too. `setConcurrency(2)` changes the number. The memory to plan for is `maxMemory` times that number, and what your own process
+holds: the files that you give as bytes, the results, and up to 256 KB for each kind of result in a loop. A program takes about 10 MB for a common file, and up to 2 GB for
+a very bad one unless `maxMemory` says less.
+
+In a `for await` loop the program is at work while you are. Of most files it has read everything within milliseconds and is gone. In a long file it waits for you; when
+others wait for its place, it ends 20 ms after your last request, and starts again when you go on. So loops may take as long as they like, and may wait for one another.
+
+In a container that may use one processor of a large computer, set the number yourself. For files from strangers, give each call a `signal` with a time limit, limit the
+size of the upload, and do not let a queue grow without end.
+
+A folder of files, two at a time:
+
+```ts
+import { readdir } from 'node:fs/promises'
+import path from 'node:path'
+import { open, setConcurrency } from 'pdfblood'
+
+setConcurrency(2)
+const names = (await readdir('inbox')).filter((name) => name.endsWith('.pdf')).sort()
+const results = await Promise.allSettled(names.map(async (name) => {
+  const pdf = await open(path.join('inbox', name))
+  try {
+    return (await pdf.extractMarkdown()).length
+  } finally {
+    await pdf.close()
+  }
+}))
+results.forEach((result, i) => console.log(names[i], result.status === 'fulfilled' ? `${result.value} characters` : result.reason.message))
+```
+
+```text
+annual-report-scan.pdf 1 characters
+invoice.pdf 1001 characters
+```
+
+## Where it runs
+
+On Linux (any distribution, x86-64 and arm64), macOS 15 on Apple silicon, and Windows on x86-64, wherever a program can be started. npm installs the
+program for the computer as a package of its own, `pdfblood-linux-x64` for instance. What packs your code for somewhere else has to take that along.
+
+**Next.js.** Nothing to set for `next dev` and `next start`. With `output: 'standalone'`, and on hosts that pack the server themselves such as Vercel,
+name the program in `next.config.mjs`:
+
+<!-- see: scripts/package_test_places.sh -->
+```js
+export default {
+  outputFileTracingIncludes: { '/**': ['./node_modules/pdfblood-*/**'] }
+}
+```
+
+With pnpm also `pnpm add --save-optional pdfblood-linux-x64`, so that the program stands there. Call pdfblood in route handlers, server actions and
+server components. A route with `runtime = 'edge'` gets [WebAssembly](#in-browsers-and-on-the-edge) by itself.
+
+**AWS Lambda.** Works on both processors and with the read-only disk. Install for the processor of the function, whatever computer you are on:
+
+```sh
+npm install --os linux --cpu arm64 pdfblood     # or x64
+```
+
+Pack `node_modules` with a tool that keeps the executable bit, such as `zip` on Linux and macOS, and give the function 512 MB or more. An API Gateway
+wants the PDF as `{ isBase64Encoded: true, body: pdf.toString('base64') }`. Lambda has no fonts: ship yours beside the page.
+
+**Docker.** Any image with Node.js, `node:22-alpine` too, as any user, also with `--read-only --tmpfs /tmp`. Run `npm ci` inside the image, or the
+program is that of your computer.
+
+**esbuild and other bundlers.** Leave the package out of the bundle (`--external:pdfblood`) and take `node_modules` along. Or bundle it and copy the program beside the
+bundle, where it is found:
+
+```sh
+esbuild server.mjs --bundle --platform=node --format=esm --outfile=dist/server.mjs
+cp node_modules/pdfblood-linux-x64/pdfblood dist/
+```
+
+**Electron.** In the main process. Programs cannot be started from inside the `app.asar`: with electron-builder, set `asarUnpack: '**/pdfblood-*/**'`.
+
+**Jest** with `testEnvironment: 'jsdom'` takes the files for browsers, which it cannot load. Add `testEnvironmentOptions: { customExportConditions: ['node'] }`.
+
+**Bun** works as Node.js does. **Deno** too, with `import { open } from 'npm:pdfblood'` and the permissions
+`--allow-run --allow-read --allow-env`, and `--allow-write` where a [temporary folder](#how-it-works) is needed.
+
+**Where no program can be started** there is [WebAssembly](#in-browsers-and-on-the-edge).
+
+| `error.code` | |
+|---|---|
+| `missing_program` | the package with the program, or in browsers the module, was not installed or not taken along; the message says what to do |
+| `cannot_start` | the place does not start programs, or not this one: no executable bit, a disk without programs, a missing permission. `pdfblood/wasm` needs none |
+
+## In browsers and on the edge
+
+`import { open } from 'pdfblood'` gives the same functions there, with the same results, from a WebAssembly module of 6.2 MB, 2.8 MB with gzip. Bundlers choose it by the
+conditions `browser`, `workerd` and `edge-light` of the package. `import { open } from 'pdfblood/wasm'` asks for it anywhere, also in Node.js, Bun and Deno, and with `require`.
+
+**Cloudflare Workers.** Nothing to set for `wrangler dev` and `wrangler deploy`, and no `nodejs_compat`:
+
+<!-- see: scripts/package_test_places.sh -->
+```ts
+import { fromHtml, open } from 'pdfblood'
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    if (request.method === 'GET') return new Response(await fromHtml('<h1>Invoice 17</h1>'), { headers: { 'Content-Type': 'application/pdf' } })
+    const pdf = await open(await request.arrayBuffer())
+    return Response.json(await pdf.page(1).extractTables())
+  }
+}
+```
+
+**Next.js** needs nothing either, in a route with `runtime = 'edge'`, nor do **webpack** and **Vite 8**. The development server of older versions of Vite needs
+`optimizeDeps: { exclude: ['pdfblood'] }` in `vite.config.js`. **esbuild** for browsers does not take the module along: copy `pdfblood.wasm` from the folder `wasm` of the package beside the bundle.
+
+What is different there:
+
+- **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
+  `split` and `extractImages` give the `data` of each part.
+- **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
+  `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
+- **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
+  `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
+- **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
+  100 MB are enough to read files of 14 MB and to print 100 pages of HTML; to edit a file takes about seven times its size.
+  A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
+  instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
+- **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.
+- **Processor time in Workers:** the first request after a start compiles the module and takes more than the 10 ms that the free plan allows; see [speed](#speed).
+
+## Speed
+
+Each tool in a process that is warm, on one computer with 16 threads; the median of three rounds, in milliseconds, and the most memory that its processes
+held.
+
+| Task | pdfblood | Others |
+|---|---|---|
+| Text of 17 files, 364 pages | **284 ms**, 32 MB; all at once **64 ms**, 86 MB | pdfsheaf 0.1.1: 174 ms, 90 MB; pdf-parse 2.4.5: 981 ms, 298 MB; unpdf 3.1.0: 1,083 ms, 329 MB |
+| Merge them | **67 ms**, 80 MB | pdfsheaf: 90 ms, 207 MB; pdf-lib 1.17.1: 793 ms, 305 MB |
+| Fill three fields of a form | **7 ms**, 22 MB | pdfsheaf: 11 ms, 50 MB; pdf-lib: 64 ms, 85 MB |
+| 29 pages of HTML, each to a PDF | **131 ms**, 28 MB | @pdfs/blood-pdf 0.2.13: 19 ms, 30 MB; Puppeteer 26.3.0 with a browser that is open already: 260 ms, 320 MB, and 66 ms to start it |
+
+Starting a program costs two or three milliseconds each time, which shows with many small files. On Windows it costs some 25: there `pdfblood/wasm` took
+1 ms for the tables of a one-page file, where `pdfblood` took 57. pdfsheaf and @pdfs/blood-pdf are WebAssembly and run inside your
+process: they are faster there, and smaller to install (3 and 1 MB; pdfblood is 14 MB, 6 of them for WebAssembly; Chromium 261 MB). pdfsheaf gives text and words but no tables or Markdown; @pdfs/blood-pdf only makes PDFs.
+`npm/tests/rivals.mjs` repeats this, and says how.
+
+[As WebAssembly](#in-browsers-and-on-the-edge) in Node.js, pdfblood takes about as long for the text, 1.6 times as long to merge, and two thirds of the time for the
+HTML, since no program is started; its first call takes some 30 ms more. In `workerd`, the engine of Cloudflare Workers, on a busy computer, the first request after a
+start took 30 to 80 ms for an invoice from HTML and 15 to 30 ms for the tables of a page, and later ones 4 to 9 ms and 1 to 3 ms.
+
+The import takes 7 ms, and the tables of a one-page file 3 ms after that (`npm/tests/speed.mjs`).
+
+## How it works
+
+The package holds the pdfblood program and runs it for each file, never through a shell. That costs two or three milliseconds, and what a file does to the program
+stays there: memory, time and faults are its own, and your process gets an error. Bytes go through a pipe. Only `merge` with several of
+them, `fillForm` with bytes, `fromHtml` with `files` or `fonts`, and `split` and `extractImages` without a `directory` use a private folder for temporary files. It is gone
+when they return, and when your process ends by `process.exit` or an error. When it is killed, or a worker thread is terminated, in the middle of such a call, a folder
+`pdfblood-...` stays among the temporary files of the system. The programs end with your process in every case. [In browsers and on the edge](#in-browsers-and-on-the-edge) the same code runs as WebAssembly, inside your process.
+
+`findProgram()` gives the path of the program, and the environment variable `PDFBLOOD_BINARY` names another one to use.

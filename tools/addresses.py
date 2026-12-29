@@ -22,7 +22,7 @@ REPOSITORY = f"{OWNER}/pdfblood"
 LINKED = {"anomalyco/blood"}
 # what stands before /pdfblood in paths of files
 KINDS = ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "macos-arm64", "windows-x64")
-DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "npm", "python", "Programs", "homebrew", "scoop", "pypi", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
+DIRECTORIES = {"", ".", "..", "bin", "build", "skills", "native", "wasm", "npm", "python", "Programs", "homebrew", "scoop", "pypi", *KINDS, *(f"pdfblood-{k}" for k in KINDS), "scripts", "target", "$target", "linux-$target", "$folder", "pdfblood-$kind"}
 
 PACKAGE = {
     "author": {"name": "Omar Hernandez", "url": f"https://github.com/{OWNER}"},
@@ -34,6 +34,8 @@ PACKAGE = {
 # the npm page of the package and its badge: npm has one pdfblood, so these name no owner
 # Homebrew's short name for the formula in the owner's tap
 TAP = f"{OWNER}/tap/pdfblood"
+# the landing page
+SITE = f"https://{OWNER}.github.io/pdfblood"
 PAGES = re.compile(r"https://(?:www\.npmjs\.com/package|img\.shields\.io/npm/v)/pdfblood(?![A-Za-z0-9_/-])")
 
 NAME = r"[A-Za-z0-9_.-]+"
@@ -45,7 +47,7 @@ OWNED = re.compile(r"([A-Za-z0-9_.$@-]*)/pdfblood(?![A-Za-z0-9_-])", re.I)
 
 def problems(text: str, notices: bool = False) -> list[str]:
     """The wrong addresses in `text`. `notices` holds other projects' licences, with their links."""
-    found, text = [], PAGES.sub("", text).replace(TAP, "")
+    found, text = [], PAGES.sub("", text).replace(TAP, "").replace(SITE, "")
     for match in [*HOSTED.finditer(text), *SHORT.finditer(text)]:
         owner, name = match[1], re.sub(r"(\.git)?\.?$", "", match[2] or "")
         if name.lower() == "pdfblood" or not notices:
@@ -110,7 +112,7 @@ def main() -> None:
         text = data.decode("utf-8", "replace")
         if program:
             text = "\n".join(m[0] for m in HOSTED.finditer(text))
-        notices = program or "THIRD_PARTY" in name or name.startswith("third_party/")
+        notices = program or "THIRD_PARTY" in name or name.startswith("third_party/") or name == "site/FONTS.md"
         wrong += [f"{name}: {p}" for p in problems(text, notices)]
         if name.endswith("package.json"):
             wrong += [f"{name}: {p}" for p in package_problems(text)]

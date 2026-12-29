@@ -1,0 +1,145 @@
+// The commands as a function, for WebAssembly: what a command reads comes as bytes, and what it writes goes back as bytes. There are no
+// files, processes, threads or clocks here. `blood build pdfblood.wasm --target wasm32-unknown-unknown --emit cdylib`.
+namespace pdfblood
+
+/// Memory that the caller reads and gives back.
+shareable extern service Heap {
+    @target(os: "wasm")
+    fn alloc(size: u32, align: u32) -> Option<std.ffi.MutPtr<u8>> = "blood_alloc"
+}
+
+/// Reads what the caller has put together: lists of byte strings, each behind its length in four bytes.
+priv struct Request {
+    at: u64 = 0
+}
+
+priv fn Request.number(mut r: Request, d: [u8]) -> u64 {
+    let v = d[r.at].to_u64() | (d[r.at + 1].to_u64() << 8) | (d[r.at + 2].to_u64() << 16) | (d[r.at + 3].to_u64() << 24)
+    r.at += 4
+    v
+}
+
+priv fn Request.bytes(mut r: Request, d: [u8]) -> [u8] from { d } {
+    let n = r.number(d)
+    let from = r.at
+    r.at += n
+    d[from..from + n]
+}
+
+priv fn answer(mut out: std.bytes.Bytes, part: [u8]) {
+    let n = part.len()
+    for shift in [0u64, 8, 16, 24] {
+        out.push_byte((n >> shift & 255).to_u8())
+    }
+    out.push_bytes(part)
+}
+
+/// Runs one command over files that are in memory already; the exit status.
+priv fn run_here(args: Vec<std.bytes.Bytes>, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, Processes } {
+    let first = std.text.from_utf8_lossy(args[0].view_of())
+    let status: u8 = 0
+    if first == "--version" {
+        return print_line("pdfblood ${VERSION}\n")
+    }
+    if is_html_command(first) {
+        match (try parse_html_options(args)) {
+            .Ok(o) => {
+                let .Some(guard) = plan_html(o, "pdfblood", 0, .None, mut status) else { return status }
+                match (try make_html(o, guard)) {
+                    .Ok(s) => return s
+                    .Err(e) => {
+                        say_failure(e, "pdfblood")
+                        return exit_status(e.code)
+                    }
+                }
+            }
+            .Err(e) => {
+                say_failure(e, "pdfblood")
+                return exit_status(e.code)
+            }
+        }
+    }
+    if edit_command(first) is .Some(command) {
+        let .Some(plan) = plan_edit(command, args, "pdfblood", 0, .None, mut status) else { return status }
+        return if command == EDIT_FORM { plan.run_form(plan.o, password) } else { plan.work(plan.o, password, "pdfblood") }
+    }
+    match (try parse_options(args)) {
+        .Ok(o) => {
+            let inputs = gather_inputs(o.files, o.recursive)
+            let state: u8 = WRITE_OK
+            if o.command == COMMAND_READ {
+                return run_read(inputs.list[0], o, password, "pdfblood", mut state)
+            }
+            if o.command == COMMAND_IMAGES {
+                inputs.temporary = temporary_in(o.output)
+            }
+            let summary = Summary {}
+            run_in_turn(inputs, 0, inputs.list.len(), 0, 0, o, password, Keeper.new(o, 0, .None, inputs.temporary), mut summary, mut state)
+            summary.status()
+        }
+        .Err(e) => {
+            say_failure(e, "pdfblood")
+            exit_status(e.code)
+        }
+    }
+}
+
+/// `request`: the arguments, the password (empty for none), and names with their bytes; each list behind its length. The answer, behind its
+/// own length: the status, standard output, standard error, and the files that were written.
+// not in the programs: a linker that looks at what is never called, as that of Windows does, would miss `blood_alloc` there
+@export("pdfblood_run")
+@target(os: "wasm")
+pub fn pdfblood_run(request: [u8]) -> Option<std.ffi.MutPtr<u8>> {
+    let out = std.bytes.Bytes.new()
+    // for the length of the rest
+    out.push_u32_le(0)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.tasks.PoolTasks, Processes } {
+        let r = Request {}
+        let args: Vec<std.bytes.Bytes> = []
+        for _ in 0..r.number(request) {
+            args.push(std.bytes.Bytes.from_vec(r.bytes(request).to_vec()))
+        }
+        let secret = r.bytes(request)
+        let names: Vec<str> = []
+        for _ in 0..r.number(request) {
+            let name = std.text.from_utf8_lossy(r.bytes(request))
+            let data = r.bytes(request)
+            if name == "-" {
+                std.sys.Stdio.Capture.feed(data)
+            } else {
+                if (try std.path.parent_in(.Posix, name)) is .Ok(folder) {
+                    let _ = try std.sys.Fs.make_dir_all(folder.clone())
+                }
+                let _ = try std.sys.Fs.write(name, data.to_vec())
+                names.push(name)
+            }
+        }
+        // the fonts that the caller gives are the only ones there are
+        std.sys.Env.Test.set("PDFBLOOD_FONTS", "/fonts")
+        let _ = try std.sys.Fs.make_dir_all("/out")
+        let status = run_here(args, if secret.len() > 0 { .Some(secret.to_vec()) } else { .None })
+        answer(mut out, [status])
+        answer(mut out, std.sys.Stdio.Capture.stdout_bytes())
+        answer(mut out, std.sys.Stdio.Capture.stderr_bytes())
+        let made = std.sys.Fs.list("/out") ?? []
+        for e in made {
+            answer(mut out, std.bytes.of_str(e.name))
+            answer(mut out, std.sys.Fs.read("/out/${e.name}") ?? [])
+        }
+    }
+    out.put_u32_le(0, (out.len() - 4).to_u32())
+    provide { Heap, std.Unsafe } {
+        let .Some(p) = Heap.alloc(out.len().to_u32(), 16) else { return .None }
+        // eight bytes at a time: that saves a millisecond for each megabyte
+        let words = std.ffi.MutPtr.from_raw<u64>(p.raw())
+        let all = out.view_of()
+        let whole = all.len() / 8
+        for i in 0..whole {
+            words.write_at(i, std.bytes.load_u64_le(all, i * 8))
+        }
+        for i in whole * 8..all.len() {
+            p.write_at(i, all[i])
+        }
+        .Some(p)
+    }
+}

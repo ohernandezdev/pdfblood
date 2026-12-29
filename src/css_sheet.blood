@@ -90,11 +90,15 @@ pub struct Rules {
     height: f32 = 1048.5
     /// The whole sheet of paper, for media queries, and whether one asked for it.
     media_width: f32 = 793.7008
+    /// The content is laid out on an area this much larger, and printed smaller: `vw` and `vh` are parts of that.
+    zoom: f32 = 1.0
     media_height: f32 = 1122.5197
-    asks_size: bool = false
     /// The sheet of paper when the page names none, and whether the user has fixed it or its margins.
+    /// The paper that is asked for outside of the page, in whole points, and as it is.
     paper_width: f32 = 793.7008
     paper_height: f32 = 1122.5197
+    true_width: f32 = 793.7008
+    true_height: f32 = 1122.5197
     paper_margin: [f32; 4] = [DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN, DEFAULT_MARGIN]
     paper_fixed: bool = false
     margin_fixed: bool = false
@@ -559,8 +563,7 @@ priv fn Rules.import(mut r: Rules, head: Span, origin: u8, layer: u32, mut css: 
     if id == 0 {
         return
     }
-    let known = true
-    let text = decode_text(loader.bytes(id), .None, true, mut known)
+    let text = loader.sheet_text(id, r.base_of(css, head.from), mut notes)
     r.read_sheet(text, loader.name(id).to_owned(), 1, id, origin, inner, mut css, mut atoms, mut loader, mut notes, depth + 1)
 }
 
@@ -741,19 +744,6 @@ priv fn Rules.register(mut r: Rules, head: Span, block: Span, mut css: Css, mut 
 
 // ---------------------------------------------------------------- pages
 
-/// The size of the paper that `@page` rules without a name give.
-pub fn Rules.paper_of_page(r: Rules, css: Css, mut width: f32, mut height: f32) {
-    for p in r.pages {
-        if p.name == 0 && p.sides == 0 {
-            for i in p.decls.from..p.decls.to {
-                if r.decls[i.to_u64()].prop == ATTR_SIZE {
-                    let _ = read_page_size(css, r.decls[i.to_u64()].value, mut width, mut height)
-                }
-            }
-        }
-    }
-}
-
 priv fn margin_place(word: u32) -> Option<MarginPlace> {
     match word {
         W_TOP_LEFT_CORNER => .Some(.TopLeftCorner)
@@ -812,16 +802,24 @@ priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut
         }
     }
     let i = head.from
+    let found: Vec<PageRule> = []
+    let valid = true
     while true {
         let end = list_end(css, i, head.to)
         let one = css.trimmed(Span { from: i, to: end })
         let rule = PageRule { decls: whole, boxes: boxes.clone() }
-        let known = true
+        // a name, then words that each follow a colon; nothing at all is every page, but not in a list
+        let known = one.from < one.to || end >= head.to && found.len() == 0
         for k in one.from..one.to {
             let t = css.token(k)
-            if t.kind == .Ident {
+            if t.kind == .Colon {
+                known = known && k + 1 < one.to && css.token(k + 1).kind == .Ident
+            } else if t.kind != .Ident {
+                known = false
+            } else {
                 let pseudo = k > one.from && css.token(k - 1).kind == .Colon
                 if !pseudo {
+                    known = known && k == one.from
                     rule.name = css.exact(t, mut atoms)
                 } else {
                     let bit: u8 = match t.word {
@@ -836,16 +834,21 @@ priv fn Rules.page_rule(mut r: Rules, head: Span, block: Span, mut css: Css, mut
                 }
             }
         }
-        if known {
-            r.pages.push(rule.clone())
-        } else {
-            let where_ = r.place(css, one.from)
-            notes.add(.Unsupported, "an @page rule with a selector that is not understood was left out", where_.0, where_.1)
-        }
+        valid = valid && known
+        found.push(rule.clone())
         if end >= head.to {
             break
         }
         i = end + 1
+    }
+    if !valid {
+        // one that is not understood makes the whole list invalid, as in browsers
+        let where_ = r.place(css, head.from)
+        notes.add(.Unsupported, "an @page rule with a selector that is not understood was left out", where_.0, where_.1)
+        return
+    }
+    for x in found {
+        r.pages.push(x.clone())
     }
 }
 
@@ -914,10 +917,6 @@ const PAPER_RESOLUTION: f32 = 3.125
 pub fn Rules.media_holds(mut r: Rules, css: Css, list: Span) -> bool {
     if list.from >= list.to {
         return true
-    }
-    for i in list.from..list.to {
-        // every feature but the kind of medium stands in parentheses
-        r.asks_size = r.asks_size || css.token(i).kind == .OpenParen
     }
     let i = list.from
     while i < list.to {

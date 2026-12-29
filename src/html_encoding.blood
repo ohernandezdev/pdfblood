@@ -1,0 +1,1024 @@
+// From the bytes of a file to its text: which encoding a page, a style sheet or a drawing is in, and the encodings themselves.
+//
+// After the Encoding standard and the chapter of the HTML standard on the encoding of a page (13.2.3).
+namespace pdfblood.html
+
+// Encodings, as in ENCODING_KINDS. From SINGLE on each is a page of SINGLE_BYTE.
+pub const UTF_8: u8 = 0
+const UTF_16_LITTLE: u8 = 1
+const UTF_16_BIG: u8 = 2
+const USER_DEFINED: u8 = 3
+const SHIFT_JIS: u8 = 4
+const EUC_JP: u8 = 5
+const ISO_2022_JP: u8 = 6
+/// GBK and gb18030, which are read alike.
+const GB_18030: u8 = 7
+const BIG_5: u8 = 8
+const EUC_KR: u8 = 9
+const SINGLE: u8 = 16
+/// Encodings that browsers show nothing of.
+const NOT_READ: u8 = 255
+
+/// What stands for bytes that mean nothing.
+const REPLACEMENT: u32 = 0xfffd
+
+/// What a file is, for that decides where it names its encoding.
+@derive(Copy, Eq)
+pub enum FileKind { Page, Sheet, Drawing }
+
+pub struct FileText {
+    /// UTF-8 with line feeds only. Empty when the encoding is not known.
+    text: Vec<u8> = []
+    kind: u8 = 0
+    /// How many characters could not be read; each is U+FFFD in the text. And the line of the first.
+    bad: u64 = 0
+    line: u32 = 0
+    /// The name of an encoding that the file has and we do not know. Then there is no text.
+    unknown: str = ""
+    /// A name that is not known either, of a file that is in UTF-8 all the same.
+    strange: str = ""
+    /// It names no encoding and is not in UTF-8 either.
+    guessed: bool = false
+    /// And it is most likely not in windows-1252.
+    doubtful: bool = false
+}
+
+/// The kind of encoding that a label names. None for a word that names no encoding.
+pub fn encoding_kind(label: [u8]) -> Option<u8> {
+    let a: u64 = 0
+    let b = label.len()
+    while a < b && is_blank(label[a]) {
+        a += 1
+    }
+    while b > a && is_blank(label[b - 1]) {
+        b -= 1
+    }
+    for i in 0..ENCODING_LABELS.len() {
+        if same_letters(label[a..b], ENCODING_LABELS[i]) {
+            return .Some(ENCODING_KINDS[i])
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------- the name of an encoding in a file
+
+/// Names of encodings that a file gives: the first that is known, and the first that is not.
+priv struct EncodingNames {
+    kind: Option<u8> = Option.None
+    unknown: str = ""
+}
+
+/// Takes a label. A file whose declaration can be read as ASCII is not in UTF-16, whatever it says.
+priv fn EncodingNames.take(mut n: EncodingNames, label: [u8]) -> bool {
+    let .Some(kind) = encoding_kind(label) else {
+        if n.unknown.len() == 0 {
+            n.unknown = std.text.from_utf8_lossy(label).trim()
+        }
+        return false
+    }
+    n.kind = .Some(if kind == UTF_16_LITTLE || kind == UTF_16_BIG { UTF_8 } else { kind })
+    if kind == NOT_READ {
+        n.unknown = std.text.from_utf8_lossy(label).trim()
+    }
+    true
+}
+
+/// An attribute in a tag: its name, its value, and where the next one is looked for. No name at the end of the tag.
+@derive(Copy)
+priv struct TagPart {
+    name: (u64, u64)
+    value: (u64, u64)
+    to: u64
+}
+
+priv fn tag_part(d: [u8], from: u64) -> TagPart {
+    let i = from
+    while i < d.len() && (is_blank(d[i]) || d[i] == '/') {
+        i += 1
+    }
+    if i >= d.len() || d[i] == '>' {
+        return TagPart { name: (i, i), value: (i, i), to: i }
+    }
+    let name = i
+    // a name may begin with an equals sign
+    i += 1
+    while i < d.len() && d[i] != '=' && !is_blank(d[i]) && d[i] != '/' && d[i] != '>' {
+        i += 1
+    }
+    let name_end = i
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    if i >= d.len() || d[i] != '=' {
+        return TagPart { name: (name, name_end), value: (name_end, name_end), to: i }
+    }
+    i += 1
+    while i < d.len() && is_blank(d[i]) {
+        i += 1
+    }
+    if i < d.len() && (d[i] == '"' || d[i] == '\'') {
+        let end = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+        return TagPart { name: (name, name_end), value: (i + 1, end), to: std.num.min(end + 1, d.len()) }
+    }
+    let value = i
+    while i < d.len() && !is_blank(d[i]) && d[i] != '>' {
+        i += 1
+    }
+    TagPart { name: (name, name_end), value: (value, i), to: i }
+}
+
+/// The encoding in `text/html; charset=...`; an empty range when there is none.
+priv fn charset_in(d: [u8]) -> (u64, u64) {
+    let i: u64 = 0
+    while i + 7 < d.len() {
+        if !same_letters(d[i..i + 7], "charset") {
+            i += 1
+            continue
+        }
+        i += 7
+        while i < d.len() && is_blank(d[i]) {
+            i += 1
+        }
+        if i >= d.len() || d[i] != '=' {
+            continue
+        }
+        i += 1
+        while i < d.len() && is_blank(d[i]) {
+            i += 1
+        }
+        if i < d.len() && (d[i] == '"' || d[i] == '\'') {
+            let end = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+            // a quotation mark without a second one says nothing
+            return if end < d.len() { (i + 1, end) } else { (0, 0) }
+        }
+        let from = i
+        while i < d.len() && !is_blank(d[i]) && d[i] != ';' {
+            i += 1
+        }
+        return (from, i)
+    }
+    (0, 0)
+}
+
+/// Elements whose content is text and not tags.
+priv const RAW_TEXT: [str; 8] = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
+
+/// Looks for a `<meta>` that names the encoding of a page. As in Chromium, one in a comment, a script or a title does not count. One far down
+/// in the body does here, though not there: otherwise nothing is known of the encoding.
+priv fn named_in_page(d: [u8], mut found: EncodingNames) {
+    let i: u64 = 0
+    while i < d.len() {
+        i = std.bytes.find_byte(d, i, d.len(), '<')
+        if i + 1 >= d.len() {
+            return
+        }
+        if std.bytes.starts_with(d[i..], "<!--") {
+            i = std.num.min(std.bytes.find(d, i + 2, d.len(), "-->") + 3, d.len())
+            continue
+        }
+        let c = d[i + 1]
+        if c == '!' || c == '?' || c == '/' && !(i + 2 < d.len() && is_letter(d[i + 2])) {
+            i = std.num.min(std.bytes.find_byte(d, i, d.len(), '>') + 1, d.len())
+            continue
+        }
+        if !is_letter(c) && c != '/' {
+            i += 1
+            continue
+        }
+        let name = if c == '/' { i + 2 } else { i + 1 }
+        let at = name
+        while at < d.len() && !is_blank(d[at]) && d[at] != '>' && d[at] != '/' {
+            at += 1
+        }
+        let is_meta = c != '/' && same_letters(d[name..at], "meta")
+        let end = at
+        let label: Option<(u64, u64)> = .None
+        let pragma = false
+        let needs_pragma = false
+        let has_content = false
+        loop {
+            let part = tag_part(d, at)
+            if part.name.0 == part.name.1 {
+                at = part.to
+                break
+            }
+            at = part.to
+            if !is_meta {
+                continue
+            }
+            let key = d[part.name.0..part.name.1]
+            let value = d[part.value.0..part.value.1]
+            if same_letters(key, "http-equiv") {
+                pragma = pragma || same_letters(value, "content-type")
+            } else if same_letters(key, "content") && !has_content {
+                has_content = true
+                let (a, b) = charset_in(value)
+                if b > a && label.is_none() {
+                    label = .Some((part.value.0 + a, part.value.0 + b))
+                    needs_pragma = true
+                }
+            } else if same_letters(key, "charset") {
+                label = .Some(part.value)
+                needs_pragma = false
+            }
+        }
+        if label is .Some(l) && (pragma || !needs_pragma) && found.take(d[l.0..l.1]) {
+            return
+        }
+        i = std.num.min(at + 1, d.len())
+        if c != '/' {
+            for raw in RAW_TEXT {
+                if same_letters(d[name..end], raw) {
+                    i = raw_end(d, i, raw)
+                }
+            }
+        }
+    }
+}
+
+/// The encoding in `<?xml version="1.0" encoding="..."?>` at the very start.
+priv fn named_in_declaration(d: [u8], mut found: EncodingNames) {
+    if d.len() < 6 || !std.bytes.starts_with(d, "<?xml") || !is_blank(d[5]) {
+        return
+    }
+    let end = std.bytes.find_byte(d, 0, std.num.min(d.len(), 1024), '>')
+    let i = std.bytes.find(d, 0, end, "encoding")
+    if i >= end {
+        return
+    }
+    i += 8
+    while i < end && is_blank(d[i]) {
+        i += 1
+    }
+    if i >= end || d[i] != '=' {
+        return
+    }
+    i += 1
+    while i < end && is_blank(d[i]) {
+        i += 1
+    }
+    if i < end && (d[i] == '"' || d[i] == '\'') {
+        let to = std.bytes.find_byte(d, i + 1, end, d[i])
+        if to < end {
+            let _ = found.take(d[i + 1..to])
+        }
+    }
+}
+
+/// The text of a file. Its encoding is that of a byte order mark, else `given`, which came with the file, else the one that it names,
+/// else `around`, that of the page around a style sheet, else UTF-8 when that is what the bytes are, else windows-1252, which browsers take
+/// too.
+pub fn read_text(d: [u8], what: FileKind, given: Option<u8>, around: Option<u8>) -> FileText {
+    let from: u64 = 0
+    let kind: Option<u8> = .None
+    let named = EncodingNames {}
+    let guessed = false
+    if d.len() >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf {
+        from = 3
+        kind = .Some(UTF_8)
+    } else if d.len() >= 2 && d[0] == 0xff && d[1] == 0xfe {
+        from = 2
+        kind = .Some(UTF_16_LITTLE)
+    } else if d.len() >= 2 && d[0] == 0xfe && d[1] == 0xff {
+        from = 2
+        kind = .Some(UTF_16_BIG)
+    } else if given.is_some() {
+        kind = given
+    } else {
+        if what == .Sheet {
+            if d.len() > 10 && std.bytes.starts_with(d, "@charset \"") {
+                let end = std.bytes.find_byte(d, 10, std.num.min(d.len(), 1024), '"')
+                if std.bytes.starts_with(d[end..], "\";") {
+                    let _ = named.take(d[10..end])
+                }
+            }
+            if named.kind.is_none() {
+                named.kind = around
+            }
+        } else if d.len() >= 6 && d[0..6].eq(b"<\x00?\x00x\x00") {
+            named.kind = .Some(UTF_16_LITTLE)
+        } else if d.len() >= 6 && d[0..6].eq(b"\x00<\x00?\x00x") {
+            named.kind = .Some(UTF_16_BIG)
+        } else {
+            if what == .Page {
+                named_in_page(d, mut named)
+                if named.kind is .Some(k) && k == USER_DEFINED {
+                    named.kind = .Some(WINDOWS_1252)
+                }
+            }
+            if named.kind.is_none() {
+                named_in_declaration(d, mut named)
+            }
+        }
+        kind = named.kind
+    }
+    let plain = std.bytes.is_valid_utf8(d)
+    if kind == .Some(NOT_READ) || kind.is_none() && named.unknown.len() > 0 && (!plain || hides_letters(d, named.unknown)) {
+        return FileText { kind: UTF_8, unknown: if named.unknown.len() > 0 { named.unknown } else { "replacement" } }
+    }
+    let strange = ""
+    if kind.is_none() {
+        guessed = !plain
+        strange = named.unknown
+        kind = .Some(if plain { UTF_8 } else { WINDOWS_1252 })
+    }
+    let k = kind ?? UTF_8
+    if k == UTF_8 && plain {
+        let out: Vec<u8> = Vec.with_capacity(d.len() + 16)
+        out.push_bytes(d[from..])
+        one_line_end(mut out)
+        return FileText { text: out, kind: k, strange }
+    }
+    let w = Writer { out: Vec.with_capacity(d.len() + d.len() / 2 + 16) }
+    w.read(d[from..], k)
+    let line: u32 = 0
+    if w.bad > 0 {
+        line = 1
+        let i: u64 = 0
+        while i < w.first {
+            if w.out[i] == '\n' || w.out[i] == '\r' && w.out[i + 1] != '\n' {
+                line += 1
+            }
+            i += 1
+        }
+    }
+    one_line_end(mut w.out)
+    FileText { text: std.mem.take(mut w.out), kind: k, bad: w.bad, line, guessed, doubtful: guessed && is_hardly_latin(d[from..]) }
+}
+
+/// Whether text that names no encoding is most likely not in windows-1252: it has bytes that mean nothing there, or its bytes above
+/// ASCII stand together. In languages with Latin letters they stand alone among others, even in Turkish seldom three in a row; in
+/// Japanese, Chinese, Korean, Russian, Greek and the like whole words are made of them. What is never shown does not count.
+priv fn is_hardly_latin(d: [u8]) -> bool {
+    // all bytes above ASCII but signs such as quotes, dashes and firm blanks, and those of them beside another
+    let high: u64 = 0
+    let together: u64 = 0
+    // those in words without a letter of ASCII
+    let alone: u64 = 0
+    // letters of ASCII in words that have others too
+    let mixed: u64 = 0
+    // the first byte of most katakana in Shift_JIS, here the sign of the guilder, before a letter or the like
+    let kana: u64 = 0
+    let run: u64 = 0
+    let word: u64 = 0
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i <= d.len() {
+        let c: u8 = if i < d.len() { d[i] } else { ' ' }
+        if c == '<' {
+            let next = after_unseen(d, i)
+            i = std.num.max(next, i)
+        }
+        i += 1
+        if c == 0x81 || c == 0x8d || c == 0x8f || c == 0x90 || c == 0x9d {
+            return true
+        }
+        if c == 0x83 && i < d.len() && d[i] >= 0x40 && d[i] != 0x7f {
+            kana += 1
+        }
+        let sign = c == 0xa0 || c == 0xa1 || c == 0xab || c == 0xbb || c == 0xbf || c == 0x84 || c == 0x85 || c >= 0x91 && c <= 0x97
+        if c >= 0x80 && !sign {
+            high += 1
+            run += 1
+            word += 1
+            continue
+        }
+        together += if run > 1 { run } else { 0 }
+        run = 0
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+            plain += 1
+            continue
+        }
+        if plain == 0 {
+            alone += if word > 1 { word } else { 0 }
+        } else if word > 0 {
+            mixed += plain
+        }
+        word = 0
+        plain = 0
+    }
+    // the second bytes of Big5 and Shift_JIS may be letters of ASCII
+    kana >= 3 || alone >= 4 && alone * 2 >= high || together >= 20 && together * 10 >= high * 7 && mixed <= high
+}
+
+/// Where a comment, a script or a style sheet that begins at `from` ends; `from` itself for anything else.
+priv fn after_unseen(d: [u8], from: u64) -> u64 {
+    if std.bytes.starts_with(d[from..], "<!--") {
+        return end_of(d, from + 4, b"-->")
+    }
+    if begins_with(d, from + 1, b"script") {
+        return end_of(d, from + 7, b"</script")
+    }
+    if begins_with(d, from + 1, b"style") {
+        return end_of(d, from + 6, b"</style")
+    }
+    from
+}
+
+/// The first place from `from` on where `what`, in small letters, stands in any letters; the end of `d` when it stands nowhere.
+priv fn end_of(d: [u8], from: u64, what: [u8]) -> u64 {
+    let i = from
+    while i < d.len() {
+        if begins_with(d, i, what) {
+            return i
+        }
+        i += 1
+    }
+    d.len()
+}
+
+priv fn begins_with(d: [u8], from: u64, what: [u8]) -> bool {
+    if from + what.len() > d.len() {
+        return false
+    }
+    for k in 0..what.len() {
+        let c = d[from + k]
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != what[k] {
+            return false
+        }
+    }
+    true
+}
+
+/// Says what of a file could not be read, or not for certain. `lost` when it shows in the output.
+pub fn FileText.tell(t: FileText, what: str, file: str, lost: bool, mut notes: Notes) {
+    if t.guessed && t.doubtful {
+        notes.add(.Lost, "$what does not say which encoding it is in, and is not in UTF-8; it was read as windows-1252, as browsers do, but does not look like it, so the text may be wrong. A 'meta' element that names the encoding helps, such as 'charset=shift_jis' for Japanese", file, 0)
+    } else if t.guessed {
+        notes.add(.Unsupported, "$what does not say which encoding it is in, and is not in UTF-8; it was read as windows-1252, as browsers do", file, 0)
+    }
+    if t.strange.len() > 0 {
+        notes.add(.Unsupported, "$what names the encoding ${pdfblood.quoted(t.strange)}, which is not known here; it was read as UTF-8, which its bytes are", file, 0)
+    }
+    if t.bad > 0 {
+        let signs = if t.bad == 1 { "one character of $what is not in its encoding and is" } else { "${t.bad} characters of $what are not in its encoding and are" }
+        notes.add(if lost { .Lost } else { .Unsupported }, "$signs shown as \u{fffd}, the first", file, t.line)
+    }
+}
+
+/// The style sheet `id`, named by the resource `from`, or by the page when that is 0. Empty when its encoding is not known, which is said.
+pub fn Loader.sheet_text(mut l: Loader, id: u32, from: u32, mut notes: Notes) -> Vec<u8> {
+    let k = id.to_u64()
+    let around = if from == 0 { l.page_kind } else { l.list[from.to_u64()].kind }
+    let t = read_text(l.list[k].bytes.view_of(), .Sheet, l.list[k].charset, .Some(around))
+    l.list[k].kind = t.kind
+    if t.unknown.len() > 0 {
+        notes.add(.Lost, "a style sheet in the encoding ${pdfblood.quoted(t.unknown)}, which is not known here, is not used", l.list[k].name, 1)
+    }
+    // most of what cannot be read stands in comments
+    t.tell("the style sheet", l.list[k].name, false, mut notes)
+    std.mem.take(mut t.text)
+}
+
+/// Whether a file in ASCII says that it is in an encoding, unknown to us, that writes other letters with ASCII bytes.
+priv fn hides_letters(d: [u8], name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if low.contains("utf-7") || low.contains("utf7") {
+        return true
+    }
+    for c in d {
+        // the bytes that switch from one set of letters to another
+        if c == 0x1b || c == 0x0e || c == 0x0f {
+            return true
+        }
+    }
+    false
+}
+
+/// Line ends of any kind become line feeds.
+priv fn one_line_end(mut d: Vec<u8>) {
+    let at = std.bytes.find_byte(d, 0, d.len(), '\r')
+    let to = at
+    let n = d.len()
+    while at < n {
+        let c = d[at]
+        at += 1
+        if c == '\r' {
+            d[to] = '\n'
+            if at < n && d[at] == '\n' {
+                at += 1
+            }
+        } else {
+            d[to] = c
+        }
+        to += 1
+    }
+    d.truncate(to)
+}
+
+// ---------------------------------------------------------------- the encodings
+
+priv struct Writer {
+    out: Vec<u8>
+    bad: u64 = 0
+    /// Where the first character stands in `out` that could not be read.
+    first: u64 = 0
+}
+
+@inline
+priv fn Writer.put(mut w: Writer, c: u32) {
+    if c < 0x80 {
+        w.out.push(c.to_u8())
+    } else {
+        let _ = w.out.push_scalar(c)
+    }
+}
+
+priv fn Writer.fail_here(mut w: Writer) {
+    if w.bad == 0 {
+        w.first = w.out.len()
+    }
+    w.bad += 1
+    let _ = w.out.push_scalar(REPLACEMENT)
+}
+
+priv fn Writer.read(mut w: Writer, d: [u8], kind: u8) {
+    if kind == UTF_16_LITTLE || kind == UTF_16_BIG {
+        w.read_utf_16(d, kind == UTF_16_BIG)
+    } else if kind == USER_DEFINED {
+        for c in d {
+            w.put(if c < 0x80 { c.to_u32() } else { 0xf700 + c.to_u32() })
+        }
+    } else if kind == SHIFT_JIS {
+        w.read_shift_jis(d)
+    } else if kind == EUC_JP {
+        w.read_euc_jp(d)
+    } else if kind == ISO_2022_JP {
+        w.read_iso_2022_jp(d)
+    } else if kind == GB_18030 {
+        w.read_gb_18030(d)
+    } else if kind == BIG_5 {
+        w.read_big_5(d)
+    } else if kind == EUC_KR {
+        w.read_euc_kr(d)
+    } else if kind >= SINGLE && kind != NOT_READ {
+        let page = 256 * (kind - SINGLE).to_u64()
+        for c in d {
+            if c < 0x80 {
+                w.out.push(c)
+                continue
+            }
+            let p = page + 2 * (c.to_u64() - 0x80)
+            let u = SINGLE_BYTE[p].to_u32() * 256 + SINGLE_BYTE[p + 1].to_u32()
+            if u == REPLACEMENT {
+                w.fail_here()
+            } else {
+                w.put(u)
+            }
+        }
+    } else {
+        w.read_utf_8(d)
+    }
+}
+
+priv fn Writer.read_utf_8(mut w: Writer, d: [u8]) {
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c < 0x80 {
+            w.out.push(c)
+            i += 1
+            continue
+        }
+        // how many bytes follow, and between which two the first of them lies
+        let more: u64 = if c >= 0xc2 && c <= 0xdf { 1 } else if c >= 0xe0 && c <= 0xef { 2 } else if c >= 0xf0 && c <= 0xf4 { 3 } else { 0 }
+        let low: u8 = if c == 0xe0 { 0xa0 } else if c == 0xf0 { 0x90 } else { 0x80 }
+        let high: u8 = if c == 0xed { 0x9f } else if c == 0xf4 { 0x8f } else { 0xbf }
+        let k: u64 = 1
+        while k <= more && i + k < d.len() && d[i + k] >= low && d[i + k] <= high {
+            low = 0x80
+            high = 0xbf
+            k += 1
+        }
+        if more > 0 && k > more {
+            w.out.push_bytes(d[i..i + k])
+        } else {
+            // the bytes that could have been the start of one character are one mistake
+            w.fail_here()
+        }
+        i += k
+    }
+}
+
+priv fn Writer.read_utf_16(mut w: Writer, d: [u8], big: bool) {
+    let i: u64 = 0
+    while i + 1 < d.len() {
+        let unit = utf_16_unit(d, i, big)
+        i += 2
+        if unit >= 0xd800 && unit < 0xdc00 && i + 1 >= d.len() {
+            // half a character at the end, with or without a byte after it, is one mistake
+            w.fail_here()
+            return
+        }
+        if unit >= 0xd800 && unit < 0xdc00 {
+            let low = utf_16_unit(d, i, big)
+            if low >= 0xdc00 && low < 0xe000 {
+                unit = 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+                i += 2
+            }
+        }
+        if unit >= 0xd800 && unit < 0xe000 {
+            w.fail_here()
+        } else {
+            w.put(unit)
+        }
+    }
+    if i < d.len() {
+        w.fail_here()
+    }
+}
+
+priv fn utf_16_unit(d: [u8], i: u64, big: bool) -> u32 {
+    if big { d[i].to_u32() * 256 + d[i + 1].to_u32() } else { d[i + 1].to_u32() * 256 + d[i].to_u32() }
+}
+
+/// The characters of an index by their numbers, 0 for none.
+priv fn unpack_index(packed: [u8], count: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(count)
+    let bytes: Vec<u8> = Vec.with_capacity(3 * count)
+    let _ = pdfblood.flate_decode(packed, 3 * count, mut bytes)
+    // Big5 has a third part, for the characters beyond 16 bits
+    let far = bytes.len() == 3 * count
+    if bytes.len() < 2 * count {
+        return Vec.filled(count, 0)
+    }
+    let last: u16 = 0
+    for i in 0..count {
+        let step = bytes[i].to_u16() << 8 | bytes[count + i].to_u16()
+        if step == NO_STEP {
+            out.push(0)
+            continue
+        }
+        last = last.wrapping_add(step)
+        out.push(last.to_u32() | if far { bytes[2 * count + i].to_u32() << 16 } else { 0 })
+    }
+    out
+}
+
+@inline
+priv fn found(index: Vec<u32>, pointer: u64) -> u32 {
+    if pointer < index.len() { index[pointer] } else { 0 }
+}
+
+priv const HALF_KANA: u32 = 0xff61 - 0xa1
+
+priv fn Writer.read_shift_jis(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_JIS0208[0..], INDEX_JIS0208_COUNT)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c <= 0x80 {
+            w.put(c.to_u32())
+        } else if c >= 0xa1 && c <= 0xdf {
+            w.put(HALF_KANA + c.to_u32())
+        } else if c == 0xa0 || c > 0xfc || i == d.len() {
+            w.fail_here()
+        } else {
+            let b = d[i]
+            let u: u32 = 0
+            if b >= 0x40 && b <= 0xfc && b != 0x7f {
+                let lead = c.to_u64() - if c < 0xa0 { 0x81 } else { 0xc1 }
+                let pointer = lead * 188 + b.to_u64() - if b < 0x7f { 0x40 } else { 0x41 }
+                // signs that a company made for itself
+                u = if pointer >= 8836 && pointer <= 10715 { 0xe000 - 8836 + pointer.to_u32() } else { found(index, pointer) }
+            }
+            if u != 0 {
+                w.put(u)
+                i += 1
+            } else {
+                w.fail_here()
+                i += if b < 0x80 { 0 } else { 1 }
+            }
+        }
+    }
+}
+
+priv fn Writer.read_euc_jp(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_JIS0208[0..], INDEX_JIS0208_COUNT)
+    let more: Vec<u32> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c < 0x80 {
+            w.out.push(c)
+            continue
+        }
+        if c != 0x8e && c != 0x8f && (c < 0xa1 || c == 0xff) || i == d.len() {
+            w.fail_here()
+            continue
+        }
+        let b = d[i]
+        let u: u32 = 0
+        if c == 0x8e {
+            u = if b >= 0xa1 && b <= 0xdf { HALF_KANA + b.to_u32() } else { 0 }
+        } else {
+            let lead = c
+            if c == 0x8f && b >= 0xa1 && b <= 0xfe {
+                // the second set of signs has a byte more
+                if more.len() == 0 {
+                    more = unpack_index(INDEX_JIS0212[0..], INDEX_JIS0212_COUNT)
+                }
+                i += 1
+                if i == d.len() {
+                    w.fail_here()
+                    continue
+                }
+                lead = b
+                b = d[i]
+            }
+            if lead >= 0xa1 && lead <= 0xfe && b >= 0xa1 && b <= 0xfe {
+                let pointer = (lead.to_u64() - 0xa1) * 94 + b.to_u64() - 0xa1
+                u = if c == 0x8f { found(more, pointer) } else { found(index, pointer) }
+            }
+        }
+        if u != 0 {
+            w.put(u)
+            i += 1
+        } else {
+            w.fail_here()
+            i += if b < 0x80 { 0 } else { 1 }
+        }
+    }
+}
+
+// The sets of signs between which ISO-2022-JP switches.
+priv const SET_ASCII: u8 = 0
+priv const SET_ROMAN: u8 = 1
+priv const SET_KANA: u8 = 2
+priv const SET_KANJI: u8 = 3
+
+priv fn Writer.read_iso_2022_jp(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_JIS0208[0..], INDEX_JIS0208_COUNT)
+    let set = SET_ASCII
+    // a switch right after a switch, with nothing between them, is a mistake
+    let shown = false
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c == 0x1b {
+            let next: Option<u8> = .None
+            if i + 2 < d.len() && d[i + 1] == '(' {
+                next = if d[i + 2] == 'B' { .Some(SET_ASCII) } else if d[i + 2] == 'J' { .Some(SET_ROMAN) } else if d[i + 2] == 'I' { .Some(SET_KANA) } else { .None }
+            } else if i + 2 < d.len() && d[i + 1] == '$' && (d[i + 2] == '@' || d[i + 2] == 'B') {
+                next = .Some(SET_KANJI)
+            }
+            if next is .Some(s) {
+                if shown {
+                    w.fail_here()
+                }
+                set = s
+                shown = true
+                i += 3
+            } else {
+                w.fail_here()
+                shown = false
+                i += 1
+            }
+            continue
+        }
+        i += 1
+        shown = false
+        if set == SET_KANJI {
+            if c < 0x21 || c > 0x7e {
+                w.fail_here()
+                continue
+            }
+            if i == d.len() {
+                w.fail_here()
+                continue
+            }
+            let b = d[i]
+            if b == 0x1b {
+                // the switch is read next
+                w.fail_here()
+                continue
+            }
+            i += 1
+            let u = if b >= 0x21 && b <= 0x7e { found(index, (c.to_u64() - 0x21) * 94 + b.to_u64() - 0x21) } else { 0 }
+            if u != 0 {
+                w.put(u)
+            } else {
+                w.fail_here()
+            }
+        } else if set == SET_KANA {
+            if c >= 0x21 && c <= 0x5f {
+                w.put(0xff61 - 0x21 + c.to_u32())
+            } else {
+                w.fail_here()
+            }
+        } else if c >= 0x80 || c == 0x0e || c == 0x0f {
+            w.fail_here()
+        } else if set == SET_ROMAN && c == 0x5c {
+            w.put(0xa5)
+        } else if set == SET_ROMAN && c == 0x7e {
+            w.put(0x203e)
+        } else {
+            w.out.push(c)
+        }
+    }
+}
+
+/// The character of four bytes in gb18030, 0 for none.
+priv fn far_character(pointer: u32) -> u32 {
+    if pointer > 39_419 && pointer < 189_000 || pointer > 1_237_575 {
+        return 0
+    }
+    if pointer == 7457 {
+        return 0xe7c7
+    }
+    let start: u32 = 0
+    let from: u32 = 0
+    let k: u64 = 0
+    while k < RANGES_GB18030.len() {
+        let at = RANGES_GB18030[k].to_u32() << 16 | RANGES_GB18030[k + 1].to_u32() << 8 | RANGES_GB18030[k + 2].to_u32()
+        if at > pointer {
+            break
+        }
+        start = at
+        from = RANGES_GB18030[k + 3].to_u32() << 16 | RANGES_GB18030[k + 4].to_u32() << 8 | RANGES_GB18030[k + 5].to_u32()
+        k += 6
+    }
+    from + pointer - start
+}
+
+priv fn Writer.read_gb_18030(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_GB18030[0..], INDEX_GB18030_COUNT)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c < 0x80 {
+            w.out.push(c)
+            continue
+        }
+        if c == 0x80 {
+            w.put(0x20ac)
+            continue
+        }
+        if c == 0xff || i == d.len() {
+            w.fail_here()
+            continue
+        }
+        let b = d[i]
+        if b >= '0' && b <= '9' {
+            if i + 1 == d.len() || i + 2 == d.len() && d[i + 1] >= 0x81 && d[i + 1] <= 0xfe {
+                // it ends in the middle
+                w.fail_here()
+                break
+            }
+            let u: u32 = 0
+            if d[i + 1] >= 0x81 && d[i + 1] <= 0xfe && d[i + 2] >= '0' && d[i + 2] <= '9' {
+                u = far_character((((c.to_u32() - 0x81) * 10 + b.to_u32() - 0x30) * 126 + d[i + 1].to_u32() - 0x81) * 10 + d[i + 2].to_u32() - 0x30)
+                if u != 0 {
+                    w.put(u)
+                } else {
+                    w.fail_here()
+                }
+                i += 3
+            } else {
+                // only the first byte is lost
+                w.fail_here()
+            }
+            continue
+        }
+        let u: u32 = 0
+        if b >= 0x40 && b <= 0xfe && b != 0x7f {
+            u = found(index, (c.to_u64() - 0x81) * 190 + b.to_u64() - if b < 0x7f { 0x40 } else { 0x41 })
+        }
+        if u != 0 {
+            w.put(u)
+            i += 1
+        } else {
+            w.fail_here()
+            i += if b < 0x80 { 0 } else { 1 }
+        }
+    }
+}
+
+priv fn Writer.read_big_5(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_BIG5[0..], INDEX_BIG5_COUNT)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c < 0x80 {
+            w.out.push(c)
+            continue
+        }
+        if c == 0x80 || c == 0xff || i == d.len() {
+            w.fail_here()
+            continue
+        }
+        let b = d[i]
+        let u: u32 = 0
+        if b >= 0x40 && b <= 0x7e || b >= 0xa1 && b <= 0xfe {
+            let pointer = (c.to_u64() - 0x81) * 157 + b.to_u64() - if b < 0x7f { 0x40 } else { 0x62 }
+            // four letters with two accents, for which Unicode has no single character
+            if pointer == 1133 || pointer == 1135 || pointer == 1164 || pointer == 1166 {
+                w.put(if pointer < 1150 { 0xca } else { 0xea })
+                u = if pointer == 1133 || pointer == 1164 { 0x304 } else { 0x30c }
+            } else {
+                u = found(index, pointer)
+            }
+        }
+        if u != 0 {
+            w.put(u)
+            i += 1
+        } else {
+            w.fail_here()
+            i += if b < 0x80 { 0 } else { 1 }
+        }
+    }
+}
+
+priv fn Writer.read_euc_kr(mut w: Writer, d: [u8]) {
+    let index = unpack_index(INDEX_EUC_KR[0..], INDEX_EUC_KR_COUNT)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c < 0x80 {
+            w.out.push(c)
+            continue
+        }
+        if c == 0x80 || c == 0xff || i == d.len() {
+            w.fail_here()
+            continue
+        }
+        let b = d[i]
+        let u = if b >= 0x41 && b <= 0xfe { found(index, (c.to_u64() - 0x81) * 190 + b.to_u64() - 0x41) } else { 0 }
+        if u != 0 {
+            w.put(u)
+            i += 1
+        } else {
+            w.fail_here()
+            i += if b < 0x80 { 0 } else { 1 }
+        }
+    }
+}
+
+priv fn read_as_page(d: [u8]) -> str {
+    let t = read_text(d, .Page, .None, .None)
+    if t.unknown.len() > 0 { "?${t.unknown}" } else { std.text.from_utf8_lossy(t.text) }
+}
+
+priv fn kind_named(d: [u8]) -> u8 {
+    read_text(d, .Page, .None, .None).kind
+}
+
+priv fn read_as(d: [u8], kind: u8) -> str {
+    std.text.from_utf8_lossy(read_text(d, .Page, .Some(kind), .None).text)
+}
+
+test "how a page names its encoding" {
+    assert read_as_page(b"a\r\nb\rc") == "a\nb\nc"
+    assert read_as_page(b"\xe9") == "\u{e9}"
+    assert read_as_page(b"\xff\xfeA\x00") == "A"
+    assert read_as_page(b"\xfe\xff\x00A\xd8=\xde\x00") == "A\u{1f600}"
+    // the mark counts for more than the name
+    assert read_as_page(b"\xef\xbb\xbf<meta charset=koi8-r>\xc3\xa9") == "<meta charset=koi8-r>\u{e9}"
+    assert read_as_page(b"<meta charset=iso-8859-2>\xb1") == "<meta charset=iso-8859-2>\u{105}"
+    assert read_as_page(b"<meta charset='shift_jis'>\x82\xa0") == "<meta charset='shift_jis'>\u{3042}"
+    assert kind_named(b"<META content='text/html; charset=big5' http-equiv=Content-Type>") == BIG_5
+    assert kind_named(b"<meta http-equiv=content-type content='text/html;charset = \"euc-kr\"'>") == EUC_KR
+    assert kind_named(b"<meta content='text/html; charset=big5'>") == UTF_8
+    assert kind_named(b"<!--<meta charset=big5>--><a title='<meta charset=big5>'><meta charset=gbk>") == GB_18030
+    assert kind_named(b"<script>'<meta charset=big5>'</script><title><meta charset=big5></title><meta charset=gbk>") == GB_18030
+    // a page that can be read this far is not in UTF-16, whatever it says
+    assert kind_named(b"<meta charset=utf-16>") == UTF_8
+    assert kind_named(b"<meta charset=x-klingon><meta charset=euc-jp>") == EUC_JP
+    assert read_as_page(b"<meta charset=x-klingon>\xe9") == "?x-klingon"
+    assert read_as_page(b"<meta charset=iso-2022-kr>a") == "?iso-2022-kr"
+    assert read_text(b"<meta charset=x-klingon>a", .Page, .None, .None).strange == "x-klingon"
+}
+
+test "text that is hardly windows-1252" {
+    // the first letters of the declaration of human rights and the like, as their encodings write them
+    assert is_hardly_latin(b"<p>\x92\xa9\x82\xcc\x8d\x60")
+    assert is_hardly_latin(b"\xc4\xab\xa4\xce\xb9\xc1") && is_hardly_latin(b"Hello, \xb7\xa2\xc6\xb1") && is_hardly_latin(b"\xc2\xf1\xe5 \xeb\xfe\xe4\xe8") && is_hardly_latin(b"\x83J\x83^\x83J\x83i")
+    // Latin letters, blanks and quotes, and letters where nobody sees them
+    assert !is_hardly_latin(b"caf\xe9 \xe0 \xab\xa0o\xf9\xa0\xbb\xa0\xa0\xa0\xa0") && !is_hardly_latin(b"d\xfc\xf0\xfcn g\xfcn\xfc \xe7\xfd\xf0l\xfdk") && !is_hardly_latin(b"\xc4 \xd6 \xdc")
+    assert !is_hardly_latin(b"<!-- \x81 --><script>\xc4\xab\xa4\xce</script><STYLE>/*\xc4\xab\xa4\xce*/</STYLE>caf\xe9") && !is_hardly_latin(b"") && !is_hardly_latin(b"caf\xe9<!--\x81")
+}
+
+test "the encoding of sheets and drawings" {
+    assert read_text(b"@charset \"koi8-r\";", .Sheet, .None, .Some(BIG_5)).kind != BIG_5
+    assert read_text(b"@charset 'koi8-r';", .Sheet, .None, .Some(BIG_5)).kind == BIG_5
+    assert read_text(b"@charset \"koi8-r\";", .Sheet, .Some(EUC_KR), .Some(BIG_5)).kind == EUC_KR
+    assert read_text(b"<?xml version='1.0' encoding='Shift_JIS'?>", .Drawing, .None, .None).kind == SHIFT_JIS
+}
+
+test "bytes that mean nothing" {
+    let t = read_text(b"<meta charset=shift_jis>\n\n\x82<\xfd", .Page, .None, .None)
+    assert t.text.view_of().eq("<meta charset=shift_jis>\n\n\u{fffd}<\u{fffd}")
+    assert t.bad == 2 && t.line == 3
+    // as many signs as browsers show
+    assert read_as(b"\xe6\xbca\xf0\x80\xed\xa0\xe6\xbc", UTF_8) == "\u{fffd}a\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}"
+    assert read_as(b"\x81\x30a\xff\x81\x30\x81", GB_18030) == "\u{fffd}0a\u{fffd}\u{fffd}"
+    assert read_as(b"\x88\x62\x88", BIG_5) == "\u{ca}\u{304}\u{fffd}"
+    assert read_as(b"\x1b$B$\"\x1b(Ba\x1b", ISO_2022_JP) == "\u{3042}a\u{fffd}"
+    assert read_as(b"\x00\xd8a", UTF_16_LITTLE) == "\u{fffd}" && read_as(b"\x00\xd8a\x00", UTF_16_LITTLE) == "\u{fffd}a"
+}

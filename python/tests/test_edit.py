@@ -10,9 +10,21 @@ import subprocess
 import tempfile
 import unittest
 import warnings
+import zlib
 
 import pdfblood
 from test_pdfblood import case, many_pages
+
+
+def holds(pdf: bytes, words: bytes) -> bool:
+    """Whether a PDF has these words in its objects, which are packed."""
+    for part in pdf.split(b"stream\n")[1:]:
+        try:
+            if words in zlib.decompressobj().decompress(part):
+                return True
+        except zlib.error:
+            pass  # it is not packed this way
+    return words in pdf
 
 
 def form() -> bytes:
@@ -245,6 +257,13 @@ class Test(unittest.TestCase):
         self.assertEqual(pdfblood.from_html(page.encode(), str(made), overwrite=True), made)
         with pdfblood.open(pdfblood.from_html(page.encode(), paper="A5", landscape=True, margin="10mm 20mm")) as pdf:
             self.assertEqual([round(x) for x in (pdf.pages[0].width, pdf.pages[0].height)], [595, 420])
+        # for screen readers; a page that lacks what the standard asks for is refused, with the reasons in the exception
+        self.assertEqual([holds(one, b"/StructTreeRoot") for one in (made.read_bytes(), pdfblood.from_html(page.encode(), tagged=True))], [False, True])
+        self.assertIn(b"pdfuaid", pdfblood.from_html(page.replace("<!doctype html>", "<!doctype html><html lang=en>").encode(), pdf_ua=True))
+        with self.assertRaisesRegex(pdfblood.PdfbloodError, r"^this page cannot be a PDF/UA file as it is: .*title.*; .*language.*; nothing was written\. 'tagged' writes") as refused:
+            pdfblood.from_html(b"<p>x", folder / "refused.pdf", pdf_ua=True)
+        self.assertEqual(refused.exception.code, "unsupported_feature")
+        self.assertFalse((folder / "refused.pdf").exists())
         # a string is a path, and never the page by mistake
         with self.assertRaises(TypeError):
             pdfblood.from_html(page)

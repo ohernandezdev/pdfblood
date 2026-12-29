@@ -13,7 +13,7 @@ class Page:
         self.ops: list[str] = []
 
     def text(self, x: float, y: float, s: str) -> None:
-        s = s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        s = s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").replace("\u2022", "\\267")
         self.ops.append(f"BT /F1 10 Tf {x} {y} Td ({s}) Tj ET")
 
     def right(self, x: float, y: float, s: str) -> None:
@@ -375,5 +375,161 @@ def framed_list() -> None:
     write("A18-framed-list", p)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list):
+def frame(p: Page, xs: tuple, ys: tuple) -> None:
+    for x in xs:
+        p.rule(x, ys[0], x, ys[-1])
+    for y in ys:
+        p.rule(xs[0], y, xs[-1], y)
+
+
+def rows(p: Page, xs: tuple, top: float, step: float, lines: list) -> None:
+    for i, line in enumerate(lines):
+        for x, t in zip(xs, line):
+            if t:
+                p.text(x, top - step * i, t)
+
+
+def plain() -> None:
+    """Plain tables that were missed or cut wrongly, one a page."""
+    # a figure and what stands in brackets after it, little more than a space apart
+    brackets = Page()
+    for y in (716, 696, 640):
+        brackets.rule(72, y, 420, y)
+    rows(brackets, (72, 200, 320), 702, 0, [("Group", "Cases", "Ratio")])
+    rows(brackets, (72, 200, 320), 682, 14, [("Never", "76", "2.01"), ("Once", "28", "1.13"), ("Often", "34", "3.63")])
+    rows(brackets, (72, 218.6, 350.6), 682, 14, [("", "(48.5)", "[1.28,"), ("", "(16.1)", "[0.62,"), ("", "(14.0)", "[1.82,")])
+    rows(brackets, (72, 218.6, 393.2), 682, 14, [("", "", "3.15]"), ("", "", "2.07]"), ("", "", "7.24]")])
+    # cells whose outer sides are not drawn, one of them with a text of three lines under a rule of its own
+    sided = Page()
+    for y in (720, 700, 610, 590):
+        sided.rule(72, y, 420, y)
+    for y in (680, 634):
+        sided.rule(180, y, 420, y)
+    sided.rule(180, 720, 180, 590)
+    rows(sided, (76, 184), 706, 0, [("Country", "Kinds")])
+    rows(sided, (76, 184), 686, 0, [("India", "Bombai")])
+    rows(sided, (184,), 668, 12, [("Early large red, early Bedana,",), ("late large red, rose scented,",), ("Gulabi and Dehra Dun",)])
+    rows(sided, (184,), 618, 0, [("Local ones",)])
+    rows(sided, (76, 184), 596, 0, [("Nepal", "Raja Saheb")])
+    # rows with a number each within one drawn row, among bullets
+    numbered = Page()
+    frame(numbered, (72, 110, 420), (720, 700, 680, 660, 640, 580, 560, 540))
+    rows(numbered, (80, 116), 706, 20, [("No", "Item"), ("1", "Tie rod"), ("2", "Flywheel"), ("3", "Liner")])
+    rows(numbered, (116,), 628, 0, [("Plans of the engine:",)])
+    rows(numbered, (80, 116, 130), 614, 14, [("4", "\u2022", "Fuel"), ("5", "\u2022", "Oil"), ("6", "\u2022", "Water")])
+    rows(numbered, (80, 116), 566, 20, [("7", "Pump"), ("8", "Valve")])
+    # what the figures count is no column of its own
+    units = Page()
+    frame(units, (72, 200, 300), (720, 700, 680, 660, 640))
+    rows(units, (76, 210), 706, 20, [("Age", "Number"), ("27", "145"), ("28", "72"), ("29", "828")])
+    rows(units, (100,), 686, 20, [("years",), ("years",), ("years",)])
+    # the second line of the last row, under the rules
+    last = Page()
+    for y in (720, 696):
+        last.rule(72, y, 420, y)
+    rows(last, (72, 220, 340), 702, 0, [("Effect", "Many", "One")])
+    rows(last, (72, 220, 340), 684, 24, [("Training", "6.98", "23.11"), ("Family", "5.82", "18.74"), ("Both", "16.33", "13.70")])
+    rows(last, (208, 328), 673, 24, [("df = 1", "df = 1"), ("df = 1", "df = 1"), ("df = 2", "df = 2")])
+    write("A24-plain", brackets, sided, numbered, units, last)
+
+
+def no_tables() -> None:
+    """What looks like a table and is none, one a page."""
+    code = Page()
+    frame(code, (72, 420), (720, 660))
+    rows(code, (76, 100, 180), 706, 14, [("let", "add(a,", "b) {"), ("", "return a + b;"), ("}",)])
+    code.text(76, 664, "log(add(3,")
+    code.text(190, 664, "5));")
+    titles = Page()
+    rows(titles, (72, 130), 700, 24, [("2.3", "Parasites"), ("2.3.1", "Toxoplasma"), ("2.3.1.1", "History")])
+    boxes = Page()
+    for y in (700, 640):
+        frame(boxes, (72, 192), (y, y - 24))
+    boxes.rule(132, 676, 132, 640)
+    boxes.text(82, 684, "TA > 16  mmol/L")
+    boxes.text(82, 624, "Lactic   acid")
+    marks = Page()
+    frame(marks, tuple(range(72, 253, 30)), tuple(range(700, 519, -30)))
+    for i in range(36):
+        marks.text(84 + 30 * (i % 6), 681 - 30 * (i // 6), "*")
+    bars = Page()
+    frame(bars, tuple(range(72, 253, 20)), (700, 680, 660, 640))
+    for x, y, t in ((94, 686, "83"), (134, 686, "81"), (74, 666, "57"), (114, 666, "66"), (154, 686, "73"), (174, 686, "78"), (214, 686, "72"), (234, 686, "84")):
+        bars.text(x, y, t)
+    write("A25-no-tables", code, titles, boxes, marks, bars)
+
+
+def accounts() -> None:
+    """Accounts and reports: numbers, bars and frames that were cut wrongly, one a page."""
+    # thousands set apart by a space: `986,00` begins where `200,00` does
+    groups = Page()
+    frame(groups, (72, 200, 320, 440), (720, 700, 680, 660, 640, 620, 600, 580))
+    rows(groups, (76, 210, 330), 706, 20, [("Account", "In", "By"), ("Water", "8", "4"), ("Heating", "", ""), ("Paper", "1", "1"), ("Power", "2", "3"), ("Rent", "6", "5"), ("Total", "", "")])
+    rows(groups, (222, 342), 686, 20, [("986,00", "368,01"), ("200,00", "907,89"), ("604,00", "353,47"), ("115,40", "720,15"), ("310,25", "418,60"), ("790,00", "628,37")])
+    # names on a coloured bar with no rule under them
+    bar = Page()
+    bar.shade(72, 696, 348, 18)
+    rows(bar, (76, 200, 320), 701, 0, [("Kind", "Band", "Loss")])
+    for y in (714, 676, 656, 636):
+        bar.rule(72, y, 420, y)
+    rows(bar, (76, 200, 320), 682, 20, [("Housing", "Low", "845 million"), ("Grants", "Middle", "1.4 billion"), ("Tax", "High", "14 billion")])
+    # two framed tables with the columns of the page between them
+    framed = Page()
+    for top in (740, 480):
+        frame(framed, (72, 520), (top, top - 80))
+        for y in (top - 22, top - 74):
+            framed.rule(80, y, 512, y)
+        rows(framed, (84, 260, 400), top - 16, 0, [("Cause", "Men", "Women")])
+        rows(framed, (84, 260, 400), top - 36, 14, [("Falls", "11.1", "17.3"), ("Fires", "19.9", "19.0"), ("Floods", "15.1", "14.7")])
+    for i in range(12):
+        framed.text(76, 640 - 13 * i, ("several large studies gave proof", "for the work done in this field", "and the first of them was made", "in the years before the war by")[i % 4])
+        framed.text(310, 640 - 13 * i, ("compared with those who had been", "asked in the second round, where", "the answers were given much more", "slowly than in any other of the")[i % 4])
+    write("A26-accounts", groups, bar, framed)
+
+
+def bills() -> None:
+    """Bills whose table begins with names on a coloured bar, under a rule as wide as the table, one a page."""
+    pages = []
+    for above in (
+        [(72, 668, "For: Nora Lind, 29 December 2026")],
+        [(72, 684, "Nora Lind"), (320, 684, "Bill 2026-017"), (72, 670, "12 Quay Street"), (320, 670, "29 December")],
+        # names over groups of columns, right above the bar, are part of the head
+        [(220, 645, "Stock"), (290, 645, "Net"), (370, 645, "Gross")],
+    ):
+        p = Page()
+        p.rule(72, 700, 440, 700)
+        p.shade(72, 620, 368, 22)
+        for x, y, t in above:
+            p.text(x, y, t)
+        rows(p, (76, 220, 290, 370), 628, 24, [("Item", "Number", "Price", "Amount"), ("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Total", "", "", "307.00")])
+        for y in (620, 596, 572, 548):
+            p.rule(72, y, 440, y)
+        pages.append(p)
+    # a bar that leaves the labels out, its cells painted twice: the line above it is the first of the head
+    part = Page()
+    for y in (700, 620, 596, 572, 548):
+        part.rule(72, y, 440, y)
+    for x, w in ((210, 76), (286, 80), (366, 74)):
+        part.shade(x, 620, w, 22)
+        part.shade(x, 620, w, 22)
+    rows(part, (76, 220, 370), 684, 0, [("Question", "Included", "Left out")])
+    rows(part, (220, 290, 370), 628, 0, [("People", "Place", "Study")])
+    rows(part, (76, 220, 290, 370), 604, 24, [("Is it safe", "adults", "clinic", "trial"), ("Is it used", "all", "home", "survey"), ("Does it last", "all", "clinic", "cohort")])
+    # no rules between the rows, the bar painted cell by cell: it parts the name from the table by itself
+    bare = Page()
+    bare.rule(72, 684, 440, 684)
+    bare.text(72, 658, "For: Nora Lind, 29 December 2026")
+    # plain names, and such a bar behind the first row: they are the head all the same
+    second = Page()
+    for y in (676, 594, 570, 546):
+        second.rule(72, y, 440, y)
+    for p, top in ((bare, 628), (second, 658)):
+        for x, w in ((72, 140), (212, 70), (282, 80), (362, 78)):
+            p.shade(x, 618, w, 24)
+        rows(p, (76, 220, 290, 370), top, 0, [("Item", "Number", "Price", "Amount")])
+        rows(p, (76, 220, 290, 370), 604 if p is bare else 626, 24, [("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Fitting", "3", "65.00", "195.00"), ("Total", "", "", "502.00")])
+    write("A27-bills", *pages, part, bare, second)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills):
     case()

@@ -11,6 +11,7 @@ Every command, its output, and how pdfblood decides. The [README](../README.md) 
 - [tables](#tables)
 - [inspect](#inspect)
 - [markdown](#markdown)
+- [links](#links)
 - [images](#images)
 - [form](#form)
 - [pii](#pii)
@@ -36,6 +37,7 @@ Every way gives the same program, and none has to be run as administrator.
   one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
   them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
 - **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
+- **npm** also gives a library with types, for Node.js 18 or later, Bun and Deno: see [node.md](node.md).
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with
   `--omit=optional` it is missing, and `pdfblood` says so. Where `npm install -g` asks for administrator rights,
   `npm install -g --prefix ~/.local pdfblood` puts it in `~/.local/bin`.
@@ -55,12 +57,13 @@ It runs on:
 ## Commands
 
 ```
-pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N]
+pdfblood read     FILE [--pages SPEC] [--find WORDS] [--max-bytes N] [--links web|all|none]
 pdfblood text     FILE... [--pages SPEC] [--json|--jsonl] [--layout] [--crop BOX] [--set name=value]...
 pdfblood words    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
 pdfblood tables   FILE... [--pages SPEC] [--json|--jsonl|--csv] [--strategy NAME] [--crop BOX] [--set name=value]...
 pdfblood chars    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
-pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]...
+pdfblood markdown FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX] [--set name=value]... [--links web|all|none]
+pdfblood links    FILE... [--pages SPEC] [--json|--jsonl] [--crop BOX]
 pdfblood inspect  FILE... [--pages SPEC] [--json|--jsonl] [--look]
 pdfblood info     FILE... [--jsonl]
 pdfblood images   FILE... -o DIR [--pages SPEC] [--min-size N|WxH] [--force] [--json|--jsonl]
@@ -72,7 +75,7 @@ pdfblood merge    FILE [--pages SPEC] FILE [--pages SPEC]... -o OUT [--force] [-
 pdfblood split    FILE -o DIR [--every N|--ranges SPEC|--bookmarks] [--pages SPEC] [--force] [--json]
 pdfblood rotate   FILE --by 90|180|270 [--pages SPEC] -o OUT [--force] [--json]
 pdfblood pages    FILE --keep SPEC|--drop SPEC -o OUT [--force] [--json]
-pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--force] [--json]
+pdfblood from-html FILE.html -o OUT.pdf [--paper SIZE] [--landscape] [--margin LENGTHS] [--base DIR] [--allow DIR]... [--tagged] [--pdf-ua] [--force] [--json]
 pdfblood --licenses | --version | --help
 ```
 
@@ -113,7 +116,8 @@ each page, and at most 25,000 bytes (`--max-bytes` changes that; 0 is no limit).
 outline by page, the first pages, and the exact command that prints the following ones.
 
 `--find` looks for words, in any case and with or without accents; `'a|b'` finds either. It prints the lines that hold
-them with their pages, and the pages that say most about them whole when they are short. When no line has the words as
+them with their pages, and the pages that say most about them whole when they are short. It looks at the words that a reader sees, not at the
+targets of links, and the lines are given without them; [links](#links) has these. When no line has the words as
 given, the closest lines are shown and said to be that. Matches in text that cannot be seen on the page are counted, not shown.
 
 Pages that need OCR are named in the first lines and where they stand. The pictures of the pages that are printed are
@@ -194,6 +198,7 @@ where pdfplumber differs from what a reader of the page would expect. `--compat 
 | `layout-rows` | `--layout` gives exactly as many lines as the page has |
 | `annotations` | text that filled form fields, notes, stamps and signatures show is read in its place, once (see below) |
 | `scan-trailer`, `offset-recovery`, `stream-length`, `untyped-page` | damaged files: the newest revision wins, wrong offsets and lengths are recovered, untyped pages are kept, and a page listed twice is read twice |
+| `capitals` | where the encoding of a font names a capital and its character map the small letter, as in text that was typed small and set in capitals, the capital counts: it is what the page shows. Only where all other letters of the font fit its encoding, and not in fonts whose glyphs are chosen by code (symbolic ones, Type 3, TrueType programs without a table by Unicode) |
 | `cmap-resync` | a byte that breaks a multibyte code starts the next one instead of being dropped with it |
 | `one-byte-maps` | character maps that write one byte for a character, or the ends of a range in different lengths, are read |
 | `inline-images` | an image inside the content ends where its size or its filter says, so what follows is not lost |
@@ -332,6 +337,70 @@ reports from chosen publishers score 0.88 (F1), and those of pages drawn at rand
 advertisements and slides, 0.74. Of 56 such random pages, read whole by an AI against the image of the page, 22 were right, 30 had a fault such as a
 missed heading or a paragraph cut in two, and 4 were poor. That includes tables. Small changes were made afterwards, and the
 count was not repeated.
+
+Links to the web, mail addresses and telephones are written `[text](target)`, here and in `read`. `--links all` adds those to pages of the
+same file, such as contents, notes and citations, as `[text](#page=12)`; `--links none` leaves all out, and then the page is the same but for
+its links.
+
+- A link covers whole words. It goes on over the end of a line, and two areas with one target side by side are one link. In a table each cell
+  has its own.
+- An address that the text writes out is left as it is and not said twice. One that is broken over lines is written whole, from its target. As
+  soon as the target is another than the text says, both are shown.
+- Links over a picture or a drawing stand at the end of the page as `[picture](target)`, once each, unless a text of the page has the same target; so do
+  those over a few letters of a word. Those of a code block follow it.
+- Other targets (scripts, programs, files, `data:`) are never links in Markdown; `links` lists them. So are those that are hidden, have nothing under them or
+  are longer than 8,192 bytes.
+- In a target every character that is not plain ASCII, and every one that has a meaning in Markdown, is written `%XX`. So no target can end its link
+  early, look like a line of pdfblood, or pass for another computer by letters that look alike: one whose name has such letters is shown even where the text writes it out.
+
+On 752 public files with such links they add 6 % to the tokens of the Markdown; to half of the files less than 0.5 %, to one in ten more than 13 %.
+
+## links
+
+```sh
+pdfblood links report.pdf                            # page, source, kind, target and text, with tabs between them
+pdfblood links report.pdf --json                     # the same with boxes and places
+pdfblood links report.pdf --jsonl --pages 2-5      # one record for each of these pages
+```
+
+Every link of the pages, with the text it covers and where it leads, and the bookmarks of the file. Nothing is opened, run or looked up.
+
+**Sources** (`from`): `link`; `button`, a field of a form that does something when it is pressed; `note`, another annotation with an action; and `bookmark`.
+Bookmarks stand on no page: they come after the pages, with `-` for the page, under `bookmarks` in JSON and in a last record with `"page": null` in
+JSON lines, and not at all with `--pages` or `--crop`. An action that sets off others gives one entry for each.
+
+| `kind` | `target` |
+|---|---|
+| `web`, `mail`, `phone` | the address as the file has it; it can lack `https://` or `mailto:` |
+| `page` | `#page=12`, a page of this file; `null` for a link that leads nowhere |
+| `file` | another file: its name, a `file:` address, or an address that is no more than a path |
+| `program` | the program or document that would be started, with its arguments |
+| `script` | the start of the script, or a `javascript:` address |
+| `data` | a `data:` address, which holds what it shows |
+| `action` | the name of what is done: `Named NextPage`, `SubmitForm https://...` |
+| `other` | an address of another kind |
+
+**`--json`** gives for each: `from`, `kind`, `target` and
+
+| Field | |
+|---|---|
+| `text` | the words under it, whole; the title of a bookmark. `text_cut` when there are more than about 2,000 bytes |
+| `over` | `text`, `picture` (or a drawing), or `nothing` |
+| `box`, `areas` | around the link (`x0, top, x1, bottom`), and one box for each line when the file gives them |
+| `to_page`, `to_x`, `to_top` | the page it leads to, and the place there, as far as the file says; also the page of another file |
+| `name` | the destination by its name, if it has one |
+| `level` | how deep a bookmark stands |
+| `hidden` | viewers do not show it |
+| `target_cut` | the target was longer than 8,192 bytes |
+
+A target is what somebody wrote into the file. In the plain form addresses are written in ASCII and other characters that show nothing as `\xHH`; JSON
+has them as they are. Look at a target before you open it.
+
+A character belongs to a link when its middle lies in the area. Of letters and figures that stand together all are taken or none, as most of them are, because
+areas cut letters off; the number of a note beside a word is told from it.
+
+Compared with pikepdf on 152,000 links of 2,552 public files, the kinds, targets and pages are the same but where pdfblood gives more (what buttons do when they are pressed) or reads
+an address by the rules (a base address, old letters). The text under 21,000 links is that of MuPDF in 98.8 %, not counting blanks, dots and up to six letters of a word that the area cuts.
 
 ## images
 
@@ -535,11 +604,13 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 |---|---|
 | SSN, EIN, cards, IBAN, NPI, DEA, passport lines, Medicare, immigration numbers, IP and MAC addresses | 100 % |
 | routing numbers, record numbers, accounts, telephones, plates | 98 to 99 % |
-| dates 95 %, licences 95 %, names 94 %, devices 94 %, VIN 93 %, addresses 92 %, e-mail 90 %, birth dates 88 % (the rest of them as another date) | |
-| ages over 89: 75 %, visa numbers 75 %, passport numbers 65 %, numbers of health plans 50 %, minors 42 % (half of the others as a name), driver's licences 20 % | weak: whether they are found depends on the paper |
-| all | 90 % |
+| birth dates 97 %, dates 95 %, licences 95 %, names 95 %, addresses 95 %, devices 94 %, VIN 93 %, e-mail 90 % | |
+| visa numbers 83 %, ages over 89: 75 %, passport numbers 65 %, minors 62 % (most of the others with a word more, or as a name), numbers of health plans 51 %, driver's licences 20 % | weak: whether they are found depends on the paper |
+| all | 92 % |
 
-Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers: look at the pages yourself. In 4,756 pages of public documents no number with
+Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 91 % was found, and in 17 of the 40
+nothing was missed. So expect a miss in more than half of such papers. The lines of type `look` help: of 114 made papers with a miss 79 had one, and seven in ten of the missed values were on a page with one; of 161 papers without a miss 35 had one too,
+and 22 of 4,756 public pages. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact
@@ -732,30 +803,52 @@ browser in it and it runs no scripts. What a page shows only with scripts is not
 - `FILE` is a page, or `-` for standard input. `-o -` writes to standard output. An output that exists is replaced only with `--force`.
 - `--paper` is `A3`, `A4`, `A5`, `A6`, `letter`, `legal` or a size such as `210mmx297mm`; `--landscape` turns it; `--margin` takes one to four
   lengths, as in CSS (`20mm`, `'20mm 15mm'`). They win over the `@page` rules of the page. Without them and without `@page`, the paper is A4 with
-  margins of about a centimetre.
+  margins of about a centimetre. As in browsers, the area for the text counts in whole points: paper that is not chosen in `@page` is rounded up and its
+  margins down, so `--margin 1cm` leaves 28 points.
 - `--json` prints one object: `output`, `pages`, `bytes` and `notes`.
 
 **Files.** Style sheets, pictures and fonts are read from `data:` addresses and from the folder of the page or below it. A backslash in an address is a slash, as in browsers, so `img\logo.png`
 works everywhere. `--allow DIR` lets in one
 more folder, `--base DIR` says where relative addresses begin (for standard input: the folder in which the program runs). Everything else is
-refused and named: other folders, links that lead out of the folder, and the network, which is never used. The output never takes the
+refused and named: other folders, links that lead out of the folder, and the network, which is never used. So are all files
+of a page in a folder whose name is not UTF-8. The output never takes the
 place of a file that the page uses, not even with `--force`.
+
+**Encodings.** Pages, style sheets and SVG are read in every encoding that browsers read: UTF-8, UTF-16, the windows, ISO-8859, KOI8 and Macintosh ones,
+IBM866, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5 and EUC-KR. A byte order mark counts first, then `<meta charset>` or its older form with
+`http-equiv`, for a style sheet `@charset` and else the encoding of the page, for SVG the XML declaration. A page that names none is UTF-8 when its
+bytes are, else windows-1252, which is said. When it does not look like that, as an old Japanese, Chinese, Korean or Russian page does not, a warning says that
+the text may be wrong, and the exit status is 6: `<meta charset="shift_jis">` or the like in its head helps. It cannot tell one encoding with Latin letters from another, such as
+windows-1250 for Polish. Bytes that mean nothing in the encoding become `�`; a warning counts them and names the line of the first, and the
+exit status is 6 when they are in the text. A page in an encoding that browsers do not read either is refused with its name and status 4, and nothing is written. Where
+the name is unknown and the bytes are UTF-8, it is read as that, with a note.
 
 **What is supported.** HTML as browsers parse it, broken markup included. CSS for print: selectors, the cascade with layers, `var()`, `calc()`, nesting,
 `@media`, `@supports`, `@import`, `@font-face`, `@page` with page numbers in its margin boxes, counters and generated content; block and inline
 layout, floats, positions, tables, columns, flex and grid; page breaks, with the head and foot of a table repeated; gradients, shadows, rounded borders,
-transforms; PNG, JPEG and SVG, with HTML inside it (`foreignObject`).
+transforms; PNG, JPEG, GIF, WebP and SVG, with HTML inside it (`foreignObject`).
 
-- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their width is that of the sheet of
-  paper, margins included. `vw` and `vh` are parts of the area of the first page.
+- Media queries see a printer: `print` holds, `screen` and `hover` do not, and their size is that of A4 or of `--paper`, less
+  the usual margins or those of `--margin`. What `@page` says about the paper comes too late for them, as in browsers. `vw` and `vh` are parts of the area of the first page.
+- Where a picture is missing, its `alt` stands, or its `title`, 16 pixels further to the right, where browsers draw a sign. So the rest of the page
+  stands where it does there.
 - A row of a table that fits on a page is not cut, and a heading stays with what follows it. `tr { break-inside: auto }` and
   `h1, h2, h3, h4, h5, h6 { break-after: auto }` allow it.
+- Paper cannot scroll: text that a reader could only reach by scrolling a box with `overflow: auto` or `scroll` is not shown. A warning
+  names the first such word and the line of the box, and the exit status is 6. `overflow: visible` in `@media print` helps, with
+  `height: auto; max-height: none` where the box is too low, or a wider page. What `overflow: hidden` or `clip` cuts off is not said.
+- After the pages are made, text that is seen without page breaks and is on no page is looked for. It is said in a warning, with exit status 6.
+- A box with a `transform` that goes over several pages is turned page by page, each piece around a place in that piece, as in browsers. What then
+  sticks out at the end of a page goes on at the top of the next one.
+- Links are links in the PDF too, also those inside the page: to an `id`, to `<a name>`, and with `#` or `#top` to the start. Headings become bookmarks.
+  What is not seen, such as a sign beside a heading with `visibility: hidden`, is in neither.
 - What a closed `<details>` holds is not printed.
 - Vertical text (`writing-mode`) is set in simple blocks and in cells, such as narrow heads of columns, and not for a whole page.
 - Formulas in MathML are set as plain letters in a row, so one half reads as 12. A warning says so, and the exit status is 6.
 - `hyphens: auto` is the same as `manual`: a word is cut only at a soft hyphen. An `@import` counts only before all other rules, as in browsers.
 - `<progress>` and `<meter>` are drawn as bars, with `accent-color`, `appearance: none` and the `::-webkit-` names of their parts.
-- Not supported: scripts, fields of forms, frames, filters, blend modes, pictures as borders, `text-wrap: balance`. The readings of
+- Fields and buttons of forms are printed with what stands in them, as browsers show them; they cannot be filled in in the PDF. Dates in fields are printed as the page writes them.
+- Not supported: scripts, frames, filters, `background-blend-mode`, pictures as borders. The readings of
   `<ruby>` stand after their characters.
 
 **Fonts.** TrueType and OpenType files, collections, variable fonts, WOFF and WOFF 2, from `@font-face` or installed on the computer. The PDF holds
@@ -770,15 +863,28 @@ Installed fonts are those of all users and those that you installed for yourself
 - Ligatures, kerning, marks and text to the left work as in browsers for Latin, Greek, Cyrillic, Armenian, Georgian, Hebrew, Arabic, Chinese,
   Japanese, Korean and a few more scripts. Thai and Lao break only at spaces. Text in another script, such as Devanagari or
   Khmer, is set with its letters perhaps in the wrong places; a warning says so, and the exit status is then 6.
+- Arabic letters need a font that joins them the OpenType way. One that has only the tables of Apple, such as Geeza Pro of macOS, is passed
+  over for the next font that can; where there is none, the letters stand alone and a message says so.
 - Lines end where Chromium ends them. Chinese, Japanese and Korean text is justified between its signs, and full-width punctuation side by side is
   drawn together. `hyphens: auto` adds no hyphens; soft hyphens work.
 - A character that no font has is said and shown as an empty box; the exit status is then 6.
 - Underlines leave out the places where letters reach through them.
 - Not supported: emoji drawn with gradients (COLR version 1), CFF2 outlines, `text-decoration-skip-ink`.
 
-**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG and SVG pictures inside it. A picture in SVG has to hold what it shows, in
+**Pictures.** PNG and JPEG go into the PDF without loss; SVG stays drawing and text, with the PNG, JPEG, GIF, WebP and SVG pictures inside it. Of a moving GIF or WebP the first frame is shown. A lossy WebP becomes larger in the PDF, which has no packing like it; a JPEG does not. A picture in SVG has to hold what it shows, in
 `data:` addresses, as in browsers. A damaged file is said, and what can be read of it is shown. Not
-supported: GIF, WebP, AVIF, and in SVG filters and `<use>` of another file.
+supported: AVIF, and in SVG filters and `<use>` of another file.
+
+**For screen readers.** `--tagged` writes the structure of the page into the PDF: headings, paragraphs, lists, tables with their head cells, links, quotations,
+code, pictures with their `alt`, fields of forms with their names, and languages, in the order of the page. `role`, `aria-label`, `aria-labelledby`, `aria-level` and `aria-hidden` count. Margin boxes,
+borders, heads of tables that come again and pictures with an empty `alt` are marked as decoration. A table that only places things side by side is read cell by
+cell and not told as a table, by the rules that browsers use; `role=presentation` says so for sure.
+
+`--pdf-ua` does the same and makes a PDF/UA-1 file, the standard that laws on accessibility ask for. The page has to have a `<title>`, a language
+(`<html lang="en">`) and an `alt` for each picture. When something lacks, each thing is said with its line, nothing is written and the exit status is 4. Headings are
+numbered by their depth, as the standard has no gaps between levels; one that is not on the paper, such as a heading for screens only, does not count. The words of an `alt` and the order of the page remain for a person to judge.
+
+A tagged file is mostly 5 to 15 % larger, a long table without text around it up to five times. So tags are written only when they are asked for.
 
 **Notes and exit status.** What a page asks for and cannot have is said on standard error, once for each thing, with the file and the line. A `note`
 is about something that only looks different, such as an unknown property. A `warning` means that something is missing from the output, such as a

@@ -114,6 +114,9 @@ pub struct Cascade {
     /// Declarations of `style` attributes and of hints, by the atoms of their text.
     written: Shared
     matches: Vec<Match> = []
+    kinship: Kinship = Kinship {}
+    /// The kind of the element in hand when it has the same rules as all its kin, else 0.
+    kin: u32 = 0
     key: Vec<u32> = []
     hints: Vec<Hint> = []
     applied: Vec<Decl> = []
@@ -161,8 +164,8 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
     // the size of the first page is what `vw` and `vh` are parts of
     c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut notes)
     let first = c.styles.page_style(0, 1, false)
-    c.rules.width = std.f32.max(first.width - first.margin[LEFT] - first.margin[RIGHT], 0.0)
-    c.rules.height = std.f32.max(first.height - first.margin[TOP] - first.margin[BOTTOM], 0.0)
+    c.rules.width = std.f32.max(first.width - first.margin[LEFT] - first.margin[RIGHT], 0.0) * c.rules.zoom
+    c.rules.height = std.f32.max(first.height - first.margin[TOP] - first.margin[BOTTOM], 0.0) * c.rules.zoom
     let at = doc.nodes[0].first
     while at != 0 {
         let below = c.enter(mut doc, at, mut css, mut loader, mut images, mut fonts, mut notes)
@@ -197,6 +200,8 @@ pub fn cascade(mut doc: Doc, mut css: Css, move rules: Rules, mut loader: Loader
         let first_time = Notes {}
         c.make_pages(mut doc, mut css, mut loader, mut images, mut fonts, mut first_time)
     }
+    // known only now, as lengths in attributes are read on the way
+    c.styles.asks_view = css.asks_view
     let Cascade { styles: out, .. } = move c
     out
 }
@@ -245,7 +250,20 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         return false
     }
     c.collect(doc, css, n)
-    let index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+    let kin = c.kin.to_u64()
+    let index = c.kinship.kinds[kin].style
+    let field = if node.space == .Html { field_of(doc, n) } else { Field.None }
+    if kin == 0 || index == 0 || c.kinship.kinds[kin].under != parent {
+        if field != .None {
+            c.own = c.field_look(mut doc, n, field, parent, mut css)
+        }
+        index = c.style_of(mut doc, n, parent, .Itself, mut css, mut loader, mut images, mut fonts, mut notes)
+        c.own = Span {}
+        if kin != 0 {
+            c.kinship.kinds[kin].style = index
+            c.kinship.kinds[kin].under = parent
+        }
+    }
     c.styles.of_node[n.to_u64()] = index
     let style = c.styles.list[index.to_u64()]
     if node.parent == 0 {
@@ -284,11 +302,14 @@ pub fn Cascade.enter(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         c.fill(mut doc, n, index, css, mut loader, mut images, mut notes)
         if node.tag == TAG_PROGRESS || node.tag == TAG_METER {
             c.make_bar(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
+        } else if field != .None {
+            c.make_field(mut doc, n, index, field, mut css, mut loader, mut images, mut fonts, mut notes)
         }
     }
     // the boxes in front of the content
     let has_marker = style.display == .ListItem
-    let before = c.has_aspect(.Before)
+    // the text of a field has no boxes beside it
+    let before = c.has_aspect(.Before) && !holds_text(field)
     if has_marker {
         c.make_marker(mut doc, n, index, mut css, mut loader, mut images, mut fonts, mut notes)
     }
@@ -330,7 +351,7 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
     }
     if node.space == .Html && !is_made(node.tag) && c.rules.any_after {
         c.collect(doc, css, n)
-        if c.has_aspect(.After) {
+        if c.has_aspect(.After) && !holds_text(field_of(doc, n)) {
             let index = c.styles.of_node[n.to_u64()]
             c.make_aspect(mut doc, n, index, .After, mut css, mut loader, mut images, mut fonts, mut notes)
         }
@@ -340,6 +361,9 @@ pub fn Cascade.leave(mut c: Cascade, mut doc: Doc, n: u32, mut css: Css, mut loa
         if c.has_aspect(.FirstLine) {
             c.make_line(mut doc, n, mut css, mut loader, mut images, mut fonts, mut notes)
         }
+    }
+    if node.tag == TAG_BUTTON && node.space == .Html {
+        c.wrap_button(mut doc, n)
     }
     let i = c.counters.len()
     while i > 0 && c.counters[i - 1].owner == n {
@@ -414,9 +438,14 @@ pub fn Cascade.turn(mut c: Cascade, mut doc: Doc, n: u32, way: u8) {
             return
         }
     }
+    c.enclose(mut doc, n, first, TAG_TURNED, pair.to)
+}
+
+/// Puts the children of `n` from `first` on into a box that is made, with a tag of those that go to the end.
+pub fn Cascade.enclose(mut c: Cascade, mut doc: Doc, n: u32, first: u32, tag: u32, style: u32) {
     let last = doc.nodes[n.to_u64()].last
     let before = doc.nodes[first.to_u64()].prev
-    let made = c.make_node(mut doc, n, TAG_TURNED, pair.to)
+    let made = c.make_node(mut doc, n, tag, style)
     doc.nodes[last.to_u64()].next = 0
     doc.nodes[made.to_u64()].prev = before
     doc.nodes[made.to_u64()].first = first
@@ -438,15 +467,58 @@ pub fn Cascade.turn(mut c: Cascade, mut doc: Doc, n: u32, way: u8) {
 
 pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
     c.matches.clear()
+    c.kin = 0
+    let kind = c.kinship.find_kind(doc, n)
+    let k = kind.to_u64()
+    if c.kinship.kinds[k].alone || !c.kinship.kinds[k].asked && c.kinship.fits.len() + c.kinship.asks.len() > MOST_KEPT_MATCHES {
+        c.collect_all(doc, css, n, false)
+        c.sort_matches()
+        return
+    }
+    if !c.kinship.kinds[k].asked {
+        let fits = c.kinship.fits.len().to_u32()
+        let asks = c.kinship.asks.len().to_u32()
+        c.collect_all(doc, css, n, true)
+        c.sort_matches()
+        c.kinship.fits.append_copy(c.matches)
+        c.kinship.kinds[k].fits = Span { from: fits, to: c.kinship.fits.len().to_u32() }
+        c.kinship.kinds[k].asks = Span { from: asks, to: c.kinship.asks.len().to_u32() }
+        c.kinship.kinds[k].asked = true
+    } else {
+        let of = c.kinship.kinds[k].fits
+        for i in of.from..of.to {
+            c.matches.push(c.kinship.fits[i.to_u64()])
+        }
+    }
+    let shared = c.matches.len()
+    let asks = c.kinship.kinds[k].asks
+    for i in asks.from..asks.to {
+        c.ask(doc, css, n, c.kinship.asks[i.to_u64()])
+    }
+    if c.matches.len() > shared {
+        c.sort_matches()
+    } else {
+        c.kin = kind
+    }
+}
+
+priv fn Cascade.sort_matches(mut c: Cascade) {
+    if c.matches.len() > 1 {
+        c.matches.sort_by { a, b => a.key.cmp(b.key) }
+    }
+}
+
+/// All rules that may fit an element. With `kin`, those that look at its place are only noted.
+priv fn Cascade.collect_all(mut c: Cascade, doc: Doc, css: Css, n: u32, kin: bool) {
     let node = doc.nodes[n.to_u64()]
     let id = c.facts.ids[n.to_u64()].to_u64()
     if id != 0 && id < c.rules.by_id.len() {
-        c.collect_from(doc, css, n, c.rules.by_id[id])
+        c.collect_from(doc, css, n, c.rules.by_id[id], kin)
     }
     for k in c.facts.class_at[n.to_u64()].to_u64()..c.facts.class_at[n.to_u64() + 1].to_u64() {
         let class = c.facts.classes[k].to_u64()
         if class < c.rules.by_class.len() {
-            c.collect_from(doc, css, n, c.rules.by_class[class])
+            c.collect_from(doc, css, n, c.rules.by_class[class], kin)
         }
     }
     let tag = node.tag.to_u64()
@@ -455,26 +527,35 @@ pub fn Cascade.collect(mut c: Cascade, doc: Doc, css: Css, n: u32) {
         tag = known_name(doc.atoms.name(node.tag), doc.atoms, true).to_u64()
     }
     if tag != 0 && tag < c.rules.by_tag.len() {
-        c.collect_from(doc, css, n, c.rules.by_tag[tag])
+        c.collect_from(doc, css, n, c.rules.by_tag[tag], kin)
     }
-    c.collect_from(doc, css, n, c.rules.for_all)
-    if c.matches.len() > 1 {
-        c.matches.sort_by { a, b => a.key.cmp(b.key) }
-    }
+    c.collect_from(doc, css, n, c.rules.for_all, kin)
 }
 
-pub fn Cascade.collect_from(mut c: Cascade, doc: Doc, css: Css, n: u32, first: u32) {
+priv fn Cascade.collect_from(mut c: Cascade, doc: Doc, css: Css, n: u32, first: u32, kin: bool) {
     let at = first
     while at != 0 {
         let e = c.rules.entries[at.to_u64()]
-        let s = c.rules.selectors.list[e.selector.to_u64()]
-        if c.facts.matches(doc, css, c.rules.selectors, s, n) {
-            let rule = c.rules.rules[e.rule.to_u64()]
-            let rank = std.num.min(c.rules.layers[rule.layer.to_u64()].rank, 2047)
-            let key = (rule.origin.to_u64() << 63) | (rank.to_u64() << 52) | (s.weight.to_u64() << 22) | (e.rule & 0x3f_ffff).to_u64()
-            c.matches.push(Match { key, rule: e.rule, aspect: s.aspect })
+        if kin && c.kinship.beside(c.rules.selectors, e.selector) {
+            if c.facts.may_match(doc, css, c.rules.selectors, c.rules.selectors.list[e.selector.to_u64()], n) {
+                c.kinship.asks.push(at)
+            }
+        } else {
+            c.ask(doc, css, n, at)
         }
         at = e.next
+    }
+}
+
+/// Notes the rule of an entry when it fits.
+priv fn Cascade.ask(mut c: Cascade, doc: Doc, css: Css, n: u32, entry: u32) {
+    let e = c.rules.entries[entry.to_u64()]
+    let s = c.rules.selectors.list[e.selector.to_u64()]
+    if c.facts.matches(doc, css, c.rules.selectors, s, n) {
+        let rule = c.rules.rules[e.rule.to_u64()]
+        let rank = std.num.min(c.rules.layers[rule.layer.to_u64()].rank, 2047)
+        let key = (rule.origin.to_u64() << 63) | (rank.to_u64() << 52) | (s.weight.to_u64() << 22) | (e.rule & 0x3f_ffff).to_u64()
+        c.matches.push(Match { key, rule: e.rule, aspect: s.aspect })
     }
 }
 
@@ -495,7 +576,7 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
     let hinted = Span {}
     let inline_ = Span {}
     let lang: u32 = 0
-    if itself && (node.b > 0 || node.tag == TAG_TD || node.tag == TAG_TH) {
+    if itself && (node.b > 0 || node.tag is TAG_TD | TAG_TH | TAG_THEAD | TAG_TBODY | TAG_TFOOT | TAG_COLGROUP) {
         c.hints.clear()
         collect_hints(mut doc, n, mut c.hints)
         if c.hints.len() > 0 {
@@ -523,13 +604,17 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
         .MeterGood => 11
         .MeterFair => 12
         .MeterPoor => 13
+        .Placeholder => 15
+        .Inner => 16
         _ => 4
     }
     if !itself {
         inline_ = c.own
     }
     let auto = if itself && node.b > 0 && same_letters(doc.attr(n, ATTR_DIR), "auto") { if runs_left(doc, n) { 2u32 } else { 1u32 } } else { 0u32 }
-    for k in [kind + 8 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang] {
+    // the look of a field stands on top of what rules say
+    let look = if itself { c.own } else { Span {} }
+    for k in [kind + 32 * auto, parent, hinted.from, hinted.to, inline_.from, inline_.to, lang, look.from, look.to] {
         c.key.push(k)
     }
     for m in c.matches {
@@ -584,6 +669,9 @@ pub fn Cascade.style_of(mut c: Cascade, mut doc: Doc, n: u32, parent: u32, aspec
                 c.applied.push(c.rules.decls[i.to_u64()])
             }
         }
+    }
+    for i in look.from..look.to {
+        c.applied.push(c.rules.decls[i.to_u64()])
     }
     let index = c.compute(mut doc, parent, from_browser, lang, auto, node.space == .Svg, node.parent == 0 && itself, itself, mut css, mut loader, mut images, mut fonts, mut notes)
     c.shared.add(c.key, Span { from: index, to: index })
@@ -749,6 +837,11 @@ pub fn Cascade.replace_vars(mut c: Cascade, value: Span, scope: u32, start: u64,
                         css.tokens.truncate(before)
                     }
                 }
+            } else if css.name(name).starts_with(std.bytes.of_str("safe-area-")) {
+                // paper has no corners that are cut off
+                css.tokens.push(Token { kind: .Dimension, flag: 1, word: W_PX })
+                c.room -= 1
+                done = true
             }
             if !done {
                 if comma >= inside.to {
@@ -859,7 +952,7 @@ pub fn Cascade.say_unsupported(c: Cascade, d: Decl, css: Css, atoms: Atoms, mut 
 
 priv fn always_unsupported(prop: u32) -> bool {
     match prop {
-        W_FILTER | W_BACKDROP_FILTER | W_MIX_BLEND_MODE | W_BACKGROUND_BLEND_MODE | W_BORDER_IMAGE | W_BORDER_IMAGE_SOURCE | W_PERSPECTIVE | W_BOX_DECORATION_BREAK | W_FONT_VARIATION_SETTINGS => true
+        W_FILTER | W_BACKDROP_FILTER | W_BACKGROUND_BLEND_MODE | W_BORDER_IMAGE | W_BORDER_IMAGE_SOURCE | W_PERSPECTIVE | W_FONT_VARIATION_SETTINGS => true
         _ => false
     }
 }
@@ -1196,6 +1289,14 @@ pub fn Cascade.finish(mut c: Cascade, mut doc: Doc, mut d: Draft, parent: u32, s
         c.styles.edges.push(d.edge)
     }
     if d.touched & TOUCHED_GROUND != 0 {
+        if !svg && d.names[2] != 0 {
+            // a drawing has its own way for this
+            let node = c.node_with(mut doc, d.names[2])
+            if node != 0 {
+                d.ground.clip = c.styles.clips.len().to_u32()
+                c.styles.clips.push(ClipShape { kind: .Node, node })
+            }
+        }
         c.finish_ground(mut d, z, css, mut loader, mut images, mut notes)
         s.ground = c.styles.grounds.len().to_u32()
         c.styles.grounds.push(d.ground)

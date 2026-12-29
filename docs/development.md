@@ -4,18 +4,31 @@ Needs the Blood compiler named in `.blood-version` and Clang 16 or later.
 
 ```sh
 scripts/build.sh          # writes ./pdfblood
+scripts/test.sh           # what a pull request has to pass: needs nothing but Python 3, takes a minute or two
 scripts/setup.sh          # Python packages for comparison and the public test files (pinned digests)
 scripts/check.sh          # types, lints, tests, damaged input, parity with pdfplumber, and the examples in the README
 scripts/bench.sh          # speed and peak memory, file by file, against pdfplumber on its own test files
 scripts/check_python.sh   # the Python package: types, tests, the examples of docs/python.md; check.sh runs it too
+scripts/check_node.sh     # the library of the npm package: types, tests, the examples of docs/node.md; needs Node.js 22. check.sh runs it too
+scripts/check_wasm.sh     # builds pdfblood as WebAssembly, and compares its library with that of the program; other places than Node.js are named as arguments. check.sh runs it too
 scripts/package.sh        # everything that is published, in build/release (see the script for what it needs)
 scripts/package_test.sh   # installs that in clean containers, in every way; see releasing.md
+scripts/package_test_places.sh   # and the npm packages in Next.js, Cloudflare Workers, browsers, AWS Lambda, Alpine, Electron, Deno and bundles
 ```
 
 The scripts use the compiler in `PDFBLOOD_BLOOD_HOME` when that is set, and put `PDFBLOOD_RUN_PREFIX` (a memory or CPU
 limiter) in front of heavy commands.
 
 `scripts/gen_data.py` rewrites the tables under `src/data/` from their publishers' files.
+
+## WebAssembly
+
+`src/wasm.blood` is the entry: one function that takes the arguments and files of a command as bytes, and gives back its status, output, messages and new files. Files, output and
+environment are services in Blood, and have a form in memory. The second process, the watch on memory, threads and signals of the program are not in it.
+
+`scripts/wasm.sh` builds the module for size and writes `npm/wasm`. `scripts/wasm_files.py` gives it `env.memory` as its only import, so that the caller sets the limit, and
+puts `npm/lib` into one file for places without `require`. `npm/lib/wasm/run.js` stands where `npm/lib/run.js` starts programs; all else of the library is
+the same code. A fault is an exception of JavaScript: the instance is dropped, and the next call gets a new one.
 
 ## Windows
 
@@ -27,7 +40,7 @@ The tests run on Windows with Python 3.12 or later, from a copy of the repositor
 
 ```powershell
 python -X utf8 tools\windows_test.py    # paths, patterns, devices, held files, shells, memory
-python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, hostile.py and fuzz.py
+python -X utf8 tools\cases.py           # likewise cli_test.py, read_test.py, marks_test.py, links_test.py, hostile.py and fuzz.py
 ```
 
 The unit tests, the parity with pdfplumber and the examples of the README run on Linux and macOS only.
@@ -88,6 +101,8 @@ python3 tools/style_test.py build/style_dump CHROMIUM PAGE...       # the style 
 python3 tools/html_compare.py pdfblood CHROMIUM PAGE...             # both prints: how far words are apart, and pictures side by side
 python3 tools/html_own_test.py                                      # the pages of tests/html and the messages, without a browser
 python3 tools/html_fuzz.py --cases 2000                             # hostile pages
+blood build pdfblood.probe.main -o build/type_probe
+python3 tools/encoding_test.py --indexes build/data-cache --chromium CHROMIUM    # every character of every encoding, and damaged text beside a browser
 blood build pdfblood.htmlshort.main -o build/html_short
 python3 tools/html_made.py build/style_dump --cases 20000            # selectors choose the same elements with and without ::before, markers and the like
 python3 tools/html_short.py build/html_short --cases 100000         # very short ones, where the text ends in the middle of things
@@ -102,7 +117,9 @@ a browser and without fonts, as they set text in squares:
 
 ```sh
 blood build pdfblood.layoutdump.main -o build/layout_dump
+python3 tools/html_net.py --cases 20000    # random pages: text that is seen without page breaks has to be on some page
 python3 tools/html_layout.py               # every box and word of the cases in tests/html_layout, as Chromium places them
+python3 tools/html_widths.py PLACES.json AHEM.TTF    # 36,400 combinations of content, widths and containers; `--record` first
 python3 tools/html_wpt.py WPT              # reference tests of a checkout of the web-platform tests; needs numpy and Pillow
 blood build pdfblood.layoutprobe.main -o build/layout_probe
 build/layout_probe table 50000             # time and memory of documents made on the spot

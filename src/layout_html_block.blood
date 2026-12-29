@@ -165,7 +165,7 @@ pub fn Layout.block_width(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fra
         if !is_set(w) && s.box(st).ratio > 0.0 {
             let h = if is_set(ask.h) { ask.h } else { l.asked_height(s, b, s.box(st).height, ask.tall, frame) }
             if is_set(h) {
-                w = l.across_ratio(s, st, h, frame)
+                w = l.ratio_width(s, b, h, frame)
             }
         }
     }
@@ -175,6 +175,10 @@ pub fn Layout.block_width(mut l: Layout, s: Styles, b: u32, ask: Ask, frame: Fra
         if ask.shrink {
             let c = l.content_widths(s, b)
             w = std.f64.max(c.least, std.f64.min(c.most, w))
+        }
+        if st.box != 0 && s.box(st).ratio > 0.0 && l.boxes[b.to_u64()].kind != .Table {
+            let (low, high) = l.ratio_limits(s, b, ask.tall, frame)
+            w = std.f64.max(std.f64.min(w, high), low)
         }
     }
     l.clamp_width(s, b, w, ask.room, frame)
@@ -356,13 +360,13 @@ pub fn Layout.place_float(mut l: Layout, s: Styles, at: FloatAsk, ask: Ask, flow
             moved_on = true
             continue
         }
-        f = g
+        // refused where it has to stay: in one piece then
+        f = if push { f } else { g }
         h = l.high(f) + m.down()
         break
     }
-    if w > 0.0 {
-        l.flows[flow].list.push(FloatPlace { left, x0: x, x1: x + w, y0: y, y1: y + h })
-    }
+    // one that takes no width stands in nobody's way, but it is in the list, so that it can be forgotten with the others
+    l.flows[flow].list.push(if w > 0.0 { FloatPlace { left, x0: x, x1: x + w, y0: y, y1: y + h } } else { FloatPlace { left, x0: std.f64.MAX, x1: std.f64.MIN, y0: y, y1: y + h } })
     l.flows[flow].ceiling = std.f64.max(l.flows[flow].ceiling, y)
     if left {
         l.flows[flow].deepest_left = std.f64.max(l.flows[flow].deepest_left, y + h)
@@ -588,6 +592,14 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         l.wish = ask.y
         return BlockOut {}
     }
+    if ask.paged && !root && l.cuts_whole(s, b) {
+        let floats = l.flows[within.flow].list.len()
+        let out = l.block(s, b, Ask { paged: false, ..ask }, within)
+        if ask.y + l.high(out.frag) + ask.foot <= l.page_end(s, ask.y, ask.inset) + CLOSE {
+            return out
+        }
+        l.flows[within.flow].cut(floats)
+    }
     let w = l.block_width(s, b, ask, frame)
     let room = std.f64.max(w - frame.across(), 0.0)
     let asked = l.own_height(s, b, ask, frame)
@@ -628,7 +640,15 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         l.put(legend.frag, frame.left() + legend.x, legend.y)
     }
     let inner = Within { x: within.x + frame.left(), y: within.y + frame.top(), ..within }
-    let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset: ask.inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
+    // a box with all its edges on every page: what is in it finds each page shorter by them
+    let old_insets = l.insets.len()
+    let inset = ask.inset
+    if ask.paged && l.is_cloned_block(s, b) && frame.down() > 0.0 {
+        l.insets.push(Inset { outer: ask.inset, top: frame.top(), bottom: edge, from: ask.y })
+        inset = old_insets.to_u32()
+        foot = if foot > 0.0 { ask.foot } else { 0.0 }
+    }
+    let inside = Ask { room, tall, paged: ask.paged, y: ask.y + frame.top(), foot, inset, follows: ask.follows && !is_set(ask.w) && (st.box == 0 || s.box(st).width.kind == .Auto) }
     let state = FlowState { top: within.joined && frame.top() == 0.0 && !root }
     // floats that reach over the content push the marker of a list on as well
     let pushed = 0.0
@@ -638,6 +658,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
     }
     if box.para != 0 {
         let out = l.lines(s, b, box.para, inside, inner, frame, ask.y)
+        l.insets.truncate(old_insets)
         if l.push {
             l.stack.truncate(mark)
             return BlockOut {}
@@ -645,6 +666,7 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         state = FlowState { y: out.h, base: out.base, base_last: out.base_last }
     } else if box.first != 0 {
         state = l.children(s, b, inside, inner, frame, ask.y, state)
+        l.insets.truncate(old_insets)
         if l.push {
             l.stack.truncate(mark)
             return BlockOut {}
@@ -698,6 +720,13 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         h = std.f64.max(ask.h, frame.down())
     }
     if (box.para != 0 || box.first != 0 || is_set(asked)) && box.kind != .Cell && !is_set(ask.h) {
+        if ask.paged && box.para == 0 && box.first == 0 && edge > 0.0 && h <= frame.down() + CLOSE && ask.y + h > l.page_end(s, ask.y, ask.inset) + CLOSE && !l.is_held(s, ask.y, ask.inset) {
+            // a box of no height with an edge below it, as pages keep the shape of a film with, is not cut
+            l.stack.truncate(mark)
+            l.push = true
+            l.wish = UNSET
+            return BlockOut {}
+        }
         let gap = l.edge_gap(s, ask, h - edge, edge)
         // one box inside the other down to the text: a page can end between two children, not here
         let only = box.first != 0
@@ -749,16 +778,38 @@ pub fn Layout.block_inside(mut l: Layout, s: Styles, b: u32, ask: Ask, within: W
         out.through = true
     }
     let broken = l.goes_over(s, ask, mark, h)
+    let lower = 0.0
+    if box.kind == .Block && st.item != 0 && s.item(st).align_content != .Normal {
+        // of a box that goes over the end of the page the first piece counts, when all of its content stands there
+        lower = block_shift(s.item(st).align_content, if broken { l.page_end(s, ask.y, ask.inset) - ask.y - (y + frame.top()) } else { h - content })
+    }
+    if lower != 0.0 {
+        for k in mark..l.stack.len() {
+            l.stack[k].y += lower
+        }
+    }
     out.frag = l.close(mark, Frag {
         kind: .Box,
         flags: if broken { FRAG_BROKEN } else { 0 },
         of: b,
         w: w.to_f32(),
         h,
-        base: state.base.to_f32(),
-        base_last: state.base_last.to_f32(),
+        base: if is_set(state.base) { state.base + lower } else { state.base }.to_f32(),
+        base_last: if is_set(state.base_last) { state.base_last + lower } else { state.base_last }.to_f32(),
     })
     out
+}
+
+/// How much lower `align-content` puts the content of a block that leaves `free` of its height.
+priv fn block_shift(how: Place, free: f64) -> f64 {
+    if free <= 0.0 {
+        return 0.0
+    }
+    match how {
+        .Center | .Around | .Evenly => snap(free / 2.0)
+        .End | .FlexEnd => free
+        _ => 0.0
+    }
 }
 
 /// A cell, a caption, a float and the like ask nobody for a height.
@@ -837,6 +888,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         let top = l.top_margin(s, c, ask.room, l.flows[flow].list.len() > l.flows[flow].done)
         let y = 0.0
         let fresh = false
+        // its margin alone led it over the end of a page
+        let late = false
         // a forced break came just before: the margin after it stays
         let turned = false
         if is_set(forced_y) {
@@ -868,6 +921,8 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
                     place.child = 0
                 }
             }
+            // or only empty boxes stand between it and here
+            turned = turned || state.before != 0 && is_set(l.forced_at) && std.f64.abs(l.forced_at - ask.y - state.y) <= CLOSE
             y = if state.top { 0.0 } else { state.y + state.margin.and(if top.through { top.lead } else { top.margin }).sum() }
             if st.clear != .None {
                 let line = l.flows[flow].cleared(st.clear)
@@ -885,9 +940,10 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             if ask.paged && !state.top && !fresh && y > state.y + CLOSE {
                 // a margin does not reach over the end of a page
                 // what ends just with the page ends on it
-                let here = if state.before != 0 && state.y > 0.0 && !turned { ask.y + state.y - CLOSE * 4.0 } else { ask.y + state.y }
+                let here = if state.before != 0 && state.y > 0.0 && !turned && std.f64.abs(l.begun - ask.y - state.y) > CLOSE { ask.y + state.y - CLOSE * 4.0 } else { ask.y + state.y }
                 if l.sheet_at(s, here) != l.sheet_at(s, ask.y + y) || ask.y + y >= l.page_end(s, here, ask.inset) - CLOSE {
                     if state.before != 0 || l.starts_page(s, strip, ask.inset) {
+                        late = ask.y + y > l.page_end(s, here, ask.inset) + CLOSE
                         y = l.next_start(s, here, ask.inset) - ask.y
                         if l.starts_page(s, here, ask.inset) && state.before != 0 && l.sheet_at(s, state.before_y) != l.sheet_at(s, here) {
                             y = state.y
@@ -1078,6 +1134,9 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
             // nothing of it stands between what is above and below
             state.margin = state.margin.and(top.margin)
             if fresh {
+                if late {
+                    l.carried = ask.y + y
+                }
                 state.y = y
                 state.margin = out.end
                 state.top = false
@@ -1086,6 +1145,9 @@ pub fn Layout.children(mut l: Layout, s: Styles, b: u32, ask: Ask, within: Withi
         } else {
             state.held = false
             state.y = y + f.h
+            if f.h == 0.0 && (late || std.f64.abs(l.carried - ask.y - y) <= CLOSE) {
+                l.begun = ask.y + y
+            }
             state.margin = out.end
             state.top = false
         }
@@ -1125,6 +1187,9 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
     let f = set.frag
     let narrow = l.wide(f)
     let last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+    if l.holds_solid(s, f, own.y) {
+        return set
+    }
     let wider: f64 = 0.0
     let again = widens
     let from = last + 1
@@ -1145,13 +1210,16 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
         l.widening = true
         f = l.lay(s, c, Ask { w: UNSET, room: narrow + m.across(), follows: true, shrink: false, ..own })
         l.widening = false
-        l.push = false
+        let refused = std.mem.replace(mut l.push, false)
         for p in first..from {
             if p < l.sheets.len() {
                 l.sheets[p].width = widths[p - first]
             }
         }
         last = l.sheet_at(s, own.y + l.extent(f) - CLOSE * 4.0)
+        if refused || l.holds_solid(s, f, own.y) {
+            return set
+        }
     } else {
         again = false
     }
@@ -1179,6 +1247,32 @@ priv fn Layout.past_floats(mut l: Layout, s: Styles, c: u32, own: Ask, within: W
     }
     l.pieces_high = high_all
     head
+}
+
+/// Something in the fragment `f` at `y` goes over the end of a page in one piece: then `f` cannot be cut into one piece for each page,
+/// as all of that would be in the first one.
+priv fn Layout.holds_solid(mut l: Layout, s: Styles, f: u32, y: f64) -> bool {
+    let frag = l.frags[f.to_u64()]
+    if !(frag.kind is .Box | .Line) {
+        return false
+    }
+    let whole = frag.kind == .Box && frag.flags & FRAG_BROKEN == 0
+    let h = if whole { l.extent(f) } else { frag.h }
+    if whole || frag.kind == .Line {
+        if y + h > l.page_end(s, y, 0) + CLOSE {
+            return true
+        }
+        if whole {
+            return false
+        }
+    }
+    for i in frag.first.to_u64()..(frag.first + frag.count).to_u64() {
+        let k = l.kids[i]
+        if l.holds_solid(s, k.frag, y + k.y) {
+            return true
+        }
+    }
+    false
 }
 
 /// Between where and where floats leave room at the top of page `p`, against the content box around, margins taken off.
