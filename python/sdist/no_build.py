@@ -2,16 +2,19 @@
 instead of `no matching distribution found`."""
 
 import platform
+import struct
 import sys
 
 
 def refuse(*_args, **_options):
     system = platform.system()
-    kind = f"{system} on {platform.machine()}, Python {platform.python_version()}"
+    bits = 8 * struct.calcsize("P")
+    kind = f"{system} on {platform.machine()}, Python {platform.python_version()} of {bits} bits"
     lines = [
         "",
         f"pdfblood has no wheel for this computer ({kind}).",
         "There are wheels for @KINDS@.",
+        *(["They need a Python of 64 bits, and this one has 32: https://www.python.org/downloads/ has both."] if bits == 32 and system == "Windows" and platform.machine() in ("AMD64", "ARM64") else []),
         "If this is one of them, an old pip may not see it: python -m pip install --upgrade pip",
         "Otherwise pdfblood can be built from source: https://github.com/ohernandezdev/pdfblood#build-it-yourself",
         "",

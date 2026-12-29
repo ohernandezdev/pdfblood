@@ -33,7 +33,7 @@ Every way gives the same program, and none has to be run as administrator.
 
 - **The installers** take the archive for the computer from the release on GitHub, compare it with the release's `SHA256SUMS`, and put
   one file in `~/.local/bin` (on Windows in `%LOCALAPPDATA%\Programs\pdfblood`), or in the folder that `PDFBLOOD_INSTALL_DIR` names. Run
-  them again to update. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
+  them again to update. On Windows the folder goes into your own `PATH`, unless `PDFBLOOD_NO_PATH` is set; `install.sh` prints the line for it. `... | sh -s -- 0.2.0` takes that version. When something goes wrong, nothing is changed.
 - **pip** also gives `import pdfblood`: see [python.md](python.md). It needs Python 3.9 or later.
 - **npm** also gives a library with types, for Node.js 18 or later, Bun and Deno: see [node.md](node.md).
 - **npm** downloads a small package and the one with the program for the computer. That one is an optional dependency, so with

@@ -337,12 +337,17 @@ def writing(home: pathlib.Path) -> None:
         while not left(folder) and p.poll() is None:
             time.sleep(0.001)
         # of the processes of a console the newest is told first; this one joins it to find the window
+        # another console brings its own handles, which end with it: ours come back after it
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        ours = {n: kernel32.GetStdHandle(ctypes.c_uint32(n)) for n in (-10 & 0xFFFFFFFF, -11 & 0xFFFFFFFF, -12 & 0xFFFFFFFF)}
         kernel32.FreeConsole()
         window = ctypes.c_void_p(0)
         if kernel32.AttachConsole(p.pid):
             kernel32.GetConsoleWindow.restype = ctypes.c_void_p
             window = ctypes.c_void_p(kernel32.GetConsoleWindow())
             kernel32.FreeConsole()
+            for n, handle in ours.items():
+                kernel32.SetStdHandle(ctypes.c_uint32(n), ctypes.c_void_p(handle))
         if window.value and left(folder):
             closed += bool(ctypes.windll.user32.PostMessageW(window, 0x10, 0, 0))
         p.wait(30)
