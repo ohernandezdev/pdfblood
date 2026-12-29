@@ -246,6 +246,24 @@ def bookmark_of(v):
     return m
 
 
+def wave(a, b):
+    out, x, up = f"{a:.3f} 697 m\n", a, 1
+    while x < b:
+        out += f"{x + 1:.3f} {697 + up} {x + 2:.3f} {697 + up} {min(x + 3, b):.3f} 697 c\n"
+        x, up = x + 3, -up
+    return out + "S\n"
+
+
+def rounded(a, b, c, d, r):
+    return f"{a + r:.3f} {b} m {c - r:.3f} {b} l {c:.3f} {b} {c:.3f} {b} {c:.3f} {b + r} c {c:.3f} {d - r} l {c:.3f} {d} {c:.3f} {d} {c - r:.3f} {d} c {a + r:.3f} {d} l {a:.3f} {d} {a:.3f} {d} {a:.3f} {d - r} c {a:.3f} {b + r} l {a:.3f} {b} {a:.3f} {b} {a + r:.3f} {b} c h"
+
+
+def centred_field(v):
+    m = page_doc(put(72, 700, "Name"), more="/Annots[{f}]", catalog="/AcroForm<</Fields[{f}]/DA(/H 12 Tf 0 g)/DR<</Font<</H {helv}>>>>>>")
+    m.add("f", f"<</Type/Annot/Subtype/Widget/FT/Tx/T(client)/V({shown(v)})/Q 1/DA(/H 12 Tf 0 g)/F 4/P {{page}}/Rect[120 692 320 714]/AP<</N {{ap}}>>>>")
+    return m.add("ap", "<</Type/XObject/Subtype/Form/BBox[0 0 200 22]/Resources<</Font<</H {helv}>>>>>>", f"/Tx BMC q BT /H 12 Tf 0 g {100 - helvetica(v, 12) / 2:.3f} 7 Td ({shown(v)}) Tj ET Q EMC".encode())
+
+
 LAYOUTS = {
     "a line": lambda v: put(72, 700, f"Dear {v}, thank you for coming"), "in the middle": lambda v: put(306 - helvetica(f"In re {v}", 14) / 2, 700, f"In re {v}", 14),
     "at the right edge": lambda v: put(540 - helvetica(v, 12), 700, v) + put(540 - helvetica("Dayton, Ohio", 12), 684, "Dayton, Ohio") + put(540 - helvetica("Page 3 of 7", 12), 668, "Page 3 of 7"), "word by word": words_apart, "justified by word spacing": justified,
@@ -263,6 +281,18 @@ LAYOUTS = {
     "two lines, justified": lambda v: two_lines(v),
     "fitted by Tz": lambda v: (lambda t: f"BT /H 12 Tf {38000 / helvetica(t, 12):.4f} Tz 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 72 660 Td (12) Tj ET\n")(f"The patient {v} was admitted on Monday night to the ward"),
     "Tw left over": lambda v: (lambda t: f"BT {(460 - helvetica(t, 12)) / 9:.4f} Tw /H 12 Tf 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 300 30 Td (12) Tj ET\n")(f"The patient {v} was admitted on Monday night"),
+    "Tw left over for a line with blanks": lambda v: (lambda t: f"BT {(460 - helvetica(t, 12)) / 9:.4f} Tw /H 12 Tf 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 72 686 Td (in the morning of that day) Tj ET\n")(f"The patient {v} was admitted on Monday night"),
+    "Tc left over": lambda v: (lambda t: f"BT {(460 - helvetica(t, 12)) / len(t):.4f} Tc /H 12 Tf 72 700 Td ({shown(t)}) Tj ET BT /H 12 Tf 72 686 Td (in the morning) Tj ET\n")(f"The patient {v} was admitted on Monday night"),
+    "a tag in the middle": lambda v: f".9 g {306 - helvetica(v, 12) / 2 - 6:.3f} 694 {helvetica(v, 12) + 12:.3f} 20 re f 0 g\n" + put(306 - helvetica(v, 12) / 2, 700, v),
+    "in the middle of a box": lambda v: "72 690 160 24 re S\n" + put(152 - helvetica(v, 12) / 2, 700, v),
+    "a narrow box": lambda v: "72 690 150 24 re S\n" + put(76, 700, v) + "222 690 80 24 re S\n" + put(226, 700, "Dayton"),
+    "a field with its text in the middle": lambda v: centred_field(v),
+    "a dotted line under it": lambda v: put(72, 700, f"Seen {v} today") + "q .6 w [1 1] 0 d " + f"{72 + helvetica('Seen ', 12):.3f} 698 m {72 + helvetica(f'Seen {v}', 12):.3f} 698 l S Q\n",
+    "a wave under it": lambda v: put(72, 700, f"Seen {v} today") + wave(72 + helvetica("Seen ", 12), 72 + helvetica(f"Seen {v}", 12)),
+    "a line through it": lambda v: put(72, 700, f"Seen {v} today") + f"{72 + helvetica('Seen ', 12):.3f} 703.5 {helvetica(v, 12):.3f} .7 re f\n",
+    "a round tag": lambda v: ".9 g " + rounded(68, 694, 80 + helvetica(v, 12), 714, 6) + " f 0 g\n" + put(72, 700, v),
+    "two marks of one line": lambda v: put(72, 700, f"Name: {v}") + put(72, 684, f"I, {v}, have read all of this."),
+    "a label in small capitals": lambda v: "BT /H 12 Tf 72 700 Td " + "".join(f"/H {12 if c.isupper() else 9} Tf ({shown(c.upper())}) Tj " for c in f"Seen {v} today") + "ET\n",
     "a picture behind it": lambda v: put(72, 700, f"Seen {v}") + f"q 9 0 0 9 {72 + helvetica(f'Seen {v} ', 12):.3f} 700 cm /Im Do Q\n" + put(72 + helvetica(f"Seen {v} ", 12) + 12, 700, "ok"),
     "a short line behind it": lambda v: put(72, 700, f"Seen {v}") + f"{72 + helvetica(f'Seen {v}', 12) + 4:.3f} 702 m {72 + helvetica(f'Seen {v}', 12) + 16:.3f} 702 l S\n",
     "a clipping box": lambda v: f"q 70 690 {helvetica(f'Seen {v} today', 12) + 4:.3f} 24 re W n\n" + put(72, 700, f"Seen {v} today") + "Q\n",
@@ -303,10 +333,13 @@ def bits(kind, layout, n, pool, *args):
         for end in (".pdf", ".out.pdf"):
             (made.WORK / f"{name}{end}").unlink(missing_ok=True)
         return digest, b"enough to guess" in r.stderr
-    classes, said = {}, True
+    classes, told_of = {}, {}
     for d, told in pool.map(one, enumerate(people(kind, n))):
         classes[d] = classes.get(d, 0) + 1
-        said = said and told
+        told_of[d] = told_of.get(d, True) and told
+    # each file that differs from what most of them become has to say so
+    most = max(classes, key=classes.get)
+    said = all(told for d, told in told_of.items() if d != most)
     return math.log2(n) - sum(c / n * math.log2(c) for c in classes.values()), said
 
 
@@ -315,6 +348,7 @@ def main():
     p.add_argument("--people", type=int, default=60)
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--only", default="")
+    p.add_argument("--layout", default="", help="only the layouts with these words in their names")
     o = p.parse_args()
     folder = pathlib.Path(tempfile.mkdtemp(prefix="pdfblood-attacks-"))
     made.WORK = folder
@@ -324,11 +358,11 @@ def main():
     if not o.only or o.only == "bits":
         print(f"bits told of one of {o.people} (all of them would be {math.log2(o.people):.2f}):")
         with concurrent.futures.ThreadPoolExecutor(o.jobs) as pool:
-            for layout in LAYOUTS:
+            for layout in (x for x in LAYOUTS if o.layout in x):
                 line = []
                 for kind in ("names", "numbers", "dates"):
                     b, said = bits(kind, layout, o.people, pool)
-                    line.append(f"{kind} {b:.2f}{' said' if said else ''}")
+                    line.append(f"{kind} {b:.2f}{' said' if said and b > 0 else ''}")
                     if b > 0 and not said:
                         problems.append(f"bits {layout} {kind}")
                 print(f"  {layout:32} {'   '.join(line)}")
