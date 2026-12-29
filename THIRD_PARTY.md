@@ -288,6 +288,18 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## United States Census Bureau: frequent first names and surnames of the 1990 census
+
+```text
+Frequently occurring first names and surnames of the 1990 census, from
+https://www2.census.gov/topics/genealogy/1990surnames/ (dist.female.first, dist.male.first,
+dist.all.last), cut to the most frequent and without their figures. Written by
+scripts/gen_name_data.py.
+
+A work of the federal government of the United States, not subject to copyright there
+(17 U.S.C. 105).
+```
+
 ## Blood standard library
 
 ```text

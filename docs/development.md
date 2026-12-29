@@ -55,13 +55,17 @@ check fails until the README says what the program prints.
 ## Personal data
 
 `src/pii.blood` names the files of the search for personal data and what each does. New labels go into `src/pii_labels.blood`, words that are no names into
-`src/pii_words.blood`. No real person's data goes into tests or messages: every name and number is made up.
+`src/pii_words.blood`; the first names and surnames of `src/data/person_names.blood` are written by `scripts/gen_name_data.py` from files of the US census. No real person's data goes into tests or messages: every name and number is made up.
 
 ```sh
 python3 tools/pii_test.py                            # files built for each case, with exact places
 python3 tools/pii_make.py --documents 200 --show 20  # made documents: how much is found, type by type, and what is missed; --seed N for others
 python3 tools/pii_fuzz.py --cases 3000               # labels, numbers and signs put together by chance
+blood build pdfblood.piidump.main -o build/pii_dump && build/pii_dump FILE 1   # how page 1 is parted into cells: look here first when a value under a head is missed
 ```
+
+A page is searched twice: by its lines, and by its cells (`src/pii_text.blood`). Most of what is missed in tables is missed because two cells were taken for one, or one for two. A new rule has to hold for papers in
+general: count also what it adds in public documents, where next to nothing should be found.
 
 ## HTML and CSS
 
