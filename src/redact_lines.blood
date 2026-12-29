@@ -1422,10 +1422,20 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
                     floor = std.f64.max(floor, origin_of(page.chars[i], trace[i]) + advance_of(page.chars[i]))
                 }
             }
+            let known = plan.measured
+            plan.measured = false
             plan.measured = plan.measured || next < 1000000.0 && tells_by_column(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r, next)
             plan.running = plan.running || cells.len() == 1 && is_running(edges, r)
             plan.measured = plan.measured || tells_below(page, trace, lines.members.view_of()[cells[n]..end], gone, edges, r)
             plan.set_anew(page, trace, lines.members.view_of()[cells[n]..end], gone, labels, edges, r, leads && n == 0, floor, next, look)
+            if plan.measured {
+                if box_that_tells(page, lines.members.view_of()[cells[n]..end], gone) is .Some(b) {
+                    plan.measured_at.push(b)
+                } else {
+                    plan.measured = false
+                }
+            }
+            plan.measured = plan.measured || known
         }
         // parts that stay were stretched by what the text left of the line
         for k in from..to {
@@ -1436,6 +1446,26 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
             }
         }
     }
+}
+
+/// The box around a part of a line in which words go. All numbers of a kind are as wide as each other, so the width of one tells nothing.
+@inline(never)
+priv fn box_that_tells(page: PageContent, list: [u32], gone: Vec<u32>) -> Option<Box4> {
+    let out: Option<Box4> = .None
+    let letters: u64 = 0
+    for k in list {
+        let i = k.to_u64()
+        let text = char_text(page, i)
+        if is_blank(text) {
+            continue
+        }
+        if gone[i] != 0 && !(text.len() == 1 && (is_digit(text[0]) || !is_letter_or_digit(text[0]))) {
+            letters += 1
+        }
+        let b = letter_box(page.chars[i])
+        out = .Some(if out is .Some(o) { union_of(o, b) } else { b })
+    }
+    if letters >= 2 { out } else { .None }
 }
 
 /// Whether a text that goes was the longest of its column and the next one begins right behind it: then that column can stand where it does because of the text.

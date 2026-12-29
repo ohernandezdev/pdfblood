@@ -12,11 +12,14 @@ priv struct RedactOutcome {
     err: std.bytes.Bytes
     status: u8 = 0
     notes: Vec<str> = []
+    /// What is said of the new file: kind, code and text, in the order in which it was found.
+    told: Vec<(str, str, str)> = []
 }
 
 pub fn Plan.run_redact(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let r = RedactOutcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
     let done = try p.redact_file(o, password, mut r)
+    r.settle()
     match done {
         .Ok(_) => {
             write_errors(r.err.view_of())
@@ -390,6 +393,10 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         maker.go_through(mut doc, mut store, tree, removal, mut outcomes)
     }
     maker.check_work(doc)
+    let empty: u64 = 0
+    for k in 0..std.num.min(maker.spots_met.len(), removal.spots.len()) {
+        empty += if removal.spots[k].given && !maker.spots_met[k] { 1 } else { 0 }
+    }
     let hidden = maker.covers.clone()
     if what.under_boxes && maker.problem is .None && hidden.len() > 0 {
         // what is opaque and where it lies is known when the pages were read: once more, without what is under it
@@ -493,7 +500,8 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
             in_places[i] = true
         }
     }
-    r.tell_redaction(maker, proof, numbers, spread, in_places, marks, what)
+    r.tell_redaction(maker, proof, numbers, spread, in_places, marks, empty, what)
+    r.settle()
     if what.dry_run {
         r.redaction(o, count, marks, 0, outcomes, kinds, maker.covers, maker.on_paper)
         return
@@ -635,8 +643,21 @@ priv fn RedactOutcome.tell_list(mut r: RedactOutcome, m: Redactor, listed: Vec<L
 
 @inline(never)
 priv fn RedactOutcome.tell(mut r: RedactOutcome, kind: str, code: str, text: str) {
-    message_line(mut r.err, nobody(), kind, code, text)
-    r.notes.push(text.clone())
+    r.told.push((kind.clone(), code.clone(), text.clone()))
+}
+
+/// Writes what was told, with that first for which a person has to do something: errors, then warnings, then notes.
+@inline(never)
+priv fn RedactOutcome.settle(mut r: RedactOutcome) {
+    for kind in ["error", "warning", "note"] {
+        for one in r.told {
+            if one.0 == kind {
+                message_line(mut r.err, nobody(), one.0, one.1, one.2)
+                r.notes.push(one.2.clone())
+            }
+        }
+    }
+    r.told.clear()
 }
 
 /// `1 thing` or `7 things`.
@@ -651,6 +672,44 @@ priv fn RedactOutcome.tell_count(mut r: RedactOutcome, kind: str, code: str, n: 
     let text = counted(n, one, many)
     text.push(after)
     r.tell(kind, code, text)
+}
+
+/// What the new file says of the width of what is gone: a warning for places where that is exact and a person can do something about it, and one note for
+/// all else.
+@inline(never)
+priv fn RedactOutcome.tell_widths(mut r: RedactOutcome, m: Redactor) {
+    if m.measured_at.len() > 0 {
+        let places: str = ""
+        for k in 0..std.num.min(m.measured_at.len(), 3) {
+            let a = m.measured_at[k]
+            places.push(if k > 0 { " --area " } else { "" })
+            places.push("${a.page + 1}:${std.f64.floor(a.box.x0).to_i64()},${std.f64.floor(a.box.y0).to_i64()},${std.f64.ceil(a.box.x1).to_i64()},${std.f64.ceil(a.box.y1).to_i64()}")
+        }
+        places.push(if m.measured_at.len() > 3 { " and ${m.measured_at.len() - 3} more on ${page_words(m.measured_on.view_of())}" } else { "" })
+        r.tell("warning", "", "something beside a removed text kept its place and tells how wide that text was, at times enough to guess it; --area takes that out too, as in --area ${places}")
+    }
+    let parts: str = ""
+    if m.running_on.len() > 0 {
+        parts = "the lines of running text on ${page_words(m.running_on.view_of())} still end where they did"
+    }
+    if m.kept_places > 0 {
+        parts.push(if parts.len() > 0 { ", and " } else { "" })
+        parts.push(counted(m.kept_places, "mark on a scan, a drawing or slanted text is", "marks on scans, drawings and slanted text are"))
+        parts.push(" as wide as what stood there")
+    }
+    let others: Vec<u64> = []
+    for p in m.measured_on {
+        if !(for a in m.measured_at { if a.page + 1 == p { break true } } else { false }) {
+            others.push(p)
+        }
+    }
+    if others.len() > 0 {
+        parts.push(if parts.len() > 0 { ", and " } else { "" })
+        parts.push("on ${page_words(others.view_of())} spaces or sizes show that something was fitted into a line")
+    }
+    if parts.len() > 0 {
+        r.tell("note", "", "$parts: that tells roughly how long the removed texts were, and more with each place where one stood")
+    }
 }
 
 /// Why nothing was written: what still stands where, by its kind or its number and never by what it says, and what a person can do.
@@ -870,7 +929,7 @@ priv fn places_text(list: Vec<Cover>, counts: bool) -> str {
 
 /// Says what a person has to know of the new file: what is not in it, and what nobody but a person can check.
 @inline(never)
-priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, in_places: Vec<bool>, marks: u64, what: RedactOptions) {
+priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: ProofResult, numbers: Vec<u64>, spread: Vec<bool>, in_places: Vec<bool>, marks: u64, empty: u64, what: RedactOptions) {
     let left = m.left
     let missing: Vec<u64> = []
     let placed: Vec<u64> = []
@@ -901,8 +960,8 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
     if m.cut_on.len() > 0 {
         r.tell("warning", "", "the beginning of a removed text stands cut off, as in a cell that is too narrow, on ${page_words(m.cut_on.view_of())}: give what is left of it as a text too if it has to go")
     }
-    if m.empty_finds > 0 {
-        r.tell_count("warning", "", m.empty_finds, "place of the finds has", "places of the finds have", " no letter on its page, so nothing was removed there")
+    if empty > 0 {
+        r.tell_count("warning", "", empty, "place of the finds has", "places of the finds have", " no letter on its page, so nothing was removed there")
     }
     if m.nameless + m.doubted > 0 {
         r.status = 6
@@ -1005,14 +1064,8 @@ priv fn RedactOutcome.tell_redaction(mut r: RedactOutcome, m: Redactor, proof: P
         }
         r.tell("note", "", "left out, as it could hold anything: $list")
     }
-    if m.kept_places > 0 && !what.fixed {
-        r.tell_count("note", "", m.kept_places, "mark on a scan, a drawing or slanted text is", "marks on scans, drawings and slanted text are", " as wide as what stood there, which can be enough to guess it")
-    }
-    if m.measured_on.len() > 0 && !what.fixed {
-        r.tell("warning", "", "beside a removed text something kept its place or its size on ${page_words(m.measured_on.view_of())}: it tells how wide the text was, which can be enough to guess it")
-    }
-    if m.running_on.len() > 0 && !what.fixed {
-        r.tell("note", "", "in running text on ${page_words(m.running_on.view_of())} the lines still end where they did: that tells roughly how long the removed texts were, which rules out some of a list of names")
+    if !what.fixed {
+        r.tell_widths(m)
     }
     if what.fixed && marks > 0 {
         r.tell("note", "", "with --keep-places the gaps tell how wide the removed texts were, which can be enough to guess them")

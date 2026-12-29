@@ -599,7 +599,7 @@ def test_slanted():
     r = redact("slanted", "slanted.pdf", "slanted.out.pdf", "--text", A[0])
     data = bytes_of("slanted.out.pdf")
     check("slanted", b"jane" not in data and b"roe" not in data and b"dear" in data, data[:600])
-    check("slanted: the mark tells nothing", b"enough to guess" not in r.stderr, r.stderr)
+    check("slanted: the mark tells nothing", b"enough to guess" not in r.stderr and b"roughly how long" not in r.stderr, r.stderr)
 
 
 def test_page_end():
@@ -661,7 +661,7 @@ def test_settings_left():
     # a box that the text nearly fills can be drawn around it, or be there for any text
     page_doc(f"100 690 200 24 re S BT /H 12 Tf {200 - helvetica(B[0], 12) / 2:.3f} 700 Td ({B[0]}) Tj ET").write("full.pdf")
     r = redact("settings left", "full.pdf", "full.out.pdf", "--text", B[0])
-    check("settings left: a box that is nearly full", b"enough to guess" in r.stderr, r.stderr)
+    check("settings left: a box that is nearly full", b"enough to guess" in r.stderr and b"--area 1:" in r.stderr, r.stderr)
     # a spacing that somebody chose stays
     page_doc("BT 1.5 Tw /H 12 Tf 72 700 Td (Dear Jane Roe there) Tj 0 -14 Td (in the morning) Tj ET").write("chosen.pdf")
     redact("settings left", "chosen.pdf", "chosen.out.pdf", "--text", A[0])
@@ -1027,7 +1027,7 @@ def test_drawn_letters():
             check(f"drawn letters: {case} {args}", not set(left) & set(name) and b"jane" not in data, (left, r.stderr))
             if "clip" not in case:
                 check(f"drawn letters: {case} {args}, the others", len(left) >= len(letters) - len(name) - 1, (left, r.stderr))
-            check(f"drawn letters: {case} {args}, said", b"enough to guess" in r.stderr, r.stderr)
+            check(f"drawn letters: {case} {args}, said", b"roughly how long" in r.stderr or b"enough to guess" in r.stderr, r.stderr)
     # letters of a font that says something else, under the text that was recognised
     page_doc(f"BT /X 14 Tf 72 700 Td (Patient {A[0]} seen) Tj ET " + unseen.replace(" today", ""), fonts="/X {x}").add("x", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode {map}>>").add("map", "<<>>", to_unicode([(ord(c), chr(97 + (ord(c) * 7) % 26)) for c in set(line) if c != " "], 2)).write("drawn.pdf")
     r = redact("drawn letters: a font that says something else", "drawn.pdf", "drawn.out.pdf", "--text", A[0], status=6)
@@ -1624,12 +1624,20 @@ def samples_of(v):
     return bytes(out)
 
 
+def test_order_of_messages():
+    """What asks for a deed stands first; the width of a number says nothing, and that of a name is told with the place and what to do."""
+    page_doc(lines_of([(72, 700, "Name"), (72, 685, "Quillon Vexmoor"), (170, 685, "Ward 7"), (72, 640, "SSN"), (72, 625, "536-22-8147"), (140, 625, "Ward 9"), (72, 500, "Dr. Vexmoor saw Quillon.")])).write("order.pdf")
+    r = redact("order of messages", "order.pdf", "order.out.pdf", "--text", "Quillon Vexmoor", status=6)
+    kinds = [l.split(b": ", 1)[1].split(b"[")[0].split(b":")[0] for l in r.stderr.splitlines() if l.startswith(b"pdfblood: ")]
+    check("order of messages", kinds == sorted(kinds, key=[b"error", b"warning", b"note"].index) and kinds[:2] == [b"error", b"warning"], r.stderr)
+
+
 def test_running_text():
     """That lines of a paragraph still end where they did is said; in a list it is not."""
     words = "was seen on Monday by the doctor on duty who wrote a long letter about it"
     page_doc(f"BT /H 12 Tf 72 700 Td (The patient Jane Roe {words}) Tj 0 -14 Td (and all that came before it {words}) Tj 0 -14 Td (to the town.) Tj ET").write("run.pdf")
     r = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
-    check("running text: said", b"in running text on page 1" in r.stderr, r.stderr)
+    check("running text: said", b"running text on page 1" in r.stderr, r.stderr)
     page_doc("BT /H 12 Tf 72 700 Td (Jane Roe) Tj 0 -14 Td (Ann Hollow) Tj 0 -14 Td (Carl Other) Tj ET").write("run.pdf")
     r = redact("running text", "run.pdf", "run.out.pdf", "--text", A[0])
     page_doc("".join(f"BT /H 12 Tf {x} {700 - 14 * i} Td ({t}) Tj ET\n" for i, row in enumerate((("Name", "Born", "Town", "Seen"), ("Jane Roe", "04/07/1981", "Dayton", "05/11/2021"), ("Ann Hollow", "05/08/1980", "Tacoma", "05/12/2021"))) for x, t in zip((72, 200, 320, 440), row))).write("run.pdf")
