@@ -501,6 +501,30 @@ def group_archive():
     check("no object streams, metadata in the open", b"/ObjStm" not in d.bytes and claim in d.bytes and d.bytes.startswith(b"%PDF-1.4"), d.bytes[:20])
 
 
+def group_pages():
+    """A page that can be read in the source is in the new file as well, whatever damage has made of its object."""
+    def file(page):
+        body = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>", page, b"<</Length 34>>\nstream\nBT /F1 12 Tf 9 50 Td (one) Tj ET   \nendstream", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]/Contents 7 0 R/Resources<</Font<</F1 5 0 R>>>>>>", b"<</Length 31>>\nstream\nBT /F1 12 Tf 9 50 Td (two) Tj ET\nendstream"]
+        return b"%PDF-1.4\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (i, b) for i, b in enumerate(body, 1)) + b"%" + b"x" * 3000 + b"\ntrailer\n<</Size 8/Root 1 0 R>>\n"
+
+    word = {"PDFBLOOD_PASSWORD": "four words for this"}
+    rest = b"/Parent 2 0 R/MediaBox[0 0 99 99]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>"
+    # the data of a stream behind the dictionary of a page, with and without the word that says what it is
+    for name, page in (("whole", b"<</Type/Page%s>>" % rest), ("without a type", b"<<%s>>" % rest), ("with data", b"<</Type/Page%s/Length 5>>\nstream\nhello\nendstream" % rest), ("with data, without a type", b"<<%s/Length 5>>\nstream\nhello\nendstream" % rest)):
+        (WORK / "p.pdf").write_bytes(file(page))
+        before = run("text", "p.pdf")
+        r = run("compress", "p.pdf", "-o", "s.pdf", "--force")
+        after = run("text", "s.pdf")
+        check(f"a page {name}", r.returncode in (0, 6) and before.stdout == after.stdout == b"one\n\x0ctwo\n", (r, before.stdout, after))
+        d = Pdf((WORK / "s.pdf").read_bytes())
+        first = d[d.get(d.trailer["Root"], "Pages", "Kids")[0]]
+        check(f"a page {name}: a dictionary that says so", isinstance(first, dict) and not isinstance(first, Stream) and first["Type"] == "Page", first)
+        for command, source, env in (("encrypt", "p.pdf", word), ("decrypt", "e-encrypt.pdf", word), ("compress", "e-encrypt.pdf", word)):
+            r = run(command, source, "-o", f"e-{command}.pdf", "--force", **env)
+            check(f"a page {name}: {command}", r.returncode in (0, 6) and run("text", f"e-{command}.pdf", **env).stdout == before.stdout, r)
+
+
 def group_files():
     """Several files, and what cannot be done."""
     (WORK / "in").mkdir()

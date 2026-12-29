@@ -701,6 +701,9 @@ for the output, which is said.
 
 A file that is damaged already is written as far as it can be read, and what is damaged is said, with status 6, as `rotate` does: look at that before you throw the old file away.
 
+Before the file that `compress` made gets its name, it is opened again and each page that can be read in the old file is compared: what it draws, and how many of its fonts and pictures are there. If a page is not the same,
+the status is 4, the message names the page, and nothing is written; an older file under that name stays. This takes about a tenth of the time.
+
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
 that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
 complete. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:

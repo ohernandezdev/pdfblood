@@ -554,13 +554,14 @@ priv fn unfit(mut s: Source) -> Option<PdfError> {
     .Some(PdfError { code: .InvalidPdf, message: "the list of the file's pages is damaged, so nothing was written; copy the pages that are left into a new file first", step: .Some(Step.Try { command: "pdfblood pages FILE --keep 1-z -o copy.pdf" }) })
 }
 
-/// Pages and nodes above them that do not say what they are, by their number, with what they should say. A damaged file is read
+/// Pages and nodes above them that do not say what they are, or that damage has given the data of a stream, by their number, with what they
+/// should say. A damaged file is read
 /// with more patience than a sound one, and what is written is sound: there they have to have their names.
 pub fn Source.nameless(mut s: Source) -> Vec<(u32, str)> {
     let out: Vec<(u32, str)> = []
     for i in 0..s.tree.pages.len() {
         let page = s.tree.pages[i]
-        if page.num != 0 && !s.doc.objs.is_name(s.doc.get(page.dict, "Type"), "Page") {
+        if page.num != 0 && (!s.doc.objs.is_name(s.doc.get(page.dict, "Type"), "Page") || s.doc.objs.kind(page.dict) == .Stream) {
             out.push((page.num, "Page"))
         }
     }
@@ -721,6 +722,69 @@ priv fn Plan.write_whole(p: Plan, o: EditOptions, mut s: Source, place: Destinat
         message_line(mut r.err, job, "error", "damaged_file", if n == 1 { "1 object of the file could not be read and is missing" } else { "$n objects of the file could not be read and are missing" })
     }
     Renewed { bytes }
+}
+
+/// What a page needs to be seen, as one number: what its content says, and how many of its fonts and drawings are there. None when some of
+/// its content cannot be read.
+priv fn sign_of(mut doc: Document, page: PageRef) -> Option<u64> {
+    let contents = doc.get(page.dict, "Contents")
+    let n = if doc.objs.kind(contents) == .Array { doc.objs.array_len(contents) } else if doc.objs.is_null(contents) { 0 } else { 1 }
+    let sum = std.hash.Xxh64.new(0)
+    for k in 0..n {
+        let part = if doc.objs.kind(contents) == .Array { doc.item(contents, k) } else { contents }
+        if doc.objs.kind(part) != .Stream {
+            return .None
+        }
+        let decoded = doc.decode_stream(part, doc.limits.stream)
+        if decoded.status != 0 {
+            return .None
+        }
+        // where a stream says a wrong length, the end of the line behind its data can count as a part of it or not
+        let end = decoded.data.len()
+        while end > 0 && is_space(decoded.data[end - 1]) {
+            end -= 1
+        }
+        sum.update(decoded.data.view_of()[..end])
+        sum.update(b" ")
+    }
+    let there: u64 = 0
+    for kind in ["Font", "XObject"] {
+        let list = doc.get(page.resources, kind)
+        for i in 0..doc.objs.dict_len(list) {
+            let one = doc.resolve(doc.objs.dict_value(list, i))
+            there += if doc.objs.is_null(one) { 0 } else { 1 }
+        }
+    }
+    .Some(std.hash.xxh64(b"page", sum.finish() ^ there))
+}
+
+/// Whoever makes a file smaller or locks it throws the old one away. So each page that can be read in the document has to be in the new
+/// file, the same: the first one that is not, from 1.
+pub fn Source.lost_page(mut s: Source, move bytes: Vec<u8>, password: Option<Vec<u8>>) -> Option<u64> {
+    let made = Document.empty()
+    let opened = try open_document(move bytes, password, Rules.better(), mut made)
+    if opened is .Err(_) {
+        return .Some(1)
+    }
+    let tree = made.page_tree()
+    for i in 0..s.tree.pages.len() {
+        if i >= tree.pages.len() {
+            return .Some(i + 1)
+        }
+        let mark = s.doc.pass_by()
+        let scanned = s.doc.scanned
+        let page = s.tree.pages[i]
+        let sign = sign_of(mut s.doc, page)
+        s.doc.let_go(mark, scanned)
+        let own = made.pass_by()
+        let new = tree.pages[i]
+        let same = sign is .None || sign_of(mut made, new) == sign
+        made.let_go(own, made.scanned)
+        if !same {
+            return .Some(i + 1)
+        }
+    }
+    .None
 }
 
 /// Says that something was not whole in the file already. Who locks a file or makes it smaller often throws the old one away.
