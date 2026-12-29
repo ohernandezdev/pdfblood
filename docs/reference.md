@@ -742,11 +742,13 @@ line are two, and a number of six figures or more beside a name, or an address, 
 | `Jane Roe` | `Jane M. Roe`, `Roe, Jane Mary`, `Jane (Jay) Roe` | goes |
 | either | `Last name: Roe  First name: Jane`, on one line, on two, in cells beside or below each other, or in two fields of a form that are called so | both go |
 | `Roe, Jane M` | `Jane X. Roe`, `Roe, Jane Xenia` | stays, and is told: status 6 |
-| either | `J. Roe`, `Roe, J`, `Jane and Roe`, both words near each other in any other way | stays, and is told: status 6 |
+| either | `J. Roe`, `J. M. Roe`, `Roe, J`, and the whole name somewhere in the same paper | goes |
+| either | `J. Roe` or `Roe, J` alone, with the whole name nowhere in the paper | stays, and is told: status 6 |
+| either | `Jane and Roe`, both words near each other in any other way | stays, and is told: status 6 |
 | `Jane Roe` | `Adam Roe, Jane Lee` | two other people: stays, and is told: status 6 |
 | either | `jane.roe@example.org`, `Roe_Jane.pdf` | goes, but does not count as the name itself: when that is all that was found, a warning says so |
 
-A letter and a surname can be somebody else, so they are for a person to judge: give `J. Roe` as a text where it is the same one. Names that `--profile` or `--types` find are looked for in the same ways, and so are those of `--from`.
+A letter and a surname alone can be somebody else, so they are for a person to judge: give `J. Roe` as a text where it is the same one. Where the paper has the whole name as well, it is taken for the same person, also when two people of the list share the letter and the surname. Names that `--profile` or `--types` find are looked for in the same ways, and so are those of `--from`.
 
 **What was personal once is personal everywhere.** With `--profile` and `--types`, a value that was found in one place, such as a number behind its label, goes from every other place too, where nothing says what it is.
 How many places that were is said. Some values can be innocent elsewhere: a birth date that is also the date of a letter, or a surname that is also a word. These stay, and standard error says how many there are, on which pages, and that
@@ -824,7 +826,7 @@ So a warning that a width stands in the file can be trusted, and that there is n
 
 **Before you send it**
 
-- Give the surname a line of its own when letters say `Dear Ms. Roe`, and nicknames and `J. Roe` where they are the same person.
+- Give the surname a line of its own when letters say `Dear Ms. Roe`, and nicknames.
 - Redact all copies with the same list. Two copies of one paper from which different things went show together what each of them hides.
 - Redact last: rotate, merge, or drop pages first. Every part that is merged in later brings its own title, attachments and texts, a cover sheet too. After that only compress and encrypt. Do not make pictures small before (`--for screen`): in them a person sees less of what has to go.
 - Call the new file something that does not say the name. A warning comes when it does.

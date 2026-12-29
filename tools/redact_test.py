@@ -1121,6 +1121,51 @@ def test_exported_names():
         check(f"one person: {text}, text", "Smith" not in run("text", "two.out.pdf").stdout.decode(), run("text", "two.out.pdf").stdout)
 
 
+def test_first_letters():
+    """`Q. Vexmoor` goes where the whole name stands in the paper too, on whatever page; where it does not, the short form stays and is told."""
+    def pages(*texts):
+        m = Maker()
+        m.add("root", "<</Type/Catalog/Pages {tree}/Outlines {o}>>")
+        m.add("o", "<</First {o1}/Last {o1}/Count 1>>")
+        m.add("o1", f"<</Title(Report on {texts[-1][0]})/Parent {{o}}/Dest[{{p0}}/Fit]>>")
+        m.add("tree", f"<</Type/Pages/Count {len(texts)}/Kids[{' '.join('{p%d}' % i for i in range(len(texts)))}]>>")
+        m.add("helv", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
+        for i, lines in enumerate(texts):
+            m.add(f"p{i}", f"<</Type/Page/Parent {{tree}}/MediaBox[0 0 612 792]/Contents {{c{i}}}/Resources<</Font<</H {{helv}}>>>>>>")
+            m.add(f"c{i}", "<<>>", lines_of([(72, 700 - 60 * k, f"{t} (line {k})") for k, t in enumerate(lines)]).encode())
+        m.write("first.pdf")
+    short = ("Q. Vexmoor", "Q Vexmoor", "Q. A. Vexmoor", "Vexmoor, Q.", "Vexmoor, Q. A.", "Vexmoor Q", "VEXMOOR, Q")
+    others = ("Q. X. Vexmoor", "B. Q. Vexmoor", "Vexmoor, Q. X.")
+    for given in ("Vexmoor, Quillon Arno", "Quillon A. Vexmoor"):
+        for t in short + others:
+            goes = t in short
+            pages([f"Seen: {t}"], ["Seen: Quillon Vexmoor", "Nothing else"], [f"{t}"])
+            r = redact(f"first letters: {given}, {t}", "first.pdf", "first.out.pdf", "--text", given, status=0 if goes else 6)
+            left = run("text", "first.out.pdf").stdout.decode()
+            check(f"first letters: {given}, {t}, text", (t not in left) == goes and not (goes and re.search(r"\bA\.", left)) and "Nothing else" in left and left.count("(line") == 4, (left, r.stderr))
+            if goes:
+                hunt(f"first letters: {given}, {t}", "first.out.pdf", ("Vexmoor",))
+        pages(["Seen: Q. Vexmoor"], ["Mail quillon.vexmoor@example.org"], ["Nobody"])
+        r = redact(f"first letters: {given}, no whole name", "first.pdf", "first.out.pdf", "--text", given, status=6)
+        check(f"first letters: {given}, no whole name, text", "Q. Vexmoor" in run("text", "first.out.pdf").stdout.decode() and b"on page 1" in r.stderr, r.stderr)
+    # two people of the list with one letter and one surname; and what only looks like a short form
+    pages(["Quillon Vexmoor and Q. Vexmoor"], ["Nobody"])
+    (WORK / "first.txt").write_text("Vexmoor, Quillon\nVexmoor, Quentin\n")
+    redact("first letters: two people", "first.pdf", "first.out.pdf", "--text-file", "first.txt")
+    check("first letters: two people, text", "Vexmoor" not in run("text", "first.out.pdf").stdout.decode())
+    pages(["Patient name: Quillon Vexmoor", "Q. Vexmoor sat"], ["Nobody"])
+    redact("first letters: a profile", "first.pdf", "first.out.pdf", "--profile", "hipaa")
+    check("first letters: a profile, text", "Vexmoor" not in run("text", "first.out.pdf").stdout.decode(), run("text", "first.out.pdf").stdout)
+    pages(["By A. Vexmoor, Rosalind Talmoor and Anna Vexmoor"], ["Nobody"])
+    redact("first letters: two authors", "first.pdf", "first.out.pdf", "--text", "Anna Vexmoor")
+    left = run("text", "first.out.pdf").stdout.decode()
+    check("first letters: two authors, text", "Vexmoor" not in left and "Rosalind Talmoor" in left, left)
+    pages(["Anna Vexmoor came", "A. Vexmoor, Rosalind", "Vexmoor A4 paper"], ["Nobody"])
+    redact("first letters: others", "first.pdf", "first.out.pdf", "--text", "Anna Vexmoor", status=6)
+    left = run("text", "first.out.pdf").stdout.decode()
+    check("first letters: others, text", "A. Vexmoor, Rosalind" in left and "Vexmoor A4" in left, left)
+
+
 def test_names_in_forms():
     """The halves of a name with their labels between them, beside or above; and in two fields of a form. Both go; what cannot be told gives status 6."""
     papers = {
