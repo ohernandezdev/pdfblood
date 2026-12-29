@@ -1042,6 +1042,10 @@ def test_rows_of_names():
     page_doc(text).write("ages.pdf")
     redact("ages", "ages.pdf", "ages.out.pdf", "--text", "5458-0941-0696-4025")
     left = run("text", "ages.out.pdf").stdout.decode()
+    # a line that ends with a piece, and the next one goes on like the text by chance
+    page_doc(f"BT /H 12 Tf 72 700 Td (536-22-81) Tj ET BT /H 12 Tf 72 680 Td (47 beds) Tj ET BT /H 12 Tf 72 500 Td (536-22-8147) Tj ET").write("goes.pdf")
+    redact("goes on by chance", "goes.pdf", "goes.out.pdf", "--text", "536-22-8147")
+    check("goes on by chance", "536" not in run("text", "goes.out.pdf").stdout.decode(), run("text", "goes.out.pdf").stdout)
     check("ages", all(a in left for a in ("94", "106", "96", "33")) and "5458" not in left, left)
     for given in (A[0], ", ".join(reversed(A[0].split()))):
         redact("rows of names", "rows.pdf", "rows.out.pdf", "--text", given)
