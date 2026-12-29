@@ -806,7 +806,7 @@ def test_said():
     cases = {
         "letter by letter": start + "".join(span(c) for c in name) + "ET",
         "a ligature": start + "(Jo) Tj " + span("sefi") + "(na Roe) Tj ET",
-        "over several letters": start + "(By ) Tj " + span(name, "xyxyx") + "( here) Tj ET",
+        "over several letters": start + "(On ) Tj " + span(name, "xyxyx") + "( here) Tj ET",
         "among others": start + span(f"Seen by {name} today", "xyxyxyxyxyxyx") + "ET",
         "nested, outside": start + "/Span <</ActualText (Josefina)>> BDC " + span("q") + span("r", "y") + "EMC ( Roe) Tj ET",
         "nested, inside": start + "/Span <</ActualText (qqqq)>> BDC " + span("Josefina ") + span("Roe", "y") + "EMC ET",
