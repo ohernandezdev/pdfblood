@@ -229,13 +229,23 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
         wanted.loose = true
         same.loose = true
     }
-    let search = query.clone()
-    if !what.personal {
-        search.types = Vec.filled(PII_KINDS, false)
+    // what rules find and where the texts stand once more are two searches: a text that is a part of a number would take the place of the number
+    let searches: Vec<PiiQuery> = []
+    for personal in [true, false] {
+        if if personal { !what.personal } else { !what.everywhere } {
+            continue
+        }
+        let search = query.clone()
+        if personal {
+            search.texts = []
+        } else {
+            search.types = Vec.filled(PII_KINDS, false)
+        }
+        let least = search.least
+        search.least = SURE_LOW
+        search.kept = least
+        searches.push(search)
     }
-    let least = search.least
-    search.least = SURE_LOW
-    search.kept = least
     let notes: Vec<str> = []
     let finds: Vec<Finding> = []
     let kinds: Vec<u64> = Vec.filled(PII_KINDS, 0u64)
@@ -248,7 +258,8 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
     }
     // places of what goes that are left, as they may mean something else
     let doubtful: Vec<Finding> = []
-    if what.personal || what.everywhere {
+    for search in searches {
+        let rules = search.texts.len() == 0 && what.personal
         let every: Vec<u64> = []
         for i in 0..count {
             every.push(i)
@@ -266,7 +277,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 message_line(mut r.err, nobody(), "error", code_name(e.code), e.message)
             }
         }
-        if what.personal {
+        if rules {
             notes = look_notes(found)
         }
         for f in found.list {
@@ -278,7 +289,7 @@ priv fn Plan.redact_file(p: Plan, o: EditOptions, password: Option<Vec<u8>>, mut
                 }
                 continue
             }
-            if !what.personal && !f.repeats {
+            if !rules && !f.repeats {
                 // the texts themselves are found without this
                 continue
             }

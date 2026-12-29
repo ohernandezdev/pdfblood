@@ -1669,6 +1669,16 @@ def test_ways_of_asking():
         redact(f"ways: a scan, {args[0]}", "way-scan.pdf", "way.out.pdf", *args)
 
 
+def test_texts_beside_rules():
+    """A text that is a part of what a rule finds takes nothing away from it: both go, whatever is asked for together."""
+    page_doc(lines_of([(72, 700, "Patient name: Maren Kwasby"), (72, 680, "SSN: 536-22-8147"), (72, 640, "Maren Kwasby came on Monday with Nobody."), (72, 600, "Then Maren Kwasby went, 536 of them.")])).write("mix.pdf")
+    for args, gone in ((("--profile", "hipaa", "--text", "Maren"), ("Maren", "Kwasby", "22-8147")), (("--profile", "hipaa", "--text", "Kwasby"), ("Maren", "Kwasby", "22-8147")), (("--types", "name", "--text", "Maren"), ("Maren", "Kwasby")),
+                       (("--types", "ssn", "--text", "536"), ("536", "22-8147")), (("--types", "ssn", "--text", "8147", "--everywhere"), ("536-", "22-8147")), (("--profile", "hipaa", "--text", "Maren", "--everywhere"), ("Maren", "Kwasby", "22-8147"))):
+        r = redact(f"texts beside rules: {args}", "mix.pdf", "mix.out.pdf", *args)
+        left = run("text", "mix.out.pdf").stdout.decode()
+        check(f"texts beside rules: {args}, text", not any(g in left for g in gone) and "Nobody" in left, (left, r.stderr))
+
+
 def test_table():
     """A table with narrow gaps: a mark for each cell, and what stays stands where it stood, under its own head."""
     heads, places = ("Driver", "Born", "License", "State"), (40, 122, 178, 232)
