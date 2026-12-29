@@ -487,5 +487,36 @@ def accounts() -> None:
     write("A26-accounts", groups, bar, framed)
 
 
-for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts):
+def bills() -> None:
+    """Bills whose table begins with names on a coloured bar, under a rule as wide as the table, one a page."""
+    pages = []
+    for above in (
+        [(72, 668, "For: Nora Lind, 29 December 2026")],
+        [(72, 684, "Nora Lind"), (320, 684, "Bill 2026-017"), (72, 670, "12 Quay Street"), (320, 670, "29 December")],
+        # names over groups of columns, right above the bar, are part of the head
+        [(220, 645, "Stock"), (290, 645, "Net"), (370, 645, "Gross")],
+    ):
+        p = Page()
+        p.rule(72, 700, 440, 700)
+        p.shade(72, 620, 368, 22)
+        for x, y, t in above:
+            p.text(x, y, t)
+        rows(p, (76, 220, 290, 370), 628, 24, [("Item", "Number", "Price", "Amount"), ("Oak shelf", "2", "129.50", "259.00"), ("Brackets", "4", "12.00", "48.00"), ("Total", "", "", "307.00")])
+        for y in (620, 596, 572, 548):
+            p.rule(72, y, 440, y)
+        pages.append(p)
+    # a bar that leaves the labels out, its cells painted twice: the line above it is the first of the head
+    part = Page()
+    for y in (700, 620, 596, 572, 548):
+        part.rule(72, y, 440, y)
+    for x, w in ((210, 76), (286, 80), (366, 74)):
+        part.shade(x, 620, w, 22)
+        part.shade(x, 620, w, 22)
+    rows(part, (76, 220, 370), 684, 0, [("Question", "Included", "Left out")])
+    rows(part, (220, 290, 370), 628, 0, [("People", "Place", "Study")])
+    rows(part, (76, 220, 290, 370), 604, 24, [("Is it safe", "adults", "clinic", "trial"), ("Is it used", "all", "home", "survey"), ("Does it last", "all", "clinic", "cohort")])
+    write("A27-bills", *pages, part)
+
+
+for case in (statement, headings, invoice, lists, prose, group_rules, turned, two_pages, separate, one_column, boxed_headings, pairs, parts, tariff, repeated, order_form, side_bar, framed_list, plain, no_tables, accounts, bills):
     case()

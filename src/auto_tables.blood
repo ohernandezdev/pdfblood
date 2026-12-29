@@ -4202,6 +4202,63 @@ priv fn plotted(page: PageContent, box: Box4) -> bool {
     false
 }
 
+/// Lets a table begin where the coloured bar behind the names of its columns does. A rule further up, as wide as the table, is that of
+/// a title, and what stands between them (a name, an address, a date) is no part of the head. Names over groups of columns, which stand
+/// right above the bar and not at the left, stay.
+priv fn begin_at_ground(page: PageContent, area: Region, mut members: Vec<Member>) {
+    if members.len() < 2 {
+        return
+    }
+    let box = box_of(members.view_of())
+    let k: u64 = 0
+    for i in 1..members.len() {
+        if members[i].top < members[k].top {
+            k = i
+        }
+    }
+    let m = members[k]
+    let wide = m.x1 - m.x0
+    if wide < 0.95 * (box.x1 - box.x0) {
+        return
+    }
+    let lines = cell_lines(area, m)
+    for i in 1..lines.len() {
+        let above = area.segs[lines[i - 1].0]
+        let names = area.segs[lines[i].0]
+        if lines[i].2 < 2 {
+            continue
+        }
+        let ground: f64 = 0.0
+        // cells may be painted twice: how far the bar reaches counts too
+        let (left, right) = (m.x1, m.x0)
+        let top = names.top
+        // what the line before stands on
+        let before: f64 = 0.0
+        for s in page.shapes {
+            if s.paint & PAINT_FILL == 0 || s.paint & (PAINT_FILL_WHITE | PAINT_FILL_CLEAR) != 0 || s.bottom - s.top < 5.0 || s.x1 - s.x0 < 5.0 || s.x0 < m.x0 - 5.0 || s.x1 > m.x1 + 5.0 {
+                continue
+            }
+            if s.top < above.top + 2.0 && s.bottom > above.bottom - 2.0 {
+                before += s.x1 - s.x0
+            } else if s.top > above.bottom - 2.0 && s.top < names.top + 2.0 && s.bottom > names.bottom - 2.0 {
+                ground += s.x1 - s.x0
+                left = std.f64.min(left, s.x0)
+                right = std.f64.max(right, s.x1)
+                top = std.f64.min(top, s.top)
+            }
+        }
+        if ground < 0.9 * wide || left > m.x0 + 5.0 || right < m.x1 - 5.0 || before > 0.1 * wide {
+            continue
+        }
+        // a line of space, or one text from the left edge on
+        let height = above.bottom - above.top
+        if top - above.bottom >= height || lines[i - 1].2 == 1 && above.x0 < m.x0 + height {
+            members[k].top = top
+        }
+        return
+    }
+}
+
 /// Cuts the first cell from side to side where a coloured bar behind its first lines ends: headings with no rule under them.
 priv fn cut_at_shading(page: PageContent, area: Region, mut members: Vec<Member>) {
     if members.len() < 3 {
@@ -6612,6 +6669,7 @@ priv fn ruled_tables(page: PageContent, words: WordList, leaders: Vec<bool>, edg
     for part in split_at_titles(ink, whole, edges.vertical, members, grouped.1) {
         let trimmed = drop_captions(ink, whole, edges.vertical, part.view_of())
         extend_rows(ink, whole, prose, boxes, mut trimmed)
+        begin_at_ground(page, whole, mut trimmed)
         cut_at_shading(page, whole, mut trimmed)
         let looks = no_looks()
         fill_corners(whole, edges.vertical, mut trimmed)
