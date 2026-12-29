@@ -430,6 +430,63 @@ def test_twins():
                 check(f"twins of {name} {look}", False, str(differs[:6])[:700])
 
 
+def test_beside():
+    """What stands beside a name in a line, with names of eight widths: the new files are the same, or the width is said."""
+    wide = lambda t, size=12: sum({**dict.fromkeys("ijl", 222), **dict.fromkeys(" ft.,", 278), "r": 333, **dict.fromkeys("cksvxyzJ", 500), **dict.fromkeys("mM", 833), "w": 722, "W": 944, **dict.fromkeys("ABEKPSVXY", 667), **dict.fromkeys("CDHNRU", 722), **dict.fromkeys("GOQ", 778), **dict.fromkeys("FTZ", 611), "I": 278, "L": 556}.get(c, 556) for c in t) * size / 1000
+    front, behind = "Patient ", " was seen by the clinic."
+    show = lambda x, t, y=700: f"BT /H 12 Tf 1 0 0 1 {x:.2f} {y} Tm ({t}) Tj ET "
+    note = lambda kind, x, w: f"/Annots[<</Type/Annot/Subtype/{kind}/Rect[{x:.2f} 700 {x + w:.2f} 714]>>]"
+    def line(name, kind):
+        x0 = 306 - wide(front + name + behind) / 2 if "centred" in kind else 72
+        a = x0 + wide(front)
+        b = a + wide(name)
+        end = b + wide(behind)
+        text, more = show(x0, front) + show(a, name) + show(b, behind), ""
+        if kind == "a blank by itself":
+            text += show(end, " ")
+        elif kind == "a field":
+            more = note("Widget/FT/Tx/T(f)", end + 3, 60)
+        elif kind == "a long field":
+            more = note("Widget/FT/Tx/T(f)", end + 3, 160)
+        elif kind == "a note":
+            more = note("Text", end, 16)
+        elif kind == "a clip":
+            text = show(x0, front) + show(a, name) + f"q {b:.2f} 697 {end - b:.2f} 15 re W n {show(b, behind)}Q "
+        elif "a frame" in kind:
+            text += f".5 w {a - 1:.2f} 697 {b - a + 2:.2f} 16 re S "
+            more = note("Widget/FT/Tx/T(f)", end + 3, 60) if "field" in kind else ""
+        elif kind == "dots":
+            n = int((500 - end) / 3.336)
+            text += show(500 - n * 3.336, "." * n) + show(505, "7")
+        elif kind == "a shade of its own origin":
+            text = show(x0, front) + show(a, name) + f"q 1 0 0 1 {b:.2f} 700 cm .9 g 0 -3 {end - b:.2f} 15 re f Q 0 g " + show(b, behind)
+        elif kind == "a mirrored shade":
+            text = show(x0, front) + show(a, name) + f"q 1 0 0 -1 {b:.2f} 710 cm .9 g 0 0 {end - b:.2f} 13 re f Q 0 g " + show(b, behind)
+        elif "rule under all" in kind:
+            text += f".5 w 72 696 m {end + 2 * ('longer' in kind):.2f} 696 l S "
+        elif kind == "stretched blanks":
+            gap = (468 - wide(front + name + behind)) / (front + name + behind).count(" ")
+            text = f"BT /H 12 Tf {gap:.4f} Tw 72 700 Td ({front}{name}{behind}) Tj ET 0 Tw " + show(72, "The clinic wrote to the family and asked for the forms that were missing, and", 714)
+        elif kind == "cells as wide as it":
+            text = show(72, name) + show(78 + wide(name), "Monday") + f".5 w 69 696 {wide(name) + 6:.2f} 18 re S {75 + wide(name):.2f} 696 60 18 re S "
+        elif kind == "at the right margin":
+            text = show(540 - wide(name), name)
+        elif kind == "on its side":
+            text = "q 0 1 -1 0 700 0 cm " + text + f"{end + 2:.2f} 700 8 8 re f Q "
+        return page_doc(text + show(72, "Clinic record of the year, page one", 760) + show(72, "Closed in March.", 600), more=more)
+    names = ("Ann Lee", "Jane Roe", "Mamie Wommack", "Quincy Fox", "Bill Till", "Gwendolyn Maxwell", "Oscar Zelaya", "Jim Ivy")
+    # (what stands there, whether it has to go along so that nothing is to be said)
+    for kind, clean in (("nothing", 1), ("a blank by itself", 1), ("a field", 1), ("a long field", 1), ("a note", 1), ("a clip", 1), ("a frame", 1), ("a frame, centred", 1), ("a frame and a field", 1), ("dots", 1), ("a shade of its own origin", 1), ("a mirrored shade", 1),
+                        ("a rule under all, centred", 0), ("a longer rule under all, centred", 0), ("stretched blanks", 0), ("cells as wide as it", 0), ("at the right margin", 1), ("on its side", 0)):
+        made, said = set(), []
+        for name in names:
+            line(name, kind).write("beside.pdf")
+            r = redact(f"beside: {kind}", "beside.pdf", "beside.out.pdf", "--text", name)
+            made.add((WORK / "beside.out.pdf").read_bytes())
+            said.append(b"tells how wide" in r.stderr or b"lines still end" in r.stderr)
+        check(f"beside: {kind}", len(made) == 1 or not clean and all(said), (len(made), said))
+
+
 def test_older():
     """What an update left behind, and what stands between the objects."""
     m = page_doc(f"BT /H 12 Tf 72 700 Td (Now clean) Tj ET")
@@ -1051,6 +1108,11 @@ def test_other_ways_to_write():
             check(f"other ways: {a} {b}", b not in left and "患者" in left and "来院" in left, (left, err))
     left, err = page("MUELLER<<JOHANN<PETER<<<<<\nJohann Mueller went", "Johann Müller")
     check("other ways: a passport", "MUELLER" not in left and "Johann Mueller went" in left and b"another spelling" in err and b"page 1" in err, (left, err))
+    for given, text in (("やまだ", "ヤマダ やまだ 来"), ("ヤマダ", "やまだ 来"), ("512487731", "512487731 ❺❶❷❹❽❼❼❸❶ 来"), ("512487731", "⑤①②④⑧⑦⑦③① 来")):
+        left, err = page(text, given)
+        check(f"other ways: {given} in {text}", left == "来", (left, err))
+    left, err = page("5120487731 512O487731 x", "5120487731")
+    check("other ways: a letter for a zero", "5120487731" not in left and b"another spelling" in err and b"page 1" in err, (left, err))
     left, err = page("李明 李明华 王李明", "李明")
     check("other ways: a short name", "李明" not in left and b"2 places of a name of one or two signs" in err, (left, err))
 
@@ -1693,6 +1755,12 @@ def test_finds():
     redact("from less", "f.pdf", "f3.pdf", "--from", "finds.json")
     text = run("text", "f3.pdf").stdout.decode()
     check("from less", A[1] in text and "1111" not in text, text)
+    (WORK / "none.json").write_text(json.dumps({**d, "findings": []}))
+    r = redact("from nothing", "f.pdf", "f6.pdf", "--from", "none.json")
+    check("from nothing", b"names nothing" in r.stderr, r.stderr)
+    (WORK / "none.json").write_text(json.dumps(d)[:-1] + ', "findings": []}')
+    r = run("redact", "f.pdf", "--from", "none.json", "-o", "f6.pdf", "--force")
+    check("from two lists", r.returncode == 2 and b"twice" in r.stderr, r.stderr)
     r = run("redact", "o.pdf", "--from", "finds.json", "-o", "f4.pdf")
     check("a list of another file", r.returncode == 2 and b"another file" in r.stderr, r.stderr)
     redact("court", "f.pdf", "f5.pdf", "--profile", "court")
