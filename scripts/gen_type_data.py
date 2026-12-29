@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes pdfdata/src/type_unicode.blood: the character properties that line breaking, bidirectional
-order and shaping need, from the Unicode Character Database.
+order and shaping need, from the Unicode Character Database; and pdfdata/src/type_indic.blood, what the
+characters of the scripts of India do in a syllable.
 
 Run it only to refresh the table. Downloads are pinned by digest.
 
@@ -31,7 +32,11 @@ FILES = {
     "ArabicShaping.txt": "",
     "DerivedCoreProperties.txt": "",
     "PropertyValueAliases.txt": "",
+    "IndicSyllabicCategory.txt": "",
+    "IndicPositionalCategory.txt": "",
     "DerivedBidiClass.txt": "extracted/",
+    # letters and signs that make no syllable together: Microsoft, MIT License
+    "IndicShapingInvalidCluster.txt": "https://raw.githubusercontent.com/microsoft/font-tools/main/USE/",
     "emoji-data.txt": "emoji/",
 }
 DIGESTS = {
@@ -44,6 +49,9 @@ DIGESTS = {
     "ArabicShaping.txt": "39afa01e680e27d0fd10b67a9b27be13fbaa3d0efecfb5be45991de9a0d267d0",
     "DerivedCoreProperties.txt": "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
     "PropertyValueAliases.txt": "64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a",
+    "IndicSyllabicCategory.txt": "3fc122f4cf58b0c19268d5f810263b04ab4e1e67743386ec0e0ada9c76aec5be",
+    "IndicPositionalCategory.txt": "68cedc29a7e57f984d90fe2c7712f2e6d0c717e253db219607daea8997d6c480",
+    "IndicShapingInvalidCluster.txt": "ae9af46acaa14c0f6e991ab063cdf9501e09c04161b1e3857941de32a57b08db",
     "DerivedBidiClass.txt": "4867b4b7f0731ed1bfcd34cc6251211ff1542541fce0734b6fbda139ee80b3a4",
     "emoji-data.txt": "2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b",
 }
@@ -68,7 +76,7 @@ GROUP = 32
 def fetch(cache: pathlib.Path, name: str) -> str:
     path = cache / name
     if not path.exists():
-        with urllib.request.urlopen(BASE + FILES[name] + name, timeout=120) as response:
+        with urllib.request.urlopen(("" if "://" in FILES[name] else BASE) + FILES[name] + name, timeout=120) as response:
             path.write_bytes(response.read())
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -100,6 +108,54 @@ def aliases(text: str, prop: str) -> dict[str, str]:
                 out[long] = parts[1]
             out[parts[1]] = parts[1]
     return out
+
+
+# What a character does in a syllable. The order is that of the constants in src/type_indic.blood.
+KINDS = "OTHER LETTER VOWEL DOT KILLER NONJOINER JOINER SIGN FINAL ACCENT HOLDER CIRCLE SHIFTER DOTREPH RA MEDIAL SYMBOL STACKER LATE".split()
+KIND_OF = {
+    "Avagraha": "SYMBOL", "Bindu": "FINAL", "Visarga": "FINAL", "Brahmi_Joining_Number": "HOLDER", "Cantillation_Mark": "ACCENT",
+    "Consonant": "LETTER", "Consonant_Dead": "LETTER", "Consonant_Head_Letter": "LETTER", "Consonant_Final": "MEDIAL",
+    "Consonant_Killer": "SIGN", "Consonant_Medial": "MEDIAL", "Consonant_Placeholder": "HOLDER", "Consonant_Preceding_Repha": "DOTREPH",
+    "Consonant_Subjoined": "MEDIAL", "Consonant_Succeeding_Repha": "MEDIAL", "Consonant_With_Stacker": "STACKER",
+    "Gemination_Mark": "FINAL", "Invisible_Stacker": "KILLER", "Joiner": "JOINER", "Non_Joiner": "NONJOINER", "Nukta": "DOT",
+    "Number": "HOLDER", "Number_Joiner": "HOLDER", "Pure_Killer": "SIGN", "Register_Shifter": "SHIFTER", "Syllable_Modifier": "FINAL",
+    "Tone_Mark": "DOT", "Virama": "KILLER", "Vowel": "VOWEL", "Vowel_Dependent": "SIGN", "Vowel_Independent": "VOWEL",
+}
+# The side of its letter on which a vowel sign stands; one on several sides counts as the last of them.
+SIDE_OF = {"Left": 1, "Top": 2, "Top_And_Left": 2, "Bottom": 3, "Top_And_Bottom": 3, "Overstruck": 5}
+# Where fonts treat a character otherwise than its category says: accents of the grave and acute kind end a syllable, the two bearers
+# of vowels in Gurmukhi are letters, signs that stand alone may bear others, and the long i of Gurmukhi may come after a nasal.
+KIND_ELSE = {0x953: "FINAL", 0x954: "FINAL", 0xA72: "LETTER", 0xA73: "LETTER", 0xA51: "SIGN", 0xA40: "LATE", 0xAFB: "DOT", 0x980: "HOLDER",
+             0x9FC: "HOLDER", 0xC80: "HOLDER", 0xD04: "HOLDER", 0x1CF5: "OTHER", 0x1CF6: "OTHER",
+             **dict.fromkeys(range(0x1CE2, 0x1CE9), "ACCENT"), **dict.fromkeys([*range(0x1CE9, 0x1CED), *range(0x1CEE, 0x1CF2)], "SYMBOL"), 0x1CED: "ACCENT"}
+INDIC = [(0x900, 0xD80), (0x1CD0, 0x1D00), (0xA8E0, 0xA900)]
+
+
+def write_indic(kinds: str, sides: str, never: str) -> None:
+    kind = {}
+    side = {}
+    for a, b, v in ranges(kinds):
+        for c in range(a, b + 1):
+            kind[c] = KIND_OF.get(v, "OTHER")
+    for a, b, v in ranges(sides):
+        for c in range(a, b + 1):
+            side[c] = SIDE_OF.get(v, 4)
+    kind.update(KIND_ELSE)
+    for block in range(0x900, 0xD80, 0x80):
+        # the letter ra, which may become a hook over the letter that follows
+        kind[block + 0x30] = "RA"
+    kind[0x9F0] = "RA"
+    table = bytes(KINDS.index(kind.get(c, "OTHER")) << 3 | (side.get(c, 0) if kind.get(c) in ("SIGN", "LATE") else 0) for a, b in INDIC for c in range(a, b))
+    source = HEADER + f"// Unicode {VERSION}.\nnamespace pdfdata\n\n"
+    source += "/// What a character does in a syllable, times eight, and for a vowel sign the side on which it stands: 1 left, 2 above, 3 below, 4 right.\n"
+    source += "/// For U+0900 to U+0D7F, U+1CD0 to U+1CFF and U+A8E0 to U+A8FF.\n"
+    source += byte_const("TYPE_INDIC", table).replace("const ", "pub const ", 1) + "\n"
+    rows = sorted([int(x, 16) for x in line.split(";")[0].split()] for line in never.splitlines() if re.match(r"\s*[0-9A-F]{4} ", line))
+    pairs = b"".join(struct.pack(">3H", *([0] * (3 - len(w)) + w)) for w in rows if len(w) < 4 and INDIC[0][0] <= w[0] < INDIC[0][1])
+    source += "/// Characters that make no syllable together: two or three of 16 bits, the first 0 when there are two.\n"
+    source += byte_const("TYPE_NEVER_TOGETHER", pairs).replace("const ", "pub const ", 1)
+    (ROOT / "pdfdata" / "src" / "type_indic.blood").write_text(source)
+    print(f"{len(table)} characters of syllables, {len(pairs) // 6} that make none together")
 
 
 def main() -> None:
@@ -219,9 +275,10 @@ def main() -> None:
     source += "/// The ISO 15924 tags of the scripts, four letters each, by the number in the records. Plain text, from Scripts.txt and PropertyValueAliases.txt.\n"
     source += byte_const("TYPE_SCRIPTS", "".join(tags).encode()).replace("const ", "pub const ", 1) + "\n"
     for tag in ("Latn Grek Cyrl Armn Geor Hebr Arab Hani Hira Kana Hang Bopo Thai Laoo Syrc Nkoo Mong Goth Copt Glag "
-                "Cher Ethi Tfng Ogam Runr Vaii Yiii Lisu Deva Tibt Khmr Mymr").split():
+                "Cher Ethi Tfng Ogam Runr Vaii Yiii Lisu Deva Tibt Khmr Mymr Beng Guru Gujr Orya Taml Telu Knda Mlym").split():
         source += f"pub const SCRIPT_{tag.upper()}: u8 = {tags.index(tag)}\n"
     (ROOT / "pdfdata" / "src" / "type_unicode.blood").write_text(source)
+    write_indic(text["IndicSyllabicCategory.txt"], text["IndicPositionalCategory.txt"], text["IndicShapingInvalidCluster.txt"])
     print(f"{len(records)} records, {len(blocks)} blocks, {len(out)} bytes, {len(decompositions)} decompositions, "
           f"{len(mirrors) + len(brackets)} mirrors, {len(tags)} scripts")
 

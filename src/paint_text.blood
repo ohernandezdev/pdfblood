@@ -388,6 +388,11 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     let last_wanted: f64 = 0.0 - 1.0e9
     let last_shown: f64 = 0.0 - 1.0e9
     let skip: u64 = 0
+    // where the syllable ends that is written as one, 0 outside of one
+    let syllable: u64 = 0
+    // by glyph of it: the end of what it stands for
+    let shares: Vec<u64> = []
+    let shares_from: u64 = 0
     for k in 0..n {
         if skip > 0 {
             skip -= 1
@@ -395,7 +400,33 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
         }
         let i = (if rtl { to - 1 - k } else { from + k }).to_u64()
         let g = pages.glyphs[i]
-        if string && !rtl && g.at != before {
+        if syllable != 0 && i == syllable {
+            syllable = 0
+            p.end_array(mut string, mut array)
+            p.ink.word("EMC")
+        }
+        if !rtl && syllable == 0 && g.at != before && g.at < run.to && is_syllabic(pages.text.view_of(), g.at.to_u64()) {
+            let last = i + 1
+            while last < to.to_u64() && last - i < MOST_IN_CLUSTER && pages.glyphs[last].at == g.at {
+                last += 1
+            }
+            if last > i + 1 {
+                // its signs do not stand in the order of the text: what it says is said for all of them together
+                let (_, end) = cluster_of(pages, run, i, from.to_u64(), to.to_u64())
+                share_out(pages, i, last, end, mut shares)
+                shares_from = i
+                if last < to.to_u64() && pages.glyphs[last].at.to_u64() == end && pages.text[end] == ' ' {
+                    // some readers lose a blank that comes right after
+                    last += 1
+                    end += 1
+                    shares.push(end)
+                }
+                syllable = last
+                p.end_array(mut string, mut array)
+                p.begin_said(pages.text.view_of()[g.at.to_u64()..end])
+            }
+        }
+        if string && !rtl && g.at != before && syllable == 0 {
             // nearly all text is plain, and then nothing below is asked
             let all = pages.glyphs.view_of()[i..to.to_u64()]
             let done = plain_stretch(all, pages.text.view_of(), p.fonts[f].quick.view_of(), rise, size.to_f64(), mut p.ink.out, mut shown, mut pen)
@@ -473,9 +504,13 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
             // the glyph past the end of the run is the hyphen that ends a line
             cid = p.fonts[f].cid(open, g.id.to_u32(), b"-")
         } else {
-            let (a, b) = part_of(pages, run, i, from.to_u64(), to.to_u64())
+            let (a, b) = if syllable == 0 {
+                part_of(pages, run, i, from.to_u64(), to.to_u64())
+            } else {
+                (if i == shares_from { g.at.to_u64() } else { shares[i - shares_from - 1] }, shares[i - shares_from])
+            }
             cid = p.fonts[f].cid(open, g.id.to_u32(), pages.text.view_of()[a..b])
-            if a == b {
+            if a == b && syllable == 0 {
                 p.silent(cid)
                 string = false
                 shown += p.fonts[f].widths[cid.to_u64()].to_f64() * size.to_f64() / 1000.0
@@ -492,9 +527,79 @@ pub fn Painter.plain_glyphs(mut p: Painter, fonts: Fonts, pages: Pages, x: f32, 
     if array {
         p.ink.word("]TJ")
     }
+    if syllable != 0 {
+        p.ink.word("EMC")
+    }
     if rise != 0.0 {
         p.ink.word("0 Ts")
     }
+}
+
+/// Whether the letter at `at` is of a script that is written in syllables, whose signs may stand before the letter they follow.
+priv fn is_syllabic(text: [u8], at: u64) -> bool {
+    // U+0900 to U+0DFF in UTF-8
+    at + 2 < text.len() && text[at] == 0xe0 && text[at + 1] >= 0xa4 && text[at + 1] < 0xb8
+}
+
+/// Shares the characters of a syllable out among its glyphs `first..last`, in their order, for readers that take no notice of what is
+/// said of the whole. Which glyph is which letter nobody can tell; but read one after the other they give the text, without a gap.
+priv fn share_out(pages: Pages, first: u64, last: u64, end: u64, mut shares: Vec<u64>) {
+    shares.clear()
+    let text: [u8] = pages.text.view_of()
+    let at = pages.glyphs[first].at.to_u64()
+    let chars: u64 = 0
+    for c in text[at..end] {
+        chars += if c & 0xc0 != 0x80 { 1 } else { 0 }
+    }
+    let wide: u64 = 0
+    for i in first..last {
+        wide += if pages.glyphs[i].advance > 0.0 { 1 } else { 0 }
+    }
+    // with too few characters, glyphs without a width get none
+    let short = chars < last - first
+    let left = if short { wide } else { last - first }
+    let p = at
+    for i in first..last {
+        if !short || pages.glyphs[i].advance > 0.0 {
+            left -= std.num.min(left, 1)
+            if left == 0 {
+                p = end
+            } else if p < end {
+                p += 1
+                while p < end && text[p] & 0xc0 == 0x80 {
+                    p += 1
+                }
+            }
+        }
+        shares.push(p)
+    }
+}
+
+priv fn Painter.end_array(mut p: Painter, mut string: bool, mut array: bool) {
+    if string {
+        p.ink.out.push(')')
+        string = false
+    }
+    if array {
+        p.ink.word("]TJ")
+        array = false
+    }
+}
+
+/// Begins glyphs that say `text` together, up to the next `EMC`.
+priv fn Painter.begin_said(mut p: Painter, text: [u8]) {
+    p.ink.word("/Span<</ActualText")
+    p.ink.out.push_bytes(b"<FEFF")
+    for c in std.text.from_utf8_lossy(text).chars() {
+        let u: u32 = c
+        if u >= 0x10000 {
+            put_hex4(mut p.ink.out, 0xd800 + ((u - 0x10000) >> 10))
+            put_hex4(mut p.ink.out, 0xdc00 + ((u - 0x10000) & 0x3ff))
+        } else {
+            put_hex4(mut p.ink.out, u)
+        }
+    }
+    p.ink.out.push_bytes(b">>>BDC\n")
 }
 
 /// Writes glyphs that each stand for one character and go on in the open string without a step, up to the first that does not or the

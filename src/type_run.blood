@@ -173,6 +173,8 @@ pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u3
         s.split_am()
     } else if manner == .Hangul {
         s.join_jamo(d, face)
+    } else if manner == .Indic {
+        s.part_strangers()
     }
     s.find_glyphs(d, face, manner, y.plans[kind.plan].has_marks)
     if fraction {
@@ -184,7 +186,23 @@ pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u3
     let hang = !y.plans[kind.plan].uses_gpos && !native
     s.classify(d, y)
     let filter = GlyphFilter {}
+    let first = y.plans[kind.plan].indic.first
+    let last = y.plans[kind.plan].indic.last
+    let ordered = manner != .Indic
+    let settled = ordered
+    if !ordered {
+        s.find_syllables(y.plans[kind.plan].script)
+    }
     for i in 0..y.plans[kind.plan].sub.len() {
+        let stage = y.plans[kind.plan].sub[i].stage
+        if !ordered && stage >= first {
+            s.order_syllables(d, mut y, kind.plan)
+            ordered = true
+        }
+        if !settled && stage >= last {
+            s.settle_syllables(d, y, kind.plan)
+            settled = true
+        }
         // the glyphs may be others after each step
         if i == 0 || s.next_lig != 255 {
             filter = GlyphFilter {}
@@ -194,6 +212,12 @@ pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u3
         }
         let step = y.plans[kind.plan].sub[i]
         s.pass(d, mut y, step, false, native, filter)
+    }
+    if !ordered {
+        s.order_syllables(d, mut y, kind.plan)
+    }
+    if !settled {
+        s.settle_syllables(d, y, kind.plan)
     }
     let blanks = false
     for i in 0..s.slots.len() {
@@ -214,7 +238,8 @@ pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u3
     if y.plans[kind.plan].uses_kern {
         s.kern_pairs(d, face.kern)
     }
-    let still = manner == .Hangul
+    // signs of vowels have widths in the scripts of India, also those that fonts call marks
+    let still = manner == .Hangul || manner == .Indic
     for i in 0..s.slots.len() {
         if s.slots[i].class & CLASS_MARK != 0 && !still {
             // without positions, a mark is drawn over what the pen has just left
@@ -229,7 +254,7 @@ pub fn Shaper.shape(mut s: Shaper, d: [u8], mut y: Layout, text: [u32], ats: [u3
         }
     }
     s.settle(native)
-    if !y.plans[kind.plan].uses_gpos && manner != .Hangul && manner != .Thai {
+    if !y.plans[kind.plan].uses_gpos && manner != .Hangul && manner != .Thai && manner != .Indic {
         s.place_marks(d, y, native)
     }
     let blank = face.glyph(d, 32)
@@ -259,7 +284,7 @@ priv fn Shaper.gather(mut s: Shaper) {
     }
 }
 
-priv fn Shaper.reverse(mut s: Shaper, from: u64, to: u64) {
+pub fn Shaper.reverse(mut s: Shaper, from: u64, to: u64) {
     let a = from
     let b = to
     while a + 1 < b {
@@ -365,7 +390,8 @@ priv fn Shaper.find_glyphs(mut s: Shaper, d: [u8], face: Face, manner: Manner, h
     let i: u64 = 0
     let n = s.slots.len()
     while i < n {
-        let marked = i + 1 < n && s.slots[i + 1].bits & SLOT_MARK != 0 && manner != .Hangul
+        // in the scripts of India also letters and signs that stand alone are taken apart
+        let marked = manner == .Indic && pdfblood.canonical_parts(s.slots[i].char) is .Some(_) || i + 1 < n && s.slots[i + 1].bits & SLOT_MARK != 0 && manner != .Hangul
         if !marked {
             let glyph = face.glyph(d, s.slots[i].char)
             if glyph == 0 {
@@ -393,8 +419,8 @@ priv fn Shaper.find_glyphs(mut s: Shaper, d: [u8], face: Face, manner: Manner, h
         }
         if end == i + 1 || manner == .Hangul {
             let before = s.slots.len()
-            s.take_apart(d, face, old[i], true)
-            if s.slots.len() != before + 1 {
+            s.take_apart(d, face, old[i], manner != .Indic)
+            if s.slots.len() != before + 1 && manner != .Indic {
                 plain = false
             }
             i += 1
@@ -459,6 +485,10 @@ priv fn Shaper.take_apart(mut s: Shaper, d: [u8], face: Face, slot: Slot, whole:
 }
 
 priv fn Shaper.push_parts(mut s: Shaper, d: [u8], face: Face, slot: Slot, c: u32, whole: bool, depth: u32) -> bool {
+    if c == 0x931 || c == 0x9dc || c == 0x9dd || c == 0xb94 {
+        // letters of their own, whose rules the font has for the whole
+        return false
+    }
     let .Some((first, second)) = pdfblood.canonical_parts(c) else { return false }
     let second_glyph = if second != 0 { face.glyph(d, second) } else { 0 }
     if second != 0 && second_glyph == 0 {
@@ -656,6 +686,15 @@ priv fn Shaper.put_together(mut s: Shaper, d: [u8], face: Face, manner: Manner, 
         let slot = s.slots[i]
         if kept > 0 && slot.bits & SLOT_MARK != 0 && (starter == kept - 1 || s.slots[kept - 1].order < slot.order) {
             let whole = pdfblood.composed(s.slots[starter].char, slot.char)
+            if manner == .Indic {
+                if s.slots[starter].bits & SLOT_MARK != 0 {
+                    // the parts of a vowel sign go to different sides of the letter
+                    whole = 0
+                } else if s.slots[starter].char == 0x9af && slot.char == 0x9bc {
+                    // fonts have this one, though Unicode does not compose it
+                    whole = 0x9df
+                }
+            }
             if whole == 0 && manner == .Hebrew && !has_marks {
                 whole = hebrew_form(s.slots[starter].char, slot.char)
             }

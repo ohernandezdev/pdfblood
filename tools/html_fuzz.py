@@ -52,7 +52,7 @@ SELECTORS = """* div p .a .b #a td tr:nth-child(2n+1) :not(p) :is(a,b,.a) p>span
 :has(:nth-child(2)) body:has(:first-child.a)_em :has(~_:last-child) *:has(>_:nth-last-child(2_of_:not(.b))) *_+_*::before :empty_+_* li:has(+_li:last-of-type)::marker
 *::before *::after li::before p::first-letter""".split()
 WORDS = ["text ", "a", "\u05d0\u05d1 ", "\u0645\u0631 ", "\u4e2d\u6587", "\U0001f600", "e\u0301", "\u00ad", "\u200b", "\u202e", " ", "\n", "&amp;", "&#0;",
-         "&#x10FFFF;", "&nope", "\0", "Wort " * 30, "x" * 300, "\t", "\u2028", "12.50 "]
+         "&#x10FFFF;", "&nope", "\u0915\u094d\u0937\u093f ", "\u0930\u094d", "\u09cb", "\u0d4e\u200d", "\u0c30\u0c4d\u0c15\u0c48", "\0", "Wort " * 30, "x" * 300, "\t", "\u2028", "12.50 "]
 
 
 def value(r):
