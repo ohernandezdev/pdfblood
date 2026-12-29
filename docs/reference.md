@@ -613,7 +613,7 @@ who wrote the rules has seen them; only their totals were looked at while the ru
 | all | 92 % |
 
 Of 100 values fewer than one is given in part. The weak ones are weak because a table whose heads pdfblood does not know loses all of its numbers. On 40 further made papers, most of them tables of offices, 92 % was found, and in 20 of the 40
-nothing was missed. So expect a miss in every second one of such papers. The lines of type `look` help: of 139 made papers with a miss 101 had one, and of 175 without a miss 28;
+nothing was missed. So expect a miss in every second one of such papers. The lines of type `look` help: of 139 made papers with a miss 101 had one, and of 176 without a miss 28;
 so had 20 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
