@@ -942,7 +942,13 @@ priv fn ScenePlan.loosen(mut plan: ScenePlan, page: PageContent, trace: Vec<Trac
     let sizes: Map<i64, u64> = []
     let words: Map<i64, u64> = []
     let letters: Map<i64, u64> = []
+    let line: Option<(u32, u8)> = .None
     for r in lines.runs {
+        // a line whose blanks are very wide is many runs, and counts once
+        if line is .Some(l) && l.0 == r.line && l.1 == r.direction {
+            continue
+        }
+        line = .Some((r.line, r.direction))
         let i = lines.members[r.from.to_u64()].to_u64()
         let key = std.f64.round(trace[i].stretch * 5000.0).to_i64()
         count.insert(key, (count.lookup(key) ?? 0) + 1)
@@ -1424,7 +1430,7 @@ priv fn ScenePlan.set_lines(mut plan: ScenePlan, page: PageContent, trace: Vec<T
         // parts that stay were stretched by what the text left of the line
         for k in from..to {
             let i = lines.members[k].to_u64()
-            if plan.deeds[i] == DEED_KEEP && !is_blank(char_text(page, i)) && (plan.fitted_words.contains(spacing_key(trace[i].word)) || plan.fitted_letters.contains(spacing_key(trace[i].apart))) {
+            if plan.deeds[i] == DEED_KEEP && (plan.fitted_words.contains(spacing_key(trace[i].word)) || plan.fitted_letters.contains(spacing_key(trace[i].apart))) {
                 plan.measured = true
                 break
             }
@@ -1650,6 +1656,18 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
         } else if in_box is .Some(h) {
             held = h.0
             hold = h.1
+        } else if r.direction == 0 && !plan.slanted && gone[first] != 0 && edge_at(edges.starts, edges.held, old_start, r) is .None {
+            // nothing says that it begins there: at the right margin it ends
+            let margin = 1000000000.0f64
+            for one in edges.starts {
+                margin = if one.3 == r.direction { std.f64.min(margin, one.0) } else { margin }
+            }
+            if std.f64.abs(g.width - old_end - margin - 2.0 * g.x_shift) < 1.0 {
+                held = LINE_END
+                hold = old_end
+            } else {
+                plan.measured = true
+            }
         }
     }
     if opens && setting != 1 {
@@ -1760,6 +1778,42 @@ priv fn ScenePlan.set_anew(mut plan: ScenePlan, page: PageContent, trace: Vec<Tr
     plan.bands.push(band)
 }
 
+/// Whether the cell around the part of a line leaves as much room on its right as on its left: then it is as wide as that text made it.
+@inline(never)
+priv fn is_hugged(page: PageContent, b: LineBand, e: LineEdges) -> bool {
+    let size = b.old.y1 - b.old.y0
+    let mid = (b.old.y0 + b.old.y1) * 0.5
+    let left = -1000000000.0f64
+    let right = 1000000000.0f64
+    let sides: Vec<(f64, f64, f64)> = []
+    for d in e.down {
+        sides.push(d)
+    }
+    for s in page.shapes {
+        if s.top < mid && s.bottom > mid && s.bottom - s.top > 0.7 * size && s.bottom - s.top < 6.0 * size {
+            sides.push((s.x0, s.top, s.bottom))
+            sides.push((s.x1, s.top, s.bottom))
+        }
+    }
+    for d in sides {
+        if d.1 < mid && d.2 > mid {
+            if d.0 <= b.old.x0 + 0.1 * size {
+                left = std.f64.max(left, d.0)
+            }
+            if d.0 >= b.old.x1 - 0.1 * size {
+                right = std.f64.min(right, d.0)
+            }
+        }
+    }
+    let before = b.old.x0 - left
+    let behind = right - b.old.x1
+    if before > 1.5 * size || behind > 1.5 * size || std.f64.abs(before - behind) > 0.6 {
+        return false
+    }
+    let shifts = false
+    !(box_beside(page, b, Box4 { x0: left, y0: b.old.y0 - 1.0, x1: right, y1: b.old.y1 + 1.0 }, false, mut shifts) is .Some(new) && std.f64.abs(new.x1 - right) > 0.01)
+}
+
 /// Whether something that is drawn beside the line ends or begins where the line or a text that goes did, and stays there although the line does not.
 /// What other things and lines have at that place too is a margin or a column.
 @inline(never)
@@ -1782,6 +1836,9 @@ priv fn tells_by_thing(page: PageContent, b: LineBand, e: LineEdges, r: LineRun,
         }
     }
     let size = if upright { b.old.y1 - b.old.y0 } else { b.old.x1 - b.old.x0 }
+    if level && is_hugged(page, b, e) {
+        return true
+    }
     let things: Vec<Box4> = []
     for s in page.shapes {
         if s.top < b.old.y1 + size && s.bottom > b.old.y0 - size && s.x0 < b.old.x1 + size && s.x1 > b.old.x0 - size {
@@ -1804,7 +1861,8 @@ priv fn tells_by_thing(page: PageContent, b: LineBand, e: LineEdges, r: LineRun,
         }
         for x in [from, to] {
             let near = for p in places {
-                if std.f64.abs(x - p) < 0.6 {
+                // an upright line takes nothing along that stands behind it
+                if std.f64.abs(x - p) < (if level { 0.6 } else { 0.8 * size }) {
                     break true
                 }
             } else {
