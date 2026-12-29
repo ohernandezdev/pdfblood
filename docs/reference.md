@@ -606,8 +606,9 @@ layers, attachments and metadata stay. What makes the file smaller:
   stay to the byte, and the glyphs that no page uses stay too;
 - small pictures of pages (`/Thumb`) and private data of programs (`/PieceInfo`) are left out, which is said.
 
-**With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 62, `--for print` to 300 and 82. How many pixels an inch a picture has
-follows from the largest place where a page draws it. Pictures of text and drawings stay without loss when that is about as short. These always stay as they
+**With less detail.** `--for screen` brings pictures to 150 pixels an inch and JPEG quality 70, `--for print` to 300 and 82. How many pixels an inch a picture has
+follows from the largest place where a page draws it, and one with less than half as many again as it needs keeps its size. A picture that takes most of a page is a
+scan as a rule: it keeps a third more pixels an inch, so that its letters stay readable. Pictures of text and drawings stay without loss when that is about as short. These always stay as they
 are: pictures of one bit, those with a palette or with 16 bits, those with a colour that is not painted, and those that no page draws. When a layer is switched
 off, all pictures keep their size. `--for archive` changes no picture and takes more time to pack: 1 to 3 % smaller streams, five to ten times slower.
 

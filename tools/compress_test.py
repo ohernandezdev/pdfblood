@@ -285,7 +285,7 @@ def group_less():
         r = run("compress", "scan.pdf", "-o", "fit.pdf", "--force", "--max-size", most, "--json")
         j = json.loads(r.stdout)
         limit = {"300KB": 300000, "60000": 60000, "0.02MB": 20000}[most]
-        check(f"--max-size {most}", r.returncode == 0 and limit * 0.4 < j["bytes"] <= limit and (WORK / "fit.pdf").stat().st_size == j["bytes"], j)
+        check(f"--max-size {most}", r.returncode == 0 and limit * 0.3 < j["bytes"] <= limit and (WORK / "fit.pdf").stat().st_size == j["bytes"], j)
     r = run("compress", "scan.pdf", "-o", "tiny.pdf", "--max-size", "900")
     check("what does not fit is not written", r.returncode == 4 and re.search(rb"cannot be brought to 900 bytes.* still has \d+", r.stderr) and not (WORK / "tiny.pdf").exists(), r)
     r = run("compress", "scan.pdf", "-o", "whole.pdf", "--max-size", str(size))

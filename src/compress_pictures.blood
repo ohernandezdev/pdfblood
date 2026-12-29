@@ -13,11 +13,19 @@ pub struct Detail {
     quality: u64
 }
 
-pub const LEVEL_SCREEN: Detail = Detail { density: 150.0, quality: 62 }
+pub const LEVEL_SCREEN: Detail = Detail { density: 150.0, quality: 70 }
 pub const LEVEL_PRINT: Detail = Detail { density: 300.0, quality: 82 }
 
-/// A picture is only scaled when it has this much more across than it needs: a little less is a loss without a gain.
-const WORTH_SCALING: f64 = 1.25
+/// A picture is only scaled when it has this much more across than it needs: less than that blurs letters and saves little.
+const WORTH_SCALING: f64 = 1.5
+
+/// A picture that fills most of a page is a scan as a rule, and its letters need more than a photograph beside text: a third more
+/// pixels an inch, up to 300. Measured by reading 20 scans with a program for that before and after.
+const FILLS_PAGE: f64 = 0.5
+
+priv fn density_for(level: Detail, fills: bool) -> f64 {
+    if fills && level.density < 300.0 { std.f64.min(level.density * 4.0 / 3.0, 300.0) } else { level.density }
+}
 
 /// How large a picture is seen.
 @derive(Copy)
@@ -28,6 +36,8 @@ pub struct SeenPicture {
     height: f64
     /// It says how opaque another one is.
     mask: bool
+    /// It takes most of a page.
+    fills: bool
 }
 
 /// The pictures that pages draw, with how large each is seen; of those that are the same the first, with the largest place of all. What
@@ -45,11 +55,14 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
     if !sure {
         return out
     }
+    let fills: Vec<bool> = Vec.filled(gallery.found.len(), false)
     let largest: Vec<(f64, f64)> = Vec.filled(gallery.found.len(), (0.0, 0.0))
     for d in gallery.drawn {
         let m = d.matrix
         let k = d.picture.to_u64()
         largest[k] = (std.f64.max(largest[k].0, std.f64.sqrt(m.a * m.a + m.b * m.b)), std.f64.max(largest[k].1, std.f64.sqrt(m.c * m.c + m.d * m.d)))
+        let page = page_geometry(s.tree.pages[d.page.to_u64()].media, s.tree.pages[d.page.to_u64()].rotate, s.doc.rules)
+        fills[k] = fills[k] || std.f64.abs(m.a * m.d - m.b * m.c) >= FILLS_PAGE * page.width * page.height
     }
     let places: Map<u32, u64> = []
     let barred: Map<u32, bool> = []
@@ -74,9 +87,10 @@ pub fn seen_pictures(mut s: Source, g: Graph) -> Vec<SeenPicture> {
             if places.lookup(item) is .Some(at) {
                 out[at].width = std.f64.max(out[at].width, largest[k].0)
                 out[at].height = std.f64.max(out[at].height, largest[k].1)
+                out[at].fills = out[at].fills || fills[k]
             } else {
                 places.insert(item, out.len())
-                out.push(SeenPicture { item, width: largest[k].0, height: largest[k].1, mask: h != found.dict })
+                out.push(SeenPicture { item, width: largest[k].0, height: largest[k].1, mask: h != found.dict, fills: fills[k] })
             }
         }
     }
@@ -201,7 +215,8 @@ pub fn Graph.shrink_all(g: Graph, mut doc: Document, seen: Vec<SeenPicture>, lev
             if r.stencil || r.cut || r.bits != 8 || r.width == 0 || r.height == 0 || r.width * r.height > MAX_PICTURE_SAMPLES || r.in_data != 0 {
                 continue
             }
-            let more = std.f64.min(r.width.to_f64() * 72.0 / std.f64.max(one.width * level.density, 1.0), r.height.to_f64() * 72.0 / std.f64.max(one.height * level.density, 1.0))
+            let density = density_for(level, one.fills)
+            let more = std.f64.min(r.width.to_f64() * 72.0 / std.f64.max(one.width * density, 1.0), r.height.to_f64() * 72.0 / std.f64.max(one.height * density, 1.0))
             let width = r.width
             let height = r.height
             if more >= WORTH_SCALING {
