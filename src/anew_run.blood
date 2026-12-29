@@ -111,7 +111,8 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
 }
 
 /// Reads what standard input holds when several things come from there: a line for each password that `main` and `owner` ask for, the
-/// first one first, and behind them, with `file`, the PDF. So a program that has the file in memory needs no other way in for them.
+/// first one first, and behind them, with `file`, the PDF. So a program that has the file in memory needs no other way in for them. The
+/// lines are UTF-8: in UTF-16 the end of a line has two bytes, and what follows would begin with the second.
 @inline(never)
 priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: bool, command: u8) needs { std.sys.Fs, std.sys.Stdio, Processes } fails { PdfError } {
     keep_out_of_dumps()
@@ -144,7 +145,12 @@ priv fn Secrets.from_one_stream(mut s: Secrets, main: bool, owner: bool, file: b
     }
     let start: u64 = 0
     for k in 0..ends.len() {
-        let line = first_line(head.view_of()[start..ends[k]])
+        let written: [u8] = head.view_of()[start..ends[k]]
+        let marked = written.len() >= 2 && (written[0] == 0xff && written[1] == 0xfe || written[0] == 0xfe && written[1] == 0xff)
+        if problem is .None && (marked || std.bytes.find_byte(written, 0, written.len(), 0) < written.len()) {
+            problem = .Some(PdfError.new(.Usage, "the password in line ${k + 1} of standard input is not UTF-8 but probably UTF-16, as some programs on Windows write it: where more follows on standard input it has to be UTF-8"))
+        }
+        let line = first_line(written)
         if line.len() == 0 && problem is .None {
             problem = .Some(password_error("there is no password in line ${k + 1} of standard input", command))
         }
@@ -328,9 +334,14 @@ priv fn Plan.renew_all(p: Plan, o: EditOptions, mut secrets: Secrets) -> u8 need
         let r = Outcome { out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
         let job = Job { name: p.inputs[i].name.clone(), named: several, first: true }
         let made: Option<Renewed> = .None
+        p.made.store(0, .SeqCst)
         if problem is .None {
             match (try p.renew(o, i, place, job, mut secrets, mut r)) {
-                .Ok(done) => made = .Some(done)
+                .Ok(done) => {
+                    let known = done
+                    p.made_fields(mut known.fields)
+                    made = .Some(known)
+                }
                 .Err(e) => problem = .Some(e)
             }
         }

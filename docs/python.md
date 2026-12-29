@@ -365,8 +365,9 @@ and in no message or exception, nor in the variables of its frames that belong t
 cannot overwrite it. When you give the PDF as bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the output. `open`, `merge` and the
 others take `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
-**No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output: also after Ctrl+C, and when you turn warnings into
-exceptions. With `overwrite=True` the old file can be gone by then.
+**No new file after an exception.** When one of these three functions raises, whatever the reason, there is nothing at the output that was not there before: also after Ctrl+C, and when you turn
+warnings into exceptions. With `overwrite=True` either the old file is there or, when the call failed after the new one had taken its place, that one, whole: after an exception from `decrypt` this can
+be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
 ## Images
 

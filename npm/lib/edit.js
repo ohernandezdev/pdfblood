@@ -18,6 +18,8 @@ const FINISH_FIRST = 'the page has scripts and almost nothing else, and scripts 
  * @param {(pages: PageSpec) => string} pagesOf
  */
 module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, pathOf, readSource, memory, tell, textOf, bytesFrom, nowhere, linesOf }, pagesOf) => {
+  let spares = 0
+
   /** One call: its sources as arguments, and a private folder, made when needed and gone afterwards. */
   class Call {
     /** @param {RunOptions} options @param {import('./core').Read[]} sources @param {() => void} release gives back its place among the programs */
@@ -251,27 +253,50 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
 
   // ---- Whole files anew ----
 
-  /** Removes the new file of a call that did not end well. @param {string} file @param {number} bytes its size, by which it is known */
-  async function takeBack (file, bytes) {
-    for (let tries = 1; ; tries++) {
-      try {
-        // where a link stood, the file is where that leads to
-        const real = await fs.promises.realpath(file)
-        const stat = await fs.promises.lstat(real)
-        if (stat.isFile() && stat.size === bytes) await fs.promises.unlink(real)
-        return
-      } catch (error) {
-        const { code } = /** @type {{ code?: string }} */ (error)
-        if (code === 'ENOENT') return
-        // Windows does not remove what another program looks into
-        if (tries === 10) return tell([{ partial: true, code: 'io_error', text: `the new file '${file}' could not be removed (${code})` }], [], {})
-        await new Promise((resolve) => { setTimeout(resolve, 10 * tries) })
+  /** Whether a file is the one that the program made, by what it told of it: another one can stand there by now. The time counts in
+   * milliseconds, as not every place knows more. @param {string} name @param {{ bytes: number, outputMark: string }} report */
+  async function isMade (name, { bytes, outputMark }) {
+    const stat = await fs.promises.lstat(name, { bigint: true })
+    const [number, time] = outputMark.split('-').map(BigInt)
+    return stat.isFile() && stat.size === BigInt(bytes) && BigInt.asUintN(64, stat.ino) === number && stat.mtimeNs / 1_000_000n === /** @type {bigint} */ (time) / 1_000_000n
+  }
+
+  /** Removes the new file of a call that did not end well, unless it took the place of an older one: a whole file is better than none.
+   * @param {string} file its full path @param {any} report */
+  async function takeBack (file, report) {
+    if (report.replaced || !report.outputMark) return
+    /** Windows does not move or remove what another program looks into. @param {() => Promise<void>} work */
+    const patiently = async (work) => {
+      for (let tries = 1; ; tries++) {
+        try {
+          return await work()
+        } catch (error) {
+          const { code } = /** @type {{ code?: string }} */ (error)
+          if (code === 'ENOENT') return
+          if (tries === 10) return tell([{ partial: true, code: 'io_error', text: `the new file '${file}' could not be removed (${code})` }], [], {})
+          await new Promise((resolve) => { setTimeout(resolve, 10 * tries) })
+        }
       }
     }
+    // Between a look and a removal another file could come to stand there. So it loses its name first, and is looked at again.
+    const spare = path.join(path.dirname(file), `.pdfblood-${process.pid}-${Date.now()}-${++spares}.tmp`)
+    let moved = false
+    await patiently(async () => {
+      if (!moved && !await isMade(file, report)) return
+      if (!moved) await fs.promises.rename(file, spare)
+      moved = true
+      if (!await isMade(spare, report)) {
+        // it is that of somebody else, and goes back, but not over one that is newer still
+        await fs.promises.link(spare, file).catch(async (error) => {
+          if (error.code !== 'EEXIST') await fs.promises.copyFile(spare, file, fs.constants.COPYFILE_EXCL)
+        })
+      }
+      await fs.promises.unlink(spare)
+    })
   }
 
   /** compress, encrypt or decrypt: the bytes, or null for a file that has its place, and what the program tells of it. When the call fails or is
-   * given up, no matter when, there is no new file.
+   * given up, no matter when, there is no new file where there was none before.
    * @param {string} command @param {Source} source @param {RunOptions & Output} options without passwords @param {[words: unknown, what: string, option: string, isNew: boolean][]} passwords
    * @param {string[]} args @param {boolean} [reports] whether what it tells is wanted beside bytes @returns {Promise<{ data: any, report: any }>} */
   async function anew (command, source, options, passwords, args, reports = false) {
@@ -308,7 +333,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
         return { value: { data: into === undefined ? null : await fs.promises.readFile(path.join(into, 'new.pdf')), report }, messages }
       })
     } catch (error) {
-      if (full !== null && report !== null) await takeBack(full, report.bytes)
+      if (full !== null && report !== null) await takeBack(full, report)
       throw error
     } finally {
       secret?.fill(0)
@@ -333,7 +358,7 @@ module.exports = ({ fs, os, path }, { Run, onAbort, take, keep, letGo, folders, 
     if (unlocks) args.push('--decrypt')
     if (breakSignatures) args.push('--break-signatures')
     if (dryRun) args.push('--dry-run')
-    const { data, report: { input, output, ...report } } = await anew('compress', source, rest, [[password, 'the password', '--password-file', false]], args, true)
+    const { data, report: { input, output, outputMark, replaced, ...report } } = await anew('compress', source, rest, [[password, 'the password', '--password-file', false]], args, true)
     if (data !== null) report.data = data
     else if (!dryRun) report.path = pathOf(rest.output, 'output')
     return report

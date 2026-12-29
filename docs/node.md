@@ -339,8 +339,9 @@ and in no message or error. The memory in which it was sent is overwritten when 
 bytes, both go the same way, and with `encrypt` and `decrypt` nothing of either is written to a disk but the `output`. The functions that read, `merge` and the others above take
 `password` too, and hand it over in the environment of the program, which other programs of the same user can read as long as it runs.
 
-**No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output`: also when a `signal` comes at the last moment, `strict`
-finds something missing, or your `onWarning` throws. With `overwrite: true` the old file can be gone by then.
+**No new file after an error.** When one of these three functions rejects, whatever the reason, there is nothing at `output` that was not there before: also when a `signal` comes at the last
+moment, `strict` finds something missing, or your `onWarning` throws. With `overwrite: true` either the old file is there or, when the call failed after the new one had taken its place, that one, whole:
+after an error from `decrypt` this can be the file without its password. A file that somebody else has put there meanwhile is never removed.
 
 ## Forms
 
@@ -772,14 +773,13 @@ What is different there:
 - **Bytes in, bytes out.** There are no files: sources, pictures and fonts are given as bytes, results come back as a `Uint8Array`, and a path is a `UsageError`.
   `split` and `extractImages` give the `data` of each part.
 - **No `encrypt` and `decrypt`**, and no `compress` with a `password`: they are refused with a `PdfbloodError` with the code `unsupported_feature`. `open` and the others take a `password` as everywhere.
-- **`compress` works on small files** in Workers: with 100 MB of memory files of up to 5 MB without `for`, and of up to 2 MB with `for: 'screen'`, which can take seconds of processor time. Larger
-  ones end with `limit_exceeded`.
 - **Fonts are yours to give.** The one that is built in has Latin, Greek and Cyrillic letters. For others, or for the look of your page, give `fonts` to
   `fromHtml`: `fonts: [await (await fetch('/fonts/inter.ttf')).arrayBuffer()]`. Letters that no font has are said to `onWarning`.
 - **It works in your thread**, and nothing else does meanwhile. Between two calls, and between every 32 pages of `for await`, others get their turn; only there does a
   `signal` stop it. A warning about many pages comes in as many parts. In a browser, put large files into a Web Worker, which you can also end.
-- **Memory has a limit:** 100 MB in Workers and on the edge, where everything together may take 128 MB, 1 GB in browsers and 2 GB in Node.js. `maxMemory` sets another.
-  100 MB are enough to read files of 14 MB and to print 100 pages of HTML; to edit a file takes about seven times its size.
+- **Memory has a limit:** 1 GB in browsers and 2 GB in Node.js. In Workers and on the edge everything together may take 128 MB, and Cloudflare ends a Worker that takes more. So
+  the module gets 100 MB there, and less when the file is large, for its bytes count as well. That is enough to read common files of up to 14 MB, to edit those of up to 10 MB, to `compress` 5 MB without `for`
+  and 2 MB with `for: 'screen'` (which can take seconds of processor time), and to print 100 pages of HTML, one at a time: requests that come at the same moment share the 128 MB. `maxMemory` sets another limit.
   A file that needs more ends in a `PdfbloodError` with the code `limit_exceeded`, and the next call works as before. That holds for every fault: the
   instance is thrown away, and a new one takes a millisecond or two. A page with more than 256 boxes inside one another may end so too, as the stack of the place is small.
 - **For files from strangers** the program is the better wall: it is a process of its own, which can be stopped at any time.

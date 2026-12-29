@@ -267,7 +267,7 @@ class Test(unittest.TestCase):
         ]):  # fmt: skip
             with self.subTest(options):
                 want = json.loads(self.command("compress", name, *arguments, "-o", f"want{n}.pdf", "--json"))
-                del want["input"], want["output"]
+                del want["input"], want["output"], want["output_mark"]
                 data = (self.folder / f"want{n}.pdf").read_bytes()
                 self.assertEqual(pdfblood.compress(name, **options), {**want, "data": data})
                 self.assertEqual(pdfblood.compress(pathlib.Path(name).read_bytes(), **options), {**want, "data": data})
@@ -414,7 +414,26 @@ class Test(unittest.TestCase):
                     out.write_bytes(b"what was there")
                 with self.assertRaises(pdfblood.PdfbloodWarning):
                     call()
+                if there:
+                    # what was there is gone: then a whole file is better than none
+                    self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+                    out.unlink()
                 self.assertFalse(out.exists())
+
+        # another file has its name by the time that the call fails
+        def other(*_: object, **__: object) -> None:
+            new = self.folder / "other"
+            new.write_bytes(b"x" * out.stat().st_size)
+            new.replace(out)
+            raise KeyboardInterrupt
+
+        with warnings.catch_warnings(), self.assertRaises(KeyboardInterrupt):
+            warnings.simplefilter("always")
+            warnings.showwarning = other
+            pdfblood.encrypt(two, out, password="1234")
+        self.assertEqual(set(out.read_bytes()), {ord("x")})
+        out.unlink()
+        self.assertEqual([name for name in os.listdir(self.folder) if name.startswith(".")], [])
         with self.assertWarns(pdfblood.PartialWarning):
             pdfblood.decrypt(locked, out, password=SECRET)
         before = out.read_bytes()
@@ -467,8 +486,10 @@ class Test(unittest.TestCase):
             if finished:
                 done += 1
                 self.assertEqual(out.read_bytes()[:5], b"%PDF-")
-            elif out.exists():
-                self.assertEqual(out.read_bytes(), b"old", n)
+            elif n // 4 % 2:
+                self.assertIn(out.read_bytes()[:5], (b"old", b"%PDF-"), n)
+            else:
+                self.assertFalse(out.exists(), n)
             if out.exists():
                 out.unlink()
         self.assertGreater(stopped, 40)

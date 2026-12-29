@@ -8,8 +8,9 @@ const { PdfbloodError, UsageError, PartialError, parse, errorOf, sizeOf, viewOf 
 /** @typedef {import('../index').RunOptions} RunOptions */
 /** @typedef {{ memory: WebAssembly.Memory, blood_alloc: (size: number, align: number) => number, blood_free: (at: number, size: number) => void,
  *   pdfblood_run: (at: number, size: number) => number, __blood_last_trap_ptr?: () => number, __wasm_call_ctors?: () => void }} Engine */
-/** @typedef {{ compile: () => Promise<WebAssembly.Module> | WebAssembly.Module, pages: number, most: number }} Place `pages`: what the module begins
- *   with, of 64 KiB; `most`: how many bytes it may grow to when the caller does not say */
+/** @typedef {{ compile: () => Promise<WebAssembly.Module> | WebAssembly.Module, pages: number, most: number, whole?: number }} Place `pages`: what the module
+ *   begins with, of 64 KiB; `most`: how many bytes it may grow to when the caller does not say; `whole`: how many it and the files that go in may
+ *   take together, where the place ends a program that takes more */
 
 const PAGE = 65536
 /** An instance that has grown beyond this is let go: memory of WebAssembly never gets smaller. */
@@ -133,7 +134,15 @@ module.exports = (place) => {
    * @param {WebAssembly.Module} module @param {string[]} args @param {string} password @param {[string, Uint8Array][]} given @param {string | number | undefined} most */
   function command (module, args, password, given, most) {
     const wanted = sizeOf(most)
-    const limit = wanted === null || wanted < LEAST ? place.most : wanted
+    let limit = wanted === null || wanted < LEAST ? place.most : wanted
+    if (wanted === null && place.whole !== undefined) {
+      // twice: the bytes of the caller, and the copy that `open` makes or the result
+      const files = 2 * given.reduce((sum, [, data]) => sum + data.length, 0)
+      limit = Math.min(limit, place.whole - files)
+      if (limit < files / 2 + place.pages * PAGE) {
+        throw new PdfbloodError(`a file of ${Math.floor(files / 2 / 1048576)} MB is too large for the memory that there is here`, 'limit_exceeded')
+      }
+    }
     const request = new Writer()
     request.number(args.length)
     for (const arg of args) request.bytes(arg)

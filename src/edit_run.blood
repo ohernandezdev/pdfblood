@@ -53,8 +53,12 @@ pub struct Plan {
     /// Who may begin a file, or give a complete one its name: nobody has asked (0), it is being done (1), or no more are, because the
     /// program ends (2). While somebody is told of a file it is 3.
     gate: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
-    /// The one output has its name, and nobody has been told of it (1). When the program has to end now, whoever asked for the file will
-    /// never know that it is there, so it goes.
+    /// The output that was written last has its name: where there was no file before (1), or in the place of one (2); and its mark.
+    made: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
+    made_number: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    made_time: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    /// The one output is a new file, and nobody has been told of it (1). When the program has to end now, whoever asked for the file will
+    /// never know that it is there, so it goes. One that took the place of an older file stays: a whole file is better than none.
     untold: std.sync.Atomic<u8> = std.sync.Atomic.new(0u8)
     /// How the terminal was before a password was asked for, behind a 1 while that lasts.
     terminal: Vec<std.sync.Atomic<u64>> = []
@@ -202,13 +206,16 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
             .None
         }
         .First { second } => {
-            let orderly = follow(second.pipe)
+            let heard = follow(second.pipe)
             close_pipe(second.pipe)
-            let ending = wait_for(second, orderly)
+            let ending = wait_for(second, heard.orderly)
             if ending is .Status { code } {
                 return .Some(code)
             }
             p.place.sweep()
+            if heard.made == 1 && !heard.told {
+                take_back(p.place.target, p.place.temporary, heard.mark)
+            }
             // it may have died while it asked for a password
             if terminal is .Some(before) && terminal_mode() is .Some(now) && now != before {
                 set_terminal_mode(before)
@@ -224,9 +231,9 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
                 return .Some(128 + signal)
             }
             let e = if ending is .AtCeiling {
-                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; ${p.left_behind()} (--max-memory allows more)")
+                PdfError.new(.LimitExceeded, "this takes more than ${size_text(p.room)} of memory; ${p.left_behind(heard)} (--max-memory allows more)")
             } else {
-                PdfError.new(.Internal, "pdfblood itself failed on this; ${p.left_behind()}. Please report it")
+                PdfError.new(.Internal, "pdfblood itself failed on this; ${p.left_behind(heard)}. Please report it")
             }
             stop(e, "", p.program)
             .Some(exit_status(e.code))
@@ -236,8 +243,8 @@ pub fn Plan.hand_over(mut p: Plan, words: Vec<std.bytes.Bytes>) -> Option<u8> ne
 }
 
 /// What there is of the output when the second process died.
-priv fn Plan.left_behind(p: Plan) -> str {
-    if p.o.command == EDIT_SPLIT || p.inputs.len() > 1 && writes_anew(p.o.command) { "files written before that are complete, the others are missing" } else { "nothing was written" }
+priv fn Plan.left_behind(p: Plan, heard: Heard) -> str {
+    if heard.made == 2 { "the new file is whole and has taken the place of the older one" } else if heard.told { "the new file is whole" } else if p.o.command == EDIT_SPLIT || p.inputs.len() > 1 && writes_anew(p.o.command) { "files written before that are complete, the others are missing" } else { "nothing was written" }
 }
 
 /// Begins a file, unless the program is about to end: what was begun then would stay.
@@ -259,27 +266,64 @@ pub fn Plan.begin_file(p: Plan, place: Destination) -> OutputFile needs { std.sy
 /// Writes the rest of a file and gives it its name, unless the program is about to end. Until `told` it can still be taken back.
 pub fn Plan.commit_file(p: Plan, move file: OutputFile, mut w: PdfWriter, source: [u8]) -> u64 needs { Processes, std.sys.Fs, std.sys.Stdio } fails { PdfError } {
     file.commit_with(mut w, source) { place, shown =>
+        let mark = file_mark(place.temporary) ?? FileMark { number: 0, time: 0 }
         while !p.gate.compare_exchange(0, 1, .SeqCst, .SeqCst).1 {
             // as in `begin_file`
             continue
         }
-        let problem = place.publish(shown)
-        // of several files each is told of when it is done, and stays
-        if problem is .None && std.bytes.eq(place.target.view_of(), p.place.target.view_of()) {
-            p.untold.store(1, .SeqCst)
+        // to look first whether there is a file would not do: another program can put one there in between
+        let as_new = place.clone()
+        as_new.replace = false
+        let made: u8 = 1
+        let problem = as_new.publish(shown)
+        if place.replace && problem is .Some(e) && e.code == .OutputExists {
+            made = 2
+            problem = place.publish(shown)
+        }
+        if problem is .None {
+            p.made.store(made, .SeqCst)
+            p.made_number.store(mark.number, .SeqCst)
+            p.made_time.store(mark.time, .SeqCst)
+            // of several files each is told of when it is done, and stays
+            if std.bytes.eq(place.target.view_of(), p.place.target.view_of()) {
+                p.untold.store(if made == 1 { 1 } else { 0 }, .SeqCst)
+                if p.first is .Some(first) {
+                    let words: Vec<u8> = [FILE_NAMED, made, 0, 0, 0, 0, 0, 0]
+                    for n in [mark.number, mark.time] {
+                        for shift in [0u64, 8, 16, 24, 32, 40, 48, 56] {
+                            words.push((n >> shift & 255).to_u8())
+                        }
+                    }
+                    let _ = push_through(first.0, words)
+                }
+            }
         }
         p.gate.store(0, .SeqCst)
         problem
     }?
 }
 
+/// For the JSON: whether the output took the place of an older file, and by what a program can know it again.
+pub fn Plan.made_fields(p: Plan, mut fields: std.bytes.Bytes) {
+    let made = p.made.load(.SeqCst)
+    if made == 2 {
+        fields.push_str(",\"replaced\":true")
+    }
+    if made != 0 {
+        fields.push_str(",\"output_mark\":\"${p.made_number.load(.SeqCst)}-${p.made_time.load(.SeqCst)}\"")
+    }
+}
+
 /// Says on standard output what was made, and from then on it stays: what `write_bytes` gives.
-pub fn Plan.tell(p: Plan, words: [u8]) -> u8 needs { std.sys.Stdio } {
+pub fn Plan.tell(p: Plan, words: [u8]) -> u8 needs { std.sys.Stdio, Processes } {
     while !p.gate.compare_exchange(0, 3, .SeqCst, .SeqCst).1 {
         continue
     }
     let state = write_bytes(words)
     p.untold.store(0, .SeqCst)
+    if p.made.load(.SeqCst) != 0 && p.first is .Some(first) {
+        let _ = push_through(first.0, [FILE_TOLD, 0, 0, 0, 0, 0, 0, 0])
+    }
     p.gate.store(0, .SeqCst)
     state
 }
@@ -303,7 +347,7 @@ priv fn Plan.stop_writing(p: Plan) needs { Processes, std.sys.Fs } {
     }
     p.place.sweep()
     if p.gate.load(.SeqCst) == 2 && p.untold.load(.SeqCst) == 1 && !p.place.direct {
-        sweep_file(p.place.target)
+        take_back(p.place.target, p.place.temporary, FileMark { number: p.made_number.load(.SeqCst), time: p.made_time.load(.SeqCst) })
     }
 }
 
@@ -333,17 +377,48 @@ priv fn Plan.mend_terminal(p: Plan) needs { Processes } {
     }
 }
 
-/// Waits until the second process closes the pipe; whether it announced its end.
-priv fn follow(pipe: i32) -> bool needs { Processes } {
+/// What the first process has heard of the second.
+priv struct Heard {
+    /// It announced its end.
+    orderly: bool = false
+    /// The output has its name, as in `Plan.made`; its mark; and somebody was told of it.
+    made: u8 = 0
+    mark: FileMark = FileMark { number: 0, time: 0 }
+    told: bool = false
+}
+
+/// Listens until the second process closes the pipe.
+priv fn follow(pipe: i32) -> Heard needs { Processes } {
     let buffer: Vec<u8> = Vec.filled(64, 0u8)
-    let said = false
+    let all: Vec<u8> = []
+    let heard = Heard {}
     loop (k: u64 = 0) {
-        if take_from(pipe, mut buffer) == 0 {
-            break said
+        let n = take_from(pipe, mut buffer)
+        if n == 0 {
+            break
         }
-        said = true
+        // a few messages of a few bytes
+        all.push_bytes(buffer[0..n])
         continue(k + 1)
     }
+    let at: u64 = 0
+    while at + 8 <= all.len() {
+        let kind = all[at]
+        if kind == FILE_NAMED {
+            if at + 24 > all.len() {
+                break
+            }
+            heard.made = all[at + 1]
+            heard.mark = FileMark { number: std.bytes.load_u64_le(all, at + 8), time: std.bytes.load_u64_le(all, at + 16) }
+            at += 16
+        } else if kind == FILE_TOLD {
+            heard.told = true
+        } else {
+            heard.orderly = true
+        }
+        at += 8
+    }
+    heard
 }
 
 /// Does the work beside a watch on the memory and on the first process.

@@ -764,7 +764,7 @@ test('compress', async () => {
     [ten, {}, []], [ten, { for: 'archive' }, ['--for', 'archive']], [picture, { for: 'screen' }, ['--for', 'screen']], [ten, { maxSize: '5MB', for: 'print' }, ['--max-size', '5MB', '--for', 'print']],
     [ten, { maxSize: 100_000 }, ['--max-size', '100000']]
   ]) {
-    const { input, output, ...want } = camel(json('compress', name, ...args, '-o', `want${++n}.pdf`, '--json'))
+    const { input, output, outputMark, ...want } = camel(json('compress', name, ...args, '-o', `want${++n}.pdf`, '--json'))
     const bytes = fs.readFileSync(path.join(folder, `want${n}.pdf`))
     assert.deepEqual(await pdfblood.compress(name, options), { ...want, data: bytes })
     assert.deepEqual(await pdfblood.compress(fs.readFileSync(name), options), { ...want, data: bytes })
@@ -923,18 +923,20 @@ test('a call that fails leaves no new file', async () => {
     for (const [call, why] of calls) {
       if (there) fs.writeFileSync(output, 'what was there')
       await assert.rejects(call(), typeof why === 'function' ? why : (error) => error === why)
-      assert(!fs.existsSync(output))
+      // what was there is gone: then a whole file is better than none
+      if (there) assert.equal(fs.readFileSync(output, 'latin1').slice(0, 5), '%PDF-')
+      else assert(!fs.existsSync(output))
     }
   }
-  // the file that a link leads to
-  if (!WINDOWS) {
-    const far = path.join(folder, 'far.pdf')
-    fs.writeFileSync(far, 'x')
-    fs.symlinkSync(far, output)
-    await assert.rejects(calls[0][0](), PartialError)
-    assert(!fs.existsSync(far))
+  fs.unlinkSync(output)
+  // another file has its name by the time that the call fails
+  for (const other of [() => { fs.writeFileSync(`${output}.new`, 'x'.repeat(fs.statSync(output).size)); fs.renameSync(`${output}.new`, output) }, () => command(['encrypt', two, '-o', output, '--force'], { PDFBLOOD_PASSWORD: '1234' })]) {
+    let kept
+    await assert.rejects(pdfblood.encrypt(two, { password: '1234', output, onWarning () { other(); kept = fs.readFileSync(output); throw boom } }), (error) => error === boom)
+    assert.deepEqual(fs.readFileSync(output), kept)
     fs.unlinkSync(output)
   }
+  assert.deepEqual(fs.readdirSync(folder), ['temporary'])
   // but without `strict` it is there, and one that was never replaced stays
   assert.equal(await pdfblood.decrypt(locked, { password: SECRET, output, ...quiet }), output)
   const before = fs.readFileSync(output)
@@ -974,7 +976,8 @@ test('a call that is given up leaves no new file', async () => {
     } else {
       assert.equal(result, reason)
       count.stopped++
-      assert(!fs.existsSync(output) || fs.readFileSync(output, 'latin1') === 'old', `${call} left a file`)
+      if (replaces) assert(['old', '%PDF-'].includes(fs.readFileSync(output, 'latin1').slice(0, 5)), `${call} lost a file`)
+      else assert(!fs.existsSync(output), `${call} left a file`)
     }
     fs.rmSync(output, { force: true })
   }
@@ -998,6 +1001,28 @@ test('a call that is given up leaves no new file', async () => {
   assert(count.done > 5 && count.stopped > 10, JSON.stringify(count))
   await nothingLeft(before)
   assert.deepEqual(fs.readdirSync(folder).sort(), ['locked.pdf', 'source.pdf', 'temporary'])
+})
+
+test('many calls for one output', async () => {
+  const two = one('A8-two-pages.pdf')
+  const output = path.join(folder, 'one.pdf')
+  const boom = new Error('boom')
+  let failed = 0
+  for (let round = 0; round < 25; round++) {
+    const results = await Promise.allSettled(Array.from({ length: 8 }, async (_, i) => {
+      await sleep(Math.random() * 10)
+      // some fail when their file is complete, and some are given up on the way
+      const more = i % 3 === 0 ? { onWarning () { throw boom } } : i % 3 === 1 ? { signal: AbortSignal.timeout(1 + Math.random() * 20) } : {}
+      return await pdfblood.encrypt(two, { password: '1234', output, overwrite: true, ...more })
+    }))
+    failed += results.filter((result) => result.status === 'rejected').length
+    // two of them end well, and whoever fails does not take their file away
+    assert(results.filter((result) => result.status === 'fulfilled').length >= 2)
+    assert.equal((await texts(await pdfblood.decrypt(output, { password: '1234' }))).length, 2)
+    fs.unlinkSync(output)
+  }
+  assert(failed > 25)
+  assert.deepEqual(fs.readdirSync(folder), ['temporary'])
 })
 
 // ---- Giving up, and what is left behind ----

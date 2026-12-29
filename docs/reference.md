@@ -644,6 +644,8 @@ with several files `{"files":[...]}` with one for each:
 | `bytes_before`, `bytes` | the size of the file |
 | `bytes_before_by_kind`, `bytes_by_kind` | the same for `pictures`, `fonts`, `content` and `other` |
 | `encrypted` | `true` when the output needs the password; missing otherwise |
+| `replaced` | `true` when the output took the place of an older file; missing otherwise |
+| `output_mark` | by what a program can know the output again: its number in the file system and the time when it was written, in nanoseconds |
 | `pictures_with_less_detail` | `count`, and `pixels_per_inch` and `quality` as `[least, most]`; missing when nothing was lost |
 | `notes` | what was left out or changed otherwise |
 | `error` | instead of all these, for a file that could not be read |
@@ -675,7 +677,7 @@ Without the password these can still be seen: the size of the file, how many obj
 **Passwords** are asked for on the terminal without showing them, or come from `--password-file` or the environment variable `PDFBLOOD_PASSWORD`, in this order of
 rank: file, environment, terminal. No option takes one directly, because other programs can see the command line and shells keep it. They are in no message and in no
 output. Standard input can hold them and the file together: with `--password-file -`, `--owner-password-file -` and `-` as `FILE`, or two of these, its first line is the password, the next one
-that of the owner, and the PDF comes behind them. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
+that of the owner, and the PDF comes behind them. The lines are UTF-8 then; a file with a password alone can be UTF-16 with a mark as well, as PowerShell writes it. A password can have up to 127 bytes in UTF-8, and any letters. One that is easy to guess is used, with a note: whoever has the file can try as many as they like.
 Letters and blanks that can be written in several ways are stored in one of them, as the standard has it (SASLprep). Some programs do not do that and will not take such a password as it was typed; a note says so.
 When the program is ended while it asks, the terminal shows again what is typed. `PDFBLOOD_PASSWORD` can be read by other programs of the same user as long as the command runs; a file or the terminal is better.
 
@@ -688,8 +690,8 @@ open: RC4 and AES, revisions 2 to 6. Others may read the output only if they may
 for the output, which is said.
 
 Both write the file anew as `rotate` does, take several files and directories, and refuse signed files without `--break-signatures`. When one of the three commands is ended (Ctrl+C) before it has said
-that the new file is there, there is none; of several files, those that were complete stay. `--json` gives `input`, `output`, `pages`, `bytes_before`,
-`bytes` and `notes`. A file that is encrypted already and needs a password has to be decrypted first:
+that the new file is there, there is none. A new file that has taken the place of an older one by then (`--force`) stays, for a whole file is better than none, and so do those of several files that were
+complete. `--json` gives `input`, `output`, `pages`, `bytes_before`, `bytes` and `notes`, `replaced` as below, and `output_mark`. A file that is encrypted already and needs a password has to be decrypted first:
 `pdfblood decrypt a.pdf -o - | pdfblood encrypt - -o b.pdf --password-file new.txt`.
 
 ## from-html

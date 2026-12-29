@@ -507,6 +507,55 @@ pub fn OutputFile.abandon(move file: OutputFile) needs { Processes, std.sys.Fs }
     place.sweep()
 }
 
+/// What tells one file from any other that ever has its name: the number that the file system gives it, which another file can get when it
+/// is gone, and the time when it was written, in nanoseconds since 1970.
+@derive(Copy)
+pub struct FileMark {
+    number: u64
+    time: u64
+}
+
+/// The mark of a file, none when there is no file of that name.
+pub fn file_mark(path: std.path.OsPath) -> Option<FileMark> needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat_os(reachable(path))
+    if found is .Ok(s) && s.kind is .File { .Some(FileMark { number: s.inode, time: std.num.max(s.modified.ns, 0).to_u64() }) } else { .None }
+}
+
+pub fn FileMark.same(a: FileMark, b: Option<FileMark>) -> bool {
+    b is .Some(other) && a.number == other.number && a.time == other.time
+}
+
+/// Removes a file that this program has made, unless another one has its name by now. `spare` is a name in the same directory that nobody
+/// else uses.
+pub fn take_back(target: std.path.OsPath, spare: std.path.OsPath, mark: FileMark) needs { Processes, std.sys.Fs } {
+    if !mark.same(file_mark(target)) {
+        return
+    }
+    // Between a look and a removal another file could come to stand there. So it loses its name first, and is looked at again
+    let moved = loop (k: u32 = 0) {
+        let renamed = try std.sys.Fs.rename_os(reachable(target), reachable(spare))
+        if renamed is .Err(e) {
+            if may_pass(e.kind, reachable(target), k) {
+                continue(k + 1)
+            }
+            break false
+        }
+        break true
+    }
+    if !moved {
+        return
+    }
+    if !mark.same(file_mark(spare)) {
+        // it is that of somebody else, and goes back, but not over one that is newer still
+        let back = try std.sys.Fs.link_os(reachable(spare), reachable(target))
+        if back is .Err(e) && !(e.kind is .Exists) && file_mark(target) is .None {
+            let _ = try std.sys.Fs.rename_os(reachable(spare), reachable(target))
+            return
+        }
+    }
+    sweep_file(spare)
+}
+
 /// Writes a whole file that is in memory already.
 pub fn save_bytes(place: Destination, bytes: [u8]) needs { Processes, std.sys.Fs } fails { PdfError } {
     let shown = shown_path(place.target)

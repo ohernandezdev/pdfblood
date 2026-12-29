@@ -468,6 +468,8 @@ def group_stream():
         ("no password", ["-", "--password-file", "-"], b"\n" + plain, b"no password in line 1"), ("no second one", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], WORD.encode() + b"\n\n", b"no password in line 2"),
         ("nothing at all", ["-", "--password-file", "-"], b"", b"no password in line 1"), ("no file", ["-", "--password-file", "-"], WORD.encode() + b"\n", b"too short"),
         ("no line", ["-", "--password-file", "-"], b"x" * 1_000_000, b"no line with a password"), ("two files", ["-", "-", "--password-file", "-"], b"", b"one file only"),
+        ("UTF-16", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16") + plain, b"not UTF-8"), ("UTF-16 without a mark", ["-", "--password-file", "-"], (WORD + "\n").encode("utf-16-le") + plain, b"not UTF-8"),
+        ("two in UTF-16", ["a.pdf", "--password-file", "-", "--owner-password-file", "-"], f"{WORD}\n{owner}\n".encode("utf-16"), b"not UTF-8"),
     ):
         r = run("encrypt", *args, "-o", "no.pdf", stdin=data)
         check(f"{name}", r.returncode in (2, 4, 5) and why in r.stderr and not (WORK / "no.pdf").exists(), r)
@@ -495,7 +497,10 @@ def group_ended():
         p.wait()
         there = out.read_bytes() if out.exists() else b""
         out.unlink(missing_ok=True)
-        return told.endswith(b"}\n"), told == b"" and there in (b"", b"old") or told.endswith(b"}\n") and there.startswith(b"%PDF"), (command, told, there[:20])
+        whole = there.startswith(b"%PDF") and there.rstrip().endswith(b"%%EOF")
+        # one that took the place of an older file stays, told or not
+        good = whole if told.endswith(b"}\n") else told == b"" and (there == b"old" or whole if old else there == b"")
+        return told.endswith(b"}\n"), good, (command, told, there[:20])
 
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, range(600)))
@@ -504,6 +509,58 @@ def group_ended():
     check("some were ended and some were not", 0 < sum(r[0] for r in results) < 600, sum(r[0] for r in results))
     left = sorted(set(os.listdir(WORK)) - {"a.pdf", "locked.pdf"})
     check("nothing is left", not left, left[:3])
+
+
+def group_between():
+    """Ended exactly between the moment when the new file has its name and the one when somebody is told of it: there the program waits for
+    ever when it has a note and nobody reads standard error."""
+    if WINDOWS:
+        return
+    (WORK / "a.pdf").write_bytes(sample())
+    for old in (False, True):
+        for number, whom in ((signal.SIGTERM, "first"), (signal.SIGTERM, "second"), (signal.SIGKILL, "first"), (signal.SIGKILL, "second"), (None, "nobody")):
+            name = f"{'in the place of a file' if old else 'a new file'}, {number and signal.Signals(number).name} to {whom}"
+            out = WORK / "out.pdf"
+            if old:
+                out.write_bytes(b"old")
+            read, write = os.pipe()
+            os.set_blocking(write, False)
+            try:
+                while True:
+                    os.write(write, b"x" * 512)
+            except BlockingIOError:
+                pass
+            os.set_blocking(write, True)
+            p = subprocess.Popen([BIN, "decrypt", "a.pdf", "-o", "out.pdf", "--json", *(["--force"] if old else [])], cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=write)
+            os.close(write)
+            end = time.time() + 20
+            while (out.read_bytes() if out.exists() else b"old") == b"old" and time.time() < end:
+                time.sleep(0.002)
+            time.sleep(0.05)
+            second = second_process(p.pid, 0)
+            if number:
+                os.kill(p.pid if whom == "first" else second, number)
+                time.sleep(0.3)
+            said = b""
+            while part := os.read(read, 65536):
+                said += part
+            os.close(read)
+            told = p.stdout.read()
+            p.wait(20)
+            said = said.lstrip(b"x")
+            there = out.read_bytes() if out.exists() else b""
+            whole = there.startswith(b"%PDF") and there.rstrip().endswith(b"%%EOF")
+            if number is None:
+                j = json.loads(told)
+                mark = out.stat()
+                check(f"{name}: told", whole and ("replaced" in j) == old and j["output_mark"] == f"{mark.st_ino}-{mark.st_mtime_ns}", (told, mark))
+            else:
+                check(f"{name}: the file", whole if old else there == b"", (there[:20], told, said))
+                check(f"{name}: not told", told == b"", told)
+            if (number, whom) == (signal.SIGKILL, "second"):
+                check(f"{name}: what is said is true", (b"has taken the place of the older one" if old else b"nothing was written") in said, said)
+            out.unlink(missing_ok=True)
+            check(f"{name}: nothing else is left", os.listdir(WORK) == ["a.pdf"], os.listdir(WORK))
 
 
 def group_told():

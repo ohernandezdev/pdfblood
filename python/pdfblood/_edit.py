@@ -281,7 +281,7 @@ def extract_images(
 
 def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bool, secret: Secret, arguments: Sequence[str], reports: bool = False) -> Any:
     """compress, encrypt or decrypt: the path of the new file or its bytes, or with `reports` what the program tells, with these in it.
-    When the call does not end well, whatever the reason, there is no new file. So all is done in here, and who calls this only returns
+    When the call does not end well, whatever the reason, there is no new file where there was none before. So all is done in here, and who calls this only returns
     what it gives: an exception from outside, such as that of Ctrl+C, can come between any two calls."""
     told = Told()
     path = None if output is None else os.path.abspath(output)
@@ -310,7 +310,8 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
         result: Any = data if output is None else pathlib.Path(output)
         if reports:
             del report["input"]
-            report.pop("output", None)
+            for name in ("output", "output_mark", "replaced"):
+                report.pop(name, None)
             if result is not None:
                 report["data" if output is None else "output"] = result
             result = report
@@ -325,24 +326,48 @@ def _anew(command: str, source: Source, output: Optional[StrPath], overwrite: bo
         raise
 
 
+def _is_made(path: str, report: Dict[str, Any]) -> bool:
+    """Whether a file is the one that the program made, by what it told of it: another one can stand there by now."""
+    found = os.lstat(path)
+    number, time_ns = map(int, report["output_mark"].split("-"))
+    # some file systems have longer numbers, and some places know the time in milliseconds only
+    return stat.S_ISREG(found.st_mode) and found.st_size == report["bytes"] and found.st_ino & (1 << 64) - 1 == number and found.st_mtime_ns // 1_000_000 == time_ns // 1_000_000
+
+
 def _take_back(path: str, told: bytes) -> None:
-    """Removes the new file of a call that did not end well, if the program has said that there is one: a whole line."""
+    """Removes the new file of a call that did not end well, if the program has said that there is one: a whole line. One that took the
+    place of an older file stays: a whole file is better than none."""
     if not told.endswith(b"\n"):
         return
-    size = json.loads(told)["bytes"]
+    report = json.loads(told)
+    if report.get("replaced") or "output_mark" not in report:
+        return
+    # Between a look and a removal another file could come to stand there. So it loses its name first, and is looked at again.
+    spare = os.path.join(os.path.dirname(path), f".pdfblood-{os.getpid()}-{time.time_ns()}.tmp")
+    moved = False
     for tries in range(1, 11):
         try:
-            # where a link stood, the file is where that leads to
-            real = os.path.realpath(path)
-            found = os.lstat(real)
-            # it is known by its size: somebody else may have put another one there
-            if stat.S_ISREG(found.st_mode) and found.st_size == size:
-                os.unlink(real)
+            if not moved:
+                if not _is_made(path, report):
+                    return
+                os.rename(path, spare)
+                moved = True
+            if not _is_made(spare, report):
+                # it is that of somebody else, and goes back, but not over one that is newer still
+                try:
+                    os.link(spare, path)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    # a file system without links
+                    with open(spare, "rb") as old, open(path, "xb") as new:
+                        shutil.copyfileobj(old, new)
+            os.unlink(spare)
             return
         except FileNotFoundError:
             return
         except OSError as error:
-            # Windows does not remove what another program looks into
+            # Windows does not move or remove what another program looks into
             if tries == 10:
                 warn(Message("error", "io_error", f"the new file '{path}' could not be removed ({error.strerror})"))
             time.sleep(0.01 * tries)

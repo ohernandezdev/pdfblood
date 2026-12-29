@@ -165,10 +165,18 @@ export async function faults (lib, files) {
   const second = await pdf.page(2).extractText()
   if (await pdf.page(3).extractText().catch(String) !== second) problems.push('the bytes of the caller are used after `open`')
   await pdf.close()
-  const rules = await lib.open(files['rules'], { strict: true })
-  const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
-  if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
-  await rules.close()
+  if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') {
+    // A file of 60 MB is more than a Worker can hold, where all together may take 128. Cloudflare ends one that takes more, and `workerd` by
+    // itself does not: so what counts is that this is refused before, and that the next call works.
+    const large = await lib.open(files['rules']).then(() => null, (e) => e)
+    if (large?.code !== 'limit_exceeded' || !large.message.includes('too large for the memory')) problems.push(`a file larger than the place: ${large?.code} ${large?.message}`)
+    if (await text() !== want) problems.push('the file after one that is too large is not read as before')
+  } else {
+    const rules = await lib.open(files['rules'], { strict: true })
+    const goes = await rules.page(2).continuesPage().then((n) => `gives ${n}`, (e) => e.code)
+    if (goes !== 'limit_exceeded') problems.push(`continuesPage ${goes}`)
+    await rules.close()
+  }
   const many = await Promise.all(Array.from({ length: 50 }, text))
   if (many.some((one) => one !== want)) problems.push('many at once')
   // the clock of workerd stands still while a request computes, so nothing can come in between there
