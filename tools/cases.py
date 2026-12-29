@@ -662,6 +662,8 @@ def engine_cases() -> None:
     text("E44-scrolled", "Remarks\nshown", "Remarks")
     said("E44-scrolled", "10 characters of form fields or notes lie outside their box")
     text("E45-odd-range", "XYZ", "aYc")
+    text("E46-set-in-capitals", "NAÇÃO ŠN Net X", "nAçÃO šn net X")
+    text("E47-capitals-symbolic", "nAçÃO šn net X", "nAçÃO šn net X")
     sizes = {c["size"] for c in page("E16-state-font-there", "chars").get("chars", [])}
     check("E16 size", {round(s, 3) for s in sizes} == {12}, sizes)
     text("E32-same-below", "42\n42", "42")
