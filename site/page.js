@@ -16,7 +16,7 @@ function switcher(selector, onChange) {
 let timer
 for (const button of document.querySelectorAll('.copy')) {
   button.onclick = async () => {
-    const code = button.closest('#agents,#result,#typescript,[data-method]').querySelector('code')
+    const code = button.closest('#agents,#result,.snippet,[data-method]').querySelector('code')
     const notice = select('#notice')
     try {
       await navigator.clipboard.writeText(code.textContent)
