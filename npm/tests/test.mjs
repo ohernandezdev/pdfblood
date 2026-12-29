@@ -800,21 +800,28 @@ test('leaving a loop', async () => {
   await pdf.close()
 })
 
-/** Runs a script in the folder of the test, where nothing stays when this process is killed. The library goes in by its address. */
-const library = MODULE.startsWith('file:') ? MODULE : pathToFileURL(path.join(path.dirname(createRequire(import.meta.url).resolve(MODULE)), 'index.mjs')).href
+/** A script in a small project of its own in the folder of the test, where nothing stays in the way when this process is killed. */
+function project (name, text) {
+  const lib = path.dirname(MODULE.startsWith('file:') ? fileURLToPath(MODULE) : createRequire(import.meta.url).resolve(MODULE))
+  const home = path.join(folder, 'node_modules', 'pdfblood')
+  fs.cpSync(lib, path.join(home, 'lib'), { recursive: true })
+  fs.copyFileSync(path.join(lib, '..', 'package.json'), path.join(home, 'package.json'))
+  fs.writeFileSync(path.join(folder, 'package.json'), '{"private":true}')
+  fs.writeFileSync(path.join(folder, name), text)
+  return path.join(folder, name)
+}
 
 test('a process that forgets to close', async () => {
   const before = left()
   const name = path.join(folder, 'forgotten.pdf')
   fs.writeFileSync(name, manyPages(20000))
-  const start = `import { open } from ${JSON.stringify(library)}
+  const start = `import { open } from 'pdfblood'
     const pdf = await open(${JSON.stringify(name)})
     for (const page of pdf.pages.slice(0, 3)) await page.extractText()
     console.log('read')\n`
   for (const [ending, status] of [['', 0], ['process.exit(3)', 3], ['throw new Error("x")', 1]]) {
-    const script = path.join(folder, 'forgets.mjs')
-    fs.writeFileSync(script, (process.versions.deno ? 'import process from "node:process"\n' : '') + start + ending)
-    const child = spawn(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { stdio: ['ignore', 'pipe', 'ignore'], cwd: folder })
+    const script = project('forgets.mjs', (process.versions.deno ? 'import process from "node:process"\n' : '') + start + ending)
+    const child = spawn(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { stdio: ['ignore', 'pipe', 'ignore'], cwd: folder, env: { ...process.env, PDFBLOOD_BINARY: pdfblood.findProgram() } })
     let out = ''
     child.stdout.on('data', (part) => { out += part })
     const code = await Promise.race([new Promise((resolve) => child.on('close', resolve)), sleep(20000, 'it does not end', { ref: false })])
@@ -1181,16 +1188,15 @@ test('a process that ends in the middle leaves no folder', async () => {
   fs.writeFileSync(name, manyPages(3000))
   // Deno tells nobody of the end after an error that nobody catches
   for (const [ending, status] of [['process.exit(3)', 3], ['throw new Error("x")', 1]].slice(0, process.versions.deno ? 1 : 2)) {
-    const script = path.join(folder, 'ends.mjs')
-    fs.writeFileSync(script, `import fs from 'node:fs'
+    const script = project('ends.mjs', `import fs from 'node:fs'
       import process from 'node:process'
-      import { split } from ${JSON.stringify(library)}
+      import { split } from 'pdfblood'
       split(${JSON.stringify(name)})
       setInterval(() => {
         const [made] = fs.readdirSync(${JSON.stringify(temporary)})
         if (made && fs.existsSync(${JSON.stringify(temporary)} + '/' + made + '/new') && fs.readdirSync(${JSON.stringify(temporary)} + '/' + made + '/new').length > 20) { ${ending} }
       }, 1)\n`)
-    const child = spawnSync(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { cwd: folder, env: { ...process.env, TMPDIR: temporary, TEMP: temporary, TMP: temporary }, timeout: 20000 })
+    const child = spawnSync(process.execPath, [...(process.versions.deno ? ['run', '-A'] : []), script], { cwd: folder, env: { ...process.env, PDFBLOOD_BINARY: pdfblood.findProgram(), TMPDIR: temporary, TEMP: temporary, TMP: temporary }, timeout: 20000 })
     assert.equal(child.status, status, child.stderr.toString())
     await sleep(100)
     assert.deepEqual(fs.readdirSync(temporary), [], ending)
