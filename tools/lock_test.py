@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unicodedata
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -151,7 +152,7 @@ def hash_of(word, salt, user=b""):
 def file_key(e, word):
     """The key of the file, and which of the two passwords `word` is."""
     if (word, e["U"]) not in KEYS:
-        KEYS[word, e["U"]] = find_key(e, word.encode())
+        KEYS[word, e["U"]] = find_key(e, word if isinstance(word, bytes) else word.encode())
     return KEYS[word, e["U"]]
 
 
@@ -318,7 +319,7 @@ def group_others():
     """Files that other programs have locked."""
     for f in sorted(LOCKED.glob("*.pdf")):
         user = "clave" if f.stem == "ghostscript" else WORD
-        for word in (user, "owner"):
+        for word in (user, unicodedata.normalize("NFD", user), "owner"):
             r = run("text", f, PDFBLOOD_PASSWORD=word)
             check(f"{f.name} is read", r.returncode == 0 and b"opened with the password" in r.stdout, r)
             r = run("decrypt", f, "-o", "plain.pdf", "--force", PDFBLOOD_PASSWORD=word)
@@ -655,6 +656,41 @@ def group_between():
                 check(f"{name}: what is said is true", (b"has taken the place of the older one" if old else b"nothing was written") in said, said)
             out.unlink(missing_ok=True)
             check(f"{name}: nothing else is left", os.listdir(WORK) == ["a.pdf"], os.listdir(WORK))
+
+
+def group_apart():
+    """Letters that can be taken apart. The standard hashes them together, macOS in parts: with one password alone either form opens the file."""
+    (WORK / "a.pdf").write_bytes(sample())
+    (WORK / "owner.txt").write_bytes(STRONG.encode())
+    for n, word in enumerate((WORD, "пароль й Ё в две", "한국어 비밀번호 를", "がぎ and ώ with ệ", "ñ" * 63, "é" * 40 + "\u1ec7" * 15)):
+        apart = unicodedata.normalize("NFD", word)
+        for typed in (word, apart):
+            r = run("encrypt", "a.pdf", "-o", f"n{n}.pdf", "--force", PDFBLOOD_PASSWORD=typed)
+            check(f"{word[:9]}: no warning of macOS", r.returncode == 0 and b"macOS" not in r.stderr, r)
+            for form, who in ((word, "user"), (apart.encode()[:127], "owner")):
+                e = opened(WORK / f"n{n}.pdf", form)
+                check(f"{word[:9]}: opened as {who}", e and e["which"] == who and allowed(e) == 0xFFFFFFFC, e and e["which"])
+        for typed in (word, apart):
+            r = run("decrypt", f"n{n}.pdf", "-o", "d.pdf", "--force", PDFBLOOD_PASSWORD=typed)
+            check(f"{word[:9]}: decrypted", r.returncode == 0 and WORDS in (WORK / "d.pdf").read_bytes() or b"a secret line" in run("text", "d.pdf").stdout, r)
+        r = run("compress", f"n{n}.pdf", "-o", "c.pdf", "--force", "--for", "archive", PDFBLOOD_PASSWORD=word)
+        check(f"{word[:9]}: compress keeps both", r.returncode == 0 and b"macOS" not in r.stderr and [opened(WORK / "c.pdf", form)["which"] for form in (word, apart.encode()[:127])] == ["user", "owner"], r)
+    # what cannot have both is told; what has no such letters is not
+    for name, word, more, told in (
+        ("its own owner", WORD, ["--owner-password-file", "owner.txt"], True), ("permissions", WORD, ["--allow", "print"], True), ("an emoji", "four words and a \U0001f511", [], True), ("a vowel sign", "four words and \u0b95\u0bca", [], True),
+        ("plain letters", STRONG, ["--allow", "print"], False), ("letters without parts", "straße für 5 € — 文 п œ ø".replace("ü", "u"), ["--allow", "print"], False),
+    ):
+        r = run("encrypt", "a.pdf", "-o", "w.pdf", "--force", *more, PDFBLOOD_PASSWORD=word)
+        check(f"{name}: {'told' if told else 'nothing to tell'}", r.returncode == 0 and (r.stderr.count(b"that macOS changes") == 1 if told else not r.stderr), r)
+        check(f"{name}: the form of the standard", opened(WORK / "w.pdf", word)["which"] == "user")
+        if told and more:
+            check(f"{name}: no second way in", opened(WORK / "w.pdf", unicodedata.normalize("NFD", word)) is None)
+            r = run("compress", "w.pdf", "-o", "wc.pdf", "--force", "--for", "archive", "--json", PDFBLOOD_PASSWORD=word)
+            j = json.loads(r.stdout)
+            check(f"{name}: compress", ("macOS" in str(j["notes"])) == (name == "permissions" and "copied" not in str(j["notes"])), j)
+            check(f"{name}: compress gives no second way in", (opened(WORK / "wc.pdf", unicodedata.normalize("NFD", word)) is None) == (name == "permissions"))
+    r = run("encrypt", "a.pdf", "-o", "bad.pdf", "--password-file", "-", stdin=b"contrase\xf1a larga")
+    check("not UTF-8: one reason and no notes", r.returncode == 2 and r.stderr.count(b"\n") == 1 and b"not UTF-8" in r.stderr, r)
 
 
 def group_told():

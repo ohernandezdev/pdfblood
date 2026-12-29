@@ -99,6 +99,13 @@ priv fn first_line(raw: [u8]) -> Vec<u8> {
     out
 }
 
+/// Whether a line that a shell of Windows has sent has the sign that stands there for a letter it could not send. They end it with both
+/// signs, our libraries with one.
+pub fn was_guessed(raw: [u8]) -> bool {
+    let end = std.bytes.find_byte(raw, 0, raw.len(), '\r')
+    end + 1 < raw.len() && raw[end + 1] == '\n' && std.bytes.find_byte(raw, 0, end, '?') < end
+}
+
 /// Reads a password from a file or from standard input.
 @inline(never)
 priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, Processes } fails { PdfError } {
@@ -113,6 +120,9 @@ priv fn password_in(path: std.path.OsPath, command: u8) -> Vec<u8> needs { std.s
     let raw = std.bytes.Bytes.into_vec(move data)
     let marked = raw.len() >= 2 && (raw[0] == 0xff && raw[1] == 0xfe || raw[0] == 0xfe && raw[1] == 0xff)
     let split = !marked && has_return(raw)
+    if stdin && command == EDIT_ENCRYPT && std.os.target() is .Windows && was_guessed(raw) {
+        std.sys.Stdio.eprintln("pdfblood: note: the password from standard input has a \"?\". Windows PowerShell and cmd put one in the place of each letter that they cannot send, such as \u{00f1}: if you did not type it, have pdfblood ask for the password or put it into a file")
+    }
     let line = first_line(raw[..std.num.min(raw.len(), MOST_PASSWORD_FILE)])
     wipe(mut raw)
     if split {
@@ -351,6 +361,10 @@ pub fn Plan.run_anew(p: Plan, o: EditOptions, password: Option<Vec<u8>>) -> u8 n
                 }
                 if (secrets.main is .Some(word) && is_changed(word)) || (secrets.owner is .Some(word) && is_changed(word)) {
                     std.sys.Stdio.eprintln("pdfblood: note: $CHANGED_WORDS")
+                }
+                let alone = secrets.owner is .None && o.anew.allow is .None
+                if (secrets.main is .Some(word) && fails_on_macs(word, alone)) || (secrets.owner is .Some(word) && fails_on_macs(word, false)) {
+                    std.sys.Stdio.eprintln("pdfblood: note: $NOT_ON_MACS")
                 }
             }
             let status = p.renew_all(o, mut secrets)
@@ -722,8 +736,8 @@ pub fn Outcome.damaged(mut r: Outcome, job: Job, doubtful: u64, cut: u64) {
 }
 
 /// The lock for a document that was encrypted and stays so: with the password that opened it, and with the permissions that it asked
-/// that one to keep.
-pub fn lock_again(mut doc: Document, secrets: Secrets) -> Lock needs { std.sys.Random } fails { PdfError } {
+/// that one to keep. Whether it can do everything, and there is no other password, comes with it.
+pub fn lock_again(mut doc: Document, secrets: Secrets) -> (Lock, bool) needs { std.sys.Random } fails { PdfError } {
     let given = secrets.main ?? []
     let asked = doc.asked_of(given)
     let prepared = try password_bytes(given)
@@ -733,12 +747,17 @@ pub fn lock_again(mut doc: Document, secrets: Secrets) -> Lock needs { std.sys.R
     }
     let word = good
     // whoever opened it as its owner may do everything, and is the only one who can open it now
-    let owner: Option<Vec<u8>> = if asked is .None || asked == .Some(ALLOW_ALL) { .Some(word.clone()) } else { .None }
+    let owner: Option<Vec<u8>> = if keeps_all(asked) { both_forms(word) } else { .None }
     let lock = try Lock.new(word, owner, asked ?? ALLOW_ALL)
     wipe(mut word)
     let copy = owner ?? []
     wipe(mut copy)
-    lock?
+    (lock?, keeps_all(asked))
+}
+
+/// Whether whoever opened a document with these permissions, none for its owner, may do everything with it.
+priv fn keeps_all(asked: Option<u32>) -> bool {
+    asked is .None || asked == .Some(ALLOW_ALL)
 }
 
 /// What there is to say about a password with letters that the standard wants in another form.
@@ -747,10 +766,37 @@ pub const CHANGED_WORDS: str = "the password has letters or blanks that can be w
 /// Whether a password is stored in another form than it was given.
 @inline(never)
 pub fn is_changed(given: [u8]) -> bool {
-    let prepared = saslprep(given) ?? []
+    let .Some(form) = saslprep(given) else { return false }
+    let prepared = form
     let same = std.crypto.ct_eq(prepared, given)
     wipe(mut prepared)
     !same
+}
+
+/// What there is to say about a password that macOS makes another one of.
+pub const NOT_ON_MACS: str = "the password has letters or signs, such as \u{00f1}, \u{00e9}, \u{0439} or an emoji, that macOS changes before it tries them. The file is locked as the standard says, but Preview and Safari may not open it with this password"
+
+/// Whether what macOS shows PDFs with refuses a file that is locked with this password. It takes letters apart. `alone`: there is no
+/// other password, and `both_forms` has made up for that. All 928 letters that have parts were tried on macOS 27, and 28 Korean ones: with
+/// both forms only the vowel signs of India did not open. Nor did any of nine signs beyond the first 65,536.
+@inline(never)
+pub fn fails_on_macs(given: [u8], alone: bool) -> bool {
+    let .Some(form) = saslprep(given) else { return false }
+    let prepared = form
+    let apart = taken_apart(prepared)
+    let changed = !std.crypto.ct_eq(prepared, apart)
+    wipe(mut apart)
+    // the first byte of a sign with four of them in UTF-8
+    let beyond = prepared.any { b => b >= 0xf0 }
+    let lasting = has_vowel_signs(prepared)
+    wipe(mut prepared)
+    beyond || changed && (!alone || lasting)
+}
+
+/// The password of the owner when there is one password alone, so that whoever has it may do everything: the same one, as macOS hashes
+/// it. Mostly that is no other. Where it is, macOS opens the file as its owner, and all who keep to the standard as its user.
+priv fn both_forms(user: Vec<u8>) -> Option<Vec<u8>> {
+    .Some(taken_apart(user))
 }
 
 /// The lock that the options and the passwords ask for.
@@ -764,7 +810,7 @@ priv fn lock_with(o: EditOptions, secrets: Secrets) -> Lock needs { std.sys.Rand
         owner = .Some(password_bytes(raw)?)
     } else if o.anew.allow is .None {
         // with one password alone, whoever has it may do everything
-        owner = .Some(user.clone())
+        owner = both_forms(user)
     }
     if o.anew.allow is .Some(_) && owner is .Some(other) && std.crypto.ct_eq(other, user) {
         fail PdfError.new(.Usage, "the two passwords are the same: whoever opens the file could change the permissions")

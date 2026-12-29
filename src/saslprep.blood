@@ -113,8 +113,8 @@ pub fn compose_pair(l: Layout, a: u32, b: u32) -> Option<u32> {
     .None
 }
 
-pub fn nfkc(input: [u32]) -> Vec<u32> {
-    let l = layout()
+/// NFKD: every letter in its parts, and those that stand over or under one in the order of Unicode.
+priv fn parts_in_order(l: Layout, input: [u32]) -> Vec<u32> {
     // one letter comes to 18 at most (U+FDFA); it can be a password, so nothing of it stays behind
     let parts: Vec<u32> = Vec.with_capacity(18 * input.len())
     for c in input {
@@ -135,6 +135,12 @@ pub fn nfkc(input: [u32]) -> Vec<u32> {
             j -= 1
         }
     }
+    parts
+}
+
+pub fn nfkc(input: [u32]) -> Vec<u32> {
+    let l = layout()
+    let parts = parts_in_order(l, input)
     let out: Vec<u32> = Vec.with_capacity(parts.len())
     let starter: Option<u64> = .None
     let last_class: u8 = 0
@@ -182,6 +188,67 @@ pub fn saslprep(password: [u8]) -> Option<Vec<u8>> {
     }
     std.mem.volatile_zero_slice(mut composed)
     .Some(out)
+}
+
+/// A prepared password with its letters taken apart: "n" and the tilde for "ñ". What macOS shows PDFs with makes this of what is typed,
+/// where the standard takes them together. After NFKC there is no difference between NFD and NFKD. Not longer than a password can be.
+pub fn taken_apart(prepared: [u8]) -> Vec<u8> {
+    let .Ok(text) = try std.text.from_utf8_slice(prepared) else { return prepared.to_vec() }
+    let letters: Vec<u32> = Vec.with_capacity(prepared.len())
+    for c in text.chars() {
+        let c: u32 = c
+        letters.push(c)
+    }
+    let parts = parts_in_order(layout(), letters.view_of())
+    std.mem.volatile_zero_slice(mut letters)
+    let out: Vec<u8> = Vec.with_capacity(4 * parts.len())
+    for c in parts {
+        push_utf8(mut out, c)
+    }
+    std.mem.volatile_zero_slice(mut parts)
+    if out.len() > MOST_PASSWORD {
+        for k in MOST_PASSWORD..out.len() {
+            out[k] = 0
+        }
+        out.truncate(MOST_PASSWORD)
+    }
+    out
+}
+
+/// Whether a prepared password has one of the 26 signs for a vowel, of Bengali to Balinese, that consist of two.
+pub fn has_vowel_signs(prepared: [u8]) -> bool {
+    let .Ok(text) = try std.text.from_utf8_slice(prepared) else { return false }
+    let l = layout()
+    for c in text.chars() {
+        let c: u32 = c
+        // the one letter among them that is none
+        let near = c >= 0x9cb && c <= 0xdde && c != 0xb94 || c >= 0x1b3b && c <= 0x1b43
+        if near && find_record(4, l.decompositions, 8, c.to_u64()) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// The forms of a password that a file of revision 5 or 6 may have been locked with, the likely one first: that of the standard, the one
+/// that was given, and that of macOS. Each stands there once.
+pub fn password_forms(raw: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if saslprep(raw) is .Some(prepared) {
+        out.push(move prepared)
+        if !std.bytes.eq(out[0].view_of(), raw) {
+            out.push(raw.to_vec())
+        }
+        let apart = taken_apart(out[0].view_of())
+        if std.bytes.eq(apart.view_of(), out[0].view_of()) || std.bytes.eq(apart.view_of(), raw) {
+            wipe(mut apart)
+        } else {
+            out.push(move apart)
+        }
+    } else {
+        out.push(raw.to_vec())
+    }
+    out
 }
 
 /// Appends the UTF-8 form of a scalar value; surrogates and values past U+10FFFF are dropped.
