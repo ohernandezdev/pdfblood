@@ -972,9 +972,12 @@ test('a call that is given up leaves no new file', async () => {
     }
     fs.rmSync(output, { force: true })
   }
-  // in the middle of it
+  // in the middle of it: how long they take here and now, so that some are over before
   let number = 0
-  for (let round = 0; round < 40; round++) await Promise.all(calls.map((call) => attempt(call, ++number, () => sleep(Math.random() * 25))))
+  const begun = performance.now()
+  for (let i = 0; i < 3; i++) await Promise.all(calls.map((call, k) => call({ output: path.join(folder, `out-${i}-${k}.pdf`) }).then((file) => fs.unlinkSync(file))))
+  const usual = (performance.now() - begun) / 3
+  for (let round = 0; round < 40; round++) await Promise.all(calls.map((call) => attempt(call, ++number, () => sleep(Math.random() * 2 * usual))))
   // when the program has ended long ago, and nobody has heard of it
   for (const call of calls) {
     for (let i = 0; i < 2; i++) {

@@ -580,6 +580,10 @@ class Test(unittest.TestCase):
             self.assertEqual((len(pids), alive), (9, []))
         del caught
         gc.collect()
+        # the thread that reads the errors of the last one closes its pipe by itself, on a busy computer a moment later
+        end = time.monotonic() + 5
+        while len(os.listdir("/proc/self/fd")) > pipes and time.monotonic() < end:
+            time.sleep(0.01)
         self.assertEqual(len(os.listdir("/proc/self/fd")), pipes)
 
     def left(self) -> int:

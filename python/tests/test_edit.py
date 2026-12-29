@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import unittest
 import warnings
@@ -434,6 +435,14 @@ class Test(unittest.TestCase):
             lambda out, over: pdfblood.decrypt(file, out, password=SECRET, overwrite=over),
             lambda out, over: pdfblood.compress(locked, out, password=SECRET, decrypt=True, overwrite=over)["output"],
         ]
+        # how long a call takes here and now, so that about half of them are over before
+        took = []
+        for n, call in enumerate(3 * calls):
+            begun = time.perf_counter()
+            call(self.folder / f"out{n}.pdf", False)
+            took.append(time.perf_counter() - begun)
+            (self.folder / f"out{n}.pdf").unlink()
+        usual = sorted(took)[len(took) // 2]
         done = stopped = 0
         for n in range(240):
             out = self.folder / f"out{n}.pdf"
@@ -441,13 +450,12 @@ class Test(unittest.TestCase):
                 out.write_bytes(b"old")
             finished = False
             try:
-                # not while a program starts: an exception there is lost inside `subprocess`
-                signal.setitimer(signal.ITIMER_REAL, 0.002 + 0.02 * random.random())
+                signal.setitimer(signal.ITIMER_REAL, 0.001 + 2 * usual * random.random())
                 calls[n % 4](out, bool(n // 4 % 2))
-                signal.setitimer(signal.ITIMER_REAL, 0)
                 finished = True
+                signal.setitimer(signal.ITIMER_REAL, 0)
             except Enough:
-                stopped += 1
+                stopped += not finished
             signal.setitimer(signal.ITIMER_REAL, 0)
             if finished:
                 done += 1

@@ -572,14 +572,18 @@ module.exports = (node) => {
           if (code >= 0xd800 && code < 0xe000) throw new UsageError(`${what} has half of a character, which would become another one`, 'usage')
         }
       }
-      // the mark that the program takes off, so that it takes off no other
-      lines.push(`\ufeff${words}\n`)
+      lines.push(words)
     }
     if (lines.length === 0) return null
-    // small buffers from a string would lie in memory that others get
-    const bytes = Buffer.alloc(lines.reduce((sum, line) => sum + Buffer.byteLength(line), 0))
+    // Small buffers from a string would lie in memory that others get, and a string with more in it would be one more copy. In front of each line
+    // stands the mark that the program takes off, so that it takes off no other.
+    const bytes = Buffer.alloc(lines.reduce((sum, line) => sum + 4 + Buffer.byteLength(line), 0))
     let at = 0
-    for (const line of lines) at += bytes.write(line, at)
+    for (const line of lines) {
+      at = bytes.writeUIntBE(0xefbbbf, at, 3)
+      at += bytes.write(line, at)
+      at = bytes.writeUInt8(10, at)
+    }
     return bytes
   }
 
