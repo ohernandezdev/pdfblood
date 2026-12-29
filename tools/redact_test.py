@@ -896,6 +896,9 @@ def test_cut_cells():
     page((72, "Featherston Maximi"), (200, "male"))
     r = redact("cut cells, surname first", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston")
     check("cut cells, surname first", run("text", "cut.out.pdf").stdout.decode().split() == ["male"], r.stderr)
+    # what stands far below the surname begins another cell
+    page_doc("BT /H 11 Tf 72 700 Td (Featherston) Tj 100 -30 Td (Maximil) Tj 0 -30 Td (Maximil) Tj ET").write("cut.pdf")
+    redact("cut cells, apart", "cut.pdf", "cut.out.pdf", "--text", "Maximilian Featherston")
     page((72, "Maximil"), (180, "male"))
     r = redact("cut cells, short", "cut.pdf", "cut.out.pdf", "--text", B[0])
     check("cut cells: told", b"stands cut off" in r.stderr and b"on page 1" in r.stderr, r.stderr)
