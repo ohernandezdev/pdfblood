@@ -540,6 +540,8 @@ take that person's place: it misses things, and takes some for what they are not
 - Addresses with the code before the town (`Dorpsstraat 12, 3511 AB Utrecht`) or without a state (`5438 S Ridgeline St, Albany 31705`) are found by their form as well.
 - *Rows and boxes*: a day beside an age that it fits (`84 M 25JUL42` in a paper of 2026) is a birth date, and what stands before it a name. Figures in boxes of their own are read as one number or day. The short boxes between two parts of a name or an address (the initial, the state, the flat) go with them. A column of numbers that
   a line of other things parts goes on after it where side and form are the same. A name after or before a word for a relative (`his wife ...`, `(sister, ...)`) is found, and so are the last figures of an account (`account ending in 5794`).
+- *Parts with signs between them*: an address or a name over the fields of an export (`"760 FERRY ST","KEARNY","NJ"`, `JAHANGIRI*AZADEH`) is one find. First names in a column beside surnames, children under a head for students, and telephones without an area among others with one are found with their column.
+- *Short signs before a number*: `S/N`, a state with `DL` (`NVDL 5671928938`), a word for a vehicle with a state (`VEH NV 745-DGE`).
 - Values are put together again over the end of a line, over cells and tabs, from the boxes of a form, from letters drawn one by one, and with any kind of blank or dash.
 
 **Names** follow no rule, and there is no language model in the program. A name is taken from places that say so: labels (`Patient:`), form fields,
@@ -581,10 +583,10 @@ page 1	look			24 numbers of persons under "Oper. Cred."; a person has to look
 ```
 
 <a id="guesses"></a>**On a page about people everything is listed that no rule took.** A page is about people when it has three finds that only people have (a birth date, a licence, a record number and the like) or three others that are sure, a list of five names, or heads for two such things. There every number of five digits and more, every
-date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. Where a label says that it is something else, such as a lot or a trace number, the reason says so. The line of type `look` counts them. Numbers of cases, files and requests are among them, also where a label names them; `--profile court` leaves them alone unless `--sure low` is given. Most of these guesses are nobody's: they are what the
+date and every word that looks like a name gets a line of its own when `--sure low` is given: `id`, `date` or `name`, `low`, with the reason `no rule knows it, on a page about people`; nine figures that can be a Social Security number are `ssn`. Where a label says that it is something else, such as a confirmation number, the reason names the label; what stands after a label for a thing (a lot, a model, an invoice, a trace number, an asset tag) is not listed. On a page that lists literature no names are guessed. The line of type `look` counts them. Numbers of cases, files and requests are among them, also where a label names them; `--profile court` leaves them alone unless `--sure low` is given. Most of these guesses are nobody's: they are what the
 program is not sure of, for a person who checks.
 
-With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without being asked for, on pages with three finds that only people have, with heads for two such things, or with names, an address or telephone and an NPI. What a label says to be something else is not among them. On 4,756 public pages that makes 54 finds more among 57,700. `--sure medium` leaves them out, `--sure low` takes them on all pages.
+With `--profile hipaa`, in `pii` and in `redact`, such guesses are taken without being asked for, on pages with three finds that only people have, with heads for two such things, or with names, an address or telephone and an NPI. What a label says to be something else is not among them. On 4,756 public pages that makes 41 finds more among 57,800. `--sure medium` leaves them out, `--sure low` takes them on all pages.
 
 On other pages the line counts the numbers of seven digits and more (six, with letters among them), the first names with a surname, and the dates more than twelve years older than the paper that nothing told apart, and the finds that are less sure than
 what is listed. What a label says to be something else, such as an invoice number, is not counted, and what stands on every page is counted once. The usual cause is a table whose heads pdfblood does not know. `redact` says the same of
@@ -656,7 +658,7 @@ That was counted before the rules learned from these 20 papers. They find most o
 
 So on a paper of a kind that you have not tried, expect misses, also of Social Security numbers, and have a person read it. Not every find of type `id` is a licence, a plan or a passport: numbers of
 employees and customers get it too. The lines of type `look` help: of 139 made papers with a miss 138 had one. They also stand on most papers about people without a miss (238 of 260),
-and on 348 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
+and on 321 of 4,756 public pages. Those without a line missed a name that no list knows, a part of an address or a date. In 4,756 pages of public documents no number with
 a check digit was false but one that passes by chance; about one in eight of the different names listed there is no person (a guess from 75 of them, by eye). `tools/pii_make.py` makes documents and counts.
 
 ## redact

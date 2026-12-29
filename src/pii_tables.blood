@@ -51,6 +51,20 @@ pub fn PiiPage.numbers_beside_persons(p: PiiPage, about: bool, mut hits: Vec<Pii
             }
         }
     }
+    // "393 89 1936" on a page about people, in the row of a name or not
+    for k in 0..s.own {
+        if !about || k + 2 >= s.own || s.tok(k).to - s.tok(k).from != 3 || s.tok(k + 1).to - s.tok(k + 1).from != 2 || s.tok(k + 2).to - s.tok(k + 2).from != 4 || s.tok(k + 1).from != s.tok(k).to + 1 || s.tok(k + 2).from != s.tok(k + 1).to + 1 || taken[s.tok(k).from.to_u64()] {
+            continue
+        }
+        let from = s.tok(k).from.to_u64()
+        let to = s.tok(k + 2).to.to_u64()
+        let figures = s.t.figures(from, to)
+        // blanks between them, and no other number beside them
+        let lone = (from < 2 || !is_digit(s.t.norm[from - 2]) && s.t.clear_before(from)) && !(is_digit(s.t.byte_at(to + 1)) && s.t.byte_at(to) == ' ') && s.t.clear_after(to)
+        if figures.len() == 9 && to - from == 11 && s.t.norm[from + 3] == ' ' && s.t.norm[from + 6] == ' ' && lone && ssn_kind(figures.view_of()) is .Some(kind) {
+            add_hit(mut hits, PiiHit { from: from.to_u32(), to: to.to_u32(), kind, sure: SURE_MEDIUM, how: HOW_FORM, phrase: NO_PHRASE })
+        }
+    }
     let named = levels_of(names)
     let born = levels_of(births)
     let added = false
@@ -87,7 +101,7 @@ pub fn PiiSheet.names_of_kin(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) 
         // the cheap questions first: this is asked of every word
         let follows = next < s.own && w.form & TOKEN_DIGITS == 0 && s.tok(next).form & TOKEN_CAPITAL != 0 && s.tok(next).form & TOKEN_DIGITS == 0 && s.tok(next).from <= w.to + 2 && w.to - w.from >= 3 && w.to - w.from <= 13
         let named = follows && w.form & TOKEN_CAPITAL == 0 && is_one_of(w.hash, "name named called")
-        if follows && (named || is_one_of(w.hash, KIN_BEFORE)) && (s.tok(next).from == w.to + 1 && s.t.norm[w.to.to_u64()] == ' ' || s.tok(next).from == w.to + 2 && s.t.norm[w.to.to_u64()] == ',' && w.form & TOKEN_CAPITAL == 0) {
+        if follows && (named || x.has(T_KIN, w.hash)) && (s.tok(next).from == w.to + 1 && s.t.norm[w.to.to_u64()] == ' ' || s.tok(next).from == w.to + 2 && s.t.norm[w.to.to_u64()] == ',' && w.form & TOKEN_CAPITAL == 0) {
             let last = next
             while last < s.own && last < next + 4 && s.tok(last).form & TOKEN_CAPITAL != 0 && s.tok(last).form & TOKEN_DIGITS == 0 && s.tok(last).to - s.tok(last).from > 1 && (last == next || s.tok(last).from == s.tok(last - 1).to + 1 && (s.t.norm[s.tok(last - 1).to.to_u64()] == ' ' || s.t.norm[s.tok(last - 1).to.to_u64()] == '-')) && !s.in_label(last) {
                 let h = s.tok(last).hash
@@ -107,7 +121,7 @@ pub fn PiiSheet.names_of_kin(s: PiiSheet, x: PiiLexicon, mut hits: Vec<PiiHit>) 
                 add_hit(mut hits, PiiHit { from: s.tok(next).from, to: s.tok(last - 1).to, kind: PII_NAME, sure: if (known || last > next + 1) && !named { SURE_MEDIUM } else { SURE_LOW }, how: HOW_FORM, phrase: NO_PHRASE })
             }
         }
-        if at < 3 || s.t.norm[at - 1] != '(' || s.t.norm[at - 2] != ' ' || s.t.byte_at(w.to.to_u64()) != ')' && s.t.byte_at(w.to.to_u64()) != ',' || !is_one_of(w.hash, KIN_WORDS) && !is_one_of(w.hash, KIN_BEFORE) {
+        if at < 3 || s.t.norm[at - 1] != '(' || s.t.norm[at - 2] != ' ' || s.t.byte_at(w.to.to_u64()) != ')' && s.t.byte_at(w.to.to_u64()) != ',' || !is_one_of(w.hash, KIN_WORDS) && !x.has(T_KIN, w.hash) {
             continue
         }
         let end = s.tok(k - 1).to
@@ -137,11 +151,18 @@ pub fn PiiSheet.name_form(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u8 
     let comma = std.bytes.find_byte(s.t.norm.view_of(), from, to, ',')
     let before: u64 = 0
     let after: u64 = 0
+    let words = false
+    let firsts = false
     let k = s.token_at(from)
     while k < s.tokens.len() && s.tok(k).from.to_u64() < to {
         let w = s.tok(k)
         // places, titles of works and the words of firms
-        if x.has(T_STATE, w.hash) || x.has(T_MONTH, w.hash) || x.has(T_NO_NAME, w.hash) || is_one_of(w.hash, COUNTRY_WORDS) || x.has(T_STREET, w.hash) && !is_surname(w.hash) {
+        // but "LANE, GRANT" is somebody: a surname, a comma and a first name
+        let both = comma < to && (if w.from.to_u64() < comma { is_surname(w.hash) } else { is_given(w.hash) && w.to - w.from > 3 || w.to - w.from == 1 })
+        // a surname that is a word needs a first name that is one
+        words = words || both && w.from.to_u64() < comma && (x.has(T_STATE, w.hash) || x.has(T_MONTH, w.hash) || x.has(T_NO_NAME, w.hash))
+        firsts = firsts || both && w.from.to_u64() > comma
+        if !both && (x.has(T_STATE, w.hash) || x.has(T_MONTH, w.hash) || x.has(T_NO_NAME, w.hash)) || x.has(T_COUNTRY, w.hash) || x.has(T_STREET, w.hash) && !is_surname(w.hash) {
             return 0
         }
         if w.from.to_u64() < comma {
@@ -150,6 +171,9 @@ pub fn PiiSheet.name_form(s: PiiSheet, x: PiiLexicon, from: u64, to: u64) -> u8 
             after += 1
         }
         k += 1
+    }
+    if words && !firsts {
+        return 0
     }
     if comma < to { if before >= 1 && after >= 1 && before <= 3 && after <= 3 { NAME_COMMA } else { 0 } } else if before >= 2 && before <= 4 { NAME_FULL } else { 0 }
 }
@@ -253,7 +277,7 @@ priv fn PiiSheet.pair_of_words(s: PiiSheet, x: PiiLexicon, free: Vec<bool>) -> V
         let words: u64 = 0
         let seen: Map<u64, bool> = Map.new()
         for c in columns[i] {
-            words += if c.letters > 0 || is_one_of(c.value, COUNTRY_WORDS) || x.has(T_STATE, c.value) { 1 } else { 0 }
+            words += if c.letters > 0 || x.has(T_COUNTRY, c.value) || x.has(T_STATE, c.value) { 1 } else { 0 }
             seen.insert(c.value, true)
         }
         let n = columns[i].len()
